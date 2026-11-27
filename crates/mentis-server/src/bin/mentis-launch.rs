@@ -5,7 +5,8 @@
 //! that fails stops what this invocation started, which isn't recovery: nothing had been handed
 //! over. One killed before it could do that leaves `launch.starting.json`, which says what it had
 //! started, and `recover` stops that when somebody asks. `--attached` stays only as both processes'
-//! parent, for tests and the bench.
+//! parent, for tests and the bench. `--foreground` (POSIX) stays as a service manager's main
+//! process: it stops both in order when asked, and exits when either exits. It restarts nothing.
 
 use std::env;
 use std::ffi::OsStr;
@@ -20,7 +21,7 @@ use mentis_server::launch::{
     DRAIN_LIMIT, EXIT_REFUSED, LaunchState, SECRET_BYTES, SECRET_ENV, SECRET_HEADER, STATE_FORMAT,
     STOP_PATH, Started, StartedWith, default_private_port,
 };
-use mentis_server::logs::{MOST_LOG_BYTES, OLD_LOGS_KEPT, Rotating, pipe};
+use mentis_server::logs::{MOST_LOG_BYTES, OLD_LOGS_KEPT, Rotating, pipe, pipe_echo};
 use serde::{Deserialize, Serialize};
 
 /// As the bench's own limit: a large Brain's start is slow.
@@ -38,12 +39,20 @@ const DEFAULT_PUBLIC_PORT: u16 = 8760;
 const FLUID_DIST_ENV: &str = "MENTIS_FLUID_DIST";
 /// The verb this launcher starts itself with to write a process's log.
 const LOG_PIPE: &str = "log-pipe";
+/// What `log-pipe` is also given under `--foreground`: echo to stdout as well as the file.
+const LOG_ECHO: &str = "--echo";
+/// How long a stop under `--foreground` gives Python, from its SIGTERM, to close the Brain itself.
+const PYTHON_STOP_LIMIT: Duration = Duration::from_secs(30);
+/// Exit status under `--foreground` when Python or the front exited by itself: not a refusal (3),
+/// so a service manager can tell the two apart.
+const EXIT_CHILD_ENDED: i32 = 1;
 const USAGE: &str = "\
 mentis-launch <brain> --port <port> [--host <host>] [--private-port <port>]
     --workspace <dir> [--writable-root <dir>]... [--mars <command>]
     --python <python.exe> --code <dir holding mentis/>
     [--front <mentis-server.exe>] [--dist <Fluid's dist>] [--route-table <file>]
-    [--run-dir <dir>] [--attached] [--upstream <loopback url>] [--only front|python]
+    [--run-dir <dir>] [--attached | --foreground] [--upstream <loopback url>]
+    [--only front|python]
 mentis-launch stop [--run-dir <dir>] [--port <port>] --front
 mentis-launch recover [--run-dir <dir>] [--port <port>]";
 
@@ -84,6 +93,9 @@ struct Given {
     route_table: Option<String>,
     run_dir: Option<String>,
     attached: bool,
+    /// POSIX only: stay as a service manager's main process (`contracts/launcher.md`,
+    /// "`--foreground`").
+    foreground: bool,
     upstream: Option<String>,
     only: Option<Only>,
 }
@@ -99,8 +111,9 @@ enum Asked {
         run_dir: Option<String>,
         port: u16,
     },
-    /// Not for people: what this launcher starts to write a process's log (`logs.rs`).
-    LogPipe(PathBuf),
+    /// Not for people: what this launcher starts to write a process's log (`logs.rs`), and whether
+    /// it also echoes what it writes to its own stdout, a service manager's journal.
+    LogPipe(PathBuf, bool),
 }
 
 fn port_of(flag: &str, text: &str) -> Result<u16, Refused> {
@@ -146,10 +159,11 @@ fn parse(args: &[String]) -> Result<Asked, Refused> {
     if let Some(verb @ ("stop" | "recover")) = args.first().map(String::as_str) {
         return parse_stop(verb, &args[1..]);
     }
-    if let [verb, log] = args
+    if let [verb, log, rest @ ..] = args
         && verb == LOG_PIPE
+        && (rest.is_empty() || rest == [LOG_ECHO])
     {
-        return Ok(Asked::LogPipe(PathBuf::from(log)));
+        return Ok(Asked::LogPipe(PathBuf::from(log), !rest.is_empty()));
     }
     let mut given = Given::default();
     let mut rest = args.iter();
@@ -164,6 +178,10 @@ fn parse(args: &[String]) -> Result<Asked, Refused> {
         }
         if flag == "--attached" {
             given.attached = true;
+            continue;
+        }
+        if flag == "--foreground" {
+            given.foreground = true;
             continue;
         }
         let Some(value) = rest.next() else {
@@ -265,13 +283,20 @@ const STARTING_FILE: &str = "launch.starting.json";
 const STATE_FILE: &str = "launch.json";
 
 fn run_dir_for_port(port: u16) -> Result<PathBuf, Refused> {
-    let Some(local) = env::var_os("LOCALAPPDATA") else {
-        return refuse("no --run-dir, and no LOCALAPPDATA to put it under");
+    let local = match env::var_os("LOCALAPPDATA") {
+        Some(local) => PathBuf::from(local),
+        // POSIX has no LOCALAPPDATA: the XDG state directory, which keeps logs across a reboot.
+        None if cfg!(unix) => match env::var_os("XDG_STATE_HOME")
+            .filter(|dir| Path::new(dir).is_absolute())
+            .map(PathBuf::from)
+            .or_else(|| env::var_os("HOME").map(|home| Path::new(&home).join(".local/state")))
+        {
+            Some(state) => state,
+            None => return refuse("no --run-dir, and no XDG_STATE_HOME or HOME to put it under"),
+        },
+        None => return refuse("no --run-dir, and no LOCALAPPDATA to put it under"),
     };
-    Ok(Path::new(&local)
-        .join("Mentis")
-        .join("run")
-        .join(port.to_string()))
+    Ok(local.join("Mentis").join("run").join(port.to_string()))
 }
 
 /// Canonical as far as the path exists, so a directory yet to be made can be compared.
@@ -582,6 +607,10 @@ fn log_pipe(
         .stdin(Stdio::from(reader))
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    if service::on() {
+        // The launcher's stdout is the service manager's journal: the log goes there too.
+        command.arg(LOG_ECHO).stdout(Stdio::inherit());
+    }
     platform::outlive_the_launcher(&mut command, attached);
     let helper = command.spawn().map_err(|e| {
         Refused(format!(
@@ -660,6 +689,12 @@ fn wait_for_answer(
 ) -> Result<(), Refused> {
     let began = Instant::now();
     loop {
+        if let Some(signal) = service::stop_asked() {
+            return refuse(format!(
+                "asked to stop (signal {signal}) before {} answered",
+                starting.who
+            ));
+        }
         if let Some(status) = starting
             .child
             .try_wait()
@@ -944,6 +979,10 @@ fn start_python(
     remembered: &StartedWith,
     attached: bool,
 ) -> Result<Starting, Refused> {
+    let mut extra = vec![(SECRET_ENV, secret), (FLUID_DIST_ENV, remembered.dist.as_str())];
+    if cfg!(unix) {
+        extra.push(("PYTHONUNBUFFERED", "1"));
+    }
     let mut python = start(
         journal,
         "Python",
@@ -951,7 +990,10 @@ fn start_python(
         &python_args(brain, private_port, answers, remembered),
         Some(&remembered.code),
         // One build for both sides: Python's post checking reads Fluid's, as the front serves it.
-        &[(SECRET_ENV, secret), (FLUID_DIST_ENV, &remembered.dist)],
+        // POSIX: unbuffered, so what Python prints reaches its log as it says it. Through a pipe its
+        // stdout is otherwise block-buffered, and a Python ended by a signal took its last lines,
+        // "Mentis on ..." included, with it (Linux, 2026-11-27).
+        &extra,
         &run_dir.join("python.log"),
         attached,
     )?;
@@ -1015,6 +1057,18 @@ fn say_so(host: &str, port: u16, attached: bool) -> ! {
 }
 
 fn launch_both(given: Given) -> Result<(), Refused> {
+    if given.foreground {
+        if given.attached {
+            return refuse("--attached or --foreground, not both");
+        }
+        if !cfg!(unix) {
+            return refuse(
+                "--foreground is for a POSIX service manager (systemd). On Windows the launcher \
+                 starts both detached, as the contract says",
+            );
+        }
+    }
+    let attached = given.attached || given.foreground;
     let brain = required("<brain>", given.brain)?;
     let port = given
         .port
@@ -1061,6 +1115,9 @@ fn launch_both(given: Given) -> Result<(), Refused> {
     settle_unfinished(&run_dir)?;
     look("the public", &host, port)?;
     look("the private", "127.0.0.1", private_port)?;
+    if given.foreground {
+        service::begin().map_err(|e| Refused(format!("can't take the stop signals: {e}")))?;
+    }
 
     fs::create_dir_all(&run_dir)
         .map_err(|e| Refused(format!("can't make {}: {e}", run_dir.display())))?;
@@ -1085,7 +1142,7 @@ fn launch_both(given: Given) -> Result<(), Refused> {
         &answers,
         &secret,
         &remembered,
-        given.attached,
+        attached,
     ) {
         Ok(started) => started,
         Err(refused) => {
@@ -1106,7 +1163,7 @@ fn launch_both(given: Given) -> Result<(), Refused> {
         &upstream,
         &secret,
         &remembered,
-        given.attached,
+        attached,
     ) {
         Ok(started) => started,
         Err(refused) => {
@@ -1135,7 +1192,10 @@ fn launch_both(given: Given) -> Result<(), Refused> {
         return Err(refused);
     }
     journal.end();
-    say_so(&host, port, given.attached)
+    if given.foreground {
+        foreground(&run_dir, &state, front_started, python_started)
+    }
+    say_so(&host, port, attached)
 }
 
 /// Refuses what contradicts the state file, so `--only` can't quietly mean another server.
@@ -1174,6 +1234,12 @@ fn check_against(given: &Given, state: &LaunchState) -> Result<(), Refused> {
 }
 
 fn launch_one(given: Given, only: Only) -> Result<(), Refused> {
+    if given.foreground {
+        return refuse(
+            "--foreground starts both or nothing: a service restarts as a whole, so --only isn't \
+             for it",
+        );
+    }
     let run_dir = match (&given.run_dir, given.port) {
         (Some(run_dir), _) => PathBuf::from(run_dir),
         (None, Some(port)) => run_dir_for_port(port)?,
@@ -1311,7 +1377,7 @@ fn run(args: &[String]) -> Result<(), Refused> {
     match parse(args)? {
         Asked::StopFront { run_dir, port } => stop_front(run_dir, port),
         Asked::Recover { run_dir, port } => recover(run_dir, port),
-        Asked::LogPipe(log) => {
+        Asked::LogPipe(log, echo) => {
             // Nobody reads what this says: it writes to its log, and if it can't open it, still
             // reads its pipe to the end, so what writes to it is never held up.
             let mut log = Rotating::open(&log, MOST_LOG_BYTES, OLD_LOGS_KEPT)
@@ -1323,7 +1389,15 @@ fn run(args: &[String]) -> Result<(), Refused> {
                     )
                 })
                 .map_err(|e| Refused(format!("can't open a log: {e}")))?;
-            pipe(io::stdin().lock(), &mut log);
+            if echo {
+                // It ends when its pipe does. A stop signal meant for the service is not for it:
+                // the launcher stops what writes to it, and the service manager's last kill ends
+                // anything left.
+                service::ignore_stop_signals();
+                pipe_echo(io::stdin().lock(), &mut log, &mut io::stdout());
+            } else {
+                pipe(io::stdin().lock(), &mut log);
+            }
             Ok(())
         }
         Asked::Launch(given) => match given.only {
@@ -1350,6 +1424,315 @@ fn main() -> ExitCode {
         Err(Refused(words)) => {
             eprintln!("mentis-launch refused: {words}");
             ExitCode::from(EXIT_REFUSED as u8)
+        }
+    }
+}
+
+
+/// Why a `--foreground` launcher stopped both.
+enum Ended {
+    Asked(i32),
+    Exited(&'static str, String),
+}
+
+/// Under `--foreground`, after step 5: the service manager's main process until asked to stop or
+/// until either process exits, and then both are stopped in order. **It restarts nothing:** it
+/// exits, 0 when asked to stop and 1 when a process ended by itself, and whether anything starts
+/// again is the service manager's configured policy, which is the owner's. It wakes only on a
+/// signal: a stop signal, or SIGCHLD.
+fn foreground(run_dir: &Path, state: &LaunchState, mut front: Starting, mut python: Starting) -> ! {
+    let mut out = io::stdout();
+    let _ = writeln!(out, "Mentis on {}", answers_at(&state.public_host, state.public_port));
+    let _ = out.flush();
+    service::notify(&format!(
+        "READY=1\nSTATUS=Mentis on {}\nMAINPID={}",
+        answers_at(&state.public_host, state.public_port),
+        std::process::id()
+    ));
+    let ended = loop {
+        if let Some(signal) = service::stop_asked() {
+            break Ended::Asked(signal);
+        }
+        if let Some(status) = service::exited(python.pid()) {
+            break Ended::Exited("Python", status);
+        }
+        if let Some(status) = service::exited(front.pid()) {
+            break Ended::Exited("the front", status);
+        }
+        service::wait(None);
+    };
+    service::notify("STOPPING=1");
+    match &ended {
+        Ended::Asked(signal) => eprintln!("mentis-launch: signal {signal}: stopping the front, then Python"),
+        Ended::Exited(who, status) => {
+            eprintln!("mentis-launch: {who} exited by itself, {status}: stopping the other, and exiting {EXIT_CHILD_ENDED}");
+        }
+    }
+    stop_front_in_order(state, &mut front);
+    stop_python_in_order(&mut python);
+    // Nothing it names runs any more.
+    let _ = fs::remove_file(run_dir.join(STATE_FILE));
+    eprintln!("mentis-launch: both stopped");
+    std::process::exit(match ended {
+        Ended::Asked(_) => 0,
+        Ended::Exited(..) => EXIT_CHILD_ENDED,
+    })
+}
+
+/// A planned front stop, as `stop --front` makes it: it drains, up to `DRAIN_LIMIT`. One that
+/// can't take it, or doesn't exit in time, is ended with its tree.
+fn stop_front_in_order(state: &LaunchState, front: &mut Starting) {
+    if service::exited(front.pid()).is_none() {
+        let asked = ask_status(
+            &state.public_host,
+            state.public_port,
+            "POST",
+            STOP_PATH,
+            &[(SECRET_HEADER, &state.secret)],
+            DRAIN_LIMIT + EXIT_MARGIN,
+        );
+        if !matches!(asked, Ok(200..=299)) {
+            eprintln!("mentis-launch: the front didn't take the stop ({asked:?}): ending it");
+        } else if !service::wait_for(front.pid(), DRAIN_LIMIT + EXIT_MARGIN) {
+            eprintln!("mentis-launch: the front took the stop and didn't exit: ending it");
+        }
+    }
+    front.stop();
+}
+
+/// SIGTERM, which Python takes as Ctrl-C: it closes the store and gives up the Brain's locks. One
+/// that hasn't gone in `PYTHON_STOP_LIMIT` is ended with its group, MARS included, and so is
+/// anything of that group left once it has.
+fn stop_python_in_order(python: &mut Starting) {
+    if service::exited(python.pid()).is_none() {
+        service::terminate(python.pid());
+        if !service::wait_for(python.pid(), PYTHON_STOP_LIMIT) {
+            eprintln!(
+                "mentis-launch: Python didn't stop within {} s of SIGTERM: ending it",
+                PYTHON_STOP_LIMIT.as_secs()
+            );
+        }
+    }
+    python.stop();
+}
+
+#[cfg(not(unix))]
+mod service {
+    pub fn on() -> bool {
+        false
+    }
+    pub fn stop_asked() -> Option<i32> {
+        None
+    }
+    pub fn ignore_stop_signals() {}
+    pub fn begin() -> std::io::Result<()> {
+        Err(std::io::Error::other("POSIX only"))
+    }
+    pub fn notify(_state: &str) {}
+    pub fn exited(_pid: u32) -> Option<String> {
+        None
+    }
+    pub fn wait(_limit: Option<std::time::Duration>) {}
+    pub fn wait_for(_pid: u32, _limit: std::time::Duration) -> bool {
+        true
+    }
+    pub fn terminate(_pid: u32) {}
+}
+
+/// `--foreground`'s signals and its service manager, POSIX only.
+#[cfg(unix)]
+mod service {
+    use std::io;
+    use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+    use std::time::{Duration, Instant};
+
+    static ON: AtomicBool = AtomicBool::new(false);
+    static STOP: AtomicI32 = AtomicI32::new(0);
+    /// The write end of a pipe the signal handlers write a byte to, so `wait` can block on it.
+    static WAKE: AtomicI32 = AtomicI32::new(-1);
+    static WOKEN_BY: AtomicI32 = AtomicI32::new(-1);
+
+    pub fn on() -> bool {
+        ON.load(Ordering::SeqCst)
+    }
+
+    pub fn stop_asked() -> Option<i32> {
+        match STOP.load(Ordering::SeqCst) {
+            0 => None,
+            signal => Some(signal),
+        }
+    }
+
+    fn wake() {
+        let fd = WAKE.load(Ordering::SeqCst);
+        if fd >= 0 {
+            // SAFETY: write(2) is async-signal-safe; errno is put back as it was.
+            unsafe {
+                let errno = *errno_location();
+                libc::write(fd, [1u8].as_ptr().cast(), 1);
+                *errno_location() = errno;
+            }
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    unsafe fn errno_location() -> *mut libc::c_int {
+        unsafe { libc::__errno_location() }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    unsafe fn errno_location() -> *mut libc::c_int {
+        unsafe { libc::__error() }
+    }
+
+    extern "C" fn on_stop(signal: libc::c_int) {
+        STOP.store(signal, Ordering::SeqCst);
+        wake();
+    }
+
+    extern "C" fn on_child(_signal: libc::c_int) {
+        wake();
+    }
+
+    fn handle(signal: libc::c_int, handler: extern "C" fn(libc::c_int)) -> io::Result<()> {
+        // SAFETY: a zeroed sigaction with an empty mask and a handler that only stores and writes.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = handler as libc::sighandler_t;
+            action.sa_flags = libc::SA_RESTART | libc::SA_NOCLDSTOP;
+            libc::sigemptyset(&mut action.sa_mask);
+            if libc::sigaction(signal, &action, std::ptr::null_mut()) == -1 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(())
+    }
+
+    /// Before anything is started: SIGTERM, SIGINT and SIGHUP ask for a stop, and SIGCHLD wakes
+    /// `wait`. Children get the default handlers back at exec, as POSIX resets caught signals.
+    pub fn begin() -> io::Result<()> {
+        let mut fds = [0 as libc::c_int; 2];
+        // SAFETY: a two-int array, as pipe(2) takes.
+        if unsafe { libc::pipe(fds.as_mut_ptr()) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        for (fd, nonblocking) in [(fds[0], false), (fds[1], true)] {
+            // SAFETY: descriptors this function just made.
+            unsafe {
+                libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+                if nonblocking {
+                    let flags = libc::fcntl(fd, libc::F_GETFL);
+                    libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+                }
+            }
+        }
+        WOKEN_BY.store(fds[0], Ordering::SeqCst);
+        WAKE.store(fds[1], Ordering::SeqCst);
+        ON.store(true, Ordering::SeqCst);
+        handle(libc::SIGCHLD, on_child)?;
+        for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            handle(signal, on_stop)?;
+        }
+        Ok(())
+    }
+
+    pub fn ignore_stop_signals() {
+        for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            // SAFETY: SIG_IGN for a signal of this process.
+            unsafe { libc::signal(signal, libc::SIG_IGN) };
+        }
+    }
+
+    /// Blocks until a signal has woken it, or `limit` has passed.
+    pub fn wait(limit: Option<Duration>) {
+        let fd = WOKEN_BY.load(Ordering::SeqCst);
+        if fd < 0 {
+            std::thread::sleep(limit.unwrap_or(Duration::from_millis(100)));
+            return;
+        }
+        let mut poll = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let timeout = limit.map_or(-1, |limit| limit.as_millis().min(i32::MAX as u128) as i32);
+        // SAFETY: one pollfd of this frame.
+        if unsafe { libc::poll(&mut poll, 1, timeout) } > 0 {
+            let mut drained = [0u8; 64];
+            // SAFETY: reads into a buffer of this frame, its own length.
+            unsafe { libc::read(fd, drained.as_mut_ptr().cast(), drained.len()) };
+        }
+    }
+
+    /// Whether this child has exited, WITHOUT reaping it: while it is a zombie its pid, and so its
+    /// process group's id, can't be another process's, which is what makes `Starting::stop`'s
+    /// group kill safe afterwards.
+    pub fn exited(pid: u32) -> Option<String> {
+        // SAFETY: a zeroed siginfo_t, which waitid fills.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: as waitid(2) takes them.
+        let got = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        // SAFETY: si_pid is set when a child was found.
+        if got == -1 || unsafe { info.si_pid() } == 0 {
+            return None;
+        }
+        // SAFETY: filled by waitid for an exited child.
+        let status = unsafe { info.si_status() };
+        Some(match info.si_code {
+            libc::CLD_EXITED => format!("exit status {status}"),
+            _ => format!("signal {status}"),
+        })
+    }
+
+    /// Waits for this child to exit, up to `limit`, without reaping it.
+    pub fn wait_for(pid: u32, limit: Duration) -> bool {
+        let began = Instant::now();
+        loop {
+            if exited(pid).is_some() {
+                return true;
+            }
+            let Some(left) = limit.checked_sub(began.elapsed()) else {
+                return false;
+            };
+            // A bound on each wait, in case a SIGCHLD came between the look and the wait.
+            wait(Some(left.min(Duration::from_secs(1))));
+        }
+    }
+
+    pub fn terminate(pid: u32) {
+        // SAFETY: a signal to one child of this process, not yet reaped.
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+    }
+
+    /// sd_notify(3), by hand: one datagram to `$NOTIFY_SOCKET`, when there is one. Nothing if not.
+    pub fn notify(state: &str) {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::net::UnixDatagram;
+        let Some(path) = std::env::var_os("NOTIFY_SOCKET") else {
+            return;
+        };
+        let Ok(socket) = UnixDatagram::unbound() else {
+            return;
+        };
+        let bytes = path.as_bytes();
+        if let Some(name) = bytes.strip_prefix(b"@") {
+            #[cfg(target_os = "linux")]
+            {
+                use std::os::linux::net::SocketAddrExt;
+                if let Ok(address) = std::os::unix::net::SocketAddr::from_abstract_name(name) {
+                    let _ = socket.send_to_addr(state.as_bytes(), &address);
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            let _ = name;
+        } else {
+            let _ = socket.send_to(state.as_bytes(), &path);
         }
     }
 }
@@ -1607,6 +1990,21 @@ mod platform {
                     Ok(())
                 });
             }
+        } else if super::service::on() {
+            // `--foreground`: in the launcher's session, as `--attached`, but each its own process
+            // group, so a terminal's Ctrl-C reaches the launcher alone, which stops them in order,
+            // and a group kill takes Python's children (MARS) with it. Only the launcher talks to
+            // the service manager.
+            command.env_remove("NOTIFY_SOCKET");
+            // SAFETY: `setpgid` is async-signal-safe, and nothing else runs between fork and exec.
+            unsafe {
+                command.pre_exec(|| {
+                    if libc::setpgid(0, 0) == -1 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
         }
     }
 
@@ -1730,6 +2128,56 @@ mod tests {
                 port: 8871
             })
         );
+    }
+
+    #[test]
+    fn foreground_is_a_flag_and_log_pipe_may_echo() {
+        let Ok(Asked::Launch(given)) = parse(&args(&format!("{ROOT}/b --port 8871 --foreground")))
+        else {
+            panic!("--foreground was refused");
+        };
+        assert!(given.foreground && !given.attached);
+        assert_eq!(
+            parse(&args("log-pipe /l")),
+            Ok(Asked::LogPipe(PathBuf::from("/l"), false))
+        );
+        assert_eq!(
+            parse(&args("log-pipe /l --echo")),
+            Ok(Asked::LogPipe(PathBuf::from("/l"), true))
+        );
+        // Anything else after log-pipe is a launch, and refused as one.
+        assert!(parse(&args("log-pipe /l --other")).is_err());
+    }
+
+    #[test]
+    fn foreground_refuses_attached_and_only() {
+        let both = Given {
+            foreground: true,
+            attached: true,
+            ..Given::default()
+        };
+        assert!(launch_both(both).unwrap_err().0.contains("not both"));
+        let only = Given {
+            foreground: true,
+            run_dir: Some(format!("{ROOT}/run")),
+            ..Given::default()
+        };
+        assert!(
+            launch_one(only, Only::Front)
+                .unwrap_err()
+                .0
+                .contains("--foreground starts both")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn foreground_is_refused_on_windows() {
+        let given = Given {
+            foreground: true,
+            ..Given::default()
+        };
+        assert!(launch_both(given).unwrap_err().0.contains("POSIX"));
     }
 
     #[test]
