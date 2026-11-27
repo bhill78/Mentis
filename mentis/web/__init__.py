@@ -7565,7 +7565,14 @@ class _Handler(BaseHTTPRequestHandler):
         if self.headers.get(CAPABILITY_HEADER):
             return False
         from mentis.operational.detached import report_path
-        if path in OWNER_AUTH_EXEMPT_POST or report_path(path):
+        from mentis.worker import SESSION_ROUTE
+        if path == SESSION_ROUTE and self.exposed is not None:
+            # AN EXPOSED SERVER HANDS OUT NO STANDING AGENT GRANT TO ANY CALLER (server
+            # readiness): a manual-session grant reads the Brain through /api/worker, which
+            # would pass round the read gate. A hand-started session there sends the owner's
+            # bearer token (MENTIS_OWNER_TOKEN; `worker._session_post`). Fall through.
+            pass
+        elif path in OWNER_AUTH_EXEMPT_POST or report_path(path):
             # A detached report has its own operation-bound, one-time token.
             # This does not admit a worker grant outside /api/worker.
             return False

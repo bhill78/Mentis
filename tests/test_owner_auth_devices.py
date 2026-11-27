@@ -316,6 +316,55 @@ def test_an_exposed_server_gates_every_api_read(exposed):
                 headers={"Authorization": f"Bearer {token}"})["status"] == 200
 
 
+def test_an_exposed_server_gives_a_hand_started_session_no_grant_without_the_owner(exposed):
+    """A manual-session grant reads the Brain through /api/worker: on an exposed server it is
+    the owner's to ask for (a bearer token), not any caller's."""
+    port = exposed["port"]
+    body = {"corpus": exposed["st"].path, "runtime": "claude"}
+    got = call(port, "POST", "/api/worker/session", body)
+    assert got["status"] == 401 and got["json"]["kind"] == "OwnerAuthRequired", got
+    token = call(port, "POST", owner_auth.LOGIN_ROUTE,
+                 {"passphrase": PASSPHRASE, "token": True})["json"]["token"]
+    got = call(port, "POST", "/api/worker/session", body,
+               {"Authorization": f"Bearer {token}"})
+    assert got["status"] != 401, got
+    assert call(port, "POST", "/api/worker/session/end", {"grant": "x"})["status"] != 401
+
+
+def test_a_loopback_server_still_hands_out_session_grants_as_before(server):
+    got = call(server["port"], "POST", "/api/worker/session",
+               {"corpus": server["st"].path, "runtime": "claude"})
+    assert got["status"] != 401, got
+
+
+def test_a_hand_started_session_sends_the_owners_token_when_it_has_one(monkeypatch):
+    from mentis import worker
+    seen = {}
+
+    class Answer:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return b"{}"
+
+    def fake(req, timeout):
+        seen.update(req.headers)
+        return Answer()
+
+    monkeypatch.setattr("urllib.request.urlopen", fake)
+    monkeypatch.setenv(owner_auth.TOKEN_ENV, "tok")
+    worker._session_post("http://127.0.0.1:1", worker.SESSION_ROUTE, {})
+    assert seen.get("Authorization") == "Bearer tok"
+    seen.clear()
+    monkeypatch.delenv(owner_auth.TOKEN_ENV)
+    worker._session_post("http://127.0.0.1:1", worker.SESSION_ROUTE, {})
+    assert "Authorization" not in seen
+
+
 def test_a_loopback_server_still_answers_reads_without_a_session(server):
     assert call(server["port"], "GET", "/api/conversations")["status"] == 200
 
