@@ -1,0 +1,152 @@
+"""tools/linux/mentis_linux.py: the install's layout, its checks, and update/rollback's decisions,
+without building a release or running systemd (those are exercised in the VM, evidence/lifecycle).
+POSIX only: symlinks and execute bits."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import pathlib
+import stat
+import sys
+
+import pytest
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the Linux install's layout")
+
+REPO = pathlib.Path(__file__).resolve().parent.parent
+spec = importlib.util.spec_from_file_location("mentis_linux", REPO / "tools" / "linux" / "mentis_linux.py")
+ml = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ml)
+
+
+def fake_release(root: ml.Root, rid: str, schema: int = 2) -> pathlib.Path:
+    top = root.release(rid)
+    (top / "bin").mkdir(parents=True)
+    (top / "code").mkdir()
+    exe = top / "bin" / "mentis-launch"
+    exe.write_text("#!/bin/sh\n")
+    exe.chmod(0o755)
+    (top / "code" / "x.py").write_text("x = 1\n")
+    doc = {"format": 1, "id": rid, "platform": "linux-x86_64", "description": "d",
+           "migration": {"schema_target": schema, "min_reader_after": schema},
+           "files": ml.shared.tree_files(top)}
+    ml.shared.write_json(top / "RELEASE.json", doc)
+    ml.make_readonly(top)
+    return top
+
+
+def test_point_is_two_symlinks_and_current_names_a_release(tmp_path):
+    root = ml.Root(str(tmp_path))
+    fake_release(root, "r1")
+    fake_release(root, "r2")
+    assert root.current() is None
+    root.point("r1", None)
+    assert root.current() == "r1" and root.previous() is None
+    root.point("r2", "r1")
+    assert (root.current(), root.previous()) == ("r2", "r1")
+    # Relative, so the install can be moved; and resolving it gives the release itself.
+    assert os.readlink(root.current_link) == "releases/r2"
+    assert root.current_link.resolve() == root.release("r2").resolve()
+    assert not list(tmp_path.glob(".current.*")), "no temporary link left"
+
+
+def test_verify_finds_a_changed_an_added_and_a_missing_file(tmp_path):
+    root = ml.Root(str(tmp_path))
+    top = fake_release(root, "r1")
+    assert ml.verify(root, "r1") == []
+    x = top / "code" / "x.py"
+    x.chmod(0o644)
+    x.write_text("x = 2\n")
+    (top / "code" / "y.py").write_text("")
+    (top / "bin" / "mentis-launch").unlink()
+    problems = ml.verify(root, "r1")
+    assert "code/x.py is changed" in problems
+    assert "code/y.py was added" in problems
+    assert "bin/mentis-launch is missing" in problems
+
+
+def test_readonly_keeps_execute_bits(tmp_path):
+    root = ml.Root(str(tmp_path))
+    top = fake_release(root, "r1")
+    mode = stat.S_IMODE((top / "bin" / "mentis-launch").stat().st_mode)
+    assert mode & stat.S_IXUSR and not mode & (stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH)
+
+
+def test_release_ids_are_names_not_paths(tmp_path):
+    root = ml.Root(str(tmp_path))
+    for bad in ("", "../x", ".staging-1", "a/b"):
+        with pytest.raises(ml.Refused):
+            root.release(bad)
+
+
+def test_service_install_writes_a_private_env_file_and_the_unit(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    called = []
+    monkeypatch.setattr(ml, "systemctl", lambda *a, **k: called.append(a))
+    root = ml.Root(str(tmp_path / "install"))
+    brain = tmp_path / "data" / "brain"
+    a = type("A", (), dict(instance="lab", brain=str(brain), port=8790, private_port=None,
+                           workspace=None, run_dir=None, env=["MARS_DATA_DIR=/m"], enable=True))
+    ml.service_install(root, a)
+    env = tmp_path / "config" / "mentis" / "lab.env"
+    assert stat.S_IMODE(env.stat().st_mode) == 0o600
+    values = ml.instance_env("lab")
+    assert values["MENTIS_PRIVATE_PORT"] == "18790"
+    assert values["MENTIS_RUN_DIR"] == str(tmp_path / "state" / "mentis" / "lab" / "run")
+    assert values["MARS_DATA_DIR"] == "/m"
+    unit = tmp_path / "config" / "systemd" / "user" / "mentis@.service"
+    assert "--foreground" in unit.read_text()
+    assert called == [("daemon-reload",), ("enable", "mentis@lab.service")]
+
+
+def test_service_install_refuses_a_run_directory_in_the_brain(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setattr(ml, "systemctl", lambda *a, **k: None)
+    brain = tmp_path / "brain"
+    a = type("A", (), dict(instance="lab", brain=str(brain), port=8790, private_port=None,
+                           workspace=str(tmp_path / "ws"), run_dir=str(brain / "run"), env=None,
+                           enable=False))
+    with pytest.raises(ml.Refused, match="never be in the Brain"):
+        ml.service_install(ml.Root(str(tmp_path / "i")), a)
+
+
+def test_held_runs_counts_only_open_runs_held_here(monkeypatch):
+    body = {"open": [{"held_here": True, "state": "running"},
+                     {"held_here": True, "state": "runtime-ended"},
+                     {"held_here": False, "state": "running"}]}
+    monkeypatch.setattr(ml, "_get", lambda url, timeout=10: (200, json.dumps(body).encode()))
+    assert len(ml.held_runs("http://x")) == 1
+    monkeypatch.setattr(ml, "_get", lambda url, timeout=10: (0, b"refused"))
+    assert ml.held_runs("http://x") is None, "a stopped server holds nothing"
+    monkeypatch.setattr(ml, "_get", lambda url, timeout=10: (200, b'{"why_not": "busy"}'))
+    with pytest.raises(ml.Refused):
+        ml.held_runs("http://x")
+
+
+@pytest.mark.parametrize("status,ok", [("open", True), ("open-with-warning", True),
+                                       ("needs-newer-mentis", False), ("needs-migrate", False)])
+def test_a_rollback_target_must_open_the_brain_as_it_is(monkeypatch, status, ok):
+    monkeypatch.setattr(ml, "migrate_plan",
+                        lambda root, rid, brain: {"exit": 0, "doc": {"status": status}, "words": ""})
+    assert ml.can_read(None, "r", "/b")[0] is ok
+
+
+def test_healthy_means_the_new_release_answers(monkeypatch):
+    doc = {"release": {"release": "r2"}}
+    monkeypatch.setattr(ml, "_get", lambda url, timeout=10: (200, json.dumps(doc).encode()))
+    assert ml.healthy("http://x", "r2") is None
+    assert "not r3" in ml.healthy("http://x", "r3")
+    monkeypatch.setattr(ml, "_get", lambda url, timeout=10: (503, b""))
+    assert "503" in ml.healthy("http://x", "r2")
+
+
+def test_the_unit_runs_the_launcher_in_the_foreground_and_never_restarts_a_refusal():
+    unit = (REPO / "packaging" / "linux" / "mentis@.service").read_text()
+    for line in ("Type=notify", "NotifyAccess=main", "KillMode=mixed",
+                 "RestartPreventExitStatus=3", "StartLimitBurst=3",
+                 "EnvironmentFile=%h/.config/mentis/%i.env", "LimitNOFILE=65536"):
+        assert line in unit, line
+    assert "--foreground" in unit and "readlink -f" in unit

@@ -1,0 +1,66 @@
+# Mentis as a systemd USER service, one instance per Brain: `mentis@<instance>.service`.
+#
+#   install:  packaging/linux/mentis_linux.py service-install --instance <name> ...
+#             (or copy this file to ~/.config/systemd/user/ and write the env file by hand)
+#   start:    systemctl --user start mentis@<name>      (returns once both processes answer)
+#   stop:     systemctl --user stop mentis@<name>       (front drains, then Python closes the Brain)
+#   logs:     journalctl --user -u mentis@<name>
+#   at boot:  loginctl enable-linger <user>; systemctl --user enable mentis@<name>
+#
+# Why a user unit: Mentis is one person's server. Its Brain, its run directory (whose
+# launch.json holds the boot secret, `docs/rust/contracts/launcher.md`, "The secret") and the
+# agent runtimes' logins are that user's, and nothing in it needs root. A system unit is the
+# same file with `User=` and `WantedBy=multi-user.target`; see docs/linux-server.md.
+#
+# The launcher runs in `--foreground`: it is this unit's main process, tells systemd when both
+# processes answer (Type=notify), stops them in order on SIGTERM, and exits when either exits.
+# It restarts nothing itself. Whether systemd restarts the unit is `Restart=` below, which is
+# the OWNER'S decision (AGENTS.md: nothing restarts Python by itself); it is bounded by the start
+# limit, and a refusal (exit 3: port in use, Brain served elsewhere, damaged release) is never
+# restarted.
+
+[Unit]
+Description=Mentis server (%i)
+Documentation=man:systemd.service(5)
+# Mentis's own words: docs/linux-server.md, in the release's code/.
+# Each attempt is bounded: at most 3 starts in 10 minutes, then the unit stays failed.
+StartLimitIntervalSec=600
+StartLimitBurst=3
+
+[Service]
+Type=notify
+NotifyAccess=main
+EnvironmentFile=%h/.config/mentis/%i.env
+# MENTIS_ROOT/current is resolved ONCE, here, so a release switched while this runs is not half
+# used: every path the launcher is given, and so records in launch.json, is the real release.
+# A crashed earlier launch that left processes on record is stopped first (`recover` is a no-op
+# when nothing is left; it refuses, and so fails the start, while another launcher is starting).
+ExecStartPre=/bin/sh -c 'r=$$(readlink -f "$$MENTIS_ROOT/current") && exec "$$r/bin/mentis-launch" recover --run-dir "$$MENTIS_RUN_DIR"'
+ExecStart=/bin/sh -c 'r=$$(readlink -f "$$MENTIS_ROOT/current") || exit 3; \
+  export MENTIS_MARS_COMMAND="$${MENTIS_MARS_COMMAND:-$$r/bin/mars stdio}"; \
+  exec "$$r/bin/mentis-launch" "$$MENTIS_BRAIN" --foreground \
+    --host "$${MENTIS_HOST:-127.0.0.1}" --port "$$MENTIS_PORT" \
+    --private-port "$${MENTIS_PRIVATE_PORT:-$$(($$MENTIS_PORT + 10000))}" \
+    --workspace "$$MENTIS_WORKSPACE" \
+    --python "$${MENTIS_PYTHON:-$$r/runtime/bin/python}" --code "$$r/code" \
+    --front "$$r/bin/mentis-server" --dist "$$r/code/apps/fluid-web/dist" \
+    --route-table "$$r/route-table.json" --run-dir "$$MENTIS_RUN_DIR"'
+# SIGTERM to the launcher alone; it drains the front (up to 35 s), then gives Python up to 30 s
+# to close the Brain. Whatever is left in the cgroup after it exits (an agent a run started) is
+# then SIGKILLed by systemd, so nothing survives a stop.
+KillMode=mixed
+TimeoutStartSec=300
+TimeoutStopSec=100
+Restart=on-failure
+RestartSec=5
+RestartPreventExitStatus=3
+# Debian's default soft limit is 1024 open files. Python holds the Brain's SQLite files (and
+# their -wal/-shm) per open connection, every client socket, MARS's pipes and stored files it
+# reads; Windows has no such default, so this is a Linux-only requirement. Set it explicitly.
+LimitNOFILE=65536
+UMask=0077
+NoNewPrivileges=yes
+SyslogIdentifier=mentis-%i
+
+[Install]
+WantedBy=default.target
