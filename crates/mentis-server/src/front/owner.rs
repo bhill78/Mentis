@@ -1,0 +1,442 @@
+//! The owner's session, as the front checks it on an EXPOSED server (server readiness).
+//!
+//! A server is exposed when its public address is not loopback or `MENTIS_PUBLIC_ORIGIN` names the
+//! origin browsers reach it at (`mentis.owner_auth.exposure`). Then every API read needs a live
+//! owner session, as every write already does in Python. The front answers most reads itself, so
+//! it is the front that asks: it reads the same credential file Python keeps
+//! (`MENTIS_OWNER_AUTH_FILE`, else `<brain>.owner-auth.json`), and admits a request whose cookie
+//! or bearer token is one of that file's live sessions. It never writes the file. Trusted-local
+//! mode admits nothing here, and an exposed front refuses to start in it.
+//!
+//! A loopback front with no public origin has no gate at all: what it does is unchanged.
+
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+use super::head::Head;
+
+/// `mentis.owner_auth.CREDENTIAL_ENV`.
+pub const CREDENTIAL_ENV: &str = "MENTIS_OWNER_AUTH_FILE";
+/// `mentis.owner_auth.PUBLIC_ORIGIN_ENV`.
+pub const PUBLIC_ORIGIN_ENV: &str = "MENTIS_PUBLIC_ORIGIN";
+/// `mentis.owner_auth.SUFFIX`.
+const SUFFIX: &str = ".owner-auth.json";
+/// `mentis.owner_auth.COOKIE_PREFIX`.
+const COOKIE_PREFIX: &str = "mentis_owner_";
+/// `mentis.web.OWNER_READ_EXEMPT_GET`: no record content, and needed before a login.
+const READ_EXEMPT: &[&str] = &["/api/server", "/api/owner/session"];
+
+/// `owner_auth.public_origin`: `scheme://host[:port]`, lower-cased, default port dropped. `Ok(None)`
+/// when unset or blank; an error, in words, for anything that is not an origin.
+pub fn public_origin(raw: Option<&str>) -> Result<Option<String>, String> {
+    let Some(raw) = raw.map(str::trim).filter(|raw| !raw.is_empty()) else {
+        return Ok(None);
+    };
+    let refused = || {
+        format!(
+            "{PUBLIC_ORIGIN_ENV}={raw:?} is not an origin (scheme://host[:port], http or https)"
+        )
+    };
+    let lower = raw.trim_end_matches('/').to_ascii_lowercase();
+    let (scheme, authority) = lower.split_once("://").ok_or_else(refused)?;
+    let default = match scheme {
+        "http" => 80,
+        "https" => 443,
+        _ => return Err(refused()),
+    };
+    if authority.is_empty() || authority.contains(['/', '?', '#', '@']) {
+        return Err(refused());
+    }
+    let (host, port) = split_authority(authority).ok_or_else(refused)?;
+    if host.is_empty() {
+        return Err(refused());
+    }
+    Ok(Some(match port {
+        Some(port) if port != default => format!("{scheme}://{host}:{port}"),
+        _ => format!("{scheme}://{host}"),
+    }))
+}
+
+/// `host` (brackets kept for IPv6) and its port, if one is given and is a port.
+fn split_authority(authority: &str) -> Option<(&str, Option<u16>)> {
+    if authority.starts_with('[') {
+        let end = authority.find(']')?;
+        let (host, rest) = authority.split_at(end + 1);
+        return match rest.strip_prefix(':') {
+            None if rest.is_empty() => Some((host, None)),
+            Some(port) => Some((host, Some(port.parse().ok()?))),
+            None => None,
+        };
+    }
+    match authority.split_once(':') {
+        Some((host, port)) => Some((host, Some(port.parse().ok()?))),
+        None => Some((authority, None)),
+    }
+}
+
+/// The host name of a public origin, as the Host check admits it (no port, no brackets).
+pub fn origin_host(origin: &str) -> Option<String> {
+    let (_, authority) = origin.split_once("://")?;
+    let (host, _) = split_authority(authority)?;
+    Some(
+        host.trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_owned(),
+    )
+}
+
+/// `owner_auth.is_loopback`.
+pub fn is_loopback(host: &str) -> bool {
+    let value = host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    if value == "localhost" || value.ends_with(".localhost") {
+        return true;
+    }
+    let value = value.split('%').next().unwrap_or("");
+    value
+        .parse::<IpAddr>()
+        .is_ok_and(|ip| ip.to_canonical().is_loopback())
+}
+
+/// `owner_auth.exposure`: why this front counts as reached over a network, or `None`.
+pub fn exposure(bind_host: &str, public_origin: Option<&str>) -> Option<String> {
+    if let Some(origin) = public_origin {
+        return Some(format!("{PUBLIC_ORIGIN_ENV}={origin}"));
+    }
+    (!is_loopback(bind_host)).then(|| format!("bound to {bind_host}"))
+}
+
+/// `owner_auth.credential_path`.
+pub fn credential_path(brain: &Path, named: Option<&str>) -> PathBuf {
+    if let Some(named) = named.filter(|named| !named.is_empty()) {
+        let named = PathBuf::from(named);
+        return std::fs::canonicalize(&named).unwrap_or(named);
+    }
+    let brain = std::fs::canonicalize(brain).unwrap_or_else(|_| brain.to_path_buf());
+    let name = brain
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    brain
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join(format!("{name}{SUFFIX}"))
+}
+
+/// Whether a read is one an exposed server gates: an API read, not the two that must stay open.
+pub fn read_gated(method: &str, path: &str) -> bool {
+    matches!(method, "GET" | "HEAD")
+        && (path.starts_with("/api/") || path.starts_with("/fluid/api/"))
+        && !READ_EXEMPT.contains(&path)
+}
+
+/// What the front needs of the credential file.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Parsed {
+    cookie: String,
+    trusted_local: bool,
+    /// `(sha256 hex, expires)` of every session the file holds.
+    sessions: Vec<(String, f64)>,
+}
+
+/// `Credential.data`'s validity rule, and what follows from it.
+fn parse(text: &str) -> Option<Parsed> {
+    let Ok(Value::Object(data)) = serde_json::from_str::<Value>(text) else {
+        return None;
+    };
+    let has_passphrase = data.get("passphrase").is_some_and(Value::is_object);
+    let trusted = data.get("mode").and_then(Value::as_str) == Some("trusted-local");
+    if data.get("format").and_then(Value::as_i64) != Some(1) || !(has_passphrase || trusted) {
+        return None;
+    }
+    let install = data
+        .get("install")
+        .and_then(Value::as_str)
+        .filter(|install| !install.is_empty())
+        .unwrap_or("none");
+    let sessions = data
+        .get("sessions")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    Some((
+                        row.get("sha256")?.as_str()?.to_owned(),
+                        row.get("expires")?.as_f64()?,
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(Parsed {
+        cookie: format!("{COOKIE_PREFIX}{install}"),
+        trusted_local: trusted && !has_passphrase,
+        sessions,
+    })
+}
+
+/// `owner_auth.presented_token`: a bearer token, else this installation's cookie.
+fn presented<'h>(head: &'h Head, cookie: &str) -> Option<&'h str> {
+    if let Some(auth) = head.get("Authorization")
+        && auth.len() >= 7
+        && auth.is_char_boundary(7)
+        && auth[..7].eq_ignore_ascii_case("bearer ")
+    {
+        return Some(auth[7..].trim()).filter(|token| !token.is_empty());
+    }
+    head.headers
+        .iter()
+        .filter(|header| header.name.eq_ignore_ascii_case("Cookie"))
+        .flat_map(|header| header.value.split(';'))
+        .find_map(|part| {
+            let (name, value) = part.trim().split_once('=')?;
+            (name == cookie && !value.is_empty()).then(|| value.trim().trim_matches('"'))
+        })
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Every byte compared, whatever differs first.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0, |differ, (x, y)| differ | (x ^ y)) == 0
+}
+
+type Stamp = (SystemTime, u64);
+
+/// The gate an exposed front holds: the credential file, re-read when it changes.
+pub struct OwnerGate {
+    file: PathBuf,
+    /// Why this front is exposed, for its log and its refusals.
+    pub why: String,
+    cache: Mutex<Option<(Stamp, Option<Parsed>)>>,
+}
+
+impl OwnerGate {
+    pub fn new(file: PathBuf, why: String) -> Self {
+        Self {
+            file,
+            why,
+            cache: Mutex::new(None),
+        }
+    }
+
+    pub fn file(&self) -> &Path {
+        &self.file
+    }
+
+    /// The file as it is now, read again only when its time or size has changed.
+    fn current(&self) -> Option<Parsed> {
+        let stamp = std::fs::metadata(&self.file)
+            .ok()
+            .map(|meta| (meta.modified().unwrap_or(UNIX_EPOCH), meta.len()))?;
+        let mut cache = self
+            .cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((seen, parsed)) = cache.as_ref()
+            && *seen == stamp
+        {
+            return parsed.clone();
+        }
+        let parsed = std::fs::read_to_string(&self.file)
+            .ok()
+            .and_then(|text| parse(&text));
+        *cache = Some((stamp, parsed.clone()));
+        parsed
+    }
+
+    /// Whether the credential is in trusted-local mode, which an exposed front refuses.
+    pub fn trusted_local(&self) -> bool {
+        self.current().is_some_and(|parsed| parsed.trusted_local)
+    }
+
+    /// Whether this request presents a live owner session. Trusted-local admits nothing.
+    pub fn admits(&self, head: &Head) -> bool {
+        let Some(parsed) = self.current() else {
+            return false;
+        };
+        if parsed.trusted_local {
+            return false;
+        }
+        let Some(token) = presented(head, &parsed.cookie).filter(|token| token.len() <= 512) else {
+            return false;
+        };
+        let want = hex(Sha256::digest(token.as_bytes()).as_slice());
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0.0, |since| since.as_secs_f64());
+        let mut found = false;
+        for (digest, expires) in &parsed.sessions {
+            found |= same(want.as_bytes(), digest.as_bytes()) && *expires > now;
+        }
+        found
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::front::head;
+
+    fn head_with(lines: &str) -> Head {
+        head::parse(format!("GET /api/conversations HTTP/1.1\r\n{lines}\r\n").into_bytes())
+    }
+
+    fn token_digest(token: &str) -> String {
+        hex(Sha256::digest(token.as_bytes()).as_slice())
+    }
+
+    fn file(dir: &str, body: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("mentis-owner-{}-{dir}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("c.owner-auth.json");
+        std::fs::write(&path, body).unwrap();
+        path
+    }
+
+    fn credential(sessions: &[(&str, f64)]) -> String {
+        let rows: Vec<Value> = sessions
+            .iter()
+            .map(|(token, expires)| {
+                serde_json::json!({"sha256": token_digest(token), "kind": "cookie",
+                                   "expires": expires})
+            })
+            .collect();
+        serde_json::json!({"format": 1, "install": "abc", "sessions": rows,
+                           "passphrase": {"scheme": "scrypt"}})
+        .to_string()
+    }
+
+    const LATER: f64 = 4_000_000_000.0;
+
+    #[test]
+    fn origins_parse_as_python_parses_them() {
+        let ok = |raw: &str| public_origin(Some(raw)).unwrap().unwrap();
+        assert_eq!(
+            ok("https://Mentis.Example.ts.net/"),
+            "https://mentis.example.ts.net"
+        );
+        assert_eq!(ok("https://mentis.lan:443"), "https://mentis.lan");
+        assert_eq!(ok("https://mentis.lan:8443"), "https://mentis.lan:8443");
+        assert_eq!(ok("http://[::1]:8800"), "http://[::1]:8800");
+        assert_eq!(public_origin(None).unwrap(), None);
+        assert_eq!(public_origin(Some("  ")).unwrap(), None);
+        for bad in [
+            "mentis.lan",
+            "ftp://x",
+            "https://x/path",
+            "https://u@x",
+            "https://x?q=1",
+            "https://x:99999",
+            "https://",
+        ] {
+            assert!(public_origin(Some(bad)).is_err(), "{bad}");
+        }
+        assert_eq!(
+            origin_host("https://mentis.lan:8443").as_deref(),
+            Some("mentis.lan")
+        );
+        assert_eq!(origin_host("http://[::1]:8800").as_deref(), Some("::1"));
+    }
+
+    #[test]
+    fn exposure_is_a_network_bind_or_a_public_origin() {
+        for host in ["127.0.0.1", "localhost", "::1", "[::1]", "127.0.0.2"] {
+            assert_eq!(exposure(host, None), None, "{host}");
+        }
+        for host in [
+            "0.0.0.0",
+            "::",
+            "192.168.1.20",
+            "100.101.102.103",
+            "mentis.lan",
+        ] {
+            assert!(exposure(host, None).is_some(), "{host}");
+        }
+        assert!(exposure("127.0.0.1", Some("https://m.ts.net")).is_some());
+    }
+
+    #[test]
+    fn only_api_reads_are_gated_and_not_the_two_a_login_needs() {
+        assert!(read_gated("GET", "/api/conversations"));
+        assert!(read_gated("HEAD", "/fluid/api/posts"));
+        assert!(read_gated("GET", "/api/pulse"));
+        assert!(!read_gated("GET", "/api/server"));
+        assert!(!read_gated("GET", "/api/owner/session"));
+        assert!(!read_gated("GET", "/owner/login"));
+        assert!(!read_gated("GET", "/assets/app.js"));
+        assert!(!read_gated("POST", "/api/conversations"));
+    }
+
+    #[test]
+    fn a_live_session_by_cookie_or_bearer_is_admitted_and_nothing_else() {
+        let path = file(
+            "admit",
+            &credential(&[("live-token", LATER), ("old-token", 1.0)]),
+        );
+        let gate = OwnerGate::new(path, "test".into());
+        assert!(gate.admits(&head_with("Cookie: x=1; mentis_owner_abc=live-token\r\n")));
+        assert!(gate.admits(&head_with(
+            "Cookie: x=1\r\nCookie: mentis_owner_abc=live-token\r\n"
+        )));
+        assert!(gate.admits(&head_with("Authorization: Bearer live-token\r\n")));
+        assert!(gate.admits(&head_with("authorization: bearer live-token\r\n")));
+        assert!(!gate.admits(&head_with("")));
+        assert!(!gate.admits(&head_with("Cookie: mentis_owner_abc=old-token\r\n")));
+        assert!(!gate.admits(&head_with("Cookie: mentis_owner_other=live-token\r\n")));
+        assert!(!gate.admits(&head_with("Cookie: mentis_owner_abc=nope\r\n")));
+        assert!(!gate.admits(&head_with("Authorization: Bearer \r\n")));
+        assert!(!gate.admits(&head_with("X-Mentis-Worker: live-token\r\n")));
+    }
+
+    #[test]
+    fn a_change_to_the_file_is_seen_and_a_revoked_session_is_refused() {
+        let path = file("change", &credential(&[("a", LATER), ("b", LATER)]));
+        let gate = OwnerGate::new(path.clone(), "test".into());
+        let a = head_with("Cookie: mentis_owner_abc=a\r\n");
+        let b = head_with("Cookie: mentis_owner_abc=b\r\n");
+        assert!(gate.admits(&a) && gate.admits(&b));
+        std::fs::write(&path, credential(&[("b", LATER)])).unwrap();
+        assert!(!gate.admits(&a));
+        assert!(gate.admits(&b));
+        std::fs::remove_file(&path).unwrap();
+        assert!(!gate.admits(&b));
+    }
+
+    #[test]
+    fn trusted_local_admits_nothing_and_says_so() {
+        let path = file(
+            "trusted",
+            r#"{"format": 1, "install": "abc", "mode": "trusted-local", "sessions": []}"#,
+        );
+        let gate = OwnerGate::new(path.clone(), "test".into());
+        assert!(gate.trusted_local());
+        assert!(!gate.admits(&head_with("")));
+        std::fs::write(&path, r#"{"format": 1, "mode": "TRUSTED-LOCAL"}"#).unwrap();
+        assert!(!gate.trusted_local());
+    }
+
+    #[test]
+    fn the_credential_sits_beside_the_brain_unless_named() {
+        let dir = std::env::temp_dir().join(format!("mentis-owner-{}-path", std::process::id()));
+        let brain = dir.join("brain");
+        std::fs::create_dir_all(&brain).unwrap();
+        let found = credential_path(&brain, None);
+        assert_eq!(found.file_name().unwrap(), "brain.owner-auth.json");
+        assert_eq!(
+            credential_path(&brain, Some("/elsewhere/c.json")),
+            PathBuf::from("/elsewhere/c.json")
+        );
+    }
+}

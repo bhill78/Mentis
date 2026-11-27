@@ -330,6 +330,23 @@ pub fn refused_host(host: Option<&str>, body_unread: bool) -> Written {
     )
 }
 
+/// `owner_auth.required_answer(True, ...)`: an exposed front's API read without an owner session.
+pub fn owner_required(body_unread: bool) -> Written {
+    send_json(
+        401,
+        &json_object(&[
+            (
+                "error",
+                "this is an owner operation: log in as the owner (a local process or shell is not the owner)",
+            ),
+            ("kind", "OwnerAuthRequired"),
+            ("login", "/owner/login"),
+        ]),
+        body_unread,
+        true,
+    )
+}
+
 /// `_missing_client`.
 pub fn missing_client(body_unread: bool) -> Written {
     send_json(

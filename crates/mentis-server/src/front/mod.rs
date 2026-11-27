@@ -17,6 +17,7 @@ pub mod grants;
 pub mod head;
 pub mod held;
 pub mod latency;
+pub mod owner;
 mod probe;
 pub mod snapshot;
 pub mod tail;
@@ -41,6 +42,7 @@ use checks::AllowedHosts;
 use flights::Flights;
 use grants::Mirror;
 use latency::Latency;
+use owner::OwnerGate;
 use snapshot::Snapshots;
 
 /// What the front is started with, by `contracts/launcher.md`'s step 4.
@@ -56,6 +58,9 @@ pub struct Config {
     pub secret: String,
     /// [`DRAIN_LIMIT`], but for tests that need a stop to end within them.
     pub drain_limit: Duration,
+    /// `MENTIS_PUBLIC_ORIGIN`, checked: the origin browsers reach this server at, which makes it
+    /// exposed (`owner.rs`). `None` for a server reached on loopback only.
+    pub public_origin: Option<String>,
 }
 
 /// The words for a command line that isn't one.
@@ -99,6 +104,8 @@ impl Config {
         let secret = secret
             .filter(|secret| !secret.is_empty())
             .ok_or_else(|| needs("MENTIS_BOOT_SECRET"))?;
+        let public_origin =
+            owner::public_origin(std::env::var(owner::PUBLIC_ORIGIN_ENV).ok().as_deref())?;
         Ok(Config {
             brain: brain.ok_or_else(|| needs("A Brain"))?,
             host: host.unwrap_or_else(|| Ipv4Addr::LOCALHOST.to_string()),
@@ -108,6 +115,7 @@ impl Config {
             route_table,
             secret,
             drain_limit: DRAIN_LIMIT,
+            public_origin,
         })
     }
 }
@@ -154,6 +162,8 @@ pub struct Shared {
     upstream: SocketAddr,
     secret: String,
     allowed_hosts: AllowedHosts,
+    /// Present only on an exposed front: every API read then needs an owner session.
+    owner: Option<OwnerGate>,
     latency: Latency,
     /// The one activation that may hold a page or an artifact: taken, never waited for.
     activating: Semaphore,
@@ -272,6 +282,24 @@ pub async fn start(config: Config) -> Result<Running, Refused> {
 pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result<Running, Refused> {
     let table = LiveRouteTable::start(config.route_table.as_deref(), HANDLERS)
         .map_err(|why| Refused(why.to_string()))?;
+    // A FRONT REACHED OVER A NETWORK NEVER TRUSTS ITS "LOCAL" OWNER, and gates every API read.
+    let owner = owner::exposure(&config.host, config.public_origin.as_deref()).map(|why| {
+        let named = std::env::var(owner::CREDENTIAL_ENV).ok();
+        OwnerGate::new(owner::credential_path(&config.brain, named.as_deref()), why)
+    });
+    if let Some(gate) = &owner
+        && gate.trusted_local()
+    {
+        return Err(Refused(format!(
+            "this server is reached over a network ({}) and its owner credential ({}) is in trusted-local mode, which would make every caller the owner: set a passphrase with `python -m mentis.owner_auth set`, or serve on 127.0.0.1 only",
+            gate.why,
+            gate.file().display()
+        )));
+    }
+    let mut allowed_hosts = AllowedHosts::from_env();
+    if let Some(host) = config.public_origin.as_deref().and_then(owner::origin_host) {
+        allowed_hosts.add(&host);
+    }
     let listener = TcpListener::bind((config.host.as_str(), config.port))
         .await
         .map_err(|error| {
@@ -306,7 +334,8 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         flights: Arc::new(Flights::new(config.upstream)),
         upstream: config.upstream,
         secret: config.secret,
-        allowed_hosts: AllowedHosts::from_env(),
+        allowed_hosts,
+        owner,
         latency: Latency::default(),
         activating: Semaphore::new(1),
         stop_requested,
@@ -321,6 +350,13 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         "answering on {address}, forwarding to {}",
         shared.upstream
     ));
+    if let Some(gate) = &shared.owner {
+        say(&format!(
+            "reached over a network ({}): every API read needs an owner session ({})",
+            gate.why,
+            gate.file().display()
+        ));
+    }
     Ok(Running {
         address,
         shared,
