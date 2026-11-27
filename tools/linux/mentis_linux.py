@@ -469,14 +469,17 @@ def move(root: Root, a, rid: str, *, migrate: bool) -> int:
     systemctl("stop", unit)
     wait_closed(brain)
     say("backing the Brain up with the current release")
+    # `--dest` is the backup itself, and a backup never writes over anything: one per move.
+    dest = root.root / "backups" / f"{time.strftime('%Y%m%d-%H%M%S')}-before-{rid}"
+    dest.parent.mkdir(parents=True, exist_ok=True)
     backup = [root.python(old), "-m", "mentis.brain", "backup", brain,
-              "--dest", str(root.root / "backups")] + (["--portable"] if a.full_backup else [])
+              "--dest", str(dest)] + (["--portable"] if a.full_backup else [])
     got = run(backup, cwd=root.release(old) / "code", check=False, timeout=7200)
     if got.returncode != 0:
         systemctl("start", unit, check=False)
         raise Failed(f"the backup failed, so nothing was switched; {unit} was started again on "
                      f"{old}:\n{(got.stderr or got.stdout)[-1500:]}")
-    say(got.stdout.strip()[-600:])
+    say(f"backup: {dest}")
     migrated = False
     if migrate:
         plan = migrate_plan(root, rid, brain)
@@ -507,7 +510,7 @@ def move(root: Root, a, rid: str, *, migrate: bool) -> int:
     systemctl("stop", unit, check=False)
     if migrated and not can_read(root, old, brain)[0]:
         raise Failed(f"{rid} migrated the Brain and isn't healthy, and {old} can't read it: "
-                     f"{unit} is stopped on {rid}. The backup is under {root.root / 'backups'}; "
+                     f"{unit} is stopped on {rid}. The backup is {dest}; "
                      f"`python -m mentis.brain restore-plan {brain} <backup>` says what restoring "
                      f"it would do. Nothing was restored")
     root.point(old, rid)

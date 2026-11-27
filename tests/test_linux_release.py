@@ -150,3 +150,70 @@ def test_the_unit_runs_the_launcher_in_the_foreground_and_never_restarts_a_refus
                  "EnvironmentFile=%h/.config/mentis/%i.env", "LimitNOFILE=65536"):
         assert line in unit, line
     assert "--foreground" in unit and "readlink -f" in unit
+
+
+class Moves:
+    """update/rollback with systemd, the Brain and the server faked: what it runs, in order."""
+
+    def __init__(self, tmp_path, monkeypatch, healthy_ids=("r1", "r2")):
+        self.calls = []
+        self.root = ml.Root(str(tmp_path / "install"))
+        for rid in ("r1", "r2"):
+            fake_release(self.root, rid)
+        self.root.point("r1", None)
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+        env = ml.env_file("lab")
+        env.parent.mkdir(parents=True)
+        env.write_text("MENTIS_BRAIN=/b\nMENTIS_PORT=8790\n")
+        serving = {"now": "r1"}
+
+        def systemctl(*args, check=True, timeout=400):
+            self.calls.append(("systemctl", *args))
+            if args[0] == "start":
+                serving["now"] = self.root.current()
+            return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})
+
+        def run(args, **kw):
+            self.calls.append(("run", *[str(x) for x in args[1:]]))
+            return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})
+
+        monkeypatch.setattr(ml, "systemctl", systemctl)
+        monkeypatch.setattr(ml, "run", run)
+        monkeypatch.setattr(ml, "held_runs", lambda base: [])
+        monkeypatch.setattr(ml, "wait_closed", lambda brain, limit=60: None)
+        monkeypatch.setattr(ml, "can_read", lambda root, rid, brain: (True, ""))
+        monkeypatch.setattr(ml, "migrate_plan", lambda root, rid, brain: {
+            "exit": 0, "doc": {"status": "open", "migrations": []}, "words": ""})
+        monkeypatch.setattr(ml, "healthy", lambda base, rid: None
+                            if rid == serving["now"] and rid in healthy_ids else "unhealthy")
+
+    def args(self):
+        return type("A", (), dict(instance="lab", full_backup=False))
+
+
+def test_update_then_rollback_each_take_their_own_backup(tmp_path, monkeypatch):
+    m = Moves(tmp_path, monkeypatch)
+    assert ml.move(m.root, m.args(), "r2", migrate=True) == 0
+    assert (m.root.current(), m.root.previous()) == ("r2", "r1")
+    assert ml.move(m.root, m.args(), "r1", migrate=False) == 0
+    assert (m.root.current(), m.root.previous()) == ("r1", "r2")
+    # Each move names a backup directory of its own: a backup never writes over one.
+    dests = [c[c.index("--dest") + 1] for c in m.calls if c[0] == "run" and "backup" in c]
+    assert len(dests) == 2 and dests[0] != dests[1]
+    assert [c[0:2] for c in m.calls if c[0] == "systemctl"] == [
+        ("systemctl", "stop"), ("systemctl", "start")] * 2
+
+
+def test_an_unhealthy_update_switches_back_and_starts_the_old_release(tmp_path, monkeypatch):
+    m = Moves(tmp_path, monkeypatch, healthy_ids=("r1",))
+    with pytest.raises(ml.Failed, match="switched back to r1, which is serving again"):
+        ml.move(m.root, m.args(), "r2", migrate=True)
+    assert m.root.current() == "r1"
+
+
+def test_a_move_is_refused_while_a_run_is_held(tmp_path, monkeypatch):
+    m = Moves(tmp_path, monkeypatch)
+    monkeypatch.setattr(ml, "held_runs", lambda base: [{"held_here": True}])
+    with pytest.raises(ml.Refused, match="still open"):
+        ml.move(m.root, m.args(), "r2", migrate=True)
+    assert m.root.current() == "r1" and not m.calls, "nothing was stopped"
