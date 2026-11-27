@@ -146,7 +146,7 @@ def test_healthy_means_the_new_release_answers(monkeypatch):
 def test_the_unit_runs_the_launcher_in_the_foreground_and_never_restarts_a_refusal():
     unit = (REPO / "packaging" / "linux" / "mentis@.service").read_text()
     for line in ("Type=notify", "NotifyAccess=main", "KillMode=mixed",
-                 "RestartPreventExitStatus=3", "StartLimitBurst=3",
+                 "RestartPreventExitStatus=3", "StartLimitBurst=5",
                  "EnvironmentFile=%h/.config/mentis/%i.env", "LimitNOFILE=65536"):
         assert line in unit, line
     assert "--foreground" in unit and "readlink -f" in unit

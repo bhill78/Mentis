@@ -50,7 +50,7 @@ systemctl --user start mentis@main      # returns once both processes answer (Ty
 | Start / stop / restart | `systemctl --user start|stop|restart mentis@main` |
 | Health | `systemctl --user is-active mentis@main`; `curl -s http://127.0.0.1:8760/api/server` |
 | Logs | `journalctl --user -u mentis@main` (also `front.log`, `python.log` in `MENTIS_RUN_DIR`) |
-| A process died | the launcher stops the other and exits 1; `Restart=on-failure` starts the unit again after 5 s, at most 3 starts in 10 min |
+| A process died | the launcher stops the other and exits 1; `Restart=on-failure` starts the unit again after 5 s, at most 5 starts in 10 min |
 | Refused (port in use, Brain served elsewhere) | exit 3, never restarted; the reason is in the journal |
 
 **Stopping** sends SIGTERM to the launcher only (`KillMode=mixed`): the front drains (up to 35 s),

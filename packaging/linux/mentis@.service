@@ -23,9 +23,10 @@
 Description=Mentis server (%i)
 Documentation=man:systemd.service(5)
 # Mentis's own words: docs/linux-server.md, in the release's code/.
-# Each attempt is bounded: at most 3 starts in 10 minutes, then the unit stays failed.
+# Bounded: at most 5 starts in 10 minutes (an owner's own start and restart count too), then
+# the unit stays failed until `systemctl --user reset-failed`.
 StartLimitIntervalSec=600
-StartLimitBurst=3
+StartLimitBurst=5
 
 [Service]
 Type=notify
