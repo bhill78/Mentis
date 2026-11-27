@@ -307,7 +307,14 @@ class Credential:
     def _write(self, data: dict) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_name(self.path.name + f".{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
+        # READABLE BY THIS USER ALONE where the OS has modes (server readiness): it holds the
+        # passphrase's hash, which another account could otherwise guess at offline. Windows
+        # keeps the folder's ACL as before (the mode only sets the read-only bit there).
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            out.write(json.dumps(data, indent=1))
+        if os.name != "nt":
+            os.chmod(tmp, 0o600)        # an old temporary file of this name kept its mode
         for attempt in range(20):
             try:
                 os.replace(tmp, self.path)

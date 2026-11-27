@@ -8486,7 +8486,11 @@ def serve(corpus_path, *, host="127.0.0.1", port=8790, demo_activity=False,
     # A SERVER REACHED OVER A NETWORK NEVER TRUSTS ITS "LOCAL" OWNER (server readiness):
     # refused here, before the Brain is opened, rather than serving every caller as the owner.
     from mentis import owner_auth as _exposure_auth
-    _Handler.exposed = _exposure_auth.exposure(host)
+    # Behind a front Python binds loopback; the front's public address is the one agents
+    # are told (`--answers-at`), so that address counts too.
+    _Handler.exposed = _exposure_auth.exposure(host) or (
+        _exposure_auth.exposure(urllib.parse.urlsplit(answers_at).hostname)
+        if answers_at else None)
     if _Handler.exposed is not None:
         _exp_cred = _exposure_auth.for_brain(os.path.abspath(corpus_path))
         if _exp_cred.trusted_local():

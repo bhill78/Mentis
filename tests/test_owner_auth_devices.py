@@ -191,6 +191,18 @@ def test_sessions_survive_a_restart_of_the_process(brain):
     assert [s["device"] for s in fresh.sessions()] == ["x"]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
+def test_the_credential_file_is_readable_by_its_user_alone(brain):
+    old = os.umask(0o002)
+    try:
+        brain["cred"].set_passphrase(PASSPHRASE)
+        assert brain["cred"].path.stat().st_mode & 0o777 == 0o600
+        brain["cred"].issue(kind="cookie")
+        assert brain["cred"].path.stat().st_mode & 0o777 == 0o600
+    finally:
+        os.umask(old)
+
+
 def test_console_lists_and_ends_one_session(brain, capsys):
     cred = brain["cred"]
     cred.set_passphrase(PASSPHRASE)
@@ -357,6 +369,20 @@ def test_a_public_origin_on_loopback_also_refuses_trusted_local(tmp_path):
                           "--host", "127.0.0.1", "--port", "1"], env=env,
                          capture_output=True, text=True, timeout=120)
     assert got.returncode == 3 and "trusted-local" in got.stderr, got
+
+
+def test_behind_a_front_on_a_network_address_python_refuses_trusted_local_too(tmp_path):
+    """Behind the Rust front Python binds loopback, but `--answers-at` is the front's public
+    address: off loopback, that is exposure as well."""
+    cred_file = tmp_path / "c.owner-auth.json"
+    owner_auth.Credential(cred_file).trust_local("test")
+    env = {**os.environ, owner_auth.CREDENTIAL_ENV: str(cred_file)}
+    env.pop(owner_auth.PUBLIC_ORIGIN_ENV, None)
+    got = subprocess.run([sys.executable, "-m", "mentis.web", str(tmp_path / "nobrain"),
+                          "--host", "127.0.0.1", "--port", "1",
+                          "--answers-at", "http://192.0.2.10:8800"], env=env,
+                         capture_output=True, text=True, timeout=120)
+    assert got.returncode == 3 and "bound to 192.0.2.10" in got.stderr, got
 
 
 # -- Origin ------------------------------------------------------------------------------------
