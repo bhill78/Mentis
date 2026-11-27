@@ -19,7 +19,7 @@ digests, the manifest's file list and the schema probe are the same code): one f
     code/apps/fluid-web/dist  the interface, built from that commit (or adopted bytes, said so)
     bin/                      mentis-launch, mentis-server (built here from the commit, or given)
                               and mars (given: MARS is its own repository)
-    runtime/                  a Python venv holding requirements.txt as binary wheels, so the
+    runtime/                  a Python venv holding pyproject's dependencies as binary wheels, so the
                               machine it runs on needs python3 of the same minor version and no
                               compiler, pip or network
     route-table.json
@@ -250,11 +250,16 @@ def build(root: Root, a) -> str:
         shutil.copy2(table, stage / "route-table.json")
         # -- runtime: binary wheels only, so the target needs no compiler
         python = a.python
-        say(f"making the runtime: {python} -m venv; pip install --only-binary=:all: -r requirements.txt")
+        say(f"making the runtime: {python} -m venv; pip install --only-binary=:all: <pyproject dependencies>")
         run([python, "-m", "venv", stage / "runtime"], timeout=600)
         rt = stage / "runtime" / "bin" / "python"
+        # pyproject.toml's [project].dependencies, the install's own list: requirements.txt
+        # leaves out agent-client-protocol, and so pydantic.
+        import tomllib
+        wanted = tomllib.loads((code / "pyproject.toml").read_text("utf-8"))["project"]["dependencies"]
         run([rt, "-m", "pip", "install", "-q", "--no-cache-dir", "--disable-pip-version-check",
-             "--only-binary=:all:", "-r", code / "requirements.txt"], timeout=1800)
+             "--only-binary=:all:", *wanted], timeout=1800)
+        run([rt, "-c", "import acp, pydantic, regex, psutil, pypdf"], cwd=code)
         frozen = run([rt, "-m", "pip", "freeze", "--all"]).stdout.split()
         schema = json.loads(run([rt, "-B", "-X", "utf8", "-c", shared.SCHEMA, code]).stdout)
         components = {
@@ -400,7 +405,7 @@ def held_runs(base: str) -> list | None:
 
 
 def migrate_plan(root: Root, rid: str, brain: str) -> dict:
-    r = run([root.python(rid), "-I", "-m", "mentis.migrate", brain, "--plan"],
+    r = run([root.python(rid), "-m", "mentis.migrate", brain, "--plan"],
             cwd=root.release(rid) / "code", check=False, timeout=600)
     try:
         doc = json.loads(r.stdout)
@@ -464,7 +469,7 @@ def move(root: Root, a, rid: str, *, migrate: bool) -> int:
     systemctl("stop", unit)
     wait_closed(brain)
     say("backing the Brain up with the current release")
-    backup = [root.python(old), "-I", "-m", "mentis.brain", "backup", brain,
+    backup = [root.python(old), "-m", "mentis.brain", "backup", brain,
               "--dest", str(root.root / "backups")] + (["--portable"] if a.full_backup else [])
     got = run(backup, cwd=root.release(old) / "code", check=False, timeout=7200)
     if got.returncode != 0:
@@ -483,7 +488,7 @@ def move(root: Root, a, rid: str, *, migrate: bool) -> int:
                          f"{plan['words']}")
         if pending:
             say(f"applying {len(pending)} migration(s) with {rid}")
-            done = run([root.python(rid), "-I", "-m", "mentis.migrate", brain, "--apply"],
+            done = run([root.python(rid), "-m", "mentis.migrate", brain, "--apply"],
                        cwd=root.release(rid) / "code", check=False, timeout=7200)
             if done.returncode != 0:
                 systemctl("start", unit, check=False)

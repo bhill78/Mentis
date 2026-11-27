@@ -23,7 +23,7 @@ python3; moving to another minor version means a new build.
 **To build a release (developer):** git; Rust via `rustup` (the repo pins its toolchain,
 `rust-toolchain.toml`); Node 24 + npm for Fluid; python3 with `venv` (`python3-venv` on Debian),
 and network for `npm ci`, crates and wheels. Python dev headers are not needed while every
-requirement has a manylinux wheel (true for `requirements.txt` today; `pip --only-binary=:all:`
+requirement has a manylinux wheel (true for `pyproject.toml`'s dependencies today; `pip --only-binary=:all:`
 refuses rather than compiling if that ever changes). MARS is built from its own repository
 (`cargo build --release --locked -p mars`) and given with `--mars-bin`.
 
