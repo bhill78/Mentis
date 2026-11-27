@@ -8528,6 +8528,21 @@ def serve(corpus_path, *, host="127.0.0.1", port=8790, demo_activity=False,
     return out
 
 
+def _stop_on_sigterm():
+    """SIGTERM stops this server the way Ctrl-C does: the store closes (its WAL
+    checkpointed), `.mentis.serve.json` goes and the locks are given up. It is
+    what `systemctl stop`, `kill` and the launcher's `--foreground` stop send.
+    Without this, SIGTERM ends the process at once and none of that happens.
+    POSIX only: Windows stops Python by `taskkill` of its tree, as before. Only
+    the main thread may set a handler, so `serve()` run on another thread (the
+    tests) is unaffected."""
+    import signal
+    import threading
+    if sys.platform == "win32" or threading.current_thread() is not threading.main_thread():
+        return
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+
+
 def main(argv=None):
     import argparse
     ap = argparse.ArgumentParser(
@@ -8553,6 +8568,7 @@ def main(argv=None):
                     help="really start a few executions in this process so the "
                          "Activity surface has live work to show")
     args = ap.parse_args(argv)
+    _stop_on_sigterm()
     from mentis.spine.brainlock import BrainBusy
     from mentis.spine.migrations import BrainMissing, BrainNotWritable
     try:
