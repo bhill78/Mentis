@@ -445,6 +445,14 @@ def healthy(base: str, rid: str) -> str | None:
     return None
 
 
+def start(unit: str) -> subprocess.CompletedProcess:
+    """A start the owner asked for, by update or rollback. Its start limit (StartLimitBurst) bounds
+    a crash loop, and every stop and start of a move counts toward it, so a few moves in ten
+    minutes would be refused as one: `reset-failed` first clears that count, and only that."""
+    systemctl("reset-failed", unit, check=False)
+    return systemctl("start", unit, check=False)
+
+
 def move(root: Root, a, rid: str, *, migrate: bool) -> int:
     env = instance_env(a.instance)
     brain = env["MENTIS_BRAIN"]
@@ -476,7 +484,7 @@ def move(root: Root, a, rid: str, *, migrate: bool) -> int:
               "--dest", str(dest)] + (["--portable"] if a.full_backup else [])
     got = run(backup, cwd=root.release(old) / "code", check=False, timeout=7200)
     if got.returncode != 0:
-        systemctl("start", unit, check=False)
+        start(unit)
         raise Failed(f"the backup failed, so nothing was switched; {unit} was started again on "
                      f"{old}:\n{(got.stderr or got.stdout)[-1500:]}")
     say(f"backup: {dest}")
@@ -486,7 +494,7 @@ def move(root: Root, a, rid: str, *, migrate: bool) -> int:
         pending = plan["doc"].get("migrations") or []
         if plan["exit"] != 0 or plan["doc"].get("status") not in (
                 "open", "open-with-warning", "needs-migrate", "unadopted"):
-            systemctl("start", unit, check=False)
+            start(unit)
             raise Failed(f"release {rid} refuses this Brain; {unit} was started again on {old}:\n"
                          f"{plan['words']}")
         if pending:
@@ -494,13 +502,13 @@ def move(root: Root, a, rid: str, *, migrate: bool) -> int:
             done = run([root.python(rid), "-m", "mentis.migrate", brain, "--apply"],
                        cwd=root.release(rid) / "code", check=False, timeout=7200)
             if done.returncode != 0:
-                systemctl("start", unit, check=False)
+                start(unit)
                 raise Failed(f"the migration failed and was rolled back; {unit} was started again "
                              f"on {old}:\n{(done.stderr or done.stdout)[-1500:]}")
             migrated = True
     root.point(rid, old)
     say(f"switched: current -> {rid}, previous -> {old}; starting {unit}")
-    started = systemctl("start", unit, check=False)
+    started = start(unit)
     why = (f"the start failed: {(started.stderr or started.stdout).strip()}"
            if started.returncode else healthy(base, rid))
     if why is None:
@@ -514,7 +522,7 @@ def move(root: Root, a, rid: str, *, migrate: bool) -> int:
                      f"`python -m mentis.brain restore-plan {brain} <backup>` says what restoring "
                      f"it would do. Nothing was restored")
     root.point(old, rid)
-    back = systemctl("start", unit, check=False)
+    back = start(unit)
     raise Failed(f"{rid} wasn't healthy ({why}); switched back to {old}, which "
                  + ("is serving again" if back.returncode == 0 and healthy(base, old) is None
                     else "did not come back either: see journalctl --user -u " + unit))

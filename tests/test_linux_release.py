@@ -201,7 +201,7 @@ def test_update_then_rollback_each_take_their_own_backup(tmp_path, monkeypatch):
     dests = [c[c.index("--dest") + 1] for c in m.calls if c[0] == "run" and "backup" in c]
     assert len(dests) == 2 and dests[0] != dests[1]
     assert [c[0:2] for c in m.calls if c[0] == "systemctl"] == [
-        ("systemctl", "stop"), ("systemctl", "start")] * 2
+        ("systemctl", "stop"), ("systemctl", "reset-failed"), ("systemctl", "start")] * 2
 
 
 def test_an_unhealthy_update_switches_back_and_starts_the_old_release(tmp_path, monkeypatch):
