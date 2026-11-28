@@ -111,6 +111,23 @@ the new release. If that fails it goes back to the old release, unless a migrati
 can't be read by the old one: then it stops and says the `restore-plan` command. `rollback` is the
 same to `previous`, without migrating, refused when `previous` can't open the Brain as it is.
 
+## Per-instance state
+
+Each instance keeps its machine-local state beside its own Brain, never per user, so two instances
+under one account (or a restored copy, which keeps its original's Brain id) never share it:
+
+| State | Default | Override (instance env file) |
+|---|---|---|
+| Owner credential | `<brain>.owner-auth.json` | `MENTIS_OWNER_AUTH_FILE` |
+| Source bindings (which folder on this machine a collection is) | `<brain>.source-bindings.json` | `MENTIS_SOURCE_BINDINGS` |
+| Git mirror cache | `<brain>.source-cache/` | `MENTIS_SOURCE_CACHE` (set both or neither) |
+
+A restored Brain starts with no bindings ("not bound on this machine"); bind again, deliberately.
+Bindings made before this default (in the old per-user `~/Mentis/Mark-IV/source-bindings.json`)
+are not used and not deleted: the server names them at start, and
+`python -m mentis.sources.bindings status|adopt-legacy --brain <brain>` (with `PYTHONPATH` set to
+the release code) shows or copies them.
+
 ## Backup and restore
 
 ```sh

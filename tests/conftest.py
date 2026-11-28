@@ -45,6 +45,19 @@ def no_machine_source_cache(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_user_source_bindings(tmp_path, monkeypatch):
+    """NO TEST READS OR WRITES THIS ACCOUNT'S SOURCE BINDINGS. Bindings are per instance (beside
+    the Brain) unless MENTIS_SOURCE_BINDINGS names a file, but the legacy per-user file
+    (`bindings.legacy_path`) is still read to report what it holds; before bindings were per
+    instance the suite wrote hundreds of pytest bindings into DAY-TO-DAY's own file. Each test's
+    legacy location is its own; a test that names a file still does (`monkeypatch.setenv`)."""
+    from mentis.sources import bindings
+    monkeypatch.delenv(bindings.BINDINGS_ENV, raising=False)
+    legacy = str(tmp_path / "user-legacy" / "source-bindings.json")
+    monkeypatch.setattr(bindings, "legacy_path", lambda: legacy)
+
+
+@pytest.fixture(autouse=True)
 def brains_shaped_before_the_presets(request, monkeypatch):
     """A TEST BRAIN IS ONE SHAPED BEFORE THE PRESETS (P12). A brand-new brain
     starts Home on Triage and conversations on Focus

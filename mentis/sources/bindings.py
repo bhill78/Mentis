@@ -2,8 +2,8 @@
 
 NEVER IN THE BRAIN. A binding maps a collection identity to an absolute path,
 and the absolute path is a fact about one machine. It is kept in a file
-outside every corpus -- `MENTIS_SOURCE_BINDINGS`, or
-`%LOCALAPPDATA%/Mentis/Mark-IV/source-bindings.json` -- keyed by the corpus's
+outside every corpus -- `MENTIS_SOURCE_BINDINGS`, or by default
+`<brain>.source-bindings.json` beside the Brain the instance serves -- keyed by the corpus's
 own durable identity, so a copied or snapshotted corpus carries no binding
 and a new machine must bind deliberately before it can sweep.
 
@@ -33,10 +33,79 @@ import uuid
 UNBOUND = "unbound"
 
 
-def store_path() -> str:
-    return os.environ.get("MENTIS_SOURCE_BINDINGS") or os.path.join(
-        os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"),
-        "Mentis", "Mark-IV", "source-bindings.json")
+BINDINGS_ENV = "MENTIS_SOURCE_BINDINGS"
+#: Beside the Brain, never in it (as `<brain>.owner-auth.json` is).
+SUFFIX = ".source-bindings.json"
+
+
+def legacy_path() -> str:
+    """The one per-user file every instance used before bindings were kept per instance. Read
+    only to say what is there (`legacy_entries`) and copied only when the owner asks
+    (`adopt_legacy`); never written by default any more."""
+    return os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"),
+                        "Mentis", "Mark-IV", "source-bindings.json")
+
+
+def _brain_root(corpus) -> str:
+    return os.path.abspath(corpus if isinstance(corpus, str) else corpus.root)
+
+
+def store_path(corpus=None) -> str:
+    """This instance's binding file. `MENTIS_SOURCE_BINDINGS` when set (an environment names its
+    own, as TEST and DAY-TO-DAY do); otherwise the file beside the Brain this instance serves.
+
+    PER INSTANCE BY DEFAULT. Bindings are mutable machine-local configuration keyed by the Brain's
+    durable id, and a copy of a Brain keeps that id: with one per-user default, a copy, a test
+    Brain or a second server under the same account would read and change its original's folder
+    bindings. Without a corpus (no instance to scope to) this is the legacy per-user file."""
+    env = os.environ.get(BINDINGS_ENV)
+    if env:
+        return env
+    if corpus is None:
+        return legacy_path()
+    return _brain_root(corpus).rstrip("\\/") + SUFFIX
+
+
+def legacy_entries(corpus) -> dict:
+    """Bindings for this Brain's id in the legacy per-user file that this instance does not use:
+    empty when an environment names its own file, when this instance already has its own file,
+    or when the legacy file is this instance's file. Nothing is changed by asking."""
+    own = store_path(corpus)
+    legacy = legacy_path()
+    if os.environ.get(BINDINGS_ENV) or os.path.exists(own) or not os.path.exists(legacy) \
+            or os.path.normcase(os.path.abspath(own)) == os.path.normcase(os.path.abspath(legacy)):
+        return {}
+    try:
+        return dict(_load(legacy).get(corpus.corpus_id, {}))
+    except (OSError, ValueError):
+        return {}
+
+
+def adopt_legacy(corpus, adopted_by=None) -> dict:
+    """Copy this Brain's bindings from the legacy per-user file into this instance's own file,
+    on the owner's request. The legacy file is not changed (another instance may still use it);
+    a collection this instance already binds is kept as it is. Each binding keeps its token, so a
+    sweep under it needs no new acknowledgement: adopting is the owner saying "these are mine"."""
+    from mentis.sources import Refused
+    own = store_path(corpus)
+    legacy = legacy_path()
+    if os.path.normcase(os.path.abspath(own)) == os.path.normcase(os.path.abspath(legacy)):
+        raise Refused("this instance already uses the legacy file")
+    found = dict(_load(legacy).get(corpus.corpus_id, {})) if os.path.exists(legacy) else {}
+    doc = _load(own)
+    mine = doc.setdefault(corpus.corpus_id, {})
+    adopted, kept = [], []
+    for col, b in found.items():
+        if col in mine:
+            kept.append(col)
+            continue
+        mine[col] = {**b, "adopted_from": legacy, "adopted_at": time.time(),
+                     "adopted_by": adopted_by}
+        adopted.append(col)
+    if adopted:
+        _save(own, doc)
+    return {"file": own, "from": legacy, "adopted": adopted, "already_bound": kept,
+            "note": "the legacy file is unchanged"}
 
 
 def _inside(child: str, parent: str) -> bool:
@@ -134,7 +203,7 @@ def bind(corpus, collection: str, root: str, written_by=None,
     if kind not in ("folder", "file") or (kind == "file" and decl["connector"] != "sqlite"):
         raise Refused("file bindings are for SQLite collections only")
     real = _checked_root(corpus, root, kind=kind)
-    path = store_path()
+    path = store_path(corpus)
     if _inside(os.path.realpath(path), os.path.realpath(corpus.root)):
         raise Refused("the machine-local binding file may not live inside "
                       "the corpus; it would travel with it")
@@ -157,7 +226,7 @@ def bind(corpus, collection: str, root: str, written_by=None,
 
 
 def unbind(corpus, collection: str, written_by=None) -> dict:
-    path = store_path()
+    path = store_path(corpus)
     doc = _load(path)
     was = doc.get(corpus.corpus_id, {}).pop(collection, None)
     if was is not None:
@@ -175,10 +244,39 @@ def unbind(corpus, collection: str, written_by=None) -> dict:
 
 
 def binding(corpus, collection: str) -> dict | None:
-    return _load(store_path()).get(corpus.corpus_id, {}).get(collection)
+    return _load(store_path(corpus)).get(corpus.corpus_id, {}).get(collection)
 
 
 def unbound(corpus, collection: str) -> dict | None:
     """The last unbind of `collection` on this machine, and who did it."""
-    return _load(store_path()).get(UNBOUND, {}).get(
+    return _load(store_path(corpus)).get(UNBOUND, {}).get(
         corpus.corpus_id, {}).get(collection)
+
+
+def main(argv=None) -> int:
+    """python -m mentis.sources.bindings status|adopt-legacy --brain <brain>"""
+    import argparse
+    from mentis.spine.seam import open_corpus
+    ap = argparse.ArgumentParser(prog="python -m mentis.sources.bindings")
+    ap.add_argument("action", choices=("status", "adopt-legacy"))
+    ap.add_argument("--brain", required=True)
+    a = ap.parse_args(argv)
+    corpus = open_corpus(a.brain, access="read" if a.action == "status" else "auto")
+    try:
+        own = store_path(corpus)
+        if a.action == "status":
+            print(json.dumps({"brain": _brain_root(corpus), "file": own,
+                              "from": "MENTIS_SOURCE_BINDINGS" if os.environ.get(BINDINGS_ENV)
+                              else "beside the Brain",
+                              "bound": sorted(_load(own).get(corpus.corpus_id, {})),
+                              "legacy_file": legacy_path(),
+                              "legacy_not_adopted": sorted(legacy_entries(corpus))}, indent=1))
+        else:
+            print(json.dumps(adopt_legacy(corpus, adopted_by="owner (command line)"), indent=1))
+    finally:
+        corpus.close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

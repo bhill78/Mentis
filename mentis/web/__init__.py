@@ -8654,6 +8654,19 @@ def serve(corpus_path, *, host="127.0.0.1", port=8790, demo_activity=False,
           f"workspace={_Handler.state.workspace}")
     why = getattr(execution, "why", None)
     print(f"agents: MARS ({command})" if not why else f"agents: {why}")
+    # WHICH SOURCE BINDINGS THIS INSTANCE USES, and any it does not: bindings are per instance
+    # (`mentis.sources.bindings.store_path`), so bindings left in the legacy per-user file are
+    # said here rather than silently dropped or silently shared.
+    try:
+        from mentis.sources import bindings as _bindings
+        print(f"source bindings: {_bindings.store_path(_Handler.state.corpus)}")
+        legacy = _bindings.legacy_entries(_Handler.state.corpus)
+        if legacy:
+            print(f"source bindings NOT IN USE: {len(legacy)} for this Brain in the legacy "
+                  f"per-user file {_bindings.legacy_path()}. To keep them for this instance: "
+                  f"python -m mentis.sources.bindings adopt-legacy --brain {corpus_path}")
+    except Exception as e:      # reporting must never keep the Brain unserved
+        print(f"could not read the source-binding configuration: {e}")
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

@@ -406,7 +406,7 @@ def _serialized(c, fn):
 
 def _stage_cache(c, corpus):
     from mentis.sources.git import source_cache
-    base = (pathlib.Path(source_cache()) / c.STAGE_DIR).resolve()
+    base = (pathlib.Path(source_cache(corpus)) / c.STAGE_DIR).resolve()
     if _inside(str(base), os.path.realpath(corpus.root)) or _inside(
             os.path.realpath(corpus.root), str(base)):
         raise Refused("local staging cache must be outside the corpus")
