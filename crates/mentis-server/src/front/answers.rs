@@ -417,13 +417,22 @@ pub fn python_gone(why: PythonGone) -> Written {
 /// Too many of the front's forwarded reads are already waiting on Python, so this one wasn't sent.
 /// `contracts/route-table.md`, "Forwarded reads". Nothing was done, so asking again is safe.
 pub fn busy(retry_after_s: u64) -> Written {
-    let body = json_object(&[
-        (
-            "error",
-            "Mentis is busy: too many reads are already waiting on Python, so this one was not sent and nothing was done. Ask again shortly.",
-        ),
-        ("kind", "Busy"),
-    ]);
+    busy_saying(
+        "Mentis is busy: too many reads are already waiting on Python, so this one was not sent and nothing was done. Ask again shortly.",
+        retry_after_s,
+    )
+}
+
+/// [`busy`], for an agent's operation the door would have forwarded (admission lanes, M1).
+pub fn busy_for_agent(retry_after_s: u64) -> Written {
+    busy_saying(
+        "Mentis is busy: too many agent operations are already waiting on Python, so this one was not sent and nothing was done. Ask again shortly.",
+        retry_after_s,
+    )
+}
+
+fn busy_saying(words: &str, retry_after_s: u64) -> Written {
+    let body = json_object(&[("error", words), ("kind", "Busy")]);
     let mut head = status_block(503, phrase(503), true);
     head.push_str(&format!(
         "Retry-After: {retry_after_s}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nCache-Control: no-store\r\n\r\n",

@@ -22,6 +22,7 @@ use super::flights::{self, Got, Landed};
 use super::forward::{self, Body, Forwarded};
 use super::grants::GRANTS_PATH;
 use super::head::{self, Head, HeadEnd, Line, Reads, Refusal, python_reads};
+use super::lanes::Lane;
 use super::latency::unnamed_route;
 use super::probe;
 use super::{Shared, say, secrets_match};
@@ -317,6 +318,12 @@ async fn request(
             Door::Aborted(aborted) => (Next::Aborted(aborted), format!("{filed}:aborted")),
             Door::Forward(why) => {
                 probe::trace(0, &format!("door-forward:{why}"));
+                // In the agents' lane: a place in Python's hands, or a sure "nothing was done".
+                let Some(_place) = shared.flights.lanes().admit(Lane::Agent).await else {
+                    discard(client, buffer, &head, still_unread).await;
+                    let answer = answers::busy_for_agent(flights::RETRY_AFTER_S);
+                    return (give(client, answer).await, format!("{filed}:busy"));
+                };
                 let next = send_on(
                     client,
                     peer,
@@ -602,7 +609,8 @@ async fn send_on_shared(
         return (next, "forwarded");
     };
     let request = forward::for_python(head, &peer_ip, &shared.secret);
-    match shared.flights.read(key, request, client).await {
+    let lane = Lane::of(head, target.split('?').next().unwrap_or(target));
+    match shared.flights.read_in(lane, key, request, client).await {
         None => (Next::End, "forwarded:client gone"),
         Some(Got::Yours(python, got)) => {
             let next = match forward::relay_handed(client, python, got, client_closes).await {
@@ -622,7 +630,7 @@ async fn send_on_shared(
         }
         Some(Got::Shared(Landed::Busy)) => (
             give(client, answers::busy(flights::RETRY_AFTER_S)).await,
-            "busy",
+            lane.busy_label(),
         ),
         Some(Got::Shared(Landed::Gone(why))) => {
             (give(client, answers::python_gone(why)).await, "forwarded")

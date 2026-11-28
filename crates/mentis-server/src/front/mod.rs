@@ -16,6 +16,7 @@ pub mod forward;
 pub mod grants;
 pub mod head;
 pub mod held;
+pub mod lanes;
 pub mod latency;
 mod probe;
 pub mod snapshot;
