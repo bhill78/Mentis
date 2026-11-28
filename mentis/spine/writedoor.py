@@ -68,7 +68,13 @@ def leave_alone(root) -> None:
 
 
 def through_door(root) -> bool:
-    """Whether a Store opened on `root` now writes through the door."""
+    """Whether a Store opened on `root` now writes through the door. Not
+    under the owner's ledger override (`erasure.ledger_unchecked`: check
+    --repair, reapply): such a Brain is refused by every server, the front's
+    writer included, so nothing else writes it while the owner repairs it."""
+    from mentis.spine import erasure as _er
+    if getattr(_er._UNCHECKED, "on", False):
+        return False
     return enabled() and _key(root) not in _ALONE
 
 

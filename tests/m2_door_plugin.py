@@ -13,8 +13,6 @@ from __future__ import annotations
 import os
 import threading
 
-import pytest
-
 from mentis.spine import writedoor
 from tests.m2_front import Front
 
@@ -44,7 +42,7 @@ def _stop_front(root):
     with _lock:
         front = _fronts.pop(os.path.realpath(str(root)), None)
     if front is not None:
-        front.kill()
+        front.stop()
 
 
 def pytest_configure(config):
@@ -64,13 +62,11 @@ def pytest_configure(config):
         brainlock.is_open, brainlock.exclusive = is_open_now, exclusive_now
 
 
-@pytest.fixture(autouse=True)
-def _door_fronts_end_with_their_test():
-    yield
-    if not writedoor.enabled():
-        return
+def pytest_unconfigure(config):
+    # every front ends with the session: a module's fixtures may keep a Brain
+    # across tests, and a process a test starts writes through its front
     with _lock:
         fronts = list(_fronts.values())
         _fronts.clear()
     for f in fronts:
-        f.kill()
+        f.stop()

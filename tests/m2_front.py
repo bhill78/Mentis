@@ -92,6 +92,19 @@ class Front:
         self.proc = None
 
     def stop(self):
+        """As the launcher stops it: `/private/stop`, then the drain; killed
+        only if it doesn't end. A clean stop leaves no `-wal` or `-shm`."""
+        if self.proc is None or self.proc.poll() is not None:
+            self.proc = None
+            return
+        req = urllib.request.Request(
+            f"http://{self.at}/private/stop", data=b"", method="POST",
+            headers={"X-Mentis-Boot-Secret": self.secret})
+        try:
+            urllib.request.urlopen(req, timeout=5).close()
+            self.proc.wait(timeout=40)
+        except Exception:                                  # noqa: BLE001
+            pass
         self.kill()
 
     def env(self) -> dict:
