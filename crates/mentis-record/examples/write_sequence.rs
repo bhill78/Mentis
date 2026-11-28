@@ -150,7 +150,7 @@ fn code(error: &WriteError) -> String {
         WriteError::NotWritable { code, .. } => (*code).to_owned(),
         WriteError::Unsure { .. } => "unsure".into(),
         WriteError::Erasure { .. } => "erasure".into(),
-        WriteError::Sqlite { detail } => format!("sqlite: {detail}"),
+        WriteError::Sqlite { detail, .. } => format!("sqlite: {detail}"),
         other => format!("{other}"),
     }
 }

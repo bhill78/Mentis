@@ -187,7 +187,11 @@ pub enum WriteError {
     /// A row an erasure names isn't there (`LookupError`), or its UPDATE count was off.
     Erasure { detail: String },
     /// SQLite's own words.
-    Sqlite { detail: String },
+    Sqlite {
+        detail: String,
+        /// SQLite's extended result code, 0 when the failure wasn't SQLite's own.
+        code: i32,
+    },
     /// The job panicked; its transaction was rolled back.
     Panicked,
 }
@@ -206,7 +210,7 @@ impl fmt::Display for WriteError {
             | WriteError::Refused { detail }
             | WriteError::Erasure { detail } => f.write_str(detail),
             WriteError::NotWritable { error, .. } => f.write_str(error),
-            WriteError::Sqlite { detail } => write!(f, "SQLite: {detail}"),
+            WriteError::Sqlite { detail, .. } => write!(f, "SQLite: {detail}"),
             WriteError::Panicked => f.write_str("the write job panicked and was rolled back"),
         }
     }
@@ -215,8 +219,13 @@ impl fmt::Display for WriteError {
 impl std::error::Error for WriteError {}
 
 pub(crate) fn sql(error: rusqlite::Error) -> WriteError {
+    let code = match &error {
+        rusqlite::Error::SqliteFailure(failure, _) => failure.extended_code,
+        _ => 0,
+    };
     WriteError::Sqlite {
         detail: error.to_string(),
+        code,
     }
 }
 
@@ -553,6 +562,7 @@ pub(crate) fn wait_for_lock(lock: &WriterLockFile, limit: Duration) -> Result<()
             Err(error) => {
                 return Err(WriteError::Sqlite {
                     detail: format!("{}: {error}", crate::lock::WRITER_LOCK),
+                    code: 0,
                 });
             }
         }

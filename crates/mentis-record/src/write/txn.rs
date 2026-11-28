@@ -398,6 +398,62 @@ impl Txn<'_> {
         Ok(())
     }
 
+    /// As [`Txn::query`], for a statement the caller holds as text (the write door's, sent by
+    /// Python's `Store` inside its transaction). Read-only all the same. Answers the column names.
+    pub fn query_text(
+        &mut self,
+        sql_text: &str,
+        params: &[Param<'_>],
+        each: &mut dyn FnMut(&dyn Row) -> Result<Flow, RecordError>,
+    ) -> Result<Vec<String>, WriteError> {
+        let conn = self.state.conn();
+        let mut st = conn.prepare_cached(sql_text).map_err(sql)?;
+        if !st.readonly() {
+            return Err(WriteError::Refused {
+                detail: "a read inside the transaction may not write".into(),
+            });
+        }
+        let names: Vec<String> = st.column_names().into_iter().map(str::to_owned).collect();
+        let bound: Vec<rusqlite::types::Value> = params
+            .iter()
+            .map(|p| match *p {
+                Param::Null => rusqlite::types::Value::Null,
+                Param::Integer(n) => rusqlite::types::Value::Integer(n),
+                Param::Real(n) => rusqlite::types::Value::Real(n),
+                Param::Text(t) => rusqlite::types::Value::Text(t.to_owned()),
+            })
+            .collect();
+        let columns = names.len();
+        let mut rows = st.query(rusqlite::params_from_iter(bound)).map_err(sql)?;
+        while let Some(row) = rows.next().map_err(sql)? {
+            match each(&Live(row, columns)) {
+                Ok(Flow::Continue) => {}
+                Ok(Flow::Stop) => break,
+                Err(error) => {
+                    return Err(WriteError::Refused {
+                        detail: error.to_string(),
+                    });
+                }
+            }
+        }
+        Ok(names)
+    }
+
+    /// The write door's caller (Python's `Store`) asks its own write guard, exactly as it does
+    /// today, so this transaction's appends don't ask this one as well.
+    pub fn guarded_by_caller(&mut self) {
+        self.state.guard.erasing = true;
+    }
+
+    /// `erasure.catch_up`, asked for by name: every record row after the index's mark indexed,
+    /// and the mark moved to the end. Answers how many index rows it found.
+    pub fn catch_up_index(&mut self) -> Result<usize, WriteError> {
+        if !self.state.refs {
+            return Ok(0);
+        }
+        self.catch_up()
+    }
+
     /// How long this job waited for the writer lock and `BEGIN IMMEDIATE` before it ran.
     pub fn waited(&self) -> Duration {
         self.state.waited
@@ -727,7 +783,7 @@ impl Txn<'_> {
     }
 
     /// `erasure.catch_up`: every row after the mark, idempotently, and the mark to the end.
-    fn catch_up(&mut self) -> Result<(), WriteError> {
+    fn catch_up(&mut self) -> Result<usize, WriteError> {
         let marks: Option<(i64, i64, i64)> = self
             .conn()
             .query_row(
@@ -860,7 +916,7 @@ impl Txn<'_> {
             )
         }
         .map_err(sql)?;
-        Ok(())
+        Ok(rows.len())
     }
 
     fn collect<T>(

@@ -20,6 +20,7 @@ pub mod latency;
 mod probe;
 pub mod snapshot;
 pub mod tail;
+pub mod write_door;
 
 use std::io::Write as _;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -161,6 +162,8 @@ pub struct Shared {
     listener_gone: watch::Sender<bool>,
     in_flight: AtomicUsize,
     quiet: Notify,
+    /// The one writer, with `MENTIS_WRITE_DOOR=rust` (`write_door.rs`).
+    write_door: Option<write_door::WriteDoor>,
 }
 
 /// Held while a request is in hand, so a stop can wait for it.
@@ -283,6 +286,7 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
     let address = listener
         .local_addr()
         .map_err(|error| Refused(format!("cannot read the bound address: {error}")))?;
+    let write_door = write_door::WriteDoor::from_env(&config.brain).map_err(Refused)?;
     let (stop_requested, _) = watch::channel(false);
     let (listener_gone, _) = watch::channel(false);
     let window = Arc::new(Window::new(&config.brain, &config.dist));
@@ -313,6 +317,7 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         listener_gone,
         in_flight: AtomicUsize::new(0),
         quiet: Notify::new(),
+        write_door,
     });
     if let (Some(file), Some(digest)) = (&config.route_table, shared.table.started_on()) {
         say(&format!("route table {}: {digest}", file.display()));

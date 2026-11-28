@@ -943,15 +943,20 @@ fn start_python(
     secret: &str,
     remembered: &StartedWith,
     attached: bool,
+    door_at: Option<&str>,
 ) -> Result<Starting, Refused> {
+    // One build for both sides: Python's post checking reads Fluid's, as the front serves it.
+    let mut env = vec![(SECRET_ENV, secret), (FLUID_DIST_ENV, remembered.dist.as_str())];
+    if let Some(at) = door_at {
+        env.push((DOOR_AT_ENV, at));
+    }
     let mut python = start(
         journal,
         "Python",
         &remembered.python,
         &python_args(brain, private_port, answers, remembered),
         Some(&remembered.code),
-        // One build for both sides: Python's post checking reads Fluid's, as the front serves it.
-        &[(SECRET_ENV, secret), (FLUID_DIST_ENV, &remembered.dist)],
+        &env,
         &run_dir.join("python.log"),
         attached,
     )?;
@@ -974,6 +979,7 @@ fn start_front(
     secret: &str,
     remembered: &StartedWith,
     attached: bool,
+    wait: FrontWait,
 ) -> Result<Starting, Refused> {
     let mut started = start(
         journal,
@@ -985,11 +991,92 @@ fn start_front(
         &run_dir.join("front.log"),
         attached,
     )?;
-    if let Err(refused) = wait_for_answer(&mut started, host, port, FRONT_LIMIT) {
+    let waited = match wait {
+        FrontWait::Answer => wait_for_answer(&mut started, host, port, FRONT_LIMIT),
+        FrontWait::Door => wait_for_door(&mut started, host, port, secret),
+        FrontWait::DoorThenAnswer => wait_for_door(&mut started, host, port, secret)
+            .and_then(|()| wait_for_answer(&mut started, host, port, FRONT_LIMIT)),
+    };
+    if let Err(refused) = waited {
         started.stop();
         return Err(refused);
     }
     Ok(started)
+}
+
+/// `MENTIS_WRITE_DOOR=rust`: the front owns the one writer, and Python's `Store` writes through
+/// it (`docs/rust/contracts/write-door.md`). Python is told where, in `MENTIS_WRITE_DOOR_AT`.
+const DOOR_ENV: &str = "MENTIS_WRITE_DOOR";
+const DOOR_AT_ENV: &str = "MENTIS_WRITE_DOOR_AT";
+const DOOR_PATH: &str = "/private/write";
+
+fn door_on() -> bool {
+    std::env::var(DOOR_ENV).as_deref() == Ok("rust")
+}
+
+/// Where Python reaches the door: the front's port, on loopback where the front listens on it.
+fn door_at(host: &str, port: u16) -> String {
+    let host = match reachable_host(host) {
+        "localhost" | "::1" | "[::1]" => "127.0.0.1",
+        other => other,
+    };
+    format!("{}:{port}", url_host(host))
+}
+
+/// What a front's start waits for.
+#[derive(Clone, Copy)]
+enum FrontWait {
+    /// `GET /api/server` through it: Python is already answering.
+    Answer,
+    /// Its write door: Python isn't started yet, and its start writes through the door.
+    Door,
+    /// The door, then `GET /api/server`.
+    DoorThenAnswer,
+}
+
+/// Waits for `POST /private/write` to say 200: the front's writer is open.
+fn wait_for_door(
+    starting: &mut Starting,
+    host: &str,
+    port: u16,
+    secret: &str,
+) -> Result<(), Refused> {
+    let began = Instant::now();
+    loop {
+        if let Some(status) = starting
+            .child
+            .try_wait()
+            .map_err(|e| Refused(format!("can't watch {}: {e}", starting.who)))?
+        {
+            let tail = starting.own_log_tail();
+            return refuse(format!(
+                "{} exited, {status}, before its write door opened:\n{tail}",
+                starting.who
+            ));
+        }
+        let asked = ask_status(
+            host,
+            port,
+            "POST",
+            DOOR_PATH,
+            &[(SECRET_HEADER, secret)],
+            ASK_TIMEOUT,
+        );
+        let last = match asked {
+            Ok(200) => return Ok(()),
+            Ok(status) => format!("answered {status}"),
+            Err(e) => e.to_string(),
+        };
+        if began.elapsed() > FRONT_LIMIT {
+            let tail = starting.own_log_tail();
+            return refuse(format!(
+                "{}'s write door didn't open on port {port} within {} s ({last}):\n{tail}",
+                starting.who,
+                FRONT_LIMIT.as_secs()
+            ));
+        }
+        std::thread::sleep(WAIT_STEP);
+    }
 }
 
 fn started_record(starting: &Starting, executable: &str) -> Started {
@@ -1077,6 +1164,36 @@ fn launch_both(given: Given) -> Result<(), Refused> {
     };
 
     let mut journal = Journal::begin(&run_dir)?;
+    let upstream = given
+        .upstream
+        .clone()
+        .unwrap_or_else(|| format!("http://127.0.0.1:{private_port}"));
+    let door = door_on().then(|| door_at(&host, port));
+    // With the write door the front starts first: Python's own start writes through it.
+    let mut early_front = None;
+    if door.is_some() {
+        early_front = Some(
+            match start_front(
+                &mut journal,
+                &run_dir,
+                &front,
+                &brain,
+                &host,
+                port,
+                &upstream,
+                &secret,
+                &remembered,
+                given.attached,
+                FrontWait::Door,
+            ) {
+                Ok(started) => started,
+                Err(refused) => {
+                    journal.end();
+                    return Err(refused);
+                }
+            },
+        );
+    }
     let mut python_started = match start_python(
         &mut journal,
         &run_dir,
@@ -1086,34 +1203,47 @@ fn launch_both(given: Given) -> Result<(), Refused> {
         &secret,
         &remembered,
         given.attached,
+        door.as_deref(),
     ) {
         Ok(started) => started,
         Err(refused) => {
+            if let Some(mut front) = early_front {
+                front.stop();
+            }
             journal.end();
             return Err(refused);
         }
     };
-    let upstream = given
-        .upstream
-        .unwrap_or_else(|| format!("http://127.0.0.1:{private_port}"));
-    let mut front_started = match start_front(
-        &mut journal,
-        &run_dir,
-        &front,
-        &brain,
-        &host,
-        port,
-        &upstream,
-        &secret,
-        &remembered,
-        given.attached,
-    ) {
-        Ok(started) => started,
-        Err(refused) => {
-            python_started.stop();
-            journal.end();
-            return Err(refused);
-        }
+    let mut front_started = match early_front {
+        Some(mut started) => match wait_for_answer(&mut started, &host, port, FRONT_LIMIT) {
+            Ok(()) => started,
+            Err(refused) => {
+                started.stop();
+                python_started.stop();
+                journal.end();
+                return Err(refused);
+            }
+        },
+        None => match start_front(
+            &mut journal,
+            &run_dir,
+            &front,
+            &brain,
+            &host,
+            port,
+            &upstream,
+            &secret,
+            &remembered,
+            given.attached,
+            FrontWait::Answer,
+        ) {
+            Ok(started) => started,
+            Err(refused) => {
+                python_started.stop();
+                journal.end();
+                return Err(refused);
+            }
+        },
     };
 
     let state = LaunchState {
@@ -1225,6 +1355,9 @@ fn launch_one(given: Given, only: Only) -> Result<(), Refused> {
             &state.secret,
             &remembered,
             given.attached,
+            door_on()
+                .then(|| door_at(&state.public_host, state.public_port))
+                .as_deref(),
         ),
         Only::Front => start_front(
             &mut journal,
@@ -1239,6 +1372,11 @@ fn launch_one(given: Given, only: Only) -> Result<(), Refused> {
             &state.secret,
             &remembered,
             given.attached,
+            if door_on() {
+                FrontWait::DoorThenAnswer
+            } else {
+                FrontWait::Answer
+            },
         ),
     };
     let mut started = match result {
