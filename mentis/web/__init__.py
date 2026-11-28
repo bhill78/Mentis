@@ -263,7 +263,15 @@ def _peer_gone(sock) -> bool:
     before work that costs seconds, never as a substitute for answering."""
     import select
     try:
-        ready, _, _ = select.select([sock], [], [], 0)
+        if hasattr(select, "poll"):
+            # POSIX: poll has no descriptor-number ceiling. select() refuses any fd >= 1024
+            # (FD_SETSIZE) with ValueError, which this function read as "gone", so a server
+            # holding more than ~1024 descriptors dropped every costly request unanswered.
+            p = select.poll()
+            p.register(sock, select.POLLIN | select.POLLHUP | select.POLLERR)
+            ready = p.poll(0)
+        else:
+            ready, _, _ = select.select([sock], [], [], 0)   # Windows: the limit is a count, not a number
         if not ready:
             return False
         return sock.recv(1, socket.MSG_PEEK) == b""
