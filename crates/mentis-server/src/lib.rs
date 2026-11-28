@@ -10,6 +10,7 @@ pub mod mars;
 pub mod object_worker_reads;
 pub mod route_table;
 pub mod worker_reads;
+pub mod zone;
 
 /// The handlers this build has. A route table can name no others. One line each.
 #[rustfmt::skip]
