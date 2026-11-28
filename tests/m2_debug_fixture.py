@@ -15,7 +15,7 @@ def addr(root):
 
 if writedoor.enabled():
     writedoor.ADDRESS_FOR = addr
-from tests import fixture
+from mentis.web import fixture
 w = fixture.build(os.path.join(d, "c"))
 c = sqlite3.connect(os.path.join(d, "c", "corpus.db"))
 print({t: c.execute(f"select count(*) from {t}").fetchone()[0] for t in ("entry", "operational", "delivery")})
