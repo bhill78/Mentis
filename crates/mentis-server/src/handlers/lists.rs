@@ -1,6 +1,5 @@
 //! R4.1 durable Fluid list adapters.
 
-use mentis_ops::ReadClass;
 use mentis_ops::lists::{
     ConversationMode, Conversations as ConversationsOp, ConversationsArgs, ListState,
 };
@@ -11,7 +10,7 @@ use mentis_ops::lists::{
 use mentis_ops::window::collections::PyRow;
 
 use super::query::{Query, limit};
-use super::r41::{reply, request, run};
+use super::r41::{read, reply_live, run, run_live};
 use super::window::ids_named;
 use super::{Ask, Context, Door, Reply, Route};
 
@@ -111,28 +110,25 @@ fn latest(context: &Context, ask: &Ask) -> Reply {
 }
 
 fn conversations(context: &Context, mode: ConversationMode, limit: Option<u32>) -> Reply {
-    let Some(overlay) = context.snapshots.overlay() else {
-        return Reply::NotOwned;
-    };
+    let live = context.snapshots.for_read();
     let activity = matches!(&mode, ConversationMode::Activity { .. });
-    let args = ConversationsArgs { mode, overlay };
+    let args = ConversationsArgs {
+        mode,
+        overlay: live.overlay.clone(),
+    };
     if !activity {
-        return run(context, &ConversationsOp, args, limit, false);
+        return run_live(context, &ConversationsOp, args, limit, false, Some(&live));
     }
-    let read = mentis_ops::run(
-        &ConversationsOp,
-        &*context.record,
-        ReadClass::Foreground,
-        &request(args, limit),
-    );
-    reply(
-        read.map(|mut read| {
+    let done = read(context, &ConversationsOp, &args, limit);
+    reply_live(
+        done.map(|mut read| {
             for PyRow(value) in &mut read.rows {
                 value.set("key", mentis_ops::pyjson::Py::str("conversations"));
             }
             read
         }),
         true,
+        Some(&live),
     )
 }
 
@@ -147,14 +143,12 @@ fn fluid_conversations(context: &Context, ask: &Ask) -> Reply {
     // Tombstones of permanently deleted Conversations (`fluid.route`), asked before anything
     // else, with or without `activity=` or `ids=`.
     if q.first("state") == Some("deleted") {
-        let Some(overlay) = context.snapshots.overlay() else {
-            return Reply::NotOwned;
-        };
+        let live = context.snapshots.for_read();
         let args = ConversationsArgs {
             mode: ConversationMode::Tombstones,
-            overlay,
+            overlay: live.overlay.clone(),
         };
-        return run(context, &ConversationsOp, args, None, true);
+        return run_live(context, &ConversationsOp, args, None, true, Some(&live));
     }
     if q.first("ids").is_some() {
         let ids = match ids_named(q.first("ids"), "ids") {

@@ -61,7 +61,7 @@ Unknown fields are refused, so a typo can't silently change nothing.
 
 Code: `front/flights.rs`. Tests: `tests/forwarded_reads.rs`.
 
-**Why.** A `rust` route forwards a case it can't answer, most often because the live snapshot is stale (`contracts/live-snapshot.md`). That happens when Python is slow, so every client polling a view used to send Python its heaviest reads exactly when it had least to spare: on 2026-11-25, with Python overloaded, 642 of 669 `turns` reads forwarded, p95 52 s, and `conversation-fields` forwards had p95 210 s.
+**Why.** A `rust` route forwards a case it can't answer. Until M0 that was most often because the live snapshot was stale (`contracts/live-snapshot.md`); since M0 a stale snapshot forwards nothing, and what forwards is a form Rust has not ported, input Python might read differently, or a read still out of time after `READ_PATIENCE`. That happens when Python is slow, so every client polling a view used to send Python its heaviest reads exactly when it had least to spare: on 2026-11-25, with Python overloaded, 642 of 669 `turns` reads forwarded, p95 52 s, and `conversation-fields` forwards had p95 210 s.
 
 Only these forwards change: a `GET` that a `rust` route's handler returned as not owned. A request the table gives to Python, and every write, is forwarded as above, unchanged.
 

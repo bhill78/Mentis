@@ -23,6 +23,8 @@ mod views;
 mod window;
 mod worker;
 
+pub use r41::READ_PATIENCE;
+
 /// Everything this build can answer.
 #[rustfmt::skip]
 pub const ROUTES: &[Route] = &[

@@ -251,11 +251,27 @@ class World:
         i = self.ids
         return ["/api/personas", f"/api/conversations/{i['home']}?fields=name,participants"]
 
-    def each_live_route_forwards(self) -> None:
+    def answered_marked(self, target, *states) -> dict:
+        """M0: Rust's own answer, never a forward, its live half said (`live: {state, age_ms}`)
+        to come from a snapshot in one of `states`. Returned without `live`."""
+        target = self.fresh_target(target)
+        said, forwards = self.front_says(target)
+        assert forwards == 0, f"{target} forwarded"
+        assert said[0] == 200, (target, said)
+        got = json.loads(said[2])
+        live = got.pop("live", None)
+        assert live and live["state"] in states, (target, live)
+        assert live["age_ms"] is None or live["age_ms"] >= 0, (target, live)
+        return got
+
+    def each_live_route_answers_marked(self, *states) -> None:
+        """M0: every route with a live half answers from Rust, marked. With no run live, the rest
+        of each answer is Python's."""
         for target in self.targets().values():
             target = self.fresh_target(target)
-            _, forwards = self.front_says(target)
-            assert forwards == 1, target
+            got = self.answered_marked(target, *states)
+            want = json.loads(self.python_says(target)[2])
+            assert got == want, target
 
     def each_durable_sibling_answers(self) -> None:
         for target in self.durable_siblings():
@@ -467,22 +483,23 @@ def test_intake_s_liveness_branch(world):
         assert i["live_only_e"] not in got["resumable"]
         got = json.loads(world.answered(f"/api/turns/{i['live_only_t']}"))
         assert got["expectations"][0]["live_execution"] is True
-        # Behind the marker, this one ref changes both answers, and it can't be spoken for.
+        # Behind the marker, this one ref changes both answers, and the poll can't vouch for it.
+        # M0: answered from that poll, and said to be stale, never forwarded.
         world.proxy.hold()
         time.sleep(0.15)
         world.st.cv.record_act(actor=i["owner"], act="turn-said", conversation=i["home"],
                                turn=i["plain"], detail={"note": "moves the record"})
-        _, forwards = world.front_says(f"/api/turns/{i['live_only_t']}")
-        assert forwards == 1
-        _, forwards = world.front_says("/api/intake")
-        assert forwards == 1
+        got = world.answered_marked(f"/api/turns/{i['live_only_t']}", "stale")
+        assert got["expectations"][0]["live_execution"] is True
+        got = world.answered_marked("/api/intake", "stale")
+        assert i["live_only_e"] not in got["resumable"]
     finally:
         world.proxy.release()
         world.st.cv.end_execution(run.reference)
     world.exact_again()
 
 
-def test_the_fallback_handle_forwards_behind_the_marker(world):
+def test_the_fallback_handle_behind_the_marker_is_answered_and_marked_stale(world):
     i = world.ids
     run = world.st.cv.begin_execution(participant=i["other"], conversation=i["home"], runtime="codex")
     try:
@@ -493,32 +510,32 @@ def test_the_fallback_handle_forwards_behind_the_marker(world):
         time.sleep(0.15)
         world.st.cv.record_act(actor=i["owner"], act="turn-said", conversation=i["home"],
                                turn=i["plain"], detail={"note": "moves the record"})
-        _, forwards = world.front_says(f"/api/turns/{i['fallback_t']}")
-        assert forwards == 1
+        got = world.answered_marked(f"/api/turns/{i['fallback_t']}", "stale")
+        assert got["expectations"][0]["live_execution"] is True
     finally:
         world.proxy.release()
         world.st.cv.end_execution(run.reference)
     world.exact_again()
 
 
-def test_stale_forwards_and_durable_siblings_answer(world):
+def test_stale_answers_every_route_marked_and_durable_siblings_answer(world):
     world.fresh()
     world.proxy.hold()
     try:
         until(FRONT_PORT, is_stale, 6)
-        world.each_live_route_forwards()
+        world.each_live_route_answers_marked("stale")
         world.each_durable_sibling_answers()
     finally:
         world.proxy.release()
     world.exact_again()
 
 
-def test_resume_after_idle_forwards_until_a_good_poll(world):
+def test_resume_after_idle_answers_marked_until_a_good_poll(world):
     world.fresh()
     world.beating = False
     try:
         time.sleep(IDLE_S)
-        world.each_live_route_forwards()
+        world.each_live_route_answers_marked("stale", "unavailable")
         world.each_durable_sibling_answers()
     finally:
         world.beating = True
@@ -529,7 +546,7 @@ def test_resume_after_idle_forwards_until_a_good_poll(world):
     pytest.param(lambda envelope: envelope.update(boot_id="another"), id="changed-boot"),
     pytest.param(lambda envelope: envelope.update(generation=1), id="lower-generation"),
     pytest.param(lambda envelope: envelope.update(schema=99), id="unknown-schema")])
-def test_a_discarded_snapshot_forwards(world, change):
+def test_a_discarded_snapshot_answers_durable_only_marked_unavailable(world, change):
     # Python's own generation may be its lowest, so the held one is put above what comes next.
     world.proxy.edit = lambda envelope: envelope.update(generation=1000)
     time.sleep(FRESH_AFTER_WRITE_S)
@@ -539,7 +556,7 @@ def test_a_discarded_snapshot_forwards(world, change):
     try:
         until(FRONT_PORT, is_unavailable, 3)
         assert world.proxy.polls > polled
-        world.each_live_route_forwards()
+        world.each_live_route_answers_marked("unavailable")
         world.each_durable_sibling_answers()
     finally:
         world.proxy.edit = None
@@ -551,7 +568,7 @@ def _without(field):
     return lambda envelope: envelope["fields"].pop(field, None)
 
 
-def test_a_missing_active_executions_forwards_what_reads_it(world):
+def test_a_missing_active_executions_is_read_as_none_and_marked_where_read(world):
     i = world.ids
     world.fresh()
     world.proxy.edit = _without("active_executions")
@@ -561,8 +578,8 @@ def test_a_missing_active_executions_forwards_what_reads_it(world):
         for target in (f"/api/turns/{i['open_ask']}", f"/fluid/api/decisions?ids={i['open_ask_e']}",
                        f"/api/conversations/{i['home']}/thread/{i['open_ask']}", "/api/intake"):
             target = world.fresh_target(target)
-            _, forwards = world.front_says(target)
-            assert forwards == 1, target
+            got = world.answered_marked(target, "stale")
+            assert got == json.loads(world.python_says(target)[2]), target
         # Nothing asked, so nothing to read it for.
         world.answered(f"/api/turns/{i['plain']}")
         world.each_durable_sibling_answers()
@@ -625,7 +642,7 @@ def _front_only(port, target) -> tuple:
     return got.status, got.header("Content-Type"), got.body
 
 
-def test_past_ten_seconds_the_live_routes_forward_and_a_good_poll_restores_them(seeded):
+def test_past_ten_seconds_the_live_routes_answer_marked_and_a_good_poll_restores_them(seeded):
     proxy = Proxy(PAIR_PROXY_PORT, PRIVATE_PORT)
     proxy.forward = True
     try:
@@ -648,10 +665,13 @@ def test_past_ten_seconds_the_live_routes_forward_and_a_good_poll_restores_them(
             proxy.hold()
             try:
                 until(pair.port, is_unavailable, 14)
+                # M0: answered by Rust, durable-only, and said to be.
                 for target in live:
                     before = proxy.forwarded
-                    assert _front_only(pair.port, target)[0] == 200, target
-                    assert proxy.forwarded == before + 1, f"{target} answered with no snapshot"
+                    status, _, body = _front_only(pair.port, target)
+                    assert status == 200, target
+                    assert proxy.forwarded == before, f"{target} forwarded"
+                    assert json.loads(body)["live"]["state"] == "unavailable", target
                 for target in durable:
                     before = proxy.forwarded
                     said = _front_only(pair.port, target)
@@ -676,10 +696,11 @@ def test_python_gone_live_routes_say_so_durable_ones_answer_and_a_new_python_res
         before = {target: _front_only(pair.port, target) for target in durable}
         pair.kill_python()
         until(pair.port, is_unavailable, 14)
+        # M0: Python gone, the live routes still answer from Rust, durable-only and said to be.
         for target in live:
             got = ask(pair.port, "GET", target, headers=CLIENT)
-            assert got.status == 503, (target, got)
-            assert got.json == {"error": FRONT_503["Python-unreached"]}, target
+            assert got.status == 200, (target, got)
+            assert got.json["live"]["state"] == "unavailable", (target, got.json)
         for target in durable:
             assert _front_only(pair.port, target) == before[target], target
 
