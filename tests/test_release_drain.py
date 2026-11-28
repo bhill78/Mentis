@@ -23,6 +23,14 @@ import pytest
 
 from tests.test_release_contract import Args, head, me, w  # noqa: F401
 
+
+@pytest.fixture(autouse=True)
+def _integrated(monkeypatch):
+    """The drain is what these tests are about; the integration-branch and tool checks have
+    their own tests against a real repository (tests/test_env_integration_guard.py)."""
+    monkeypatch.setattr(me, "off_integration", lambda c, name, rid: None)
+    monkeypatch.setattr(me, "tool_differs", lambda c, env: None)
+
 TOKEN = "drain-of-this-deployment"
 
 
