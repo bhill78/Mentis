@@ -1,0 +1,68 @@
+﻿{
+  "payload_count": 196,
+  "payload_urls": [
+    "http://127.0.0.1:8780/api/activity",
+    "http://127.0.0.1:8780/api/artifacts/adm-373091eaad42",
+    "http://127.0.0.1:8780/api/artifacts/adm-3bf20dbb14ea",
+    "http://127.0.0.1:8780/api/artifacts/adm-5e7d95fab232",
+    "http://127.0.0.1:8780/api/artifacts/adm-9f4dafbd3ad4",
+    "http://127.0.0.1:8780/api/artifacts/adm-c87ba030c2c8",
+    "http://127.0.0.1:8780/api/artifacts/adm-cd523a7d5354",
+    "http://127.0.0.1:8780/api/brain",
+    "http://127.0.0.1:8780/api/conversations/ent-0db5ea9a3307",
+    "http://127.0.0.1:8780/api/ladder/adopted",
+    "http://127.0.0.1:8780/api/ladder/items",
+    "http://127.0.0.1:8780/api/participants",
+    "http://127.0.0.1:8780/api/presentation",
+    "http://127.0.0.1:8780/api/pulse",
+    "http://127.0.0.1:8780/api/sources",
+    "http://127.0.0.1:8780/api/work",
+    "http://127.0.0.1:8780/fluid/api/anchors",
+    "http://127.0.0.1:8780/fluid/api/arrangements/home",
+    "http://127.0.0.1:8780/fluid/api/changes",
+    "http://127.0.0.1:8780/fluid/api/conversations",
+    "http://127.0.0.1:8780/fluid/api/latest",
+    "http://127.0.0.1:8780/fluid/api/magnets",
+    "http://127.0.0.1:8780/fluid/api/magnets/mag-265878e92e5c987c/collection",
+    "http://127.0.0.1:8780/fluid/api/magnets/mag-265878e92e5c987c/collection/new",
+    "http://127.0.0.1:8780/fluid/api/magnets/mag-265878e92e5c987c/perspectives",
+    "http://127.0.0.1:8780/fluid/api/magnets/mag-265878e92e5c987c/perspectives/ent-85f547319077",
+    "http://127.0.0.1:8780/fluid/api/magnets/mag-265878e92e5c987c/perspectives/ent-85f547319077/history",
+    "http://127.0.0.1:8780/fluid/api/magnets/mag-265878e92e5c987c/perspectives/ent-85f547319077/intents/ent-248e5762e98b",
+    "http://127.0.0.1:8780/fluid/api/magnets/mag-265878e92e5c987c/perspectives/ent-85f547319077/intents/ent-6ee6f95bca1c",
+    "http://127.0.0.1:8780/fluid/api/magnets/mag-265878e92e5c987c/perspectives/ent-85f547319077/intents/ent-8651aaf75e11",
+    "http://127.0.0.1:8780/fluid/api/magnets/mag-265878e92e5c987c/perspectives/ent-85f547319077/reconcile",
+    "http://127.0.0.1:8780/fluid/api/needs-you/brain",
+    "http://127.0.0.1:8780/fluid/api/needs-you/items",
+    "http://127.0.0.1:8780/fluid/api/participants",
+    "http://127.0.0.1:8780/fluid/api/workspaces"
+  ],
+  "dom_keys": [
+    "card_buttons",
+    "served_build",
+    "sources_panel_buttons",
+    "sources_panel_text",
+    "tab_conversation",
+    "tab_perspectives",
+    "tab_summary",
+    "tabs",
+    "url"
+  ],
+  "tabs": [
+    "Summary",
+    "Collection 89",
+    "Perspectives",
+    "Conversation"
+  ],
+  "notes": [
+    "tab Sources: NOT REACHED (Locator.click: Timeout 30000ms exceeded.\nCall log:\n  - waiting for locator(\".q2-magnet-canvas [data-magnet=\\\"mag-265878e92e5c987c\\\"] .q2-magnet-card\").get_by_role(\"tab\", name=\"Sources\").first\n)",
+    "tab Records: NOT REACHED (Locator.click: Timeout 30000ms exceeded.\nCall log:\n  - waiting for locator(\".q2-magnet-canvas [data-magnet=\\\"mag-265878e92e5c987c\\\"] .q2-magnet-card\").get_by_role(\"tab\", name=\"Records\").first\n)"
+  ],
+  "shots": [
+    "conversation.png",
+    "perspectives.png",
+    "sources-panel.png",
+    "summary.png",
+    "whole-page.png"
+  ]
+}

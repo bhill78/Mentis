@@ -1,0 +1,213 @@
+/* B0 -- one coordinated interaction mockup, as a PRESENTATION-ONLY OVERLAY
+ * drawn over the live Space Magnet on TEST. Nothing here is production CSS and
+ * nothing here is loaded by the application: the renderer injects it into the
+ * page for the length of a screenshot.
+ *
+ * It carries NO palette and NO type stack of its own (owner clarification
+ * ent-f35fcbfc1413): every colour, radius, border and font below is the
+ * Magnet's own token or the literal value already in
+ * apps/fluid-web/src/quiet2/magnets/magnet.css and design.css --
+ *   --magnet-gold #edbf50, --magnet-brown #292322, --magnet-rule #514541,
+ *   border #78685c, radius 14px, body #eee8e5, muted #aa9c96, hint #a99a92,
+ *   icon #c9bab3 on #3a312f, focus ring 3px #fff3be offset 4px.
+ * The rules reuse .mgd-* and .q2-magnet-icon wherever one already fits; the new
+ * classes are only the things this amendment adds: the action rail, the
+ * in-place ask row and the Sources accordion with its filters.
+ */
+
+/* ---- 1. the action rail: ONE set, above the tabs ----------------------- */
+
+.q2 .q2-magnet-card .b0-rail {
+  flex: none;
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 0 var(--magnet-head-far, 24px) 10px var(--magnet-head-near, 48px);
+  background: var(--magnet-brown, #292322);
+}
+.q2 .q2-magnet-card .b0-rail-group { display: flex; align-items: center; gap: 2px; }
+.q2 .q2-magnet-card .b0-rail-rule { width: 1px; height: 20px; background: var(--magnet-rule, #514541); margin: 0 4px; }
+.q2 .q2-magnet-card .b0-rail-gap { flex: 1 1 auto; min-width: 8px; }
+
+/* an action: icon first, no permanent prose. The accessible name and the
+   tooltip carry the words. */
+.q2 .q2-magnet-card .b0-act {
+  position: relative;
+  flex: none; display: grid; place-items: center;
+  width: 30px; height: 30px; padding: 0;
+  border: 0; border-radius: 7px; background: transparent; color: #c9bab3;
+  cursor: pointer;
+}
+.q2 .q2-magnet-card .b0-act:hover { background: #3a312f; color: #f1e7e1; }
+.q2 .q2-magnet-card .b0-act[aria-expanded='true'],
+.q2 .q2-magnet-card .b0-act.b0-on { background: #3a312f; color: var(--magnet-gold, #edbf50); }
+.q2 .q2-magnet-card .b0-act:disabled { opacity: .45; cursor: default; }
+.q2 .q2-magnet-card .b0-act.b0-focus { outline: 3px solid #fff3be; outline-offset: 4px; }
+.q2 .q2-magnet-card .b0-act svg { width: 17px; height: 17px; display: block; }
+/* a busy action wears its own ring, so the icon itself says which operation is
+   running -- collecting on the tray, summarizing on the star. */
+.q2 .q2-magnet-card .b0-act.b0-busy { color: var(--magnet-gold, #edbf50); }
+.q2 .q2-magnet-card .b0-act.b0-busy::after {
+  content: ''; position: absolute; inset: 1px;
+  border: 2px solid #5b4a32; border-top-color: var(--magnet-gold, #edbf50);
+  border-right-color: var(--magnet-gold, #edbf50); border-radius: 50%;
+}
+/* the printed tooltip, drawn open for the screenshot only */
+.q2 .q2-magnet-card .b0-tip {
+  position: absolute; top: 34px; left: 0; z-index: 30;
+  padding: 5px 9px; border: 1px solid #67564c; border-radius: 7px;
+  background: #3c3432; color: #eee8e5; font-size: 12px; white-space: nowrap;
+  box-shadow: 0 8px 22px #0008;
+}
+
+/* the one status chip: what is running, and whether it is collecting or
+   summarizing -- never both words for one state. */
+.q2 .q2-magnet-card .b0-chip {
+  display: inline-flex; align-items: center; gap: 7px;
+  max-width: 100%; padding: 4px 10px;
+  border: 1px solid var(--magnet-rule, #514541); border-radius: 999px;
+  font-size: 12px; color: #a89991;
+}
+.q2 .q2-magnet-card .b0-chip b { font-weight: 650; color: #eee8e5; }
+.q2 .q2-magnet-card .b0-chip-dot { width: 8px; height: 8px; border-radius: 50%; background: #a89991; flex: none; }
+.q2 .q2-magnet-card .b0-chip-collect { border-color: #6a5733; color: #d9c79f; }
+.q2 .q2-magnet-card .b0-chip-collect .b0-chip-dot { background: var(--magnet-gold, #edbf50); }
+.q2 .q2-magnet-card .b0-chip-summar { border-color: #5a4f6b; color: #cfc4df; }
+.q2 .q2-magnet-card .b0-chip-summar .b0-chip-dot { background: #a394c6; }
+.q2 .q2-magnet-card .b0-chip-error { border-color: #7a4a3f; color: #f0b6a4; }
+.q2 .q2-magnet-card .b0-chip-error .b0-chip-dot { background: #f0896a; }
+.q2 .q2-magnet-card .b0-chip-bar { width: 54px; height: 3px; border-radius: 2px; background: #4a3f3b; overflow: hidden; }
+.q2 .q2-magnet-card .b0-chip-bar i { display: block; height: 100%; background: var(--magnet-gold, #edbf50); }
+.q2 .q2-magnet-card .b0-chip-summar .b0-chip-bar i { background: #a394c6; }
+
+/* ---- 2. the in-place ask row ------------------------------------------ */
+
+.q2 .q2-magnet-card .b0-ask { margin: 0 0 20px; }
+.q2 .q2-magnet-card .b0-ask-rest {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  padding: 10px 14px; border: 1px solid var(--magnet-rule, #514541); border-radius: 10px;
+  background: #2f2826; color: #a89991; font: inherit; font-size: 14px; text-align: left; cursor: pointer;
+}
+.q2 .q2-magnet-card .b0-ask-rest:hover { border-color: #78685c; color: #eee8e5; }
+.q2 .q2-magnet-card .b0-ask-rest svg { width: 17px; height: 17px; flex: none; color: #c9bab3; }
+.q2 .q2-magnet-card .b0-ask-open {
+  border: 1px solid #78685c; border-radius: 10px; background: #2f2826;
+  outline: 3px solid #fff3be; outline-offset: 4px;
+}
+.q2 .q2-magnet-card .b0-ask-prev {
+  display: flex; align-items: baseline; gap: 10px;
+  padding: 9px 14px; border-bottom: 1px solid var(--magnet-rule, #514541);
+  font-size: 12px; color: #a99a92;
+}
+.q2 .q2-magnet-card .b0-ask-prev q { color: #cfc3bd; font-style: italic; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.q2 .q2-magnet-card .b0-ask-text {
+  padding: 12px 14px 4px; font-size: 15px; line-height: 1.5; color: #eee8e5; min-height: 46px;
+}
+.q2 .q2-magnet-card .b0-caret { display: inline-block; width: 1px; height: 17px; margin-left: 1px; background: var(--magnet-gold, #edbf50); vertical-align: -3px; }
+.q2 .q2-magnet-card .b0-ask-foot { display: flex; align-items: center; gap: 12px; padding: 6px 12px 10px 14px; }
+
+/* ---- 3. the Sources accordion, inside the approved anchored panel ----- */
+
+/* the approved panel is a two-column grid (add | existing). The amendment
+   makes it one column: Add new above, then the accordion. */
+.q2 .q2-magnet-sources-anchored.b0-over { display: block; grid-template-columns: none; }
+/* every icon below the rail: one size, never the browser's default */
+.b0-panel .b0-i, .b0-ask .b0-i { width: 14px; height: 14px; flex: none; }
+.q2 .b0-panel { padding: 18px 20px 20px; }
+.q2 .b0-panel h3 { font-size: 17px; font-weight: 700; color: #eee8e5; margin: 0; }
+.q2 .b0-panel-head { display: flex; align-items: center; gap: 12px; margin: 0 0 12px; }
+.q2 .b0-panel-head .b0-grow { flex: 1; }
+
+/* "Add new" sits ABOVE the accordion and never scrolls away with it. */
+.q2 .b0-addnew {
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 7px 12px; border: 1px solid #67564c; border-radius: 8px;
+  background: #3c3432; color: #eee8e5; font: inherit; font-size: 13px; font-weight: 650; cursor: pointer;
+}
+.q2 .b0-addnew:hover { background: #473d3a; }
+.q2 .b0-addnew[aria-expanded='true'] { border-color: var(--magnet-gold, #edbf50); color: var(--magnet-gold, #edbf50); }
+.q2 .b0-addnew svg { width: 15px; height: 15px; }
+.q2 .b0-kinds { display: flex; flex-wrap: wrap; gap: 7px; margin: 0 0 14px; }
+.q2 .b0-kind {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 6px 11px; border: 1px solid #5a4b45; border-radius: 999px;
+  background: #342c2a; color: #e4dad4; font: inherit; font-size: 12px; cursor: pointer;
+}
+.q2 .b0-kind:hover { border-color: #78685c; color: #fff; }
+.q2 .b0-kind svg { width: 13px; height: 13px; color: #c9bab3; }
+
+/* the two source-date filters, each labelled in full */
+.q2 .b0-filters {
+  display: flex; align-items: flex-end; gap: 14px; flex-wrap: wrap;
+  padding: 10px 12px; margin: 0 0 14px;
+  border: 1px solid var(--magnet-rule, #514541); border-radius: 10px; background: #2d2624;
+}
+.q2 .b0-filter { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.q2 .b0-filter-label { font-size: 11px; letter-spacing: .09em; text-transform: uppercase; color: #af9f97; font-weight: 700; }
+.q2 .b0-filter-value {
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 6px 10px; border: 1px solid #5a4b45; border-radius: 7px;
+  background: #342c2a; color: #eee8e5; font-size: 13px; white-space: nowrap;
+}
+.q2 .b0-filter-value.b0-set { border-color: var(--magnet-gold, #edbf50); color: var(--magnet-gold, #edbf50); }
+.q2 .b0-filter-value svg { width: 12px; height: 12px; opacity: .8; }
+.q2 .b0-filter-note { flex: 1 1 190px; font-size: 12px; color: #a99a92; line-height: 1.45; }
+
+.q2 .b0-hidden { margin: 0 0 10px; font-size: 12px; color: #a99a92; }
+.q2 .b0-hidden b { font-weight: 650; color: #cfc3bd; }
+.q2 .b0-acc { border-top: 1px solid var(--magnet-rule, #514541); }
+.q2 .b0-type { border-bottom: 1px solid var(--magnet-rule, #514541); }
+.q2 .b0-type-head {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  padding: 11px 2px; border: 0; background: none; color: #eee8e5; font: inherit; cursor: pointer; text-align: left;
+}
+.q2 .b0-type-head:hover { color: #fff; }
+.q2 .b0-type-name { font-size: 14px; font-weight: 700; }
+.q2 .b0-type-count { font-size: 12px; color: #a89991; font-weight: 400; }
+.q2 .b0-chev { flex: none; width: 13px; height: 13px; color: #a89991; transition: transform .12s ease-out; }
+.q2 [aria-expanded='true'] > .b0-chev { transform: rotate(90deg); }
+.q2 .b0-type-body { padding: 0 0 8px 23px; }
+
+.q2 .b0-src { border-top: 1px solid #3f3532; }
+.q2 .b0-src:first-child { border-top: 0; }
+.q2 .b0-src-head { display: flex; align-items: flex-start; gap: 10px; padding: 9px 0; }
+.q2 .b0-src-open { display: flex; align-items: flex-start; gap: 9px; flex: 1; min-width: 0; border: 0; background: none; color: #eee8e5; font: inherit; cursor: pointer; text-align: left; padding: 0; }
+.q2 .b0-src-name { font-size: 13px; font-weight: 650; line-height: 1.35; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.q2 .b0-src-dates { display: block; margin-top: 3px; font-size: 12px; color: #a99a92; }
+.q2 .b0-src-dates b { font-weight: 400; color: #cfc3bd; }
+.q2 .b0-src-dates .b0-unknown { color: #d9a08c; }
+.q2 .b0-src-acts { display: flex; align-items: center; gap: 1px; flex: none; }
+.q2 .b0-src-acts .b0-act { width: 26px; height: 26px; }
+.q2 .b0-src-acts .b0-act svg { width: 15px; height: 15px; }
+.q2 .b0-src-state { display: flex; align-items: center; gap: 6px; margin-top: 5px; font-size: 12px; }
+.q2 .b0-src-state.b0-bad { color: #f0b6a4; }
+.q2 .b0-src-state.b0-run { color: var(--magnet-gold, #edbf50); }
+
+/* compacted results under a source */
+.q2 .b0-items { margin: 2px 0 10px; padding: 0 0 0 23px; border-left: 1px solid #3f3532; }
+.q2 .b0-item { display: flex; align-items: baseline; gap: 9px; padding: 4px 0; font-size: 12px; min-width: 0; }
+.q2 .b0-item-name { color: #ded3cd; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.q2 .b0-item-at { color: #a99a92; flex: none; }
+.q2 .b0-more { padding: 4px 0 0; font-size: 12px; }
+
+/* the source editor, opened in place under its own row (A3's editor, reused) */
+.q2 .b0-editor {
+  margin: 2px 0 12px; padding: 13px 14px;
+  border: 1px solid #78685c; border-radius: 10px; background: #2f2826;
+}
+.q2 .b0-editor h4 { margin: 0 0 10px; font-size: 13px; font-weight: 700; color: #eee8e5; }
+.q2 .b0-field { display: flex; flex-direction: column; gap: 4px; margin: 0 0 11px; }
+.q2 .b0-field-label { font-size: 11px; letter-spacing: .09em; text-transform: uppercase; color: #af9f97; font-weight: 700; }
+.q2 .b0-input {
+  padding: 7px 10px; border: 1px solid #5a4b45; border-radius: 7px;
+  background: #241e1d; color: #eee8e5; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.q2 .b0-input.b0-focused { border-color: var(--magnet-gold, #edbf50); outline: 3px solid #fff3be; outline-offset: 3px; }
+.q2 .b0-input.b0-ro { color: #a89991; background: #2a2423; }
+.q2 .b0-editor-foot { display: flex; align-items: center; gap: 10px; margin-top: 4px; }
+.q2 .b0-editor-note { flex: 1; font-size: 12px; color: #a99a92; line-height: 1.4; }
+
+/* the honest banner every B0 screenshot carries */
+.b0-banner {
+  position: fixed; left: 0; right: 0; top: 0; z-index: 9999;
+  padding: 5px 12px; background: #3c3432; border-bottom: 1px solid #67564c;
+  color: #d9c79f; font: 600 12px/1.4 'Segoe UI', Arial, sans-serif; letter-spacing: .02em;
+}

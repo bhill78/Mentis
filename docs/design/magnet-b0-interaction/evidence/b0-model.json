@@ -1,0 +1,144 @@
+{
+  "title": "Space missions and astronomy \u2014 what launched, what was found",
+  "lastCollected": "28 Nov 2026 00:03 UTC",
+  "summaryAge": "written from an earlier collection",
+  "lastQuestionShort": "What is the state of what this Magnet has gathered?",
+  "lastAskedWhen": "a time the record does not carry",
+  "kinds": [
+    {
+      "id": "conversation",
+      "label": "Conversations"
+    },
+    {
+      "id": "filesystem",
+      "label": "Held files"
+    },
+    {
+      "id": "web",
+      "label": "Web pages"
+    },
+    {
+      "id": "rss-atom",
+      "label": "RSS / Atom feeds"
+    },
+    {
+      "id": "web-search",
+      "label": "Web search"
+    }
+  ],
+  "groups": [
+    {
+      "id": "web-search",
+      "label": "Web search",
+      "sources": [
+        {
+          "id": "col-fea202869d76",
+          "name": "Space missions and astronomy \u2014 what launched, what was found",
+          "url": "",
+          "typeLabel": "Web search",
+          "added": "26 Nov 2026 04:55 UTC",
+          "collected": "27 Nov 2026 18:02 UTC",
+          "results": 79,
+          "resultLabel": "79 results",
+          "status": "ok",
+          "items": [
+            {
+              "headline": "How We Find and Characterize - NASA Science (.gov)",
+              "at": "27 Nov 2026 18:02 UTC"
+            },
+            {
+              "headline": "Green light for Starmind: SpaceX gets approval to deploy 1 million AI satellites - Space",
+              "at": "27 Nov 2026 18:02 UTC"
+            },
+            {
+              "headline": "NASA\u2019s Swift Mission Ends, Leaves Behind Scientific Bonanza - NASA Science (.gov)",
+              "at": "27 Nov 2026 18:02 UTC"
+            },
+            {
+              "headline": "NASA just found a planet 'hiding' in TESS spacecraft data, all thanks to Einstein - Space",
+              "at": "27 Nov 2026 00:02 UTC"
+            },
+            {
+              "headline": "Phoenix Mars Mission - Agence spatiale canadienne",
+              "at": "26 Nov 2026 18:00 UTC"
+            },
+            {
+              "headline": "Scientists have found a weird 'inside out' planetary system. Here's what it looks like - Space",
+              "at": "26 Nov 2026 18:00 UTC"
+            }
+          ]
+        }
+      ],
+      "rows": 1,
+      "results": 79,
+      "count": "1 source \u00b7 79 collected"
+    },
+    {
+      "id": "rss-atom",
+      "label": "RSS / Atom feeds",
+      "sources": [
+        {
+          "id": "col-3027c08e5b09",
+          "name": "NASA published news and discoveries from https://www.nasa.gov/news-release/feed/",
+          "url": "https://www.nasa.gov/news-release/feed/",
+          "typeLabel": "RSS / Atom feeds",
+          "added": "27 Nov 2026 00:42 UTC",
+          "collected": "28 Nov 2026 00:03 UTC",
+          "results": 10,
+          "resultLabel": "10 of 14 held entries kept by this Magnet",
+          "status": "ok",
+          "items": [
+            {
+              "headline": "NASA Enhances Supplier Program, Announces Mentor-Prot\u00e9g\u00e9 Agreement",
+              "at": "27 Nov 2026 00:42 UTC"
+            },
+            {
+              "headline": "APOD: 2026 November 26 \u2013 Eye in the Sky: The Milky Way over Len\u00e7\u00f3is",
+              "at": "27 Nov 2026 00:42 UTC"
+            },
+            {
+              "headline": "APOD: 2026 November 25 \u2013 SPHEREx Seeing Through Dust",
+              "at": "27 Nov 2026 00:42 UTC"
+            },
+            {
+              "headline": "NASA\u2019s Hubble Views Ocean of Stars in Groundwork for Roman",
+              "at": "27 Nov 2026 00:42 UTC"
+            },
+            {
+              "headline": "Seeking Refuge on Resolution Island",
+              "at": "27 Nov 2026 00:42 UTC"
+            },
+            {
+              "headline": "Childhood, Career Come Full Circle for Budget Analyst at NASA Goddard",
+              "at": "27 Nov 2026 00:42 UTC"
+            }
+          ]
+        }
+      ],
+      "rows": 10,
+      "results": 10,
+      "count": "1 source \u00b7 10 collected"
+    },
+    {
+      "id": "web",
+      "label": "Web pages",
+      "sources": [
+        {
+          "id": "col-a5c6d56e4f43",
+          "name": "UGreen",
+          "url": "",
+          "typeLabel": "Web pages",
+          "added": "28 Nov 2026 18:03 UTC",
+          "collected": null,
+          "results": 0,
+          "resultLabel": "nothing collected yet",
+          "status": "unavailable",
+          "items": []
+        }
+      ],
+      "rows": 1,
+      "results": 0,
+      "count": "1 source \u00b7 nothing collected yet"
+    }
+  ]
+}

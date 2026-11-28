@@ -1,0 +1,21 @@
+model: {"title": "Space missions and astronomy — what launched, what was found", "lastCollected": "28 Nov 2026 00:03 UTC", "summaryAge": "written from an earlier collection", "lastQuestionShort": "What is the state of what this Magnet has gathered?", "lastAskedWhen": "a time the record does not carry", "kinds": [{"id": "conversation", "label": "Conversations"}, {"id": "filesystem", "label": "Held files"}, {"id": "web", "label": "Web pages"}, {"id": "rss-atom", "label": "RSS / Atom feeds"}, {"id": "web-search", "label": "Web search"}]}
+  group Web search: 1 source · 79 collected
+    Space missions and astronomy — what launched, what was fou | added 26 Nov 2026 04:55 UTC | collected 27 Nov 2026 18:02 UTC | 79 results
+  group RSS / Atom feeds: 1 source · 10 collected
+    NASA published news and discoveries from https://www.nasa. | added 27 Nov 2026 00:42 UTC | collected 28 Nov 2026 00:03 UTC | 10 of 14 held entries kept by this Magnet
+  group Web pages: 1 source · nothing collected yet
+    UGreen | added 28 Nov 2026 18:03 UTC | collected None | nothing collected yet
+served build: None
+OK  01-summary-resting       summary  inject=ok hid=2 sha256=bf357525a19167b9
+OK  02-ask-in-place-open     summary  inject=ok hid=2 sha256=2f6584ffe76dbe85
+OK  03-rail-tooltip          summary  inject=ok hid=2 sha256=ced22c7201c5812c
+OK  04-sources-resting       sources  inject=ok hid=2 sha256=e12e0d2590a9288d
+OK  04b-add-new-open         sources  inject=ok hid=2 sha256=aee64bf14aca2a22
+OK  05-sources-expanded      sources  inject=ok hid=2 sha256=d223415f4c856631
+OK  06-source-editor         sources  inject=ok hid=2 sha256=3e06b60dd2a68a47
+OK  07-busy-collecting       sources  inject=ok hid=2 sha256=7fe40c30a412c4fa
+OK  08-busy-summarizing      summary  inject=ok hid=2 sha256=9f7ecc7fd3d3481b
+OK  09-error-unavailable     sources  inject=ok hid=2 sha256=890ac58105d3d5c7
+OK  10-narrow-summary        summary  inject=ok hid=2 sha256=08c7ee4f2232a29f
+OK  11-narrow-sources        sources  inject=ok hid=2 sha256=1fef78abe711853b
+page errors: []
