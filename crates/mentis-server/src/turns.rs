@@ -31,12 +31,20 @@ use crate::artifacts::{
 use crate::leases::{Answer, Forward, plain_refusal, structured};
 
 /// The ops this module answers.
-pub const MOVED: [&str; 1] = ["record_discovered_work"];
+pub const MOVED: [&str; 2] = ["record_discovered_work", "respond"];
+
+/// The ops whose admission the owner's later word can change (`ORGANISES`): the door doesn't
+/// refuse them from the mirror's operations; the job reads the authority in force and forwards
+/// what it doesn't admit, so Python words the refusal.
+pub fn admits_in_job(op: &str) -> bool {
+    op == "respond"
+}
 
 /// The `MENTIS_RUST_WRITES` family each op is opted into by.
 pub fn family(op: &str) -> Option<&'static str> {
     match op {
         "record_discovered_work" => Some("discovered_work"),
+        "respond" => Some("respond"),
         _ => None,
     }
 }
@@ -72,7 +80,10 @@ const OWNER: &str = "SELECT id FROM entry WHERE def_name = 'participant' AND fam
 
 /// Every statement this module runs itself (the rest are `artifacts::STATEMENTS`, `mentis-rules`'
 /// and `heads`).
-pub const STATEMENTS: [&str; 3] = [DEFINITION, LINKS_FROM, OWNER];
+/// `_write_order([id])`: an act's place in the record.
+const SEQ_OF: &str = "SELECT seq FROM operational WHERE id = ?1";
+
+pub const STATEMENTS: [&str; 4] = [DEFINITION, LINKS_FROM, OWNER, SEQ_OF];
 
 // -- the job's world -----------------------------------------------------------------------------
 
@@ -579,9 +590,313 @@ fn record_discovered_work(
     })
 }
 
+// -- authority, read from the record in the job ----------------------------------------------------
+
+const AUTHORITY_GRANTED: &str = "authority-granted";
+const TURN_SAID: &str = "turn-said";
+const DECISION_FORM: &str = "decision-form";
+/// `Conversations.LEGACY_AUTHORITY`.
+const LEGACY_AUTHORITY: [(&str, &str); 1] = [("delegate", "coordinate")];
+/// `_PLACEMENT_ARGS`.
+const PLACEMENT_ARGS: [&str; 4] = ["replies_to", "reply_to", "in_reply_to", "reply_turn"];
+
+fn seq_of(rec: &mut Rec<'_, '_>, id: &str) -> R<Option<i64>> {
+    let mut got = None;
+    rec.tx.query(SEQ_OF, &[Param::Text(id)], &mut |row| {
+        got = row.value(0)?.integer();
+        Ok(Flow::Stop)
+    })?;
+    Ok(got)
+}
+
+/// `authority_of(expectation)`: (operations, source).
+fn authority_of(rec: &mut Rec<'_, '_>, expectation: &str) -> R<(Vec<String>, Option<String>)> {
+    let Some(exp) = rec.act(Some(expectation))? else {
+        return Ok((Vec::new(), None));
+    };
+    let acts: Vec<Act> = rec
+        .children(expectation)?
+        .into_iter()
+        .filter(|a| a.is(AUTHORITY_GRANTED) && a.actor == exp.actor)
+        .collect();
+    let [a] = acts.as_slice() else {
+        return Ok((Vec::new(), None));
+    };
+    let mut ops: Vec<String> = Vec::new();
+    match a.detail_get("operations")? {
+        None => {}
+        Some(v) if !v.truthy() => {}
+        Some(Py::List(items)) => {
+            for o in items {
+                let Some(o) = o.as_str() else {
+                    return fwd("an authority naming an operation that isn't text");
+                };
+                let o = LEGACY_AUTHORITY
+                    .iter()
+                    .find(|(old, _)| *old == o)
+                    .map_or(o, |(_, new)| *new);
+                if !ops.iter().any(|x| x == o) {
+                    ops.push(o.to_owned());
+                }
+            }
+        }
+        Some(_) => return fwd("an authority whose operations aren't a list"),
+    }
+    ops.sort();
+    let source = match a.detail_get("source")? {
+        None | Some(Py::None) => None,
+        Some(Py::Str(s)) => Some(s.clone()),
+        Some(_) => return fwd("an authority source that isn't text"),
+    };
+    Ok((ops, source))
+}
+
+/// `owner_word(request)` of `authority_in_force`: the owner's latest explicit grant on one of
+/// their continuations of this request.
+fn owner_word(rec: &mut Rec<'_, '_>, request: &str, owner: &str) -> R<Option<(String, Vec<String>)>> {
+    let mut said = None;
+    for c in rec.children(request)? {
+        if c.is(EXPECTATION) && c.actor.as_deref() == Some(owner) {
+            let (ops, source) = authority_of(rec, &c.id)?;
+            if source.as_deref() == Some("explicit") {
+                said = Some((c.id.clone(), ops));
+            }
+        }
+    }
+    Ok(said)
+}
+
+/// `Conversations.authority_in_force(expectation)["operations"]`: what the request may organise
+/// at the writer's position, the owner's later word on it and on the work above it included.
+fn authority_in_force(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Vec<String>> {
+    let (mut ops, _) = authority_of(rec, expectation)?;
+    let Some(owner) = owner(rec)? else {
+        return Ok(ops);
+    };
+    let mut changed_by: Option<String> = None;
+    if let Some((id, said)) = owner_word(rec, expectation, &owner)?
+        && said != ops
+    {
+        ops = said;
+        changed_by = Some(id);
+    }
+    let mut seen = vec![expectation.to_owned()];
+    let mut cur = rec.act(Some(expectation))?.and_then(|a| a.caused_by);
+    while let Some(id) = cur.filter(|c| !c.is_empty() && !seen.contains(c)) {
+        if ops.is_empty() {
+            break;
+        }
+        let Some(a) = rec.expectation(Some(&id))? else {
+            break;
+        };
+        seen.push(id.clone());
+        let mut said = owner_word(rec, &id, &owner)?;
+        let reference = changed_by.clone().unwrap_or_else(|| expectation.to_owned());
+        if let Some((sid, _)) = &said {
+            let (s, r) = (seq_of(rec, sid)?, seq_of(rec, &reference)?);
+            if s.unwrap_or(-1) < r.unwrap_or(-1) {
+                said = None;
+            }
+        }
+        if let Some((_, words)) = said {
+            let kept: Vec<String> = ops.iter().filter(|o| words.contains(o)).cloned().collect();
+            if kept != ops {
+                ops = kept;
+            }
+        }
+        cur = a.caused_by;
+    }
+    Ok(ops)
+}
+
+/// The door's admission as `_authority_now` leaves the grant: `permitted(scope, operations)` with
+/// the operations the record holds now. Never from the mirror: the owner may have widened or
+/// narrowed the work since the grant was minted.
+fn admitted(rec: &mut Rec<'_, '_>, grant: &Grant, op: &str) -> R<bool> {
+    let minted: Vec<String> = grant.operations.clone().unwrap_or_default();
+    let (scope, ops) = match grant.expectation.as_deref().filter(|e| !e.is_empty()) {
+        Some(exp) if matches!(grant.scope.as_str(), "organising" | "worker") => {
+            let now = authority_in_force(rec, exp)?;
+            if now == minted {
+                (grant.scope.clone(), grant.operations.clone())
+            } else {
+                let scope = if now.is_empty() { "worker" } else { "organising" };
+                (scope.to_owned(), Some(now))
+            }
+        }
+        _ => (grant.scope.clone(), grant.operations.clone()),
+    };
+    Ok(mentis_ops::rules::permitted::permitted(Some(&scope), ops.as_deref()).contains(&op))
+}
+
+// -- respond ---------------------------------------------------------------------------------------
+
+const RESPOND_NOTE: &str = "a reply; the expectation is left open because nothing claimed it was met";
+
+/// Whether `text` could hold an outcome block (`completion.inspect`'s fences): it names `outcome`
+/// beside a fence. Anything that could is a claim, or an unclaimed block, and Python's.
+fn could_claim(text: &str) -> bool {
+    (text.contains("```") || text.contains("~~~")) && text.to_lowercase().contains("outcome")
+}
+
+/// The `respond` branch, for a reply that claims nothing and writes no choice: the run's identity
+/// checked against the record, one answer per run, the reply under the request's own post, its
+/// `turn-said`, and `_operate`'s rendering. A claim (`outcome`, `fulfils`, an outcome block) is
+/// completion's reconciliation and can start work, so it forwards, decided before anything is
+/// written; so does a written choice (`prose_decisions` raises a decision form from it) and a
+/// form waiting for this run's answer post.
+fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_>) -> R<Answer> {
+    // The door's admission comes first, as Python's door asks it before `_operate`.
+    if !admitted(rec, grant, "respond")? {
+        // Python words the refusal, with the grant as the owner's word leaves it.
+        return fwd("respond, not admitted by the authority in force");
+    }
+    let w = who(grant)?;
+    if let Some(refused) = under_refused(args, "respond")? {
+        return Ok(refused);
+    }
+    let (Some(execution), Some(run), Some(parent), Some(here)) = (
+        grant.execution.clone().filter(|e| !e.is_empty()),
+        grant.run.clone().filter(|r| !r.is_empty()),
+        w.parent.clone(),
+        w.here.clone(),
+    ) else {
+        return fwd("a run identity respond refuses in its own words");
+    };
+    let start = rec.act(Some(&run))?;
+    let request = rec.act(Some(&parent))?;
+    let (Some(start), Some(request)) = (start, request) else {
+        return fwd("a run identity respond refuses in its own words");
+    };
+    let Some(own_turn) = request.turn.clone().filter(|t| !t.is_empty()) else {
+        return fwd("a run identity respond refuses in its own words");
+    };
+    if !start.is("execution-started")
+        || start.execution.as_deref() != Some(&execution)
+        || start.caused_by.as_deref() != Some(&parent)
+        || start.turn.as_deref() != Some(&own_turn)
+        || start.conversation.as_deref() != Some(&here)
+        || request.conversation.as_deref() != Some(&here)
+    {
+        return fwd("a run identity respond refuses in its own words");
+    }
+    // ONE ANSWER PER RUN: an answer of this run after its start, to this request and its Turn.
+    let mut after_start = false;
+    for a in rec.of_execution(&execution)? {
+        if a.id == run {
+            after_start = true;
+            continue;
+        }
+        let is = |k: &str, v: &str| -> R<bool> {
+            Ok(matches!(a.detail_get(k)?, Some(Py::Str(s)) if s == v))
+        };
+        if after_start
+            && a.is(TURN_SAID)
+            && a.turn.as_deref().is_some_and(|t| !t.is_empty())
+            && a.caused_by.as_deref() == Some(&parent)
+            && is("run", &run)?
+            && is("answers_request", &parent)?
+            && is("answers_turn", &own_turn)?
+        {
+            return Ok(structured(
+                "respond",
+                "ownership",
+                "this run already answered its carried request; a new key or an unkeyed resend \
+                 cannot add another answer"
+                    .into(),
+                vec!["use the accepted answer; an exact keyed replay can return only its \
+                      original receipt"
+                    .into()],
+                None,
+            ));
+        }
+    }
+    let parts: Vec<Py> = match args.get("parts") {
+        Some(v) if v.truthy() => match v {
+            Py::List(items) => items.clone(),
+            _ => return fwd("parts that aren't a list"),
+        },
+        _ => {
+            let said = text_arg(args, "text")?;
+            if said.is_empty() {
+                return Ok(plain_refusal("a response needs something to say".into()));
+            }
+            vec![pyjson::dict([("type", Py::str("text")), ("text", Py::str(said))])]
+        }
+    };
+    // One plain text part, carrying nothing else a reply's checks read.
+    let text = match parts.as_slice() {
+        [p] if p.is_dict()
+            && p.get("type").and_then(Py::as_str) == Some("text")
+            && p.get("ref").is_none() =>
+        {
+            match p.get("text") {
+                Some(Py::Str(t)) => t.clone(),
+                _ => return fwd("a text part whose text isn't text"),
+            }
+        }
+        _ => return fwd("parts other than one plain text part"),
+    };
+    if args.get("outcome").is_some_and(|o| *o != Py::None)
+        || args.get("fulfils").is_some_and(Py::truthy)
+        || could_claim(&text)
+    {
+        return fwd("an outcome claim (completion's reconciliation)");
+    }
+    if args.get("results").is_some_and(Py::truthy) {
+        return fwd("`results` (cited support)");
+    }
+    for key in PLACEMENT_ARGS {
+        match args.get(key) {
+            None | Some(Py::None) => {}
+            Some(Py::Str(s)) if s.is_empty() || *s == own_turn => {}
+            Some(_) => return fwd("a placement respond refuses in its own words"),
+        }
+    }
+    if render_report::could_hold_a_choice(&text) {
+        return fwd("a reply that could hold a written choice (prose_decisions)");
+    }
+    for a in rec.of_execution(&execution)? {
+        if a.is(DECISION_FORM) && a.turn.as_deref().is_none_or(str::is_empty) {
+            return fwd("a decision form waiting for this run's answer post");
+        }
+    }
+    let turn = say(rec, world, &here, &w.actor, parts, Some(&own_turn), &w.wrote)?;
+    let said_act = act(
+        rec,
+        world,
+        &w.actor,
+        TURN_SAID,
+        Some(&here),
+        Some(&turn),
+        Some((&grant.execution, &None)),
+        Py::str("this execution's answer to the request it carries"),
+        Some(&parent),
+        Vec::new(),
+        pyjson::dict([
+            ("run", Py::str(&run)),
+            ("answers_request", Py::str(&parent)),
+            ("answers_turn", Py::str(&own_turn)),
+        ]),
+    )?;
+    let rendering = rendering(rec, world, &text)?;
+    Ok(Answer {
+        status: 200,
+        body: pyjson::dict([
+            ("ok", Py::Bool(true)),
+            ("turn", Py::str(&turn)),
+            ("expectation", Py::str(&parent)),
+            ("said_act", Py::str(said_act)),
+            ("note", Py::str(RESPOND_NOTE)),
+            ("rendering", rendering),
+        ]),
+    })
+}
+
 fn run(rec: &mut Rec<'_, '_>, op: &str, grant: &Grant, args: &Py, world: &mut World<'_>) -> R<Answer> {
     match op {
         "record_discovered_work" => record_discovered_work(rec, grant, args, world),
+        "respond" => respond(rec, grant, args, world),
         _ => fwd("not a Turn op this answers"),
     }
 }

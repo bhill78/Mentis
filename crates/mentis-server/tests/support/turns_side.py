@@ -86,6 +86,38 @@ def seed(root):
     selfish = cv.expect(t8, of=coach, kind="result", by=coach, caused_by=plain,
                         detail={"follow_up": "unrestricted"})
 
+    # Work to answer (`respond`): each request with its run's `execution-started`, one run per
+    # answer. Organising work granted `respond`; ordinary work the owner later widened, and
+    # organising work the owner later narrowed, both on a continuation of theirs.
+    runs = {}
+
+    def answerable(key, words, ops=None, exe=None):
+        t = cv.say(c1, owner, [text(words)])
+        exp = cv.expect(t, of=coach, kind="result", by=owner)
+        if ops is not None:
+            cv.grant_authority(exp, ops, by=owner, source="explicit", because="asked")
+        exe = exe or f"E-{key}"
+        run = cv.record_act(actor=coach, act="execution-started", conversation=c1, turn=t,
+                            execution=exe, runtime="claude", caused_by=exp)
+        runs[key] = {"exp": exp, "run": run, "exe": exe, "turn": t}
+        return exp
+
+    for key in ("r1", "r2", "r3", "r4", "r5", "r6", "f1", "f2", "f3", "f4", "f5", "f6", "f7",
+                "f8"):
+        answerable(key, f"@Coach answer {key}", ops=["respond"])
+    wide = answerable("wide", "@Coach ordinary work")
+    tw = cv.say(c1, owner, [text("@Coach and you may answer it")])
+    cont = cv.expect(tw, of=coach, kind="result", by=owner, caused_by=wide)
+    cv.grant_authority(cont, ["respond"], by=owner, source="explicit", because="widened")
+    narrow = answerable("narrow", "@Coach organised work", ops=["respond"])
+    tn = cv.say(c1, owner, [text("@Coach no more organising")])
+    cont = cv.expect(tn, of=coach, kind="result", by=owner, caused_by=narrow)
+    cv.grant_authority(cont, [], by=owner, source="explicit", because="narrowed")
+    # A decision form f7's run asked with no post yet: its answer post would carry it.
+    cv.record_act(actor=coach, act="decision-form", conversation=c1,
+                  execution=runs["f7"]["exe"], caused_by=runs["f7"]["exp"],
+                  detail={"questions": []})
+
     # Elsewhere: a Conversation in Trash, and a renamed one (its version is no Conversation).
     tb = cv.say(c2, owner, [text("@Coach binned work")])
     binned = cv.expect(tb, of=coach, kind="result", by=owner)
@@ -98,10 +130,17 @@ def seed(root):
         "owner": owner, "coach": coach, "builder": builder, "c1": c1, "c2": c2, "c3": c3,
         "plain": plain, "deep": deep, "finding": finding, "free": free, "widened": widened,
         "narrowed": narrowed, "selfish": selfish, "binned": binned,
-        "renamed_req": renamed_req, "renamed": renamed}, default=str))
+        "renamed_req": renamed_req, "renamed": renamed, "runs": runs}, default=str))
 
 
 def door(surface, corpus, op, args, grant):
+    # The route's admission: the grant as the owner's word stands now (`_authority_now`), then
+    # `permitted`. What it refuses here the Rust side forwards (its words are the route's).
+    from types import SimpleNamespace
+    from mentis.web import _authority_now
+    grant = _authority_now(SimpleNamespace(cv=surface.cv), grant)
+    if op not in worker.permitted(grant.get("scope"), grant.get("operations")):
+        return {"status": "not admitted"}
     try:
         out = opkeys.keyed(corpus, surface.cv,
                            participant=grant.get("participant") or grant["instance"], op=op,

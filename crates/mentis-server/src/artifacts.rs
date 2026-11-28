@@ -134,6 +134,11 @@ pub struct Grant {
     /// What the run was told, by source id (`authority._shape`'s `delivered`). `None` where the
     /// mirror doesn't carry it.
     pub delivered: Option<Vec<String>>,
+    /// The operations the grant was minted with (the mirror's), which the owner's later word may
+    /// change: what the record says now is read in the job (`turns::admitted`).
+    pub operations: Option<Vec<String>>,
+    /// The run's `execution-started` act (`grant["run"]`).
+    pub run: Option<String>,
 }
 
 /// What the job needs from outside the record: the clock, the Brain's directory (for its held
@@ -402,7 +407,7 @@ impl<'t, 's> Rec<'t, 's> {
         self.acts_by(ACTS_ON_TURN, turn)
     }
 
-    fn of_execution(&mut self, execution: &str) -> R<Vec<Act>> {
+    pub(crate) fn of_execution(&mut self, execution: &str) -> R<Vec<Act>> {
         self.acts_by(ACTS_OF_EXECUTION, execution)
     }
 

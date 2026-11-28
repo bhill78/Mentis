@@ -215,7 +215,9 @@ pub(super) async fn answer(
                 Ok(answered) => answered,
                 Err(why) => return Door::Forward(why),
             }
-        } else if allowed.contains(&op.as_str()) && turns::MOVED.contains(&op.as_str()) {
+        } else if turns::MOVED.contains(&op.as_str())
+            && (allowed.contains(&op.as_str()) || turns::admits_in_job(&op))
+        {
             match turn_answer(&op, &args, &granted, shared).await {
                 Ok(answered) => answered,
                 Err(why) => return Door::Forward(why),
@@ -352,6 +354,8 @@ async fn artifact_answer(
         expectation: identity.expectation,
         conversation: identity.conversation,
         delivered: granted.grant.delivered.clone(),
+        operations: granted.grant.operations.clone(),
+        run: identity.run.clone(),
     };
     let root = shared.mirror.brain().to_path_buf();
     let op = op.to_owned();
@@ -430,6 +434,8 @@ async fn turn_answer(
         expectation: identity.expectation,
         conversation: identity.conversation,
         delivered: granted.grant.delivered.clone(),
+        operations: granted.grant.operations.clone(),
+        run: identity.run.clone(),
     };
     let op = op.to_owned();
     let ran = tokio::task::spawn_blocking(move || {

@@ -23,7 +23,7 @@ Branch `rust-m3-agent-door` (on `rust-m2-writer`). Frequencies are `observed` ca
 |---|---|---|---|
 | Leases | `claim_resource` (618), `release_resource` (233), `resources` (105) | **in Rust** behind `MENTIS_RUST_WRITES=leases` (`leases.rs`, parity in `tests/leases.rs`); forwarded for a session's lease in view, a path Windows resolves elsewhere, or words it can't spell | Python handler removed once TEST runs it |
 | Artifacts | `read_artifact` (352), `return_artifact` (321) | **in Rust** behind `MENTIS_RUST_WRITES=artifacts` (`artifacts.rs`, parity in `tests/artifacts.rs`); forwarded for a Magnet, session or Quick Ask grant, an acquired admission, an asking Turn with an object reference, a request that waits on other work, a mirror push without `delivered`, an attachment no longer on its first Turn, a decision-form question, base64 Python reads its own way, a corrupt held blob | Python handler removed once TEST runs it |
-| Conversation writes | `record_discovered_work` (285: **in Rust** behind `MENTIS_RUST_WRITES=discovered_work`; forwarded for `regarding`, a Conversation in Trash or a later version of one, a Topic of the request in another Conversation, a session or Magnet grant, a value `str()` would spell, a check only Python words), `record_material` (95), `respond` (52), `record_verdict` (43), `summon_participant` (21), `request_decision` (15), `answer`, `request_input`, `timer`, `anchor`, `react`, `propose_*`, `request_adoption`, `challenge`, `withdraw_challenge`, `change_workflow`, `open_topic`, `open_conversation` | post-time render check, Conversation write guard and memos are Python; blockers below | end of M3 (simple acts), M5 (posting, governance) |
+| Conversation writes | `record_discovered_work` (285: **in Rust** behind `MENTIS_RUST_WRITES=discovered_work`; forwarded for `regarding`, a Conversation in Trash or a later version of one, a Topic of the request in another Conversation, a session or Magnet grant, a value `str()` would spell, a check only Python words), `record_material` (95), `respond` (52: **in Rust** behind `MENTIS_RUST_WRITES=respond` for a reply claiming nothing; see below), `record_verdict` (43), `summon_participant` (21), `request_decision` (15), `answer`, `request_input`, `timer`, `anchor`, `react`, `propose_*`, `request_adoption`, `challenge`, `withdraw_challenge`, `change_workflow`, `open_topic`, `open_conversation` | post-time render check, Conversation write guard and memos are Python; blockers below | end of M3 (simple acts), M5 (posting, governance) |
 | Work reads | `orient` (222), `work_overview` (55) | read CurrentWork and live run state, which Python holds | M4 (projections maintained on write) |
 | Composition and retrieval | `brief` (11), `recall` (11) | composition, condensation, ContextCache are Python | M5 |
 | Dispatch and coordination | `delegate` (158), `await_work` (19), `attach_follow_up` (5), `arm_detached` (2), `deep_dive`, `resume_intake`, `workspace_objects` | dispatch to MARS, reassessment, evidence | M4 |
@@ -111,9 +111,23 @@ The order that follows from this: `read_artifact` and `return_artifact` (no Turn
   is committed. `tests/leases.rs::a_forward_found_after_a_write_commits_nothing` injects one after
   an append.
 
-**Remaining, in order:** `respond` (52: `ORGANISES`, so admission must read `authority_in_force`
-in the job, not the mirror's operations; `replies_to` and `addressed_to`; `prose_decisions`'
-decision form and `with_choices`; forward when the answer would carry `dispatch`/`dispatches`),
-`request_decision` (15: a decision form, no Turn), then `contribute`, `take_up`,
-`request_input`, `record_request`, `record_outcome` (session grants: `_session_annotations` must be
-ported first, or they keep forwarding).
+**`respond` (52), built** behind `MENTIS_RUST_WRITES=respond`, for a reply that claims nothing:
+- *Admission from the record:* `respond` is `ORGANISES`, so the door does not refuse it from the
+  mirror's operations (`turns::admits_in_job`); the job reads `authority_in_force` (the request's
+  `authority-granted`, the owner's explicit grants on their continuations, narrowing from above
+  only by a later word) and `_authority_now`'s scope, and forwards what it doesn't admit.
+- *Served:* the run's identity checked against its `execution-started`, one answer per run (the
+  refusal in Python's words), one plain text part (or `text`), the reply under the request's own
+  post, `turn-said`, and the rendering.
+- *Forwarded, decided before anything is written:* an outcome claim (`outcome`, `fulfils`, or text
+  that could hold an outcome fence: completion's reconciliation, which can start work), a reply
+  that could hold a written choice (`prose_decisions` raises a decision form; `with_choices`), a
+  decision form of the run waiting for its answer post, `results`, any placement other than the
+  request's own post, several parts or a non-text part, and a run identity Python refuses.
+- Parity: in `tests/turns.rs` beside `record_discovered_work` (30 steps; widened admission served,
+  resend replayed, second answer refused); 9 forwarded `respond` cases write nothing.
+
+**Remaining, in order:** `request_decision` (15: a decision form, no Turn), then `contribute`,
+`take_up`, `request_input`, `record_request`, `record_outcome` (session grants:
+`_session_annotations` must be ported first, or they keep forwarding). After those, the claim path
+of `respond` (completion's `claim`/`reconcile`, forwarded until M4 where it can start work).

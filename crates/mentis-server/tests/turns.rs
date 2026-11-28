@@ -168,7 +168,45 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&plain, op, rdw("a key too long", &"k".repeat(161)));
     // No key: run unkeyed, as Python runs it.
     step(&plain, op, json!({"work": "unkeyed"}));
+
+    // `respond`: organising work answered once, its resend, and a second answer refused.
+    let r = |k: &str| answering(ids, k);
+    let op = "respond";
+    step(&r("r1"), op, json!({"text": "Done: the cache is tidy.", "op_key": "a1"}));
+    step(&r("r1"), op, json!({"text": "Done: the cache is tidy.", "op_key": "a1"}));
+    step(&r("r1"), op, json!({"text": "and again", "op_key": "a2"}));
+    // Parts as given, and what the render check says of them.
+    step(
+        &r("r2"),
+        op,
+        json!({"parts": [{"type": "text", "text": "```mermaid\nnot a diagram\n```"}],
+               "op_key": "a3"}),
+    );
+    step(&r("r3"), op, json!({"text": "   ", "op_key": "a4"}));
+    step(&r("r4"), op, json!({"text": "under", "under": "opr-x", "op_key": "a5"}));
+    // Naming the request's own post is where the answer goes anyway.
+    let own = ids["runs"]["r5"]["turn"].as_str().unwrap();
+    step(
+        &r("r5"),
+        op,
+        json!({"text": "placed where it goes", "replies_to": own, "op_key": "a6"}),
+    );
+    // Ordinary work the owner later let answer: admitted by the record, not the minted grant.
+    step(&r("wide"), op, json!({"text": "widened, so answered", "op_key": "a7"}));
+    step(&r("r6"), op, json!({"text": "unkeyed answer"}));
     out
+}
+
+/// A grant answering the seeded request `key` (`runs[key]`): organising with `respond`, or the
+/// ordinary worker grant for work that was minted without it.
+fn answering(ids: &Value, key: &str) -> Value {
+    let run = &ids["runs"][key];
+    let ordinary = key == "wide";
+    json!({"participant": ids["coach"], "instance": run["exe"], "runtime": "claude",
+           "scope": if ordinary { "worker" } else { "organising" },
+           "operations": if ordinary { json!([]) } else { json!(["respond"]) },
+           "expectation": run["exp"], "conversation": ids["c1"], "run": run["run"],
+           "delivered": []})
 }
 
 fn grant_of(v: &Value) -> Grant {
@@ -181,6 +219,8 @@ fn grant_of(v: &Value) -> Grant {
         expectation: t("expectation"),
         conversation: t("conversation"),
         delivered: None,
+        operations: v["operations"].as_array().map(|o| o.iter().map(|x| x.as_str().unwrap().to_owned()).collect()),
+        run: t("run"),
     }
 }
 
@@ -375,7 +415,6 @@ fn what_rust_forwards_it_leaves_unwritten() {
     magnet["scope"] = json!("magnet:ent-000000000000");
     let mut session = plain.clone();
     session["scope"] = json!("manual-session");
-    let op = "record_discovered_work";
     let cases = [
         (binned, json!({"work": "in Trash", "op_key": "f1"})),
         (renamed, json!({"work": "a version", "op_key": "f2"})),
@@ -392,14 +431,44 @@ fn what_rust_forwards_it_leaves_unwritten() {
         (magnet, json!({"work": "magnet", "op_key": "f7"})),
         (session, json!({"work": "session", "op_key": "f8"})),
     ];
+    let mut cases: Vec<(Value, Value)> = cases.into_iter().collect();
+    let r = |k: &str| answering(&ids, k);
+    let mut unrun = r("f8");
+    unrun["run"] = Value::Null;
+    let other = ids["runs"]["r1"]["turn"].clone();
+    // `respond`: what is a claim, a choice, a placement or a form, or isn't admitted, forwards.
+    for (g, args) in [
+        (r("f1"), json!({"text": "done", "fulfils": true, "op_key": "g1"})),
+        (
+            r("f2"),
+            json!({"text": "done\n\n```outcome\nresult: met\nsummary: tidy\n```", "op_key": "g2"}),
+        ),
+        (r("f3"), json!({"text": "Which?\n\n- one\n- two", "op_key": "g3"})),
+        (
+            r("f4"),
+            json!({"parts": [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}],
+                   "op_key": "g4"}),
+        ),
+        (r("f5"), json!({"text": "elsewhere", "replies_to": other, "op_key": "g5"})),
+        (r("f6"), json!({"text": "cited", "results": ["ent-x"], "op_key": "g6"})),
+        (r("f7"), json!({"text": "with a form waiting", "op_key": "g7"})),
+        (unrun, json!({"text": "no run", "op_key": "g8"})),
+        (r("narrow"), json!({"text": "narrowed away", "op_key": "g9"})),
+    ] {
+        cases.push((g, args));
+    }
+    let op_of = |args: &Value| {
+        if args.get("work").is_some() { "record_discovered_work" } else { "respond" }
+    };
     let before = rows(&base);
     let w = window(&base);
     let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
     for (i, (g, args)) in cases.iter().enumerate() {
-        let step = json!({"grant": g, "op": op, "args": args, "at": T0,
+        let step = json!({"grant": g, "op": op_of(args), "args": args, "at": T0,
                           "ids": (0..8).map(|n| format!("f{i}-{n}")).collect::<Vec<_>>()});
         let got = rust_answer(&writer, &w, &step);
         assert!(got.get("forwarded").is_some(), "case {i} forwards: {got}");
+        println!("case {i}: {}", got["forwarded"]);
     }
     drop(writer);
     task.join();
