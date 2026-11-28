@@ -7593,6 +7593,21 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
                     f"{ref!r} cannot be referenced by new work: "
                     f"{refusal['error']}")
             references.append(ref)
+        # AND THE OWNER'S FOLLOW-UPS HANDED TO THIS WORK (`attach_follow_up`),
+        # always: a constraint the owner added after asking reaches the work
+        # it constrains by reference, not by the carrier remembering to name
+        # it or by word overlap in the knowledge channel. Their posts, in the
+        # order handed, within the same bound as the ones named.
+        if parent:
+            for a in cv.follow_ups(parent):
+                ref = ((a.get("detail") or {}).get("turn")
+                       or a.get("turn") or "")
+                if (not ref or ref in references
+                        or len(references) >= MAX_REFERENCES
+                        or not surface.cv._is_kind(ref, "contribution")
+                        or inert_refusal(surface.corpus, ref)):
+                    continue
+                references.append(ref)
         # A REPOSITORY DIRECTORY FOR THE CHILD, declared and never inferred:
         # where its run works (`dispatch.declared_workspace`). A path names
         # the directory; `true` is the one this work declared. Mentis cuts no
