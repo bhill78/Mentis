@@ -235,3 +235,17 @@ def test_a_session_id_that_is_not_a_whole_hex_id_ends_nothing_and_raises_nothing
     cred.issue(kind="bearer", label="x", ttl_s=60)
     assert cred.revoke_id(sid) is False
     assert len(cred.sessions()) == 1
+
+
+def test_revocation_fails_closed_without_a_readable_credential(due_world):
+    """Review finding 1: a missing or damaged credential file is not "allowed"."""
+    cred = _cred(due_world)
+    token = cred.scheduled_token()
+    cred.path.write_text("{not json", encoding="utf-8")
+    assert cred.scheduled_state()["allowed"] is False
+    assert cred.scheduled_session(token) is None
+    door = Door()
+    out = D.one_pass(due_world.state, activate=door, acquire=False)
+    assert door.asked == [] and out["revoked"]
+    cred.path.unlink()
+    assert cred.scheduled_session(token) is None

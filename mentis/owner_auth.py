@@ -310,7 +310,13 @@ class Credential:
         """{"allowed": bool, "at", "why"}: the owner's standing word on scheduled activity.
         Allowed unless the owner revoked it: scheduling a Magnet is the owner's authorization of
         its collection (owner decision 2026-11-28), and revocation is explicit."""
-        said = (self.data() or {}).get("scheduled")
+        d = self.data()
+        if d is None:
+            # FAILS CLOSED: no readable credential (missing, damaged, never set) means no
+            # owner word can be read, so a revocation cannot be confirmed absent.
+            return {"allowed": False, "at": None,
+                    "why": "no readable owner credential on this installation"}
+        said = d.get("scheduled")
         if isinstance(said, dict) and said.get("allowed") is False:
             return {"allowed": False, "at": said.get("at"), "why": said.get("why") or ""}
         return {"allowed": True, "at": (said or {}).get("at") if isinstance(said, dict) else None,

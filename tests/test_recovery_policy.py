@@ -55,6 +55,8 @@ def test_the_drop_in_is_bounded_and_its_delays_grow():
 def test_the_drop_in_records_every_start_and_stop():
     service = _settings(CONF, "Service")
     assert "recovery.log" in service["ExecStartPost"] and "recovery.log" in service["ExecStopPost"]
+    # A record line that cannot be written never fails a start or a stop (review finding 2).
+    assert service["ExecStartPost"].startswith("-") and service["ExecStopPost"].startswith("-")
     assert "$$SERVICE_RESULT" in service["ExecStopPost"] and "$$EXIT_STATUS" in service["ExecStopPost"]
 
 
@@ -125,6 +127,8 @@ def test_what_counts_as_a_brain_that_cant_be_trusted():
     assert brain_untrusted(LedgerDamaged("x"))
     assert brain_untrusted(sqlite3.DatabaseError("database disk image is malformed"))
     assert not brain_untrusted(sqlite3.OperationalError("database is locked"))
+    assert not brain_untrusted(sqlite3.ProgrammingError("Cannot operate on a closed database."))
+    assert not brain_untrusted(sqlite3.IntegrityError("UNIQUE constraint failed"))
     assert not brain_untrusted(BrainBusy("served elsewhere"))
     assert not brain_untrusted(BrainMissing("no Brain"))
     assert not brain_untrusted(RuntimeError("a crash"))

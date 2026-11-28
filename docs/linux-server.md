@@ -72,8 +72,7 @@ as a drop-in, and `--recovery off` removes it. With it:
 | Python or the front ended by itself while serving | 1 | restarted |
 | Killed by a signal nobody asked for (OOM, crash) | signal | restarted |
 
-Waits grow from 10 s to at most 5 minutes; at most 4 starts in 30 minutes (the first and 3
-recoveries), then the unit stays **failed** (`start-limit-hit`) until `systemctl --user
+At most 4 starts in 30 minutes (the first and 3 recoveries, about 10, 20 and 40 s apart), then the unit stays **failed** (`start-limit-hit`) until `systemctl --user
 reset-failed`. An update or rollback is never left to systemd: a failed start exits 3 or 4, and
 with recovery on the update also watches the new release for 20 s after it answers and goes back to
 the previous release if it was restarted or stopped. Every stop and start is recorded in

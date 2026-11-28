@@ -8700,8 +8700,10 @@ def serve(corpus_path, *, host="127.0.0.1", port=8790, demo_activity=False,
     return out
 
 
-#: The exit status that says the Brain can't be trusted: an integrity, chain or migration
-#: failure, a damaged erasure ledger, or a database SQLite says is damaged. Distinct from a
+#: The exit status that says the Brain can't be trusted AS THIS RELEASE FOUND IT: a failed
+#: integrity, chain or migration check (a rolled-back migration leaves the Brain unchanged, so it
+#: may be the release that is wrong), a damaged erasure ledger, or a database SQLite says is
+#: damaged. Raised at start, or if `serve()` itself raises; a handler thread's error never exits. Distinct from a
 #: refusal (3: missing, busy, not this build's, exposure refused) and from a crash, so that an
 #: opt-in recovery policy (`packaging/linux/recovery.conf`) never restarts into it.
 EXIT_BRAIN_UNTRUSTED = 4
@@ -8715,7 +8717,10 @@ def brain_untrusted(exc: BaseException) -> bool:
     from mentis.spine.migrations import MigrationFailed
     if isinstance(exc, (MigrationFailed, LedgerDamaged)):
         return True
-    return isinstance(exc, sqlite3.DatabaseError) and not isinstance(exc, sqlite3.OperationalError)
+    # Exactly DatabaseError ("database disk image is malformed", "file is not a database"): its
+    # subclasses (closed database, integrity constraint, thread misuse, locked) are code bugs,
+    # races or busy, and a crash or refusal, not a Brain that can't be trusted.
+    return type(exc) is sqlite3.DatabaseError
 
 
 def _stop_on_sigterm():
@@ -8776,7 +8781,8 @@ def main(argv=None):
             raise
         # THE BRAIN CAN'T BE TRUSTED (server readiness, owner decision 2026-11-28): its own
         # exit status, which the launcher passes on and a recovery policy never retries.
-        print(f"Mentis stopped: the Brain can't be trusted: {type(exc).__name__}: {exc}",
+        print(f"Mentis stopped: this release can't trust the Brain as it found it (not retried): "
+              f"{type(exc).__name__}: {exc}",
               file=sys.stderr)
         sys.stderr.flush()
         raise SystemExit(EXIT_BRAIN_UNTRUSTED)

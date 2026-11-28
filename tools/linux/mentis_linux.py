@@ -558,7 +558,11 @@ def move(root: Root, a, rid: str, *, migrate: bool) -> int:
         before = unit_show(unit).get("NRestarts", "0")
         time.sleep(RECOVERY_SETTLE_S)
         now = unit_show(unit)
-        if now.get("NRestarts", "0") != before or now.get("ActiveState") != "active":
+        if not now.get("ActiveState"):
+            now = unit_show(unit)          # a failed `systemctl show` is unknown, not a crash
+        if not now.get("ActiveState"):
+            why = healthy(base, rid)
+        elif now.get("NRestarts", "0") != before or now.get("ActiveState") != "active":
             why = f"it stopped or was restarted within {RECOVERY_SETTLE_S:.0f} s of starting"
         else:
             why = healthy(base, rid)

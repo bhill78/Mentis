@@ -1435,7 +1435,7 @@ fn main() -> ExitCode {
         Err(Refused(words)) => {
             eprintln!("mentis-launch refused: {words}");
             if BRAIN_UNTRUSTED.load(std::sync::atomic::Ordering::SeqCst) {
-                eprintln!("mentis-launch: Python said its Brain can't be trusted: exiting {EXIT_BRAIN_UNTRUSTED}");
+                eprintln!("mentis-launch: Python can't trust the Brain as it found it: exiting {EXIT_BRAIN_UNTRUSTED}");
                 return ExitCode::from(EXIT_BRAIN_UNTRUSTED as u8);
             }
             ExitCode::from(EXIT_REFUSED as u8)
@@ -1491,7 +1491,7 @@ fn foreground(run_dir: &Path, state: &LaunchState, mut front: Starting, mut pyth
     std::process::exit(match ended {
         Ended::Asked(_) => 0,
         Ended::Exited("Python", status) if status == format!("exit status {EXIT_BRAIN_UNTRUSTED}") => {
-            eprintln!("mentis-launch: Python said its Brain can't be trusted: exiting {EXIT_BRAIN_UNTRUSTED}");
+            eprintln!("mentis-launch: Python can't trust the Brain as it found it: exiting {EXIT_BRAIN_UNTRUSTED}");
             EXIT_BRAIN_UNTRUSTED
         }
         Ended::Exited(..) => EXIT_CHILD_ENDED,
