@@ -20,6 +20,7 @@
 
 mod guard;
 mod refs;
+pub mod opkeys;
 mod txn;
 
 use std::fmt;
