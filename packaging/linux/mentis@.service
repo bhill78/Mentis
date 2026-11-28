@@ -15,9 +15,9 @@
 # The launcher runs in `--foreground`: it is this unit's main process, tells systemd when both
 # processes answer (Type=notify), stops them in order on SIGTERM, and exits when either exits.
 # It restarts nothing itself. Whether systemd restarts the unit is `Restart=` below, which is
-# the OWNER'S decision (AGENTS.md: nothing restarts Python by itself); it is bounded by the start
-# limit, and a refusal (exit 3: port in use, Brain served elsewhere, damaged release) is never
-# restarted.
+# the OWNER'S decision (AGENTS.md: nothing restarts Python by itself): `no` here, and bounded
+# recovery only where the owner installs the opt-in drop-in `recovery.conf` beside this file,
+# which never restarts a refusal (exit 3) or a Brain that can't be trusted (exit 4).
 
 [Unit]
 Description=Mentis server (%i)
@@ -54,7 +54,7 @@ TimeoutStartSec=300
 TimeoutStopSec=100
 # Nothing restarts Python by itself (AGENTS.md): a process that died leaves the unit failed,
 # with the reason in the journal, until the owner starts it. Automatic restart is the owner's
-# decision (docs/linux-server.md, "Restart policy").
+# opt-in (`mentis_linux.py service-install --recovery bounded`; docs/linux-server.md).
 Restart=no
 # Debian's default soft limit is 1024 open files. Python holds the Brain's SQLite files (and
 # their -wal/-shm) per open connection, every client socket, MARS's pipes and stored files it

@@ -66,6 +66,12 @@ import urllib.request
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 UNIT = REPO / "packaging" / "linux" / "mentis@.service"
+#: The opt-in bounded recovery drop-in (owner decision 2026-11-28). Not installed by default.
+RECOVERY = REPO / "packaging" / "linux" / "recovery.conf"
+#: How long an update or rollback watches a new release after it answers healthy, when bounded
+#: recovery is on: past the first restart delay (RestartSec=10s), so a release that crashes
+#: straight after starting is rolled back by the update and not left to systemd's restarts.
+RECOVERY_SETTLE_S = 20.0
 sys.path.insert(0, str(REPO / "tools" / "env"))
 import mentis_env as shared  # noqa: E402  (the release helpers Windows uses, unchanged)
 
@@ -369,10 +375,44 @@ def service_install(root: Root, a) -> None:
     if not source.is_file():
         source = UNIT
     shutil.copyfile(source, units / "mentis@.service")
+    dropin = recovery_dropin(a.instance)
+    recovery = getattr(a, "recovery", None)
+    if recovery == "bounded":
+        conf = source.with_name("recovery.conf")
+        dropin.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(conf if conf.is_file() else RECOVERY, dropin)
+    elif recovery == "off" and dropin.exists():
+        dropin.unlink()
     systemctl("daemon-reload")
     if a.enable:
         systemctl("enable", unit_name(a.instance))
-    say(json.dumps({"unit": str(units / "mentis@.service"), "env": str(path), **values}, indent=1))
+    say(json.dumps({"unit": str(units / "mentis@.service"), "env": str(path),
+                    "recovery": "bounded" if dropin.exists() else "off", **values}, indent=1))
+
+
+def recovery_dropin(instance: str) -> pathlib.Path:
+    units = pathlib.Path(os.environ.get("XDG_CONFIG_HOME") or pathlib.Path.home() / ".config") / "systemd" / "user"
+    return units / f"{unit_name(instance)}.d" / "recovery.conf"
+
+
+def recovery_log(instance: str) -> pathlib.Path:
+    return pathlib.Path.home() / ".local" / "state" / "mentis" / instance / "recovery.log"
+
+
+def unit_show(unit: str) -> dict:
+    got = systemctl("show", unit, "-p", "ActiveState,SubState,Result,NRestarts,ExecMainStatus,"
+                    "Restart,StartLimitBurst,StartLimitIntervalUSec", check=False)
+    return dict(line.split("=", 1) for line in (got.stdout or "").splitlines() if "=" in line)
+
+
+def recovery_status(instance: str) -> dict:
+    """What the owner needs to see of recovery: whether it is on, the unit's state and restart
+    count, and the last lines of what was recorded."""
+    unit = unit_name(instance)
+    log = recovery_log(instance)
+    lines = log.read_text("utf-8").splitlines()[-20:] if log.is_file() else []
+    return {"unit": unit, "recovery": "bounded" if recovery_dropin(instance).exists() else "off",
+            **unit_show(unit), "log": str(log), "recent": lines}
 
 
 def _get(url: str, timeout: float = 10.0) -> tuple[int, bytes]:
@@ -511,6 +551,17 @@ def move(root: Root, a, rid: str, *, migrate: bool) -> int:
     started = start(unit)
     why = (f"the start failed: {(started.stderr or started.stdout).strip()}"
            if started.returncode else healthy(base, rid))
+    if why is None and recovery_dropin(a.instance).exists():
+        # A FAILED DEPLOY IS ROLLED BACK, NOT RETRIED: with bounded recovery on, a release that
+        # answered and then crashed would be restarted by systemd. Watch it past the first
+        # restart delay; restarted or no longer healthy, it is a failed deploy.
+        before = unit_show(unit).get("NRestarts", "0")
+        time.sleep(RECOVERY_SETTLE_S)
+        now = unit_show(unit)
+        if now.get("NRestarts", "0") != before or now.get("ActiveState") != "active":
+            why = f"it stopped or was restarted within {RECOVERY_SETTLE_S:.0f} s of starting"
+        else:
+            why = healthy(base, rid)
     if why is None:
         say(json.dumps({"serving": rid, "previous": old, "migrated": migrated}, indent=1))
         return 0
@@ -558,6 +609,11 @@ def main(argv=None) -> int:
     i.add_argument("--run-dir", default=None)
     i.add_argument("--env", action="append", help="KEY=VALUE for the env file; repeatable")
     i.add_argument("--enable", action="store_true")
+    i.add_argument("--recovery", choices=("off", "bounded"), default=None,
+                   help="opt-in bounded automatic recovery (packaging/linux/recovery.conf); "
+                        "left as it is when not given, and off unless it was ever set")
+    rs = sub.add_parser("recovery-status")
+    rs.add_argument("--instance", required=True)
     u = sub.add_parser("update")
     u.add_argument("--instance", required=True)
     u.add_argument("release")
@@ -589,6 +645,8 @@ def main(argv=None) -> int:
             say(f"current -> {a.release}; it serves from the next start")
         elif a.cmd == "service-install":
             service_install(root, a)
+        elif a.cmd == "recovery-status":
+            say(json.dumps(recovery_status(a.instance), indent=1))
         elif a.cmd == "update":
             return move(root, a, a.release, migrate=True)
         elif a.cmd == "rollback":

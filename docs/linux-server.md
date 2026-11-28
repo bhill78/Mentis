@@ -59,9 +59,27 @@ cgroup, so nothing survives a stop. A stop ends live runs: the next start ends t
 as on Windows.
 
 **Restart policy is the owner's decision.** AGENTS.md says nothing restarts Python by itself, so
-the unit ships with `Restart=no`. An owner who wants the service manager to bring a crashed server
-back can opt in: `systemctl --user edit mentis@main`, add `[Service]` `Restart=on-failure`,
-`RestartSec=5`, `RestartPreventExitStatus=3` (a refusal, exit 3, is then still never repeated).
+the unit ships with `Restart=no`: a server that stopped, for any reason, stays stopped until the
+owner starts it. Bounded automatic recovery is an OPT-IN (owner decision 2026-11-28):
+`mentis_linux.py service-install ... --recovery bounded` installs `packaging/linux/recovery.conf`
+as a drop-in, and `--recovery off` removes it. With it:
+
+| How the server stopped | Launcher exit | Recovery |
+|---|---|---|
+| The owner, an update/rollback or maintenance stopped it (`systemctl stop`, SIGTERM) | 0 | stays stopped |
+| Refused to start: bad configuration, port in use, Brain missing, busy or not this build's, exposure refused, damaged release | 3 | never retried |
+| The Brain can't be trusted: integrity, chain or migration failure, damaged database | 4 | never retried |
+| Python or the front ended by itself while serving | 1 | restarted |
+| Killed by a signal nobody asked for (OOM, crash) | signal | restarted |
+
+Waits grow from 10 s to at most 5 minutes; at most 4 starts in 30 minutes (the first and 3
+recoveries), then the unit stays **failed** (`start-limit-hit`) until `systemctl --user
+reset-failed`. An update or rollback is never left to systemd: a failed start exits 3 or 4, and
+with recovery on the update also watches the new release for 20 s after it answers and goes back to
+the previous release if it was restarted or stopped. Every stop and start is recorded in
+`~/.local/state/mentis/<instance>/recovery.log` beside the journal;
+`mentis_linux.py recovery-status --instance <name>` shows the mode, state, restart count and recent
+lines. Windows is unchanged: nothing there restarts a server.
 
 **System-wide instead of per user:** copy the unit to `/etc/systemd/system/`, add `User=` and
 `Group=`, replace `%h` with the user's home, and `WantedBy=multi-user.target`. Not exercised.

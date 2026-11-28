@@ -8700,6 +8700,24 @@ def serve(corpus_path, *, host="127.0.0.1", port=8790, demo_activity=False,
     return out
 
 
+#: The exit status that says the Brain can't be trusted: an integrity, chain or migration
+#: failure, a damaged erasure ledger, or a database SQLite says is damaged. Distinct from a
+#: refusal (3: missing, busy, not this build's, exposure refused) and from a crash, so that an
+#: opt-in recovery policy (`packaging/linux/recovery.conf`) never restarts into it.
+EXIT_BRAIN_UNTRUSTED = 4
+
+
+def brain_untrusted(exc: BaseException) -> bool:
+    """Whether `exc` says the Brain itself can't be trusted (`EXIT_BRAIN_UNTRUSTED`). A locked or
+    busy database is not: that is `sqlite3.OperationalError`, a refusal or a crash."""
+    import sqlite3
+    from mentis.spine.erasure import LedgerDamaged
+    from mentis.spine.migrations import MigrationFailed
+    if isinstance(exc, (MigrationFailed, LedgerDamaged)):
+        return True
+    return isinstance(exc, sqlite3.DatabaseError) and not isinstance(exc, sqlite3.OperationalError)
+
+
 def _stop_on_sigterm():
     """SIGTERM stops this server the way Ctrl-C does: the store closes (its WAL
     checkpointed), `.mentis.serve.json` goes and the locks are given up. It is
@@ -8753,6 +8771,15 @@ def main(argv=None):
         # REFUSED TO START, said in words, and the exit status says so too
         print(f"Mentis refused to start: {exc}", file=sys.stderr)
         raise SystemExit(3)
+    except BaseException as exc:
+        if not brain_untrusted(exc):
+            raise
+        # THE BRAIN CAN'T BE TRUSTED (server readiness, owner decision 2026-11-28): its own
+        # exit status, which the launcher passes on and a recovery policy never retries.
+        print(f"Mentis stopped: the Brain can't be trusted: {type(exc).__name__}: {exc}",
+              file=sys.stderr)
+        sys.stderr.flush()
+        raise SystemExit(EXIT_BRAIN_UNTRUSTED)
     # STOPPED: the Brain is closed, so the process ends now rather than
     # waiting on dispatch threads that would only find it closed.
     sys.stdout.flush()

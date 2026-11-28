@@ -46,6 +46,14 @@ const PYTHON_STOP_LIMIT: Duration = Duration::from_secs(30);
 /// Exit status under `--foreground` when Python or the front exited by itself: not a refusal (3),
 /// so a service manager can tell the two apart.
 const EXIT_CHILD_ENDED: i32 = 1;
+/// Exit status when Python said its Brain can't be trusted (`mentis.web.EXIT_BRAIN_UNTRUSTED`:
+/// integrity, chain or migration failure, a damaged database), at start or while serving. Passed
+/// on as it is, not folded into a refusal (3) or a child that ended (1), so a service manager's
+/// recovery policy can refuse to retry it (`packaging/linux/recovery.conf`) and the owner can
+/// see why it stopped.
+const EXIT_BRAIN_UNTRUSTED: i32 = 4;
+/// Set when Python exited `EXIT_BRAIN_UNTRUSTED`, so `main` exits with it too.
+static BRAIN_UNTRUSTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 const USAGE: &str = "\
 mentis-launch <brain> --port <port> [--host <host>] [--private-port <port>]
     --workspace <dir> [--writable-root <dir>]... [--mars <command>]
@@ -700,6 +708,9 @@ fn wait_for_answer(
             .try_wait()
             .map_err(|e| Refused(format!("can't watch {}: {e}", starting.who)))?
         {
+            if status.code() == Some(EXIT_BRAIN_UNTRUSTED) && starting.who == "Python" {
+                BRAIN_UNTRUSTED.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
             let tail = starting.own_log_tail();
             return refuse(format!(
                 "{} exited, {status}, before answering:\n{tail}",
@@ -1423,6 +1434,10 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(Refused(words)) => {
             eprintln!("mentis-launch refused: {words}");
+            if BRAIN_UNTRUSTED.load(std::sync::atomic::Ordering::SeqCst) {
+                eprintln!("mentis-launch: Python said its Brain can't be trusted: exiting {EXIT_BRAIN_UNTRUSTED}");
+                return ExitCode::from(EXIT_BRAIN_UNTRUSTED as u8);
+            }
             ExitCode::from(EXIT_REFUSED as u8)
         }
     }
@@ -1475,6 +1490,10 @@ fn foreground(run_dir: &Path, state: &LaunchState, mut front: Starting, mut pyth
     eprintln!("mentis-launch: both stopped");
     std::process::exit(match ended {
         Ended::Asked(_) => 0,
+        Ended::Exited("Python", status) if status == format!("exit status {EXIT_BRAIN_UNTRUSTED}") => {
+            eprintln!("mentis-launch: Python said its Brain can't be trusted: exiting {EXIT_BRAIN_UNTRUSTED}");
+            EXIT_BRAIN_UNTRUSTED
+        }
         Ended::Exited(..) => EXIT_CHILD_ENDED,
     })
 }
