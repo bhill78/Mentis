@@ -105,6 +105,22 @@ SIZE_LIMIT = 20000
 
 # -- small helpers ----------------------------------------------------------------------
 
+
+def _refs(ctx):
+    """Dependency references, computed once per context (empty when the scan is unavailable)."""
+    if getattr(ctx, "_refs", None) is None:
+        try:
+            import prune_generated as _pg
+            ctx._refs = _pg.referenced_paths()
+        except Exception:                                  # noqa: BLE001
+            ctx._refs = set()
+    return ctx._refs
+
+
+def _depended_on(path, refs):
+    import prune_generated as _pg
+    return _pg.depended_on(path, refs)
+
 def norm(p) -> str:
     return os.path.normcase(os.path.abspath(str(p))).rstrip("\\/")
 
@@ -620,8 +636,12 @@ def classify_checkout(ctx: Context, path: pathlib.Path, reg) -> dict:
         keep.append(f"touched within the grace period ({ts(recent)})")
 
     idle_s = ctx.now - recent if recent else None
-    # a repository other worktrees depend on is never expired (2026-11-28 lesson)
-    depended_on = any("linked worktree" in k for k in keep)
+    # a repository other worktrees depend on, or a path a permanent resource names (environment
+    # config, launch files, scheduled tasks, junctions), is never expired (2026-11-28 lesson)
+    named_by = _depended_on(path, _refs(ctx))
+    if named_by:
+        keep.append(f"depended on: {named_by} names it")
+    depended_on = bool(named_by) or any("linked worktree" in k for k in keep)
     if (not in_use and keep and ctx.max_idle_s and idle_s is not None and idle_s > ctx.max_idle_s
             and not wt.get("primary") and not depended_on):
         it["class"] = "reclaimable"
@@ -1095,7 +1115,7 @@ def _sweep(ctx, yes, log, out, _pg) -> dict:
     roots = getattr(ctx, "prune_roots", None)      # set by the command line only, never by tests
     if roots:
         try:
-            rows = _pg.plan(roots, 3.0, _pg.processes(), live=ctx.live)
+            rows = _pg.plan(roots, 3.0, _pg.processes(), live=ctx.live, refs=_pg.dependency_refs(roots))
             pruned = _pg.prune(rows, yes, log, out)
         except Exception as exc:                          # noqa: BLE001
             out.write(f"prune did not run: {exc}\n")
