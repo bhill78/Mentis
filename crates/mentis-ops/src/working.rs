@@ -517,11 +517,17 @@ pub(crate) fn act_py(act: &Act) -> Result<Py, OpError> {
 
 /// `RECENT_ENDED`: how many recently ended runs the full answer lists.
 pub const RECENT_ENDED: usize = 6;
-/// The most open runs answered here; more is Python's, so one answer's statements stay bounded.
-pub const MOST_OPEN: usize = 64;
-/// The most statements one row reads, at the deepest lineage [`crate::asked`] answers.
-pub const ROW_STATEMENTS: u32 =
-    48 + 10 * crate::asked::MOST_DEPTH as u32 + crate::delegated::STATEMENTS;
+/// The most statements one row reads besides its request's lineage.
+pub const ROW_STATEMENTS: u32 = 48 + crate::delegated::STATEMENTS;
+/// And for each level of that lineage ([`crate::asked`]).
+pub const LEVEL_STATEMENTS: u32 = 10;
+
+/// The most statements the full answer reads when it lists `rows` rows whose deepest lineage is
+/// `deepest` levels: the view's refresh, then each row. Linear in what it shows, and no number of
+/// rows or levels is refused, so [`Working::BUDGET`] holds no fixed number.
+pub const fn statements_for(rows: u32, deepest: u32) -> u32 {
+    2 + rows * (ROW_STATEMENTS + LEVEL_STATEMENTS * deepest)
+}
 
 /// What the full `/api/working` is answered from besides the record: what the front holds of each
 /// run (MARS's child is the front's), the time it is asked at, the zone its times are worded in, and
@@ -620,9 +626,9 @@ impl ReadOp for Working {
     type Args = WorkingArgs;
     type Row = PyRow;
     const NAME: &'static str = "working";
-    /// The view's refresh, then at most [`ROW_STATEMENTS`] for each row it lists.
+    /// Linear in what it lists: [`statements_for`].
     const BUDGET: Budget = Budget {
-        statements: 2 + (MOST_OPEN + RECENT_ENDED) as u32 * ROW_STATEMENTS,
+        statements: u32::MAX,
     };
 
     fn read(
@@ -688,9 +694,6 @@ pub(crate) fn working(
                 .collect::<Vec<_>>(),
         )
     })?;
-    if open.len() > MOST_OPEN {
-        return Err(python_says("more open runs than one answer here reads"));
-    }
     let mut kids = crate::consent::Kids::default();
     let mut ends = Vec::with_capacity(ended.len());
     for (end, start) in &ended {

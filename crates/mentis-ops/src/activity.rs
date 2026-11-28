@@ -17,7 +17,7 @@ use crate::overlay::ActiveExecution;
 use crate::pyjson::{Py, dict};
 use crate::stored::python_says;
 use crate::window::collections::PyRow;
-use crate::working::{MOST_OPEN, ROW_STATEMENTS, WorkingArgs, working};
+use crate::working::{WorkingArgs, working};
 use crate::{Budget, OpError, ReadAnswer, ReadOp, ReadRequest};
 
 /// Each Participant's newest six acts, newest first, Participants in the order given: through the
@@ -40,8 +40,13 @@ pub const TURN_RANK: &str = "WITH home AS (SELECT DISTINCT e.id, e.seq, e.record
      AND e.link_relation IS NULL) \
      SELECT n FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY recorded_at, seq) n FROM home) WHERE id = ?2";
 
-/// The most live executions answered here.
-pub const MOST_LIVE: usize = 64;
+/// The most statements `/api/activity` reads for `rows` open runs whose deepest lineage is
+/// `deepest` levels and `live` live executions: the working rows and a Turn's place for each, the
+/// participants (with what a renamed one reads as), their newest acts and links, and each live
+/// execution's acts and Turn. Linear in what it shows.
+pub const fn statements_for(rows: u32, deepest: u32, live: u32) -> u32 {
+    crate::working::statements_for(rows, deepest) + rows * 2 + 4 + mentis_rules::STATEMENTS + live * 3
+}
 
 const NOTE: &str = "live executions are machine-local: this server sees the ones it started. A \
      Participant existing is not an agent running.";
@@ -149,14 +154,9 @@ impl ReadOp for Activity {
     type Args = ActivityArgs;
     type Row = PyRow;
     const NAME: &'static str = "activity";
-    /// The working rows, the participants (with what a renamed one reads as), their newest acts and
-    /// links, a Turn's place for each open run, and each live execution's acts and Turn.
+    /// Linear in what it shows: [`statements_for`].
     const BUDGET: Budget = Budget {
-        statements: 2
-            + MOST_OPEN as u32 * (ROW_STATEMENTS + 2)
-            + 4
-            + mentis_rules::STATEMENTS
-            + MOST_LIVE as u32 * 3,
+        statements: u32::MAX,
     };
 
     fn read(
@@ -165,11 +165,6 @@ impl ReadOp for Activity {
         request: &ReadRequest<Self::Args>,
     ) -> Result<ReadAnswer<Self::Row>, OpError> {
         let args = &request.args;
-        if args.working.active.len() > MOST_LIVE {
-            return Err(python_says(
-                "more live executions than one answer here reads",
-            ));
-        }
         let answer = working(scope, &args.working, 0)?;
         // each run under its actor, in `/api/working`'s order
         let mut by_actor: HashMap<String, Vec<Py>> = HashMap::new();

@@ -106,20 +106,16 @@ fn about_names(act: &Act, needle: &str) -> Result<bool, OpError> {
     py_in(&about, needle)
 }
 
-/// The deepest lineage read here; a deeper one is Python's, so a row's statements stay bounded.
-pub const MOST_DEPTH: usize = 32;
-
 /// `_lineage` (and `discovery`'s and `follow_up_for`'s walk, which is the same one): the request
-/// and every request above it by `caused_by`, origin last, one act by its id a step.
+/// and every request above it by `caused_by`, origin last, one act by its id a step. Iterative and
+/// as deep as the record is; a request met again ends the walk, as Python's `seen` ends it.
 pub(crate) fn lineage(scope: &mut dyn ReadScope, expectation: &str) -> Result<Vec<Act>, OpError> {
     let mut out: Vec<Act> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut cur = Some(expectation.to_owned());
     while let Some(id) = cur.filter(|id| !id.is_empty()) {
-        if out.iter().any(|seen| seen.id == id) {
+        if !seen.insert(id.clone()) {
             break;
-        }
-        if out.len() >= MOST_DEPTH {
-            return Err(python_says("a lineage deeper than one answer here reads"));
         }
         let Some(act) = act_by_id(scope, &id)? else {
             break;

@@ -499,7 +499,9 @@ fn the_full_working_answer_is_python_s_with_what_waits_on_delegated_work() {
         };
         let answer = Working.read(scope.as_mut(), &request);
         let used = scope.statements();
-        assert!(used <= Working::BUDGET.statements, "{used} statements");
+        // at most 32 rows here, none more than four requests deep
+        let bound = mentis_ops::working::statements_for(32, 4);
+        assert!(used <= bound, "{used} statements, at most {bound}");
         answer.map(|mut read| read.rows.pop().unwrap().0.dumps())
     };
     let mut waited = Vec::new();
@@ -549,7 +551,7 @@ fn the_full_working_answer_is_python_s_with_what_waits_on_delegated_work() {
                 deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
             };
             let answer = Activity.read(scope.as_mut(), &request);
-            assert!(scope.statements() <= Activity::BUDGET.statements);
+            assert!(scope.statements() <= mentis_ops::activity::statements_for(32, 4, 0));
             answer.map(|mut read| read.rows.pop().unwrap().0.dumps())
         };
         match activity(&brain) {
