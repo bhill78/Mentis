@@ -706,6 +706,9 @@ fn expectation_py(
         if let Some(meta) = &fields.presentation {
             out.set("presentation", py_body(meta.text())?);
         }
+        if let Some(unheld) = &fields.unheld {
+            out.set("unheld", py_body(unheld.text())?);
+        }
     }
     Ok(out)
 }

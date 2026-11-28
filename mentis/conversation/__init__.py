@@ -4406,7 +4406,7 @@ class Conversations:
                 "expectation": a["id"], "index": s["index"],
                 "question": s["question"], "options": s["options"],
                 "because": s["because"], "of": s["expected_of"],
-                **{k: s[k] for k in ("presentation", "presentation_status") if k in s},
+                **{k: s[k] for k in ("presentation", "presentation_status", "unheld") if k in s},
                 "answered": s["answer"] is not None,
                 "answer": s["answer"], "withdrawn": w,
                 "lapsed": s["lapsed"],
