@@ -3122,7 +3122,11 @@ def _outcome_of(inst: Instance, res: RunResult) -> tuple[WorkOutcome, Instance]:
     that is decided by the record, not by how a turn ended.
     """
     timed_out = bool(res.error_kind and "timeout" in res.error_kind)
-    if res.error_kind or res.error:
+    if res.error_kind == "interrupted":
+        # CUT OFF WITH THE PROCESS THAT RAN IT (the front holding MARS stopped): the run is
+        # over and its work stays open, as `Conversations.interrupt_run` says of one.
+        terminal = "interrupted"
+    elif res.error_kind or res.error:
         terminal = "stopped_at_deadline" if timed_out else "failed"
     elif res.stop_reason == "end_turn":
         terminal = REPORTED_DONE

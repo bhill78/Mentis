@@ -223,6 +223,11 @@ class MarsExecution:
         #: The dispatcher's live state, last given (`tell_live`), and whether a send is due.
         self._live_text: str | None = None
         self._live_due = False
+        #: () -> None, called once (off the event loop) each time the relay is reached again
+        #: after a link was lost: a front that stopped took MARS and its runs with it, and the
+        #: caller runs what recovery it has (`web.after_front_restart`). Set by the web layer.
+        self.on_relinked: Callable[[], None] | None = None
+        self._linked_once = False
 
         # State read by caller threads.
         self._lock = threading.RLock()
@@ -549,7 +554,32 @@ class MarsExecution:
                 if text is not None:
                     with contextlib.suppress(Exception):
                         await conn.ext_notification("mentis/live", {"text": text})
+                # REACHED AGAIN AFTER A LOST LINK: the front (and MARS with it) was gone.
+                # Once per new link, off the loop: recovery may take a record transaction.
+                again, self._linked_once = self._linked_once, True
+                if again and self.on_relinked is not None:
+                    asyncio.get_running_loop().run_in_executor(
+                        self._permission_pool(), self._relinked)
             return conn
+
+    def _relinked(self) -> None:
+        try:
+            self.on_relinked()
+        except Exception:                                 # noqa: BLE001
+            log.warning("recovery after the front restarted failed", exc_info=True)
+
+    def _link_lost(self, conn: Any) -> bool:
+        """Behind a front: whether the relay this run used has gone (the front stopped)."""
+        if self.relay is None or conn is None:
+            return False
+        proc = self._proc
+        return conn is not self._conn or proc is None or proc.returncode is not None
+
+    @staticmethod
+    def _interrupted(result: RunResult) -> None:
+        result.error_kind = "interrupted"
+        result.error = ("the front holding MARS stopped while this run was in it: the run is "
+                        "over, and the work it was doing stays open")
 
     async def _open_relay(self) -> "_Relayed":
         """The front's relay (`POST <path>`, `Upgrade: mentis-acp`), switched, as a process
@@ -868,6 +898,8 @@ class MarsExecution:
         except asyncio.CancelledError as exc:
             result.error_kind = "backend_unavailable"
             result.error = "MARS execution closed"
+            if self._link_lost(conn):
+                self._interrupted(result)
             # BYTES IN FLIGHT WHEN THE LOOP WENT: not called delivered, and
             # not called failed either -- nobody knows (`execution.send`).
             if boundary is not None:
@@ -887,6 +919,10 @@ class MarsExecution:
             result.backend_exit_code, result.stderr_tail = self._death(mars_data)
             if conn is not None and isinstance(exc, (ConnectionError, BrokenPipeError, EOFError)):
                 await self._mark_connection_failed(conn)
+            # CUT OFF WITH THE FRONT (M1): the front is MARS's parent, so its end ended the run.
+            # Said as that, so the run's end is `interrupted`, never a failure of the work.
+            if self._link_lost(conn) and not isinstance(exc, RequestError):
+                self._interrupted(result)
         finally:
             if session_id is not None and conn is not None:
                 with contextlib.suppress(Exception):

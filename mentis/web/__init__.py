@@ -8488,6 +8488,30 @@ class _Server(ThreadingHTTPServer):
             self._stopper.join()
 
 
+def after_front_restart(st) -> dict:
+    """THE FRONT HOLDING MARS STOPPED AND IS BACK (M1): MARS and every run in it ended with it.
+    The runs this process held have each recorded their end as `interrupted` (their dispatch
+    threads saw the run cut off), so nothing is left looking open. What is resumable goes on
+    through the SAME bounded passes a server start runs, once per return of the front: starts
+    held for a deployment (`dispatch.release_held`, which claims a hold at most once per process)
+    and delegations recorded and never started (`dispatch.recover_delegations`, with its window,
+    limit and attempts over all starts). Both resolve in the record what the owner stopped,
+    withdrew or met, and start nothing for it. No timer: it runs because the relay was reached."""
+    from mentis.web.dispatch import dispatch_soon, recover_delegations, release_held
+    out = {}
+    try:
+        out["held"] = release_held(st, start=dispatch_soon,
+                                   why="the front holding MARS started again")
+    except Exception as e:                                 # noqa: BLE001
+        out["held"] = {"error": f"{type(e).__name__}: {e}"}
+    try:
+        out["delegations"] = recover_delegations(st, start=dispatch_soon)
+    except Exception as e:                                 # noqa: BLE001
+        out["delegations"] = {"error": f"{type(e).__name__}: {e}"}
+    print(f"the front holding MARS started again: {out}")
+    return out
+
+
 #: Where the front that holds MARS relays it (M1): set by `mentis-launch`.
 MARS_RELAY_ENV = "MENTIS_MARS_RELAY"
 
@@ -8547,6 +8571,10 @@ def serve(corpus_path, *, host="127.0.0.1", port=8790, demo_activity=False,
                                 writable=writable, execution=execution)
         # Before any request can mint a grant, so no change goes unpushed.
         _Handler.state.agents.authority.mirror = mirrored
+        # BEHIND A FRONT THAT HOLDS MARS: when the relay is reached again after the front
+        # stopped, the same bounded recovery a start runs, once (`after_front_restart`).
+        if relay and hasattr(execution, "on_relinked"):
+            execution.on_relinked = lambda: after_front_restart(_Handler.state)
         # MARS'S CATALOGUE AND CAPACITY, PRIMED NOW AND KEPT CURRENT WHILE
         # IDLE (WS-P), so no dispatch waits on either (`keep_current`).
         keep = getattr(_Handler.state.agents, "keep_current", None)

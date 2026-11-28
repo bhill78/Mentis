@@ -437,3 +437,103 @@ async fn python_through_the_relay_answers_as_python_running_mars_itself_did() {
     })
     .await;
 }
+
+/// A front in a runtime of its own, so that it can be killed: dropping the runtime ends every task
+/// it had (its listener, every relay, MARS's pipes) as the process ending would.
+struct Killable {
+    address: SocketAddr,
+    stop: Option<std::sync::mpsc::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Killable {
+    fn start(name: &str, port: u16) -> Killable {
+        let dir = scratch(name);
+        let (said, heard) = std::sync::mpsc::channel();
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let running = runtime.block_on(async {
+                let config = Config {
+                    brain: dir.clone(),
+                    host: "127.0.0.1".into(),
+                    port,
+                    upstream: "127.0.0.1:9".parse().unwrap(),
+                    dist: dir.join("dist"),
+                    route_table: None,
+                    secret: SECRET.into(),
+                    drain_limit: Duration::from_secs(1),
+                    mars: Some(fake_mars()),
+                    lanes: None,
+                };
+                front::start_with(config, Arc::new(NoRecord)).await.unwrap()
+            });
+            said.send(running.address).unwrap();
+            runtime.spawn(running.serve());
+            let _ = stopped.recv();
+            runtime.shutdown_background();
+        });
+        let address = heard.recv().unwrap();
+        Killable {
+            address,
+            stop: Some(stop),
+            thread: Some(thread),
+        }
+    }
+
+    fn kill(&mut self) {
+        let _ = self.stop.take().map(|stop| stop.send(()));
+        let _ = self.thread.take().map(std::thread::JoinHandle::join);
+    }
+}
+
+impl Drop for Killable {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+/// The front dies with a run open in MARS: the run ends `interrupted` (never as a failure of its
+/// work), the next front on the same port is reached on Python's next call, which starts MARS once,
+/// and Python's recovery is asked once.
+#[test]
+fn a_run_cut_off_with_a_killed_front_ends_interrupted_and_recovery_is_asked_once() {
+    use std::io::{BufRead, Write};
+    let mut first = Killable::start("killed", 0);
+    let port = first.address.port();
+    let script = repo_root()
+        .join("crates")
+        .join("mentis-server")
+        .join("tests")
+        .join("support")
+        .join("relay_interrupt.py");
+    let mut python_side = Command::new(python())
+        .arg(&script)
+        .arg(format!("http://{}/private/mars", first.address))
+        .current_dir(repo_root())
+        .env("PYTHONPATH", repo_root())
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .env("MENTIS_BOOT_SECRET", SECRET)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = std::io::BufReader::new(python_side.stdout.take().unwrap());
+    let mut line = String::new();
+    lines.read_line(&mut line).unwrap();
+    assert_eq!(line.trim(), "performing");
+    first.kill();
+    let _second = Killable::start("killed-again", port);
+    writeln!(python_side.stdin.as_mut().unwrap()).unwrap();
+    line.clear();
+    lines.read_line(&mut line).unwrap();
+    assert!(python_side.wait().unwrap().success());
+    let said: Value = serde_json::from_str(&line).unwrap_or_else(|_| panic!("{line}"));
+    assert_eq!(said["slow"]["error_kind"], "interrupted", "{said}");
+    assert_eq!(said["after"]["text"], "hello from fake", "{said}");
+    assert_eq!(said["after"]["error_kind"], Value::Null, "{said}");
+    assert_eq!(said["relinked"], 1, "{said}");
+}
