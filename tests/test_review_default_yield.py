@@ -310,11 +310,14 @@ def test_a_recorded_default_is_judged_again_before_it_runs(world, authored):
     judge = lambda rt: "claude held" if rt == "claude" else None  # noqa: E731
     got = resolve_runtime(cv, participant=a["rev"], expectation=out["expectation"], judge=judge)
     assert got["runtime"] is None and got["preferred"] == "claude" and got["declined"] == "claude held"
-    # a named binding stays fixed whatever the judge says
+    # a runtime the delegating AGENT named is a preference too (owner, 2026-11-28): capacity
+    # decides; only the owner's own choice binds against it
     named = _delegate(world, a["grant"], participant=a["rev"], work="build part three",
                       persona=a["builder"], runtime="claude")
+    got = resolve_runtime(cv, participant=a["rev"], expectation=named["expectation"], judge=judge)
+    assert got["runtime"] is None and got["preferred"] == "claude"
     assert resolve_runtime(cv, participant=a["rev"], expectation=named["expectation"],
-                           judge=judge)["runtime"] == "claude"
+                           judge=lambda rt: None)["runtime"] == "claude"
 
 
 def test_an_owners_post_judges_the_full_requirements_too(world, authored,

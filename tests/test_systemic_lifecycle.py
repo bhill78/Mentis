@@ -399,3 +399,23 @@ def _under(cv, act, root):
             return True
         at = cv._act(at["caused_by"])
     return False
+
+
+# -- an agent-named runtime is a preference capacity can override (owner, 2026-11-28) ------
+
+
+def test_an_agent_named_runtime_yields_to_capacity_but_the_owners_binds(monkeypatch):
+    from mentis.web import dispatch as D
+    monkeypatch.setattr(D, "_owner_of", lambda cv: "ent-owner")
+    judge = lambda rt: "exhausted" if rt == "codex" else None       # noqa: E731
+    for who, expect in (("ent-agent", None), ("ent-owner", "codex")):
+        monkeypatch.setattr(D, "recorded_runtime", lambda cv, e, who=who: {
+            "runtime": "codex", "source": "named", "act": e, "supplied_by": who})
+        got = D.resolve_runtime(object(), participant=None, expectation="opr-x",
+                                named="codex", judge=judge)
+        assert got["runtime"] == expect, (who, got)
+    # with capacity, the agent's choice is honoured
+    monkeypatch.setattr(D, "recorded_runtime", lambda cv, e: {
+        "runtime": "claude", "source": "named", "act": e, "supplied_by": "ent-agent"})
+    assert D.resolve_runtime(object(), participant=None, expectation="opr-x",
+                             named="claude", judge=judge)["runtime"] == "claude"
