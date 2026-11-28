@@ -922,6 +922,49 @@ def cmd_reclaim(ctx: Context, targets, yes, log, out=sys.stdout) -> int:
     return rc
 
 
+def free_bytes(paths) -> int:
+    """Free space on the volumes these paths are on, summed once per volume."""
+    seen, total = set(), 0
+    for p in paths:
+        drive = os.path.splitdrive(os.path.abspath(str(p)))[0] or str(p)
+        if drive in seen:
+            continue
+        seen.add(drive)
+        try:
+            total += shutil.disk_usage(str(p)).free
+        except OSError:
+            pass
+    return total
+
+
+def cmd_sweep(ctx: Context, yes, log, out=sys.stdout) -> dict:
+    """RECLAIM EVERYTHING CLASSIFIED RECLAIMABLE OR LEFTOVER NOW, and nothing else: each item is
+    classified again at the moment it is removed (`cmd_reclaim`), removed without forcing, and
+    logged. Branches go after the checkouts that held them. Returns what was done and the free
+    space gained, measured on the disks themselves. This is what the release tool runs after
+    every successful switch, so reclaiming never depends on anyone remembering it."""
+    doc = report(ctx)
+    picked = [x for group in ("checkouts", "releases", "branches") for x in doc[group]
+              if x["class"] in ("reclaimable", "leftover")]
+    where = [*(r.path for r in ctx.repos), *ctx.roots,
+             *([ctx.cfg.releases] if ctx.cfg is not None else [])]
+    before = free_bytes(where)
+    done = failed = 0
+    for x in picked:
+        rc = cmd_reclaim(ctx, [x["id"]], yes, log, out)
+        done += rc == 0
+        failed += rc != 0
+    after = free_bytes(where)
+    summary = {"candidates": len(picked), "done": done if yes else 0, "not_done": failed,
+               "free_before": before, "free_after": after,
+               "recovered": (after - before) if yes else 0}
+    out.write(f"sweep: {len(picked)} reclaimable; {summary['done']} removed, {failed} not; "
+              f"disk free {human(before)} -> {human(after)} ({human(max(0, after - before))} recovered)\n")
+    if yes:
+        log_action(log, {"sweep": summary})
+    return summary
+
+
 # -- the ownership hook -----------------------------------------------------------------
 
 HOOK = r"""#!/bin/sh
@@ -1013,6 +1056,10 @@ def main(argv=None, out=sys.stdout) -> int:
     c.add_argument("targets", nargs="+")
     c.add_argument("--yes", action="store_true")
     c.add_argument("--log", default=DEFAULT_LOG)
+    sw = sub.add_parser("sweep", help="reclaim everything classified reclaimable or leftover")
+    scope(sw)
+    sw.add_argument("--yes", action="store_true")
+    sw.add_argument("--log", default=DEFAULT_LOG)
     h = sub.add_parser("install-hook")
     h.add_argument("--repo", required=True)
     a = ap.parse_args(argv)
@@ -1030,6 +1077,9 @@ def main(argv=None, out=sys.stdout) -> int:
             else:
                 print_report(doc, out)
             return 0
+        if a.cmd == "sweep":
+            got = cmd_sweep(ctx, a.yes, a.log, out)
+            return 0 if not got["not_done"] else 1
         return cmd_reclaim(ctx, a.targets, a.yes, a.log, out)
     except me.Refused as exc:
         print(f"refused: {exc}", file=sys.stderr)

@@ -339,3 +339,37 @@ def test_junctions_protect_their_target_and_are_unlinked_not_followed(world):
     assert not user.exists()
     assert (shared / "ignored" / "pkg" / "index.js").read_text() == "keep me"
     assert one(ctx(), shared)["class"] == "reclaimable"
+
+
+
+def test_sweep_removes_only_the_reclaimable_and_keeps_work(world):
+    """What the release tool runs after every switch (owner, 2026-11-28)."""
+    repo, wt, add, ctx, log = world
+    merged = add("merged", commit="done", push_to="main")
+    dirty = add("dirty")
+    (dirty / "a.txt").write_text("unsaved\n")
+    unique = add("unique", commit="only here")
+    out = io.StringIO()
+    dry = rc.cmd_sweep(ctx(), False, log, out)
+    assert dry["candidates"] >= 1 and dry["done"] == 0 and merged.exists()
+    got = rc.cmd_sweep(ctx(), True, log, out)
+    assert not merged.exists()
+    assert dirty.exists() and unique.exists()
+    assert "free_before" in got and "recovered" in got
+    assert any('"sweep"' in line for line in log.read_text().splitlines())
+
+
+def test_the_release_tool_sweeps_after_a_switch(monkeypatch, tmp_path):
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "tools" / "env"))
+    import mentis_env as me
+    monkeypatch.delenv("MENTIS_NO_RECLAIM", raising=False)
+    seen = {}
+    monkeypatch.setattr(me.subprocess, "run", lambda args, **kw: seen.setdefault("args", args) and
+                        type("R", (), {"stdout": "sweep: 1 reclaimable; 1 removed, 0 not", "returncode": 0})())
+    cfg = type("C", (), {"path": tmp_path / "environments.json"})()
+    me.reclaim_after_switch(cfg, "deploy test r1")
+    assert seen["args"][1].endswith("reclaim.py") and seen["args"][2:4] == ["sweep", "--yes"]
+    monkeypatch.setenv("MENTIS_NO_RECLAIM", "1")
+    seen.clear()
+    me.reclaim_after_switch(cfg, "deploy test r1")
+    assert not seen
