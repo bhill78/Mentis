@@ -19,14 +19,14 @@ Branch `rust-m3-agent-door` (on `rust-m2-writer`). Frequencies are `observed` ca
 
 | Family | Ops (7-day calls) | Why it forwards | Removal point |
 |---|---|---|---|
-| Leases | `claim_resource` (618), `release_resource` (233), `resources` (105) | needs the three blockers below, and a scoped lease view: Python's projection is built by an `act IN (...)` scan, and `operational.act` has no index | end of M3 |
+| Leases | `claim_resource` (618), `release_resource` (233), `resources` (105) | **in Rust** behind `MENTIS_RUST_WRITES=leases` (`leases.rs`, parity in `tests/leases.rs`); forwarded for a session's lease in view, a path Windows resolves elsewhere, or words it can't spell | Python handler removed once TEST runs it |
 | Artifacts | `read_artifact` (352), `return_artifact` (321) | `read_artifact` records a supply act; reach rules (`artifacts.reachable`) and held files are Python | end of M3 |
 | Conversation writes | `record_discovered_work` (285), `record_material` (95), `respond` (52), `record_verdict` (43), `summon_participant` (21), `request_decision` (15), `answer`, `request_input`, `timer`, `anchor`, `react`, `propose_*`, `request_adoption`, `challenge`, `withdraw_challenge`, `change_workflow`, `open_topic`, `open_conversation` | post-time render check, Conversation write guard and memos are Python; blockers below | end of M3 (simple acts), M5 (posting, governance) |
 | Work reads | `orient` (222), `work_overview` (55) | read CurrentWork and live run state, which Python holds | M4 (projections maintained on write) |
 | Composition and retrieval | `brief` (11), `recall` (11) | composition, condensation, ContextCache are Python | M5 |
 | Dispatch and coordination | `delegate` (158), `await_work` (19), `attach_follow_up` (5), `arm_detached` (2), `deep_dive`, `resume_intake`, `workspace_objects` | dispatch to MARS, reassessment, evidence | M4 |
 | Sources | `sources`, `source_history`, `source_links`, `read_source`, `search_sources`, `write_source` | R5.2 unmerged; acquisition is Python | M6 |
-| Hand-started sessions | `record_request`, `record_outcome`, `take_up`, `contribute`, and their bridge (`tools/mcp_bridge.py`: file outbox, session grant) | session grants live in Python's grant table | end of M3 |
+| Hand-started sessions | their bridge is now `mentis-mcp --session` (started by `tools/mcp_bridge.py`); their ops `record_request`, `record_outcome`, `take_up`, `contribute` still forward | the ops are Turn writers (below) | end of M3 / M5 |
 | Grants the mirror does not hold | Quick Ask (`transient-read`) and Magnet scopes, for every op | `note_deleted_reads` and `_magnet_confined` (per-target reach) are Python | M3 end (Magnet reach), M5 (Quick Ask) |
 
 ## What blocks routing any write family to Rust
@@ -46,3 +46,17 @@ Branch `rust-m3-agent-door` (on `rust-m2-writer`). Frequencies are `observed` ca
 
 `opkeys.keyed`'s per-(participant, op) lock in Python is left to M0 (its own increment); the Rust
 side has none.
+
+## The next write families, by call frequency (load-harness `mix.json`, 7 days)
+
+| Op (calls) | What it writes | What it needs first | Where |
+|---|---|---|---|
+| `read_artifact` (352) | a supply act, beside bytes read from `artifacts/` | `artifacts.reachable` (lineage, Magnet and Quick Ask reach) and held-file reads | M3, next: no Turn, the smallest |
+| `return_artifact` (321) | bytes into `artifacts/`, its entries and act | the held-file store write (digest, sidecar, `artifacts.py`) | M3 |
+| `record_discovered_work` (285), `respond` (52), `request_decision` (15), `request_input`, `answer`, `take_up`, `contribute`, `record_request`, `record_outcome` | a Turn (`Conversations.say`: the entry, its version and membership links, Topic filing), an expectation, the act | **the Turn-writing core** ported once to Rust, and the post-time render check every Turn writer answers with (`TURN_WRITERS`, `render_check.of_turn`, `mentis-extract` holds the engine) | M3 end / M5 posting |
+| `record_material` (95), `request_adoption`, `challenge`, `withdraw_challenge`, `propose_*` | governed-material entries and ladder acts | the ladder's own writes (`conversation/ladder`) | M5 governance |
+| `record_verdict` (43) | a verdict act on a run's result | completion's reads of the run (`operational/completion`) | M4 |
+
+**Left forwarded because they start or continue runs (M4 dispatch):** `delegate` (158), `summon_participant` (21), `await_work` (19), `attach_follow_up` (5), `arm_detached` (2), `deep_dive`, `resume_intake`, and `respond`/`record_outcome` where their answer carries `dispatch`/`dispatches` or the learning hook.
+
+The order that follows from this: `read_artifact` and `return_artifact` (no Turn), then the Turn-writing core with the render check, which unlocks the posting ops together.
