@@ -191,6 +191,28 @@ def lineage(corpus, eid) -> dict:
             "deletion": deletion}
 
 
+def _refuse_if_moved(corpus, eid, head_id, doing) -> None:
+    """INSIDE THE WRITE TRANSACTION: refuse when the version read as current
+    was replaced or deleted after it was read.
+
+    The checks above read the line before the transaction begins, so two
+    clients editing (or one editing while the other deletes) the same item at
+    the same moment both passed them, and both wrote a successor of the same
+    version: a fork, where one answer said \"the new version is current\"
+    while history showed only the other. Under the write lock nothing can
+    move it again, so asking once more here is the whole fix: the loser is
+    told, with the version that is current now, and writes nothing."""
+    if corpus.links(relation=supersedes_relation(corpus), to=head_id):
+        now = lineage(corpus, eid)
+        raise Refused({"error": "another version of this was written while "
+                                f"this {doing} was being made; read the current "
+                                f"version and {doing} it instead",
+                       "entry": eid, "read": head_id,
+                       "current": (now["current"] or {}).get("id"),
+                       "deleted": bool(now["deletion"]),
+                       "code": "version-moved"})
+
+
 #: Kinds whose identity stays at the ROOT of their line: everything that points
 #: at a Turn, a Topic, a Conversation or a Participant points at its first
 #: entry, so its later versions are read AS it -- a renamed Conversation is the
@@ -716,6 +738,7 @@ def edit(cv, eid, *, by, fields=None, text=None, because=None,
         except ValueError as exc:
             raise Refused({"error": str(exc), "entry": eid, "kind": kind})
     with corpus.atomic():
+        _refuse_if_moved(corpus, eid, head["id"], "edit")
         try:
             new = corpus.write(kind=kind, body=body, attributed_to=by,
                                written_by=written_by)
@@ -832,6 +855,7 @@ def delete(cv, eid, *, by, because=None, written_by=None) -> dict:
                        "current": lineage(corpus, eid)["current"]["id"]})
     turn = eid if kind == CONTRIBUTION else None
     with corpus.atomic():
+        _refuse_if_moved(corpus, eid, head["id"], "delete")
         record = corpus.write(kind=DELETION,
                               body={"reason": because or "deleted"},
                               attributed_to=by, written_by=written_by)
