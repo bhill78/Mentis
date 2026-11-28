@@ -393,6 +393,7 @@ fn run_op(tx: &mut Txn<'_>, op: &Py) -> Result<Py, WriteError> {
             ])
         }
         Some("catch_up") => ok(vec![("rows", Py::int(tx.catch_up_index()?))]),
+        Some("rebuild_index") => ok(vec![("rows", Py::int(tx.rebuild_index()?))]),
         other => Err(bad(format!("no op {other:?}"))),
     }
 }

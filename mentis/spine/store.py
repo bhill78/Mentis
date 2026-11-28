@@ -352,7 +352,7 @@ class Store:
                 self._conn.execute("PRAGMA synchronous="
                                    + ("FULL" if _maintenance else "NORMAL"))
                 from mentis.spine import writedoor
-                if not _maintenance and writedoor.enabled():
+                if not _maintenance and writedoor.through_door(root):
                     # NEVER TWO WRITERS: this connection can no longer write;
                     # every transaction is the front's writer's
                     self._conn.execute("PRAGMA query_only=ON")

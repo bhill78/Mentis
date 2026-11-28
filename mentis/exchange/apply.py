@@ -100,6 +100,10 @@ def _alone(root) -> brainlock.Lock:
             f"the Brain at {root} is open elsewhere (a Mentis worker, a CLI "
             f"or another program). Stop it first, then import; nothing was "
             f"written")
+    # alone with it, as under the exclusive lock: this apply's Store writes locally
+    from mentis.spine import writedoor
+    serve._alone_root = root
+    writedoor.mark_alone(root)
     return serve
 
 

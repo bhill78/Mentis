@@ -412,6 +412,14 @@ def lagging(query) -> list:
 def rebuild(conn) -> dict:
     """Drop every row and make the index again from the record. Inside a
     write transaction. The index is derived: nothing is lost."""
+    door = getattr(conn, "_store", None)
+    if door is not None and getattr(door, "_lease", None) is not None:
+        # through the write door the front's writer rebuilds it (`Txn::rebuild_index`)
+        got = door._lease.rebuild_index()
+        m = conn.execute("SELECT entry_seq, op_seq, delivery_seq FROM "
+                         "ref_index_mark WHERE one = 1").fetchone()
+        return {"rows": got["rows"], "entry_seq": m[0], "op_seq": m[1],
+                "delivery_seq": m[2]}
     rows, marks = ref_rows_all(
         lambda sql, args=(): conn.execute(sql, args).fetchall())
     conn.execute("DELETE FROM ref_index")

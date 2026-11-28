@@ -38,10 +38,30 @@ def _address_for(root) -> str:
         return front.at
 
 
+def _stop_front(root):
+    """What the owner does before an import, a restore or a migration:
+    stop Mentis. Here, the test's front for that Brain."""
+    with _lock:
+        front = _fronts.pop(os.path.realpath(str(root)), None)
+    if front is not None:
+        front.kill()
+
+
 def pytest_configure(config):
     if writedoor.enabled():
         writedoor.ADDRESS_FOR = _address_for
         os.environ["MENTIS_BOOT_SECRET"] = SECRET
+        from mentis.spine import brainlock
+        is_open, exclusive = brainlock.is_open, brainlock.exclusive
+
+        def is_open_now(root, *a, **kw):
+            _stop_front(root)
+            return is_open(root, *a, **kw)
+
+        def exclusive_now(root, *a, **kw):
+            _stop_front(root)
+            return exclusive(root, *a, **kw)
+        brainlock.is_open, brainlock.exclusive = is_open_now, exclusive_now
 
 
 @pytest.fixture(autouse=True)

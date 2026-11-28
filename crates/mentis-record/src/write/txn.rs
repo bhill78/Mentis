@@ -31,6 +31,9 @@ const DELIVERY_INSERT: &str = "INSERT INTO delivery (id,execution,conversation,p
     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)";
 const REF_INSERT: &str = "INSERT OR IGNORE INTO ref_index (src, src_conversation, target, kind) \
     VALUES (?1, ?2, ?3, ?4)";
+/// `erasure._sentinel()`: the index's rules version, kept as one row of its own.
+const REF_RULES_SRC: &str = "~rules";
+const REF_RULES: &str = "2";
 const HOME_OF: &str = "SELECT link_to FROM entry WHERE link_from = ?1 AND \
     link_relation = 'in-conversation' ORDER BY seq LIMIT 1";
 const HOMES_REACH: &str = "UPDATE ref_index SET src_conversation = ?1 WHERE src = ?2 AND \
@@ -446,6 +449,20 @@ impl Txn<'_> {
             return Ok(0);
         }
         self.catch_up()
+    }
+
+    /// `erasure.rebuild`: every index row dropped and made again from the record, under this
+    /// build's rules (its sentinel row included). Answers how many rows it holds now.
+    pub fn rebuild_index(&mut self) -> Result<usize, WriteError> {
+        if !self.state.refs {
+            return Ok(0);
+        }
+        self.conn()
+            .execute_batch("DELETE FROM ref_index; DELETE FROM ref_index_mark;")
+            .map_err(sql)?;
+        let rows = self.catch_up()?;
+        self.insert_ref(REF_RULES_SRC, None, REF_RULES, REF_RULES_SRC)?;
+        Ok(rows + 1)
     }
 
     /// How long this job waited for the writer lock and `BEGIN IMMEDIATE` before it ran.

@@ -49,6 +49,29 @@ def enabled() -> bool:
     return os.environ.get(ENV, "") == "rust"
 
 
+#: Brains this process has to itself (`brainlock.exclusive`, an exchange
+#: apply): nothing else has them open, so no front either, and a Store opened
+#: on one of them writes locally. Still one writer: it is the only one there.
+_ALONE: set = set()
+
+
+def _key(root) -> str:
+    return os.path.normcase(os.path.realpath(str(root)))
+
+
+def mark_alone(root) -> None:
+    _ALONE.add(_key(root))
+
+
+def leave_alone(root) -> None:
+    _ALONE.discard(_key(root))
+
+
+def through_door(root) -> bool:
+    """Whether a Store opened on `root` now writes through the door."""
+    return enabled() and _key(root) not in _ALONE
+
+
 class WriteDoorUnavailable(sqlite3.OperationalError):
     """The write door could not carry this write: unreachable, restarting, or
     the transaction ended under it. Nothing of the write was committed."""
@@ -262,6 +285,9 @@ class Lease:
 
     def catch_up(self):
         return self._call({"op": "catch_up"})
+
+    def rebuild_index(self):
+        return self._call({"op": "rebuild_index"})
 
     def commit(self):
         try:

@@ -144,6 +144,10 @@ class Lock:
         fh, self._fh = self._fh, None
         if fh is None:
             return
+        alone = getattr(self, "_alone_root", None)
+        if alone is not None:
+            from mentis.spine import writedoor
+            writedoor.leave_alone(alone)
         try:
             _unlock(fh)
         except OSError:
@@ -220,7 +224,12 @@ def exclusive(root: str, purpose: str, *, restoring_ok: bool = False) -> Lock:
         raise BrainBusy(
             f"cannot {purpose}: the Brain at {root} is open in another "
             f"process or object (a server, a worker, a CLI). Stop it first")
-    return got
+    held = got
+    # alone with it: a Store this process opens on it writes locally (`writedoor`)
+    from mentis.spine import writedoor
+    held._alone_root = root
+    writedoor.mark_alone(root)
+    return held
 
 
 def _a_second_server(root: str) -> BrainBusy:
