@@ -1,0 +1,4 @@
+# The raw capture of every JSON payload the application fetched on TEST (~8 MB
+# of collected source text). It is the input to space-facts.json / b0-model.json,
+# which ARE kept, and `scripts/probe_live_space.py` regenerates it read-only.
+evidence/live-space-payloads.json

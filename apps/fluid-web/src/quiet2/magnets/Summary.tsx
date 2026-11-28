@@ -89,12 +89,14 @@ import { supportsManualCollection } from './configuration'
 import { focusMiniComposer, miniComposerDraft, saveMiniComposer } from './conversation'
 import { setQuestionDraft, panelAt } from './panelDrafts'
 import {
-  answerDiff, answerText, changeWords, grounding, perspectivesOf, provenanceOf,
-  restampAttachedQuestion, showPerspectiveContext, statements,
+  answerAccount, answerDiff, answerExcerpt, answerText, answerTitle, changeWords, freshnessWords,
+  grounding, perspectivesOf, provenanceOf,
+  restampAttachedQuestion, showPerspectiveContext, statements, summaryIsStale,
   NOTHING_NEW_CODE, STANDING_QUESTION,
   type AnswerChange, type InquiryEvent, type Perspective, type PerspectiveStore,
-  type PreparedInquiry, type StandingSummary,
+  type PreparedInquiry, type StandingSummary, type SummaryFreshness,
 } from './perspectives'
+import type { CollectReport } from './state'
 import './summary.css'
 
 /** What the counted lines say about themselves, where they are shown as the
@@ -105,8 +107,12 @@ export const NO_COMPARISON = 'No comparison with an earlier collection. Nothing 
  *  counted facts are shown instead, and the view says which of the two it is
  *  showing rather than letting a measurement read as an answer. */
 export const NOT_ANSWERED_YET = 'No answer is recorded for this collection yet. What follows is counted, not answered.'
-/** Said beside the one press that writes the evolving summary. */
-export const ANSWER_THIS_COLLECTION = 'Answer from this collection'
+/** The press that writes the evolving summary, named for what it does rather
+ *  than for the mechanism behind it (owner `ent-1d2a3d8de77b` §2: the owner
+ *  could not tell which press would "give me a summary"). The export keeps its
+ *  name because other parts import it; `REGENERATE_SUMMARY` is the same words
+ *  under the name this round uses for them. */
+export const ANSWER_THIS_COLLECTION = 'Regenerate summary'
 export const SUMMARY_IS_A_QUESTION = 'This is the answer standing against one kept question — “What is the state of what this Magnet has gathered?” — and its earlier answers are kept under it in Perspectives.'
 /** THE DISCLOSURE THE ANSWER'S APPARATUS LIVES BEHIND (owner
  *  `ent-15a36a065eb8`: secondary actions and provenance through progressive
@@ -738,9 +744,41 @@ export function askOrdinaryQuestion(resource: MagnetResource, question: string):
  *  question. Refreshing an answer must preserve that question's exact bytes. */
 export const BRIEFING_INSTRUCTIONS = 'Write the answer as a research briefing: the meaningful themes running through the collected records, the noteworthy discoveries and developments they report, what those imply, and the interesting avenues they leave worth exploring. Write publication prose with Markdown headings and lists where the content warrants them. Begin with the substantive answer; omit first-person process narration and closing work reports. Ground every statement in the attached collected records and cite the exact ones each statement is written from, using the attached evidence citation tokens that the reader renders as numbered inline markers with accessible provenance. Counts and collection statistics are secondary; put them last or leave them out.'
 export const BRIEFING_ASK = `${STANDING_QUESTION}\n\n${BRIEFING_INSTRUCTIONS}`
-export const WRITE_THE_BRIEFING = 'Ask an agent for a briefing'
+export const WRITE_THE_BRIEFING = 'Ask an agent to write it'
 const briefingRequest = (question: string) => question.endsWith(BRIEFING_INSTRUCTIONS)
   ? question : `${question}\n\n${BRIEFING_INSTRUCTIONS}`
+
+/** THE SERVER'S OWN ANSWER INSTRUCTIONS ARE KEPT, AND THIS ASK IS ADDED TO
+ *  THEM (A1's hand-back: "A2 must preserve/combine prepare.requestInstructions
+ *  instead of overwriting it").
+ *
+ *  `prepare` now returns `requestInstructions` for the standing question --
+ *  A1's `SUMMARY_INSTRUCTIONS`, which is what tells the run to use the frozen
+ *  Magnet-wide context, to distinguish reported plans from confirmed events and
+ *  prior interpretations from original evidence, and to state its cutoff and
+ *  omissions honestly. Overwriting it with this view's older briefing wording
+ *  threw all of that away, and the run then answered from the collection alone,
+ *  which is precisely the "it's just grabbing the last link" the owner read
+ *  (`ent-1d2a3d8de77b` §2). The server's words lead; this view's ask follows
+ *  where it adds anything the server did not already say. */
+export function combinedInstructions(served: string | undefined | null, question: string): string {
+  const first = (served ?? '').trim()
+  const mine = question.endsWith(BRIEFING_INSTRUCTIONS) ? '' : BRIEFING_INSTRUCTIONS
+  if (!first) return mine
+  if (!mine || first.includes(mine)) return first
+  return `${first}\n\n${mine}`
+}
+
+/* THE SAVED WORDING IS LEFT EXACTLY AS THE RECORD HOLDS IT. On the owner's own
+   Magnet that wording is the question followed by a paragraph of answer
+   instructions an earlier build froze into it -- which is what Perspectives
+   prints at headline weight in `adm-cdaa2abb1175` -- and taking it off here
+   looked right until the one case that matters: an earlier briefing intent
+   still unanswered was frozen AT that wording, and `prepare` resumes such an
+   intent only where the text matches it exactly. Re-wording the question would
+   refuse that resume instead of continuing it, which is a worse fault than the
+   one it fixes, and re-wording somebody's kept question is not a presentation
+   change in any case. It is recorded as discovered work instead. */
 /** Said beside the press, because a press that looks like it spends a run must
  *  say what it actually does -- AND NO MORE THAN IT DOES. It used to promise
  *  this collection as "the only evidence" for the briefing, which the act does
@@ -859,8 +897,13 @@ export async function askForBriefing(resource: MagnetResource, store: Perspectiv
     throw new Error('Collect something first. A briefing is written from this Magnet’s collected records, and there are none.')
   const held = miniComposerDraft(resource)
   const earlier = store.snapshot().active
-  if (held.text.trim() && held.text !== BRIEFING_ASK
-    && (!earlier?.requestInstructions || held.text !== briefingRequest(earlier.text)))
+  /* WORDS THIS PRESS ITSELF LEFT THERE are not "different words of yours".
+     What it leaves is the frozen question alone (below): the answer
+     instructions travel with the request, not in the owner's own composer, so
+     an earlier press's draft is recognised at either wording. */
+  const ourOwn = (text: string) => !text.trim() || text === BRIEFING_ASK || text === STANDING_QUESTION
+    || (!!earlier && (text === earlier.text || text === briefingRequest(earlier.text)))
+  if (!ourOwn(held.text))
     throw new Error('The Conversation Composer already holds different words of yours. Keep or clear them before asking for a briefing.')
   const topic = await store.ensureStanding()
   if (store.snapshot().selected !== topic) await store.select(topic)
@@ -878,8 +921,8 @@ export async function askForBriefing(resource: MagnetResource, store: Perspectiv
   const saved = await store.ordinaryContext()
   if (!saved || saved.perspective !== topic)
     throw new Error('The active question changed before the briefing was frozen. Nothing was sent.')
-  const prepared = { ...await store.prepare(saved.question, `magnet-briefing:${resource.saved.id}:${crypto.randomUUID()}`),
-    requestInstructions: saved.question.endsWith(BRIEFING_INSTRUCTIONS) ? '' : BRIEFING_INSTRUCTIONS }
+  const frozen = await store.prepare(saved.question, `magnet-briefing:${resource.saved.id}:${crypto.randomUUID()}`)
+  const prepared = { ...frozen, requestInstructions: combinedInstructions(frozen.requestInstructions, frozen.text) }
   store.update({ active: prepared })
   const resumed = store.snapshot().resumed === true
   // The record's own current wording, read fresh: the sent Turn has to begin
@@ -891,7 +934,8 @@ export async function askForBriefing(resource: MagnetResource, store: Perspectiv
   if (!prepared.question?.ref || context.revision !== prepared.question.ref)
     throw new Error('This Magnet’s kept question is not at the wording the briefing request was frozen with, so that request cannot be sent as it stands. It is kept, and nothing was sent.')
   const now = miniComposerDraft(resource)
-  if (now.text !== held.text && now.text.trim() && now.text !== briefingRequest(prepared.text))
+  if (now.text !== held.text && now.text.trim()
+    && now.text !== prepared.text && now.text !== briefingRequest(prepared.text))
     throw new Error(BRIEFING_OWN_WORDS_KEPT)
   /* THE CHIP IS THIS QUESTION, AT THE WORDING FROZEN. The press promises to
      carry the frozen ask into the Conversation, and the send only carries it
@@ -901,7 +945,12 @@ export async function askForBriefing(resource: MagnetResource, store: Perspectiv
      before. */
   showPerspectiveContext(resource, topic, context.name)
   restampAttachedQuestion(resource, topic, prepared.question)
-  saveMiniComposer(resource, { ...now, text: briefingRequest(prepared.text) })
+  /* THE FROZEN QUESTION, AND NOT A PARAGRAPH OF INSTRUCTIONS AFTER IT. The
+     sent Turn must BEGIN with the frozen question (`perspectives_work.bind`)
+     and the instructions still travel with it (`perspectiveWords` reads
+     `requestInstructions`); what the owner is shown in their own composer is
+     the question they are asking. */
+  saveMiniComposer(resource, { ...now, text: prepared.text })
   focusMiniComposer()
   goTab(resource, 'Conversation')
   setOpen(resource, true)
@@ -915,6 +964,166 @@ export async function askForBriefing(resource: MagnetResource, store: Perspectiv
     records: prepared.closure?.count ?? prepared.artifacts.length,
     collection: sameCollection ? batch : null,
     resumed, inherited }
+}
+
+/* ---------------------------------------------------------------------------
+   COLLECTING SOURCE DATA AND WRITING THE SUMMARY ARE TWO OPERATIONS, AND THE
+   SURFACE SAYS WHICH ONE IS HAPPENING (owner `ent-1d2a3d8de77b` §2: "I have no
+   way to refresh it and you have all these 'Collect Now' boxes in different
+   places that I don't know which it's refreshing and is that going to give me
+   a summary").
+
+   They really are different acts, and always were: collecting reads this
+   Magnet's configured sources and keeps a new immutable batch
+   (`state.ts::collect`); writing the summary records an answer against this
+   Magnet's kept question from what is ALREADY collected, together with its
+   definition, its Conversation and its other Perspectives' answers (A1). One
+   never does the other. What was missing is that the surface said so: three
+   presses sat in a row with no statement of what each would do, no visible
+   stage while it ran, and one shared `message` line that reported the last of
+   them to finish.
+
+   SO EVERY ONE OF THIS VIEW'S REFRESH PRESSES GOES THROUGH ONE HANDLER
+   (`driveSummaryWork`), which reports four stages in order -- preparing,
+   running, then completed or error -- naming the operation in each. Only one
+   runs at a time. The functions below are the acts themselves, outside React,
+   so the stages and the words can be driven and checked without a browser.
+
+   AND A COLLECT RESULT NEVER IMPLIES A SUMMARY. `collectWords` says what the
+   collection did and then says, in the same breath, that the summary was not
+   written again and which press writes it. This is not a presentational
+   nicety: a reader who takes "Collected 89 items" for "the summary is current"
+   has been told something untrue by the interface. ------------------------- */
+
+/** The three things a press on this surface can start. Nothing else here
+ *  writes, reads a source, or spends a run. */
+export type SummaryOperation = 'collect' | 'regenerate' | 'reasoned'
+/** Where an operation has got to. `preparing` is before anything is sent,
+ *  `running` while the record is being asked, and the last two are what
+ *  actually happened -- never a stage later than was reached. */
+export type SummaryStage = 'idle' | 'preparing' | 'running' | 'completed' | 'error'
+export interface SummaryWork { operation: SummaryOperation | null; stage: SummaryStage; message: string }
+export const SUMMARY_AT_REST: SummaryWork = { operation: null, stage: 'idle', message: '' }
+export const summaryBusy = (w: SummaryWork): boolean => w.stage === 'preparing' || w.stage === 'running'
+
+/** What each press is called. `ANSWER_THIS_COLLECTION` keeps its name as this
+ *  module's export -- other parts import it -- and says what the press does in
+ *  the owner's words rather than in the record's. */
+export const COLLECT_SOURCE_DATA = 'Collect source data'
+export const REGENERATE_SUMMARY = ANSWER_THIS_COLLECTION
+
+/** What each press does, said once, quietly, beside it -- so that choosing
+ *  between them needs no guess and no experiment. */
+export const OPERATION_DOES: Record<SummaryOperation, string> = {
+  collect: 'Reads the configured sources again. It does not write the summary.',
+  regenerate: 'Writes the summary from what is already collected, this Magnet’s Conversation and its other questions. It collects nothing.',
+  reasoned: 'Freezes the summary question into the Conversation for you to send. It collects nothing and sends nothing by itself.',
+}
+export const OPERATION_PREPARING: Record<SummaryOperation, string> = {
+  collect: 'Preparing to read this Magnet’s sources…',
+  regenerate: 'Preparing to write the summary again…',
+  reasoned: 'Preparing the summary question…',
+}
+export const OPERATION_RUNNING: Record<SummaryOperation, string> = {
+  collect: 'Reading this Magnet’s configured sources…',
+  regenerate: 'Writing the summary from what this Magnet holds…',
+  reasoned: 'Freezing the summary question with this Magnet’s own context…',
+}
+
+/** Said after every collection, whatever it returned. */
+export const COLLECTED_NOT_SUMMARISED = `The summary was not written again: press “${REGENERATE_SUMMARY}” when you want it written from what is now collected.`
+
+/** The last collection's own outcome, where the resource records one. Read
+ *  through the method rather than guessed from the message's wording, and
+ *  absent where this resource does not keep one (a stub in a test). */
+export function collectionReport(resource: MagnetResource): CollectReport | null {
+  const kept = (resource as Partial<{ lastCollection(): CollectReport | null }>).lastCollection
+  return typeof kept === 'function' ? kept.call(resource) ?? null : null
+}
+
+export interface CollectOutcome { ok: boolean; before: string | null; after: string | null; collected: boolean; said: string }
+
+/** COLLECT THIS MAGNET'S SOURCE DATA. One press, one collection, no summary.
+ *  It refuses nothing of its own: `state.ts::collect` holds the whole act, its
+ *  keyed retry and its brain checks, and this only reads what it did. */
+export async function collectSourceData(resource: MagnetResource): Promise<CollectOutcome> {
+  if (!resource.collect) throw new Error('This Magnet cannot be collected from here.')
+  const before = resource.snapshot().activation?.artifact.ref ?? null
+  await resource.collect()
+  const s = resource.snapshot()
+  const after = s.activation?.artifact.ref ?? null
+  const got = collectionReport(resource)
+  const ok = got ? got.ok : after !== before
+  if (!ok) throw new Error(got?.said || s.collectionMessage || 'The collection outcome is unknown. Nothing is claimed about it.')
+  return { ok, before, after, collected: !!after && after !== before, said: got?.said ?? s.collectionMessage ?? '' }
+}
+
+/** What a collection is worth saying -- and the one sentence that keeps it
+ *  from reading as a summary. */
+export function collectWords(got: CollectOutcome): string {
+  const what = got.collected
+    ? (got.said || 'This Magnet’s sources were read and a new collection was kept.')
+    : (got.said || 'This Magnet’s sources were read and returned no new collection, so the one shown is unchanged.')
+  return `${what} ${COLLECTED_NOT_SUMMARISED}`
+}
+
+export interface Regenerated { before: string | null; after: string | null; recorded: boolean; freshness: SummaryFreshness | null }
+
+/** WRITE THE SUMMARY AGAIN, from what this Magnet already holds.
+ *
+ *  Explicitly asked for, so it carries A1's `regenerate` and a key of its own:
+ *  a summary the owner finds poor is written again without waiting for a new
+ *  link, a new collection or a new Magnet (`ent-1d2a3d8de77b` §2). Earlier
+ *  answers are kept -- the server appends -- and nothing is collected. */
+export async function regenerateSummary(resource: MagnetResource, store: PerspectiveStore): Promise<Regenerated> {
+  const batch = resource.snapshot().activation?.artifact.ref
+  if (!batch)
+    throw new Error('Collect this Magnet’s source data first. A summary is written from what it has collected, and there is none.')
+  const before = store.snapshot().summary?.current?.post ?? null
+  const got = await store.summarise(batch, { regenerate: true })
+  const after = got?.current?.post ?? null
+  return { before, after, recorded: !!after && after !== before, freshness: got?.freshness ?? null }
+}
+
+/** What writing it again actually did, and where that leaves the summary. */
+export function regeneratedWords(got: Regenerated): string {
+  return [got.recorded
+    ? 'A new summary is recorded and is what you are reading. The one it follows is kept under this Magnet’s standing question.'
+    : 'Nothing further was recorded: the record kept the summary that already stands.',
+    freshnessWords(got.freshness) + '.'].join(' ')
+}
+
+/** THE ONE HANDLER EVERY REFRESH PRESS ON THIS SURFACE GOES THROUGH.
+ *
+ *  It reports `preparing` before the act is started, `running` once it is in
+ *  flight, and then what actually happened. It never reports a stage the
+ *  operation did not reach, and it never reports one operation's result under
+ *  another's name. A failure is `error` with the record's own words; nothing
+ *  retries, and nothing here starts a second operation. */
+export async function driveSummaryWork(
+  operation: SummaryOperation,
+  acts: { collect(): Promise<CollectOutcome>; regenerate(): Promise<Regenerated>; reasoned(): Promise<BriefingFrozen> },
+  report: (work: SummaryWork) => void,
+): Promise<SummaryWork> {
+  report({ operation, stage: 'preparing', message: OPERATION_PREPARING[operation] })
+  try {
+    const started = operation === 'collect' ? acts.collect()
+      : operation === 'regenerate' ? acts.regenerate() : acts.reasoned()
+    report({ operation, stage: 'running', message: OPERATION_RUNNING[operation] })
+    const got = await started
+    const message = operation === 'collect' ? collectWords(got as CollectOutcome)
+      : operation === 'regenerate' ? regeneratedWords(got as Regenerated)
+      : (got as BriefingFrozen).resumed
+        ? `${BRIEFING_RESUMED} ${briefingFrozenWords(got as BriefingFrozen)}`
+        : briefingFrozenWords(got as BriefingFrozen)
+    const done: SummaryWork = { operation, stage: 'completed', message }
+    report(done)
+    return done
+  } catch (e) {
+    const failed: SummaryWork = { operation, stage: 'error', message: (e as Error).message }
+    report(failed)
+    return failed
+  }
 }
 
 /** WHETHER A RECORDED ANSWER WAS WRITTEN BY A RUN rather than by the Python
@@ -2024,7 +2233,12 @@ export function Briefing({ resource, answer, withoutTitle }: {
      the event reaches this surface without passing through it, so the same
      reading is applied here. Both are idempotent, so an answer that came the
      other way is unchanged by it. */
-  const words = withoutNarration(answerText(answer))
+  /* A1 records `account` -- the answer's own whole words -- on the event for a
+     summary a run wrote, where `text` is recorded only in the frozen package.
+     It is the same characters the title and excerpt were read out of, so the
+     document can be drawn from the event alone; `withWords` still puts the
+     verified frozen words in `text` once they are read, and those lead. */
+  const words = withoutNarration(answerText(answer) || answerAccount(answer))
   if (!words) return null
   const lines = answerLines(answer)
   /* THE WHOLE ANSWER IS NUMBERED ONCE, so a record cited in the first
@@ -2198,6 +2412,50 @@ export function summaryHeadline(words: string): { title: string; excerpt: string
   return { title, excerpt }
 }
 
+/** THE HEADLINE THE RECORD ITSELF WROTE (A1, commit 5421e217).
+ *
+ *  Both paths that record this Magnet's summary now write a subject-specific
+ *  `title` and an informative `excerpt` on the answer event
+ *  (`perspectives_work._presentation`), read out of the answer by the side that
+ *  wrote it. Where they are there they are what is drawn: `summaryHeadline`
+ *  below recovers the same two pieces by reading the answer's characters on
+ *  this surface, which is the right thing for an answer recorded before A1 and
+ *  the wrong thing for one that states them.
+ *
+ *  It matters most for an answer a run wrote: `finalize` records the title and
+ *  the excerpt on the event but not `text`, so the headline is readable the
+ *  moment the event is -- before the frozen package has been qualified and
+ *  fetched -- rather than after. The marks are still taken off (`plainWords`)
+ *  and the lengths are still this surface's, because this is where they are
+ *  drawn as plain text. */
+export function recordedHeadline(e?: InquiryEvent | null): { title: string; excerpt: string } | null {
+  const title = plainWords(answerTitle(e))
+  if (!title) return null
+  return { title: clipped(title, HEADLINE_MOST), excerpt: clipped(plainWords(answerExcerpt(e)), EXCERPT_MOST) }
+}
+
+/** The headline to draw: the recorded one where the record wrote one, the one
+ *  read out of the answer's own characters otherwise, and null where there is
+ *  no answer to draw either from. */
+export function headlineOf(e: InquiryEvent | null | undefined, words: string): { title: string; excerpt: string } | null {
+  return recordedHeadline(e) ?? (words ? summaryHeadline(words) : null)
+}
+
+/** The whole account behind the headline: the answer's own recorded words
+ *  where it carries them, and A1's `account` -- the same characters the title
+ *  and excerpt were read out of -- for an answer whose words live only in its
+ *  frozen package and have not been read yet. */
+export const accountOf = (e?: InquiryEvent | null): string => answerText(e) || answerAccount(e)
+
+/** What the disclosure over the account is called, and what it says about
+ *  itself. The owner asked to be able to know what the Magnet is about and
+ *  where its work left off, "and maybe expand from that a bit"
+ *  (`ent-1d2a3d8de77b` §2): the title and the excerpt are what rests on the
+ *  page, and the whole account is one quiet press under them. Nothing is lost
+ *  and nothing is summarised a second time -- it is the same recorded answer,
+ *  drawn by the same renderer, in a disclosure. */
+export const FULL_SUMMARY = 'Read the whole summary'
+
 /** The moment a collection was last captured, said the way the approved
  *  metadata row says a moment: "today, 10:42 AM" or "Nov 18" -- never the raw
  *  recorded number. A local copy of `CollectionConfiguration.lastCollected`
@@ -2225,7 +2483,13 @@ export function discussSummary(resource: MagnetResource): void {
  *  be rid of (`ent-b328aed7a160`). Each carries a `title` and matching
  *  `aria-label`, the same convention `q2-magnet-icon` already uses everywhere
  *  else in this build, rather than a new icon system. */
-function SummaryHeadline({ resource, headline, at }: { resource: MagnetResource; headline: { title: string; excerpt: string }; at?: number | null }) {
+function SummaryHeadline({ resource, headline, at, freshness }: {
+  resource: MagnetResource; headline: { title: string; excerpt: string }; at?: number | null
+  /** What the record says about whether this summary still answers the Magnet
+   *  as it is (A1). `undefined` means this surface has not read it, and then
+   *  the line says exactly that rather than claiming the summary is current. */
+  freshness?: SummaryFreshness | null
+}) {
   {/* NO "Summary" KICKER HERE: the card's own tab already reads Summary a
       hand's width above (owner `ent-15a36a065eb8`, "the place name is said
       once"), so this opens directly on the real title the owner asked for
@@ -2241,6 +2505,14 @@ function SummaryHeadline({ resource, headline, at }: { resource: MagnetResource;
         <button type="button" className="q2-magnet-icon" aria-label="Discuss in Conversation" title="Discuss in Conversation" onClick={() => discussSummary(resource)}><span aria-hidden="true">💬</span></button>
       </span>
     </div>
+    {/* WHETHER WHAT IS ABOVE STILL ANSWERS THIS MAGNET, in the record's own
+        terms. It belongs here, beside the moment the collection was taken, and
+        not in a disclosure: a reader who cannot see that the summary predates
+        everything that has happened since has been left to assume it does not
+        (`ent-1d2a3d8de77b` §2). A freshness this surface has not read says so;
+        it is never silently drawn as current. */}
+    <p className={`mgd-subtle q2-magnet-freshness${summaryIsStale(freshness) ? ' q2-magnet-freshness-stale' : ''}`}>
+      {freshnessWords(freshness)}</p>
   </section>
 }
 
@@ -2284,6 +2556,24 @@ function RecordRow({ excerpt, expanded, onOpen }: { excerpt: Excerpt; expanded: 
       title={recordLinkWords(excerpt)} aria-label={recordLinkWords(excerpt)}
       target="_blank" rel="noopener noreferrer"><span aria-hidden="true">↗</span></a>}
   </div>
+}
+
+/** WHAT A REFRESH IS DOING, IN ONE PLACE (owner `ent-1d2a3d8de77b`: "no clear
+ *  indication of what's happening or why").
+ *
+ *  One line, under the presses, naming the operation and the stage it has
+ *  actually reached. It is a live region, so a reader who is not watching the
+ *  row is told when it finishes; it says nothing at all at rest, because a
+ *  surface that permanently prints its own idleness is apparatus. */
+export const OPERATION_NAMES: Record<SummaryOperation, string> = {
+  collect: COLLECT_SOURCE_DATA, regenerate: REGENERATE_SUMMARY, reasoned: WRITE_THE_BRIEFING,
+}
+export function SummaryWorkState({ work }: { work: SummaryWork }) {
+  if (!work.operation || work.stage === 'idle') return null
+  const name = OPERATION_NAMES[work.operation]
+  return <p className={`mgd-subtle q2-magnet-work q2-magnet-work-${work.stage}`} role="status"
+    aria-live="polite" data-operation={work.operation} data-stage={work.stage}>
+    <b>{name}</b>{' — '}{work.message}</p>
 }
 
 /** AN OFFERED QUESTION, as the mockups offer one: the `mgd-example` block with
@@ -2355,6 +2645,15 @@ export default function Summary({ resource, onPost }: { resource: MagnetResource
    *  because the Perspectives view read them count; so does this view asking. */
   const [askedForQuestions, setAskedForQuestions] = useState(false)
   const [answering, setAnswering] = useState(false)
+  /** THE ONE OPERATION IN FLIGHT, AND WHAT STAGE IT IS AT. Every refresh press
+   *  on this surface sets this and nothing else, so what is happening is said
+   *  once, under the presses, and never under the wrong one. */
+  const [work, setWork] = useState<SummaryWork>(SUMMARY_AT_REST)
+  const busy = summaryBusy(work)
+  /** Whether the whole account under the headline is open. The resting page is
+   *  the approved one -- title, excerpt, the quiet metadata row -- and this is
+   *  the expansion the owner asked for from it. */
+  const [whole, setWhole] = useState(false)
   /** A batch change invalidates a comparison taken against the previous one. */
   useEffect(() => { setComparison(null); setMessage('') }, [batch])
 
@@ -2387,13 +2686,6 @@ export default function Summary({ resource, onPost }: { resource: MagnetResource
     // Only the collected batch may start this: nothing else here is new evidence.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [batch])
-  const answerNow = () => {
-    if (!batch || answering) return
-    setAnswering(true); setMessage('')
-    void inquiries.summarise(batch)
-      .catch((e: Error) => setMessage(e.message))
-      .finally(() => setAnswering(false))
-  }
   /* A BRIEFING A RUN WROTE, QUALIFIED AND THEN READ, once per answer. A fresh
      display receipt for the answer's own frozen question and run, the
      collection it was written from out of its own manifest, and then its
@@ -2412,17 +2704,19 @@ export default function Summary({ resource, onPost }: { resource: MagnetResource
     return () => { live = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [standingAnswer])
-  const [asking, setAsking] = useState(false)
-  /** What the last press actually froze and handed over, said in its own words
-   *  rather than promised beforehand. */
-  const [frozenAsk, setFrozenAsk] = useState<BriefingFrozen | null>(null)
-  const askBriefing = () => {
-    if (asking) return
-    setAsking(true); setMessage(''); setFrozenAsk(null)
-    void askForBriefing(resource, inquiries)
-      .then((got) => setFrozenAsk(got))
-      .catch((e: Error) => setMessage(e.message))
-      .finally(() => setAsking(false))
+  /* EVERY REFRESH PRESS ON THIS SURFACE, THROUGH ONE HANDLER. Collecting
+     source data, writing the summary again and asking an agent to write it are
+     three operations and one reporting path: the stage and the words below the
+     presses always name the operation they belong to, and only one may run.
+     Nothing here retries, polls or starts a second act (`driveSummaryWork`). */
+  const run = (operation: SummaryOperation) => {
+    if (busy) return
+    setMessage('')
+    void driveSummaryWork(operation, {
+      collect: () => collectSourceData(resource),
+      regenerate: () => regenerateSummary(resource, inquiries),
+      reasoned: () => askForBriefing(resource, inquiries),
+    }, setWork)
   }
   /** The answer as it is read here: the recorded event, with a run-written
    *  answer's frozen words where this view reads any answer's words. */
@@ -2435,11 +2729,15 @@ export default function Summary({ resource, onPost }: { resource: MagnetResource
   const fromShown: boolean | null = byRun
     ? writtenFromShown(frozen, current?.post, batch)
     : summary?.batch == null || !batch ? null : summary.batch === batch
-  const answered = answerText(current)
+  /** The whole recorded account: the answer's own words where they are read,
+   *  and A1's `account` where a run's words are still only in its frozen
+   *  package (which is what the headline was read from either way). */
+  const answered = accountOf(current)
   /** THE HEADLINE DRAWN FROM THIS ANSWER (plan Part A/round 4), `null` where
    *  there is no answer to draw one from -- the counted-lead branch below
-   *  keeps its own wording exactly as it was. */
-  const headline = answered ? summaryHeadline(answered) : null
+   *  keeps its own wording exactly as it was. A1 records the title and the
+   *  excerpt; an answer from before it has them read out of its characters. */
+  const headline = headlineOf(current, answered)
   /** Whether the headline IS the document's own title, in which case the
    *  document below does not print it a second time. */
   const headlineIsTitle = !!headline && !!answered && leadsWithHeading(withoutNarration(answered))
@@ -2503,8 +2801,12 @@ export default function Summary({ resource, onPost }: { resource: MagnetResource
           <div className="mgd-row mgd-spread q2-magnet-lead-action">
             <span className="mgd-subtle mgd-grow">{starting.note}</span>
             <button type="button" className="mgd-button" onClick={() => chooseSources(resource)}>{starting.label}</button>
-            <button type="button" className="mgd-button mgd-secondary" disabled={!resource.collect || !resource.saved.config || !supportsManualCollection(resource.saved.config) || s.collecting} onClick={() => void resource.collect?.()}>Collect now</button>
+            {/* THE SAME HANDLER AS EVERY OTHER REFRESH PRESS, so an empty
+                Magnet's one action reports the stage it reached in the same
+                words and in the same place as the rest. */}
+            <button type="button" className="mgd-button mgd-secondary" disabled={busy || !resource.collect || !resource.saved.config || !supportsManualCollection(resource.saved.config) || s.collecting} onClick={() => run('collect')}>{COLLECT_SOURCE_DATA}</button>
           </div>
+          <SummaryWorkState work={work} />
           <div className="mgd-divider" />
           <div className="mgd-eyebrow">Start a conversation</div>
           {questions.map((q) => <QuestionRow key={q} question={q} onTake={() => askOrdinary(q)} />)}
@@ -2528,8 +2830,28 @@ export default function Summary({ resource, onPost }: { resource: MagnetResource
                   recorded and this view used to discard. The recorded
                   characters are unchanged either way. What was grounded in what
                   is said by `Grounded`, below, exactly as before. */}
-              {!!headline && <SummaryHeadline resource={resource} headline={headline} at={s.activation?.at} />}
-              <Briefing resource={resource} answer={current} withoutTitle={headlineIsTitle} />
+              {!!headline && <SummaryHeadline resource={resource} headline={headline} at={s.activation?.at}
+                freshness={summary ? summary.freshness ?? null : undefined} />}
+              {/* AND THE WHOLE OF IT IS ONE PRESS UNDER THAT (owner
+                  `ent-1d2a3d8de77b` §2: "I should be able to know what the
+                  magnet is about and where it last ended and maybe expand from
+                  that a bit"). The resting page is the approved one -- the
+                  title, the excerpt, the quiet metadata row -- and the account
+                  behind it is the same recorded answer drawn by the same
+                  renderer, with its citations, its sources and its parts
+                  exactly as before. Where this surface has no headline to rest
+                  on (an answer recorded before A1 that names no title and whose
+                  first sentence reads as none), the account is the page, as it
+                  has always been. */}
+              {headline
+                ? <details className="q2-magnet-disclosure q2-magnet-account" open={whole}
+                    onToggle={(e) => setWhole((e.currentTarget as HTMLDetailsElement).open)}>
+                    <summary><span className="mgd-link mgd-small">{FULL_SUMMARY} ▾</span></summary>
+                    <div aria-label="The whole recorded summary">
+                      <Briefing resource={resource} answer={current} withoutTitle={headlineIsTitle} />
+                    </div>
+                  </details>
+                : <Briefing resource={resource} answer={current} withoutTitle={headlineIsTitle} />}
               {/* WHICH COLLECTION THIS ANSWER WAS WRITTEN FROM, where it is not
                   the one shown beside it. The answer is preserved either way --
                   burying a briefing under the counted floor is what
@@ -2587,31 +2909,52 @@ export default function Summary({ resource, onPost }: { resource: MagnetResource
                    below. */}
               <p className="mgd-p mgd-muted q2-magnet-lead">{lead}</p>
               <p className="mgd-subtle">{answering ? 'Writing an answer from this collection…' : NOT_ANSWERED_YET}</p></>}
-        {/* The design's own action row (`03-sources.png`'s "Collect manually"):
-            what is true on the left, the press at the far edge. */}
+        {/* THE ACTION ROW, WITH EACH PRESS SAYING WHICH OPERATION IT IS (owner
+            `ent-1d2a3d8de77b` §2). Three presses stood here with nothing to
+            tell them apart but their verbs -- "Answer from this collection",
+            "Ask an agent for a briefing" -- and the owner could not tell which
+            of them refreshed what, or whether a "Collect now" elsewhere would
+            produce a summary. They are named for the two things that actually
+            happen (collecting source data, writing the summary), each with one
+            quiet line saying what it does and what it does not do, and all of
+            them report through one place below. */}
         <div className="mgd-row mgd-spread q2-magnet-lead-action">
           <span className="mgd-subtle mgd-grow">{starting.note}</span>
-          <button type="button" className="mgd-button mgd-secondary" disabled={answering || !batch} onClick={answerNow}>
-            {answering ? 'Answering…' : answered ? 'Answer again from this collection' : ANSWER_THIS_COLLECTION}</button>
-          {/* THE BRIEFING THE OWNER ASKED FOR, as the one press that asks for
-              it (plan Part 3). The written answer beside it is the floor that
-              needs no run; this is the reasoned one, and it is started only
-              here, by hand. */}
-          <button type="button" className="mgd-button mgd-secondary" disabled={asking || !batch} onClick={askBriefing}>
-            {asking ? 'Preparing the briefing question…' : WRITE_THE_BRIEFING}</button>
+          <button type="button" className="mgd-button mgd-secondary" title={OPERATION_DOES.collect}
+            disabled={busy || !resource.collect || !resource.saved.config || !supportsManualCollection(resource.saved.config) || s.collecting}
+            onClick={() => run('collect')}>{COLLECT_SOURCE_DATA}</button>
+          <button type="button" className="mgd-button mgd-secondary" title={OPERATION_DOES.regenerate}
+            disabled={busy || !batch} onClick={() => run('regenerate')}>{REGENERATE_SUMMARY}</button>
+          {/* THE REASONED SUMMARY, as the one press that asks for it (plan Part
+              3). The press beside it writes the account Mentis can write with
+              no run at all; this is the one a run writes, and it is started
+              only here, by hand. */}
+          <button type="button" className="mgd-button mgd-secondary" title={OPERATION_DOES.reasoned}
+            disabled={busy || !batch} onClick={() => run('reasoned')}>{WRITE_THE_BRIEFING}</button>
           <button type="button" className="mgd-button" onClick={() => chooseSources(resource)}>{starting.label}</button>
         </div>
-        {/* With no answer yet there is nothing to disclose it behind, and this
-            page is nearly empty: what asking for a briefing actually does is
-            the guidance the reader needs, so it stays on the surface. With an
-            answer it is behind `How this answer was made ▾`, above. */}
+        {/* WHAT EACH OF THEM DOES, ONCE, UNDER THEM. Three sentences, each the
+            difference between the two operations the owner could not tell
+            apart. They are the presses' own tooltips as well, so a pointer and
+            a reader of the page learn the same thing. */}
+        <ul className="q2-magnet-operations" aria-label="What each of these does">
+          <li><b>{COLLECT_SOURCE_DATA}</b> — {OPERATION_DOES.collect}</li>
+          <li><b>{REGENERATE_SUMMARY}</b> — {OPERATION_DOES.regenerate}</li>
+          <li><b>{WRITE_THE_BRIEFING}</b> — {OPERATION_DOES.reasoned}</li>
+        </ul>
+        {/* With no summary yet there is nothing to disclose it behind, and this
+            page is nearly empty: what asking a run for one actually freezes and
+            carries with it is the guidance the reader needs, so it stays on the
+            surface. With a summary it is behind `How this answer was made ▾`. */}
         {!answered && <p className="mgd-subtle">{BRIEFING_IS_YOURS_TO_SEND}</p>}
-        {/* WHAT THE PRESS ACTUALLY FROZE, counted from the frozen request
-            itself: which collection its evidence is, what this question
-            carried into it besides, and whether an earlier unanswered request
-            was resumed instead of a new one frozen (review F3). */}
-        {!!frozenAsk && <p className="mgd-subtle" role="status">
-          {frozenAsk.resumed ? `${BRIEFING_RESUMED} ${briefingFrozenWords(frozenAsk)}` : briefingFrozenWords(frozenAsk)}</p>}
+        {/* THE ONE PLACE A REFRESH REPORTS ITSELF: which operation, what stage
+            it reached, and what actually happened. */}
+        <SummaryWorkState work={work} />
+        {/* WHAT THE PRESS ACTUALLY FROZE -- which collection its evidence is,
+            what this question carried into it besides, and whether an earlier
+            unanswered request was resumed instead of a new one frozen (review
+            F3) -- is the reasoned operation's own completed message, reported
+            by `SummaryWorkState` above with the operation it belongs to. */}
         <div className="mgd-divider" />
 
         {/* THE COLLECTED RECORDS COME FIRST (owner request ent-068c167fa7e6 §2:
