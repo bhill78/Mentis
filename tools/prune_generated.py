@@ -144,6 +144,83 @@ def switching() -> str | None:
     return None
 
 
+#: Where permanent resources name the paths they depend on.
+REFERENCE_FILES = (r"C:\Work\Mentis\tools\env\environments.json", r"C:\Work\Mentis-env\test\launch.cmd",
+                   r"%LOCALAPPDATA%\Mentis\run\8760\launch.json", r"%LOCALAPPDATA%\Mentis\Mark-IV\start-mentis.ps1",
+                   r"C:\Work\Mentis-env\maintenance\retention.ps1")
+_PATH = None
+
+
+def referenced_paths() -> set[str]:
+    """Every absolute path a permanent resource names: the environments configuration, DAY-TO-DAY's
+    and TEST's launch files, and the actions of registered scheduled tasks. A unit any of them
+    names (or names something inside) is depended on and never removed."""
+    import re
+    global _PATH
+    _PATH = _PATH or re.compile(r"[A-Za-z]:[\\/][^\"'\s<>|*?]+")
+    texts = []
+    for f in REFERENCE_FILES:
+        try:
+            texts.append(pathlib.Path(os.path.expandvars(f)).read_text("utf-8", errors="replace"))
+        except OSError:
+            pass
+    if os.name == "nt":
+        try:
+            r = subprocess.run(["schtasks", "/query", "/fo", "csv", "/v"], capture_output=True, text=True,
+                               errors="replace", timeout=120)
+            texts.append(r.stdout)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    out = set()
+    for t in texts:
+        for m in _PATH.findall(t.replace("\\\\", "\\")):
+            out.add(norm(m.rstrip(".,;)")))
+    return out
+
+
+def link_targets(roots, depth=4, limit=200000) -> set[str]:
+    """Targets of junctions and symlinks found within `roots` (to `depth`): a unit something else
+    links into is in use (the node_modules junction lesson)."""
+    out, seen = set(), 0
+    for root in roots:
+        root = pathlib.Path(root)
+        if not root.is_dir():
+            continue
+        stack = [(root, 0)]
+        while stack:
+            d, lvl = stack.pop()
+            try:
+                entries = list(os.scandir(d))
+            except OSError:
+                continue
+            for e in entries:
+                seen += 1
+                if seen > limit:
+                    return out
+                p = pathlib.Path(e.path)
+                if is_link(p):
+                    try:
+                        out.add(norm(os.path.realpath(p)))
+                    except OSError:
+                        pass
+                elif e.is_dir(follow_symlinks=False) and lvl < depth and e.name not in (".git", "target", "node_modules"):
+                    stack.append((p, lvl + 1))
+    return out
+
+
+def dependency_refs(roots) -> set[str]:
+    """What permanent resources and anything within the roots depend on."""
+    return referenced_paths() | link_targets([*roots, *PERMANENT])
+
+
+def depended_on(unit, refs) -> str | None:
+    u = norm(unit).rstrip("\\")
+    for r in refs:
+        if r == u or r.startswith(u + "\\"):
+            return r
+    return None
+
+
 def external_worktrees(unit) -> list[str]:
     """Worktrees outside `unit` that still exist and whose Git metadata lives in `unit`'s
     repository (`<unit>/.git/worktrees/*/gitdir`). Removing such a repository breaks them."""
@@ -255,7 +332,8 @@ def rm_tree(top: pathlib.Path) -> list[str]:
     return refused
 
 
-def plan(roots, days, procs, now=None, max_idle=MAX_IDLE_DAYS, live=()) -> list[dict]:
+def plan(roots, days, procs, now=None, max_idle=MAX_IDLE_DAYS, live=(), refs=None) -> list[dict]:
+    """`refs`: paths permanent resources depend on (referenced_paths() | link_targets()); None = not checked."""
     now = now or time.time()
     out = []
     if live is None:                                  # whether a run uses a folder is not known
@@ -289,6 +367,8 @@ def plan(roots, days, procs, now=None, max_idle=MAX_IDLE_DAYS, live=()) -> list[
                 row["why"] = "the process scan failed"
             elif live_inside(unit, live):
                 row["why"] = "an open agent run works in it"
+            elif refs is not None and depended_on(unit, refs):
+                row["why"] = f"depended on: {depended_on(unit, refs)} names it"
             elif external_worktrees(unit):
                 # A REPOSITORY OTHERS DEPEND ON (2026-11-28: removing an idle clone broke the
                 # parity fixtures and the Mark IV run worktrees that pointed into it).
@@ -377,8 +457,9 @@ def main(argv=None) -> int:
     if held and a.cmd == "prune":
         print(f"prune: a switch is in progress ({held}); nothing done")
         return 0
-    rows = plan(a.root or DEFAULT_ROOTS, a.days, processes(), max_idle=a.max_idle_days or None,
-                live=live_workspaces())
+    roots = a.root or DEFAULT_ROOTS
+    rows = plan(roots, a.days, processes(), max_idle=a.max_idle_days or None,
+                live=live_workspaces(), refs=dependency_refs(roots))
     if a.cmd == "report" and a.json:
         print(json.dumps(rows, indent=1))
         return 0

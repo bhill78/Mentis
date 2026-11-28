@@ -137,12 +137,14 @@ export interface MagnetProps {
    *  slot -- the frame decides where it appears, and it still never appears in
    *  settings. */
   footerComposer?: ReactNode
-  /** THE INLINE SOURCES PANEL (approved mockup round 4, `03-sources-add.png`
-   *  / `04-sources-empty.png`): Host builds the actual configuration panel
-   *  (it alone holds the Magnet's config, brain key and write authority, the
-   *  same way it builds `footerComposer`); the frame only owns the entry
-   *  point in its header and the popover that anchors the panel to the
-   *  Conversation, so that opening it is never a navigation away from it. */
+  /** THE COLLECT POPOVER (approved mockup round 4, `03-sources-add.png`
+   *  / `04-sources-empty.png`, refined by the owner's "one coherent Collect
+   *  affordance" ent-98ee9c8b2c1d): Host builds the actual configuration
+   *  panel (it alone holds the Magnet's config, brain key and write
+   *  authority, the same way it builds `footerComposer`); the frame only
+   *  owns the entry point in its header and the popover that anchors the
+   *  panel to the Conversation, so that opening it is never a navigation
+   *  away from it. */
   sourcesPanel?: ReactNode
   onExpand: () => void
   onCollapse: () => void
@@ -473,8 +475,13 @@ export default function Magnet({ resource, views, footerComposer, sourcesPanel, 
         <div className="q2-magnet-head-text">
           <h2 title={title} tabIndex={0}>{title}</h2>
         </div>
-        {!!sourcesPanel && <button type="button" className="q2-magnet-header-sources" aria-label="Sources" aria-expanded={sourcesOpen} aria-controls={sourcesId}
-          onClick={() => setSourcesOpen((o) => !o)}><span aria-hidden="true">👁</span> Sources</button>}
+        {/* ONE COHERENT COLLECT AFFORDANCE (owner ent-98ee9c8b2c1d, "Collect and
+            Sources"): a single header-level entry point, present on every tab,
+            for collecting, adding sources, scheduling and configuration --
+            the content of the popover is the Collection Builder's, this
+            button is the shell's one way to reach it. */}
+        {!!sourcesPanel && <button type="button" className="q2-magnet-header-collect" aria-label="Collect" aria-expanded={sourcesOpen} aria-controls={sourcesId}
+          onClick={() => setSourcesOpen((o) => !o)}><span aria-hidden="true">+</span> Collect</button>}
         <button type="button" className="q2-magnet-icon q2-magnet-step" aria-label={s.wide ? 'Use a smaller panel' : 'Use a larger panel'}
           title={s.wide ? 'Smaller panel' : 'Larger panel'} aria-pressed={s.wide} onClick={stepSize}><span aria-hidden="true">⤢</span></button>
         <button type="button" className="q2-magnet-icon" aria-label="Magnet settings" title="Settings" aria-expanded={s.overlay === 'settings'} aria-controls={settingsId}

@@ -1,0 +1,135 @@
+﻿{
+  "magnet": "mag-265878e92e5c987c",
+  "identity": {
+    "name": "Space missions and astronomy \u2014 what launched, what was found"
+  },
+  "collection_mode": {
+    "mode": "one-time"
+  },
+  "synthesis_mode": {
+    "mode": "manual"
+  },
+  "activation": {
+    "post": "ent-afd73a64cbd4",
+    "at": 1795889360.7311199,
+    "state": "partial",
+    "iso": "2026-11-28 18:09 UTC"
+  },
+  "collections": [
+    {
+      "collection": "col-fea202869d76",
+      "name": "Web search \u00b7 Space missions and astronomy \u2014 what launched, what was found",
+      "connector": "web-search",
+      "declared_at_iso": "2026-11-26 04:55 UTC",
+      "last_sweep_at_iso": "2026-11-27 18:02 UTC",
+      "magnet_rows": 1,
+      "magnet_results": 79,
+      "counts": {
+        "present": 79,
+        "absent": 0,
+        "links_to": 0,
+        "embeds": 0,
+        "held_bytes": 65654,
+        "visible_not_selected": 0
+      },
+      "statuses": [
+        "ok"
+      ],
+      "revisions": 0,
+      "sweeps": 9,
+      "result_at_min_iso": "2026-11-26 04:55 UTC",
+      "result_at_max_iso": "2026-11-27 18:02 UTC"
+    },
+    {
+      "collection": "col-3027c08e5b09",
+      "name": "RSS / Atom feeds \u00b7 NASA published news and discoveries from https://www.nasa.gov/news-release/feed/",
+      "connector": "rss-atom",
+      "declared_at_iso": "2026-11-27 00:42 UTC",
+      "last_sweep_at_iso": "2026-11-28 00:03 UTC",
+      "magnet_rows": 10,
+      "magnet_results": 10,
+      "counts": {
+        "present": 14,
+        "absent": 0,
+        "links_to": 0,
+        "embeds": 0,
+        "held_bytes": 51799,
+        "visible_not_selected": 0
+      },
+      "statuses": [
+        "ok"
+      ],
+      "revisions": 0,
+      "sweeps": 6,
+      "result_at_min_iso": "2026-11-27 00:42 UTC",
+      "result_at_max_iso": "2026-11-27 00:42 UTC"
+    },
+    {
+      "collection": "col-a5c6d56e4f43",
+      "name": "UGreen",
+      "connector": "web",
+      "declared_at_iso": "2026-11-28 18:03 UTC",
+      "last_sweep_at_iso": null,
+      "magnet_rows": 1,
+      "magnet_results": 0,
+      "counts": {
+        "present": 0,
+        "absent": 0,
+        "links_to": 0,
+        "embeds": 0,
+        "held_bytes": 0,
+        "visible_not_selected": null
+      },
+      "statuses": [
+        "unavailable"
+      ],
+      "revisions": 0,
+      "sweeps": 0,
+      "result_at_min_iso": null,
+      "result_at_max_iso": null
+    }
+  ],
+  "declarable_kinds_keys": [
+    "batch",
+    "magnet",
+    "new",
+    "new_count"
+  ],
+  "perspectives_keys": [
+    "brain",
+    "disclosure",
+    "grounded_answers",
+    "magnet",
+    "next",
+    "perspectives",
+    "selected",
+    "standing"
+  ],
+  "history_keys": [
+    "brain",
+    "disclosure",
+    "events",
+    "magnet",
+    "next",
+    "perspective",
+    "through"
+  ],
+  "conversation_keys": [
+    "about",
+    "awaiting",
+    "batch",
+    "failures",
+    "focus_topic",
+    "id",
+    "instructions",
+    "linked",
+    "linked_total",
+    "name",
+    "origin",
+    "owed",
+    "participants",
+    "topics",
+    "turns",
+    "turns_total"
+  ]
+}

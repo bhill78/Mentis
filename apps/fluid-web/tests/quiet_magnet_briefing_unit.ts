@@ -38,10 +38,14 @@ import Summary, {
   agentWritten, askForBriefing, briefingFrozenWords, frozenWords, heldAnswer, needsWrittenAnswer,
   readFrozenAnswer, readStandingBriefing, withWords, writtenFromShown,
   EXCERPT_MOST, HEADLINE_MOST, leadsWithHeading, recordLinkWords, summaryHeadline, withoutLeadingHeading,
-  type BriefingFrozen, type StandingBriefing,
+  BRIEFING_INSTRUCTIONS, COLLECTED_NOT_SUMMARISED, COLLECT_SOURCE_DATA, OPERATION_DOES,
+  REGENERATE_SUMMARY, SUMMARY_AT_REST, SummaryWorkState,
+  collectSourceData, collectWords, combinedInstructions, driveSummaryWork,
+  type BriefingFrozen, type StandingBriefing, type SummaryWork,
 } from '../src/quiet2/magnets/Summary'
 import { managedSelector } from '../src/quiet2/magnets/ComposerBar'
-import { STANDING_QUESTION, answerText, perspectiveRequest, perspectivesOf,
+import { FRESHNESS_CURRENT, STANDING_QUESTION, answerText, perspectiveRequest, perspectivesOf,
+  standingAnswerOp, standingRegenerateOp,
   type InquiryEvent, type PreparedInquiry } from '../src/quiet2/magnets/perspectives'
 import { createMagnetResource } from '../src/quiet2/magnets/state'
 import { miniComposerDraft, saveMiniComposer } from '../src/quiet2/magnets/conversation'
@@ -283,7 +287,16 @@ test('asking for a briefing freezes the standing question with this collection a
   // the owner's send choices are untouched.
   assert.equal(s.snapshot().active?.intent, 'ent-intent111111')
   assert.equal(s.snapshot().active?.reach, 'work')
-  assert.equal(miniComposerDraft(r).text, BRIEFING_ASK)
+  // WHAT THE OWNER IS SHOWN IN THEIR OWN COMPOSER IS THE QUESTION (A2). The
+  // answer instructions are not the question: they travel with the request as
+  // `requestInstructions`, which `perspectiveWords` puts after it, so the sent
+  // Turn still begins with the frozen question as `bind` requires -- and the
+  // owner's composer holds what they are asking, not a paragraph telling a run
+  // how to write (owner `ent-1d2a3d8de77b` §5: "very very little prose").
+  assert.equal(miniComposerDraft(r).text, STANDING_QUESTION)
+  const carried = perspectiveRequest({ text: miniComposerDraft(r).text }, s.snapshot().active!)
+  assert.ok(String(carried.text).startsWith(STANDING_QUESTION), 'the sent words still begin with the frozen question')
+  assert.match(String(carried.text), /research briefing/, 'and still carry the answer instructions')
   assert.equal(miniComposerDraft(r).action, 'ask-mentis')
   assert.equal(r.snapshot().tab, 'Conversation')
   assert.equal(r.snapshot().open, true)
@@ -327,7 +340,9 @@ test('the same words typed during the wait are not treated as a stranger’s', a
   saveMiniComposer(r, { ...emptyDraft(), text: BRIEFING_ASK })
   release()
   await asking_
-  assert.equal(miniComposerDraft(r).text, BRIEFING_ASK)
+  // Either wording this press itself leaves is recognised as its own, and what
+  // it finally writes is the frozen question (A2).
+  assert.equal(miniComposerDraft(r).text, STANDING_QUESTION)
 })
 
 /* --- what is handed over can actually be sent (review F2) ------------------- */
@@ -783,4 +798,174 @@ test('a record’s address is one icon, named in words, under the answered and t
   const view = src.slice(src.indexOf('export default function Summary'))
   assert.ok(view.indexOf('{excerpts.map((e) => <RecordRow') > view.indexOf('{NOT_ANSWERED_YET}'),
     'the records column follows both leads rather than belonging to one')
+})
+
+/* ===========================================================================
+   A2: COLLECTING SOURCE DATA AND WRITING THE SUMMARY ARE TWO OPERATIONS, AND
+   ONE HANDLER REPORTS BOTH (owner `ent-1d2a3d8de77b` §2: "I have no way to
+   refresh it and you have all these 'Collect Now' boxes in different places
+   that I don't know which it's refreshing and is that going to give me a
+   summary"; plan `ent-72c0ef18b08b` part A2).
+
+   What these prove:
+
+   - the server's own answer instructions (A1's `SUMMARY_INSTRUCTIONS`, which
+     is what makes a run read the frozen Magnet-wide context at all) are KEPT
+     and this view's ask is added to them, never written over them;
+   - explicit regeneration carries A1's `regenerate` and a key of its own, so
+     a summary the owner finds poor is written again without a new collection,
+     a new link or a new Magnet -- while the automatic once-per-collection
+     write keeps the collection-keyed key that makes it a replay;
+   - every refresh press goes through ONE handler that reports preparing,
+     running and then what actually happened, naming the operation each time
+     and never reporting a stage the operation did not reach;
+   - a collect result NEVER implies a summary: it says what the collection did
+     and then says, in the same breath, that the summary was not written. ==== */
+
+test('A2: the server’s own summary instructions are preserved, and this view’s ask is added to them', () => {
+  const served = 'Write a synthesis of this Magnet as a whole, using the attached summary-context snapshot.'
+  const both = combinedInstructions(served, STANDING_QUESTION)
+  assert.ok(both.startsWith(served), 'the server’s words lead, because they are what A1 froze the context for')
+  assert.ok(both.includes(BRIEFING_INSTRUCTIONS), 'and this view’s own ask follows them')
+  assert.ok(both.includes('summary-context snapshot'), 'nothing of the server’s instruction is dropped')
+  assert.equal(combinedInstructions('', STANDING_QUESTION), BRIEFING_INSTRUCTIONS,
+    'with none served, this view’s ask is the whole of it')
+  assert.equal(combinedInstructions(undefined, STANDING_QUESTION), BRIEFING_INSTRUCTIONS)
+  assert.equal(combinedInstructions(`x\n\n${BRIEFING_INSTRUCTIONS}`, STANDING_QUESTION), `x\n\n${BRIEFING_INSTRUCTIONS}`,
+    'and it is never said twice')
+  assert.equal(combinedInstructions(served, `Q\n\n${BRIEFING_INSTRUCTIONS}`), served,
+    'a question that already carries the ask does not get it again')
+})
+
+test('A2: the frozen ask keeps the instructions prepare returned', async () => {
+  store()
+  const r = resource('mag-a2instr')
+  await r.read()
+  const { s } = asking(r)
+  const base = s.prepare.bind(s)
+  s.prepare = async (...args: Parameters<typeof base>) =>
+    ({ ...await base(...args), requestInstructions: 'A1: use the attached summary-context snapshot.' })
+  await askForBriefing(r, s)
+  const active = s.snapshot().active!
+  assert.ok(String(active.requestInstructions).startsWith('A1: use the attached summary-context snapshot.'),
+    'the server’s instructions are not overwritten (A1 hand-back)')
+  assert.ok(String(active.requestInstructions).includes(BRIEFING_INSTRUCTIONS), 'and this view’s ask is carried too')
+  const out = perspectiveRequest({ text: miniComposerDraft(r).text }, active)
+  assert.match(String(out.text), /summary-context snapshot/, 'both reach the run in its own message')
+})
+
+test('A2: an explicit regeneration says so and carries a key of its own', async () => {
+  store()
+  const r = resource('mag-a2again')
+  await r.read()
+  const s = perspectivesOf(r), sent: unknown[][] = []
+  s.update({ standing: STANDING })
+  s.write = async (...args) => { sent.push(args); return { perspective: STANDING } }
+  s.get = async (tail = '') => tail.includes('/history')
+    ? { magnet: r.saved.id, perspective: STANDING, events: [], next: null,
+        freshness: { status: 'stale', reasons: ['batch'], current: {} } }
+    : { magnet: r.saved.id, perspectives: [], selected: null, standing: STANDING, next: null }
+  await s.summarise(BATCH)
+  assert.deepEqual(sent[0][1], {}, 'the automatic write asks for no regeneration')
+  assert.equal(sent[0][2], standingAnswerOp(r.saved.id, BATCH), 'and is keyed by the collection, so it replays')
+  await s.summarise(BATCH, { regenerate: true })
+  assert.deepEqual(sent[1][1], { regenerate: true }, 'an explicit regeneration says so (A1 `answer.regenerate`)')
+  assert.notEqual(sent[1][2], standingAnswerOp(r.saved.id, BATCH), 'and is NOT the collection-keyed replay key')
+  assert.match(String(sent[1][2]), new RegExp(`^magnet-standing-regenerate:${r.saved.id}:${BATCH}:`),
+    'it is this press’s own key, so the press is one recorded act')
+  assert.notEqual(standingRegenerateOp(r.saved.id, BATCH), standingRegenerateOp(r.saved.id, BATCH),
+    'and each press carries its own')
+})
+
+test('A2: the standing summary’s freshness is read with its history and never invented', async () => {
+  store()
+  const r = resource('mag-a2fresh')
+  await r.read()
+  const s = perspectivesOf(r)
+  s.update({ standing: STANDING })
+  let served: unknown = { status: 'stale', reasons: ['batch', 'conversation_through'], current: { version: 1 } }
+  s.get = async (tail = '') => tail.includes('/history')
+    ? { magnet: r.saved.id, perspective: STANDING, events: [], next: null, freshness: served }
+    : { magnet: r.saved.id, perspectives: [], selected: null, standing: STANDING, next: null }
+  const got = await s.readSummary()
+  assert.equal(got?.freshness?.status, 'stale')
+  assert.deepEqual(got?.freshness?.reasons, ['batch', 'conversation_through'])
+  served = undefined
+  assert.equal((await s.readSummary())?.freshness, null, 'a read that carried none claims none')
+})
+
+test('A2: one handler reports preparing, running and what actually happened', async () => {
+  const seen: SummaryWork[] = []
+  const acts = {
+    collect: async () => ({ ok: true, before: 'adm-one1111111', after: 'adm-two1111111', collected: true, said: 'Collected 89 items.' }),
+    regenerate: async () => ({ before: 'ent-a1', after: 'ent-a2', recorded: true,
+      freshness: { status: 'current' as const, reasons: [], current: null } }),
+    reasoned: async () => { throw new Error('not asked here') },
+  }
+  const done = await driveSummaryWork('collect', acts, (w) => seen.push(w))
+  assert.deepEqual(seen.map((w) => w.stage), ['preparing', 'running', 'completed'],
+    'the stages are reported in order, and none is skipped')
+  assert.ok(seen.every((w) => w.operation === 'collect'), 'every one of them names the operation it belongs to')
+  assert.equal(done.stage, 'completed')
+  // AND A COLLECT RESULT NEVER IMPLIES A SUMMARY.
+  assert.match(done.message, /Collected 89 items\./, 'it says what the collection did')
+  assert.ok(done.message.includes(COLLECTED_NOT_SUMMARISED), 'and that the summary was NOT written again')
+  assert.ok(done.message.includes(REGENERATE_SUMMARY), 'naming the press that writes it')
+
+  const after: SummaryWork[] = []
+  const wrote = await driveSummaryWork('regenerate', acts, (w) => after.push(w))
+  assert.deepEqual(after.map((w) => w.stage), ['preparing', 'running', 'completed'])
+  assert.ok(after.every((w) => w.operation === 'regenerate'), 'and never under another operation’s name')
+  assert.match(wrote.message, /A new summary is recorded/)
+  assert.ok(wrote.message.includes(FRESHNESS_CURRENT), 'with what the record now says about it')
+
+  const failed: SummaryWork[] = []
+  const refused = await driveSummaryWork('regenerate', {
+    ...acts,
+    regenerate: async () => { throw new Error('this collection holds no record the standing answer did not already read') },
+  }, (w) => failed.push(w))
+  assert.deepEqual(failed.map((w) => w.stage), ['preparing', 'running', 'error'])
+  assert.equal(refused.stage, 'error', 'a refusal is reported as one, not as a completion')
+  assert.match(refused.message, /holds no record/, 'in the record’s own words')
+})
+
+test('A2: collecting reports what it did, and says the summary was not written', async () => {
+  store()
+  const r = resource('mag-a2collect')
+  await r.read()
+  const before = r.snapshot().activation?.artifact.ref ?? null
+  const stub = r as unknown as { collect(): Promise<void>; lastCollection(): unknown }
+  stub.collect = async () => {}
+  stub.lastCollection = () => ({ ok: true, said: 'Collected 3 items.', before, batch: before, items: 3 })
+  const got = await collectSourceData(r)
+  assert.equal(got.ok, true)
+  assert.equal(got.collected, false, 'a read that brought back no new collection is not a new collection')
+  assert.match(collectWords(got), /Collected 3 items\./)
+  assert.ok(collectWords(got).includes(COLLECTED_NOT_SUMMARISED))
+  // A FAILED COLLECTION IS NOT A COMPLETED ONE, and is never guessed from the
+  // message's wording: `state.ts` records the outcome as what it was.
+  stub.lastCollection = () => ({ ok: false, said: 'Collection unavailable: confirm this page’s Brain by reloading.',
+    before, batch: before, items: null })
+  await assert.rejects(collectSourceData(r), /confirm this page/)
+})
+
+test('A2: the Summary offers the two operations apart, and says which does which', async () => {
+  store()
+  const r = resource('mag-a2row')
+  await r.read()
+  const rendered = html(createElement(Summary, { resource: r, onPost: () => {} }))
+  assert.ok(rendered.includes(COLLECT_SOURCE_DATA), 'collecting source data is offered by that name')
+  assert.ok(rendered.includes(REGENERATE_SUMMARY), 'and writing the summary by its own')
+  assert.ok(rendered.includes(WRITE_THE_BRIEFING), 'with the reasoned one beside them')
+  assert.ok(rendered.includes(OPERATION_DOES.collect) && rendered.includes(OPERATION_DOES.regenerate),
+    'and each says, once, what it does and what it does not do')
+  assert.match(OPERATION_DOES.collect, /does not write the summary/i)
+  assert.match(OPERATION_DOES.regenerate, /collects nothing/i)
+  assert.match(OPERATION_DOES.reasoned, /collects nothing and sends nothing/i)
+  // Nothing is reported while nothing is running.
+  assert.equal(html(createElement(SummaryWorkState, { work: SUMMARY_AT_REST })), '')
+  const running = html(createElement(SummaryWorkState, { work: { operation: 'regenerate', stage: 'running', message: 'x' } }))
+  assert.match(running, /data-operation="regenerate"/)
+  assert.match(running, /data-stage="running"/)
+  assert.ok(running.includes(REGENERATE_SUMMARY), 'and the line names the press it belongs to')
 })

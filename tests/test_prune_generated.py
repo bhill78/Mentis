@@ -133,3 +133,15 @@ def test_a_repository_others_depend_on_is_kept(tmp_path):
     _old(repo, days=30)
     (row,) = pg.plan([root], 3.0, [])
     assert row["action"] == "prune"
+
+
+def test_a_folder_a_permanent_resource_names_is_kept(tmp_path):
+    root = tmp_path / "wt"
+    unit = root / "fixture-host"
+    unit.mkdir(parents=True)
+    (unit / "f.txt").write_text("x")
+    _old(unit, days=30)
+    (row,) = pg.plan([root], 3.0, [], refs={pg.norm(unit / "sub" / "venv")})
+    assert row["action"] == "keep" and "depended on" in row["why"]
+    (row,) = pg.plan([root], 3.0, [], refs=set())
+    assert row["action"] == "prune"

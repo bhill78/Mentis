@@ -1,0 +1,132 @@
+﻿== perspectives ==
+standing: "ent-85f547319077"
+selected: "ent-85f547319077"
+grounded_answers: true
+disclosure: "Selected evidence is recorded. This Magnet's answers are grounded in its own collection: a run carrying one of its exchanges reads that Magnet's recorded collection batches, the posts of its own Conversation and the references the owner selected, and every other Brain record or acquired source is refused at the door (mentis.magnet.scope). A Perspective answer and an evolving summary are grounded 
+{
+  "perspective": "ent-85f547319077",
+  "name": "What this Magnet has gathered",
+  "retired": false,
+  "question": "<...>",
+  "events": 79
+}
+    question = {"digest": "15b67f069160d0a0ac8d8e26e62b58bfcb2aed56898103564f7005c634b72f8e", "media_type": "application/json", "ref": "adm-5d8d52de9708", "size": 699}
+{
+  "perspective": "ent-76afeb6e49b4",
+  "name": "Has anything new been discovered?",
+  "retired": false,
+  "question": "<...>",
+  "events": 5
+}
+    question = {"digest": "fc6812af39695773d95cbae6b2a1410631162c11ea2d2c6885377f8a1b4cc0f1", "media_type": "application/json", "ref": "adm-e29822003982", "size": 254}
+{
+  "perspective": "ent-b27519b5730a",
+  "name": "What are missions slated for the next 5 years?",
+  "retired": false,
+  "question": "<...>",
+  "events": 21
+}
+    question = {"digest": "d09337e341e7b91af23dfa33e3e84c7f283f0bd63070a83c23714db818fe409e", "media_type": "application/json", "ref": "adm-5380d865241b", "size": 268}
+{
+  "perspective": "ent-9f2aedec480e",
+  "name": "What has the collection found about upcoming spac\u2026",
+  "retired": false,
+  "question": "<...>",
+  "events": 41
+}
+    question = {"digest": "98c3384a0d3138409b5019d9648103b0a2c61798c2383c6ecc47e7bd0c9241f0", "media_type": "application/json", "ref": "adm-33f06a9f6180", "size": 303}
+
+== history ==
+perspective: "ent-85f547319077"
+through: 100940 1970-01-02 04:02 UTC
+{"seq": 97998, "post": "ent-a68cb2d61703", "event": "created", "magnet": "mag-265878e92e5c987c", "perspective": "ent-85f547319077", "at_iso": null}
+    data = {"name": "What this Magnet has gathered", "parent": null, "reason": null, "standing": true}
+    snapshot = {"digest": "f8cbc3dba493405bdd536a4db0a497624dc4752e2c7887bd938a63a97e03c54c", "media_type": "application/json", "ref": "adm-c053dadd11b5", "size": 304}
+{"seq": 98001, "post": "ent-6967afd8fcf0", "event": "question", "magnet": "mag-265878e92e5c987c", "perspective": "ent-85f547319077", "at_iso": null}
+    data = {"reason": null, "text": "What is the state of what this Magnet has gathered?"}
+    snapshot = {"digest": "36bbf889e1df28cca4e683b3c9c5bd83faddbc47bd04d0b00a7c03bf5c4c36a2", "media_type": "application/json", "ref": "adm-966f5ef5e603", "size": 272}
+{"seq": 98006, "post": "ent-c8c1896064e8", "event": "answered", "magnet": "mag-265878e92e5c987c", "perspective": "ent-85f547319077", "at_iso": null}
+    data = {"answer": {"digest": "1049e3eb49eea337163bc174f6c706cd82143c975e56d8b5ad29fe3fb4fa4aac", "media_type": "application/json", "ref": "adm-6512f995d3df", "size": 4925}, "basis": {"batch": "adm-417559a18f07", "collected_at": 1795669154.4564679, "digest": "390865dc6564533ca07914232b95e59a82cfce6c3029b608
+    snapshot = {"digest": "1049e3eb49eea337163bc174f6c706cd82143c975e56d8b5ad29fe3fb4fa4aac", "media_type": "application/json", "ref": "adm-6512f995d3df", "size": 4925}
+{"seq": 98084, "post": "ent-7e958c7fc5cc", "event": "answered", "magnet": "mag-265878e92e5c987c", "perspective": "ent-85f547319077", "at_iso": null}
+    data = {"answer": {"digest": "a0ed7bec97e77df83723e58ed14ca985fb345f20253da124ab2bae7d4ac3d2ec", "media_type": "application/json", "ref": "adm-ca52b1da70ca", "size": 5688}, "basis": {"batch": "adm-ab0e8c533897", "collected_at": 1795694564.5576732, "digest": "739fa8b37086862e1309ccc6c3578cac876fcadd844f83ee
+    snapshot = {"digest": "a0ed7bec97e77df83723e58ed14ca985fb345f20253da124ab2bae7d4ac3d2ec", "media_type": "application/json", "ref": "adm-ca52b1da70ca", "size": 5688}
+{"seq": 100051, "post": "ent-59e89b396d59", "event": "answered", "magnet": "mag-265878e92e5c987c", "perspective": "ent-85f547319077", "at_iso": null}
+    data = {"answer": {"digest": "b85fc328a1a2b875f41b9aeb4fb7b8e61fa70448cfc2e9655832f06fcdf5ad63", "media_type": "application/json", "ref": "adm-a7ebdbb9e936", "size": 7250}, "basis": {"batch": "adm-5c70988d7fc5", "collected_at": 1795716048.671821, "digest": "55ff2ebb899def989de04edd02f6ee7869bbf9c690775bcbe
+    snapshot = {"digest": "b85fc328a1a2b875f41b9aeb4fb7b8e61fa70448cfc2e9655832f06fcdf5ad63", "media_type": "application/json", "ref": "adm-a7ebdbb9e936", "size": 7250}
+{"seq": 100065, "post": "ent-a9bb60cc154b", "event": "answered", "magnet": "mag-265878e92e5c987c", "perspective": "ent-85f547319077", "at_iso": null}
+    data = {"answer": {"digest": "136b3fbc24a2a55abd94cf9cafa4ce8a438615423dfec4784b0bcd5c4970f893", "media_type": "application/json", "ref": "adm-f848ad9d7954", "size": 7859}, "basis": {"batch": "adm-74f6f2f293f8", "collected_at": 1795737726.7227533, "digest": "a13dc57c6db188bec8bdac5833b00af726784b822f5406ca
+    snapshot = {"digest": "136b3fbc24a2a55abd94cf9cafa4ce8a438615423dfec4784b0bcd5c4970f893", "media_type": "application/json", "ref": "adm-f848ad9d7954", "size": 7859}
+{"seq": 100084, "post": "ent-22fd9f2bcff1", "event": "answered", "magnet": "mag-265878e92e5c987c", "perspective": "ent-85f547319077", "at_iso": null}
+    data = {"answer": {"digest": "edaddb276345513aab565ee3d1e244cb262b6e8bb97ab38d8dd9e306239b9ea6", "media_type": "application/json", "ref": "adm-1a23d088a011", "size": 16695}, "basis": {"batch": "adm-afe12440c8d6", "collected_at": 1795740331.3822346, "digest": "377ce253e7883562c7448dfc4e3868efd0f1c67967b79a1
+    snapshot = {"digest": "edaddb276345513aab565ee3d1e244cb262b6e8bb97ab38d8dd9e306239b9ea6", "media_type": "application/json", "ref": "adm-1a23d088a011", "size": 16695}
+{"seq": 100088, "post": "ent-e97b55614e2f", "event": "selected", "magnet": "mag-265878e92e5c987c", "perspective": "ent-85f547319077", "at_iso": null}
+    data = {"selected": "ent-85f547319077"}
+    snapshot = {"digest": "1840371207937bd139d35411a64c53a5748772e7c43cae741dcfe4d55122573f", "media_type": "application/json", "ref": "adm-86252b196454", "size": 252}
+{"seq": 100092, "post": "ent-a3d6084f9278", "event": "question", "magnet": "mag-265878e92e5c987c", "perspective": "ent-85f547319077", "at_iso": null}
+    data = {"reason": null, "text": "What is the state of what this Magnet has gathered? Write the answer as a research briefing: the meaningful themes running through the collected records, the noteworthy discoveries and developments they report, what those imply, and the interesting avenues they leave worth 
+    snapshot = {"digest": "15b67f069160d0a0ac8d8e26e62b58bfcb2aed56898103564f7005c634b72f8e", "media_type": "application/json", "ref": "adm-1601e50c8471", "size": 699}
+{"seq": 100099, "post": "ent-8651aaf75e11", "event": "prepared", "magnet": "mag-265878e92e5c987c", "perspective": "ent-85f547319077", "at_iso": null}
+    data = {"artifacts": [{"digest": "377ce253e7883562c7448dfc4e3868efd0f1c67967b79a1facf484113325c874", "media_type": "application/json", "ref": "adm-afe12440c8d6", "size": 165927}, {"digest": "15b67f069160d0a0ac8d8e26e62b58bfcb2aed56898103564f7005c634b72f8e", "media_type": "application/json", "ref": "adm-160
+    snapshot = {"digest": "ee8972f2459249ad1deda8d47cd5ff4d2a520441e7c7d776ac460937ff30e159", "media_type": "application/json", "ref": "adm-f4de64d8b37a", "size": 1973}
+{"seq": 100109, "post": "ent-28ed4cf9121b", "event": "bound", "magnet": "mag-265878e92e5c987c", "perspective": "ent-85f547319077", "at_iso": null}
+    data = {"intent": "ent-8651aaf75e11", "post": "ent-7fa3b88210a2", "request": "opr-ef6325ae3a71"}
+    snapshot = {"digest": "d4ff801d6435844a10600497f32360f59db6559b6916b0d5ce0ba72dc97c004a", "media_type": "application/json", "ref": "adm-d241121e3f3f", "size": 302}
+{"seq": 100113, "post": "ent-e32aef1a9b62", "event": "reconciled", "magnet": "mag-265878e92e5c987c", "perspective": "ent-85f547319077", "at_iso": null}
+    data = {"available": [], "closure": null, "declared_context": [], "disclosure": "Selected evidence is recorded. This Magnet's answers are grounded in its own collection: a run carrying one of its exchanges reads that Magnet's recorded collection batches, the posts of its own Conversation and the references
+    snapshot = {"digest": "8cd619ddd5e74b94066f6cc8996ec8ce60c18202352f80717f76b7753504dd03", "media_type": "application/json", "ref": "adm-0a60349e0d64", "size": 1099}
+{"seq": 100132, "post": "ent-75e7bf9db723", "event": "reconciled", "magnet": "mag-265878e92e5c987c", "perspective": "ent-85f547319077", "at_iso": null}
+    data = {"available": [{"because": "asked-with", "ref": "adm-afe12440c8d6"}, {"because": "asked-with", "ref": "adm-1601e50c8471"}, {"because": "asked-with", "ref": "adm-6e1c55b3fb03"}, {"because": "asked-with", "ref": "adm-dc79c14c811a"}, {"because": "asked-with", "ref": "adm-c87ba030c2c8"}, {"because": "re
+    snapshot = {"digest": "4ba9d2510e126f700d1e481dbc6d467d63fa667774f1e90ec7803f5a828602e7", "media_type": "application/json", "ref": "adm-74b6a8bec81f", "size": 1795}
+{"seq": 100136, "post": "ent-e0e1985422eb", "event": "reconciled", "magnet": "mag-265878e92e5c987c", "perspective": "ent-85f547319077", "at_iso": null}
+    data = {"available": [{"because": "asked-with", "ref": "adm-afe12440c8d6"}, {"because": "asked-with", "ref": "adm-1601e50c8471"}, {"because": "asked-with", "ref": "adm-6e1c55b3fb03"}, {"because": "asked-with", "ref": "adm-dc79c14c811a"}, {"because": "asked-with", "ref": "adm-c87ba030c2c8"}, {"because": "re
+    snapshot = {"digest": "611e9aa1b88c57fc063933e0f86db5162e3b7884d631c3bcf914ed46add84be3", "media_type": "application/json", "ref": "adm-f8c57220dc64", "size": 1797}
+{"seq": 100139, "post": "ent-8e6189d243cd", "event": "answered", "magnet": "mag-265878e92e5c987c", "perspective": "ent-85f547319077", "at_iso": null}
+    data = {"answer": {"digest": "a5ded9f4bb073b3e460c486bf7d47f27d68e1f93824d0a96a6fed5fa7f451107", "media_type": "application/json", "ref": "adm-9f4dafbd3ad4", "size": 30655}, "answer_post": "ent-116c910c16c2", "execution": "98e0b843-d2fe-4dc5-ae68-212ac9f55778", "intent": "ent-8651aaf75e11", "manifest": {"d
+    snapshot = {"digest": "a5ded9f4bb073b3e460c486bf7d47f27d68e1f93824d0a96a6fed5fa7f451107", "media_type": "application/json", "ref": "adm-9f4dafbd3ad4", "size": 30655}
+{"seq": 100143, "post": "ent-27049881dda5", "event": "reconciled", "magnet": "mag-265878e92e5c987c", "perspective": "ent-85f547319077", "at_iso": null}
+    data = {"available": [{"because": "asked-with", "ref": "adm-afe12440c8d6"}, {"because": "asked-with", "ref": "adm-1601e50c8471"}, {"because": "asked-with", "ref": "adm-6e1c55b3fb03"}, {"because": "asked-with", "ref": "adm-dc79c14c811a"}, {"because": "asked-with", "ref": "adm-c87ba030c2c8"}, {"because": "re
+    snapshot = {"digest": "51058ae8f8ff5fc68338f66c87385905cf7991c2d6720950cd62dbcfb1139be6", "media_type": "application/json", "ref": "adm-f3e190117be9", "size": 1798}
+{"seq": 100147, "post": "ent-acc0c0237a9f", "event": "reconciled", "magnet": "mag-265878e92e5c987c", "perspective": "ent-85f547319077", "at_iso": null}
+    data = {"available": [{"because": "asked-with", "ref": "adm-afe12440c8d6"}, {"because": "asked-with", "ref": "adm-1601e50c8471"}, {"because": "asked-with", "ref": "adm-6e1c55b3fb03"}, {"because": "asked-with", "ref": "adm-dc79c14c811a"}, {"because": "asked-with", "ref": "adm-c87ba030c2c8"}, {"because": "re
+    snapshot = {"digest": "51058ae8f8ff5fc68338f66c87385905cf7991c2d6720950cd62dbcfb1139be6", "media_type": "application/json", "ref": "adm-5a1eec4da823", "size": 1798}
+{"seq": 100151, "post": "ent-64b74f8325d6", "event": "reconciled", "magnet": "mag-265878e92e5c987c", "perspective": "ent-85f547319077", "at_iso": null}
+    data = {"available": [{"because": "asked-with", "ref": "adm-afe12440c8d6"}, {"because": "asked-with", "ref": "adm-1601e50c8471"}, {"because": "asked-with", "ref": "adm-6e1c55b3fb03"}, {"because": "asked-with", "ref": "adm-dc79c14c811a"}, {"because": "asked-with", "ref": "adm-c87ba030c2c8"}, {"because": "re
+    snapshot = {"digest": "51058ae8f8ff5fc68338f66c87385905cf7991c2d6720950cd62dbcfb1139be6", "media_type": "application/json", "ref": "adm-cbed7661bf91", "size": 1798}
+{"seq": 100155, "post": "ent-8571eb085a14", "event": "reconciled", "magnet": "mag-265878e92e5c987c", "perspective": "ent-85f547319077", "at_iso": null}
+    data = {"available": [{"because": "asked-with", "ref": "adm-afe12440c8d6"}, {"because": "asked-with", "ref": "adm-1601e50c8471"}, {"because": "asked-with", "ref": "adm-6e1c55b3fb03"}, {"because": "asked-with", "ref": "adm-dc79c14c811a"}, {"because": "asked-with", "ref": "adm-c87ba030c2c8"}, {"because": "re
+    snapshot = {"digest": "51058ae8f8ff5fc68338f66c87385905cf7991c2d6720950cd62dbcfb1139be6", "media_type": "application/json", "ref": "adm-22251d0c0197", "size": 1798}
+{"seq": 100159, "post": "ent-6c5cd2a71e60", "event": "question", "magnet": "mag-265878e92e5c987c", "perspective": "ent-85f547319077", "at_iso": null}
+    data = {"reason": null, "text": "What is the state of what this Magnet has gathered? Write the answer as a research briefing: the meaningful themes running through the collected records, the noteworthy discoveries and developments they report, what those imply, and the interesting avenues they leave worth 
+    snapshot = {"digest": "15b67f069160d0a0ac8d8e26e62b58bfcb2aed56898103564f7005c634b72f8e", "media_type": "application/json", "ref": "adm-73923f59b1b2", "size": 699}
+{"seq": 100166, "post": "ent-6ee6f95bca1c", "event": "prepared", "magnet": "mag-265878e92e5c987c", "perspective": "ent-85f547319077", "at_iso": null}
+    data = {"artifacts": [{"digest": "377ce253e7883562c7448dfc4e3868efd0f1c67967b79a1facf484113325c874", "media_type": "application/json", "ref": "adm-afe12440c8d6", "size": 165927}, {"digest": "15b67f069160d0a0ac8d8e26e62b58bfcb2aed56898103564f7005c634b72f8e", "media_type": "application/json", "ref": "adm-739
+    snapshot = {"digest": "852ebf0bcdba57e0f68bd01cb9d87f18fd87aec15df49ff65c6851e7e4ee68e7", "media_type": "application/json", "ref": "adm-3f12bd0d0c50", "size": 1973}
+{"seq": 100170, "post": "ent-a7e77ebdfd0d", "event": "reconciled", "magnet": "mag-265878e92e5c987c", "perspective": "ent-85f547319077", "at_iso": null}
+    data = {"available": [{"because": "asked-with", "ref": "adm-afe12440c8d6"}, {"because": "asked-with", "ref": "adm-1601e50c8471"}, {"because": "asked-with", "ref": "adm-6e1c55b3fb03"}, {"because": "asked-with", "ref": "adm-dc79c14c811a"}, {"because": "asked-with", "ref": "adm-c87ba030c2c8"}, {"because": "re
+    snapshot = {"digest": "51058ae8f8ff5fc68338f66c87385905cf7991c2d6720950cd62dbcfb1139be6", "media_type": "application/json", "ref": "adm-584c5382eecc", "size": 1798}
+{"seq": 100174, "post": "ent-963898e1c2db", "event": "reconciled", "magnet": "mag-265878e92e5c987c", "perspective": "ent-85f547319077", "at_iso": null}
+    data = {"available": [{"because": "asked-with", "ref": "adm-afe12440c8d6"}, {"because": "asked-with", "ref": "adm-1601e50c8471"}, {"because": "asked-with", "ref": "adm-6e1c55b3fb03"}, {"because": "asked-with", "ref": "adm-dc79c14c811a"}, {"because": "asked-with", "ref": "adm-c87ba030c2c8"}, {"because": "re
+    snapshot = {"digest": "51058ae8f8ff5fc68338f66c87385905cf7991c2d6720950cd62dbcfb1139be6", "media_type": "application/json", "ref": "adm-145f66fec790", "size": 1798}
+{"seq": 100178, "post": "ent-94c9f666bb33", "event": "reconciled", "magnet": "mag-265878e92e5c987c", "perspective": "ent-85f547319077", "at_iso": null}
+    data = {"available": [{"because": "asked-with", "ref": "adm-afe12440c8d6"}, {"because": "asked-with", "ref": "adm-1601e50c8471"}, {"because": "asked-with", "ref": "adm-6e1c55b3fb03"}, {"because": "asked-with", "ref": "adm-dc79c14c811a"}, {"because": "asked-with", "ref": "adm-c87ba030c2c8"}, {"because": "re
+    snapshot = {"digest": "51058ae8f8ff5fc68338f66c87385905cf7991c2d6720950cd62dbcfb1139be6", "media_type": "application/json", "ref": "adm-90114bfed967", "size": 1798}
+
+== conversation ==
+name: Space missions and astronomy — what launched, what was found (Magnet) | turns_total: 175 | linked_total: 0
+participants: [{"participant": "ent-3a5fb342dd6b", "alias": "@Caretaker", "default_runtime": null, "runtime_mode": "undeclared"}, {"participant": "ent-5936369158a8", "alias": "@brian", "default_runtime": null, "runtime_mode": "undeclared"}]
+{"id": "ent-979b9f54e822", "at_iso": "2026-11-28 01:28 UTC", "author": "ent-5936369158a8", "kind": null, "text": ""}
+{"id": "ent-4b91bf8914ed", "at_iso": "2026-11-28 01:28 UTC", "author": "ent-5936369158a8", "kind": null, "text": ""}
+{"id": "ent-2d11c4b9e0e6", "at_iso": "2026-11-28 01:29 UTC", "author": "ent-5936369158a8", "kind": null, "text": ""}
+{"id": "ent-edd75de4328f", "at_iso": "2026-11-28 01:38 UTC", "author": "ent-5936369158a8", "kind": null, "text": ""}
+{"id": "ent-77aea950342b", "at_iso": "2026-11-28 01:38 UTC", "author": "ent-5936369158a8", "kind": null, "text": ""}
+{"id": "ent-837a940eb50d", "at_iso": "2026-11-28 01:38 UTC", "author": "ent-5936369158a8", "kind": null, "text": ""}
+{"id": "ent-e7aafd73d65c", "at_iso": "2026-11-28 01:38 UTC", "author": "ent-5936369158a8", "kind": null, "text": ""}
+{"id": "ent-48ce4cb6e0d6", "at_iso": "2026-11-28 01:38 UTC", "author": "ent-5936369158a8", "kind": null, "text": ""}
+{"id": "ent-bad40c12e891", "at_iso": "2026-11-28 01:40 UTC", "author": "ent-5936369158a8", "kind": null, "text": ""}
+{"id": "ent-03e4bc74678d", "at_iso": "2026-11-28 01:40 UTC", "author": "ent-5936369158a8", "kind": null, "text": ""}
+{"id": "ent-669ef1a63100", "at_iso": "2026-11-28 01:40 UTC", "author": "ent-5936369158a8", "kind": null, "text": ""}
+{"id": "ent-b587cdd6509c", "at_iso": "2026-11-28 01:41 UTC", "author": "ent-5936369158a8", "kind": null, "text": ""}
+{"id": "ent-779239e42011", "at_iso": "2026-11-28 17:51 UTC", "author": "ent-5936369158a8", "kind": null, "text": ""}
+{"id": "ent-afd73a64cbd4", "at_iso": "2026-11-28 18:09 UTC", "author": "ent-5936369158a8", "kind": null, "text": ""}
+turn keys: ['addressees', 'agent_work', 'anchors', 'answering', 'answering_number', 'at', 'author', 'author_alias', 'chose', 'decision_forms', 'deleted', 'discovered_under', 'execution', 'expectations', 'id', 'linked_into', 'number', 'operational_acts', 'parent_in_scope', 'parts', 'recovered', 'replies', 'returned_with', 'revision', 'root', 'runtime', 'thread_repliers', 'thread_replies', 'topics', 'written_by']

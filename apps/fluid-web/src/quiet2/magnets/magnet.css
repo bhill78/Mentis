@@ -118,20 +118,21 @@
 .q2 .q2-magnet-muted,.q2 .q2-magnet-attribution{color:#c1b3ad;font-size:12px;line-height:1.45}
 .q2 .q2-magnet-muted{margin:4px 0 10px}
 
-/* THE SOURCES ENTRY POINT (approved mockup round 4, `01`/`03-sources-add.png`):
+/* THE ONE COLLECT ENTRY POINT (approved mockup round 4, `01`/`03-sources-add.png`,
+   unified by the owner's "Collect and Sources" direction, ent-98ee9c8b2c1d):
    a small pill beside the header's other controls, reusing the same
    `q2-magnet-secondary` outline the rest of this build already gives a
    secondary action, rather than a new button style of its own. It fades with
    the header's own icons -- reachable the moment the card is pointed at or
    holds focus, kept drawn for a touch device, same as `⤢`/`⚙`. */
-.q2 .q2-magnet-header-sources{flex:none;display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;
+.q2 .q2-magnet-header-collect{flex:none;display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;
   border:1px solid #574a44;border-radius:8px;background:transparent;color:#c9bab3;font-size:13px;font-weight:600;
   opacity:0;transition:opacity .13s ease-out,background .13s ease-out,color .13s ease-out}
-.q2 .q2-magnet-header-sources span{font-size:14px}
-.q2 .q2-magnet-header-sources:hover,.q2 .q2-magnet-header-sources[aria-expanded=true]{background:#3a312f;color:#f1e7e1;border-color:#78685c}
-.q2 .q2-magnet-card:hover>header .q2-magnet-header-sources,
-.q2 .q2-magnet-card:focus-within>header .q2-magnet-header-sources{opacity:1}
-@media (hover:none){.q2 .q2-magnet-header-sources{opacity:1}}
+.q2 .q2-magnet-header-collect span{font-size:14px}
+.q2 .q2-magnet-header-collect:hover,.q2 .q2-magnet-header-collect[aria-expanded=true]{background:#3a312f;color:#f1e7e1;border-color:#78685c}
+.q2 .q2-magnet-card:hover>header .q2-magnet-header-collect,
+.q2 .q2-magnet-card:focus-within>header .q2-magnet-header-collect{opacity:1}
+@media (hover:none){.q2 .q2-magnet-header-collect{opacity:1}}
 
 /* THE SOURCES POPOVER: anchored under the header, over whichever place is
    showing beneath it -- the Conversation included, which is the whole point

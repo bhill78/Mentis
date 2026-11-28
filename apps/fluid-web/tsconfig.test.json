@@ -74,7 +74,8 @@
     "tests/decision_presentation_unit.ts",
     "tests/quiet_magnet_collection_authority_unit.ts",
     "tests/quiet_magnet_clean_rows_unit.ts",
-    "tests/quiet_magnet_configuration_unit.ts"
+    "tests/quiet_magnet_configuration_unit.ts",
+    "tests/quiet_magnet_source_detail_unit.ts"
   ],
   "exclude": []
 }

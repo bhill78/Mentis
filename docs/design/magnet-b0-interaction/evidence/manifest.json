@@ -1,0 +1,198 @@
+{
+  "rendered_at_utc": "2026-11-28T18:50:57.641735+00:00",
+  "base": "http://127.0.0.1:8780",
+  "magnet": "mag-265878e92e5c987c",
+  "shots": [
+    {
+      "slug": "01-summary-resting",
+      "surface": "summary",
+      "state": {
+        "chip": "rest",
+        "ask": "rest",
+        "sources": false
+      },
+      "caption": "Resting. One action rail above the tabs; the in-place ask line at the top of the reading area.",
+      "png": "screenshots/01-summary-resting.png",
+      "sha256": "bf357525a19167b95afce862991d1184d5efc66ef3811d46227aace18bc5e591",
+      "size_bytes": 1248033
+    },
+    {
+      "slug": "02-ask-in-place-open",
+      "surface": "summary",
+      "state": {
+        "chip": "rest",
+        "ask": "open",
+        "openAct": "ask",
+        "draft": "Has anything changed about the Roman telescope since the last briefing",
+        "sources": false
+      },
+      "caption": "Asking in place: the composer opens where the reader already is, above the answer it will replace.",
+      "png": "screenshots/02-ask-in-place-open.png",
+      "sha256": "2f6584ffe76dbe851155bec4231196152525184281b73acd917e9055f37522da",
+      "size_bytes": 1240983
+    },
+    {
+      "slug": "03-rail-tooltip",
+      "surface": "summary",
+      "state": {
+        "chip": "rest",
+        "ask": "rest",
+        "tip": "summarize",
+        "focusAct": "summarize",
+        "sources": false
+      },
+      "caption": "The icon system named: keyboard focus on \"Regenerate the summary\", its tooltip and accessible name shown.",
+      "png": "screenshots/03-rail-tooltip.png",
+      "sha256": "ced22c7201c5812c6aebee8659455cdd8769225dc6f3acf432cbfc4376f3d803",
+      "size_bytes": 1254937
+    },
+    {
+      "slug": "04-sources-resting",
+      "surface": "sources",
+      "state": {
+        "chip": "rest",
+        "openTypes": [],
+        "sources": true
+      },
+      "caption": "Sources: Add new above the accordion, both source-date filters, the three type groups closed.",
+      "png": "screenshots/04-sources-resting.png",
+      "sha256": "e12e0d2590a9288dc5205a14ca1db0d2a7f763d435328a960e574ad0414e8b3d",
+      "size_bytes": 1069992
+    },
+    {
+      "slug": "04b-add-new-open",
+      "surface": "sources",
+      "state": {
+        "chip": "rest",
+        "openAct": "add",
+        "addOpen": true,
+        "openTypes": [],
+        "sources": true
+      },
+      "caption": "Add new, opened: the five kinds this Magnet can declare, including the two that take what is already held.",
+      "png": "screenshots/04b-add-new-open.png",
+      "sha256": "aee64bf14aca2a22e2dd0b0a96e438f2b83ba6a615d11e17bfa9e127745d8cd7",
+      "size_bytes": 1053460
+    },
+    {
+      "slug": "05-sources-expanded",
+      "surface": "sources",
+      "state": {
+        "chip": "rest",
+        "openTypes": [
+          "web-search",
+          "rss-atom",
+          "web"
+        ],
+        "openSource": "col-3027c08e5b09",
+        "itemsShown": 4,
+        "sources": true
+      },
+      "caption": "Expanded: type then source, with the ten identical rows compacted into one source and its results.",
+      "png": "screenshots/05-sources-expanded.png",
+      "sha256": "d223415f4c856631b0d092d43f26c905dc8e345cce8f53ce774f6e5c977a28b5",
+      "size_bytes": 996155
+    },
+    {
+      "slug": "06-source-editor",
+      "surface": "sources",
+      "state": {
+        "chip": "rest",
+        "openTypes": [
+          "web-search",
+          "rss-atom",
+          "web"
+        ],
+        "editSource": "col-3027c08e5b09",
+        "sources": true
+      },
+      "caption": "Editor: the existing source opens in place, in the same panel, with Save / Cancel.",
+      "png": "screenshots/06-source-editor.png",
+      "sha256": "3e06b60dd2a68a473f1bf7c451d452d836d617a9137772a7ba71ca9970a890d2",
+      "size_bytes": 954979
+    },
+    {
+      "slug": "07-busy-collecting",
+      "surface": "sources",
+      "state": {
+        "chip": "collect",
+        "busy": "collect",
+        "openTypes": [
+          "rss-atom",
+          "web"
+        ],
+        "busySource": "col-3027c08e5b09",
+        "sources": true
+      },
+      "caption": "Collecting: the tray icon and the chip say collecting, and the source row says how far it has got.",
+      "png": "screenshots/07-busy-collecting.png",
+      "sha256": "7fe40c30a412c4fa92a829d5a058f2686855cb9a2c48e26d929917eecc505d62",
+      "size_bytes": 1016565
+    },
+    {
+      "slug": "08-busy-summarizing",
+      "surface": "summary",
+      "state": {
+        "chip": "summarize",
+        "busy": "summarize",
+        "ask": "rest",
+        "sources": false
+      },
+      "caption": "Summarizing: a different icon, a different chip, and the words say nothing is being collected.",
+      "png": "screenshots/08-busy-summarizing.png",
+      "sha256": "9f7ecc7fd3d3481bb1f295dbe35f6aa7f1a3c3b5dfae89508da301e6ca669de1",
+      "size_bytes": 1080618
+    },
+    {
+      "slug": "09-error-unavailable",
+      "surface": "sources",
+      "state": {
+        "chip": "error",
+        "openTypes": [
+          "web",
+          "rss-atom"
+        ],
+        "filterCollected": "Never collected",
+        "openSource": "col-a5c6d56e4f43",
+        "sources": true
+      },
+      "caption": "Error: the real unavailable source, its \"last collected: never\", and the filter that found it.",
+      "png": "screenshots/09-error-unavailable.png",
+      "sha256": "890ac58105d3d5c77ed9945dfed6cc4526cb65f9a0fb7c9b782012de11801ddb",
+      "size_bytes": 1062394
+    },
+    {
+      "slug": "10-narrow-summary",
+      "surface": "summary",
+      "state": {
+        "chip": "rest",
+        "ask": "rest",
+        "narrow": true,
+        "sources": false
+      },
+      "caption": "Narrow panel (420px): the rail keeps all six actions and wraps; the ask line stays in place.",
+      "png": "screenshots/10-narrow-summary.png",
+      "sha256": "08c7ee4f2232a29f8bec5dddeabf4e83722126b5f213f858c89fe60c342ca918",
+      "size_bytes": 1983724
+    },
+    {
+      "slug": "11-narrow-sources",
+      "surface": "sources",
+      "state": {
+        "chip": "rest",
+        "openTypes": [
+          "web-search",
+          "rss-atom"
+        ],
+        "narrow": true,
+        "openSource": "col-fea202869d76",
+        "itemsShown": 3,
+        "sources": true
+      },
+      "caption": "Narrow panel: the accordion stacks, Add new and the filters stay above it.",
+      "png": "screenshots/11-narrow-sources.png",
+      "sha256": "1fef78abe711853b6e026d5f1099beea546fac8ebbe8e6d0b8d449d0fb71f2ec",
+      "size_bytes": 1969692
+    }
+  ]
+}
