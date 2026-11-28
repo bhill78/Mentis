@@ -496,6 +496,269 @@ pub fn run_state(
     out
 }
 
+/// An act as `_act_of` hands it to a reader that takes it whole.
+pub(crate) fn act_py(act: &Act) -> Result<Py, OpError> {
+    let opt = |value: &Option<String>| Py::opt_str(value.as_deref());
+    Ok(dict([
+        ("id", Py::str(act.id.as_str())),
+        ("act", opt(&act.act)),
+        ("at", Py::Float(act.at)),
+        ("actor", opt(&act.actor)),
+        ("conversation", opt(&act.conversation)),
+        ("turn", opt(&act.turn)),
+        ("execution", opt(&act.execution)),
+        ("runtime", opt(&act.runtime)),
+        ("because", opt(&act.because)),
+        ("caused_by", opt(&act.caused_by)),
+        ("about", crate::asked::loaded(act.about()?.text())?),
+        ("detail", crate::asked::detail_of(act)?),
+    ]))
+}
+
+/// `RECENT_ENDED`: how many recently ended runs the full answer lists.
+pub const RECENT_ENDED: usize = 6;
+/// The most open runs answered here; more is Python's, so one answer's statements stay bounded.
+pub const MOST_OPEN: usize = 64;
+/// The most statements one row reads, at the deepest lineage [`crate::asked`] answers.
+pub const ROW_STATEMENTS: u32 = 48 + 10 * crate::asked::MOST_DEPTH as u32;
+
+/// What the full `/api/working` is answered from besides the record: what the front holds of each
+/// run (MARS's child is the front's), the time it is asked at, the zone its times are worded in, and
+/// what the dispatcher said of its drain.
+pub struct WorkingArgs {
+    pub runs: Arc<Registry<AllOpenRuns>>,
+    pub observed: Arc<crate::overlay::RunObservations>,
+    pub now: f64,
+    pub zone: Arc<dyn LocalTime + Send + Sync>,
+    pub draining: Py,
+    pub dispatches_held: u64,
+}
+
+/// `GET /api/working` (`runs.working`, with `draining` and `dispatches_held`): every open run,
+/// newest first, and the few most recently ended, each in one sentence with what the record says
+/// of its request.
+///
+/// **Interim forwards, each named for what lifts it:**
+/// - a run held here: its runtime-native `workers` are the run's feed's, not read here yet
+///   (`RunObservation` gains them, M1 step 4);
+/// - a run's request that may wait on delegated work (`_delegated`, `waiting_on`): decided first,
+///   from the acts the request caused, before any row is read (M1 step 3 reads it here).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Working;
+
+/// Whether `_delegated` could say anything of this request: it lists only children recorded with a
+/// `returns_to`, or asking for input or a decision. Anything else among them (a detail that isn't a
+/// dict) is Python's too.
+fn may_wait(
+    scope: &mut dyn ReadScope,
+    kids: &mut crate::consent::Kids,
+    request: &str,
+) -> Result<bool, OpError> {
+    for child in kids.of(scope, request)? {
+        if !child.is("expectation-recorded") {
+            continue;
+        }
+        let Some(stored) = child.detail().ok() else {
+            return Ok(true);
+        };
+        let Some(detail) = crate::pyjson::loads(stored.text()) else {
+            return Ok(true);
+        };
+        if !detail.is_dict() {
+            return Ok(true);
+        }
+        let expects = get(&detail, "expects");
+        if matches!(expects.as_str(), Some("input" | "decision"))
+            || get(&detail, "returns_to").truthy()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// `_row(cv, start, end, observation, now=now)`.
+fn row(
+    scope: &mut dyn ReadScope,
+    kids: &mut crate::consent::Kids,
+    start: &Act,
+    end: Option<&Act>,
+    observation: Option<&Py>,
+    now: f64,
+    zone: &dyn LocalTime,
+) -> Result<Py, OpError> {
+    let end = end.map(act_py).transpose()?;
+    let mut s = run_state(&act_py(start)?, end.as_ref(), observation, now, zone);
+    if let Py::Dict(asked) = crate::asked::asked_with_reading(scope, kids, start)? {
+        for (key, value) in asked {
+            s.set(&key, value);
+        }
+    }
+    let detail = crate::asked::detail_of(start)?;
+    let d = crate::asked::or_dict(&detail)?;
+    let name = match start.actor.as_deref().filter(|actor| !actor.is_empty()) {
+        Some(actor) => alias(scope, actor)?,
+        None => String::new(),
+    };
+    let name = if name.is_empty() { "?" } else { name.as_str() };
+    let requested = get(d, "requested_model");
+    let model = if requested.truthy() {
+        requested.clone()
+    } else {
+        get(d, "selected_model").clone()
+    };
+    let from = delegated_from(scope, start.caused_by.as_deref())?.unwrap_or(Py::None);
+    let workers = match observation.map(|o| get(o, "workers")) {
+        Some(Py::List(workers)) => Py::List(workers.clone()),
+        Some(other) if other.truthy() => return Err(python_says("workers that aren't a list")),
+        _ => Py::List(Vec::new()),
+    };
+    let opt = |value: &Option<String>| Py::opt_str(value.as_deref());
+    for (key, value) in [
+        ("name", Py::str(name.trim_start_matches('@'))),
+        ("actor", opt(&start.actor)),
+        ("conversation", opt(&start.conversation)),
+        ("turn", opt(&start.turn)),
+        ("expectation", opt(&start.caused_by)),
+        ("model_requested", model),
+        ("runtime", opt(&start.runtime)),
+        ("delegated", Py::None),
+        ("delegated_from", from),
+        ("workers", workers),
+    ] {
+        s.set(key, value);
+    }
+    Ok(s)
+}
+
+impl ReadOp for Working {
+    type Args = WorkingArgs;
+    type Row = PyRow;
+    const NAME: &'static str = "working";
+    /// The view's refresh, then at most [`ROW_STATEMENTS`] for each row it lists.
+    const BUDGET: Budget = Budget {
+        statements: 2 + (MOST_OPEN + RECENT_ENDED) as u32 * ROW_STATEMENTS,
+    };
+
+    fn read(
+        &self,
+        scope: &mut dyn ReadScope,
+        request: &ReadRequest<Self::Args>,
+    ) -> Result<ReadAnswer<Self::Row>, OpError> {
+        let args = &request.args;
+        let (open, ended) = args.runs.with(&(), scope, |view, _| {
+            (
+                view.starts().cloned().collect::<Vec<_>>(),
+                view.recently_ended(RECENT_ENDED)
+                    .into_iter()
+                    .map(|(end, start)| (end.id.clone(), start.to_owned()))
+                    .collect::<Vec<_>>(),
+            )
+        })?;
+        if open.len() > MOST_OPEN {
+            return Err(python_says("more open runs than one answer here reads"));
+        }
+        if open
+            .iter()
+            .any(|start| args.observed.get(&start.id).is_some())
+        {
+            return Err(python_says(
+                "a run held here, whose runtime-native workers its feed holds",
+            ));
+        }
+        let mut kids = crate::consent::Kids::default();
+        let mut ends = Vec::with_capacity(ended.len());
+        for (end, start) in &ended {
+            let (Some(end), Some(start)) = (act_by_id(scope, end)?, act_by_id(scope, start)?)
+            else {
+                return Err(python_says("a run's end or start that isn't there"));
+            };
+            ends.push((start, end));
+        }
+        // THE FORWARD IS DECIDED FIRST: no row is read while a request may wait on delegated work
+        let requests = open
+            .iter()
+            .filter_map(|start| start.caused_by.clone())
+            .chain(ends.iter().filter_map(|(start, _)| start.caused_by.clone()));
+        for request in requests.filter(|request| !request.is_empty()) {
+            if may_wait(scope, &mut kids, &request)? {
+                return Err(python_says(
+                    "a request that may wait on delegated work (`_delegated`)",
+                ));
+            }
+        }
+        let mut starts = Vec::with_capacity(open.len());
+        for start in &open {
+            starts.push(
+                act_by_id(scope, &start.id)?
+                    .ok_or_else(|| python_says("an open run's start that isn't there"))?,
+            );
+        }
+        // `sorted(opened, key=at, reverse=True)`: newest first, of equal times the earlier first
+        starts.sort_by(|a, b| b.at.total_cmp(&a.at));
+        let zone = &*args.zone;
+        let mut rows = Vec::with_capacity(starts.len());
+        for start in &starts {
+            rows.push(row(scope, &mut kids, start, None, None, args.now, zone)?);
+        }
+        // the open run a delegation came from, where one is open
+        let mut by_request: Vec<(String, Py)> = Vec::new();
+        for row in &rows {
+            if let Some(exp) = row
+                .get("expectation")
+                .and_then(Py::as_str)
+                .filter(|e| !e.is_empty())
+            {
+                let run = get(row, "run").clone();
+                match by_request.iter_mut().find(|(held, _)| held == exp) {
+                    Some(found) => found.1 = run,
+                    None => by_request.push((exp.to_owned(), run)),
+                }
+            }
+        }
+        for row in &mut rows {
+            let Some(Py::Dict(_)) = row.get("delegated_from") else {
+                continue;
+            };
+            let mut origin = get(row, "delegated_from").clone();
+            let Some(exp) = origin.get("expectation").and_then(Py::as_str) else {
+                continue;
+            };
+            if let Some((_, run)) = by_request.iter().find(|(held, _)| held == exp)
+                && run.truthy()
+            {
+                origin.set("run", run.clone());
+                row.set("delegated_from", origin);
+            }
+        }
+        let mut done = Vec::with_capacity(ends.len());
+        for (start, end) in &ends {
+            done.push(row(
+                scope,
+                &mut kids,
+                start,
+                Some(end),
+                None,
+                args.now,
+                zone,
+            )?);
+        }
+        Ok(ReadAnswer {
+            rows: vec![PyRow(dict([
+                ("open", Py::List(rows)),
+                ("ended", Py::List(done)),
+                ("why_not", Py::None),
+                ("observed_at", Py::Float(args.now)),
+                ("draining", args.draining.clone()),
+                ("dispatches_held", Py::int(args.dispatches_held)),
+            ]))],
+            as_of: scope.position(),
+            more: None,
+            not_searched: Vec::new(),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

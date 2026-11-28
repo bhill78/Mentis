@@ -136,8 +136,19 @@ elif step == "3":
         detail={"consent": {"mode": "ask", "workspaces": [os.path.join(place, "none")]}})
     act("NR", actor=ids["lead"], act="execution-started", caused_by=ids["NC"], execution="exe-8",
         detail={"workspace": d("ws1", "deeper")})
+elif step == "4":
+    # B now waits on work it delegated: `_delegated` has something to say of it
+    act("W", actor=ids["lead"], act="expectation-recorded", caused_by=ids["B"],
+        detail={"returns_to": ids["B"]})
 if step:
     json.dump(ids, open(state, "w"))
+elif what.startswith("working:"):
+    from mentis.operational.runs import working
+    class Agents:
+        def agents_runs(self):
+            return {}
+    w = working(cv, Agents(), now=float(what.split(":", 1)[1]))
+    print(json.dumps({**w, "draining": None, "dispatches_held": 0}))
 else:
     for name in sorted(ids):
         start = cv._act(ids[name])
@@ -151,6 +162,7 @@ fn python(brain: &std::path::Path, what: &str) -> String {
         .arg(PYTHON)
         .arg(brain)
         .arg(what)
+        .env("TZ", "UTC")
         .output()
         .expect("Python starts");
     assert!(
@@ -407,5 +419,76 @@ fn every_statement_asked_with_adds_searches_an_index() {
                 .any(|step| step.starts_with(&format!("SEARCH {table} USING"))),
             "{sql}: {steps:#?}"
         );
+    }
+}
+
+/// The whole `/api/working` answer, at every step: Python's `working` (nothing held, in UTC) and
+/// Rust's [`Working`], byte for byte, within its budget; then, once a request waits on delegated
+/// work, Rust forwards before reading a row, and Python's answer does say so.
+#[test]
+fn the_full_working_answer_is_python_s_and_forwards_what_waits_on_delegated_work() {
+    use mentis_ops::overlay::RunObservations;
+    use mentis_ops::pyjson::Py;
+    use mentis_ops::working::{Utc, Working, WorkingArgs};
+    use mentis_ops::working_views::Registry;
+    use mentis_ops::{OpError, ReadOp, ReadRequest};
+    use std::sync::Arc;
+
+    const NOW: f64 = 1_795_873_507.25;
+    let brain_dir = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "working-full");
+    let views = Arc::new(Registry::new(1));
+    let ask = |brain: &dyn RecordReader| {
+        let mut scope = brain.read_scope(ReadClass::Background).unwrap();
+        let request = ReadRequest {
+            args: WorkingArgs {
+                runs: views.clone(),
+                observed: Arc::new(RunObservations::default()),
+                now: NOW,
+                zone: Arc::new(Utc),
+                draining: Py::None,
+                dispatches_held: 0,
+            },
+            cursor: None,
+            limit: None,
+            deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        };
+        let answer = Working.read(scope.as_mut(), &request);
+        let used = scope.statements();
+        assert!(used <= Working::BUDGET.statements, "{used} statements");
+        answer.map(|mut read| read.rows.pop().unwrap().0.dumps())
+    };
+    for step in ["1", "2", "3", "4"] {
+        python(&brain_dir, &format!("write:{step}"));
+        let theirs = python(&brain_dir, &format!("working:{NOW}"));
+        let brain = Brain::open(&brain_dir).unwrap();
+        let theirs_json: Json = serde_json::from_str(&theirs).unwrap();
+        let waits = theirs_json["open"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(theirs_json["ended"].as_array().unwrap())
+            .any(|row| !row["delegated"].is_null());
+        match ask(&brain) {
+            Ok(ours) => {
+                assert!(
+                    !waits,
+                    "step {step}: Python says a run waits, and Rust answered"
+                );
+                if ours.trim() != theirs.trim() {
+                    let o: Json = serde_json::from_str(&ours).unwrap();
+                    panic!("step {step}:\n ours   {o:#}\n theirs {theirs_json:#}");
+                }
+                assert!(
+                    theirs_json["open"].as_array().unwrap().len() >= 4,
+                    "step {step}"
+                );
+            }
+            Err(OpError::NotOwned { why }) => {
+                assert_eq!(step, "4", "step {step} forwarded: {why}");
+                assert!(why.contains("delegated"), "{why}");
+                assert!(waits, "the forward is for a run Python says waits");
+            }
+            Err(other) => panic!("step {step}: {other:?}"),
+        }
     }
 }

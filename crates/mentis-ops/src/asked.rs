@@ -106,6 +106,9 @@ fn about_names(act: &Act, needle: &str) -> Result<bool, OpError> {
     py_in(&about, needle)
 }
 
+/// The deepest lineage read here; a deeper one is Python's, so a row's statements stay bounded.
+pub const MOST_DEPTH: usize = 32;
+
 /// `_lineage` (and `discovery`'s and `follow_up_for`'s walk, which is the same one): the request
 /// and every request above it by `caused_by`, origin last, one act by its id a step.
 pub(crate) fn lineage(scope: &mut dyn ReadScope, expectation: &str) -> Result<Vec<Act>, OpError> {
@@ -114,6 +117,9 @@ pub(crate) fn lineage(scope: &mut dyn ReadScope, expectation: &str) -> Result<Ve
     while let Some(id) = cur.filter(|id| !id.is_empty()) {
         if out.iter().any(|seen| seen.id == id) {
             break;
+        }
+        if out.len() >= MOST_DEPTH {
+            return Err(python_says("a lineage deeper than one answer here reads"));
         }
         let Some(act) = act_by_id(scope, &id)? else {
             break;
@@ -349,25 +355,33 @@ pub(crate) fn follow_up_for(
 /// `asked_with(cv, start)`: the run's Persona, Task Gravity and consent, from the record. `start`
 /// is the run's start act.
 pub fn asked_with(scope: &mut dyn ReadScope, start: &Act) -> Result<Py, OpError> {
-    let mut kids = Kids::default();
+    asked_with_reading(scope, &mut Kids::default(), start)
+}
+
+/// [`asked_with`], with the acts each act caused shared across one answer's rows.
+pub fn asked_with_reading(
+    scope: &mut dyn ReadScope,
+    kids: &mut Kids,
+    start: &Act,
+) -> Result<Py, OpError> {
     let start_py = dict([("detail", detail_of(start)?)]);
     let exp = start.caused_by.as_deref().filter(|exp| !exp.is_empty());
     let request = match exp {
         Some(exp) => act_by_id(scope, exp)?,
         None => None,
     };
-    let (persona, name, from) = persona(scope, &mut kids, &start_py, exp, request.as_ref())?;
+    let (persona, name, from) = persona(scope, kids, &start_py, exp, request.as_ref())?;
     let lineage = match exp {
         Some(exp) => lineage(scope, exp)?,
         None => Vec::new(),
     };
     let generation = generation(scope, &lineage)?;
     let owner = crate::window::classify::owner_of(scope)?;
-    let follow_up = follow_up_for(scope, &mut kids, &lineage, owner.as_deref())?;
+    let follow_up = follow_up_for(scope, kids, &lineage, owner.as_deref())?;
     let consent = if start.id.is_empty() {
         Py::None
     } else {
-        crate::consent::of_run(scope, &mut kids, start, &lineage, owner.as_deref())?
+        crate::consent::of_run(scope, kids, start, &lineage, owner.as_deref())?
     };
     Ok(dict([
         ("persona", persona),
