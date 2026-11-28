@@ -23,7 +23,8 @@ import secrets
 _fronts: dict[str, Front] = {}
 #: one secret for every front of the session, so the environment names it once
 SECRET = secrets.token_hex(16)
-_lock = threading.Lock()
+_lock = threading.RLock()
+_starting = threading.local()
 
 
 _MAP: dict[str, str] = {}
@@ -35,7 +36,11 @@ def _address_for(root) -> str:
     with _lock:
         front = _fronts.get(key)
         if front is None or front.proc is None or front.proc.poll() is not None:
-            front = _fronts[key] = Front(key, secret=SECRET).start()
+            _starting.on = True              # the front's own Popen is not a child's
+            try:
+                front = _fronts[key] = Front(key, secret=SECRET).start()
+            finally:
+                _starting.on = False
             # a process the test starts (a server, a crashing child) finds its Brain's
             # front in the map `MENTIS_WRITE_DOOR_AT=@<file>` names
             _MAP[key] = front.at
@@ -75,6 +80,8 @@ def pytest_configure(config):
         real_init = subprocess.Popen.__init__
 
         def popen_with_fronts(self, args, *a, **kw):
+            if getattr(_starting, "on", False):
+                return real_init(self, args, *a, **kw)
             for arg in (args if isinstance(args, (list, tuple)) else [args]):
                 try:
                     if os.path.isfile(os.path.join(str(arg), "corpus.db")):
