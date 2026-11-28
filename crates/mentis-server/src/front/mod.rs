@@ -61,10 +61,13 @@ pub struct Config {
     /// reaches MARS through the relay at [`crate::mars::RELAY_PATH`]. Without it, Python is MARS's
     /// parent and the front polls `/private/live`, as before M1.
     pub mars: Option<Vec<String>>,
+    /// `--lanes <spec>`, else `MENTIS_LANES`: the admission lanes' limits, over their defaults
+    /// (`lanes::Lanes::parse`). `None` is the defaults.
+    pub lanes: Option<String>,
 }
 
 /// The words for a command line that isn't one.
-pub const USAGE: &str = "mentis-server <brain> --host <host> --port <port> --upstream http://127.0.0.1:<port> --dist <Fluid's dist> [--route-table <file>] [--mars <command>], with MENTIS_BOOT_SECRET in the environment";
+pub const USAGE: &str = "mentis-server <brain> --host <host> --port <port> --upstream http://127.0.0.1:<port> --dist <Fluid's dist> [--route-table <file>] [--mars <command>] [--lanes <spec>], with MENTIS_BOOT_SECRET in the environment";
 
 impl Config {
     /// Arguments after the program's name, and `MENTIS_BOOT_SECRET`'s value.
@@ -76,6 +79,7 @@ impl Config {
         let mut dist = None;
         let mut route_table = None;
         let mut mars = None;
+        let mut lanes = std::env::var("MENTIS_LANES").ok().filter(|spec| !spec.trim().is_empty());
         let mut args = args.iter();
         while let Some(arg) = args.next() {
             let mut value = || {
@@ -94,6 +98,11 @@ impl Config {
                 "--upstream" => upstream = Some(parse_upstream(value()?)?),
                 "--dist" => dist = Some(PathBuf::from(value()?)),
                 "--route-table" => route_table = Some(PathBuf::from(value()?)),
+                "--lanes" => {
+                    let spec = value()?;
+                    lanes::Lanes::parse(spec)?;
+                    lanes = Some(spec.clone());
+                }
                 "--mars" => {
                     let words = crate::mars::command_words(value()?);
                     if words.is_empty() {
@@ -122,6 +131,7 @@ impl Config {
             secret,
             drain_limit: DRAIN_LIMIT,
             mars,
+            lanes,
         })
     }
 }
@@ -307,6 +317,10 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
     let (stop_requested, _) = watch::channel(false);
     let (listener_gone, _) = watch::channel(false);
     let window = Arc::new(Window::new(&config.brain, &config.dist));
+    let admission = match config.lanes.as_deref() {
+        Some(spec) => lanes::Lanes::parse(spec).map_err(Refused)?,
+        None => lanes::Lanes::default(),
+    };
     let mars = config.mars.map(|command| {
         Arc::new(crate::mars::Mars::new(
             command,
@@ -331,7 +345,11 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
             config.secret.clone(),
             config.brain,
         )),
-        flights: Arc::new(Flights::new(config.upstream)),
+        flights: Arc::new(Flights::with_lanes(
+            config.upstream,
+            Arc::new(admission),
+            flights::SHARED_READ_GIVE_UP,
+        )),
         upstream: config.upstream,
         secret: config.secret,
         allowed_hosts: AllowedHosts::from_env(),

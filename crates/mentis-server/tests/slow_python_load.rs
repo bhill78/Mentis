@@ -141,6 +141,7 @@ async fn front(upstream: SocketAddr) -> SocketAddr {
         secret: SECRET.into(),
         drain_limit: Duration::from_secs(5),
         mars: None,
+        lanes: None,
     };
     let running: Running = match front::start_with(config, Arc::new(NoRecord)).await {
         Ok(running) => running,

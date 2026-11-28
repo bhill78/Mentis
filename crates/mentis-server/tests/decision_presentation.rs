@@ -122,6 +122,7 @@ async fn grouped_list_and_inspection_keep_the_python_fallback() {
             secret: "presentation-fixture".into(),
             drain_limit: Duration::from_secs(1),
             mars: None,
+            lanes: None,
         },
         Arc::new(reader),
     )

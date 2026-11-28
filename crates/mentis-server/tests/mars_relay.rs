@@ -98,6 +98,7 @@ async fn up(name: &str, mars: Vec<String>) -> Up {
         secret: SECRET.into(),
         drain_limit: Duration::from_secs(2),
         mars: Some(mars),
+        lanes: None,
     };
     let running: Running = match front::start_with(config, Arc::new(NoRecord)).await {
         Ok(running) => running,
