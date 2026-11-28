@@ -41,6 +41,23 @@ sampled from `run/launch.json`'s processes), the front's own per-route counters 
 (`mentis.spine.backup._chain`, read-only) and every keyed write the harness sent recorded exactly
 once (`operation-keyed`).
 
+`--workload write` replaces the agents' sampled mix with the write-heavy workload (`WriteAgent`):
+concurrent keyed writes, contention (`--contend`: one Conversation, one request, one contested
+lease), clients abandoning writes mid-flight, deliberately refused writes and resends after lost
+answers. Its integrity check is stricter: each keyed write at most once, exactly once when it (or
+its resend) was answered, never when it was refused, and no partial groups (every id an answer
+names exists).
+
+Also per level: SQLite contention seen from outside (the WAL's size and resets, a read-only
+reader's latency, the backend log's `database is locked`), the backend's GIL (py-spy `--gil
+--nonblocking`, if `C:\\Work\\Mentis-test-venv\\Scripts\\py-spy.exe` is there), and a summary
+across levels naming the knee: the first level where a lane's p95 doubles or unasked-for
+failures pass 1%, with the evidence at that level.
+
+THE PRODUCTION GUARD: DAY-TO-DAY shares the machine and comes first. Before the run its pulse and
+one ordinary read are measured three times; during the run every 10 s. Over 2x the baseline
+(floored at 100 ms), any 503 or any timeout stops the run at once, and the report says why.
+
 Writes go to the environment's record: open Conversations named `load harness ...`, requests and
 outcomes in them, leases (ended with the session), record-only Turns. Nothing else.
 """
@@ -144,33 +161,38 @@ class Agent(threading.Thread):
         super().__init__(daemon=True, name=f"agent-{i}")
         self.h, self.i, self.rnd = h, i, random.Random(h.seed * 1000 + i)
         self.grant = self.conversation = self.expectation = None
-        self.leases, self.kept, self.keys = [], [], []
+        self.leases, self.kept, self.keys, self.recovered = [], [], [], []
         self.calls_left = 0
 
-    def call(self, op, args, *, name=None, key=True):
-        if key and op in WRITES:
+    def call(self, op, args, *, name=None, key=True, timeout=AGENT_TIMEOUT_S, grant=None, kind_of=None):
+        """One worker call. `timeout` short of the answer is a client ABANDONING the request: the
+        write is kept and resent under its key before the next call (`mentis.outbox`).
+        `kind_of` names the write's family for the integrity check (abandoned, invalid, ...)."""
+        grant = grant or self.grant
+        if key and (op in WRITES or kind_of):
             args = dict(args, op_key=f"{self.h.run_id}-a{self.i}-{uuid.uuid4().hex[:12]}")
         body = {"corpus": self.h.corpus, "op": op, "args": args}
         # THE OUTBOX: a write whose answer was lost goes again, under its key, before this call.
-        for kept in self.kept[:]:
-            st, doc, ms, kind = ask(self.h.base, "POST", "/api/worker", kept, {WORKER: self.grant}, AGENT_TIMEOUT_S)
+        for kept, kgrant in self.kept[:]:
+            st, doc, ms, kind = ask(self.h.base, "POST", "/api/worker", kept, {WORKER: kgrant}, AGENT_TIMEOUT_S)
             self.h.rec.add("agent", kept["op"] + ":resend-lost", time.time(), ms, kind)
-            self.kept.remove(kept)
+            self.kept.remove((kept, kgrant))
+            self.recovered.append((kept["args"]["op_key"], kind))
             if kind == "timeout":
                 break
         start = time.time()
-        st, doc, ms, kind = ask(self.h.base, "POST", "/api/worker", body, {WORKER: self.grant}, AGENT_TIMEOUT_S)
+        st, doc, ms, kind = ask(self.h.base, "POST", "/api/worker", body, {WORKER: grant}, timeout)
         self.h.rec.add("agent", name or op, start, ms, kind)
         if "op_key" in args:
-            self.keys.append((op, args["op_key"], kind))
+            self.keys.append((op, args["op_key"], kind, kind_of or "ordinary"))
             if kind == "timeout":
-                self.kept.append(body)
+                self.kept.append((body, grant))
             elif kind == "ok" and self.rnd.random() < self.h.resend:
-                st2, doc2, ms2, kind2 = ask(self.h.base, "POST", "/api/worker", body, {WORKER: self.grant}, AGENT_TIMEOUT_S)
+                st2, doc2, ms2, kind2 = ask(self.h.base, "POST", "/api/worker", body, {WORKER: grant}, AGENT_TIMEOUT_S)
                 self.h.rec.add("agent", op + ":resend", time.time(), ms2, kind2)
                 same = kind2 == "ok" and _same_answer(doc, doc2)
                 self.h.rec.note("resend_same_answer" if same else "resend_different_answer")
-        if kind != "ok":
+        if kind != "ok" and not kind_of:
             self.h.rec.note(f"agent {op} {kind}: {str((doc or {}).get('error') or st)[:160]}")
         return doc if kind == "ok" else None
 
@@ -266,6 +288,129 @@ class Agent(threading.Thread):
             st, doc, ms, kind = ask(self.h.base, "POST", "/api/worker/session/end",
                                     {"grant": self.grant, "corpus": self.h.corpus}, None, 60)
             self.h.rec.add("agent", "session-end", time.time(), ms, kind)
+
+
+class WriteAgent(Agent):
+    """THE WRITE-HEAVY WORKLOAD (`--workload write`): keyed writes through the same door, fast, with
+    what goes wrong in real use done on purpose.
+
+    - concurrent keyed writes: record_request, record_outcome, contribute, record_discovered_work,
+      claim_resource / release_resource;
+    - contention (`--contend`): every agent writes into ONE Conversation under ONE session grant
+      (one Participant issuing parallel calls, as a run with parallel tool calls does), much of it
+      under ONE shared request, and all agents claim ONE path exclusively with their own grants;
+    - cancellation: a write sent with a client timeout of 10-250 ms, the client hanging up before
+      the answer; two of three are resent under their key before the next call (recovery, as
+      `mentis.outbox` does), one of three never is;
+    - failed writes: an op this grant may not call (`respond`), an op that does not exist, an
+      invalid result, a relative lease path -- each keyed, and each must leave nothing recorded.
+    """
+
+    OPS = (("record_request", 3), ("record_outcome", 2), ("contribute", 3), ("record_discovered_work", 2),
+           ("claim_resource", 2), ("release_resource", 2), ("contended_claim", 2), ("abandon", 1),
+           ("invalid", 1))
+
+    def setup(self):
+        super().setup()
+        self.wgrant, self.open = self.grant, []
+        h = self.h
+        if h.contend:
+            if self.i == 0:
+                got = self.call("record_request", {"conversation": self.conversation,
+                                                   "text": f"load harness {h.run_id}: the contended request"})
+                h.hot = {"grant": self.grant, "conversation": self.conversation,
+                         "expectation": (got or {}).get("expectation")}
+                h.hot_ready.set()
+            elif not h.hot_ready.wait(120) or not h.hot:
+                raise RuntimeError("the contended Conversation was never opened")
+            self.wgrant, self.conversation = h.hot["grant"], h.hot["conversation"]
+
+    def under(self):
+        h = self.h
+        if h.contend and h.hot.get("expectation") and self.rnd.random() < 0.5:
+            return h.hot["expectation"]
+        return self.rnd.choice(self.open) if self.open else None
+
+    def write(self, op, args, **kw):
+        return self.call(op, args, grant=kw.pop("grant", self.wgrant), **kw)
+
+    def one_write(self):
+        r, h = self.rnd, self.h
+        x = r.random() * sum(w for _, w in self.OPS)
+        for op, w in self.OPS:
+            x -= w
+            if x < 0:
+                break
+        if op in ("record_outcome", "contribute", "record_discovered_work") and not self.open:
+            op = "record_request"
+        if op == "release_resource" and not self.leases:
+            op = "claim_resource"
+        if op == "record_request":
+            got = self.write("record_request", {"conversation": self.conversation,
+                                                "text": f"load harness write {uuid.uuid4().hex[:8]}"})
+            if got and got.get("expectation"):
+                self.open.append(got["expectation"])
+        elif op == "record_outcome":
+            exp = self.open.pop(r.randrange(len(self.open)))
+            self.write("record_outcome", {"expectation": exp, "result": r.choice(["done", "partial", "blocked"]),
+                                          "outcome": "load harness outcome"})
+        elif op == "contribute":
+            self.write("contribute", {"kind": "observation", "text": f"load harness observation {uuid.uuid4().hex[:8]}",
+                                      "under": self.under()})
+        elif op == "record_discovered_work":
+            self.write("record_discovered_work", {"work": f"load harness side work {uuid.uuid4().hex[:6]}",
+                                                  "under": self.under(), "because": "load harness"})
+        elif op == "claim_resource":
+            got = self.call("claim_resource", self.args_for("claim_resource"))
+            if got and got.get("lease"):
+                self.leases.append(got["lease"])
+        elif op == "release_resource":
+            self.call("release_resource", self.args_for("release_resource"))
+        elif op == "contended_claim":
+            name = h.env_dir / "workspace" / "load-harness" / h.run_id / "contended"
+            got = self.call("claim_resource", {"kind": "path", "name": str(name), "mode": "exclusive",
+                                               "ttl_s": 60, "purpose": "load harness contention"},
+                            name="claim_resource:contended")
+            if got and got.get("lease"):
+                self.leases.append(got["lease"])
+                h.rec.note("contended claim won")
+            elif got is not None:
+                h.rec.note("contended claim answered without a lease")
+        elif op == "abandon":
+            gone = r.random() < 1 / 3
+            what = r.choice(["record_request", "contribute"]) if self.open else "record_request"
+            args = ({"conversation": self.conversation, "text": f"load harness abandoned {uuid.uuid4().hex[:8]}"}
+                    if what == "record_request" else
+                    {"kind": "observation", "text": f"load harness abandoned {uuid.uuid4().hex[:8]}", "under": self.under()})
+            self.write(what, args, name=what + ":abandoned", timeout=r.uniform(0.01, 0.25),
+                       kind_of="abandoned-gone" if gone else "abandoned")
+            if gone:
+                self.kept = [(b, g) for b, g in self.kept if b["args"].get("op_key") != self.keys[-1][1]]
+        elif op == "invalid":
+            which = r.choice(["respond", "no_such_op", "bad_result", "relative_lease"])
+            if which == "respond":
+                self.write("respond", {"text": "load harness: a session may not respond"}, name="invalid:respond", kind_of="invalid")
+            elif which == "no_such_op":
+                self.write("load_harness_no_such_op", {}, name="invalid:no-such-op", kind_of="invalid")
+            elif which == "bad_result":
+                self.write("record_outcome", {"expectation": self.under() or "ent-000000000000", "result": "bogus",
+                                              "outcome": "x"}, name="invalid:bad-result", kind_of="invalid")
+            else:
+                self.call("claim_resource", {"kind": "path", "name": "relative/path", "mode": "exclusive"},
+                          name="invalid:relative-lease", kind_of="invalid")
+
+    def run(self):
+        try:
+            self.setup()
+        except Exception as e:                                   # noqa: BLE001
+            self.h.rec.note(f"agent setup failed: {e}"[:300])
+            return
+        while not self.h.stop.wait(self.rnd.expovariate(1 / self.h.write_gap)):
+            self.one_write()
+        if self.h.contend and self.i == 0 and (self.h.hot or {}).get("expectation"):
+            self.open.append(self.h.hot["expectation"])
+        for exp in self.open:              # what it opened, it closes
+            self.write("record_outcome", {"expectation": exp, "result": "done", "outcome": "load harness: level ended"})
 
 
 def _same_answer(a, b):
@@ -416,8 +561,29 @@ class Sampler(threading.Thread):
                         row[role]["n"] += 1
                     except psutil.Error:
                         pass
+            row["db"] = self.db_sample()
             self.samples.append(row)
             self.done.wait(self.every)
+
+    def db_sample(self):
+        """DATABASE CONTENTION, from outside and read-only: the WAL's size (it grows while readers
+        hold old snapshots and the writer cannot checkpoint past them; it drops when a checkpoint
+        resets it) and how long a read-only reader takes to read the newest position."""
+        out = {}
+        try:
+            out["wal_mb"] = os.stat(self.h.brain / "corpus.db-wal").st_size / 2**20
+        except OSError:
+            out["wal_mb"] = None
+        t = time.perf_counter()
+        try:
+            if getattr(self, "_ro", None) is None:
+                self._ro = brain_ro(self.h.brain)
+            self._ro.execute("SELECT max(seq) FROM operational").fetchone()
+            out["ro_read_ms"] = (time.perf_counter() - t) * 1000
+        except sqlite3.Error as e:
+            out["ro_read_ms"], out["ro_error"] = None, str(e)[:120]
+            self._ro = None
+        return out
 
     def summary(self, frm, to):
         rows = [r for r in self.samples if frm <= r["t"] <= to and any(r[k]["n"] for k in ("front", "python"))]
@@ -430,7 +596,27 @@ class Sampler(threading.Thread):
                          "cpu_p95": pct(cpu, 95), "cpu_max": round(max(cpu), 1) if cpu else None,
                          "rss_mb_max": round(max(rss), 1) if rss else None,
                          "rss_mb_last": round(rss[-1], 1) if rss else None}
+        dbs = [r.get("db") or {} for r in rows]
+        wal = [d["wal_mb"] for d in dbs if d.get("wal_mb") is not None]
+        ro = [d["ro_read_ms"] for d in dbs if d.get("ro_read_ms") is not None]
+        out["db"] = {"wal_mb_first": round(wal[0], 1) if wal else None, "wal_mb_max": round(max(wal), 1) if wal else None,
+                     "wal_mb_last": round(wal[-1], 1) if wal else None,
+                     "wal_resets": sum(1 for x, y in zip(wal, wal[1:]) if y < x),
+                     "ro_read_ms_p50": pct(ro, 50), "ro_read_ms_p95": pct(ro, 95),
+                     "ro_read_ms_max": round(max(ro), 1) if ro else None,
+                     "ro_errors": sum(1 for d in dbs if d.get("ro_error"))}
         return out
+
+    def backend_pid(self):
+        """The interpreter that serves: the launcher's python.exe starts the venv's base python as
+        its child, so the biggest python.exe in that tree."""
+        try:
+            import psutil
+            root = psutil.Process(self.roots()["python"])
+            cands = [q for q in [root] + root.children(recursive=True) if q.name().lower().startswith("python")]
+            return max(cands, key=lambda q: q.memory_info().rss).pid
+        except Exception:                                          # noqa: BLE001
+            return None
 
 
 def _under_mars(q):
@@ -478,6 +664,139 @@ def front_delta(before, after):
                    "written every 10 s), over the whole window: it counts every client, not only the harness"}
 
 
+def log_offset(path):
+    try:
+        return os.stat(path).st_size
+    except OSError:
+        return 0
+
+
+def python_log_events(path, offset):
+    """What the backend's log says since `offset` about the database being busy or locked, and
+    tracebacks, by kind: the server's own word on SQLite contention."""
+    kinds = collections.Counter()
+    samples = []
+    try:
+        with open(path, "rb") as f:
+            f.seek(offset)
+            for raw in f:
+                line = raw.decode("utf-8", "replace").lower()
+                for k, words in (("locked", ("database is locked", "database table is locked")),
+                                 ("busy", ("sqlite_busy", "database is busy")),
+                                 ("traceback", ("traceback (most recent call last)",)),
+                                 ("timeout", ("timed out",))):
+                    if any(w in line for w in words):
+                        kinds[k] += 1
+                        if len(samples) < 8:
+                            samples.append(raw.decode("utf-8", "replace").strip()[:240])
+    except OSError:
+        pass
+    return {"by_kind": dict(kinds), "samples": samples}
+
+
+class ProductionGuard(threading.Thread):
+    """DAY-TO-DAY TAKES PRIORITY. Every 10 s: its pulse and one ordinary read. Latency over 2x
+    the pre-run baseline (each probe's median of three, floored at 100 ms so that 2 ms of jitter
+    is not a stop), any 503 or any timeout, and the run stops at once, saying why."""
+
+    PROBES = (("pulse", "/api/pulse"), ("participants", "/fluid/api/participants?limit=1"))
+    FLOOR_MS = 100.0
+
+    def __init__(self, h, base, every=10.0):
+        super().__init__(daemon=True, name="production-guard")
+        self.h, self.base, self.every = h, base.rstrip("/"), every
+        self.done, self.samples, self.tripped, self.baseline = threading.Event(), [], None, {}
+
+    def measure(self):
+        got = {}
+        for name, path in self.PROBES:
+            st, doc, ms, kind = ask(self.base, "GET", path, timeout=30)
+            got[name] = (st, round(ms, 1), kind)
+        return got
+
+    def take_baseline(self):
+        rounds = []
+        for k in range(3):
+            if k:
+                time.sleep(2)
+            rounds.append(self.measure())
+        for name, _ in self.PROBES:
+            bad = [r[name] for r in rounds if r[name][2] != "ok"]
+            if bad:
+                raise SystemExit(f"REFUSED: DAY-TO-DAY's {name} is not answering well before the run ({bad}); "
+                                 f"no load while production is unwell")
+            self.baseline[name] = sorted(r[name][1] for r in rounds)[1]
+        return self.baseline
+
+    def run(self):
+        while not self.done.wait(self.every):
+            got = self.measure()
+            self.samples.append({"t": time.time(), **{k: v[1] for k, v in got.items()}})
+            for name, (st, ms, kind) in got.items():
+                limit = 2 * max(self.baseline[name], self.FLOOR_MS)
+                why = (f"DAY-TO-DAY {name} answered {st}" if st == 503 else
+                       f"DAY-TO-DAY {name} {kind}" if kind in ("timeout", "conn") else
+                       f"DAY-TO-DAY {name} took {ms} ms, over 2x its baseline ({self.baseline[name]} ms, limit {limit} ms)"
+                       if ms > limit else None)
+                if why and not self.tripped:
+                    self.tripped = {"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "why": why, "level_agents": self.h.level}
+                    print(f"PRODUCTION GUARD: {why}; stopping the run", flush=True)
+                    self.h.stop.set()
+                    self.h.abort.set()
+
+    def report(self):
+        lat = {name: [s[name] for s in self.samples] for name, _ in self.PROBES}
+        return {"base": self.base, "every_s": self.every, "baseline_ms": self.baseline,
+                "rule": "stop when a probe exceeds 2x max(baseline, 100 ms), answers 503, or times out",
+                "samples": len(self.samples), "max_ms": {k: max(v) if v else None for k, v in lat.items()},
+                "tripped": self.tripped}
+
+
+class PySpy(threading.Thread):
+    """Optional: py-spy's GIL-holding samples of the backend for most of a level (`--gil`, only
+    threads holding the GIL; `--nonblocking`, the process is never paused)."""
+
+    EXE = pathlib.Path(r"C:\Work\Mentis-test-venv\Scripts\py-spy.exe")
+
+    def __init__(self, pid, seconds, out):
+        super().__init__(daemon=True, name="py-spy")
+        self.pid, self.seconds, self.out, self.result = pid, seconds, out, None
+
+    def run(self):
+        import subprocess
+        try:
+            p = subprocess.run([str(self.EXE), "record", "--pid", str(self.pid), "--duration", str(int(self.seconds)),
+                                "--rate", "20", "--gil", "--nonblocking", "--format", "raw", "-o", str(self.out)],
+                               capture_output=True, text=True, timeout=self.seconds + 60)
+            self.result = {"exit": p.returncode, "said": (p.stderr or p.stdout)[-300:]}
+        except Exception as e:                                         # noqa: BLE001
+            self.result = {"error": repr(e)[:300]}
+
+    def summary(self, top=12):
+        out = {"pid": self.pid, "seconds": self.seconds, "file": str(self.out), **(self.result or {})}
+        leaf, incl, total = collections.Counter(), collections.Counter(), 0
+        try:
+            for line in open(self.out, encoding="utf-8", errors="replace"):
+                stack, _, n = line.rstrip().rpartition(" ")
+                if not stack or not n.isdigit():
+                    continue
+                n = int(n)
+                total += n
+                frames = stack.split(";")
+                leaf[frames[-1]] += n
+                for fr in set(frames):
+                    incl[fr] += n
+        except OSError:
+            return out
+
+        def share(c):
+            return [{"frame": f[:200], "share": round(v / total, 3)} for f, v in c.most_common(top * 2)] if total else []
+        out.update({"gil_samples": total, "top_self": share(leaf)[:top],
+                    "top_inclusive": [x for x in share(incl) if "threading.py" not in x["frame"]
+                                      and "socketserver.py" not in x["frame"]][:top]})
+        return out
+
+
 # -- correctness --------------------------------------------------------------------------------
 
 def brain_ro(brain):
@@ -507,36 +826,77 @@ def correctness(h, since_seq, agents):
             "seconds": round(time.perf_counter() - t, 1), "how": "mentis.spine.backup._chain over a mode=ro connection"}
     except Exception as e:                                             # noqa: BLE001
         out["hash_chain"] = {"error": repr(e)[:400]}
-    # EVERY KEYED WRITE ONCE: the record's operation-keyed acts since the start, by name.
+    # EVERY KEYED WRITE ONCE: the record's operation-keyed acts since the start, by key.
     sent = {}
     for a in agents:
-        for op, key, kind in a.keys:
-            sent.setdefault(key, (op, kind))
+        for op, key, kind, family in a.keys:
+            sent.setdefault(key, [op, kind, family])
+        for key, kind in a.recovered:              # an abandoned write's resend answered
+            if key in sent and kind == "ok":
+                sent[key][1] = "ok"
+                sent[key][2] = "recovered"
     for key, kind in h.post_keys:
-        sent.setdefault(key, ("post", kind))
-    names = collections.Counter()
+        sent.setdefault(key, ["post", kind, "post"])
+    recorded = collections.defaultdict(list)       # key -> [result]
     with brain_ro(h.brain) as c:
         for (detail,) in c.execute("SELECT detail FROM operational WHERE seq > ? AND act = 'operation-keyed'", (since_seq,)):
             try:
-                op = str(json.loads(detail).get("op") or "")
+                d = json.loads(detail)
             except ValueError:
                 continue
-            if h.run_id in op:
-                names[op] += 1
-    recorded_keys = collections.Counter()
-    for op, n in names.items():
-        for key in sent:
-            if op.endswith(key):
-                recorded_keys[key] += n
-    dups = {k: n for k, n in recorded_keys.items() if n > 1}
-    answered = [k for k, (op, kind) in sent.items() if kind == "ok"]
-    missing = [k for k in answered if not recorded_keys.get(k)]
-    out["keyed_writes"] = {"sent": len(sent), "answered_ok": len(answered),
-                           "recorded": sum(recorded_keys.values()), "duplicates": dups,
-                           "answered_but_not_recorded": missing[:20], "missing_count": len(missing),
-                           "ok": not dups and not missing,
-                           "how": "operation-keyed acts since the run began whose name ends with a key this run sent"}
+            name = str(d.get("op") or "")
+            if h.run_id not in name:
+                continue
+            key = name.rsplit(":", 1)[-1] if name.startswith("worker:") else name
+            if key in sent:
+                recorded[key].append(d.get("result"))
+        # NO PARTIAL GROUPS: every record a keyed answer names exists (one transaction wrote both).
+        ids = set()
+        for results in recorded.values():
+            for r in results:
+                ids |= set(_ids_in(r))
+        present = set()
+        for chunk in [sorted(ids)[i:i + 400] for i in range(0, len(ids), 400)]:
+            marks = ",".join("?" * len(chunk))
+            for table in ("entry", "operational"):
+                present |= {row[0] for row in c.execute(f"SELECT id FROM {table} WHERE id IN ({marks})", chunk)}
+    absent = sorted(ids - present)
+    fam = collections.defaultdict(lambda: collections.Counter())
+    problems = []
+    for key, (op, kind, family) in sent.items():
+        n = len(recorded.get(key, ()))
+        f = fam[family]
+        f["sent"] += 1
+        f["recorded"] += n
+        f[f"answer_{kind}"] += 1
+        if n > 1:
+            problems.append(f"{family} {op} {key}: recorded {n} times")
+        if family == "invalid" and n:
+            problems.append(f"invalid {op} {key}: refused, yet recorded")
+        if kind == "ok" and family != "invalid" and n == 0:
+            problems.append(f"{family} {op} {key}: answered ok, not recorded")
+    out["keyed_writes"] = {
+        "by_family": {k: dict(v) for k, v in fam.items()},
+        "sent": len(sent), "recorded": sum(len(v) for v in recorded.values()),
+        "problems": problems[:40], "problem_count": len(problems),
+        "partial_groups": {"ids_named": len(ids), "absent": absent[:20], "absent_count": len(absent)},
+        "ok": not problems and not absent,
+        "how": "operation-keyed acts since the level began, matched by the keys this run sent: each at "
+               "most once, once if it was answered (or its resend after abandoning was), never if it was "
+               "refused; every ent-/opr- id an answer names exists in entry or operational"}
     return out
+
+
+def _ids_in(v):
+    if isinstance(v, str):
+        if (v.startswith("ent-") or v.startswith("opr-")) and len(v) == 16:
+            yield v
+    elif isinstance(v, dict):
+        for x in v.values():
+            yield from _ids_in(x)
+    elif isinstance(v, list):
+        for x in v:
+            yield from _ids_in(x)
 
 
 # -- summary ------------------------------------------------------------------------------------
@@ -571,6 +931,8 @@ class Harness:
         self.mix = json.loads(pathlib.Path(a.mix).read_text(encoding="utf-8"))
         self.gaps = self.mix["gaps_s"] or [5.0]
         self.allow_dispatch, self.delegate_to = a.allow_dispatch, a.delegate_to
+        self.contend, self.write_gap = a.contend, a.write_gap
+        self.abort, self.level, self.hot, self.hot_ready = threading.Event(), 0, {}, threading.Event()
         self.run_id = "lh" + time.strftime("%m%d%H%M%S")
         self.rec, self.stop = Recorder(), threading.Event()
         self.conversations, self.post_keys = [], []
@@ -653,25 +1015,36 @@ class Harness:
             raise SystemExit(f"could not create the API lane's Conversation: {st} {doc}")
 
 
-def run_level(h, n, a, sampler):
+def run_level(h, n, a, sampler, out):
     h.stop.clear()
-    h.rec = Recorder()
-    agents = [Agent(h, i) for i in range(n)]
+    h.rec, h.level, h.hot = Recorder(), n, {}
+    h.hot_ready = threading.Event()
+    kind = WriteAgent if a.workload == "write" else Agent
+    agents = [kind(h, i) for i in range(n)]
     clients = ([UiProbe(h, i) for i in range(a.ui)] + [ApiClient(h, i, False) for i in range(a.api_readers)]
                + [ApiClient(h, i, True) for i in range(a.api_writers)])
     front_log = h.env_dir / "run" / "front.log"
     before = front_counts(front_log)
     since_seq = max_seq(h.brain)
+    py_log = h.env_dir / "run" / "python.log"
+    py_off = log_offset(py_log)
     t0 = time.time()
     for t in agents + clients:
         t.start()
-    h.stop.wait(a.duration)
+    spy = None
+    pid = sampler.backend_pid() if a.pyspy and PySpy.EXE.is_file() and a.duration > 20 else None
+    if pid and not h.stop.wait(5):
+        spy = PySpy(pid, min(a.duration - 10, 120), out / f"pyspy-gil-{n}.txt")
+        spy.start()
+    h.stop.wait(max(0.0, a.duration - (time.time() - t0)))
     h.stop.set()
     t1 = time.time()
     for t in agents + clients:
         t.join(AGENT_TIMEOUT_S + UI_TIMEOUT_S)
     for ag in agents:
         ag.teardown()
+    if spy is not None and spy.is_alive():
+        spy.join(a.duration + 60)
     time.sleep(11)                   # the front writes its counters every 10 s
     after = front_counts(front_log)
     rows = [r for r in h.rec.rows if r[2] <= t1]
@@ -681,7 +1054,72 @@ def run_level(h, n, a, sampler):
             "started": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(t0)), "seconds": round(secs, 1),
             "lanes": lanes, "process": sampler.summary(t0, t1), "front": front_delta(before, after),
             "correctness": correctness(h, since_seq, agents), "notes": dict(h.rec.notes),
+            "workload": a.workload, "contend": a.contend, "stopped_by_guard": h.abort.is_set(),
+            "python_log": python_log_events(py_log, py_off),
+            "gil": spy.summary() if spy is not None and spy.result is not None else
+                   {"not_sampled": "py-spy absent, --no-pyspy, or the level too short"},
             "agent_calls_per_agent": round(lanes["agent"]["all"]["count"] / n, 1) if n else 0}
+
+
+DELIBERATE = (":abandoned", "invalid:", ":contended")   # asked-for refusals and hang-ups
+
+
+def lane_errors(lane):
+    """Failures in a lane that were not asked for: deliberate refusals and abandoned requests are
+    the workload, not degradation."""
+    n = bad = 0
+    for name, x in lane["by_name"].items():
+        if any(d in name for d in DELIBERATE):
+            continue
+        n += x["count"]
+        bad += sum(v for k, v in x["failures"].items())
+    return n, bad
+
+
+def knee(levels):
+    """WHERE IT BEGINS TO DEGRADE: the first level after the first at which a lane's p95 is more
+    than twice the first level's (and 200 ms more), or its unasked-for failures pass 1%; with what
+    the server showed at that level."""
+    rows, base = [], levels[0] if levels else None
+    found = None
+    for lv in levels:
+        row = {"agents": lv["agents"], "seconds": lv["seconds"], "stopped_by_guard": lv.get("stopped_by_guard")}
+        why = []
+        for lane in ("agent", "ui", "api"):
+            s = lv["lanes"][lane]["all"]
+            n, bad = lane_errors(lv["lanes"][lane])
+            row[lane] = {"per_s": s["per_s"], "p50": s["p50_ms"], "p95": s["p95_ms"], "p99": s["p99_ms"],
+                         "error_rate": round(bad / n, 4) if n else None}
+            b = base["lanes"][lane]["all"]["p95_ms"] if base else None
+            if lv is not base and b and s["p95_ms"] and s["p95_ms"] > 2 * b and s["p95_ms"] - b > 200:
+                why.append(f"{lane} p95 {s['p95_ms']} ms vs {b} ms at {base['agents']}")
+            if lv is not base and n and bad / n > 0.01:
+                why.append(f"{lane} failures {bad}/{n}")
+        p = lv["process"]
+        row["python_cpu_mean"] = p["python"]["cpu_mean"]
+        row["front_busy"] = lv["front"]["groups"].get("busy", 0)
+        row["front_forwarded"] = lv["front"]["groups"].get("forwarded", 0)
+        row["wal_mb_max"] = (p.get("db") or {}).get("wal_mb_max")
+        row["ro_read_ms_p95"] = (p.get("db") or {}).get("ro_read_ms_p95")
+        row["db_locked_logged"] = (lv.get("python_log") or {}).get("by_kind", {}).get("locked", 0)
+        top = ((lv.get("gil") or {}).get("top_inclusive") or [])
+        row["gil_top"] = top[:3]
+        row["integrity_ok"] = bool((lv["correctness"].get("hash_chain") or {}).get("ok")
+                                   and lv["correctness"]["keyed_writes"]["ok"])
+        row["degraded"] = why
+        rows.append(row)
+        if why and found is None:
+            found = row
+    evidence = None
+    if found:
+        evidence = {"python_cpu_mean_pct": found["python_cpu_mean"],
+                    "reads_as_gil_bound": bool(found["python_cpu_mean"] and found["python_cpu_mean"] >= 85),
+                    "front_busy_503": found["front_busy"], "db_locked_logged": found["db_locked_logged"],
+                    "wal_mb_max": found["wal_mb_max"], "ro_read_ms_p95": found["ro_read_ms_p95"],
+                    "gil_top_frames": found["gil_top"]}
+    return {"rule": "first level whose lane p95 > 2x (and +200 ms) the first level's, or unasked-for failures > 1%",
+            "knee_at_agents": found["agents"] if found else None, "why": found["degraded"] if found else [],
+            "bottleneck_evidence": evidence, "table": rows}
 
 
 def markdown(rep):
@@ -708,11 +1146,30 @@ def markdown(rep):
             for r in ("front", "python", "mars")), "",
               f"Front counters over the window: {lv['front']['groups']}", ""]
         c = lv["correctness"]
+        k = c["keyed_writes"]
         L += [f"Correctness: hash chain ok={c.get('hash_chain', {}).get('ok')} "
-              f"({c.get('hash_chain', {}).get('seconds')} s); keyed writes sent {c['keyed_writes']['sent']}, "
-              f"recorded {c['keyed_writes']['recorded']}, duplicates {len(c['keyed_writes']['duplicates'])}, "
-              f"answered-but-missing {c['keyed_writes']['missing_count']}.", "",
+              f"({c.get('hash_chain', {}).get('seconds')} s); keyed writes ok={k['ok']}: sent {k['sent']}, "
+              f"recorded {k['recorded']}, problems {k['problem_count']}, partial groups "
+              f"{k['partial_groups']['absent_count']} of {k['partial_groups']['ids_named']} ids; by family {k['by_family']}.", "",
+              f"Database: {p.get('db')}; backend log: {lv.get('python_log', {}).get('by_kind') or '-'}.", "",
+              f"GIL (py-spy): {(lv.get('gil') or {}).get('gil_samples', '-')} samples; top inclusive: "
+              + "; ".join(f"{x['frame'][:90]} {x['share']:.0%}" for x in (lv.get('gil') or {}).get('top_inclusive', [])[:6]), "",
               f"Notes: {lv['notes'] or '-'}", ""]
+    kn = rep.get("knee") or {}
+    if kn.get("table"):
+        L += ["## Summary across levels", "", f"Rule: {kn['rule']}.", "",
+              "| agents | agent p95 | ui p95 | api p95 | agent/ui/api err | agent per s | python cpu | busy | forwarded | WAL MB | ro read p95 | locked | integrity | degraded |",
+              "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+        for r in kn["table"]:
+            L.append(f"| {r['agents']} | {r['agent']['p95']} | {r['ui']['p95']} | {r['api']['p95']} | "
+                     f"{r['agent']['error_rate']}/{r['ui']['error_rate']}/{r['api']['error_rate']} | {r['agent']['per_s']} | "
+                     f"{r['python_cpu_mean']}% | {r['front_busy']} | {r['front_forwarded']} | {r['wal_mb_max']} | "
+                     f"{r['ro_read_ms_p95']} | {r['db_locked_logged']} | {r['integrity_ok']} | {'; '.join(r['degraded']) or '-'} |")
+        L += ["", f"**Knee:** {kn['knee_at_agents'] or 'not reached in these levels'}. {'; '.join(kn['why'])}", "",
+              f"Bottleneck evidence at the knee: {kn['bottleneck_evidence']}", ""]
+    g = rep.get("production_guard") or {}
+    L += [f"Production guard ({g.get('base')}): baseline {g.get('baseline_ms')}, {g.get('samples')} samples, "
+          f"max {g.get('max_ms')}, tripped: {g.get('tripped') or 'no'}.", ""]
     return "\n".join(L) + "\n"
 
 
@@ -738,6 +1195,12 @@ def main():
     ap.add_argument("--mix", default=str(HERE / "mix.json"))
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--out-root", default=r"C:\Work\evidence\rust-first-2026-11-28\load")
+    ap.add_argument("--workload", choices=("mix", "write"), default="mix",
+                    help="mix: the sampled agent mix at real pace; write: the write-heavy workload (WriteAgent)")
+    ap.add_argument("--contend", action="store_true", help="write: all agents into one Conversation and request")
+    ap.add_argument("--write-gap", type=float, default=0.5, help="write: mean seconds between an agent's writes")
+    ap.add_argument("--no-pyspy", dest="pyspy", action="store_false", help="do not sample the backend's GIL")
+    ap.add_argument("--production", default="http://127.0.0.1:8760", help="DAY-TO-DAY, watched by the guard")
     a = ap.parse_args()
     h = Harness(a)
     h.preflight()
@@ -745,6 +1208,9 @@ def main():
     out = pathlib.Path(a.out_root) / time.strftime("%Y%m%d-%H%M%S")
     out.mkdir(parents=True, exist_ok=True)
     (out / "mix.json").write_text(json.dumps(h.mix, indent=1) + "\n", encoding="utf-8")
+    guard = ProductionGuard(h, a.production)
+    print(f"production baseline: {guard.take_baseline()}", flush=True)
+    guard.start()
     sampler = Sampler(h)
     sampler.start()
     rep = {"format": 1, "run_id": h.run_id, "tool": "tools/load/run_load.py",
@@ -763,12 +1229,18 @@ def main():
            "levels": []}
     levels = [int(x) for x in a.levels.split(",") if x.strip()]
     for k, n in enumerate(levels):
-        if k:
-            time.sleep(a.settle)
+        if k and h.abort.wait(a.settle):
+            break
+        if h.abort.is_set():
+            break
         print(f"level {n}: {a.duration} s", flush=True)
-        rep["levels"].append(run_level(h, n, a, sampler))
+        rep["levels"].append(run_level(h, n, a, sampler, out))
+        rep["production_guard"] = guard.report()
         (out / "report.json").write_text(json.dumps(rep, indent=1, default=str) + "\n", encoding="utf-8")
     sampler.done.set()
+    guard.done.set()
+    rep["production_guard"] = guard.report()
+    rep["knee"] = knee(rep["levels"])
     (out / "report.json").write_text(json.dumps(rep, indent=1, default=str) + "\n", encoding="utf-8")
     (out / "report.md").write_text(markdown(rep), encoding="utf-8")
     print(f"wrote {out}")
