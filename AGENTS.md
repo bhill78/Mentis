@@ -191,9 +191,13 @@ pushed, which holds everything accepted so far:
 - New accepted work is merged INTO `test/integration` and that is what is built and deployed.
   A candidate is never built from `main`, or from a feature branch alone, while TEST serves
   something that has commits the candidate lacks: that is how integrated features disappear.
-- Before any TEST deploy, compare what TEST serves with the candidate
-  (`git rev-list --count <candidate>..<serving commit>` must be 0). If it is not, the candidate
-  drops work: integrate first.
+- The release tool enforces this (2026-11-28): `deploy test` refuses a release whose commit is
+  not on the pushed `origin/test/integration`, refuses when that branch no longer contains what
+  TEST serves, refuses a candidate that drops what TEST serves, takes one switch at a time, and
+  runs only as the copy of the tool on `origin/test/integration`. `rollback test` that would drop
+  integrated commits needs `--removes "what and why"` and is recorded. So: merge into
+  `test/integration`, push, build from that commit, deploy. An experimental preview goes to a
+  preview environment, never TEST.
 - No feature leaves TEST because something else needs verifying. Verify on TEST as it is.
   Rehearsal environments (`tools/env/rehearsal_setup.py`) are only for what TEST must not undergo:
   destructive operations, migrations and clean installs.

@@ -218,6 +218,9 @@ class Args:
 
 @pytest.fixture
 def w(tmp_path, monkeypatch):
+    # the integration-branch and tool checks: tests/test_env_integration_guard.py
+    monkeypatch.setattr(me, "off_integration", lambda c, name, rid: None)
+    monkeypatch.setattr(me, "tool_differs", lambda c, env: None)
     return World(tmp_path, monkeypatch)
 
 
@@ -814,7 +817,7 @@ def test_a_candidate_that_lacks_what_test_serves_is_refused_and_says_what_it_wou
     assert main != integrated
 
 
-def test_removing_integrated_work_from_test_takes_the_owners_words_and_is_recorded(w):
+def test_removing_integrated_work_from_test_takes_the_owners_words_and_is_recorded(w, monkeypatch):
     git(w.mentis, "checkout", "-q", "-b", "integration")
     serving = w.release(commit(w.mentis, {"mentis/feature.py": "FEATURE = 1\n"}, "an integrated feature"),
                         "r-integration")
@@ -835,7 +838,10 @@ def test_removing_integrated_work_from_test_takes_the_owners_words_and_is_record
     events = me.read_json(w.cfg.root / "lifecycle" / f"{candidate}.json")["events"]
     assert events[-1]["result"].startswith("REPLACES INTEGRATED WORK")
     assert events[-1]["detail"]["dropped"]["commits"] and events[-1]["detail"]["approved"] == "the owner: remove it from TEST"
-    # going back to what TEST served before is recovery, and is not subject to this
+    # going back to what TEST served before is recovery when what it drops was never on the
+    # integration branch (here: the integration branch is at what TEST served before)
+    was = me.read_json(w.cfg.release_dir(serving) / "RELEASE.json")["source"]["commit"]
+    monkeypatch.setattr(me, "remote_integration_head", lambda c, env: was)
     me.cmd_rollback(w.cfg, Args(environment="test", to=serving))
     assert w.serves["test"] == serving
 
