@@ -17,6 +17,10 @@ path = "src/main.rs"
 name = "mentis-launch"
 path = "src/bin/mentis-launch.rs"
 
+[[bin]]
+name = "mentis-mcp"
+path = "src/bin/mentis-mcp.rs"
+
 [features]
 # The barrier's test build, absent from every release (`docs/rust/R3-mirror.md`, section 8): a stop at
 # a named line of the tail, a trace, and a scripted limit on a first write.
@@ -27,6 +31,7 @@ mutant-release-before-write = ["tail-probe"]
 mutant-no-serve-check = ["tail-probe"]
 
 [dependencies]
+mentis-mcp = { workspace = true }
 mentis-ops = { workspace = true }
 mentis-record = { workspace = true }
 serde = { workspace = true, features = ["rc"] }

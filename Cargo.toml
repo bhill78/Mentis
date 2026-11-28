@@ -8,6 +8,7 @@ members = [
     "crates/mentis-rules",
     "crates/mentis-record",
     "crates/mentis-extract",
+    "crates/mentis-mcp",
 ]
 
 [workspace.package]
@@ -34,3 +35,4 @@ mentis-record = { path = "crates/mentis-record" }
 mentis-rules = { path = "crates/mentis-rules" }
 mentis-ops = { path = "crates/mentis-ops" }
 mentis-extract = { path = "crates/mentis-extract" }
+mentis-mcp = { path = "crates/mentis-mcp" }

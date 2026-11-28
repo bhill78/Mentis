@@ -177,6 +177,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "mentis-mcp"
+version = "0.1.0"
+dependencies = [
+ "sha2",
+]
+
+[[package]]
 name = "mentis-ops"
 version = "0.1.0"
 dependencies = [
@@ -214,6 +221,7 @@ name = "mentis-server"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "mentis-mcp",
  "mentis-ops",
  "mentis-record",
  "serde",

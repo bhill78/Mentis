@@ -1,0 +1,4050 @@
+{
+ "format": 1,
+ "source": "mentis/worker.py ALL_TOOLS, by tools/rust/export_mcp_tools.py",
+ "protocol": "2024-11-05",
+ "server_info": {
+  "name": "mentis-mark-iv",
+  "version": "1"
+ },
+ "reads": [
+  "orient",
+  "find",
+  "resolve",
+  "history",
+  "kinds",
+  "check_rendering",
+  "governed",
+  "owner_decisions",
+  "capabilities",
+  "brief",
+  "recall",
+  "work_overview"
+ ],
+ "not_writes": [
+  "brief",
+  "capabilities",
+  "check_rendering",
+  "find",
+  "governed",
+  "history",
+  "kinds",
+  "orient",
+  "owner_decisions",
+  "read_artifact",
+  "read_source",
+  "recall",
+  "resolve",
+  "resources",
+  "search_sources",
+  "source_history",
+  "source_links",
+  "sources",
+  "work_overview",
+  "workspace_objects"
+ ],
+ "content_keyed": [
+  "delegate",
+  "record_material",
+  "propose_material",
+  "propose_suitability",
+  "propose_revision",
+  "record_discovered_work",
+  "respond",
+  "request_decision",
+  "open_topic",
+  "open_conversation",
+  "deep_dive",
+  "attach_follow_up",
+  "arm_detached"
+ ],
+ "max_bytes": 26214400,
+ "ask_timeout_s": 30,
+ "replayed_why": "this is the answer to an earlier call of yours with the same operation and the same arguments, sent again: Mentis recorded it once and nothing was done twice. If you meant a second, separate one, send it with an op_key of your own (a new uuid) or with words of its own.",
+ "capability_header": "X-Mentis-Worker",
+ "tools": [
+  {
+   "name": "orient",
+   "description": "Where you are: the Mark IV corpus this worker was dispatched from, its Conversations, and how much it holds. Call this first when asked anything about Mentis's own record.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {}
+   }
+  },
+  {
+   "name": "recall",
+   "description": "Recall what applies to a piece of work and what the Brain knows about it, through the same relevance-based composition used by GET /api/context?work=. Results are grouped as governing, adopted knowledge and relevant experience. Compact by default; set full to include full text. Superseded material is not active. `guidance` points to standing Workflows and Disciplines whose 'When it applies' meets the work, by reference: read one in full when it applies. `persona` composes as somebody wearing that established Persona; it grants nothing.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "work": {
+      "type": "string"
+     },
+     "conversation": {
+      "type": "string"
+     },
+     "persona": {
+      "type": "string",
+      "description": "an established Persona's id (ent-...) or exact name"
+     },
+     "limit": {
+      "type": "integer"
+     },
+     "full": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "work"
+    ]
+   }
+  },
+  {
+   "name": "work_overview",
+   "description": "Outstanding work from the same read-only projection as GET /api/work: open and in-flight work, work needing the owner, and returned or otherwise unfinished work. Optionally restrict it to one Conversation. Bounded and compact.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "conversation": {
+      "type": "string"
+     },
+     "limit": {
+      "type": "integer"
+     }
+    }
+   }
+  },
+  {
+   "name": "resolve",
+   "description": "What an identity IS. Give it a reference -- a Turn, Conversation, Participant or Topic id, including one carried by a structured reference inside a Turn -- and it answers what the record holds. A reference the corpus does not hold comes back known:false with a reason, which is an answer, not an error. On a post holding forms, checklists, editable tables or pads, `fillable` lists each block: its name=, whether answers to it can be saved (and why not), its fields, and its response sets. On a response set it gives every field: the current value, who set it and when, the form version it was given against, conflicts and missing required fields, and whether the set is valid, ready (Done) and changed since ready -- all computed from the answers now -- with people's own words exactly as written, every interpretation of them with its state, the passages not yet interpreted, and a `cursor` for `history set= since=`.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "ref": {
+      "type": "string",
+      "description": "an entry reference"
+     }
+    },
+    "required": [
+     "ref"
+    ]
+   }
+  },
+  {
+   "name": "history",
+   "description": "A Conversation's posts, newest first, when asked for a Conversation alone (view=posts). Otherwise, or with view=acts: operational acts as recorded: who did what, in which Conversation or Turn, on which runtime, under which execution. This is where the answer to 'which runtime or model actually did this work' comes from. Filter by conversation, turn or participant. With `set` (a response set, ent-...) it says instead what was written into that set after `since` -- answers, marked-ready, own words, interpretations and the replies to them -- oldest first, one page at a time: `since` is the `cursor` an earlier read returned (leave it out to read from the start), and `more` says to ask again with since=<cursor>. `set` may also be a decision form (opr-..., as `resolve` on the post that asks it lists it in `decision_forms`): then it says which of its questions were answered or withdrawn after `since`.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "conversation": {
+      "type": "string"
+     },
+     "turn": {
+      "type": "string"
+     },
+     "participant": {
+      "type": "string"
+     },
+     "view": {
+      "type": "string",
+      "enum": [
+       "posts",
+       "acts"
+      ],
+      "description": "posts (the default for a Conversation alone): its posts, newest first. acts (the default with turn or participant): the operational acts"
+     },
+     "set": {
+      "type": "string",
+      "description": "a response set (ent-...) or a decision form (opr-...)"
+     },
+     "since": {
+      "type": "string",
+      "description": "with `set`: the cursor an earlier read returned"
+     },
+     "limit": {
+      "type": "integer"
+     }
+    }
+   }
+  },
+  {
+   "name": "find",
+   "description": "Turn a name into a reference. Searches Participants, Conversations, Topics and what was said in Turns -- and the titles and field labels of fillable blocks (forms, checklists, editable tables, pads), as `block` hits naming the post, block and field, offered before other text hits -- then acquired source files by name, then by what they contain (one hit per file, matched: content, after every other hit). It never waits for a file's text to be extracted: `pending` counts those still being made, which were not searched, and `not_searched` everything else the content scan could not read; if any of it may matter, say so. Use this instead of searching files: the record is not on the filesystem in any form you can read, and this is the only sanctioned way in.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "limit": {
+      "type": "integer"
+     }
+    },
+    "required": [
+     "q"
+    ]
+   }
+  },
+  {
+   "name": "kinds",
+   "description": "How many entries of each Kind this Brain holds, and how many are recorded, adoption requested, standing, history or unknown -- counted from the live store at the moment you ask. Each Kind comes with its fields, meaning and whether its entries can be true or false, as the store declares them; also how many Kind and Relation definitions and links there are. A figure that could not be determined is null with the reason, never 0. `orient` carries one line per Kind; ask this for the detail.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {}
+   }
+  },
+  {
+   "name": "check_rendering",
+   "description": "A dry run: check Markdown you are about to post with the UI's own block readers and get back every problem that would stop a marked block (checklist, chart, table, diagram, ref, panel, ...) being drawn -- block, line, severity, message and what to change. Writes nothing. A post is never refused for these; a block with an error is shown as readable source instead of being drawn. With `syntax` (a block name, or all) and no text it returns that block's full attribute rules and an example instead.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "text": {
+      "type": "string"
+     },
+     "syntax": {
+      "type": "string",
+      "description": "a block name (checklist, chart, ...) or all"
+     }
+    }
+   }
+  },
+  {
+   "name": "governed",
+   "description": "The rules, decisions, lessons, personas and workflows that govern work here, findable without knowing their ids. Use it before acting on something a rule may cover, or to find what was settled. Grouped by standing (proposed, recorded, standing, history, unknown); narrow with `kind`, `q` (words), `state` (one group) and `limit` (per group). `omitted` says what each group left out.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "kind": {
+      "type": "string",
+      "description": "one Kind, as `kinds` names it"
+     },
+     "q": {
+      "type": "string"
+     },
+     "state": {
+      "type": "string",
+      "description": "proposed, recorded, standing, history or unknown"
+     },
+     "limit": {
+      "type": "integer"
+     }
+    }
+   }
+  },
+  {
+   "name": "owner_decisions",
+   "description": "The decisions already put to the owner in a Conversation: the answered ones with the owner's choice, and the ones still open, newest first, with counts. Read it before asking the owner anything, so a settled question is not asked twice.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "conversation": {
+      "type": "string",
+      "description": "a Conversation id (ent-...)"
+     },
+     "most": {
+      "type": "integer",
+      "description": "how many of each to list (default 5)"
+     }
+    },
+    "required": [
+     "conversation"
+    ]
+   }
+  },
+  {
+   "name": "capabilities",
+   "description": "The capability names a runtime can declare and work can require. Use it before naming `requires` when handing work on: a name not on this list is refused.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {}
+   }
+  },
+  {
+   "name": "brief",
+   "description": "Get your bearings in one Conversation: its name and purpose, the latest posts, what is still owed to you there, decisions the owner made or still owes, and work that stopped part-way -- the same brief a run dispatched into it is given, composed for you. Use it before joining or acting in a Conversation. Name the `persona` you act as and the `workflow` the work follows and both are delivered in full (a replaced Persona as its standing successor); `work` adds the Workflows and Disciplines that apply, by reference. A Persona grants nothing.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "conversation": {
+      "type": "string",
+      "description": "a Conversation id (ent-...)"
+     },
+     "persona": {
+      "type": "string",
+      "description": "an established Persona's id or exact name"
+     },
+     "workflow": {
+      "type": "string",
+      "description": "a standing Workflow's id"
+     },
+     "work": {
+      "type": "string",
+      "description": "the work, in words"
+     },
+     "expectation": {
+      "type": "string",
+      "description": "the request being worked; its Persona, Workflow and Task Gravity are used"
+     },
+     "detail": {
+      "type": "boolean",
+      "description": "the structured brief and orientation as well; default is the compact rendered blocks and ids"
+     }
+    },
+    "required": [
+     "conversation"
+    ]
+   }
+  },
+  {
+   "name": "sources",
+   "description": "Discover acquired Bulk Source material. With no collection: every declared collection, with how many objects are recorded present and absent. With a collection (its col-... id, or a name only one carries): the latest recorded observation of each object, filtered by `q` against its path, paged by offset. These are past observations held in Mentis, not the live folder; a file that was only linked to or left out by the collection's filters was never acquired and is not listed.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "collection": {
+      "type": "string"
+     },
+     "q": {
+      "type": "string"
+     },
+     "state": {
+      "type": "string",
+      "description": "present (default), absent, or empty for both"
+     },
+     "offset": {
+      "type": "integer"
+     },
+     "limit": {
+      "type": "integer"
+     }
+    }
+   }
+  },
+  {
+   "name": "source_history",
+   "description": "Every recorded observation of one acquired object, in the order recorded: when it was new, changed, reverted, recorded absent or reappeared, each with its Admission ref and digest.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "collection": {
+      "type": "string"
+     },
+     "path": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "collection",
+     "path"
+    ]
+   }
+  },
+  {
+   "name": "source_links",
+   "description": "Links out of an acquired source object as authored, with how each resolved, and links into it from other acquired objects. Each target says whether it is acquired -- being linked to never makes it so. With `ref`, targets are projected at that observation's capture batch instead of the latest record.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "collection": {
+      "type": "string"
+     },
+     "path": {
+      "type": "string"
+     },
+     "ref": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "collection",
+     "path"
+    ]
+   }
+  },
+  {
+   "name": "read_source",
+   "description": "One bounded page (at most 64 KiB) of an acquired object's exact retained bytes: by Admission ref (any observation, historical included) or by collection and path (the latest). Text comes back as text on character boundaries, anything else as base64. With `extraction` (an extractor id a search hit names), it reads that exact extraction of the file instead: offset and length in CODE POINTS of the extracted text, and `loc`/`display` say where in the source the window came from. Cite the `cite` it returns. Continue with `next_offset`. Works whether or not the folder it came from is still there.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "ref": {
+      "type": "string"
+     },
+     "collection": {
+      "type": "string"
+     },
+     "path": {
+      "type": "string"
+     },
+     "offset": {
+      "type": "integer"
+     },
+     "length": {
+      "type": "integer"
+     },
+     "extraction": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  {
+   "name": "search_sources",
+   "description": "Search the CONTENTS of acquired files for a phrase: text files (Markdown, plain text, CSV, code) as their own bytes, and files with a configured extractor through their extracted text. Literal, case-insensitive, Unicode-normalised, no wildcards. Each hit gives the file's adm- ref, a snippet, an `excerpt` {offset, length, unit} and a `cite`; a hit in an extraction also names it (`extraction.extractor_id`) and where in the source it is (`display`, `loc`). To quote, read the excerpt with read_source(ref, offset=excerpt.offset, length=excerpt.length), adding extraction=<extractor_id> for an extraction hit, then put the quoted passage AND its cite in your answer, not just a pointer. `embeds_in_excerpt` lists images the passage embeds; open an acquired one's target_ref with read_artifact and write that adm- in your answer so it is shown. A match inside a character that folds to several (\u00df, \ufb01) cites that whole character. The first 3 matches of each file are hits; a file's further matches are counted in `more_in_file`, not returned -- read on from the cite with read_source. Continue through the hits with `next_offset`; `not_returned` counts what was not returned. ONE ANSWER IS ONE SLICE of at most 256 MiB of text: `coverage` says how much of the scope has been examined and what remains, and `coverage.said` says it in words. Unless `coverage.complete` is true the answer is PARTIAL -- no match so far is not no match -- and `continuation` searches the next slice: pass it back with the same q and collection (`next` gives exactly the arguments for the next call). A continuation is refused if the record changed since the search began, or if it was issued by another server process or before a restart; search again from the start then. `not_searched` counts what was not searched, by type, and `not_searched.extraction` why (no extractor, extraction pending, empty, failed): if any of it may matter, say so. Reads the held record, never the folder.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "collection": {
+      "type": "string"
+     },
+     "offset": {
+      "type": "integer"
+     },
+     "limit": {
+      "type": "integer"
+     },
+     "continuation": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "q"
+    ]
+   }
+  },
+  {
+   "name": "write_source",
+   "description": "Prepare or acquire public network sources through the existing source registry. Requires write_source in the request's authority. Preview a new rss-atom, web or web-search collection, then acquire with its returned draft, connector and plan. For an existing collection, plan then sweep with the returned plan; optional scope is confirmed with that plan. revise_scope appends a revision without acquisition. No local binding, deletion or Magnet change. Fetch bounds, refusals and changed-plan checks remain in force. Use a new op_key for a fresh preview or refresh; resend a lost answer with the same key.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "action": {
+      "type": "string",
+      "enum": [
+       "preview",
+       "acquire",
+       "plan",
+       "sweep",
+       "revise_scope"
+      ]
+     },
+     "connector": {
+      "type": "string",
+      "enum": [
+       "rss-atom",
+       "web",
+       "web-search"
+      ]
+     },
+     "name": {
+      "type": "string"
+     },
+     "collection": {
+      "type": "string"
+     },
+     "draft": {
+      "type": "string"
+     },
+     "plan": {
+      "type": "string"
+     },
+     "include": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "exclude": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "options": {
+      "type": "object"
+     },
+     "scope": {
+      "type": "object"
+     },
+     "within": {
+      "type": "string"
+     },
+     "because": {
+      "type": "string"
+     },
+     "op_key": {
+      "type": "string",
+      "description": "a key you generate once per write (a uuid); sending the same write again with it returns the first answer and does nothing twice"
+     },
+     "authorized_by": {
+      "type": "object",
+      "description": "hand-started session only: who authorized this write, apart from you who executed it",
+      "properties": {
+       "source": {
+        "type": "string",
+        "enum": [
+         "owner-in-chat",
+         "request",
+         "none"
+        ]
+       },
+       "note": {
+        "type": "string"
+       },
+       "request": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "source"
+      ]
+     },
+     "under": {
+      "type": "string",
+      "description": "hand-started session: the request it recorded (record_request) that this coordinates under; required for a session"
+     }
+    },
+    "required": [
+     "action"
+    ]
+   }
+  },
+  {
+   "name": "record_request",
+   "description": "Record the request for work begun in this hand-started session: one Turn and one open result expectation, so work_overview can carry it. Name a Conversation this session opened or an existing Conversation. This records work; it dispatches nobody.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "conversation": {
+      "type": "string"
+     },
+     "text": {
+      "type": "string"
+     },
+     "parent": {
+      "type": "string"
+     },
+     "follow_up": {
+      "oneOf": [
+       {
+        "type": "string",
+        "enum": [
+         "ask",
+         "unrestricted"
+        ]
+       },
+       {
+        "type": "object",
+        "properties": {
+         "depth": {
+          "type": "integer",
+          "minimum": 1
+         }
+        },
+        "required": [
+         "depth"
+        ],
+        "additionalProperties": false
+       }
+      ]
+     },
+     "persona": {
+      "type": "string"
+     },
+     "workflow": {
+      "type": "string"
+     },
+     "runtime": {
+      "type": "string"
+     },
+     "requester_note": {
+      "type": "string"
+     },
+     "repository": {
+      "type": "string"
+     },
+     "branch": {
+      "type": "string"
+     },
+     "op_key": {
+      "type": "string",
+      "description": "a key you generate once per write (a uuid); sending the same write again with it returns the first answer and does nothing twice"
+     },
+     "authorized_by": {
+      "type": "object",
+      "description": "hand-started session only: who authorized this write, apart from you who executed it",
+      "properties": {
+       "source": {
+        "type": "string",
+        "enum": [
+         "owner-in-chat",
+         "request",
+         "none"
+        ]
+       },
+       "note": {
+        "type": "string"
+       },
+       "request": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "source"
+      ]
+     }
+    },
+    "required": [
+     "conversation",
+     "text"
+    ]
+   }
+  },
+  {
+   "name": "claim_resource",
+   "description": "Claim a shared resource before you use it exclusively: a Git worktree or directory you will build, test or change files in, a port you will listen on, or a service (e.g. a test server) you will start or restart. Other agents work at the same time; a claim tells them, and a conflicting claim is refused naming the holder, its purpose, since when and its expiry -- then wait, ask the holder, or use another worktree or port. Exclusive claims conflict with any overlapping claim (a path conflicts with a claim on a directory containing it); shared claims coexist. The lease ends when your run ends, when you release it, or after ttl_s; claim again to renew it. It is not a lock and grants nothing else.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "kind": {
+      "type": "string",
+      "enum": [
+       "worktree",
+       "path",
+       "port",
+       "service"
+      ]
+     },
+     "name": {
+      "type": "string",
+      "description": "an absolute path, a port number or a service name"
+     },
+     "mode": {
+      "type": "string",
+      "enum": [
+       "exclusive",
+       "shared"
+      ],
+      "description": "default exclusive"
+     },
+     "ttl_s": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 14400,
+      "description": "seconds; default 1800, at most 14400"
+     },
+     "purpose": {
+      "type": "string",
+      "description": "what you are using it for, shown to anyone refused"
+     },
+     "op_key": {
+      "type": "string",
+      "description": "a key you generate once per write (a uuid); sending the same write again with it returns the first answer and does nothing twice"
+     },
+     "authorized_by": {
+      "type": "object",
+      "description": "hand-started session only: who authorized this write, apart from you who executed it",
+      "properties": {
+       "source": {
+        "type": "string",
+        "enum": [
+         "owner-in-chat",
+         "request",
+         "none"
+        ]
+       },
+       "note": {
+        "type": "string"
+       },
+       "request": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "source"
+      ]
+     }
+    },
+    "required": [
+     "kind",
+     "name"
+    ]
+   }
+  },
+  {
+   "name": "release_resource",
+   "description": "Release a lease you hold, as soon as you no longer need the resource: by its `lease` id, or by `kind` and `name`. Only the holder releases; a run's leases are also released when it ends.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "lease": {
+      "type": "string"
+     },
+     "kind": {
+      "type": "string",
+      "enum": [
+       "worktree",
+       "path",
+       "port",
+       "service"
+      ]
+     },
+     "name": {
+      "type": "string"
+     },
+     "because": {
+      "type": "string"
+     },
+     "op_key": {
+      "type": "string",
+      "description": "a key you generate once per write (a uuid); sending the same write again with it returns the first answer and does nothing twice"
+     },
+     "authorized_by": {
+      "type": "object",
+      "description": "hand-started session only: who authorized this write, apart from you who executed it",
+      "properties": {
+       "source": {
+        "type": "string",
+        "enum": [
+         "owner-in-chat",
+         "request",
+         "none"
+        ]
+       },
+       "note": {
+        "type": "string"
+       },
+       "request": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "source"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "name": "resources",
+   "description": "List the live leases on shared resources -- who holds which worktree, path, port or service, exclusive or shared, for what and until when. Name a `kind` and `name` to see only leases overlapping that resource. Reads only.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "kind": {
+      "type": "string",
+      "enum": [
+       "worktree",
+       "path",
+       "port",
+       "service"
+      ]
+     },
+     "name": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  {
+   "name": "take_up",
+   "description": "Take up, yourself, discovered work found under a request this hand-started session carries (`under`): the finding is assigned to this session, nothing is dispatched, and you close it later with record_outcome. Allowed only where the request's follow-up permission (Task Gravity) covers the finding's generation, or the owner chose to pursue it; otherwise it stays recorded and you return to the request you carry.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "expectation": {
+      "type": "string",
+      "description": "the finding's expectation, as record_discovered_work returned it"
+     },
+     "under": {
+      "type": "string",
+      "description": "the request this session carries"
+     },
+     "because": {
+      "type": "string"
+     },
+     "op_key": {
+      "type": "string",
+      "description": "a key you generate once per write (a uuid); sending the same write again with it returns the first answer and does nothing twice"
+     },
+     "authorized_by": {
+      "type": "object",
+      "description": "hand-started session only: who authorized this write, apart from you who executed it",
+      "properties": {
+       "source": {
+        "type": "string",
+        "enum": [
+         "owner-in-chat",
+         "request",
+         "none"
+        ]
+       },
+       "note": {
+        "type": "string"
+       },
+       "request": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "source"
+      ]
+     }
+    },
+    "required": [
+     "expectation",
+     "under"
+    ]
+   }
+  },
+  {
+   "name": "record_outcome",
+   "description": "Record the outcome of a request this hand-started session recorded. Posts a reply and records your claim: done is a claim of met (recorded met once nothing open holds it), partial is partly, abandoned/blocked/failed are not-met. Keeps each remaining item as a new open expectation. Include references and the runtimes that did the work. Record findings and lessons separately with record_material, using the returned outcome Turn as basis.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "expectation": {
+      "type": "string"
+     },
+     "outcome": {
+      "type": "string"
+     },
+     "result": {
+      "type": "string",
+      "enum": [
+       "done",
+       "partial",
+       "abandoned",
+       "blocked",
+       "failed"
+      ]
+     },
+     "references": {
+      "type": "array",
+      "items": {}
+     },
+     "runtimes": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "approval": {
+      "oneOf": [
+       {
+        "type": "object",
+        "properties": {
+         "mode": {
+          "const": "existing"
+         },
+         "form": {
+          "type": "string"
+         },
+         "questions": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "items": {
+           "type": "string"
+          }
+         }
+        },
+        "required": [
+         "mode",
+         "form",
+         "questions"
+        ],
+        "additionalProperties": false
+       },
+       {
+        "type": "object",
+        "properties": {
+         "mode": {
+          "const": "create"
+         },
+         "because": {
+          "type": "string"
+         },
+         "questions": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "items": {
+           "type": "object",
+           "properties": {
+            "question": {
+             "type": "string",
+             "minLength": 1,
+             "maxLength": 1000
+            },
+            "because": {
+             "type": "string",
+             "minLength": 1,
+             "maxLength": 2000
+            },
+            "options": {
+             "type": "array",
+             "minItems": 2,
+             "items": {
+              "type": "object",
+              "properties": {
+               "label": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+               },
+               "consequence": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000
+               }
+              },
+              "required": [
+               "label",
+               "consequence"
+              ]
+             }
+            },
+            "presentation": {
+             "type": "object",
+             "description": "Version 1 author-supplied decision presentation; confers no authority.",
+             "properties": {
+              "version": {
+               "type": "integer",
+               "enum": [
+                1
+               ]
+              },
+              "type": {
+               "type": "string",
+               "enum": [
+                "artifact_approval",
+                "action_approval",
+                "choice",
+                "free_response"
+               ]
+              },
+              "scope": {
+               "type": "string",
+               "minLength": 1,
+               "maxLength": 2000
+              },
+              "stages": {
+               "type": "array",
+               "items": {
+                "type": "string",
+                "enum": [
+                 "design",
+                 "implementation",
+                 "integration",
+                 "deployment",
+                 "other"
+                ]
+               }
+              },
+              "primary": {
+               "anyOf": [
+                {
+                 "oneOf": [
+                  {
+                   "type": "object",
+                   "properties": {
+                    "kind": {
+                     "const": "record"
+                    },
+                    "id": {
+                     "type": "string",
+                     "pattern": "^(ent|opr|adm)-[0-9a-fA-F]+$"
+                    },
+                    "label": {
+                     "type": "string",
+                     "minLength": 1,
+                     "maxLength": 160
+                    }
+                   },
+                   "required": [
+                    "kind",
+                    "id",
+                    "label"
+                   ],
+                   "additionalProperties": false
+                  },
+                  {
+                   "type": "object",
+                   "properties": {
+                    "kind": {
+                     "const": "commit"
+                    },
+                    "repository": {
+                     "type": "string"
+                    },
+                    "sha": {
+                     "type": "string",
+                     "pattern": "^[0-9a-fA-F]{40}$"
+                    },
+                    "label": {
+                     "type": "string",
+                     "minLength": 1,
+                     "maxLength": 160
+                    }
+                   },
+                   "required": [
+                    "kind",
+                    "repository",
+                    "sha",
+                    "label"
+                   ],
+                   "additionalProperties": false
+                  },
+                  {
+                   "type": "object",
+                   "properties": {
+                    "kind": {
+                     "const": "url"
+                    },
+                    "url": {
+                     "type": "string",
+                     "pattern": "^https?://"
+                    },
+                    "label": {
+                     "type": "string",
+                     "minLength": 1,
+                     "maxLength": 160
+                    }
+                   },
+                   "required": [
+                    "kind",
+                    "url",
+                    "label"
+                   ],
+                   "additionalProperties": false
+                  }
+                 ]
+                },
+                {
+                 "type": "null"
+                }
+               ]
+              },
+              "primary_reason": {
+               "type": "string",
+               "maxLength": 2000
+              },
+              "supporting": {
+               "type": "array",
+               "maxItems": 24,
+               "items": {
+                "oneOf": [
+                 {
+                  "type": "object",
+                  "properties": {
+                   "kind": {
+                    "const": "record"
+                   },
+                   "id": {
+                    "type": "string",
+                    "pattern": "^(ent|opr|adm)-[0-9a-fA-F]+$"
+                   },
+                   "label": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 160
+                   }
+                  },
+                  "required": [
+                   "kind",
+                   "id",
+                   "label"
+                  ],
+                  "additionalProperties": false
+                 },
+                 {
+                  "type": "object",
+                  "properties": {
+                   "kind": {
+                    "const": "commit"
+                   },
+                   "repository": {
+                    "type": "string"
+                   },
+                   "sha": {
+                    "type": "string",
+                    "pattern": "^[0-9a-fA-F]{40}$"
+                   },
+                   "label": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 160
+                   }
+                  },
+                  "required": [
+                   "kind",
+                   "repository",
+                   "sha",
+                   "label"
+                  ],
+                  "additionalProperties": false
+                 },
+                 {
+                  "type": "object",
+                  "properties": {
+                   "kind": {
+                    "const": "url"
+                   },
+                   "url": {
+                    "type": "string",
+                    "pattern": "^https?://"
+                   },
+                   "label": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 160
+                   }
+                  },
+                  "required": [
+                   "kind",
+                   "url",
+                   "label"
+                  ],
+                  "additionalProperties": false
+                 }
+                ]
+               }
+              },
+              "applies_when": {
+               "type": "string",
+               "maxLength": 1000
+              },
+              "steps": {
+               "type": "array",
+               "minItems": 1,
+               "maxItems": 20,
+               "description": "Optional. What the owner must do, in order, each step written out with the exact values, names, addresses and commands it needs -- never only a link to where they are.",
+               "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 600
+               }
+              }
+             },
+             "required": [
+              "version",
+              "type",
+              "scope",
+              "stages",
+              "primary"
+             ],
+             "additionalProperties": false
+            }
+           },
+           "required": [
+            "question",
+            "presentation"
+           ]
+          }
+         }
+        },
+        "required": [
+         "mode",
+         "questions"
+        ],
+        "additionalProperties": false
+       }
+      ]
+     },
+     "owner_wait": {
+      "type": "string",
+      "description": "Name the future owner action you wait for; no automatic resumption"
+     },
+     "remaining": {
+      "type": "array",
+      "items": {}
+     },
+     "op_key": {
+      "type": "string",
+      "description": "a key you generate once per write (a uuid); sending the same write again with it returns the first answer and does nothing twice"
+     },
+     "authorized_by": {
+      "type": "object",
+      "description": "hand-started session only: who authorized this write, apart from you who executed it",
+      "properties": {
+       "source": {
+        "type": "string",
+        "enum": [
+         "owner-in-chat",
+         "request",
+         "none"
+        ]
+       },
+       "note": {
+        "type": "string"
+       },
+       "request": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "source"
+      ]
+     }
+    },
+    "required": [
+     "expectation",
+     "outcome",
+     "result"
+    ]
+   }
+  },
+  {
+   "name": "request_decision",
+   "description": "New ordinary asks require question, because (or form-level because), consequences for every choice, and presentation version 1 with type, scope, stages and explicit primary reference or null with primary_reason. Artifact approvals identify the exact record or full commit/repository; free_response omits options. The question must be answerable from its own text: the steps, values and commands the owner needs go in the question or presentation.steps, not only behind a link or an id. Generic approvals and incomplete batches are refused before writing. Presentation grants no authority. Say that a decision belongs to the owner. Records it as something OWED BY THEM, so it appears as needing them rather than sitting in prose. You cannot choose who it goes to -- it goes to the owner, with who requested this work recorded beside it. FIRST CHECK WHETHER IT IS ALREADY SETTLED: the governing rules you were given, the owner decisions your orientation lists, and what the owner already required or decided, found with `find` and read with `resolve`. Where the answer is settled there, or the choice is reversible and within the work you were asked to do, it is yours: make it, act on it and say in your report what you chose and why. Ask only what is genuinely the owner's: something irreversible or outward-facing, spending, a change of scope, established requirements that conflict, or anything only the owner can authorise; and never a question already open for them. Ask every such choice through this tool: never write it in your reply as a list of options or a checklist to pick from. Put all of a run's decisions in ONE call with `questions`; a later call in the same run, with no `on`, adds its questions to that same form. They become one decision form on one post, and each question is answered on its own. `on` is the post (ent-...) the form belongs to; leave it out and the form goes on your answer post when that is written, and until then it is shown only in the owner's Needs You. Work that waits on the form resumes by itself, once, when its last question is answered or withdrawn.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "questions": {
+      "type": "array",
+      "description": "Several decisions at once, each with its own options; the owner can always answer any of them in their own words.",
+      "minItems": 1,
+      "maxItems": 20,
+      "items": {
+       "type": "object",
+       "properties": {
+        "question": {
+         "type": "string",
+         "minLength": 1,
+         "maxLength": 1000
+        },
+        "because": {
+         "type": "string",
+         "minLength": 1,
+         "maxLength": 2000
+        },
+        "options": {
+         "type": "array",
+         "minItems": 2,
+         "items": {
+          "type": "object",
+          "properties": {
+           "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+           },
+           "consequence": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000
+           }
+          },
+          "required": [
+           "label",
+           "consequence"
+          ]
+         }
+        },
+        "presentation": {
+         "type": "object",
+         "description": "Version 1 author-supplied decision presentation; confers no authority.",
+         "properties": {
+          "version": {
+           "type": "integer",
+           "enum": [
+            1
+           ]
+          },
+          "type": {
+           "type": "string",
+           "enum": [
+            "artifact_approval",
+            "action_approval",
+            "choice",
+            "free_response"
+           ]
+          },
+          "scope": {
+           "type": "string",
+           "minLength": 1,
+           "maxLength": 2000
+          },
+          "stages": {
+           "type": "array",
+           "items": {
+            "type": "string",
+            "enum": [
+             "design",
+             "implementation",
+             "integration",
+             "deployment",
+             "other"
+            ]
+           }
+          },
+          "primary": {
+           "anyOf": [
+            {
+             "oneOf": [
+              {
+               "type": "object",
+               "properties": {
+                "kind": {
+                 "const": "record"
+                },
+                "id": {
+                 "type": "string",
+                 "pattern": "^(ent|opr|adm)-[0-9a-fA-F]+$"
+                },
+                "label": {
+                 "type": "string",
+                 "minLength": 1,
+                 "maxLength": 160
+                }
+               },
+               "required": [
+                "kind",
+                "id",
+                "label"
+               ],
+               "additionalProperties": false
+              },
+              {
+               "type": "object",
+               "properties": {
+                "kind": {
+                 "const": "commit"
+                },
+                "repository": {
+                 "type": "string"
+                },
+                "sha": {
+                 "type": "string",
+                 "pattern": "^[0-9a-fA-F]{40}$"
+                },
+                "label": {
+                 "type": "string",
+                 "minLength": 1,
+                 "maxLength": 160
+                }
+               },
+               "required": [
+                "kind",
+                "repository",
+                "sha",
+                "label"
+               ],
+               "additionalProperties": false
+              },
+              {
+               "type": "object",
+               "properties": {
+                "kind": {
+                 "const": "url"
+                },
+                "url": {
+                 "type": "string",
+                 "pattern": "^https?://"
+                },
+                "label": {
+                 "type": "string",
+                 "minLength": 1,
+                 "maxLength": 160
+                }
+               },
+               "required": [
+                "kind",
+                "url",
+                "label"
+               ],
+               "additionalProperties": false
+              }
+             ]
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "primary_reason": {
+           "type": "string",
+           "maxLength": 2000
+          },
+          "supporting": {
+           "type": "array",
+           "maxItems": 24,
+           "items": {
+            "oneOf": [
+             {
+              "type": "object",
+              "properties": {
+               "kind": {
+                "const": "record"
+               },
+               "id": {
+                "type": "string",
+                "pattern": "^(ent|opr|adm)-[0-9a-fA-F]+$"
+               },
+               "label": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 160
+               }
+              },
+              "required": [
+               "kind",
+               "id",
+               "label"
+              ],
+              "additionalProperties": false
+             },
+             {
+              "type": "object",
+              "properties": {
+               "kind": {
+                "const": "commit"
+               },
+               "repository": {
+                "type": "string"
+               },
+               "sha": {
+                "type": "string",
+                "pattern": "^[0-9a-fA-F]{40}$"
+               },
+               "label": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 160
+               }
+              },
+              "required": [
+               "kind",
+               "repository",
+               "sha",
+               "label"
+              ],
+              "additionalProperties": false
+             },
+             {
+              "type": "object",
+              "properties": {
+               "kind": {
+                "const": "url"
+               },
+               "url": {
+                "type": "string",
+                "pattern": "^https?://"
+               },
+               "label": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 160
+               }
+              },
+              "required": [
+               "kind",
+               "url",
+               "label"
+              ],
+              "additionalProperties": false
+             }
+            ]
+           }
+          },
+          "applies_when": {
+           "type": "string",
+           "maxLength": 1000
+          },
+          "steps": {
+           "type": "array",
+           "minItems": 1,
+           "maxItems": 20,
+           "description": "Optional. What the owner must do, in order, each step written out with the exact values, names, addresses and commands it needs -- never only a link to where they are.",
+           "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 600
+           }
+          }
+         },
+         "required": [
+          "version",
+          "type",
+          "scope",
+          "stages",
+          "primary"
+         ],
+         "additionalProperties": false
+        }
+       },
+       "required": [
+        "question",
+        "presentation"
+       ]
+      }
+     },
+     "on": {
+      "type": "string",
+      "description": "the post (ent-...) the decision form belongs to; default: your answer post"
+     },
+     "question": {
+      "type": "string",
+      "description": "one decision, the same as one entry in `questions`"
+     },
+     "because": {
+      "type": "string"
+     },
+     "options": {
+      "type": "array",
+      "description": "Optional. Only for a decision whose answer is one of a few alternatives you can state; each is shown to the owner as a choice with its consequence, and the owner can always answer in their own words instead. Leave it out when the answer is a value, a description, or anything else only the owner can supply. Never use it to ask whether to establish, amend or reject material: establishing is the owner's own act on the material itself, not a decision you request.",
+      "items": {
+       "type": "object",
+       "properties": {
+        "label": {
+         "type": "string"
+        },
+        "consequence": {
+         "type": "string",
+         "description": "what choosing this leads to"
+        }
+       },
+       "required": [
+        "label",
+        "consequence"
+       ]
+      }
+     },
+     "presentation": {
+      "type": "object",
+      "description": "Version 1 author-supplied decision presentation; confers no authority.",
+      "properties": {
+       "version": {
+        "type": "integer",
+        "enum": [
+         1
+        ]
+       },
+       "type": {
+        "type": "string",
+        "enum": [
+         "artifact_approval",
+         "action_approval",
+         "choice",
+         "free_response"
+        ]
+       },
+       "scope": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 2000
+       },
+       "stages": {
+        "type": "array",
+        "items": {
+         "type": "string",
+         "enum": [
+          "design",
+          "implementation",
+          "integration",
+          "deployment",
+          "other"
+         ]
+        }
+       },
+       "primary": {
+        "anyOf": [
+         {
+          "oneOf": [
+           {
+            "type": "object",
+            "properties": {
+             "kind": {
+              "const": "record"
+             },
+             "id": {
+              "type": "string",
+              "pattern": "^(ent|opr|adm)-[0-9a-fA-F]+$"
+             },
+             "label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160
+             }
+            },
+            "required": [
+             "kind",
+             "id",
+             "label"
+            ],
+            "additionalProperties": false
+           },
+           {
+            "type": "object",
+            "properties": {
+             "kind": {
+              "const": "commit"
+             },
+             "repository": {
+              "type": "string"
+             },
+             "sha": {
+              "type": "string",
+              "pattern": "^[0-9a-fA-F]{40}$"
+             },
+             "label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160
+             }
+            },
+            "required": [
+             "kind",
+             "repository",
+             "sha",
+             "label"
+            ],
+            "additionalProperties": false
+           },
+           {
+            "type": "object",
+            "properties": {
+             "kind": {
+              "const": "url"
+             },
+             "url": {
+              "type": "string",
+              "pattern": "^https?://"
+             },
+             "label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160
+             }
+            },
+            "required": [
+             "kind",
+             "url",
+             "label"
+            ],
+            "additionalProperties": false
+           }
+          ]
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "primary_reason": {
+        "type": "string",
+        "maxLength": 2000
+       },
+       "supporting": {
+        "type": "array",
+        "maxItems": 24,
+        "items": {
+         "oneOf": [
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "const": "record"
+            },
+            "id": {
+             "type": "string",
+             "pattern": "^(ent|opr|adm)-[0-9a-fA-F]+$"
+            },
+            "label": {
+             "type": "string",
+             "minLength": 1,
+             "maxLength": 160
+            }
+           },
+           "required": [
+            "kind",
+            "id",
+            "label"
+           ],
+           "additionalProperties": false
+          },
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "const": "commit"
+            },
+            "repository": {
+             "type": "string"
+            },
+            "sha": {
+             "type": "string",
+             "pattern": "^[0-9a-fA-F]{40}$"
+            },
+            "label": {
+             "type": "string",
+             "minLength": 1,
+             "maxLength": 160
+            }
+           },
+           "required": [
+            "kind",
+            "repository",
+            "sha",
+            "label"
+           ],
+           "additionalProperties": false
+          },
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "const": "url"
+            },
+            "url": {
+             "type": "string",
+             "pattern": "^https?://"
+            },
+            "label": {
+             "type": "string",
+             "minLength": 1,
+             "maxLength": 160
+            }
+           },
+           "required": [
+            "kind",
+            "url",
+            "label"
+           ],
+           "additionalProperties": false
+          }
+         ]
+        }
+       },
+       "applies_when": {
+        "type": "string",
+        "maxLength": 1000
+       },
+       "steps": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 20,
+        "description": "Optional. What the owner must do, in order, each step written out with the exact values, names, addresses and commands it needs -- never only a link to where they are.",
+        "items": {
+         "type": "string",
+         "minLength": 1,
+         "maxLength": 600
+        }
+       }
+      },
+      "required": [
+       "version",
+       "type",
+       "scope",
+       "stages",
+       "primary"
+      ],
+      "additionalProperties": false
+     },
+     "op_key": {
+      "type": "string",
+      "description": "a key you generate once per write (a uuid); sending the same write again with it returns the first answer and does nothing twice"
+     },
+     "authorized_by": {
+      "type": "object",
+      "description": "hand-started session only: who authorized this write, apart from you who executed it",
+      "properties": {
+       "source": {
+        "type": "string",
+        "enum": [
+         "owner-in-chat",
+         "request",
+         "none"
+        ]
+       },
+       "note": {
+        "type": "string"
+       },
+       "request": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "source"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "name": "request_input",
+   "description": "Say that the work you are carrying cannot go on until the owner has filled in a form, checklist, editable table or pad and marked it ready (Done). Name the block by the post it is in and its name=, or by its response set. It is owed BY THE OWNER, as a decision is. Mentis resumes this work by itself, once, when the owner marks it ready, and hands you the exact answers they marked; a reply in the Conversation does not count. Then end your run: say where things stand, without claiming the work met.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "post": {
+      "type": "string",
+      "description": "the post (ent-...) the block is in"
+     },
+     "block": {
+      "type": "string",
+      "description": "the block's name="
+     },
+     "part": {
+      "type": "integer",
+      "description": "which text part of the post; default 0"
+     },
+     "set": {
+      "type": "string",
+      "description": "or the response set (ent-...) instead of post and block"
+     },
+     "because": {
+      "type": "string",
+      "description": "why this work needs it"
+     },
+     "op_key": {
+      "type": "string",
+      "description": "a key you generate once per write (a uuid); sending the same write again with it returns the first answer and does nothing twice"
+     },
+     "authorized_by": {
+      "type": "object",
+      "description": "hand-started session only: who authorized this write, apart from you who executed it",
+      "properties": {
+       "source": {
+        "type": "string",
+        "enum": [
+         "owner-in-chat",
+         "request",
+         "none"
+        ]
+       },
+       "note": {
+        "type": "string"
+       },
+       "request": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "source"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "name": "timer",
+   "description": "Read a ```timer``` block in a post, read the time spent on a Topic, Conversation or post, or start or stop a timer. Without `action` it reads the owner's timer (or `holder`'s): its runs, today and total in seconds, the box phase, and the 2-hour check-in. With `about` (an ent- id) and no post, it reads the time spent on that: one person's runs (the owner's, or `holder`'s) across every timer whose post names it in about=; read only. With `action` (start, stop, continue, box-end, break-end) it marks the OWNER's timer under your name -- and ONLY when the request this run carries is the owner's, still open, and names THIS timer exactly as ent-<post>#<name>. You do not name the request: it is this run's own, and the authority ends with this run. A bare word, or another post's timer of the same name, never counts. Never start or stop a timer on your own initiative. A stop may give `at` (ISO-8601 UTC), when the run really ended; to correct a stop, name it in `replaces`.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "post": {
+      "type": "string",
+      "description": "the post (ent-...) the timer is in"
+     },
+     "block": {
+      "type": "string",
+      "description": "the timer's name="
+     },
+     "part": {
+      "type": "integer",
+      "description": "which text part; default 0"
+     },
+     "action": {
+      "type": "string",
+      "enum": [
+       "start",
+       "stop",
+       "continue",
+       "box-end",
+       "break-end"
+      ],
+      "description": "leave out to read"
+     },
+     "about": {
+      "type": "string",
+      "description": "reading only, without post: the Topic, Conversation or post (ent-...) to add up time spent on"
+     },
+     "at": {
+      "type": "string",
+      "description": "a stop only: when the run ended"
+     },
+     "run": {
+      "type": "string",
+      "description": "a stop only: the run's start mark, when it is not the run going now"
+     },
+     "replaces": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "a stop only: the stop(s) it corrects"
+     },
+     "reason": {
+      "type": "string"
+     },
+     "holder": {
+      "type": "string",
+      "description": "reading only: whose ledger"
+     },
+     "tz": {
+      "type": "string",
+      "description": "reading only: the IANA time zone for 'today', e.g. Europe/London"
+     },
+     "utc_offset": {
+      "type": "integer",
+      "description": "reading only: minutes east of UTC for 'today', when no tz is given"
+     },
+     "op": {
+      "type": "string",
+      "description": "a retry key: the same key is one occurrence"
+     },
+     "op_key": {
+      "type": "string",
+      "description": "a key you generate once per write (a uuid); sending the same write again with it returns the first answer and does nothing twice"
+     },
+     "authorized_by": {
+      "type": "object",
+      "description": "hand-started session only: who authorized this write, apart from you who executed it",
+      "properties": {
+       "source": {
+        "type": "string",
+        "enum": [
+         "owner-in-chat",
+         "request",
+         "none"
+        ]
+       },
+       "note": {
+        "type": "string"
+       },
+       "request": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "source"
+      ]
+     }
+    },
+    "required": []
+   }
+  },
+  {
+   "name": "answer",
+   "description": "Fill in one field of a form, checklist, editable table or pad, under your own name. Name the block by its response set, or by the post it is in and its name= (its shared set is opened if none is). `field` is the field id `resolve` lists: a form field's id, a checklist item's text, `text` for a pad, a table cell's [row key, column]. `value` is true/false for a checkbox, a list of choices for a multi-choice, text for everything else. Put the answer you read as the field's current one in `replaces`; leave it out only for a field nobody has answered. Returns the field's new revision (`answer`). If somebody else changed the field after you read it, both answers are kept and you get `conflict` listing them: nothing is decided by the last save, so read the set again and answer naming both in `replaces`. A value the block's rules find wrong is kept with its `problems`. On a block in a post addressed to the owner you may not answer for them: there this records a PROPOSAL instead, pending until they confirm it, and it must quote the passage of their own words in the block it comes from -- `words` (their own-words entry) and `passage` {start, end, expected_excerpt}, as `resolve` on the response set lists them. With no own words of theirs there it is refused. Instead of a field's value you may propose a new table row (`row`, column -> text) or a new form field (`new_field` {id, kind, label?}): always a proposal, quoting the own words it comes from (the owner's on a form addressed to them, else somebody else's), never written into the post. A refusal writes nothing. Answering wakes nobody and marks nothing ready.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "set": {
+      "type": "string",
+      "description": "the response set (ent-...)"
+     },
+     "post": {
+      "type": "string",
+      "description": "or the post (ent-...) the block is in, with `block`"
+     },
+     "block": {
+      "type": "string",
+      "description": "the block's name="
+     },
+     "part": {
+      "type": "integer",
+      "description": "which text part of the post; default 0"
+     },
+     "field": {
+      "type": "string"
+     },
+     "value": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "string"
+       },
+       {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       }
+      ],
+      "description": "true/false, a list of choices, or text"
+     },
+     "replaces": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "the answer(s) you read as the field's current value"
+     },
+     "note": {
+      "type": "string",
+      "description": "optional, kept with the answer"
+     },
+     "words": {
+      "type": "string",
+      "description": "on a form addressed to the owner: their own-words entry (ent-...) your proposal quotes"
+     },
+     "passage": {
+      "type": "object",
+      "description": "on a form addressed to the owner: the passage of `words` quoted, in code points, with the exact text you read",
+      "properties": {
+       "start": {
+        "type": "integer"
+       },
+       "end": {
+        "type": "integer"
+       },
+       "expected_excerpt": {
+        "type": "string"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "codepoint",
+         "utf16"
+        ]
+       }
+      },
+      "required": [
+       "start",
+       "end",
+       "expected_excerpt"
+      ]
+     },
+     "row": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "string"
+      },
+      "description": "propose a new table row instead: column name -> text"
+     },
+     "new_field": {
+      "type": "object",
+      "description": "propose a new form field instead",
+      "properties": {
+       "id": {
+        "type": "string"
+       },
+       "kind": {
+        "type": "string"
+       },
+       "label": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "id",
+       "kind"
+      ]
+     },
+     "op": {
+      "type": "string",
+      "description": "an operation key: a retry with the same key returns the first outcome"
+     },
+     "op_key": {
+      "type": "string",
+      "description": "a key you generate once per write (a uuid); sending the same write again with it returns the first answer and does nothing twice"
+     },
+     "authorized_by": {
+      "type": "object",
+      "description": "hand-started session only: who authorized this write, apart from you who executed it",
+      "properties": {
+       "source": {
+        "type": "string",
+        "enum": [
+         "owner-in-chat",
+         "request",
+         "none"
+        ]
+       },
+       "note": {
+        "type": "string"
+       },
+       "request": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "source"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "name": "arm_detached",
+   "description": "Arm a detached helper on this request before ending your run. Record what, result location, your promise post, and pid if known. Give that helper its one-time report_token and the report_url returned: report_url is this server's own address, so do not work out another. Its verdict resumes this same request. The helper counts as continuing the request only until expires_at (at most 6 hours; ask for less with expires_in); unreported after that, the request is no longer continuing. Mentis never starts or monitors it.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "what": {
+      "type": "string"
+     },
+     "result_location": {
+      "type": "string"
+     },
+     "arming_post": {
+      "type": "string"
+     },
+     "pid": {
+      "type": "integer"
+     },
+     "expires_in": {
+      "type": "integer",
+      "description": "seconds until the helper no longer counts as continuing this request; at most and by default 21600 (6 h)"
+     },
+     "op_key": {
+      "type": "string",
+      "description": "a key you generate once per write (a uuid); sending the same write again with it returns the first answer and does nothing twice"
+     },
+     "authorized_by": {
+      "type": "object",
+      "description": "hand-started session only: who authorized this write, apart from you who executed it",
+      "properties": {
+       "source": {
+        "type": "string",
+        "enum": [
+         "owner-in-chat",
+         "request",
+         "none"
+        ]
+       },
+       "note": {
+        "type": "string"
+       },
+       "request": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "source"
+      ]
+     }
+    },
+    "required": [
+     "what",
+     "result_location",
+     "arming_post"
+    ]
+   }
+  },
+  {
+   "name": "await_work",
+   "description": "Say that the work you are carrying cannot go on until OTHER work already in Mentis is finished -- a request somebody else carries, that you did not delegate. Give its expectation reference. Mentis resumes this work by itself when that work's carrier claims it met, or when it stops: its run ended with no run going or about to start and nothing it waits on. A run of it that merely pauses does not count. Work that has already stopped is refused: read what it left instead. You can read what the awaited work returns in this Conversation, unless it is restricted. Then end your run: say where things stand with respond, without fulfils. Work Mentis does not hold cannot be waited on this way; for a decision, use request_decision; for work you hand out, delegate with return_to_me.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "expectation": {
+      "type": "string",
+      "description": "the awaited request's expectation reference (opr-...)"
+     },
+     "because": {
+      "type": "string",
+      "description": "why this work needs it finished first"
+     },
+     "op_key": {
+      "type": "string",
+      "description": "a key you generate once per write (a uuid); sending the same write again with it returns the first answer and does nothing twice"
+     },
+     "authorized_by": {
+      "type": "object",
+      "description": "hand-started session only: who authorized this write, apart from you who executed it",
+      "properties": {
+       "source": {
+        "type": "string",
+        "enum": [
+         "owner-in-chat",
+         "request",
+         "none"
+        ]
+       },
+       "note": {
+        "type": "string"
+       },
+       "request": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "source"
+      ]
+     }
+    },
+    "required": [
+     "expectation"
+    ]
+   }
+  },
+  {
+   "name": "record_discovered_work",
+   "description": "Record a piece of work you found that is real but is not the work you are carrying, so it is kept without being pursued. It becomes a Turn here and something owed that NOBODY is assigned to: it dispatches nobody, asks nothing of the owner and grants nothing. Work under a request whose owner gave follow-up permission covering it can pick it up later with delegate(expectation=<its reference>) without asking again; the answer says whether that holds. Otherwise it waits, and the owner is asked about it once the work it was found under is finished.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "work": {
+      "type": "string",
+      "description": "what the work is"
+     },
+     "under": {
+      "type": "string",
+      "description": "for a hand-started session, the request that carries this finding"
+     },
+     "because": {
+      "type": "string",
+      "description": "why it is real, and why it is not yours now"
+     },
+     "regarding": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "earlier work this concerns: expectation, outcome claim or Turn ids (neutral link)"
+     },
+     "op_key": {
+      "type": "string",
+      "description": "a key you generate once per write (a uuid); sending the same write again with it returns the first answer and does nothing twice"
+     },
+     "authorized_by": {
+      "type": "object",
+      "description": "hand-started session only: who authorized this write, apart from you who executed it",
+      "properties": {
+       "source": {
+        "type": "string",
+        "enum": [
+         "owner-in-chat",
+         "request",
+         "none"
+        ]
+       },
+       "note": {
+        "type": "string"
+       },
+       "request": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "source"
+      ]
+     }
+    },
+    "required": [
+     "work"
+    ]
+   }
+  },
+  {
+   "name": "change_workflow",
+   "description": "Change the Workflow that governs a request you carry, when what the work turned out to be no longer fits it (a bug that is a gap in the requirements, research the owner approved building). Say why in `because` and cite what it rests on in `evidence` (ent-/opr- references: a finding, a result, a decision). The next run of the request is given the new Workflow; the old one and this change stay in the record. It changes the Workflow only: it grants nothing and authorises no further work, so the request's authority, consent and Task Gravity stay as they were. A dispatched run may use it only on the request it carries and only with organising authority (coordinate). The evidence must include something learned since the request was asked, not only the request itself. A change outside the request's scope (a Workflow written for other projects than its repository) is refused -- ask the owner with request_decision instead, as you should whenever the new Workflow would do more than the owner asked for (research the owner has not approved building).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "workflow": {
+      "type": "string",
+      "description": "the standing Workflow to change to: its id or exact name"
+     },
+     "because": {
+      "type": "string",
+      "description": "why the work needs this Workflow now"
+     },
+     "evidence": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "ent-/opr- references the change rests on; at least one"
+     },
+     "expectation": {
+      "type": "string",
+      "description": "the request; defaults to the one this run carries (a hand-started session names one it recorded)"
+     },
+     "op_key": {
+      "type": "string",
+      "description": "a key you generate once per write (a uuid); sending the same write again with it returns the first answer and does nothing twice"
+     },
+     "authorized_by": {
+      "type": "object",
+      "description": "hand-started session only: who authorized this write, apart from you who executed it",
+      "properties": {
+       "source": {
+        "type": "string",
+        "enum": [
+         "owner-in-chat",
+         "request",
+         "none"
+        ]
+       },
+       "note": {
+        "type": "string"
+       },
+       "request": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "source"
+      ]
+     },
+     "under": {
+      "type": "string",
+      "description": "hand-started session: the request it recorded (record_request) that this coordinates under; required for a session"
+     }
+    },
+    "required": [
+     "workflow",
+     "because",
+     "evidence"
+    ]
+   }
+  },
+  {
+   "name": "propose_suitability",
+   "description": "Propose model suitability with a basis and existing evidence ids. Only the owner can establish it; this never changes standing.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "pattern": {
+      "type": "string",
+      "minLength": 1
+     },
+     "runtimes": {
+      "type": [
+       "array",
+       "null"
+      ],
+      "items": {
+       "type": "string"
+      }
+     },
+     "reasoning_max": {
+      "type": "string",
+      "enum": [
+       "light",
+       "substantial",
+       "deep"
+      ]
+     },
+     "open": {
+      "type": "boolean"
+     },
+     "insufficient": {
+      "type": "boolean"
+     },
+     "basis": {
+      "type": "string"
+     },
+     "evidence": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "supersedes": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "op_key": {
+      "type": "string",
+      "description": "a key you generate once per write (a uuid); sending the same write again with it returns the first answer and does nothing twice"
+     },
+     "authorized_by": {
+      "type": "object",
+      "description": "hand-started session only: who authorized this write, apart from you who executed it",
+      "properties": {
+       "source": {
+        "type": "string",
+        "enum": [
+         "owner-in-chat",
+         "request",
+         "none"
+        ]
+       },
+       "note": {
+        "type": "string"
+       },
+       "request": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "source"
+      ]
+     }
+    },
+    "required": [
+     "pattern",
+     "reasoning_max",
+     "open",
+     "basis",
+     "evidence"
+    ]
+   }
+  },
+  {
+   "name": "record_verdict",
+   "description": "Record the verdict of the review you are carrying: `pass`, `block` (it must not go in as it is), or `incomplete` (you could not finish judging it). When it is incomplete because this runtime cannot do something the review needs -- build the UI, drive a browser -- name those capabilities in `lacks` (build_ui, drive_browser, ...), so whoever carries the work on can send it where they are. `commit` is the commit you judged. Say what you found in your reply as well; this records the outcome, not the review.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "verdict": {
+      "type": "string",
+      "enum": [
+       "pass",
+       "block",
+       "incomplete"
+      ]
+     },
+     "commit": {
+      "type": "string",
+      "description": "the commit reviewed"
+     },
+     "lacks": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "declared capabilities this run lacked, for an incomplete verdict"
+     },
+     "summary": {
+      "type": "string"
+     },
+     "op_key": {
+      "type": "string",
+      "description": "a key you generate once per write (a uuid); sending the same write again with it returns the first answer and does nothing twice"
+     },
+     "authorized_by": {
+      "type": "object",
+      "description": "hand-started session only: who authorized this write, apart from you who executed it",
+      "properties": {
+       "source": {
+        "type": "string",
+        "enum": [
+         "owner-in-chat",
+         "request",
+         "none"
+        ]
+       },
+       "note": {
+        "type": "string"
+       },
+       "request": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "source"
+      ]
+     }
+    },
+    "required": [
+     "verdict",
+     "summary"
+    ]
+   }
+  },
+  {
+   "name": "return_artifact",
+   "description": "Hand a file you made back to Mentis, so Mentis holds its bytes. A path in your reply is NOT a return: nobody else can open it, and it disappears with your workspace. Give the path of ONE regular file inside your working directory; it is read once, now, hashed, and sent. Mentis never reads that path again. `media_type` is your claim; Mentis decides what it serves it as. Returns an artifact reference -- refer to the file by that.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string"
+     },
+     "media_type": {
+      "type": "string"
+     },
+     "because": {
+      "type": "string"
+     },
+     "op_key": {
+      "type": "string",
+      "description": "a key you generate once per write (a uuid); sending the same write again with it returns the first answer and does nothing twice"
+     },
+     "authorized_by": {
+      "type": "object",
+      "description": "hand-started session only: who authorized this write, apart from you who executed it",
+      "properties": {
+       "source": {
+        "type": "string",
+        "enum": [
+         "owner-in-chat",
+         "request",
+         "none"
+        ]
+       },
+       "note": {
+        "type": "string"
+       },
+       "request": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "source"
+      ]
+     }
+    },
+    "required": [
+     "path"
+    ]
+   }
+  },
+  {
+   "name": "workspace_objects",
+   "description": "The curated references of the workspace your work was routed from: only where the request you carry, or one it descends from, was started there. Naming a workspace gives nothing, and neither does being in its Conversation. Each object is a reference somebody chose, marked curated: it is not resolved, no bytes come back, and curated is not standing, so read what it refers to before relying on it. A reference outside your reach comes back withheld with a reason and no ref, and `withheld` counts them. Where the request selected objects (`selection` is explicit) you are answered those and no others, in the order selected, and one since taken out of the workspace comes back missing, with no ref, and `missing` counts them. `state` says whether the workspace is held, deleted, missing or unreadable. Layout, theme and arrangements are not in it.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "workspace": {
+      "type": "string",
+      "description": "its wsp- id"
+     }
+    },
+    "required": [
+     "workspace"
+    ]
+   }
+  },
+  {
+   "name": "read_artifact",
+   "description": "Get the bytes of an artifact Mentis holds, by its reference (adm-...): one you were offered (what your request was made with or referenced, what earlier runs of this work returned, what work you delegated and waited on returned, what work you declared with await_work returned in this Conversation unless it is restricted), or -- when a person asked for your work -- one held in that Conversation: posted in its Turns or returned there by other agents, unless that work was restricted. Work delegated to you reaches only what it was handed unless its delegation widened it. A Quick Ask, which carries no request, reaches any artifact Mentis holds unless restricted work returned it, and its reads are not recorded. An acquired IMAGE from a Bulk Source collection (an adm- that `sources` lists) is reachable wherever read_source is, and comes back with its collection and key to cite it by; write its adm- reference in what you post and the owner sees the image there. Any other acquired file is read with read_source. Images over 5 MB are refused, with their size. Anything else is refused, with the reason. Find references with resolve on the Turns. The bytes are written into your working directory under .mentis-artifacts/ and the path is returned; an image is also shown to you, and text is included in the answer. The name is metadata; the digest is the identity.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "ref": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "ref"
+    ]
+   }
+  },
+  {
+   "name": "open_topic",
+   "description": "Open a Topic in the Conversation you are working in, for work substantial enough to deserve its own strand. A Topic organises; it does not move anything and is not a boundary.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "about": {
+      "type": "string"
+     },
+     "conversation": {
+      "type": "string"
+     },
+     "op_key": {
+      "type": "string",
+      "description": "a key you generate once per write (a uuid); sending the same write again with it returns the first answer and does nothing twice"
+     },
+     "authorized_by": {
+      "type": "object",
+      "description": "hand-started session only: who authorized this write, apart from you who executed it",
+      "properties": {
+       "source": {
+        "type": "string",
+        "enum": [
+         "owner-in-chat",
+         "request",
+         "none"
+        ]
+       },
+       "note": {
+        "type": "string"
+       },
+       "request": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "source"
+      ]
+     }
+    },
+    "required": [
+     "name"
+    ]
+   }
+  },
+  {
+   "name": "open_conversation",
+   "description": "Open a new Conversation, for work that is genuinely separate from this one. It stays causally connected to the request that led to it. Prefer a Topic, or staying here, unless the work is separable.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "about": {
+      "type": "string"
+     },
+     "op_key": {
+      "type": "string",
+      "description": "a key you generate once per write (a uuid); sending the same write again with it returns the first answer and does nothing twice"
+     },
+     "authorized_by": {
+      "type": "object",
+      "description": "hand-started session only: who authorized this write, apart from you who executed it",
+      "properties": {
+       "source": {
+        "type": "string",
+        "enum": [
+         "owner-in-chat",
+         "request",
+         "none"
+        ]
+       },
+       "note": {
+        "type": "string"
+       },
+       "request": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "source"
+      ]
+     }
+    },
+    "required": [
+     "name"
+    ]
+   }
+  },
+  {
+   "name": "summon_participant",
+   "description": "Find a durable Participant by alias, or deliberately create one for delegated work, and add them to a Conversation. The same alias always reaches the SAME Participant -- this never makes a second one -- so use it to reach somebody who already exists as well.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "alias": {
+      "type": "string"
+     },
+     "about": {
+      "type": "string"
+     },
+     "conversation": {
+      "type": "string"
+     },
+     "op_key": {
+      "type": "string",
+      "description": "a key you generate once per write (a uuid); sending the same write again with it returns the first answer and does nothing twice"
+     },
+     "authorized_by": {
+      "type": "object",
+      "description": "hand-started session only: who authorized this write, apart from you who executed it",
+      "properties": {
+       "source": {
+        "type": "string",
+        "enum": [
+         "owner-in-chat",
+         "request",
+         "none"
+        ]
+       },
+       "note": {
+        "type": "string"
+       },
+       "request": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "source"
+      ]
+     },
+     "under": {
+      "type": "string",
+      "description": "hand-started session: the request it recorded (record_request) that this coordinates under; required for a session"
+     }
+    },
+    "required": [
+     "alias"
+    ]
+   }
+  },
+  {
+   "name": "delegate",
+   "description": "Hand part of this work to a Participant, optionally wearing an ESTABLISHED Persona, and dispatch them. They author their own result; you must not present it as yours. This does NOT satisfy the request you are carrying -- it creates work under it. Set return_to_me when you need their result before you can answer; add resume_on_return when you can act on that result alone, so its return resumes you while the others still run. Several delegations may be outstanding at once and each returns independently. Those you delegate to may hand on work outside their own role the same way. This hands on the work YOU CARRY, with what that needs: who (brought into this Conversation if they are not here), runtime, model, effort, requires and a repository directory. Taking on work you do not carry -- `expectation`, picking up discovered work -- is coordinating, and needs your request to have been granted `coordinate`; without it, leave that work recorded for whoever coordinates. `activity` says which activity of a Workflow you were delivered this is, and the child receives that step's Persona and Disciplines (owner ruling 2026-10-29); a `persona` or `governed` you name still wins. It moves nothing and starts nothing.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "participant": {
+      "type": "string",
+      "description": "a Participant reference"
+     },
+     "work": {
+      "type": "string",
+      "description": "what this part of the work is. The posts it answers to are carried by reference (`references`, and the original request, which every delegated run is told), so they need not be copied into it"
+     },
+     "references": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Turns (ent-...) this work answers to besides the original request -- an amendment, a clarification, the rest of a request. The child's run is told them and reads each as its author wrote it; carried by every run of the child and of what it delegates. They grant nothing"
+     },
+     "under": {
+      "type": "string",
+      "description": "for a hand-started session, the request carrying a finding being picked up"
+     },
+     "persona": {
+      "type": "string",
+      "description": "an established Persona reference"
+     },
+     "governed": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "references to governed material this work is to be composed with. They are carried as references, not copied: what stands when the work runs is what reaches it, and material nobody established reaches nobody. Naming material here establishes nothing"
+     },
+     "activity": {
+      "type": "string",
+      "description": "which activity of a Workflow you were delivered this work is, as \"<workflow reference>#<key>\". Recorded on the delegation so progress can be read from the record. Delegated Builders and Reviewers receive their step's Persona and Disciplines (owner ruling 2026-10-29), at their current standing versions: without `persona`, the child wears the activity's Persona; without `governed`, it is given the activity's Disciplines; a `governed` list is joined by them; `governed: []` means none. It moves nothing and starts nothing"
+     },
+     "expects": {
+      "type": "string"
+     },
+     "because": {
+      "type": "string"
+     },
+     "conversation": {
+      "type": "string"
+     },
+     "topics": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "requires": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "declared capabilities this work genuinely needs; [] for none. Left out, a brief that mentions a UI build, Playwright, browser tests or the render check is taken to need build_ui and drive_browser; stated, the brief's wording is not read"
+     },
+     "return_to_me": {
+      "type": "boolean"
+     },
+     "execution_mode": {
+      "type": "string",
+      "enum": [
+       "sandboxed"
+      ],
+      "description": "the child's Execution Mode. A delegation may state only sandboxed (the runtime's own sandbox, which the runtime must support); absent, the child runs in its runtime's default. It never inherits yours: only the owner chooses wider execution"
+     },
+     "resume_on_return": {
+      "type": "boolean",
+      "description": "implies return_to_me. Its return resumes you on its own, while other work you delegated is still running; without it, you resume once everything you need back has returned"
+     },
+     "repository": {
+      "type": [
+       "boolean",
+       "string"
+      ],
+      "description": "the directory the child works in: an absolute path, or true for the one this work declared. Name the part's existing checkout for its corrections and continuations, so the same workspace and branch carry on. Mentis makes no worktree and commits nothing; Git is yours and the child's"
+     },
+     "review_of": {
+      "type": "string",
+      "description": "for a review: the request (this work, or work you delegated) it reviews. Without `repository` the review works where the reviewed work was done and reads the exact commit there; name a separate workspace with `repository` only when the review must build or test in isolation"
+     },
+     "artifacts": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "held artifact references (adm-...) to hand over with the work. Only ones you may read yourself"
+     },
+     "reach": {
+      "type": "string",
+      "enum": [
+       "work",
+       "conversation"
+      ],
+      "description": "what the child may read beyond what you hand it. `work` (the default): only that and its own lineage. `conversation`: also what is held in the Conversation, and only if your own work reaches it"
+     },
+     "restricted": {
+      "type": "boolean",
+      "description": "keep what the child returns to this work's lineage: nobody else reaches it through the Conversation"
+     },
+     "restricted_because": {
+      "type": "string"
+     },
+     "runtime": {
+      "type": "string",
+      "description": "only when the owner constrained which runtime runs this work"
+     },
+     "model": {
+      "type": "string",
+      "description": "only when the owner chose the model. It is a constraint: if nothing can run it, the work is refused, never moved to another model"
+     },
+     "effort": {
+      "type": "string",
+      "description": "only when the owner chose how much the model may reason, in the runtime's own effort words (e.g. `none`). A constraint like model: sent as asked, never substituted"
+     },
+     "constraint_basis": {
+      "type": "string",
+      "description": "the Turn of whoever asked for this work that decided the runtime. It cites the runtime only"
+     },
+     "constraint_bases": {
+      "type": "object",
+      "properties": {
+       "runtime": {
+        "type": "string"
+       },
+       "model": {
+        "type": "string"
+       },
+       "effort": {
+        "type": "string"
+       }
+      },
+      "additionalProperties": false,
+      "description": "per field you name: the Turn of whoever asked for this work that decided it. A field is recorded as the owner's only when its own basis is a Turn the owner wrote; a basis asked_by did not write is refused"
+     },
+     "solution": {
+      "type": "string",
+      "enum": [
+       "specified",
+       "open"
+      ],
+      "description": "IS THE ANSWER KNOWN? `specified`: what to do is already decided, however much of it there is. `open`: the answer is not known yet -- a design, an interaction, a diagnosis -- HOWEVER SMALL THE CHANGE. A small change whose answer is not known is open. Size and scope are not this. Picks a model only for what nobody named"
+     },
+     "reasoning": {
+      "type": "string",
+      "enum": [
+       "light",
+       "substantial",
+       "deep"
+      ],
+      "description": "how much thinking and planning the work demands -- NOT how big it is: `light` (mechanical), `substantial`, `deep` (judgement, design, hard debugging). A one-line fix can need deep reasoning; a large rename needs light"
+     },
+     "relation": {
+      "type": "string",
+      "enum": [
+       "new",
+       "continues",
+       "revises",
+       "implements",
+       "verifies"
+      ],
+      "description": "how this work relates to other work. `continues`/`revises` keep the solution and reasoning of what they continue (a lower stated value is raised, and you are told); `revises` of work that failed substantively (owner rejected, review blocked) must restate `solution` and `reasoning`. `implements` names the approved artifact or decision in relation_ref and takes its own requirements; `verifies` takes its own; `new` inherits nothing. Omitted: continuation is read from the record"
+     },
+     "relation_ref": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "what `relation` is about: the request, returned result or approved artifact/decision ids"
+     },
+     "exploratory": {
+      "type": "boolean",
+      "description": "bounded, checkable work a model whose suitability is not yet established may be tried on (never review, authority-sensitive, or deep work with an open solution). Needs `done_when`"
+     },
+     "done_when": {
+      "type": "string",
+      "description": "for exploratory work: what a reader can check to know it is done"
+     },
+     "difficulty": {
+      "type": "string",
+      "enum": [
+       "architecture",
+       "bounded",
+       "complex",
+       "debugging",
+       "mechanical",
+       "routine"
+      ],
+      "description": "LEGACY; prefer `solution` and `reasoning`. Read as: mechanical = specified/light; routine = specified/substantial; bounded = scope narrow, reasoning substantial, solution UNSTATED (narrow is not a known answer); complex, architecture, debugging = open/deep. It is not size: `bounded` work whose answer is not known is open, so say `solution: open` instead. Picks a model and effort only for what nobody named"
+     },
+     "scope": {
+      "type": "string",
+      "enum": [
+       "narrow",
+       "broad"
+      ],
+      "description": "INFORMATIONAL: how much of the system the work touches. Recorded, never used to pick a model: narrow scope is not low reasoning, and a narrow change can need deep reasoning on an open solution"
+     },
+     "advisory_tier": {
+      "type": "string",
+      "enum": [
+       "economy",
+       "coding",
+       "frontier"
+      ],
+      "description": "the tier you advise, a floor above difficulty, recorded as yours. Never binding: named fields stay as named, and review or authority-sensitive work is frontier regardless. Use it to escalate work that came back incomplete"
+     },
+     "authority_sensitive": {
+      "type": "boolean",
+      "description": "true when this work changes authority; it then needs frontier, high"
+     },
+     "expectation": {
+      "type": "string",
+      "description": "coordinating, so only with `coordinate`: an existing piece of DISCOVERED work nobody is assigned to. It is assigned to them as it is -- same identity, same discovery, same lineage -- instead of being written again"
+     },
+     "op_key": {
+      "type": "string",
+      "description": "a key you generate once per write (a uuid); sending the same write again with it returns the first answer and does nothing twice"
+     },
+     "authorized_by": {
+      "type": "object",
+      "description": "hand-started session only: who authorized this write, apart from you who executed it",
+      "properties": {
+       "source": {
+        "type": "string",
+        "enum": [
+         "owner-in-chat",
+         "request",
+         "none"
+        ]
+       },
+       "note": {
+        "type": "string"
+       },
+       "request": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "source"
+      ]
+     }
+    },
+    "required": [
+     "participant",
+     "work"
+    ]
+   }
+  },
+  {
+   "name": "propose_material",
+   "description": "Compatibility alias: record_material followed by request_adoption. Use record_material alone to record evidence without asking anyone. Only the owner adopts.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "kind": {
+      "type": "string"
+     },
+     "body": {
+      "type": "object",
+      "description": "The material payload: text (the principal statement), limits (optional context where this holds), falsifier (for hypothesis: what would prove it wrong), about (for rules/decisions), result and attempted (for outcome)."
+     },
+     "basis": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "outcome_of": {
+      "type": "string"
+     },
+     "in_context": {
+      "type": "string"
+     },
+     "regarding": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "earlier work this concerns: expectation, outcome claim or Turn ids (a neutral link)"
+     },
+     "because": {
+      "type": "string"
+     },
+     "op_key": {
+      "type": "string",
+      "description": "a key you generate once per write (a uuid); sending the same write again with it returns the first answer and does nothing twice"
+     },
+     "authorized_by": {
+      "type": "object",
+      "description": "hand-started session only: who authorized this write, apart from you who executed it",
+      "properties": {
+       "source": {
+        "type": "string",
+        "enum": [
+         "owner-in-chat",
+         "request",
+         "none"
+        ]
+       },
+       "note": {
+        "type": "string"
+       },
+       "request": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "source"
+      ]
+     }
+    },
+    "required": [
+     "kind",
+     "body"
+    ]
+   }
+  },
+  {
+   "name": "propose_revision",
+   "description": "Compatibility alias for request_adoption(of, body). Propose a better version of governing material YOU WERE GIVEN for this work, when doing the work showed what it should say. `of` is its reference, shown as `(reference: ent-...)` under it in your work; `body` is the whole new version in the fields its Kind declares. It is written as a CANDIDATE proposed to replace that material: the material goes on standing and governing exactly as before, and only the owner can establish your version. Refused for material you were not given. `supports_with` may add evidence written beside it -- e.g. {\"kind\": \"lesson\", \"body\": {...}} supporting the revision, or {\"kind\": \"outcome\", \"body\": {...}, \"relation\": \"outcome-of\"} recording what happened when the current version was tried -- each also a candidate.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "of": {
+      "type": "string",
+      "description": "the delivered material (ent-...)"
+     },
+     "body": {
+      "type": "object",
+      "description": "the whole proposed version"
+     },
+     "because": {
+      "type": "string",
+      "description": "what the work showed"
+     },
+     "supports_with": {
+      "type": "array",
+      "items": {
+       "type": "object"
+      },
+      "description": "optional evidence: {kind, body, relation?} with relation `supports` (the default: it supports the proposed version) or `outcome-of` (an outcome of the material as it stands)"
+     },
+     "op_key": {
+      "type": "string",
+      "description": "a key you generate once per write (a uuid); sending the same write again with it returns the first answer and does nothing twice"
+     },
+     "authorized_by": {
+      "type": "object",
+      "description": "hand-started session only: who authorized this write, apart from you who executed it",
+      "properties": {
+       "source": {
+        "type": "string",
+        "enum": [
+         "owner-in-chat",
+         "request",
+         "none"
+        ]
+       },
+       "note": {
+        "type": "string"
+       },
+       "request": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "source"
+      ]
+     }
+    },
+    "required": [
+     "of",
+     "body",
+     "because"
+    ]
+   }
+  },
+  {
+   "name": "anchor",
+   "description": "Name an exact place in a Turn: the whole of one version (type 'version'), or a passage of one of its text parts (type 'text-range': part index, start and end in code points, and the excerpt you expect there, which must match exactly). The same place always gives the same anchor. An anchor asserts nothing; react to it, reply through it, or open a deep dive from it. Only on Turns in the Conversation you work in, or one you opened.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "version": {
+      "type": "string",
+      "description": "the Turn version (a Turn's id is its first version)"
+     },
+     "type": {
+      "type": "string",
+      "enum": [
+       "version",
+       "text-range"
+      ]
+     },
+     "part": {
+      "type": "integer"
+     },
+     "start": {
+      "type": "integer"
+     },
+     "end": {
+      "type": "integer"
+     },
+     "unit": {
+      "type": "string",
+      "enum": [
+       "codepoint",
+       "utf16"
+      ]
+     },
+     "expected_excerpt": {
+      "type": "string"
+     },
+     "op": {
+      "type": "string",
+      "description": "an operation key: a retry with the same key returns the first outcome"
+     },
+     "op_key": {
+      "type": "string",
+      "description": "a key you generate once per write (a uuid); sending the same write again with it returns the first answer and does nothing twice"
+     },
+     "authorized_by": {
+      "type": "object",
+      "description": "hand-started session only: who authorized this write, apart from you who executed it",
+      "properties": {
+       "source": {
+        "type": "string",
+        "enum": [
+         "owner-in-chat",
+         "request",
+         "none"
+        ]
+       },
+       "note": {
+        "type": "string"
+       },
+       "request": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "source"
+      ]
+     }
+    },
+    "required": [
+     "version",
+     "type"
+    ]
+   }
+  },
+  {
+   "name": "react",
+   "description": "React to an anchor with a short token (an emoji or a word). It is recorded as yours and has no standing and no effect on anything. To change your reaction, react again naming the earlier one in `changes`; the earlier one stays in history. To say something, reply instead.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "anchor": {
+      "type": "string"
+     },
+     "token": {
+      "type": "string"
+     },
+     "changes": {
+      "type": "string"
+     },
+     "because": {
+      "type": "string"
+     },
+     "op": {
+      "type": "string"
+     },
+     "op_key": {
+      "type": "string",
+      "description": "a key you generate once per write (a uuid); sending the same write again with it returns the first answer and does nothing twice"
+     },
+     "authorized_by": {
+      "type": "object",
+      "description": "hand-started session only: who authorized this write, apart from you who executed it",
+      "properties": {
+       "source": {
+        "type": "string",
+        "enum": [
+         "owner-in-chat",
+         "request",
+         "none"
+        ]
+       },
+       "note": {
+        "type": "string"
+       },
+       "request": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "source"
+      ]
+     }
+    },
+    "required": [
+     "anchor",
+     "token"
+    ]
+   }
+  },
+  {
+   "name": "deep_dive",
+   "description": "Open a fresh Conversation to explore an anchor, saying why. It starts with nothing of the Conversation the anchor is in -- only the anchor and your reason -- and keeps a durable link back to where it came from. You may continue work there, and dive again from inside it.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "anchor": {
+      "type": "string"
+     },
+     "why": {
+      "type": "string"
+     },
+     "name": {
+      "type": "string",
+      "description": "optional; never built from the anchored text"
+     },
+     "op": {
+      "type": "string"
+     },
+     "op_key": {
+      "type": "string",
+      "description": "a key you generate once per write (a uuid); sending the same write again with it returns the first answer and does nothing twice"
+     },
+     "authorized_by": {
+      "type": "object",
+      "description": "hand-started session only: who authorized this write, apart from you who executed it",
+      "properties": {
+       "source": {
+        "type": "string",
+        "enum": [
+         "owner-in-chat",
+         "request",
+         "none"
+        ]
+       },
+       "note": {
+        "type": "string"
+       },
+       "request": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "source"
+      ]
+     }
+    },
+    "required": [
+     "anchor",
+     "why"
+    ]
+   }
+  },
+  {
+   "name": "attach_follow_up",
+   "description": "The request you carry is the owner's follow-up about work already being carried in this Conversation -- it changes, narrows, stops, wraps up, continues or asks about that work. Hand it to that work: its carrier is resumed with it as the owner's latest word (at once, even while its children run, or as its current run ends), and your request is recorded met as carried under it. Then stop: do not carry that work from here. Work you yourself carry, any run may hand it to; work another Participant carries is coordinating, so only with `coordinate`. Refused unless both are requests the same person asked for here, and that work is carried and still open. A request that is genuinely separate is carried as its own.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "work": {
+      "type": "string",
+      "description": "the open request it follows up (opr-...), as your hand-off lists it"
+     },
+     "because": {
+      "type": "string"
+     },
+     "op_key": {
+      "type": "string",
+      "description": "a key you generate once per write (a uuid); sending the same write again with it returns the first answer and does nothing twice"
+     },
+     "authorized_by": {
+      "type": "object",
+      "description": "hand-started session only: who authorized this write, apart from you who executed it",
+      "properties": {
+       "source": {
+        "type": "string",
+        "enum": [
+         "owner-in-chat",
+         "request",
+         "none"
+        ]
+       },
+       "note": {
+        "type": "string"
+       },
+       "request": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "source"
+      ]
+     },
+     "under": {
+      "type": "string",
+      "description": "hand-started session: the request it recorded (record_request) that this coordinates under; required for a session"
+     }
+    },
+    "required": [
+     "work"
+    ]
+   }
+  },
+  {
+   "name": "resume_intake",
+   "description": "Coordinating, so only with `coordinate`: carry a request Ask Mentis recorded but could not assign when it was asked, because no intake designation resolved then. It is resumed as itself -- the same request, Turn, author and reason -- assigned to the carrier designated now and dispatched with the Turn's own words; you choose only which request. `all` resumes every such request nobody has since carried or answered. Anything already assigned, answered, met or running is refused and dispatches nothing, so asking twice is safe. Refused while the designation still does not resolve.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "expectation": {
+      "type": "string",
+      "description": "the unassigned request's expectation reference (opr-...), or \"all\""
+     },
+     "op_key": {
+      "type": "string",
+      "description": "a key you generate once per write (a uuid); sending the same write again with it returns the first answer and does nothing twice"
+     },
+     "authorized_by": {
+      "type": "object",
+      "description": "hand-started session only: who authorized this write, apart from you who executed it",
+      "properties": {
+       "source": {
+        "type": "string",
+        "enum": [
+         "owner-in-chat",
+         "request",
+         "none"
+        ]
+       },
+       "note": {
+        "type": "string"
+       },
+       "request": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "source"
+      ]
+     },
+     "under": {
+      "type": "string",
+      "description": "hand-started session: the request it recorded (record_request) that this coordinates under; required for a session"
+     }
+    },
+    "required": [
+     "expectation"
+    ]
+   }
+  },
+  {
+   "name": "respond",
+   "description": "Answer the request you are carrying. `parts` may be prose, or references to work recorded elsewhere, or both -- an answer is not structurally text. To answer one passage of the request, include one {\"type\": \"anchor\", \"ref\": <anchor>} part naming an anchor in the request's own Turn. Set fulfils when you are claiming the request is answered; that is recorded as YOUR claim, not as verified work. Say what you did, what you delegated, and what is still open. THIS IS THE WHOLE ANSWER AND THE ONLY ONE. Put everything the person needs here, in one call: this is the response they read, and the request gets exactly one. Do not hold anything back to summarise when you finish, and do not restate the answer as your final words -- text printed at exit is kept as evidence of how the run ended, not delivered as a second reply, so anything that is only there is something they were never told.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "text": {
+      "type": "string"
+     },
+     "parts": {
+      "type": "array",
+      "items": {
+       "type": "object"
+      }
+     },
+     "fulfils": {
+      "type": "boolean"
+     },
+     "outcome": {
+      "type": "object",
+      "description": "your outcome claim about this request: {result: met|partly|not-met, summary, evidence: [...]}; fulfils:true is result met",
+      "properties": {
+       "result": {
+        "type": "string",
+        "enum": [
+         "met",
+         "partly",
+         "not-met"
+        ]
+       },
+       "summary": {
+        "type": "string"
+       },
+       "owner_wait": {
+        "type": "string",
+        "description": "Named future owner action; no automatic wake-up"
+       },
+       "evidence": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "approval": {
+        "oneOf": [
+         {
+          "type": "object",
+          "properties": {
+           "mode": {
+            "const": "existing"
+           },
+           "form": {
+            "type": "string"
+           },
+           "questions": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "items": {
+             "type": "string"
+            }
+           }
+          },
+          "required": [
+           "mode",
+           "form",
+           "questions"
+          ],
+          "additionalProperties": false
+         },
+         {
+          "type": "object",
+          "properties": {
+           "mode": {
+            "const": "create"
+           },
+           "because": {
+            "type": "string"
+           },
+           "questions": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "items": {
+             "type": "object",
+             "properties": {
+              "question": {
+               "type": "string",
+               "minLength": 1,
+               "maxLength": 1000
+              },
+              "because": {
+               "type": "string",
+               "minLength": 1,
+               "maxLength": 2000
+              },
+              "options": {
+               "type": "array",
+               "minItems": 2,
+               "items": {
+                "type": "object",
+                "properties": {
+                 "label": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                 },
+                 "consequence": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2000
+                 }
+                },
+                "required": [
+                 "label",
+                 "consequence"
+                ]
+               }
+              },
+              "presentation": {
+               "type": "object",
+               "description": "Version 1 author-supplied decision presentation; confers no authority.",
+               "properties": {
+                "version": {
+                 "type": "integer",
+                 "enum": [
+                  1
+                 ]
+                },
+                "type": {
+                 "type": "string",
+                 "enum": [
+                  "artifact_approval",
+                  "action_approval",
+                  "choice",
+                  "free_response"
+                 ]
+                },
+                "scope": {
+                 "type": "string",
+                 "minLength": 1,
+                 "maxLength": 2000
+                },
+                "stages": {
+                 "type": "array",
+                 "items": {
+                  "type": "string",
+                  "enum": [
+                   "design",
+                   "implementation",
+                   "integration",
+                   "deployment",
+                   "other"
+                  ]
+                 }
+                },
+                "primary": {
+                 "anyOf": [
+                  {
+                   "oneOf": [
+                    {
+                     "type": "object",
+                     "properties": {
+                      "kind": {
+                       "const": "record"
+                      },
+                      "id": {
+                       "type": "string",
+                       "pattern": "^(ent|opr|adm)-[0-9a-fA-F]+$"
+                      },
+                      "label": {
+                       "type": "string",
+                       "minLength": 1,
+                       "maxLength": 160
+                      }
+                     },
+                     "required": [
+                      "kind",
+                      "id",
+                      "label"
+                     ],
+                     "additionalProperties": false
+                    },
+                    {
+                     "type": "object",
+                     "properties": {
+                      "kind": {
+                       "const": "commit"
+                      },
+                      "repository": {
+                       "type": "string"
+                      },
+                      "sha": {
+                       "type": "string",
+                       "pattern": "^[0-9a-fA-F]{40}$"
+                      },
+                      "label": {
+                       "type": "string",
+                       "minLength": 1,
+                       "maxLength": 160
+                      }
+                     },
+                     "required": [
+                      "kind",
+                      "repository",
+                      "sha",
+                      "label"
+                     ],
+                     "additionalProperties": false
+                    },
+                    {
+                     "type": "object",
+                     "properties": {
+                      "kind": {
+                       "const": "url"
+                      },
+                      "url": {
+                       "type": "string",
+                       "pattern": "^https?://"
+                      },
+                      "label": {
+                       "type": "string",
+                       "minLength": 1,
+                       "maxLength": 160
+                      }
+                     },
+                     "required": [
+                      "kind",
+                      "url",
+                      "label"
+                     ],
+                     "additionalProperties": false
+                    }
+                   ]
+                  },
+                  {
+                   "type": "null"
+                  }
+                 ]
+                },
+                "primary_reason": {
+                 "type": "string",
+                 "maxLength": 2000
+                },
+                "supporting": {
+                 "type": "array",
+                 "maxItems": 24,
+                 "items": {
+                  "oneOf": [
+                   {
+                    "type": "object",
+                    "properties": {
+                     "kind": {
+                      "const": "record"
+                     },
+                     "id": {
+                      "type": "string",
+                      "pattern": "^(ent|opr|adm)-[0-9a-fA-F]+$"
+                     },
+                     "label": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 160
+                     }
+                    },
+                    "required": [
+                     "kind",
+                     "id",
+                     "label"
+                    ],
+                    "additionalProperties": false
+                   },
+                   {
+                    "type": "object",
+                    "properties": {
+                     "kind": {
+                      "const": "commit"
+                     },
+                     "repository": {
+                      "type": "string"
+                     },
+                     "sha": {
+                      "type": "string",
+                      "pattern": "^[0-9a-fA-F]{40}$"
+                     },
+                     "label": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 160
+                     }
+                    },
+                    "required": [
+                     "kind",
+                     "repository",
+                     "sha",
+                     "label"
+                    ],
+                    "additionalProperties": false
+                   },
+                   {
+                    "type": "object",
+                    "properties": {
+                     "kind": {
+                      "const": "url"
+                     },
+                     "url": {
+                      "type": "string",
+                      "pattern": "^https?://"
+                     },
+                     "label": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 160
+                     }
+                    },
+                    "required": [
+                     "kind",
+                     "url",
+                     "label"
+                    ],
+                    "additionalProperties": false
+                   }
+                  ]
+                 }
+                },
+                "applies_when": {
+                 "type": "string",
+                 "maxLength": 1000
+                },
+                "steps": {
+                 "type": "array",
+                 "minItems": 1,
+                 "maxItems": 20,
+                 "description": "Optional. What the owner must do, in order, each step written out with the exact values, names, addresses and commands it needs -- never only a link to where they are.",
+                 "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 600
+                 }
+                }
+               },
+               "required": [
+                "version",
+                "type",
+                "scope",
+                "stages",
+                "primary"
+               ],
+               "additionalProperties": false
+              }
+             },
+             "required": [
+              "question",
+              "presentation"
+             ]
+            }
+           }
+          },
+          "required": [
+           "mode",
+           "questions"
+          ],
+          "additionalProperties": false
+         }
+        ]
+       }
+      }
+     },
+     "results": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "references this answer rests on"
+     },
+     "result_kind": {
+      "type": "string",
+      "description": "what the result IS, as a label for whoever renders it later"
+     },
+     "because": {
+      "type": "string"
+     },
+     "op_key": {
+      "type": "string",
+      "description": "a key you generate once per write (a uuid); sending the same write again with it returns the first answer and does nothing twice"
+     },
+     "authorized_by": {
+      "type": "object",
+      "description": "hand-started session only: who authorized this write, apart from you who executed it",
+      "properties": {
+       "source": {
+        "type": "string",
+        "enum": [
+         "owner-in-chat",
+         "request",
+         "none"
+        ]
+       },
+       "note": {
+        "type": "string"
+       },
+       "request": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "source"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "name": "record_material",
+   "description": "Record what work taught you, with its basis (Kinds that declare requires_basis are refused without one). Record outcomes against material you were given, with outcome_of and in_context. Recording asks nobody anything and confers no standing.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "kind": {
+      "type": "string"
+     },
+     "body": {
+      "type": "object",
+      "description": "The material payload: text (the principal statement), limits (optional context where this holds), falsifier (for hypothesis: what would prove it wrong), about (for rules/decisions), result and attempted (for outcome)."
+     },
+     "basis": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "outcome_of": {
+      "type": "string"
+     },
+     "in_context": {
+      "type": "string"
+     },
+     "regarding": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "earlier work this concerns: expectation, outcome claim or Turn ids (a neutral link)"
+     },
+     "op_key": {
+      "type": "string",
+      "description": "a key you generate once per write (a uuid); sending the same write again with it returns the first answer and does nothing twice"
+     },
+     "authorized_by": {
+      "type": "object",
+      "description": "hand-started session only: who authorized this write, apart from you who executed it",
+      "properties": {
+       "source": {
+        "type": "string",
+        "enum": [
+         "owner-in-chat",
+         "request",
+         "none"
+        ]
+       },
+       "note": {
+        "type": "string"
+       },
+       "request": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "source"
+      ]
+     }
+    },
+    "required": [
+     "kind",
+     "body"
+    ]
+   }
+  },
+  {
+   "name": "request_adoption",
+   "description": "Request adoption only when material should change future behaviour. Name entry, or of plus the whole revision body. Only the owner adopts; recording and requesting are separate acts.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "entry": {
+      "type": "string"
+     },
+     "of": {
+      "type": "string"
+     },
+     "body": {
+      "type": "object"
+     },
+     "scope": {
+      "type": "object"
+     },
+     "replaces": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "because": {
+      "type": "string"
+     },
+     "op_key": {
+      "type": "string",
+      "description": "a key you generate once per write (a uuid); sending the same write again with it returns the first answer and does nothing twice"
+     },
+     "authorized_by": {
+      "type": "object",
+      "description": "hand-started session only: who authorized this write, apart from you who executed it",
+      "properties": {
+       "source": {
+        "type": "string",
+        "enum": [
+         "owner-in-chat",
+         "request",
+         "none"
+        ]
+       },
+       "note": {
+        "type": "string"
+       },
+       "request": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "source"
+      ]
+     }
+    },
+    "required": [
+     "because"
+    ]
+   }
+  },
+  {
+   "name": "challenge",
+   "description": "Challenge material: say why, and name evidence references where you have them. The challenge travels with the material and revokes nothing.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "target": {
+      "type": "string"
+     },
+     "because": {
+      "type": "string"
+     },
+     "evidence": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "regarding": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "earlier work this concerns: expectation, outcome claim or Turn ids (a neutral link)"
+     },
+     "op_key": {
+      "type": "string",
+      "description": "a key you generate once per write (a uuid); sending the same write again with it returns the first answer and does nothing twice"
+     },
+     "authorized_by": {
+      "type": "object",
+      "description": "hand-started session only: who authorized this write, apart from you who executed it",
+      "properties": {
+       "source": {
+        "type": "string",
+        "enum": [
+         "owner-in-chat",
+         "request",
+         "none"
+        ]
+       },
+       "note": {
+        "type": "string"
+       },
+       "request": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "source"
+      ]
+     }
+    },
+    "required": [
+     "target",
+     "because"
+    ]
+   }
+  },
+  {
+   "name": "withdraw_challenge",
+   "description": "Withdraw a challenge YOU made (dispute = its `disputes` link id), saying why. Only the participant who made a challenge may withdraw it; the challenge and the withdrawal both stay in the record.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "dispute": {
+      "type": "string"
+     },
+     "because": {
+      "type": "string"
+     },
+     "op_key": {
+      "type": "string",
+      "description": "a key you generate once per write (a uuid); sending the same write again with it returns the first answer and does nothing twice"
+     },
+     "authorized_by": {
+      "type": "object",
+      "description": "hand-started session only: who authorized this write, apart from you who executed it",
+      "properties": {
+       "source": {
+        "type": "string",
+        "enum": [
+         "owner-in-chat",
+         "request",
+         "none"
+        ]
+       },
+       "note": {
+        "type": "string"
+       },
+       "request": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "source"
+      ]
+     }
+    },
+    "required": [
+     "dispute",
+     "because"
+    ]
+   }
+  },
+  {
+   "name": "contribute",
+   "description": "Contribute something you found, without carrying any request and without `coordinate`: a finding, a problem, an observation, or proposed work. It is kept, attributed to you, in the owner's Contributions conversation; it does not stand and nothing is dispatched. A finding or problem is also recorded as material of that Kind, resting on the contribution and on evidence that is a held reference. Proposed work becomes an unassigned request addressed to the owner, which they may carry or leave. Name what it is about in `regarding` (a request, a claim or a Turn).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "kind": {
+      "type": "string",
+      "enum": [
+       "finding",
+       "problem",
+       "observation",
+       "proposed-work"
+      ]
+     },
+     "text": {
+      "type": "string"
+     },
+     "evidence": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "references, paths, commits, test results: what it rests on"
+     },
+     "regarding": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "the work, claim or Turn it is about"
+     },
+     "under": {
+      "type": "string",
+      "description": "optional: the request this session recorded that it was found under"
+     },
+     "op_key": {
+      "type": "string",
+      "description": "a key you generate once per write (a uuid); sending the same write again with it returns the first answer and does nothing twice"
+     },
+     "authorized_by": {
+      "type": "object",
+      "description": "hand-started session only: who authorized this write, apart from you who executed it",
+      "properties": {
+       "source": {
+        "type": "string",
+        "enum": [
+         "owner-in-chat",
+         "request",
+         "none"
+        ]
+       },
+       "note": {
+        "type": "string"
+       },
+       "request": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "source"
+      ]
+     }
+    },
+    "required": [
+     "kind",
+     "text"
+    ]
+   }
+  }
+ ]
+}
