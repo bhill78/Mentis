@@ -294,7 +294,7 @@ def test_a_named_runtime_known_to_be_exhausted_is_kept_and_the_carrier_told(
     out = _delegate(world, a["grant"], participant=a["rev"], work="build part two",
                     persona=a["builder"], runtime="claude")
     assert _constraints(cv, out["expectation"])["runtime"] == "claude"
-    assert any("claude" in w and "cannot take this work now" in w and "kept because it was named" in w
+    assert any("claude" in w and "cannot take this work now" in w and "it is a preference" in w
                for w in out.get("warnings") or []), out.get("warnings")
 
 

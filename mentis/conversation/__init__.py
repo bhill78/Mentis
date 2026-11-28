@@ -5010,7 +5010,10 @@ class Conversations:
                 return
             out.append({"expectation": expectation, "turn": a["turn"],
                         "number": self.turn_number(a["turn"]),
-                        "operations": authority["operations"],
+                        # WHAT IS IN FORCE, not what was first recorded: a
+                        # continuation never brings back coordination the
+                        # owner took away (review F M1).
+                        "operations": self.authority_in_force(expectation)["operations"],
                         **({"via": via} if via else {})})
 
         def steps_up(a) -> bool:

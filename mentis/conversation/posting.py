@@ -1661,9 +1661,11 @@ def continuation(cv, spec, *, author, replying_to) -> dict:
     says_permissions = any(spec.get(k) is not None for k in
                            ("authority", "consent", "follow_up")) or bool(spec.get("coordinate"))
     candidates = (cv.continuation_candidates(replying_to, requester=author,
-                                             carrier=who,
-                                             ordinary=says_permissions)
+                                             carrier=who)
                   if replying_to else [])
+    if not candidates and says_permissions and replying_to:
+        candidates = cv.continuation_candidates(replying_to, requester=author,
+                                                carrier=who, ordinary=True)
     explicit = spec.get("authority")
     # "MAY COORDINATE THIS WORK": the author's one gesture, granting THIS
     # request the organising set and `coordinate` (`worker.AUTHORITY`). The

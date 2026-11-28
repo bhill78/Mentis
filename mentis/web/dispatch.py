@@ -1716,9 +1716,10 @@ def resolve_runtime(cv, *, participant, expectation=None, named=None,
     # A RUNTIME AN AGENT NAMED IS A PREFERENCE (owner, 2026-11-28, rule
     # ent-f74b035124c1 consolidated): capacity decides, as for a default. Only
     # the owner's choice binds against capacity.
-    if (recorded and recorded.get("source") == "named" and judge
+    owner = _owner_of(cv) if recorded and judge else None
+    if (recorded and recorded.get("source") == "named" and judge and owner
             and recorded.get("supplied_by")
-            and recorded["supplied_by"] != _owner_of(cv)
+            and recorded["supplied_by"] != owner
             and (not named or named == recorded["runtime"])):
         declined = judge(recorded["runtime"])
         if declined:

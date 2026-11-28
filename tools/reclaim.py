@@ -267,13 +267,17 @@ def processes() -> list[dict]:
         r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
                            capture_output=True, text=True, encoding="utf-8", errors="replace",
                            timeout=90)
-        got = json.loads(r.stdout or "[]")
+        if r.returncode != 0 or not (r.stdout or "").strip():
+            return None
+        got = json.loads(r.stdout)
         return got if isinstance(got, list) else [got]
     except (OSError, subprocess.TimeoutExpired, ValueError):
-        return []
+        return None
 
 
 def users_of(path, procs) -> list[str]:
+    if procs is None:
+        return []
     """Processes whose executable is inside `path` or whose command line names it."""
     p = norm(path)
     pat = re.compile(re.escape(p).replace(r"\\", r"[\\/]") + r"(?:[\\/\"' ]|$)", re.I)
@@ -379,7 +383,7 @@ class Context:
         self.roots = [pathlib.Path(r) for r in roots]
         self.integrated = integrated
         self.grace_s = grace_days * 86400
-        self.procs = processes() if procs is None else procs
+        self.procs = processes() if procs is None else procs     # None: the scan failed
         self.cfg = config
         self.retain = retain
         self.never_served_s = never_served_days * 86400
@@ -519,6 +523,16 @@ def classify_checkout(ctx: Context, path: pathlib.Path, reg) -> dict:
         R(f"git status failed: {err[-300:]}")
         return it
     lines = [ln for ln in out.splitlines() if ln.strip()]
+    # GITIGNORED IS NOT DISPOSABLE (review F M2): .gitignore also keeps evidence out of commits
+    # (brains/, scratch/, .preview/, reports). Only build and test output counts as throw-away.
+    rc_i, out_i, _ = git(path, "status", "--porcelain=v1", "--ignored=matching", "--untracked-files=normal")
+    if rc_i:
+        it["class"] = "unknown"
+        R("git status --ignored failed")
+        return it
+    ignored = [ln[3:].strip().strip('"') for ln in out_i.splitlines() if ln.startswith("!!")]
+    kept_ignored = [x for x in ignored if not set(re.split(r"[\\/]", x.rstrip("/"))) & (THROWAWAY | {"dist", ".venv"})
+                    and not re.search(r"\.(pyc|pyo)$", x)]
     tracked = [ln for ln in lines if not ln.startswith("??")]
     untracked = [ln[3:].strip().strip('"') for ln in lines if ln.startswith("??")]
     throwaway = [u for u in untracked if set(re.split(r"[\\/]", u.rstrip("/"))) & THROWAWAY]
@@ -556,6 +570,11 @@ def classify_checkout(ctx: Context, path: pathlib.Path, reg) -> dict:
         in_use.append("linked into from elsewhere: " + ", ".join(sorted(links)[:3]))
     if tracked:
         keep.append(f"{len(tracked)} tracked change(s)")
+    if kept_ignored:
+        keep.append(f"{len(kept_ignored)} ignored file(s)/folder(s) that are not build output "
+                    f"(may be evidence): " + ", ".join(kept_ignored[:5]))
+    if ctx.procs is None:
+        in_use.append("the process scan failed, so whether a process uses it is not known")
     if real_untracked:
         keep.append(f"{len(real_untracked)} untracked file(s)/folder(s) (may be evidence): "
                     + ", ".join(real_untracked[:3]))
@@ -607,6 +626,14 @@ class _Shim:
         self.path = path
 
 
+def _tip_time(repo, tip) -> float:
+    rc, out, _ = git(repo.path, "log", "-1", "--format=%ct", tip)
+    try:
+        return float(out.strip()) if rc == 0 else time.time()
+    except ValueError:
+        return time.time()
+
+
 def local_branches(cwd) -> list[tuple[str, str]]:
     out = git(cwd, "for-each-ref", "--format=%(refname:short)%09%(objectname)", "refs/heads")[1]
     return [tuple(ln.split("\t", 1)) for ln in out.splitlines() if "\t" in ln]
@@ -649,6 +676,9 @@ def classify_branches(ctx: Context, repo: Repo, only=None) -> list[dict]:
             it["reasons"].append("commits not contained in an integrated ref: "
                                  + ", ".join(f"{a.get(r, '?')} ahead of {r}" for r in repo.integrated)
                                  if repo.integrated else "the repo has no integrated ref to compare with")
+        elif ctx.now - _tip_time(repo, tip) < ctx.grace_s:
+            it["class"] = "keep"
+            it["reasons"].append("its tip is newer than the grace period")
         else:
             it["class"] = "reclaimable"
             it["reasons"].append(f"contained in {contained[0]}")

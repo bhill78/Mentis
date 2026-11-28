@@ -255,3 +255,28 @@ def test_an_ask_mentis_reply_is_shown_what_the_work_it_follows_up_has(world, ws)
     (c,) = got["candidates"]
     assert c["expectation"] == work and c["consent"]["mode"] == "task"
     assert c["follow_up"] == {"depth": 2}
+
+
+def test_a_plain_reply_never_brings_back_coordination_the_owner_took_away(world):
+    """Review F M1."""
+    cv = world["cv"]
+    cid = a_conversation(world)
+    ada, first, answered = _carried_with_a_result(world, cid)
+    _continue(world, cid, ada, answered, authority=[])
+    again = _continue(world, cid, ada, answered)
+    assert "error" not in again, again
+    assert cv.authority_in_force(again["expectations"][0])["operations"] == []
+
+
+def test_a_permission_reply_prefers_the_authorised_work_on_a_turn(world):
+    """Review F m1: an ordinary request on the same Turn does not make it ambiguous."""
+    cv = world["cv"]
+    cid = a_conversation(world)
+    ada = world["who"]["@Ada"]
+    asked = say(world, cid, "@Ada two", action="ask-participant",
+                dispatch=[{"participant": ada, "work": "a", "coordinate": True},
+                          {"participant": ada, "work": "b"}])
+    answered = cv.say(cid, ada, [{"type": "text", "text": "done"}], replies_to=asked["turn"])
+    got = _continue(world, cid, ada, answered, consent={"mode": "ask"})
+    assert "error" not in got, got
+    assert cv._act(got["expectations"][0])["caused_by"] == asked["expectations"][0]

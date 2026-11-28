@@ -2368,7 +2368,7 @@ def _pid_alive(pid: int) -> bool:
     return bool(process_facts(pid))
 
 
-_TEST_DEF = re.compile(r"^(?:async\s+)?def\s+(test_\w+)\s*\(", re.M)
+_TEST_DEF = re.compile(r"^[ \t]*(?:async\s+)?def\s+(test_\w+)\s*\(", re.M)
 
 
 def tests_of(top: pathlib.Path) -> set[str]:
@@ -2555,13 +2555,13 @@ def cmd_promote(cfg: Config, a) -> int:
                     wait_for_runs=getattr(a, "wait_for_runs", 0.0))
     lifecycle_log(cfg, a.release, "promote", "done", result)
     print(json.dumps(result, indent=1))
-    reclaim_after_switch(cfg, f"promote {name} {a.release}")
     _REMOTE_SEEN.clear()
     doc = lifecycle(cfg, a.release)
     print_lifecycle(doc)
     if not doc["complete"]:
         raise Failed(f"{name} now serves {a.release}, but the deployment is NOT complete: conditions "
                      f"{doc['incomplete']} do not hold (above)")
+    reclaim_after_switch(cfg, f"promote {name} {a.release}")
     return 0
 
 

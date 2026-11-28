@@ -327,8 +327,7 @@ def test_junctions_protect_their_target_and_are_unlinked_not_followed(world):
     (shared / "ignored" / "pkg").mkdir(parents=True)
     (shared / "ignored" / "pkg" / "index.js").write_text("keep me")
     user = add("user")
-    (user / "ignored").mkdir()
-    _winapi.CreateJunction(str(shared / "ignored"), str(user / "ignored" / "node_modules"))
+    _winapi.CreateJunction(str(shared / "ignored"), str(user / "node_modules"))
     c = ctx()
     it = one(c, shared)
     assert it["class"] == "in-use" and any("linked into" in r for r in it["reasons"])
@@ -338,7 +337,8 @@ def test_junctions_protect_their_target_and_are_unlinked_not_followed(world):
     assert rc.cmd_reclaim(ctx(), [str(user)], True, log, out) == 0, out.getvalue()
     assert not user.exists()
     assert (shared / "ignored" / "pkg" / "index.js").read_text() == "keep me"
-    assert one(ctx(), shared)["class"] == "reclaimable"
+    # no longer linked into, but its ignored content is not build output: kept (review F M2)
+    assert one(ctx(), shared)["class"] == "keep"
 
 
 
@@ -373,3 +373,37 @@ def test_the_release_tool_sweeps_after_a_switch(monkeypatch, tmp_path):
     seen.clear()
     me.reclaim_after_switch(cfg, "deploy test r1")
     assert not seen
+
+
+def test_gitignored_evidence_keeps_a_checkout_but_build_output_does_not(world):
+    """Review F M2: .gitignore also keeps evidence out of commits."""
+    repo, wt, add, ctx, _ = world
+    p = add("merged-with-evidence", commit="done", push_to="main")
+    (p / "ignored").mkdir()
+    (p / "ignored" / "INTEGRATION-REPORT-1.md").write_text("evidence\n")
+    it = one(ctx(), p)
+    assert it["class"] == "keep" and any("ignored" in r for r in it["reasons"])
+    q = add("merged-with-target", commit="done2", push_to="main")
+    (q / ".gitignore").write_text("ignored/\ntarget/\n")
+    git(q, "commit", "-qam", "ignore target")
+    git(q, "push", "-q", "origin", "HEAD:main")
+    git(repo, "fetch", "-q", "origin")
+    (q / "target").mkdir()
+    (q / "target" / "x.o").write_text("bin")
+    assert one(ctx(), q)["class"] == "reclaimable"
+
+
+def test_a_failed_process_scan_keeps_every_checkout_in_use(world):
+    repo, wt, add, ctx, _ = world
+    p = add("merged-unscanned", commit="done", push_to="main")
+    c = rc.Context([repo], [wt], grace_days=0, procs=[])
+    c.procs = None
+    assert one(c, p)["class"] == "in-use"
+
+
+def test_a_new_branch_has_the_grace_period(world):
+    repo, wt, add, ctx, _ = world
+    git(repo, "branch", "fresh", "origin/main")
+    got = [b for b in rc.classify_branches(rc.Context([repo], [wt], grace_days=2, procs=[]),
+                                            rc.Repo(repo, rc.DEFAULT_INTEGRATED)) if b["facts"]["branch"] == "fresh"]
+    assert got and got[0]["class"] == "keep"
