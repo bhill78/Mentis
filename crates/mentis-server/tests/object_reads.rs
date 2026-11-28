@@ -80,6 +80,7 @@ fn context(brain: &Path) -> Context {
         )),
         window: Arc::new(Window::new(brain, &dist())),
         runs: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
+        needs_you: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
     }
 }
 
@@ -380,6 +381,7 @@ fn a_missing_bundle_forwards_what_needs_it_and_answers_what_does_not() {
         )),
         window: Arc::new(Window::new(brain, "no-such-dist".as_ref())),
         runs: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
+        needs_you: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
     };
     let mut args = Map::new();
     args.insert("text".to_owned(), json!("plain words"));

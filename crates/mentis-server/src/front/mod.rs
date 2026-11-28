@@ -339,6 +339,7 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
             record,
             window,
             runs: Arc::new(mentis_ops::working_views::Registry::new(1)),
+            needs_you: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
         }),
         mirror: Arc::new(Mirror::new(
             config.upstream,

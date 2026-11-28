@@ -1158,6 +1158,8 @@ pub struct ConversationsArgs {
     pub overlay: Overlay,
     /// The record's open runs, kept by position (`working_views`), shared by every listing.
     pub runs: std::sync::Arc<Registry<AllOpenRuns>>,
+    /// Who carries each request, for the owner's counts (`needs_you::OwnerAsks`).
+    pub needs_you: std::sync::Arc<Registry<crate::needs_you::OwnerAsks>>,
 }
 pub struct Conversations;
 
@@ -1801,6 +1803,7 @@ fn activity(
     limit: usize,
     overlay: &Overlay,
     runs: &Registry<AllOpenRuns>,
+    needs_you: &Registry<crate::needs_you::OwnerAsks>,
 ) -> Result<Py, OpError> {
     let mut page = Vec::new();
     let mut total = 0i64;
@@ -1889,7 +1892,7 @@ fn activity(
     let now = mentis_rules::now_reads(scope, &ids)?;
     let facts = conversation_facts(scope, &list)?;
     let mut workers = live_workers(scope, overlay, runs)?;
-    let owed = crate::needs_you::counts_by_conversation(scope, &page)?;
+    let owed = crate::needs_you::counts_by_conversation(scope, needs_you, &page)?;
     let mut topics = conversation_topics(scope, &list)?;
     // `_conversation_rows`' states (`latest=True`): the page's latest act each, active ones too.
     let listed = states_of(scope, &page)?;
@@ -1987,6 +1990,7 @@ impl ReadOp for Conversations {
                 request.limit.unwrap_or(100) as usize,
                 overlay,
                 &request.args.runs,
+                &request.args.needs_you,
             )?,
         };
         Ok(ReadAnswer {

@@ -102,7 +102,7 @@ fn listed(mode: ConversationMode, limit: Option<u32>) -> Result<Value, OpError> 
         Some(at),
     );
     let request = ReadRequest {
-        args: ConversationsArgs { mode, overlay, runs: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)) },
+        args: ConversationsArgs { mode, overlay, runs: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)), needs_you: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)) },
         cursor: None,
         limit,
         deadline: Instant::now() + Duration::from_secs(20),

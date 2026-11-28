@@ -125,7 +125,16 @@ fn home_needs_you(context: &Context, ask: &Ask) -> Reply {
     let mode = NeedsYouMode::Page {
         before: q.first("before").map(str::to_owned),
     };
-    run(context, &NeedsYou, NeedsYouArgs { mode }, Some(lim), true)
+    run(
+        context,
+        &NeedsYou,
+        NeedsYouArgs {
+            mode,
+            views: context.needs_you.clone(),
+        },
+        Some(lim),
+        true,
+    )
 }
 
 fn needs_you_items(context: &Context, ask: &Ask) -> Reply {
@@ -137,6 +146,7 @@ fn needs_you_items(context: &Context, ask: &Ask) -> Reply {
         &NeedsYou,
         NeedsYouArgs {
             mode: NeedsYouMode::Items,
+            views: context.needs_you.clone(),
         },
         None,
         true,
@@ -157,6 +167,7 @@ fn needs_you(context: &Context, ask: &Ask) -> Reply {
             &NeedsYou,
             NeedsYouArgs {
                 mode: NeedsYouMode::Asks { ids },
+                views: context.needs_you.clone(),
             },
             None,
             false,
@@ -172,6 +183,7 @@ fn needs_you(context: &Context, ask: &Ask) -> Reply {
             mode: NeedsYouMode::On {
                 post: post.to_owned(),
             },
+            views: context.needs_you.clone(),
         },
         None,
         true,

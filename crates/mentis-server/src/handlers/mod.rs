@@ -133,6 +133,9 @@ pub struct Context {
     /// The record's open runs, kept by position and shared by every read that needs them
     /// (`mentis_ops::working_views`).
     pub runs: Arc<mentis_ops::working_views::Registry<mentis_ops::working_views::AllOpenRuns>>,
+    /// Who carries each request, kept by position, for the owner's needs-you
+    /// (`mentis_ops::needs_you::OwnerAsks`).
+    pub needs_you: Arc<mentis_ops::working_views::Registry<mentis_ops::needs_you::OwnerAsks>>,
 }
 
 /// One request, as a handler sees it. Text is Latin-1 decoded, as Python's is.

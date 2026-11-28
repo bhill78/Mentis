@@ -220,6 +220,7 @@ mod tests {
             )),
             window: Arc::new(Window::new(root, &root.join("no-dist"))),
             runs: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
+            needs_you: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
         };
         answer(
             &context,

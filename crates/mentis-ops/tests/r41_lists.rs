@@ -119,7 +119,7 @@ fn listed(
         &Conversations,
         reader,
         ReadClass::Foreground,
-        &ask(ConversationsArgs { mode, overlay, runs: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)) }, Some(24)),
+        &ask(ConversationsArgs { mode, overlay, runs: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)), needs_you: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)) }, Some(24)),
     )
 }
 
@@ -309,6 +309,7 @@ fn every_route_keeps_to_its_budget_at_this_size() {
                 mode,
                 overlay: nobody(Some(at)),
                 runs: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
+                needs_you: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
             },
             Some(100),
         );
@@ -382,7 +383,7 @@ fn every_route_keeps_to_its_budget_at_this_size() {
         ),
         ("needs-you?post", NeedsYouMode::On { post: post.clone() }),
     ] {
-        let request = ask(NeedsYouArgs { mode }, Some(30));
+        let request = ask(NeedsYouArgs::new(mode), Some(30));
         note(
             name,
             statements(&reader, &NeedsYou, &request),

@@ -173,9 +173,7 @@ fn views_threads_and_needs_you_details_match_additive_python_contract() {
             &NeedsYou,
             &reader,
             ReadClass::Foreground,
-            &request(NeedsYouArgs {
-                mode: NeedsYouMode::Asks { ids },
-            }),
+            &request(NeedsYouArgs::new(NeedsYouMode::Asks { ids })),
         );
         if case["native"] == true {
             let mut got: Value =
@@ -250,9 +248,7 @@ fn grouped_needs_you_forwards_live_state_and_inspection_roles() {
         &NeedsYou,
         &reader,
         ReadClass::Foreground,
-        &request(NeedsYouArgs {
-            mode: NeedsYouMode::Items,
-        }),
+        &request(NeedsYouArgs::new(NeedsYouMode::Items)),
     );
     assert!(matches!(got, Err(OpError::NotOwned { .. })));
 }
