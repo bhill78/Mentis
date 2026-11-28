@@ -176,6 +176,31 @@ def test_no_door_means_no_write_and_no_fallback(base, tmp_path, monkeypatch):
     assert parity.digests(root / "corpus.db") == before
 
 
+def test_a_front_serving_another_brain_refuses_the_write(base, tmp_path, door_env):
+    from mentis.spine.writedoor import WriteDoorUnavailable
+    served, other = _copy(base, tmp_path / "served"), _copy(base, tmp_path / "other")
+    # another Brain entirely: a new one, with its own corpus id
+    from mentis.api import create_corpus
+    other_brain = tmp_path / "new"
+    c = create_corpus(str(other_brain))
+    getattr(c, "close", lambda: None)()
+    front = Front(served).start()
+    try:
+        door_env(front)
+        before = (parity.digests(served / "corpus.db"),
+                  parity.digests(other_brain / "corpus.db"))
+        s = _store(other_brain)
+        try:
+            with pytest.raises(WriteDoorUnavailable, match="another Brain"):
+                _group(s, "f0", 1)
+        finally:
+            s.close()
+        assert (parity.digests(served / "corpus.db"),
+                parity.digests(other_brain / "corpus.db")) == before
+    finally:
+        front.kill()
+
+
 def _dead_port() -> int:
     from tests.m2_front import free_port
     return free_port()
