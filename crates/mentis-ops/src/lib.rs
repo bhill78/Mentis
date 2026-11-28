@@ -25,7 +25,7 @@ pub mod needs_you;
 pub mod overlay;
 pub mod owner_decisions;
 pub mod pulse;
-pub mod pyjson;
+pub use mentis_record::pyjson;
 pub mod python;
 pub mod resolve;
 pub mod response_sets;

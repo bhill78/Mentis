@@ -1,0 +1,231 @@
+//! The writer task's own behaviour (M2, `docs/rust/contracts/writer.md`): one transaction per job,
+//! the bounded queue, the writer lock, refusals, and a panicking job. Byte parity with Python's
+//! `Store` is `tests/test_m2_writer_parity.py`'s, over the same driver.
+
+mod support;
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::Duration;
+
+use mentis_record::pyjson::Py;
+use mentis_record::write::{ActRecord, WriteError, Writer, WriterConfig, WriterRefused};
+use mentis_record::{Flow, OpenRefused, Param, Value, canonical, row_hash};
+use rusqlite::Connection;
+use support::{run_python, scratch_dir};
+
+/// A new Brain, made by Python's own `create_corpus`: the real schema, triggers and index.
+fn new_brain(name: &str) -> PathBuf {
+    let root = scratch_dir(name).join("brain");
+    run_python(
+        "import sys\nfrom mentis.api import create_corpus\nc = create_corpus(sys.argv[1])\n\
+         getattr(c, 'close', lambda: None)()",
+        &[root.to_str().unwrap()],
+    );
+    root
+}
+
+fn act(id: &str, name: &str) -> ActRecord {
+    ActRecord {
+        id: id.into(),
+        at: 1795000000.5,
+        actor: "owner".into(),
+        act: name.into(),
+        about: Some(Py::List(vec![Py::str("ent-0123456789ab")])),
+        detail: Some(Py::Dict(vec![("n".into(), Py::Float(0.1))])),
+        ..ActRecord::default()
+    }
+}
+
+fn count(root: &Path, sql: &str) -> i64 {
+    let db = Connection::open(root.join("corpus.db")).unwrap();
+    db.query_row(sql, [], |r| r.get(0)).unwrap()
+}
+
+fn config(queue: usize, lock_wait: Duration) -> WriterConfig {
+    WriterConfig { queue, lock_wait }
+}
+
+#[test]
+fn an_act_is_chained_on_the_head_read_inside_its_transaction() {
+    let root = new_brain("writer-chain");
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let first = writer.append_act(act("opr-000000000001", "probe")).unwrap();
+    let second = writer.append_act(act("opr-000000000002", "probe")).unwrap();
+    assert_eq!(second.prev_hash, first.hash);
+    assert_eq!(second.seq, first.seq + 1);
+    // the hash is the codec's over the row as stored
+    let fields = [
+        Value::Text(b"opr-000000000002"),
+        Value::Real(1795000000.5),
+        Value::Text(b"owner"),
+        Value::Text(b"probe"),
+        Value::Null,
+        Value::Null,
+        Value::Null,
+        Value::Null,
+        Value::Null,
+        Value::Null,
+        Value::Text(br#"["ent-0123456789ab"]"#),
+        Value::Text(br#"{"n": 0.1}"#),
+    ];
+    let material = canonical("operational", &fields).unwrap();
+    assert_eq!(second.hash, row_hash(first.hash.as_bytes(), &material));
+    drop(writer);
+    task.join();
+}
+
+#[test]
+fn a_job_is_one_transaction_and_an_error_rolls_all_of_it_back() {
+    let root = new_brain("writer-atomic");
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let before = count(&root, "SELECT COUNT(*) FROM operational");
+    let got = writer.run(|tx| {
+        tx.append_act(&act("opr-00000000000a", "probe"))?;
+        tx.append_act(&act("opr-00000000000b", "probe"))?;
+        Err::<(), _>(WriteError::Refused {
+            detail: "changed my mind".into(),
+        })
+    });
+    assert!(matches!(got, Err(WriteError::Refused { .. })));
+    assert_eq!(count(&root, "SELECT COUNT(*) FROM operational"), before);
+    // and a check made inside the job sees the job's own appends
+    let seen = writer
+        .run(|tx| {
+            tx.append_act(&act("opr-00000000000c", "probe"))?;
+            let mut n = 0;
+            tx.query(
+                "SELECT COUNT(*) FROM operational WHERE id = ?1",
+                &[Param::Text("opr-00000000000c")],
+                &mut |row| {
+                    n = row.value(0)?.integer().unwrap();
+                    Ok(Flow::Stop)
+                },
+            )?;
+            Ok(n)
+        })
+        .unwrap();
+    assert_eq!(seen, 1);
+    drop(writer);
+    task.join();
+}
+
+#[test]
+fn a_read_through_the_transaction_cannot_write() {
+    let root = new_brain("writer-query");
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let got = writer.run(|tx| tx.query("DELETE FROM ref_index", &[], &mut |_| Ok(Flow::Continue)));
+    assert!(matches!(got, Err(WriteError::Refused { .. })), "{got:?}");
+    drop(writer);
+    task.join();
+}
+
+#[test]
+fn a_full_queue_refuses_at_once() {
+    let root = new_brain("writer-queue");
+    let (writer, task) = Writer::open(&root, config(1, Duration::from_secs(5))).unwrap();
+    let (started, wait_started) = mpsc::channel();
+    let (release, held) = mpsc::channel::<()>();
+    let busy = writer
+        .submit(move |_| {
+            started.send(()).unwrap();
+            held.recv().unwrap();
+            Ok(())
+        })
+        .unwrap();
+    wait_started.recv().unwrap();
+    let queued = writer.submit(|_| Ok(())).unwrap();
+    assert_eq!(writer.submit(|_| Ok(())).err(), Some(WriteError::QueueFull));
+    release.send(()).unwrap();
+    busy.wait().unwrap();
+    queued.wait().unwrap();
+    drop(writer);
+    task.join();
+}
+
+#[test]
+fn the_writer_lock_is_waited_for_within_its_bound() {
+    let root = new_brain("writer-lock");
+    let (one, one_task) = Writer::open(&root, config(4, Duration::from_secs(5))).unwrap();
+    let (two, two_task) = Writer::open(&root, config(4, Duration::from_millis(200))).unwrap();
+    let (started, wait_started) = mpsc::channel();
+    let (release, held) = mpsc::channel::<()>();
+    let holding = one
+        .submit(move |_| {
+            started.send(()).unwrap();
+            held.recv().unwrap();
+            Ok(())
+        })
+        .unwrap();
+    wait_started.recv().unwrap();
+    assert_eq!(
+        two.append_act(act("opr-0000000000d1", "probe")).err(),
+        Some(WriteError::WriterLockBusy)
+    );
+    release.send(()).unwrap();
+    holding.wait().unwrap();
+    two.append_act(act("opr-0000000000d2", "probe")).unwrap();
+    drop((one, two));
+    one_task.join();
+    two_task.join();
+}
+
+#[test]
+fn a_panicking_job_is_rolled_back_and_the_writer_goes_on() {
+    let root = new_brain("writer-panic");
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let before = count(&root, "SELECT COUNT(*) FROM operational");
+    let got = writer.run(|tx| -> Result<(), WriteError> {
+        tx.append_act(&act("opr-0000000000e1", "probe"))?;
+        panic!("a job's own bug");
+    });
+    assert_eq!(got.err(), Some(WriteError::Panicked));
+    assert_eq!(count(&root, "SELECT COUNT(*) FROM operational"), before);
+    writer.append_act(act("opr-0000000000e2", "probe")).unwrap();
+    assert_eq!(count(&root, "SELECT COUNT(*) FROM operational"), before + 1);
+    drop(writer);
+    task.join();
+}
+
+#[test]
+fn what_python_could_not_read_back_is_refused_before_anything_is_written() {
+    let root = new_brain("writer-deep");
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let mut deep = Py::List(Vec::new());
+    for _ in 0..260 {
+        deep = Py::List(vec![deep]);
+    }
+    let mut rec = act("opr-0000000000f1", "probe");
+    rec.detail = Some(Py::Dict(vec![("deep".into(), deep)]));
+    assert!(matches!(
+        writer.append_act(rec),
+        Err(WriteError::Unsure { .. })
+    ));
+    drop(writer);
+    task.join();
+}
+
+#[test]
+fn the_writer_is_refused_where_a_reader_is() {
+    let missing = scratch_dir("writer-missing");
+    assert!(matches!(
+        Writer::open(&missing, WriterConfig::default()).err(),
+        Some(WriterRefused::Open(OpenRefused::Missing { .. }))
+    ));
+    let root = new_brain("writer-restoring");
+    std::fs::write(root.join(".mentis.restoring"), b"{}").unwrap();
+    assert!(matches!(
+        Writer::open(&root, WriterConfig::default()).err(),
+        Some(WriterRefused::Open(OpenRefused::Restoring { .. }))
+    ));
+    // a schema ledger this build doesn't name
+    let other = new_brain("writer-ledger");
+    let db = Connection::open(other.join("corpus.db")).unwrap();
+    db.execute_batch("DROP TRIGGER IF EXISTS schema_migration_no_update; UPDATE schema_migration SET checksum = 'x' WHERE id = '0002-erasure';")
+        .unwrap();
+    drop(db);
+    assert!(matches!(
+        Writer::open(&other, WriterConfig::default()).err(),
+        Some(WriterRefused::Open(OpenRefused::UnsupportedSchema { .. }))
+    ));
+}

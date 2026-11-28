@@ -1,4 +1,5 @@
-//! The Brain, read only. Contract: `docs/rust/contracts/record.md`.
+//! The Brain: read through `Reader` (contract `docs/rust/contracts/record.md`), and written only
+//! through the one writer task in [`write`] (M2, `docs/rust/contracts/writer.md`).
 //!
 //! The traits are frozen for R1's packages: a later release may add methods with defaults and
 //! new variants of the `#[non_exhaustive]` enums, and may not change what is here. P1.1
@@ -11,9 +12,11 @@ mod lock;
 mod open;
 #[cfg(feature = "row-h-probe")]
 mod probe;
+pub mod pyjson;
 mod scope;
 #[cfg(feature = "sql-trace")]
 mod trace;
+pub mod write;
 
 pub use chain::{
     Chains, CodecRefused, DELETION_ACT, canonical, erasure_digest, erasure_marker,

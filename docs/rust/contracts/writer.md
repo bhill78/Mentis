@@ -1,0 +1,48 @@
+# Contract: the Brain writer (M2)
+
+Owner decision 2026-11-28: Rust becomes the primary implementation of Mentis, persistence included
+(`C:\Work\evidence\rust-first-2026-11-28\MIGRATION-PLAN.md`, M2). This is the writer that decision
+needs, built from the W0 prototype (`rust-w0`, `tests/w0/writer`) onto the current schema. **No
+route uses it yet**, and nothing here changes what Python writes.
+
+## Shape
+
+- `mentis_record::write::Writer::open(root, WriterConfig)` opens `corpus.db` read-write with
+  `WRITE_FLAGS` (never `CREATE`), refusing as a reader is refused (missing, restoring, `.mentis.lock`
+  held exclusive, a schema ledger other than `0001-adopt` + `0002-erasure`, a deletion the ledger
+  lists and the Brain doesn't hold). It holds `.mentis.lock` shared for its life and sets
+  `Store`'s pragmas (WAL, `synchronous=NORMAL`, `foreign_keys`, `recursive_triggers`).
+- **One task owns the one write connection.** Jobs reach it over a bounded queue
+  (`WriterConfig::queue`, default 256); a full queue answers `QueueFull` at once.
+- **A job is one transaction:** `.mentis.writer.lock` (W0, bounded by `lock_wait`, default 60 s),
+  `BEGIN IMMEDIATE`, the deletion-ledger watch (`Store._watch`), the job, `COMMIT`; any error or
+  panic rolls back. A job's checks are made through `Txn::query` (read-only statements, seeing the
+  job's own appends), so no check is carried across the lock.
+- **API:** `Writer::{append_act, create_entry, create_entries, record_delivery}` for one row, and
+  `Writer::submit/run(|tx| ...)` for an atomic multi-write over `Txn::{append_act, append_entry,
+  append_entries, append_delivery, erase, query}`.
+
+## Byte parity with `Store`
+
+Each append reads its chain head inside the transaction and hashes with `canonical`/`row_hash`;
+JSON is `pyjson::dump` (`_dump`, the erasure marker's exact form included); `about or []`,
+`detail or {}`, `behavioural_sources or []`; the reference index (`ref_index`, `ref_index_mark`,
+`catch_up` when behind) and the Trash / deleted-Conversation guard (`conversation/erasure.py`
+`Guard`) are ported rule for rule. `Txn::erase` is `Store.erase` (plan, act with
+`detail.erasure = {rows, digest}`, erasure rows, the UPDATEs the 0002 triggers allow, index rows
+dropped): the only UPDATE of a chained table in the crate. Triggers are unchanged.
+
+What it cannot be sure Python would write the same, it refuses with `Unsure` before writing
+(owner, W0 question 10: such writes stay with Python): JSON nested past what `pyjson::loads` reads,
+an `about` Python's guard would raise on, and an id written directly against a non-ASCII character
+whose `\w` class Python and Rust might disagree on.
+
+Proof: `tests/test_m2_writer_parity.py` (both writers, two copies, every table compared, both
+verifiers, readers beside each writer), `crates/mentis-record/tests/writer.rs`.
+
+## Not here
+
+The Conversation-level permanent deletion (inventory, impact, ledger, erase sets, cleanup,
+reapply), `append_imported`, `checkpoint`, the index rebuild, a migration runner and Brain
+creation. Python's in-process memos are not told of a Rust commit (W0 section 3's compare is
+Python's side of the interim door).
