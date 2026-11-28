@@ -8510,6 +8510,10 @@ def serve(corpus_path, *, host="127.0.0.1", port=8790, demo_activity=False,
     stands before this process and answers on another."""
     # Taken out of the environment here, so nothing this process starts holds it.
     _Handler.boot_secret = os.environ.pop(BOOT_SECRET_ENV, None) or None
+    # the one write door presents it too (`mentis.spine.writedoor`); it stays out of
+    # the environment, so nothing this server starts inherits it
+    from mentis.spine import writedoor as _writedoor
+    _writedoor.SECRET = _Handler.boot_secret
     # ONE SERVER PER BRAIN, held by the OS for this process's whole life, so
     # a second server on the same Brain refuses before it opens anything
     # (`mentis.spine.brainlock`).

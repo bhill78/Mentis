@@ -40,6 +40,9 @@ SECRET_ENV = "MENTIS_BOOT_SECRET"
 PATH = "/private/write"
 #: how long a lost commit's answer is waited for, as the writer lock
 CONFIRM_S = 60.0
+#: the boot secret, once the server has taken it out of the environment
+#: (`mentis.web.serve`); else `MENTIS_BOOT_SECRET`
+SECRET = None
 #: `Store`'s own `busy_timeout`: a begin that can't get the writer in this long
 #: is "database is locked", as BEGIN IMMEDIATE would have said
 BUSY_MS = 5000
@@ -393,7 +396,7 @@ def begin(store, wait_ms: int = BUSY_MS) -> Lease:
 
 def _begin_on(store, wait_ms, sock, buffer) -> Lease:
     host, port = _address(store)
-    secret = os.environ.get(SECRET_ENV, "")
+    secret = SECRET or os.environ.get(SECRET_ENV, "")
     # THE BRAIN IS NAMED: a front serving another Brain refuses the transaction
     body = json.dumps({"begin": {"wait_ms": wait_ms,
                                  "corpus_id": store.corpus_id}}).encode("utf-8")
