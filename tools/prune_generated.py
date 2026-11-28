@@ -57,7 +57,9 @@ PERMANENT = (r"C:\Work\Mentis-workspace\day-to-day", r"C:\Work\Mentis-workspace\
              r"C:\Work\MARS", r"C:\Work\MARS-venv", r"C:\Work\MARS-wt", r"C:\Work\Mentis",
              r"C:\Work\Mentis-brains", r"C:\Work\Mentis-env", r"C:\Work\Mentis-Test-Server",
              r"C:\Work\Mentis-test-venv", r"C:\Work\Mentis-workspace", r"C:\Work\Mentis-workspace-wt",
-             r"C:\Work\Mentis-wt", r"C:\tmp")
+             r"C:\Work\Mentis-wt", r"C:\tmp",
+             # the Mark IV reference checkout (AGENTS.md: Mark IV is the reference)
+             r"C:\Work\Project_Mentis_Mark_IV")
 #: roots whose every unit IS reproducible output (a shared Cargo target per branch name)
 WHOLLY_REPRODUCIBLE = {"cargo-target"}
 DEFAULT_LOG = r"C:\Work\Mentis-env\reclaim-log.jsonl"
@@ -140,6 +142,25 @@ def switching() -> str | None:
         if os.path.exists(p):
             return p
     return None
+
+
+def external_worktrees(unit) -> list[str]:
+    """Worktrees outside `unit` that still exist and whose Git metadata lives in `unit`'s
+    repository (`<unit>/.git/worktrees/*/gitdir`). Removing such a repository breaks them."""
+    out = []
+    admin = pathlib.Path(unit) / ".git" / "worktrees"
+    if not admin.is_dir():
+        return out
+    for entry in admin.iterdir():
+        try:
+            target = pathlib.Path((entry / "gitdir").read_text(encoding="utf-8").strip()).parent
+        except OSError:
+            continue
+        u = norm(unit)
+        t = norm(target)
+        if not (t == u or t.startswith(u.rstrip("\\") + "\\")) and target.exists():
+            out.append(str(target))
+    return out
 
 
 def live_inside(unit, live) -> bool:
@@ -268,6 +289,11 @@ def plan(roots, days, procs, now=None, max_idle=MAX_IDLE_DAYS, live=()) -> list[
                 row["why"] = "the process scan failed"
             elif live_inside(unit, live):
                 row["why"] = "an open agent run works in it"
+            elif external_worktrees(unit):
+                # A REPOSITORY OTHERS DEPEND ON (2026-11-28: removing an idle clone broke the
+                # parity fixtures and the Mark IV run worktrees that pointed into it).
+                row["why"] = ("a repository with worktrees elsewhere: "
+                              + ", ".join(external_worktrees(unit)[:3]))
             elif any(norm_cmd(str(unit)).rstrip("\\") + "\\" in c or c.endswith(norm_cmd(str(unit)))
                      for c in procs):
                 row["why"] = "named by a running process"

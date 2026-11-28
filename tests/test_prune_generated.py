@@ -109,3 +109,27 @@ def test_nothing_is_pruned_while_a_switch_is_in_progress(tmp_path, monkeypatch, 
     _old(u, days=20)
     assert pg.main(["prune", "--root", str(root), "--yes"]) == 0
     assert u.exists() and "switch is in progress" in capsys.readouterr().out
+
+
+def test_a_repository_others_depend_on_is_kept(tmp_path):
+    """2026-11-28: removing an idle clone broke the parity fixtures' worktree pointing into it."""
+    import subprocess
+    root = tmp_path / "wt"
+    repo = root / "old-clone"
+    repo.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / "a.txt").write_text("x")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t",
+                    "commit", "-qm", "x"], check=True)
+    fixture = tmp_path / "fixtures" / "py-old"
+    fixture.parent.mkdir()
+    subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "--detach", str(fixture)], check=True)
+    _old(repo, days=30)
+    (row,) = pg.plan([root], 3.0, [])
+    assert row["action"] == "keep" and "worktrees elsewhere" in row["why"]
+    # once the dependent worktree is gone, the limit applies again
+    subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(fixture)], check=True)
+    _old(repo, days=30)
+    (row,) = pg.plan([root], 3.0, [])
+    assert row["action"] == "prune"

@@ -620,8 +620,10 @@ def classify_checkout(ctx: Context, path: pathlib.Path, reg) -> dict:
         keep.append(f"touched within the grace period ({ts(recent)})")
 
     idle_s = ctx.now - recent if recent else None
+    # a repository other worktrees depend on is never expired (2026-11-28 lesson)
+    depended_on = any("linked worktree" in k for k in keep)
     if (not in_use and keep and ctx.max_idle_s and idle_s is not None and idle_s > ctx.max_idle_s
-            and not wt.get("primary")):
+            and not wt.get("primary") and not depended_on):
         it["class"] = "reclaimable"
         it["facts"]["expired"] = True
         R(f"inactive {idle_s / 86400:.0f} days, past the {ctx.max_idle_s / 86400:.0f}-day retention limit "
