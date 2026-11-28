@@ -29,6 +29,14 @@ from mentis.spine import held
 from mentis.web import _Handler, _State, fixture
 from mentis.worker import CAPABILITY_HEADER
 
+#: THROUGH THE WRITE DOOR (`MENTIS_WRITE_DOOR=rust`, M2) a store's connection cannot write: the
+#: record is the front's writer's. A test that tampers with the record by raw SQL through it, or
+#: hooks Python's own COMMIT, tests what the door replaces; the door's own tests cover the same.
+DOOR_RAW = pytest.mark.skipif(
+    __import__("os").environ.get("MENTIS_WRITE_DOOR") == "rust",
+    reason="raw SQL on the store's connection: through the write door it cannot write "
+           "(tests/test_m2_write_door.py covers the door)")
+
 _ops = itertools.count(1)
 SEEDS = {
     "name": "SEEDNAME-q7Zr2",
@@ -227,6 +235,7 @@ def _row(conn, tbl, rid):
     return conn.execute(f"SELECT * FROM {tbl} WHERE id = ?", (rid,)).fetchone()
 
 
+@DOOR_RAW
 def test_the_triggers_refuse_every_unsanctioned_change(world):
     store = world["corpus"]._store
     conn = store._conn
@@ -430,6 +439,7 @@ def test_the_digest_alone_is_checked_against_the_rows(world):
         or v["erasures"]["broken"] is not None
 
 
+@DOOR_RAW
 def test_an_attested_row_not_yet_erased_is_pending(world):
     store = world["corpus"]._store
     conn = store._conn
@@ -586,6 +596,7 @@ def test_the_reference_index_is_its_rebuild(world):
                                                            rows]
 
 
+@DOOR_RAW
 def test_an_index_left_behind_is_caught_up(world):
     """A writer that did not keep the index (an older release): the impact
     read counts what it left after the mark without writing, the deletion

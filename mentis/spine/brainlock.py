@@ -54,10 +54,12 @@ RESTORING = ".mentis.restoring"
 SOLE_LOCK = ".mentis.sole.lock"
 OWNER_LOCK = ".mentis.owner.lock"
 CLAIM = ".mentis.claim"
+#: the Rust writer's lock (`crates/mentis-record/src/lock.rs`), held per write job
+WRITER_LOCK = ".mentis.writer.lock"
 
 #: never copied into a backup, never moved by a restore
 LOCK_FILES = (OPEN_LOCK, SERVE_LOCK, SERVE_INFO, RESTORING,
-              SOLE_LOCK, OWNER_LOCK, CLAIM)
+              SOLE_LOCK, OWNER_LOCK, CLAIM, WRITER_LOCK)
 
 #: How long a starting server waits on the claim's two locks, then refuses, and
 #: how often it tries. PROVISIONAL (`R3-mirror.md`, Timings): safety assumes

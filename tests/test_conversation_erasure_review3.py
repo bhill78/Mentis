@@ -23,6 +23,14 @@ from tests.test_conversation_erasure import _req, world  # noqa: F401
 from tests.test_conversation_erasure_review import (MARK, delete, file,
                                                     trash, w)  # noqa: F401
 from tests.test_conversation_erasure_review2 import (backup, fork, reopen,
+
+#: THROUGH THE WRITE DOOR (`MENTIS_WRITE_DOOR=rust`, M2) a store's connection cannot write: the
+#: record is the front's writer's. A test that tampers with the record by raw SQL through it, or
+#: hooks Python's own COMMIT, tests what the door replaces; the door's own tests cover the same.
+DOOR_RAW = pytest.mark.skipif(
+    __import__("os").environ.get("MENTIS_WRITE_DOOR") == "rust",
+    reason="raw SQL on the store's connection: through the write door it cannot write "
+           "(tests/test_m2_write_door.py covers the door)")
                                                      restore)
 
 
@@ -224,6 +232,7 @@ def test_4_check_repair_drops_a_torn_line_after_a_complete_deletion(w):
 
 # 5 ------------------------------------------------------------------------------
 
+@DOOR_RAW
 def test_5_a_tampered_pre_chain_erased_row_breaks_the_chain(w):
     w["c"].close()
     db = sqlite3.connect(str(w["root"] / "corpus.db"))

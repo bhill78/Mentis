@@ -91,6 +91,7 @@ def _earlier_rules_index(w, act):
                      "'detail:%'", (act,))
 
 
+@DOOR_RAW
 def test_2_an_index_of_earlier_rules_refuses_until_rebuilt(w):
     from mentis.web import _State
     _, adm, digest = file(w)
@@ -125,6 +126,7 @@ def test_2_an_index_of_earlier_rules_refuses_until_rebuilt(w):
     reopen(w)
 
 
+@DOOR_RAW
 def test_2_reindex_command_rebuilds_under_this_build_s_rules(w):
     _, adm, _ = file(w)
     act = w["cv"].record_act(actor=w["me"], act="material-recorded",
@@ -252,6 +254,14 @@ c = api.open_corpus(sys.argv[1], access="read")
 print("open", flush=True)
 sys.stdin.readline()
 import time
+
+#: THROUGH THE WRITE DOOR (`MENTIS_WRITE_DOOR=rust`, M2) a store's connection cannot write: the
+#: record is the front's writer's. A test that tampers with the record by raw SQL through it, or
+#: hooks Python's own COMMIT, tests what the door replaces; the door's own tests cover the same.
+DOOR_RAW = pytest.mark.skipif(
+    __import__("os").environ.get("MENTIS_WRITE_DOOR") == "rust",
+    reason="raw SQL on the store's connection: through the write door it cannot write "
+           "(tests/test_m2_write_door.py covers the door)")
 time.sleep(0.1)       # past the Store's WATCH_S: another process's change
 try:
     row = c.read([sys.argv[3]])

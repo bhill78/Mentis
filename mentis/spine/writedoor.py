@@ -337,7 +337,7 @@ class Lease:
         from mentis.spine import brainlock
         until = time.monotonic() + CONFIRM_S
         while True:
-            held = brainlock._take(self.store.root, ".mentis.writer.lock",
+            held = brainlock._take(self.store.root, brainlock.WRITER_LOCK,
                                    shared=False)
             if held is not None:
                 held.release()

@@ -351,6 +351,11 @@ def _files(root) -> dict:
         for n in names:
             if n in brainlock.LOCK_FILES:
                 continue
+            # SQLite's transient sidecars: with the write door a front (which a test may stop
+            # by killing) holds the Brain open, and they are not the Brain's own bytes
+            if (os.environ.get("MENTIS_WRITE_DOOR") == "rust"
+                    and n in ("corpus.db-wal", "corpus.db-shm")):
+                continue
             p = os.path.join(d, n)
             with open(p, "rb") as f:
                 out[os.path.relpath(p, root)] = hashlib.sha256(
