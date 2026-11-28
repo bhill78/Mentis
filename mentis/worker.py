@@ -1029,6 +1029,9 @@ class Surface:
     #: execution, and the record holds no executions' authority.
     permits: tuple[str, ...] | None = None
     read_scope: str = "brain"
+    #: Where the server holding this Surface answers (`_State.answers_at`),
+    #: for an operation that must hand out this server's own address.
+    answers_at: str | None = None
 
     def __init__(self, corpus_path: str, *, corpus=None,
                  read_scope: str = "brain") -> None:
@@ -4090,11 +4093,20 @@ ACT_TOOLS = [
         "name": "arm_detached",
         "description": "Arm a detached helper on this request before ending your run. "
                        "Record what, result location, your promise post, and pid if known. "
-                       "Give its one-time report_token to that helper; its verdict resumes "
-                       "this same request. Mentis never starts or monitors it.",
+                       "Give that helper its one-time report_token and the report_url "
+                       "returned: report_url is this server's own address, so do not "
+                       "work out another. Its verdict resumes this same request. The "
+                       "helper counts as continuing the request only until expires_at "
+                       "(at most 6 hours; ask for less with expires_in); unreported "
+                       "after that, the request is no longer continuing. Mentis never "
+                       "starts or monitors it.",
         "inputSchema": {"type": "object", "properties": {
             "what": {"type": "string"}, "result_location": {"type": "string"},
-            "arming_post": {"type": "string"}, "pid": {"type": "integer"}},
+            "arming_post": {"type": "string"}, "pid": {"type": "integer"},
+            "expires_in": {"type": "integer",
+                           "description": "seconds until the helper no longer "
+                                          "counts as continuing this request; "
+                                          "at most and by default 21600 (6 h)"}},
             "required": ["what", "result_location", "arming_post"]},
     },
     {
@@ -4516,13 +4528,14 @@ ACT_TOOLS = [
                 "review_of": {"type": "string",
                               "description": "for a review: the request "
                                              "(this work, or work you "
-                                             "delegated) it reviews. Give "
-                                             "the review its own workspace "
-                                             "with `repository` (a separate "
-                                             "checkout, reused across "
-                                             "rounds); a review never works "
-                                             "in the checkout the reviewed "
-                                             "work declared"},
+                                             "delegated) it reviews. Without "
+                                             "`repository` the review works "
+                                             "where the reviewed work was "
+                                             "done and reads the exact "
+                                             "commit there; name a separate "
+                                             "workspace with `repository` "
+                                             "only when the review must "
+                                             "build or test in isolation"},
                 "artifacts": {"type": "array", "items": {"type": "string"},
                               "description": "held artifact references "
                                              "(adm-...) to hand over with the "
@@ -6838,7 +6851,11 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
             return detached.arm(cv, parent, actor=actor, execution=execution,
                 runtime=runtime, what=args.get("what"),
                 result_location=args.get("result_location"),
-                arming_post=args.get("arming_post"), pid=args.get("pid"))
+                arming_post=args.get("arming_post"), pid=args.get("pid"),
+                expires_in=args.get("expires_in"),
+                # WHERE THIS SERVER ANSWERS, never the agent's guess: a helper
+                # once reported to another environment's server and was lost.
+                report_at=getattr(surface, "answers_at", None))
         except ValueError as exc:
             raise NotPermitted(str(exc))
 
@@ -7610,6 +7627,21 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
                     f"{ref!r} cannot be referenced by new work: "
                     f"{refusal['error']}")
             references.append(ref)
+        # AND THE OWNER'S FOLLOW-UPS HANDED TO THIS WORK (`attach_follow_up`),
+        # always: a constraint the owner added after asking reaches the work
+        # it constrains by reference, not by the carrier remembering to name
+        # it or by word overlap in the knowledge channel. Their posts, in the
+        # order handed, within the same bound as the ones named.
+        if parent:
+            for a in cv.follow_ups(parent):
+                ref = ((a.get("detail") or {}).get("turn")
+                       or a.get("turn") or "")
+                if (not ref or ref in references
+                        or len(references) >= MAX_REFERENCES
+                        or not surface.cv._is_kind(ref, "contribution")
+                        or inert_refusal(surface.corpus, ref)):
+                    continue
+                references.append(ref)
         # A REPOSITORY DIRECTORY FOR THE CHILD, declared and never inferred:
         # where its run works (`dispatch.declared_workspace`). A path names
         # the directory; `true` is the one this work declared. Mentis cuts no
@@ -7642,15 +7674,10 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
         # A REVIEW NAMES THE WORK IT REVIEWS: a request of this work's own
         # lineage -- this work, or work it delegated. Which runtime authored
         # it is read from that request's runs (`review_signal`).
-        # WHERE IT WORKS (owner correction 2026-11-22, workspace continuity):
-        # in its own review workspace when it names one (`repository`), so a
-        # standing review checkout can be reused round after round while the
-        # review stays independent. Never in its author's checkout: when the
-        # reviewed work declared a Git checkout, a review that names no other
-        # directory, or one overlapping that checkout, is refused, because
-        # building and testing there would change the author's working state.
-        # A reviewed directory that is not a checkout (a workspace root) is
-        # still where an unnamed review works, as before.
+        # WHERE IT WORKS: see the owner's 2026-11-25 rule below, which
+        # replaced the 2026-11-22 "never in its author's checkout" refusal.
+        # A review that names a workspace (`repository`) works there; one
+        # that names none works where the reviewed work was done.
         reviewed = str(args.get("review_of") or "").strip() or None
         if reviewed:
             mine = reviewed == parent or (

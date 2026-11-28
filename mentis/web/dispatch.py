@@ -3535,7 +3535,11 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
             # placed anywhere this is exactly `composition.payload()`. The
             # delivery record still records every component composed.
             from mentis.conversation.condense import condense, render
-            deliveries = condense(cv._c, composition, question=asked)
+            # AND WHAT THIS WORK IS: a Workflow or Discipline written for
+            # other projects than the request's repository goes by reference.
+            deliveries = condense(cv._c, composition, question=asked,
+                                  repository=(declared(cv, expectation)
+                                              if expectation else None))
             told = render(deliveries)
             # A CHANGED WORKFLOW IS SAID WITH WHAT IT DID NOT CHANGE: composed
             # from the record, beside the Workflow, never from its text.

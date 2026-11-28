@@ -88,7 +88,6 @@ def test_r4_the_report_turn_is_basis_for_the_resumed_outcome(world):
 
 def test_r3_a_follow_up_resume_names_what_the_follow_up_replies_to(
         world, told):
-    from mentis.web import dispatch as D
     cv = world["cv"]
     cid = a_conversation(world)
     care = cv.create_participant("@Caretaker")
@@ -101,16 +100,20 @@ def test_r3_a_follow_up_resume_names_what_the_follow_up_replies_to(
                      replies_to=root["turn"],
                      claim={"result": "partly",
                             "summary": "candidate presented"})
+    for i in range(3):
+        say(world, cid, f"Unrelated earlier delivery {i}", action="record-only")
+    # A reply to the post of the one open request the owner asked here is
+    # handed to that work when posted (systemic correction 2), and its
+    # carrier resumed with it -- no carrier of its own judges it.
     follow = say(world, cid, "I approve this work; merge it",
                  replies_to=result, action="ask-mentis")
+    assert follow["attached_to"] == parent and follow["resumed"]
+    assert not [t for t in told
+                if t["grant"]["expectation"] == follow["expectation"]]
     for i in range(6):
         say(world, cid, f"Unrelated newer delivery {i}", action="record-only")
-    source_grant = next(t["grant"] for t in told
-                        if t["grant"]["expectation"] == follow["expectation"])
-    out = _op(world, "attach_follow_up", {"work": parent}, source_grant)
-    assert out["resumed"]
-    D.dispatch(world["state"], **out["dispatches"][0])
-    prompt = told[-1]["prompt"]
+    prompt = next(t["prompt"] for t in reversed(told)
+                  if t["grant"]["expectation"] == parent)
     assert "I approve this work" in prompt
     assert "IN REPLY TO." in prompt
     assert result in prompt and "unique-commit-4037e33" in prompt
