@@ -457,7 +457,9 @@ _ACT_DOMAINS = {
         # an agent's outcome claim and what reconciliation made of it
         "outcome-claimed", "outcome-pending",
         # a delegation never started, started or resolved at a server's start
-        "delegation-recovered", "delegation-not-recovered")},
+        "delegation-recovered", "delegation-not-recovered",
+        # a start held for a deployment, released, or ended without a start
+        "dispatch-held", "dispatch-released", "dispatch-hold-ended")},
     "decision-answered": {_W, _G},
     "decision-withdrawn": {_W, _G},
     # governance and knowledge: material and its standing

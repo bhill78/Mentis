@@ -17,19 +17,45 @@ WHAT IT IS. One flag and one count per server state, under ONE lock:
   admitted   how many dispatches have passed the check (`admit`) and have not
              finished (`leave`): from before anything of the run is written
              until `dispatch` has written its end and done what follows an end
+  working    the requests those admitted dispatches carry, counted: what makes
+             a child's dispatch necessary while draining
 
 `admit` reads the flag and raises the count in one step, and `request` sets
 the flag and reads the count in one step. So an answer "draining, held = N"
 is one moment of this process: a dispatch either was counted in N, or met the
 flag and was refused. There is no third case.
 
-WHAT IT IS NOT. Nothing here stops, pauses, queues or retries anything. Runs
-already admitted finish as they would have. A dispatch refused while draining
-is recorded as every failure before a start is (`dispatch._refuse_draining`)
-and its work stays open. NOTHING RESTARTS IT: continuing it is somebody's act,
-exactly as after any other failure before a start. Delegation recovery at
-server start is unchanged and does not read it (a child that failed is not
-one that never started).
+GRACEFUL DRAINING (owner, 2026-11-28: "Allow existing work and necessary
+child work to finish, hold new unrelated dispatches durably, deploy, and
+resume. Users should remain able to submit requests."). While draining:
+
+  - runs already admitted go on as they would have;
+  - NECESSARY CHILD WORK IS ADMITTED in the ordinary (not the stopping)
+    phase: a dispatch of a request an admitted dispatch is carrying (a
+    restart of the same work), of a request recorded under one by an agent
+    (its delegations and what it discovered), or a resumption of work
+    (`resumed_from`). Which it is, the dispatch says (`admit`'s
+    `child_of`/`resumed`, from `dispatch._necessary_while_draining`); that
+    the request it names is still being carried is decided HERE, under the
+    lock, against `working` -- so the count stays one answer;
+  - EVERY OTHER DISPATCH -- the owner's new post, Ask Mentis intake, work
+    unrelated to anything running -- is accepted and HELD: recorded as a
+    `dispatch-held` act on its request (`dispatch._hold_for_deployment`), with
+    what it would have started, and shown as "held for a deployment". Nothing
+    is dropped and the person who asked sees where it is.
+
+WHAT RELEASES HELD WORK, each once (`dispatch.release_held`, bounded like
+delegation recovery: a count limit per pass, an attempt limit per hold, the
+owner's Stop and every other closure respected):
+
+  - the drain ENDING while this process lives: cleared (the deployment gave up
+    or failed before the stop), or past its bound (a deployment that died).
+    Run in the call that observed the end -- no timer, no thread of its own;
+  - the next server's START on this Brain, before it serves a request (the
+    deployment happened, or a rollback started the previous release).
+
+Nothing here stops, pauses or retries a run, and nothing is queued in memory:
+the record is the queue, and a held start is what the record says it is.
 
 THE BOUND (AGENTS.md "Background work"). The flag ends by itself BOUND_S
 after the last call that set or extended it, and with the process. There is
@@ -74,16 +100,24 @@ expiry is one line on this process's stdout, which the launcher appends to
 other start-up and maintenance line of `web.serve`). It is deliberately not a
 Brain act: that would be a new operational act kind for a fact about a
 process, not about work. What the drain does to work IS in the Brain: each
-refused start is a `delivery-failed` on its request saying who was draining,
-since when and why.
+held start is a `dispatch-held` on its request saying who was draining, since
+when and why, and its release (`dispatch-released`) or why it was not
+started (`dispatch-hold-ended`) is recorded on the same request.
+
+COMPATIBILITY. The flag keeps `refused` and `refused_starts` (the starts not
+admitted, now held, and the acts that hold them), so a release tool reading an
+older server reads this one; `holds: True` says those starts are held, not
+refused, and `children_admitted` counts the child work let through.
 """
 
 from __future__ import annotations
 
+import collections
 import json
 import secrets
 import threading
 import time
+import traceback
 
 #: THE BOUND: how long one owner-authorized call keeps the server draining,
 #: at most. A later call may extend it, by at most this again.
@@ -96,7 +130,8 @@ STOPPING_BOUND_S = 600.0
 DRAINING, STOPPING = "draining", "stopping"
 #: How many refused starts one drain lists by name (it counts all of them).
 REFUSED_LISTED = 50
-#: The `detail.stage` of the `delivery-failed` a refused start is recorded as.
+#: The `detail.stage` of the `delivery-failed` a refused start was recorded as
+#: by servers before graceful draining; and of the `dispatch-held` now.
 STAGE = "server-draining"
 
 #: Guards every server state's flag and count, their creation included.
@@ -110,6 +145,7 @@ def _slot(st) -> dict:
     slot = getattr(st, "drain", None)
     if slot is None:
         slot = st.drain = {"draining": None, "admitted": 0}
+    slot.setdefault("working", collections.Counter())
     return slot
 
 
@@ -134,6 +170,7 @@ def _current(slot: dict, mono: float) -> dict | None:
     d = slot["draining"]
     if d is not None and mono >= d["deadline"]:
         slot["draining"] = None
+        slot["ended"] = d
         _log("expired", drain=d["id"], since=d["since"], by=d["by"],
              reason=d["reason"], phase=d["phase"], expires_at=d["expires_at"],
              refused=d["refused"], held=slot["admitted"])
@@ -151,31 +188,85 @@ def _public(d: dict | None, mono: float) -> dict | None:
             "refused_starts": list(d["refused_starts"])}
 
 
-def admit(st, *, now: float | None = None, mono: float | None = None) -> dict | None:
+def _take_ended(slot: dict) -> dict | None:
+    """The drain that ended in this call (past its bound), taken so that
+    exactly one caller releases what it held. Call with `_LOCK` held."""
+    return slot.pop("ended", None)
+
+
+def _release_after(st, ended: dict | None, how: str) -> dict | None:
+    """A drain ended in this process: start what it held, once
+    (`dispatch.release_held`). Called OUTSIDE the lock, by the one call that
+    observed the end. Never raises: a release that fails leaves the holds in
+    the record, and the next server start releases them."""
+    if not ended or not ended.get("refused") or getattr(st, "cv", None) is None:
+        return None
+    try:
+        from mentis.web.dispatch import release_held
+        got = release_held(st, why=f"the drain for {ended.get('reason')!r} "
+                                   f"by {ended.get('by')} {how}")
+        _log("released", drain=ended["id"], how=how,
+             released=len(got["released"]), not_released=len(got["not_released"]))
+        return got
+    except Exception:                                      # noqa: BLE001
+        traceback.print_exc()
+        return None
+
+
+def admit(st, *, expectation: str | None = None, child_of=(), resumed: bool = False,
+          now: float | None = None, mono: float | None = None) -> dict | None:
     """THE CHECK, for one dispatch, before it writes anything. None: admitted,
     and counted as held until `leave`. Otherwise the drain it met: it must
-    start nothing."""
+    start nothing (its start is held for the deployment).
+
+    While draining (and not stopping), a dispatch is admitted as NECESSARY
+    CHILD WORK when it is a resumption (`resumed`) or when one of `child_of`
+    -- the requests whose being carried makes it necessary -- is carried by
+    an admitted dispatch now."""
     now, mono = _clocks(now, mono)
     with _LOCK:
         slot = _slot(st)
         d = _current(slot, mono)
-        if d is None:
+        ended = _take_ended(slot)
+        if d is None or (d["phase"] == DRAINING and (
+                resumed or any(slot["working"].get(x) for x in child_of if x))):
             slot["admitted"] += 1
-            return None
-        d["refused"] += 1
-        return {**_public(d, mono), "_drain": d["id"]}
+            if expectation:
+                slot["working"][expectation] += 1
+            if d is not None:
+                d["children_admitted"] += 1
+                _log("child-admitted", drain=d["id"], expectation=expectation,
+                     resumed=bool(resumed), held=slot["admitted"])
+            met = None
+        else:
+            d["refused"] += 1
+            met = {**_public(d, mono), "_drain": d["id"]}
+    _release_after(st, ended, "passed its bound")
+    return met
 
 
-def leave(st) -> None:
+def leave(st, expectation: str | None = None) -> None:
     """An admitted dispatch has finished, whatever it did."""
     with _LOCK:
         slot = _slot(st)
         slot["admitted"] = max(0, slot["admitted"] - 1)
+        if expectation and slot["working"].get(expectation):
+            slot["working"][expectation] -= 1
+            if slot["working"][expectation] <= 0:
+                del slot["working"][expectation]
+
+
+def draining_now(st) -> bool:
+    """Whether a drain stands, as a hint for whether to ask more (`dispatch`):
+    the decision is `admit`'s, under the lock."""
+    slot = getattr(st, "drain", None)
+    return bool(isinstance(slot, dict) and slot.get("draining"))
 
 
 def note_refused(st, met: dict, **what) -> None:
-    """Name a start this drain refused (the act that records it, its request),
-    so whoever is deploying can see what to address again."""
+    """Name a start this drain did not admit -- held for the deployment (the
+    act that holds it, its request) -- so whoever is deploying, and whoever
+    reads the drain, can see what waits for it."""
     with _LOCK:
         d = _slot(st)["draining"]
         if d is not None and d["id"] == met.get("_drain") \
@@ -188,8 +279,11 @@ def read(st, *, now: float | None = None, mono: float | None = None) -> dict:
     now, mono = _clocks(now, mono)
     with _LOCK:
         slot = _slot(st)
-        return {"draining": _public(_current(slot, mono), mono),
-                "held": slot["admitted"]}
+        got = {"draining": _public(_current(slot, mono), mono),
+               "held": slot["admitted"]}
+        ended = _take_ended(slot)
+    _release_after(st, ended, "passed its bound")
+    return got
 
 
 def request(st, *, on: bool, by: str, reason: str = "",
@@ -235,7 +329,8 @@ def request(st, *, on: bool, by: str, reason: str = "",
                 "id": secrets.token_hex(8), "since": now, "by": by, "reason": reason,
                 "phase": STOPPING if stopping else DRAINING,
                 "expires_at": now + bound, "deadline": mono + bound,
-                "extended": 0, "refused": 0, "refused_starts": []}
+                "extended": 0, "refused": 0, "refused_starts": [],
+                "holds": True, "children_admitted": 0}
             mine = d["id"]
             _log("set", drain=d["id"], by=by, reason=reason, phase=d["phase"],
                  lasts_s=bound, expires_at=d["expires_at"], held=slot["admitted"])
@@ -255,6 +350,7 @@ def request(st, *, on: bool, by: str, reason: str = "",
         elif named or (force and d["phase"] != STOPPING):
             was, cleared = _public(d, mono), True
             slot["draining"] = None
+            slot["cleared"] = d
             _log("cleared", drain=d["id"], by=by, reason=reason, since=d["since"],
                  phase=d["phase"], forced=not named, refused=d["refused"],
                  held=slot["admitted"])
@@ -278,4 +374,12 @@ def request(st, *, on: bool, by: str, reason: str = "",
         if not on:
             answer["cleared"] = cleared
             answer["was"] = was
-        return answer
+        ended, just_cleared = _take_ended(slot), slot.pop("cleared", None)
+    _release_after(st, ended, "passed its bound")
+    if just_cleared is not None:
+        got = _release_after(st, just_cleared, "was cleared")
+        # WHAT CLEARING DID WITH THE HELD WORK: released on this server now
+        answer["released"] = ({"started": len(got["released"]),
+                               "not_started": len(got["not_released"])}
+                              if got else {"started": 0, "not_started": 0})
+    return answer

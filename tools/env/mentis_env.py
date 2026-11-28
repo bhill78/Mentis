@@ -527,7 +527,9 @@ def promotion_needs(cfg: "Config", rid: str) -> list[str]:
         if runs is None:
             out.append(f"--interrupt-runs (whether runs are in flight on {prod_name} could not be read)")
         elif runs:
-            out.append(f"--interrupt-runs ({runs} run(s) are in flight on {prod_name} now)")
+            out.append(f"--wait-for-runs SECONDS or --interrupt-runs ({runs} run(s) are in flight "
+                       f"on {prod_name} now: a wait drains and holds new work until they end; "
+                       f"--interrupt-runs ends them, with the owner's words)")
     serving = observe(cfg, prod_name).get("serves_release") if _answering(prod) else \
         (cfg.serving(prod_name).get("current") or {}).get("release")
     step = _schema_step(cfg, rid, serving)
@@ -942,12 +944,16 @@ def cmd_production(cfg: "Config", a) -> int:
         if early:
             raise Refused(f"release {rid} is not ready, and nothing was pushed: " + "; ".join(early))
         prod_env = cfg.env(prod)
-        if _answering(prod_env):
+        # WITH A WAIT ASKED FOR, runs in flight are waited for by the switch's drain (child work
+        # continuing, new work held), so they do not refuse here
+        if _answering(prod_env) and not (getattr(a, "wait_for_runs", 0.0) or 0) > 0:
             runs = _open_runs(prod_env)
             if runs is None or runs:
                 raise Refused(f"{prod}: " + ("could not read whether runs are in flight" if runs is None
                                              else f"{runs} run(s) are in flight and a restart ends them")
-                              + ". Nothing was pushed or stopped: wait for the work to finish")
+                              + ". Nothing was pushed or stopped: wait for the work to finish, or "
+                                "pass --wait-for-runs SECONDS to drain production and wait for it "
+                                "(new work is held and resumes after the switch; no run is ended)")
         # every repository is checked before anything is pushed to any of them, and each push
         # is on the record the moment it happens: a later failure cannot hide an earlier push
         for name, commit in wanted:
@@ -1743,8 +1749,16 @@ def _drain_clear(env: dict, token: str | None) -> str:
         return "was never known to be set, so nothing was cleared"
     try:
         got = _drain_ask(env, False, token=token)
-        return "cleared" if got.get("cleared") else \
-            f"was not this tool's to clear any more ({got.get('refused')})"
+        if not got.get("cleared"):
+            return f"was not this tool's to clear any more ({got.get('refused')})"
+        # GRACEFUL DRAINING: what the drain held, the server released on clearing it
+        rel = got.get("released") if isinstance(got.get("released"), dict) else {}
+        started, not_started = rel.get("started") or 0, rel.get("not_started") or 0
+        if not (started or not_started):
+            return "cleared"
+        return (f"cleared, and the server released what it held for the deployment: "
+                f"{started} start(s) begun on it now"
+                + (f", {not_started} not started (why is in the record)" if not_started else ""))
     except BaseException as exc:                                # noqa: BLE001
         return f"could not be cleared by this tool ({type(exc).__name__}: {exc}); the server ends it by itself"
 
@@ -1761,6 +1775,13 @@ def drain_to_quiet(env: dict, reason: str, wait_s: float = 0.0) -> dict:
     With runs held it waits up to `wait_s`, asking again every DRAIN_ASK_EVERY_S (which is
     also what keeps the server draining), and then, like every other way of not reaching
     quiet, CLEARS THE DRAIN and refuses: nothing was stopped and work resumes.
+
+    GRACEFUL DRAINING (a server with `holds` in its flag): while it drains, the child work of
+    the runs it holds still starts (and is counted in `held`), and every other new dispatch is
+    accepted and HELD in the record -- users can still post. Giving up releases those held
+    starts on the same server, once; a switch that goes ahead leaves them to the next server's
+    start. No run is ever ended by waiting: only `--interrupt-runs` with the owner's words
+    does that.
 
     {"used": False, "why": ...} when the server cannot drain (`_NoDrain`): nothing is draining,
     and the caller falls back to counting.
@@ -1798,17 +1819,29 @@ def drain_to_quiet(env: dict, reason: str, wait_s: float = 0.0) -> dict:
                         "by": d.get("by"),
                         "waited_seconds": round(time.monotonic() - t0, 1),
                         "starts_refused": d.get("refused"),
-                        "starts_refused_listed": d.get("refused_starts")}
+                        "starts_refused_listed": d.get("refused_starts"),
+                        # GRACEFUL DRAINING: those starts are HELD in the record, and the
+                        # next server starts them once; child work of held runs started
+                        "starts_held": d.get("refused") if d.get("holds") else 0,
+                        "children_admitted": d.get("children_admitted")}
             if held == 0 and listed is None:
                 raise Refused(f"{env['name']}: could not read whether runs are in flight. Nothing was "
                               f"stopped: wait for the work to finish")
             left = t0 + wait_s - time.monotonic()
             if left <= 0:
                 n = held or listed
+                d = got.get("draining") or {}
+                # GIVING UP CLEANLY: the drain is cleared here (not again below), so what it
+                # held is released on this server and the refusal can say so
+                quiet = True
+                said = _drain_clear(env, token)
                 raise Refused(f"{env['name']}: {n} run(s) are in flight and a restart ends them"
-                              + (f" (waited {int(wait_s)} s for them, with the server starting nothing new)"
+                              + (f" (waited {int(wait_s)} s for them, with the server "
+                                 + ("holding new work and letting their child work start)"
+                                    if d.get("holds") else "starting nothing new)")
                                  if wait_s > 0 else "")
-                              + ". Nothing was stopped: wait for the work to finish")
+                              + ". Nothing was stopped: wait for the work to finish. No run was "
+                                f"ended; the drain {said}")
             time.sleep(min(DRAIN_ASK_EVERY_S, left))
             try:
                 got = _drain_ask(env, True, reason, token=token)
@@ -2006,10 +2039,13 @@ def switch(cfg: Config, name: str, rid: str, *, why: str, approved: str | None,
     """Stop `name`, start it on release `rid`, verify what answers IS that release, record it.
     A start that does not verify goes back to the release that was OBSERVED before the stop.
 
-    A server that is up is asked to DRAIN first (`drain_to_quiet`): it starts no new run, and
-    it is stopped only once it holds none, while it is still draining, and marked as stopping
-    for longer than the stop can take (`drain_for_the_stop`). `wait_for_runs` is how long to
-    wait for quiet, in seconds; 0 refuses at once when runs are held, as it always did."""
+    A server that is up is asked to DRAIN first (`drain_to_quiet`): it starts no new unrelated
+    run -- it holds those in the record and the next server starts them -- while the child work
+    of the runs it carries goes on, and it is stopped only once it holds none, while it is still
+    draining, and marked as stopping for longer than the stop can take (`drain_for_the_stop`).
+    `wait_for_runs` is how long to wait for quiet, in seconds; 0 refuses at once when runs are
+    held, as it always did. Giving up, or failing before the stop, clears the drain, and the
+    server starts what it held; no run is ended without `interrupt_runs`."""
     env = cfg.env(name)
     cfg.release(rid)
     problems = verify_release(cfg, rid)
@@ -2707,8 +2743,10 @@ def main(argv=None) -> int:
         p.add_argument("--interrupt-runs", action="store_true")
         p.add_argument("--owner-approved")
         p.add_argument("--wait-for-runs", type=float, default=0.0, metavar="SECONDS",
-                       help="how long to wait for runs in flight to finish, with the server "
-                            "starting nothing new meanwhile (default 0: refuse at once)")
+                       help="how long to wait for runs in flight (and their child work) to "
+                            "finish, with the server holding new work meanwhile; held work "
+                            "starts after the switch, or at once if the wait runs out "
+                            "(default 0: refuse at once)")
 
     d = sub.add_parser("deploy")
     switching(d)

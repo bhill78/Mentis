@@ -95,17 +95,29 @@ wall-clock stamps. So no run the server starts can begin before the process that
 gone, and "no run was interrupted" rests on that answer and on the stop having finished inside
 it; the record says so in words (`runs_interrupted_rests_on`). Anything else, and the drain is cleared, work
 goes on, and the switch is refused with nothing stopped. `--wait-for-runs SECONDS` waits that
-long for held runs to finish, the server starting nothing new meanwhile (default 0: refuse at
-once); if they have not finished, the drain is cleared and the switch refused. (`production`
-still refuses, before it pushes anything, when runs are in flight at its start: its wait covers
-runs that began while it integrated.) Runs already going
-are never stopped by a drain. A start the server refused while draining is recorded on its
-request as a failure before start, saying why, and listed in the result (`drain.starts_refused`):
-the work stays open. **Nothing restarts a refused start**, whether the deployment went ahead or
-was cancelled: not the server, not the tool, and not delegation recovery at the next start (a
-child that failed before start is not one recovery reads; its rule is unchanged). That includes
-what the server would have started by itself, such as the resumption of work whose child
-finished during the wait. Whoever deploys reads the list and addresses that work again.
+long for held runs to finish (default 0: refuse at once); if they have not finished, the drain is
+cleared, the switch refused, and no run is ended. (`production` without a wait still refuses,
+before it pushes anything, when runs are in flight at its start; with `--wait-for-runs` it goes on
+and its switch waits.) Runs already going are never stopped by a drain: only `--interrupt-runs`
+with the owner's words ends them.
+
+**Graceful draining** (owner, 2026-11-28; servers whose drain flag says `holds: true`). While a
+server drains, the **child work of the runs it is carrying still starts** -- their delegations and
+other requests their agents record under them, a restart of the same work, and the resumption
+of work whose child ended -- so the work in flight can finish. **Every other new dispatch is
+accepted and held**: the owner's new posts, Ask Mentis requests and unrelated work are recorded
+as usual, and their start is recorded on the request as `dispatch-held` and shown as "Held for a
+deployment"; nothing is dropped. Held starts are released **once** (`dispatch.release_held`):
+on the same server when the drain is cleared (a wait that ran out, or a deployment that gave up
+before its stop -- the clear's answer and the tool's message say how many started) or passes
+its bound; otherwise at the next server's start on that Brain, before it serves a request --
+the new release, or the previous one after a failed start and rollback. A release starts at
+most 50 per pass, claims a hold at most once per server process and twice in all, and ends
+instead of starting a hold whose work the owner stopped, withdrew or met, or that was started
+some other way since (`dispatch-hold-ended`, with why). In the stopping phase nothing is let
+through. A server from before graceful draining refused such starts instead (recorded as
+failures before start, `drain.starts_refused`), and nothing restarted them; rolling back to such
+a release leaves holds recorded by a newer server unreleased until a newer one starts.
 
 **A drain belongs to the deployment that set it.** The server gives each drain an id in the
 answer to the call that set it (never in a read), and the tool names it on every later call:

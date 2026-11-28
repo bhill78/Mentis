@@ -74,6 +74,17 @@ Approved by the owner (O7; the third in round 4). Keep each bounded exactly as d
   will not start (owner Stop on the delegating run, withdrawn or met work, an unread
   follow-up, a reassignment, over the limit) it resolves in the record, once. Tests:
   `tests/test_delegation_recovery.py`.
+- **Release of starts held for a deployment** (owner, 2026-11-28, graceful draining;
+  `mentis.web.dispatch.release_held`). While a server drains (`mentis.web.drain`), child work of
+  the runs it carries starts, and every other dispatch is recorded as held (`dispatch-held`).
+  What starts a release: the drain ending in that process (cleared, or past its bound), in the
+  call that observes it, or a server starting to serve the Brain, once, before it serves a
+  request (before delegation recovery, which leaves held delegations to it). It reads holds
+  recorded in the last `HOLD_WINDOW_S` (24 h), starts at most `HOLD_RELEASE_LIMIT` (50) per
+  pass, claims one hold at most once per server process and `HOLD_RELEASE_ATTEMPTS` (2) times
+  over all, and ends instead (recorded, once) what the owner stopped, withdrew or met, what was
+  started since, and what is over a limit. No timer or thread. Tests:
+  `tests/test_graceful_drain.py`, `tests/test_server_drain.py`.
 - **Scheduled Magnet collection** (owner request #802 `ent-d8b83ce78ac2` and its correction
   `ent-8a4357b5f7fc`; `mentis.magnet.due`). A Magnet whose `collection.mode` is `scheduled` is
   collected when its already-stored cadence says it is due. What starts it: a server starting to
