@@ -352,6 +352,19 @@ impl Snapshots {
         snapshots
     }
 
+    /// [`Snapshots::held`] with no record to sample: every overlay has no marker, so any overlay
+    /// that would change an answer forwards. For the cross-crate seam test, which is a separate
+    /// crate; a front always samples.
+    #[doc(hidden)]
+    pub fn held_without_record_for_server_test(runs: Arc<Runs>) -> Self {
+        let mut snapshots = Self::new(
+            std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0)),
+            String::new(),
+        );
+        snapshots.held = Some(runs);
+        snapshots
+    }
+
     /// The front's own run state, when it holds MARS.
     pub fn runs(&self) -> Option<&Arc<Runs>> {
         self.held.as_ref()
