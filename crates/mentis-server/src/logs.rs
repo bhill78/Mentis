@@ -125,12 +125,28 @@ pub fn numbered(path: &Path, at: u32) -> PathBuf {
 }
 
 /// Everything `input` says, into `log`, until it ends.
-pub fn pipe(mut input: impl Read, log: &mut Rotating) {
+pub fn pipe(input: impl Read, log: &mut Rotating) {
+    pump(input, log, None);
+}
+
+/// As [`pipe`], and each piece also to `echo` as it comes: the launcher's stdout under
+/// `--foreground`, which is a service manager's journal. A write to `echo` that fails is dropped,
+/// as one to the file is, so the server is never held up by either.
+pub fn pipe_echo(input: impl Read, log: &mut Rotating, echo: &mut dyn Write) {
+    pump(input, log, Some(echo));
+}
+
+fn pump(mut input: impl Read, log: &mut Rotating, mut echo: Option<&mut dyn Write>) {
     let mut chunk = vec![0; 64 * 1024];
     loop {
         match input.read(&mut chunk) {
             Ok(0) => return,
-            Ok(got) => log.write(&chunk[..got]),
+            Ok(got) => {
+                log.write(&chunk[..got]);
+                if let Some(echo) = echo.as_mut() {
+                    let _ = echo.write_all(&chunk[..got]).and_then(|()| echo.flush());
+                }
+            }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(_) => return,
         }
@@ -202,6 +218,19 @@ mod tests {
             assert!(size(&path) <= 250, "{}: {}", path.display(), size(&path));
         }
         assert!(!numbered(&log, 3).exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_echoed_pipe_writes_the_file_and_the_echo_alike() {
+        let dir = dir("echo");
+        let log = dir.join("python.log");
+        let mut rotating = Rotating::open(&log, 1000, 3).unwrap();
+        let mut echoed = Vec::new();
+        pipe_echo(&b"one\ntwo\n"[..], &mut rotating, &mut echoed);
+        drop(rotating);
+        assert_eq!(fs::read_to_string(&log).unwrap(), "one\ntwo\n");
+        assert_eq!(echoed, b"one\ntwo\n");
         let _ = fs::remove_dir_all(&dir);
     }
 
