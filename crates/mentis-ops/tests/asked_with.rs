@@ -79,7 +79,7 @@ if step == "1":
     act("G", actor=ids["lead"], act="expectation-recorded", caused_by=ids["F"], turn=ids["T2"],
         detail={})
     act("GD", actor=ids["lead"], act="work-discovered", turn=ids["T2"], about=["x" + ids["G"]])
-    act("R1", actor=ids["lead"], act="execution-started", caused_by=ids["A"], execution="exe-1",
+    act("R1", actor=ids["lead"], act="execution-started", caused_by=ids["A"], execution="exe-1", turn=ids["T1"],
         detail={"persona": ids["P1"], "workspace": d("ws1", "run")})
     act("R2", actor=ids["lead"], act="execution-started", caused_by=ids["B"], execution="exe-2",
         detail={"authority": {"persona": ids["P2"]}, "workspace": d("elsewhere")})
@@ -142,6 +142,11 @@ elif step == "4":
         detail={"returns_to": ids["B"]})
 if step:
     json.dump(ids, open(state, "w"))
+elif what == "activity":
+    from mentis import web
+    st = web._State(brain, place)
+    print(json.dumps(web._routes(st, "/api/activity", {}, None, "GET")), flush=True)
+    os._exit(0)
 elif what.startswith("working:"):
     from mentis.operational.runs import working
     class Agents:
@@ -427,6 +432,7 @@ fn every_statement_asked_with_adds_searches_an_index() {
 /// work, Rust forwards before reading a row, and Python's answer does say so.
 #[test]
 fn the_full_working_answer_is_python_s_and_forwards_what_waits_on_delegated_work() {
+    use mentis_ops::activity::{Activity, ActivityArgs};
     use mentis_ops::overlay::RunObservations;
     use mentis_ops::pyjson::Py;
     use mentis_ops::working::{Utc, Working, WorkingArgs};
@@ -468,6 +474,48 @@ fn the_full_working_answer_is_python_s_and_forwards_what_waits_on_delegated_work
             .iter()
             .chain(theirs_json["ended"].as_array().unwrap())
             .any(|row| !row["delegated"].is_null());
+        let activity = |brain: &dyn RecordReader| {
+            let mut scope = brain.read_scope(ReadClass::Background).unwrap();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs_f64();
+            let request = ReadRequest {
+                args: ActivityArgs {
+                    working: WorkingArgs {
+                        runs: views.clone(),
+                        observed: Arc::new(RunObservations::default()),
+                        now,
+                        zone: Arc::new(Utc),
+                        draining: Py::None,
+                        dispatches_held: 0,
+                    },
+                    active: Arc::new(Vec::new()),
+                },
+                cursor: None,
+                limit: None,
+                deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            };
+            let answer = Activity.read(scope.as_mut(), &request);
+            assert!(scope.statements() <= Activity::BUDGET.statements);
+            answer.map(|mut read| read.rows.pop().unwrap().0.dumps())
+        };
+        match activity(&brain) {
+            Ok(ours) => {
+                let theirs = python(&brain_dir, "activity");
+                if ours.trim() != theirs.trim() {
+                    let (o, t): (Json, Json) = (
+                        serde_json::from_str(&ours).unwrap(),
+                        serde_json::from_str(&theirs).unwrap(),
+                    );
+                    panic!("activity, step {step}:\n ours   {o:#}\n theirs {t:#}");
+                }
+            }
+            Err(OpError::NotOwned { why }) => {
+                assert_eq!(step, "4", "activity, step {step} forwarded: {why}")
+            }
+            Err(other) => panic!("activity, step {step}: {other:?}"),
+        }
         match ask(&brain) {
             Ok(ours) => {
                 assert!(

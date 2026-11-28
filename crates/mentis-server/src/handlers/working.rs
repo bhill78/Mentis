@@ -8,10 +8,15 @@
 //! and only while the dispatcher has said it is not draining: `draining` and `dispatches_held` are
 //! the dispatcher's until the drain is the front's own (M4), so a drain, or a dispatcher that has
 //! not said, is Python's to word. What the op forwards itself is said there.
+//!
+//! `GET /api/activity` ([`mentis_ops::activity::Activity`]) carries those rows, and is answered by
+//! the same rule.
 
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use mentis_ops::activity::{Activity, ActivityArgs};
+use mentis_ops::overlay::ActiveExecution;
 use mentis_ops::pyjson::{Py, loads};
 use mentis_ops::working::{Working, WorkingArgs, WorkingCount};
 
@@ -26,26 +31,21 @@ pub const ROUTE: Route = Route {
     answer: working,
 };
 
-fn working(context: &Context, ask: &Ask) -> Reply {
-    let Some(q) = Query::parse(&ask.query) else {
-        return Reply::NotOwned;
-    };
-    if q.first("count") == Some("1") {
-        return run(context, &WorkingCount, context.runs.clone(), None, false);
-    }
-    let Some(runs) = context.snapshots.runs() else {
-        return Reply::NotOwned;
-    };
-    let Some((draining, held)) = runs.drain() else {
-        return Reply::NotOwned;
-    };
+pub const ACTIVITY: Route = Route {
+    name: "activity",
+    door: Door::Api,
+    answer: activity,
+};
+
+/// What the full form is answered from, where this front may answer it; `None` is Python's.
+fn held(context: &Context) -> Option<(WorkingArgs, Arc<Vec<ActiveExecution>>)> {
+    let runs = context.snapshots.runs()?;
+    let (draining, held) = runs.drain()?;
     if !draining.is_null() {
-        return Reply::NotOwned;
+        return None;
     }
-    let Some(draining) = loads(draining.text()).filter(|said| matches!(said, Py::None)) else {
-        return Reply::NotOwned;
-    };
-    let (_, observed) = runs.observed();
+    let draining = loads(draining.text()).filter(|said| matches!(said, Py::None))?;
+    let (active, observed) = runs.observed();
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0.0, |since| since.as_secs_f64());
@@ -57,7 +57,37 @@ fn working(context: &Context, ask: &Ask) -> Reply {
         draining,
         dispatches_held: held,
     };
-    run(context, &Working, args, None, false)
+    Some((args, active))
+}
+
+fn working(context: &Context, ask: &Ask) -> Reply {
+    let Some(q) = Query::parse(&ask.query) else {
+        return Reply::NotOwned;
+    };
+    if q.first("count") == Some("1") {
+        return run(context, &WorkingCount, context.runs.clone(), None, false);
+    }
+    match held(context) {
+        Some((args, _)) => run(context, &Working, args, None, false),
+        None => Reply::NotOwned,
+    }
+}
+
+/// `GET /api/activity`, by the same rule as the full `/api/working`, whose rows it carries.
+fn activity(context: &Context, ask: &Ask) -> Reply {
+    if Query::parse(&ask.query).is_none() {
+        return Reply::NotOwned;
+    }
+    match held(context) {
+        Some((working, active)) => run(
+            context,
+            &Activity,
+            ActivityArgs { working, active },
+            None,
+            false,
+        ),
+        None => Reply::NotOwned,
+    }
 }
 
 #[cfg(test)]
@@ -113,6 +143,21 @@ mod tests {
     }
 
     fn asking(runs: Option<Arc<Runs>>, query: &str) -> Reply {
+        with_context(runs, |context| {
+            working(
+                context,
+                &Ask {
+                    gone: Arc::default(),
+                    method: "GET".into(),
+                    path: "/api/working".into(),
+                    query: query.into(),
+                    headers: Vec::new(),
+                },
+            )
+        })
+    }
+
+    fn with_context(runs: Option<Arc<Runs>>, ask: impl FnOnce(&Context) -> Reply) -> Reply {
         let root = std::env::temp_dir();
         let record: Arc<dyn RecordReader> = Arc::new(Empty);
         let snapshots = match runs {
@@ -127,16 +172,22 @@ mod tests {
             runs: Arc::new(mentis_ops::working_views::Registry::new(1)),
             needs_you: Arc::new(mentis_ops::working_views::Registry::new(1)),
         };
-        working(
-            &context,
-            &Ask {
-                gone: Arc::default(),
-                method: "GET".into(),
-                path: "/api/working".into(),
-                query: query.into(),
-                headers: Vec::new(),
-            },
-        )
+        ask(&context)
+    }
+
+    fn activity_of(runs: Option<Arc<Runs>>) -> Reply {
+        with_context(runs, |context| {
+            activity(
+                context,
+                &Ask {
+                    gone: Arc::default(),
+                    method: "GET".into(),
+                    path: "/api/activity".into(),
+                    query: String::new(),
+                    headers: Vec::new(),
+                },
+            )
+        })
     }
 
     #[test]
@@ -169,6 +220,33 @@ mod tests {
         assert!(
             matches!(asking(Some(runs), "count=1"), Reply::Answer { .. }),
             "the count is answered as before"
+        );
+    }
+
+    #[test]
+    fn activity_is_answered_by_the_same_rule() {
+        let runs = Arc::new(Runs::new());
+        assert_eq!(activity_of(None), Reply::NotOwned, "no --mars");
+        assert_eq!(
+            activity_of(Some(runs.clone())),
+            Reply::NotOwned,
+            "no dispatcher has said"
+        );
+        runs.dispatch(
+            1,
+            r#"{"draining": {"phase": "draining"}, "dispatches_held": 0}"#,
+        )
+        .unwrap();
+        assert_eq!(activity_of(Some(runs.clone())), Reply::NotOwned, "draining");
+        runs.dispatch(1, r#"{"draining": null, "dispatches_held": 0}"#)
+            .unwrap();
+        let Reply::Answer { body, .. } = activity_of(Some(runs)) else {
+            panic!("answered here");
+        };
+        assert!(
+            String::from_utf8(body)
+                .unwrap()
+                .starts_with(r#"{"activity": [], "note": "live executions"#)
         );
     }
 }

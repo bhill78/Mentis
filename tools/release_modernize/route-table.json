@@ -38,6 +38,7 @@
     {"id": "thread-view", "method": "GET", "path": "/api/conversations/{}/thread/{}", "owner": "rust"},
     {"id": "decisions", "method": "GET", "path": "/fluid/api/decisions", "owner": "rust"},
     {"id": "working", "method": "GET", "path": "/api/working", "owner": "rust"},
+    {"id": "activity", "method": "GET", "path": "/api/activity", "owner": "rust"},
     {"id": "worker", "method": "POST", "path": "/api/worker", "owner": "rust"},
     {"id": "api", "method": "GET", "path": "/api/*", "owner": "python"},
     {"id": "fluid-api", "method": "GET", "path": "/fluid/api/*", "owner": "python"},

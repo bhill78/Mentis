@@ -66,6 +66,7 @@ pub const ROUTES: &[Route] = &[
     views::THREAD_VIEW,
     views::DECISIONS,
     working::ROUTE,
+    working::ACTIVITY,
 ];
 
 /// Routes whose work ends if the client leaves. A short read just finishes, and goes unread.

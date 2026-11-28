@@ -7,6 +7,7 @@
 //! that route has always shaped it. R2 and R3 build on this signature without talking to each
 //! other, so it only gains: new variants of `#[non_exhaustive]` enums and new optional fields.
 
+pub mod activity;
 pub mod acts;
 pub mod annotations;
 pub mod asked;

@@ -102,7 +102,7 @@ const PARTICIPANTS: &str = "SELECT e.id, e.body, \
      AND NOT EXISTS (SELECT 1 FROM entry v WHERE v.link_from=e.id AND v.link_relation=(SELECT def_name \
        FROM entry WHERE family='definition' AND json_extract(body,'$.substrate_role')='supersedes' \
        ORDER BY seq LIMIT 1)) ORDER BY +e.seq";
-const PARTICIPANT_CONVERSATIONS: &str = "SELECT link_from,link_to FROM entry WHERE link_relation='participates-in' \
+pub(crate) const PARTICIPANT_CONVERSATIONS: &str = "SELECT link_from,link_to FROM entry WHERE link_relation='participates-in' \
  AND link_from IN (SELECT value FROM json_each(?1)) ORDER BY seq";
 /// `_last_runtime`: of each one's newest 24 acts, the newest that says both. 24 rows each, through
 /// the actor index, however many acts somebody has.
@@ -182,6 +182,45 @@ pub(crate) fn runtime_defaults(
     Ok(defaults)
 }
 
+/// `all_participants()`: every Participant once, in write order, each body as it now reads (a
+/// renamed one under its newest version). A body Python would have to present forwards.
+pub(crate) fn participants_now(scope: &mut dyn ReadScope) -> Result<Vec<(String, Py)>, OpError> {
+    let mut held = Vec::new();
+    scope.query(PARTICIPANTS, &[], &mut |row| {
+        held.push((
+            reads::text(row, 0)?.unwrap_or_default(),
+            reads::text(row, 1)?.unwrap_or_default(),
+            row.value(2)?.integer() == Some(1),
+        ));
+        Ok(Flow::Continue)
+    })?;
+    let touched: Vec<Id> = held
+        .iter()
+        .filter(|row| row.2)
+        .map(|row| Id(row.0.clone()))
+        .collect();
+    let now = mentis_rules::now_reads(scope, &touched)?;
+    let mut out = Vec::with_capacity(held.len());
+    for (id, stored, renamed) in held {
+        let body = if renamed {
+            let reading = now
+                .get(&Id(id.clone()))
+                .ok_or_else(|| not_owned("a participant the record didn't give back"))?;
+            if reading.python_says || reading.deleted.is_some() {
+                return Err(not_owned("a participant Python has to present"));
+            }
+            loaded(&reading.body_json)?
+        } else {
+            loaded(&stored)?
+        };
+        if !body.is_dict() {
+            return Err(not_owned("a participant Python has to present"));
+        }
+        out.push((id, body));
+    }
+    Ok(out)
+}
+
 impl ReadOp for Participants<'_> {
     type Args = ParticipantsArgs;
     type Row = PyRow;
@@ -197,40 +236,11 @@ impl ReadOp for Participants<'_> {
     ) -> Result<ReadAnswer<Self::Row>, OpError> {
         let as_of = scope.position();
         let args = &request.args;
-        let mut held = Vec::new();
-        scope.query(PARTICIPANTS, &[], &mut |row| {
-            held.push((
-                reads::text(row, 0)?.unwrap_or_default(),
-                reads::text(row, 1)?.unwrap_or_default(),
-                row.value(2)?.integer() == Some(1),
-            ));
-            Ok(Flow::Continue)
-        })?;
-        let touched: Vec<Id> = held
-            .iter()
-            .filter(|row| row.2)
-            .map(|row| Id(row.0.clone()))
-            .collect();
-        let now = mentis_rules::now_reads(scope, &touched)?;
         let want = python::lower(python::strip(args.q.as_deref().unwrap_or("")))
             .ok_or_else(|| not_owned("a search whose case Python has to fold"))?;
         let want = want.trim_start_matches('@');
         let mut rows = Vec::new();
-        for (id, stored, renamed) in held {
-            let body = if renamed {
-                let reading = now
-                    .get(&Id(id.clone()))
-                    .ok_or_else(|| not_owned("a participant the record didn't give back"))?;
-                if reading.python_says || reading.deleted.is_some() {
-                    return Err(not_owned("a participant Python has to present"));
-                }
-                loaded(&reading.body_json)?
-            } else {
-                loaded(&stored)?
-            };
-            if !body.is_dict() {
-                return Err(not_owned("a participant Python has to present"));
-            }
+        for (id, body) in participants_now(scope)? {
             let alias = body.get("alias").cloned();
             let about = body.get("about").cloned();
             if args.api && (alias.is_none() || about.is_none()) {

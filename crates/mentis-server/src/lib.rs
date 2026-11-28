@@ -54,4 +54,5 @@ pub const HANDLERS: &[&str] = &[
     "thread-view",
     "decisions",
     "working",
+    "activity",
 ];
