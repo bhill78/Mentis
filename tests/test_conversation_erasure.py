@@ -21,14 +21,6 @@ from http.server import ThreadingHTTPServer
 
 import pytest
 
-from mentis import artifacts
-from mentis.conversation import erasure as ER
-from mentis.conversation import posting, versions
-from mentis.spine import erasure as SE
-from mentis.spine import held
-from mentis.web import _Handler, _State, fixture
-from mentis.worker import CAPABILITY_HEADER
-
 #: THROUGH THE WRITE DOOR (`MENTIS_WRITE_DOOR=rust`, M2) a store's connection cannot write: the
 #: record is the front's writer's. A test that tampers with the record by raw SQL through it, or
 #: hooks Python's own COMMIT, tests what the door replaces; the door's own tests cover the same.
@@ -36,6 +28,14 @@ DOOR_RAW = pytest.mark.skipif(
     __import__("os").environ.get("MENTIS_WRITE_DOOR") == "rust",
     reason="raw SQL on the store's connection: through the write door it cannot write "
            "(tests/test_m2_write_door.py covers the door)")
+
+from mentis import artifacts
+from mentis.conversation import erasure as ER
+from mentis.conversation import posting, versions
+from mentis.spine import erasure as SE
+from mentis.spine import held
+from mentis.web import _Handler, _State, fixture
+from mentis.worker import CAPABILITY_HEADER
 
 _ops = itertools.count(1)
 SEEDS = {
