@@ -327,8 +327,7 @@ def test_junctions_protect_their_target_and_are_unlinked_not_followed(world):
     (shared / "ignored" / "pkg").mkdir(parents=True)
     (shared / "ignored" / "pkg" / "index.js").write_text("keep me")
     user = add("user")
-    (user / "ignored").mkdir()
-    _winapi.CreateJunction(str(shared / "ignored"), str(user / "ignored" / "node_modules"))
+    _winapi.CreateJunction(str(shared / "ignored"), str(user / "node_modules"))
     c = ctx()
     it = one(c, shared)
     assert it["class"] == "in-use" and any("linked into" in r for r in it["reasons"])
@@ -338,4 +337,110 @@ def test_junctions_protect_their_target_and_are_unlinked_not_followed(world):
     assert rc.cmd_reclaim(ctx(), [str(user)], True, log, out) == 0, out.getvalue()
     assert not user.exists()
     assert (shared / "ignored" / "pkg" / "index.js").read_text() == "keep me"
-    assert one(ctx(), shared)["class"] == "reclaimable"
+    # no longer linked into, but its ignored content is not build output: kept (review F M2)
+    assert one(ctx(), shared)["class"] == "keep"
+
+
+
+def test_sweep_removes_only_the_reclaimable_and_keeps_work(world):
+    """What the release tool runs after every switch (owner, 2026-11-28)."""
+    repo, wt, add, ctx, log = world
+    merged = add("merged", commit="done", push_to="main")
+    dirty = add("dirty")
+    (dirty / "a.txt").write_text("unsaved\n")
+    unique = add("unique", commit="only here")
+    out = io.StringIO()
+    dry = rc.cmd_sweep(ctx(), False, log, out)
+    assert dry["candidates"] >= 1 and dry["done"] == 0 and merged.exists()
+    got = rc.cmd_sweep(ctx(), True, log, out)
+    assert not merged.exists()
+    assert dirty.exists() and unique.exists()
+    assert "free_before" in got and "recovered" in got
+    assert any('"sweep"' in line for line in log.read_text().splitlines())
+
+
+def test_the_release_tool_sweeps_after_a_switch(monkeypatch, tmp_path):
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "tools" / "env"))
+    import mentis_env as me
+    monkeypatch.delenv("MENTIS_NO_RECLAIM", raising=False)
+    seen = {}
+    monkeypatch.setattr(me.subprocess, "run", lambda args, **kw: seen.setdefault("args", args) and
+                        type("R", (), {"stdout": "sweep: 1 reclaimable; 1 removed, 0 not", "returncode": 0})())
+    cfg = type("C", (), {"path": tmp_path / "environments.json"})()
+    me.reclaim_after_switch(cfg, "deploy test r1")
+    assert seen["args"][1].endswith("reclaim.py") and seen["args"][2:4] == ["sweep", "--yes"]
+    monkeypatch.setenv("MENTIS_NO_RECLAIM", "1")
+    seen.clear()
+    me.reclaim_after_switch(cfg, "deploy test r1")
+    assert not seen
+
+
+def test_gitignored_evidence_keeps_a_checkout_but_build_output_does_not(world):
+    """Review F M2: .gitignore also keeps evidence out of commits."""
+    repo, wt, add, ctx, _ = world
+    p = add("merged-with-evidence", commit="done", push_to="main")
+    (p / "ignored").mkdir()
+    (p / "ignored" / "INTEGRATION-REPORT-1.md").write_text("evidence\n")
+    it = one(ctx(), p)
+    assert it["class"] == "keep" and any("ignored" in r for r in it["reasons"])
+    q = add("merged-with-target", commit="done2", push_to="main")
+    (q / ".gitignore").write_text("ignored/\ntarget/\n")
+    git(q, "commit", "-qam", "ignore target")
+    git(q, "push", "-q", "origin", "HEAD:main")
+    git(repo, "fetch", "-q", "origin")
+    (q / "target").mkdir()
+    (q / "target" / "x.o").write_text("bin")
+    assert one(ctx(), q)["class"] == "reclaimable"
+
+
+def test_a_failed_process_scan_keeps_every_checkout_in_use(world):
+    repo, wt, add, ctx, _ = world
+    p = add("merged-unscanned", commit="done", push_to="main")
+    c = rc.Context([repo], [wt], grace_days=0, procs=[])
+    c.procs = None
+    assert one(c, p)["class"] == "in-use"
+
+
+def test_a_new_branch_has_the_grace_period(world):
+    repo, wt, add, ctx, _ = world
+    git(repo, "branch", "fresh", "origin/main")
+    got = [b for b in rc.classify_branches(rc.Context([repo], [wt], grace_days=2, procs=[]),
+                                            rc.Repo(repo, rc.DEFAULT_INTEGRATED)) if b["facts"]["branch"] == "fresh"]
+    assert got and got[0]["class"] == "keep"
+
+
+def test_past_the_retention_limit_a_worktree_goes_whatever_it_holds(world):
+    """Owner, 2026-11-28: uncommitted or unpushed work in an inactive worktree is no reason to keep it."""
+    repo, wt, add, ctx, log = world
+    p = add("abandoned", commit="unpushed")
+    (p / "a.txt").write_text("uncommitted")
+    old = time.time() - 10 * 86400
+    for dirpath, dirs, files in os.walk(p, topdown=False):
+        for f in files + dirs:
+            os.utime(os.path.join(dirpath, f), (old, old))
+    os.utime(p, (old, old))
+    c = rc.Context([repo], [wt], grace_days=0, procs=[], max_idle_days=7)
+    it = one(c, p)
+    assert it["class"] == "reclaimable" and it["facts"].get("expired")
+    assert one(ctx(), p)["class"] == "keep"                  # without the limit: kept, as before
+    out = io.StringIO()
+    assert rc.cmd_reclaim(c, [str(p)], True, log, out) == 0, out.getvalue()
+    assert not p.exists()
+    assert "abandoned" not in git(repo, "worktree", "list")
+    assert "abandoned" not in git(repo, "branch", "--list", "abandoned")
+
+
+def test_the_sweep_waits_for_a_switch_and_for_another_sweep(world, monkeypatch, tmp_path):
+    repo, wt, add, ctx, log = world
+    import prune_generated as pg
+    lock = tmp_path / "switch.lock"
+    lock.write_text("{}")
+    monkeypatch.setattr(pg, "SWITCH_LOCKS", (str(lock),))
+    monkeypatch.setattr(rc, "DEFAULT_LOG", str(tmp_path / "reclaim-log.jsonl"))
+    merged = add("merged-during-switch", commit="done", push_to="main")
+    got = rc.cmd_sweep(ctx(), True, log, io.StringIO())
+    assert got.get("skipped") and merged.exists()
+    lock.unlink()
+    (tmp_path / "sweep.lock").write_text(str(os.getpid()))          # this process: alive
+    got = rc.cmd_sweep(ctx(), True, log, io.StringIO())
+    assert got.get("skipped") == "another sweep" and merged.exists()

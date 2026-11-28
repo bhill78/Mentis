@@ -149,64 +149,36 @@ def test_only_the_integration_branchs_copy_of_the_tool_switches_test(world, monk
     assert "not the one on origin/test/integration" in me.tool_differs(cfg, cfg.env("test"))
 
 
-# -- delivered behaviour that must still be present --------------------------------------------
+# -- delivered behaviour stays protected by its tests ------------------------------------------
 
 
-def _release_with(tmp_path, files):
+def _releases(tmp_path, spec):
     class C:
         def release_dir(self, rid):
             return tmp_path / "releases" / rid
-    for rel, text in files.items():
-        p = tmp_path / "releases" / "r" / "code" / rel
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(text, "utf-8")
-    return C()
-
-
-MANIFEST = ('{"format": 1, "features": ['
-            '{"name": "badge", "since": "d", "kind": "dist", "text": "Puck badge"},'
-            '{"name": "fn", "since": "d", "kind": "code", "path": "m/a.py", "text": "def kept"}]}')
-
-
-def test_a_release_that_still_has_its_features_passes(tmp_path):
-    cfg = _release_with(tmp_path, {"tools/env/features.json": MANIFEST, "m/a.py": "def kept(): pass\n",
-                                   "apps/fluid-web/dist/assets/x.js": "...'Puck badge'..."})
-    assert me.missing_features(cfg, "r") == []
-
-
-def test_a_release_that_lost_delivered_behaviour_is_named(tmp_path):
-    """A change inside the integration line removed it; every commit is still in the history."""
-    cfg = _release_with(tmp_path, {"tools/env/features.json": MANIFEST, "m/a.py": "def other(): pass\n",
-                                   "apps/fluid-web/dist/assets/x.js": "no badge here"})
-    gone = me.missing_features(cfg, "r")
-    assert [g.split()[0] for g in gone] == ["badge", "fn"]
-    assert me.missing_features(cfg, "r", removes=["badge", "fn"]) == []
-
-
-def test_the_integration_branchs_manifest_holds_today(tmp_path):
-    """Every probe in the manifest is present in this checkout's own code (dist probes are
-    checked against built releases at deploy)."""
-    import json
-    top = pathlib.Path(me.__file__).resolve().parents[2]
-    doc = json.loads((top / "tools" / "env" / "features.json").read_text("utf-8"))
-    for f in doc["features"]:
-        if f["kind"] == "code":
-            assert f["text"] in (top / f["path"]).read_text("utf-8"), f["name"]
-
-
-def test_a_release_that_drops_a_feature_and_its_entry_is_still_refused(tmp_path):
-    """Review E-6: what the serving release promised counts too."""
-    class C:
-        def release_dir(self, rid):
-            return tmp_path / "releases" / rid
-    for rid, files in {"old": {"tools/env/features.json": MANIFEST, "m/a.py": "def kept(): pass\n",
-                               "apps/fluid-web/dist/assets/x.js": "Puck badge"},
-                       "new": {"tools/env/features.json": '{"format": 1, "features": []}',
-                               "m/a.py": "def other(): pass\n",
-                               "apps/fluid-web/dist/assets/x.js": "nothing"}}.items():
+    for rid, files in spec.items():
         for rel, text in files.items():
             p = tmp_path / "releases" / rid / "code" / rel
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(text, "utf-8")
-    assert me.missing_features(C(), "new") == []
-    assert [g.split()[0] for g in me.missing_features(C(), "new", also="old")] == ["badge", "fn"]
+    return C()
+
+
+def test_a_release_that_keeps_every_test_passes(tmp_path):
+    cfg = _releases(tmp_path, {
+        "old": {"tests/test_a.py": "def test_badge():\n    pass\n"},
+        "new": {"tests/test_a.py": "def test_badge():\n    pass\n\ndef test_more():\n    pass\n"}})
+    assert me.dropped_tests(cfg, "new", "old") == []
+
+
+def test_a_release_that_drops_a_test_is_named_and_can_say_so(tmp_path):
+    """A change inside the integration line removed behaviour and the test that held it."""
+    cfg = _releases(tmp_path, {
+        "old": {"tests/test_a.py": "def test_badge():\n    pass\n",
+                "apps/fluid-web/tests/badge_unit.ts": "x"},
+        "new": {"tests/test_a.py": "def test_other():\n    pass\n"}})
+    assert me.dropped_tests(cfg, "new", "old") == [
+        "apps/fluid-web/tests/badge_unit.ts", "tests/test_a.py::test_badge"]
+    assert me.dropped_tests(cfg, "new", "old", removes=[
+        "tests/test_a.py::test_badge", "apps/fluid-web/tests/badge_unit.ts"]) == []
+    assert me.dropped_tests(cfg, "new", None) == []

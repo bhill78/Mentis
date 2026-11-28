@@ -129,7 +129,16 @@ The destination is a fully Rust-owned backend, with the Brain unchanged and MARS
 - **Once Rust owns a responsibility, it changes in Rust.** The Python fallback stays
   compatible until it is retired. No permanent dual implementation, and no known semantic
   divergence: a difference between them is a defect to fix, not a difference to list.
-- **Rust never writes the Brain** until the release that has its own owner approval.
+- **Rust is the primary implementation and writes the Brain (owner, 2026-11-28).** Rust-first:
+  persistence, business logic, agent tools, coordination and background work move to Rust,
+  and the core must start and run without Python. Rust writes only through the one writer in
+  `mentis-record` (`src/write/`): one writer task, one SQLite write connection,
+  `BEGIN IMMEDIATE` transactions, the hash chain, `ref_index` and the deletion-ledger check
+  byte for byte with Python's `Store`, and erasure only through the sanctioned erasure writer.
+  While Python still writes, both go through that one writer, never two writers at once. Every
+  integrity, authority, transaction and provenance guarantee in this file holds unchanged
+  whichever language performs the write. The sequence is
+  `C:\Work\evidence\rust-first-2026-11-28\MIGRATION-PLAN.md` (M0-M7).
 
 ## Brains
 
@@ -150,10 +159,12 @@ The destination is a fully Rust-owned backend, with the Brain unchanged and MARS
 - **Testing** (owner, 2026-11-27):
   - While developing, run the tests for what you changed (`pytest tests/test_x.py -n 0`), plus
     the execution-boundary tests when touching dispatch or `mentis.execution`.
-  - Before integrating, and as a release's tests gate, run the ordinary suite with plain `pytest`
-    from the test venv (`C:\Work\Mentis-test-venv`, the runtime's packages plus pytest-xdist; see
+  - Reviewing and integrating use focused tests too. The ordinary suite runs ONCE, on the final
+    combined commit, as the release's tests gate: plain `pytest` from the test venv
+    (`C:\Work\Mentis-test-venv`, the runtime's packages plus pytest-xdist; see
     `tools/env/README.md`). It runs in parallel by default and takes about 4 minutes. It stops at
-    once if the UI build or the UI's node modules are missing.
+    once if the UI build or the UI's node modules are missing. Delivered behaviour is protected by
+    its tests: `deploy test` refuses a release that drops a test the serving release has.
     - Never install test-only packages into `C:\Work\Mentis\.venv`: DAY-TO-DAY and TEST run
       from it, and the release tool treats a change there as an unverified runtime.
     - Load-sensitive under parallel runs; rerun alone before treating a failure as real:
@@ -223,37 +234,24 @@ owner decisions belong in Mentis.
 
 ## Workspace hygiene
 
-Ordinary housekeeping, done by whoever coordinates the work (usually the CLI agent
-integrating it) with plain Git. It is not a service, a lifecycle, or a reconciler:
-nothing in Mentis or MARS creates, tracks or cleans workspaces.
+Development checkouts live under `C:\Work\Mentis-workspace\<environment>\<work>` (MARS beside
+it), never in the checkout a server runs from or in the main clone. Reuse a suitable one before
+creating another; one per piece of work, named for the work. Push what you want kept.
 
-- **Look before creating.** Before a new clone, worktree or branch, list what exists:
-  `git worktree list`, `git branch -vv`, `git branch -r`, and the extra clones beside the
-  repository (by convention `C:\Work\Mentis-wt\<name>`, `C:\Work\MARS-wt\<name>`), with
-  `git status` and `git log --branches --not --remotes` in each. Reuse a clean one
-  that fits rather than adding another.
-- **One per piece of work**, named for the work (`fix-sources`), not for the agent.
-  Temporary Brain copies and server workspaces follow the same rule.
-- **Remove after integration and push.** Once a branch is merged and the result pushed
-  (`git merge-base --is-ancestor <branch> origin/main`), delete its clone or
-  `git worktree remove` it, `git branch -d` the branch, and delete its temporary Brain
-  copy and server workspace. Use `-d`, never `-D`: refusal means it is not merged.
-- **Never delete work.** A workspace with uncommitted changes, stashes, or commits not in
-  `origin/main` is kept and reported (path, branch, what is unfinished), not removed.
-  Remote branches are deleted only when the owner agrees.
-- **The classification is mechanical: `tools/reclaim.py`.** A standalone tool you run; it
-  is not part of Mentis or MARS and nothing runs it on its own.
-  `C:\Work\Mentis\.venv\Scripts\python.exe tools\reclaim.py report [--json] [--repo R]...`
-  reads (never changes) every worktree, clone, leftover folder, local branch and release
-  folder and puts each in one class: `in-use`, `keep` (uncommitted or untracked work,
-  stashes, commits not in pushed `origin/main` or `origin/test/integration`, recent),
-  `reclaimable`, `leftover` (a half-removed worktree) or `unknown`.
-  `reclaim.py reclaim <path|branch|release>... [--yes]` classifies each again and removes
-  only what is reclaimable or leftover, with `git worktree remove` and `git branch -d`
-  (never forced), unlinking node_modules junctions first; without `--yes` it only says what
-  it would do; every action goes to `C:\Work\Mentis-env\reclaim-log.jsonl`. Releases keep
-  what is serving, each rollback target and the last 5 served per environment.
-  `reclaim.py install-hook --repo R` adds a `post-checkout` hook (an existing one still
-  runs) that records each new worktree's path, branch, time and creator (from
-  `MENTIS_PARTICIPANT`, `MENTIS_EXPECTATION`, `CLAUDE_CODE_SESSION_ID`, `USERNAME`, ...) in
-  `<git-common-dir>/mentis-owners.jsonl`; the report shows owner and age from it.
+**Seven-day retention (owner, 2026-11-28).** Any temporary development resource inactive for more
+than seven days is removed, whatever it holds: worktrees and clones (uncommitted or unpushed work
+included), local branches, Brain copies and test databases, previews and temporary installations,
+build output and dependencies, screenshots, reports, logs and intermediate files, release folders
+other than serving and rollback targets, and scheduled tasks left by agents. An old registration,
+an unfinished task or a suspended session is no reason to keep one. Completed work is removed at
+once where practical. Only the permanent set is protected: DAY-TO-DAY, TEST, the canonical
+repositories (`C:\Work\Mentis`, `MARS`, `homelab`), pushed work (it is on the remote), designated
+backups (`C:\Work\Mentis-brains`), persistent development environments (`Mentis-test-venv`,
+`MARS-venv`, `Mentis-workspace\r1-fixtures`) and anything a running process uses.
+
+It is mechanical: `tools/reclaim.py sweep` (with `tools/prune_generated.py`) runs daily from a
+scheduled task and after every deploy or promotion. It removes the expired resource and its
+registration together (git worktree and branch, release index entry, ownership record), logs to
+`C:\Work\Mentis-env\reclaim-log.jsonl`, and reports what Windows refuses as needing elevation.
+`reclaim.py report` and `prune_generated.py report` show what would go. The tools are part of the
+release tooling, not of Mentis or MARS.

@@ -754,6 +754,14 @@ class RuntimeConflict(ValueError):
     another. Refused: running either would substitute one for the other."""
 
 
+def _owner_of(cv):
+    from mentis.conversation.owner import _owner
+    try:
+        return _owner(cv)
+    except Exception:                                     # noqa: BLE001
+        return None
+
+
 def recorded_runtime(cv, expectation) -> dict | None:
     """The runtime this request is already bound to, or None.
 
@@ -796,7 +804,8 @@ def recorded_runtime(cv, expectation) -> dict | None:
     said = execution_scope(cv, expectation)["constraints"]
     if said.get("runtime"):
         return {"runtime": said["runtime"],
-                "source": said.get("source") or "named", "act": expectation}
+                "source": said.get("source") or "named", "act": expectation,
+                **({"supplied_by": said["supplied_by"]} if said.get("supplied_by") else {})}
     bound = [a for a in cv.history(caused_by=expectation)
              if a["act"] == RUNTIME_BOUND
              and expectation in (a.get("about") or ())
@@ -1704,6 +1713,18 @@ def resolve_runtime(cv, *, participant, expectation=None, named=None,
     not ignored: either answer would run the work somewhere it was not bound.
     """
     recorded = recorded_runtime(cv, expectation)
+    # A RUNTIME AN AGENT NAMED IS A PREFERENCE (owner, 2026-11-28, rule
+    # ent-f74b035124c1 consolidated): capacity decides, as for a default. Only
+    # the owner's choice binds against capacity.
+    owner = _owner_of(cv) if recorded and judge else None
+    if (recorded and recorded.get("source") == "named" and judge and owner
+            and recorded.get("supplied_by")
+            and recorded["supplied_by"] != owner
+            and (not named or named == recorded["runtime"])):
+        declined = judge(recorded["runtime"])
+        if declined:
+            return {"runtime": None, "source": "auto",
+                    "preferred": recorded["runtime"], "declined": declined}
     if named:
         if recorded and recorded["runtime"] != named:
             raise RuntimeConflict(

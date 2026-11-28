@@ -178,22 +178,21 @@ class _State:
 
 
 def _authority_now(st, grant: dict) -> dict:
-    """The run's grant as the owner's word stands NOW: its organising
-    operations narrowed to what is in force for its request
+    """The run's grant as the owner's word stands NOW
     (`Conversations.authority_in_force`). A run's grant is written when it
-    starts; when the owner later takes coordination away from that line of
-    work, the next operation the run attempts is held to it. Never widened
-    here -- a run's tools were fixed at its start."""
+    starts; when the owner later grants coordination to that work, or takes
+    it away, the next operation the run attempts is held to that. Only the
+    ordinary scopes move; a Magnet or session scope is never touched."""
     exp = (grant or {}).get("expectation")
-    ops = (grant or {}).get("operations")
-    if not exp or not ops or grant.get("scope") != "organising":
+    if not exp or grant.get("scope") not in ("organising", "worker"):
         return grant
     try:
-        now = st.cv.authority_in_force(exp)["operations"]
+        now = list(st.cv.authority_in_force(exp)["operations"])
     except Exception:                                     # noqa: BLE001
         return grant
-    kept = [o for o in ops if o in now]
-    return grant if kept == list(ops) else {**grant, "operations": kept}
+    if now == list(grant.get("operations") or ()):
+        return grant
+    return {**grant, "operations": now, "scope": "organising" if now else "worker"}
 
 
 def _surface(st):

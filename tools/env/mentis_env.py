@@ -2368,44 +2368,36 @@ def _pid_alive(pid: int) -> bool:
     return bool(process_facts(pid))
 
 
-def missing_features(cfg: Config, rid: str, removes=(), also=None) -> list[str]:
-    """Delivered behaviour (tools/env/features.json, the integration branch's own copy in the
-    release) that release `rid` no longer has: a later change inside the integration line can
-    remove behaviour while every commit stays in the history, which no ancestry check sees
-    (A-reversions: the puck badge, control typography, tab order). Looked for in the release's
-    own files; nothing is run."""
-    top = cfg.release_dir(rid) / "code"
-    manifest = read_json(top / "tools" / "env" / "features.json", None) or {}
-    # WHAT THE RELEASE BEING REPLACED PROMISED counts as well: a release that removes both a
-    # behaviour and its entry is still refused (review E-6).
-    if also:
-        theirs = read_json(cfg.release_dir(also) / "code" / "tools" / "env" / "features.json", None) or {}
-        names = {f.get("name") for f in manifest.get("features") or ()}
-        manifest = {**manifest, "features": [*(manifest.get("features") or ()),
-                                             *(f for f in theirs.get("features") or ()
-                                               if f.get("name") not in names)]}
-    if not manifest.get("features"):
-        return []
-    dist = top / "apps" / "fluid-web" / "dist" / "assets"
-    bundle = None
-    out = []
-    for f in manifest.get("features") or ():
-        if f.get("name") in removes:
-            continue
-        if f.get("kind") == "code":
-            path = top / f.get("path", "")
-            ok = path.is_file() and f["text"] in path.read_text("utf-8", errors="replace")
-        elif f.get("kind") == "dist":
-            if bundle is None:
-                bundle = "".join(p.read_text("utf-8", errors="replace") for p in sorted(dist.glob("*.js"))) \
-                    if dist.is_dir() else ""
-            ok = f["text"] in bundle
-        else:
-            ok = False
-        if not ok:
-            out.append(f"{f.get('name')} (since {f.get('since')}: {f.get('kind')} {f.get('path', '')} "
-                       f"lacks {f.get('text')!r})")
+_TEST_DEF = re.compile(r"^[ \t]*(?:async\s+)?def\s+(test_\w+)\s*\(", re.M)
+
+
+def tests_of(top: pathlib.Path) -> set[str]:
+    """Every test a release's code carries: `file::name` for the Python suite and each client
+    unit file. The record of delivered behaviour is the existing test suite, nothing else."""
+    out = set()
+    py = top / "tests"
+    if py.is_dir():
+        for f in py.rglob("test_*.py"):
+            rel = f.relative_to(top).as_posix()
+            out.update(f"{rel}::{n}" for n in _TEST_DEF.findall(f.read_text("utf-8", errors="replace")))
+    ui = top / "apps" / "fluid-web" / "tests"
+    if ui.is_dir():
+        out.update(f.relative_to(top).as_posix() for f in ui.glob("*_unit.*"))
     return out
+
+
+def dropped_tests(cfg: Config, rid: str, serving: str | None, removes=()) -> list[str]:
+    """The tests release `serving` carries that `rid` no longer does (A-reversions: a change
+    inside the integration line removed behaviour while every commit stayed in the history).
+    Behaviour is protected by its tests, which the tests gate runs; a release that drops a test
+    drops that protection, and is refused unless the deploy names it with --removes-test."""
+    if not serving or serving == rid:
+        return []
+    theirs = tests_of(cfg.release_dir(serving) / "code")
+    if not theirs:
+        return []
+    ours = tests_of(cfg.release_dir(rid) / "code")
+    return sorted(t for t in theirs - ours if t not in removes and t.split("::")[0] not in removes)
 
 
 def integration_dropped(cfg: Config, name: str, rid: str) -> dict | None:
@@ -2462,13 +2454,36 @@ def integration_dropped(cfg: Config, name: str, rid: str) -> dict | None:
             "why": f"{len(lacks)} commit(s) of what {name} serves ({serving}) are not in it"}
 
 
+def reclaim_after_switch(cfg: Config, what: str) -> None:
+    """RECLAMATION IS PART OF THE LIFECYCLE (owner, 2026-11-28): after a successful switch the
+    dev host's disposable checkouts, branches and release folders are reclaimed by
+    tools/reclaim.py `sweep` -- only what it classifies reclaimable at that moment (clean, fully
+    on a pushed integrated branch, untouched for its grace period, not in use, not a serving,
+    rollback or retained release). It never fails the switch; what it did is logged and said."""
+    if os.environ.get("MENTIS_NO_RECLAIM"):
+        return
+    tool = HERE.parent / "reclaim.py"
+    if not tool.is_file():
+        return
+    try:
+        r = subprocess.run([sys.executable, str(tool), "sweep", "--yes", "--config", str(cfg.path)],
+                           capture_output=True, text=True, timeout=900)
+        line = next((l for l in reversed(r.stdout.splitlines()) if l.startswith("sweep:")), "")
+        print(f"reclaim after {what}: {line or ('exit ' + str(r.returncode))}", file=sys.stderr)
+    except Exception as exc:                              # noqa: BLE001
+        print(f"reclaim after {what} did not run: {exc}", file=sys.stderr)
+
+
 def cmd_deploy(cfg: Config, a) -> int:
     env = cfg.env(a.environment)
     if env["role"] == "production":
         raise Refused("production takes releases through `promote`, which checks the gates")
     cfg.release(a.release)
     with _EnvLock(cfg, a.environment, f"deploy {a.release}"):
-        return _deploy_locked(cfg, env, a)
+        rc = _deploy_locked(cfg, env, a)
+    if rc == 0:
+        reclaim_after_switch(cfg, f"deploy {a.environment} {a.release}")
+    return rc
 
 
 def _deploy_locked(cfg: Config, env: dict, a) -> int:
@@ -2480,18 +2495,17 @@ def _deploy_locked(cfg: Config, env: dict, a) -> int:
             if why:
                 raise Refused(f"release {a.release} is not deployed to {a.environment}: {why}. "
                               f"Nothing was changed")
-        removes_features = [x.strip() for x in (getattr(a, "removes_feature", None) or []) if x.strip()]
+        removes_tests = [x.strip() for x in (getattr(a, "removes_test", None) or []) if x.strip()]
         serving_now = (cfg.serving(a.environment).get("current") or {}).get("release")
-        gone = missing_features(cfg, a.release, removes_features,
-                                also=serving_now if serving_now and serving_now != a.release else None)
+        gone = dropped_tests(cfg, a.release, serving_now, removes_tests)
         if gone:
-            raise Refused(f"release {a.release} no longer has delivered behaviour: {'; '.join(gone)}. "
-                          f"Restore it on the integration branch, or remove it explicitly with "
-                          f"--removes-feature NAME (and take it out of tools/env/features.json). "
-                          f"Nothing was changed")
-        if removes_features:
-            lifecycle_log(cfg, a.release, f"deploy {a.environment}", "REMOVES FEATURES",
-                          {"features": removes_features})
+            raise Refused(f"release {a.release} drops {len(gone)} test(s) that what {a.environment} serves "
+                          f"has: {'; '.join(gone[:6])}{' ...' if len(gone) > 6 else ''}. The behaviour they "
+                          f"protect goes with them: restore them on the integration branch, or remove them "
+                          f"explicitly with --removes-test FILE[::NAME]. Nothing was changed")
+        if removes_tests:
+            lifecycle_log(cfg, a.release, f"deploy {a.environment}", "REMOVES TESTS",
+                          {"tests": removes_tests})
     dropped = integration_dropped(cfg, a.environment, a.release)
     replaces = (getattr(a, "replaces_integration", None) or "").strip()
     if dropped and not (replaces and (a.owner_approved or "").strip()):
@@ -2547,6 +2561,7 @@ def cmd_promote(cfg: Config, a) -> int:
     if not doc["complete"]:
         raise Failed(f"{name} now serves {a.release}, but the deployment is NOT complete: conditions "
                      f"{doc['incomplete']} do not hold (above)")
+    reclaim_after_switch(cfg, f"promote {name} {a.release}")
     return 0
 
 
@@ -2699,8 +2714,8 @@ def main(argv=None) -> int:
     switching(d)
     d.add_argument("release")
     d.add_argument("--migrate", action="store_true")
-    d.add_argument("--removes-feature", action="append",
-                   help="a features.json entry this release removes on purpose (repeatable); recorded")
+    d.add_argument("--removes-test", action="append",
+                   help="a test (FILE or FILE::NAME) this release removes on purpose (repeatable); recorded")
     d.add_argument("--replaces-integration",
                    help="what integrated work this deploy removes from the test environment, and why; "
                         "needs --owner-approved with the owner's words")

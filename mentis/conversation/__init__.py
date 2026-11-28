@@ -4895,45 +4895,68 @@ class Conversations:
         return sorted(acts, key=lambda a: (order.get(a["id"], -1), a["at"]))
 
     def authority_in_force(self, expectation) -> dict:
-        """What this request may organise NOW: what was recorded for it
-        (`authority_of`), narrowed by the owner's latest explicit word on
-        each request up its lineage.
+        """What this request may organise NOW.
 
-        An owner who continues work and says what it may organise -- grants
-        coordination, or takes it away -- has spoken about the line of work,
-        not only about the new request. So a run still carrying the work
-        they continued, and work delegated under it, is held to their newer
-        word as well: narrowing applies at once (the operation door reads
-        this), and widening reaches what starts afterwards (a run's tools
-        are fixed when it starts). Only the owner's explicit grants count;
-        nothing an agent records changes it."""
+        THE OWNER'S LATEST EXPLICIT WORD ON THIS WORK STANDS (owner,
+        2026-11-28: "my explicit owner authorization must be honored without
+        requiring an artificial new request"). When the owner continues work
+        and says what it may organise -- grants coordination or takes it away
+        -- that is what the work they continued may organise from then on,
+        widening as well as narrowing; its own recorded grant stays on the
+        record. Work delegated under it is held to that word where it narrows
+        (a child's own grant was its delegator's choice, and the owner's word
+        on the parent never widens it). Only the owner's explicit grants on
+        their own continuations count; nothing an agent records changes it.
+        The operation door reads this for live runs (`web._authority_now`)."""
         from mentis.conversation.owner import _owner
         got = self.authority_of(expectation)
         ops = list(got["operations"])
         owner = _owner(self)
-        if not owner or not ops:
-            return {**got, "operations": ops, "narrowed_by": None}
-        narrowed_by, cur, seen = None, expectation, set()
+        if not owner:
+            return {**got, "operations": ops, "changed_by": None, "narrowed_by": None}
+
+        def owner_word(request):
+            said = None
+            for c in self.owner_continuations(request, owner):
+                g = self.authority_of(c["id"])
+                if g.get("source") == "explicit":
+                    said = (c["id"], list(g["operations"]))
+            return said
+
+        changed_by = narrowed_by = None
+        own = owner_word(expectation)
+        if own is not None and own[1] != ops:
+            ops, changed_by = own[1], own[0]
+        cur, seen = (self._act(expectation) or {}).get("caused_by"), {expectation}
         while cur and cur not in seen and ops:
             a = self._act(cur)
             if a is None or a["act"] != "expectation-recorded":
                 break
             seen.add(cur)
-            said = None
-            for c in self.owner_continuations(cur, owner):
-                g = self.authority_of(c["id"])
-                if g.get("source") == "explicit":
-                    said = (c["id"], g["operations"])
+            said = owner_word(cur)
+            # ONLY A LATER WORD NARROWS: one said before this request (or its
+            # own latest word) was recorded is already behind it.
+            ref = changed_by or expectation
+            if said is not None:
+                order = self._write_order([said[0], ref])
+                if order.get(said[0], -1) < order.get(ref, -1):
+                    said = None
             if said is not None:
                 kept = [o for o in ops if o in said[1]]
                 if kept != ops:
                     ops, narrowed_by = kept, said[0]
             cur = a.get("caused_by")
-        return {**got, "operations": ops, "narrowed_by": narrowed_by}
+        return {**got, "operations": ops, "changed_by": changed_by,
+                "narrowed_by": narrowed_by}
 
     def continuation_candidates(self, replying_to, *, requester,
-                                carrier) -> list[dict]:
+                                carrier, ordinary=False) -> list[dict]:
         """The authorised work a reply to this Turn would be continuing.
+
+        `ordinary`: also work that carries no organising authority -- asked
+        when the requester says on the reply what the work may do, so their
+        authorization reaches the work itself instead of starting a separate
+        request beside it (owner, 2026-11-28).
 
         READ FROM LINEAGE, NEVER FROM PROSE. The Turn replied to, and the one
         IT answers -- so replying to a carrier's result reaches the request that
@@ -4983,11 +5006,14 @@ class Conversations:
             if state["satisfied_by"] or state["expected_of"] != carrier:
                 return
             authority = self.authority_of(expectation)
-            if not authority["operations"] and via is None:
+            if not authority["operations"] and via is None and not ordinary:
                 return
             out.append({"expectation": expectation, "turn": a["turn"],
                         "number": self.turn_number(a["turn"]),
-                        "operations": authority["operations"],
+                        # WHAT IS IN FORCE, not what was first recorded: a
+                        # continuation never brings back coordination the
+                        # owner took away (review F M1).
+                        "operations": self.authority_in_force(expectation)["operations"],
                         **({"via": via} if via else {})})
 
         def steps_up(a) -> bool:

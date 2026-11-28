@@ -1,0 +1,16 @@
+{
+ "title": "Consolidated rules: reports, runtime choice, checkouts (2026-11-28)",
+ "occasion": "owner, 2026-11-28: correct the conflicting governance and AGENTS.md instructions concerning linked reports, runtime capacity checks, testing and checkout locations; consolidate rather than add rules",
+ "status": "TEST follow-up: the git rule established earlier today (ent-acda3b230c60) replaced by the seven-day retention wording",
+ "basis": "C:/Work/evidence/systemic-2026-11-28 (C-responsibilities, D-intervention)",
+ "items": [
+  {
+   "key": "git",
+   "title": "Git belongs to the work",
+   "text": "Git belongs to the work. Source changes happen in the workstream's development checkout under C:\\Work\\Mentis-workspace\\<environment>\\<work>, never in the checkout a server runs from or in the main clone. Reuse a suitable checkout before creating one, and push what should be kept. Temporary development resources inactive for more than seven days -- checkouts, branches, Brain copies, previews, build output, screenshots, reports and logs -- are removed mechanically with their registrations, whatever they hold; do not treat an old one you find as current information.",
+   "replaces": "ent-acda3b230c60"
+  }
+ ],
+ "redeliver": [],
+ "retained": {}
+}

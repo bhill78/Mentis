@@ -1454,6 +1454,52 @@ class Store:
             acts = [a for a in acts if about in (a.get("about") or ())]
         return acts
 
+    def operational_naming(self, target, *, kinds) -> list[dict] | None:
+        """The acts the reference index says name `target`, by kind --
+        `act:<act>` (in its `about`) or `detail:<act>` (anywhere in its
+        detail or `because`) -- in write order. INDEXED ONLY: the index by
+        target, each act by its id, and the acts after the index's mark (its
+        lag, by `seq`; nothing when it is current) checked as the index
+        would have indexed them. The cost follows what names `target`, never
+        the size of the record.
+
+        None when this Brain cannot answer it so: no index, an index built
+        under other extraction rules (`erasure.REF_RULES`), or -- for a
+        `detail:` kind -- a target the index's id pattern does not take
+        whole. The caller then asks the way it always did."""
+        from mentis.spine import erasure as _er
+        kinds = sorted(set(kinds))
+        if not kinds or not isinstance(target, str) or not target:
+            return []
+        if (any(k.startswith("detail:") for k in kinds)
+                and not _er._ID.fullmatch(target)):
+            return None
+        with self._reading() as conn:
+            if not self._refs or _er.index_rules(conn) != _er.REF_RULES:
+                return None
+            marks = _er._marks(conn)
+            marks_op = marks[1] if marks else 0
+            rows = conn.execute(
+                "SELECT o.* FROM ref_index r JOIN operational o ON o.id = r.src "
+                f"WHERE r.target = ? AND r.kind IN ({','.join('?' * len(kinds))})",
+                (target, *kinds)).fetchall()
+            lag = conn.execute(
+                "SELECT * FROM operational WHERE seq > ? ORDER BY seq",
+                (marks_op,)).fetchall()
+        got = {}
+        for r in rows:
+            seq, a = _act_of(r)
+            got[a["id"]] = (seq, a)
+        wanted = set(kinds)
+        for r in lag:
+            d = dict(r)
+            refs = _er.act_refs(d["id"], d["act"], _er._decode(d["about"]) or [],
+                                _er._decode(d["detail"]), d.get("because"))
+            if any(t == target and k in wanted for _, t, k in refs):
+                seq, a = _act_of(r)
+                got.setdefault(a["id"], (seq, a))
+        return [a for _, a in sorted(got.values(), key=lambda p: p[0])]
+
     def operational_under(self, parents, *, act=None) -> list[tuple]:
         """Every act whose causal parent is any of these, as (seq, act) pairs
         in write order -- one statement for any number of parents.

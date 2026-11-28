@@ -284,7 +284,7 @@ def test_a_named_runtime_with_only_a_capacity_problem_is_warned_and_recorded(
                     requires=["call_mentis_tools"])
     assert cv._act(out["expectation"])["detail"]["constraints"]["runtime"] == "codex"
     assert any("codex" in w and "cannot take this work now" in w
-               and "kept because it was named" in w
+               and "it is a preference" in w
                for w in out.get("warnings") or ()), out.get("warnings")
 
 

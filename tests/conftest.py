@@ -10,6 +10,11 @@ start a real agent.
 from __future__ import annotations
 
 import os
+
+import os as _os_reclaim
+# The release tool reclaims disposable checkouts after every switch (tools/reclaim.py sweep).
+# Tests drive that tool against fixtures; they must never sweep this machine.
+_os_reclaim.environ["MENTIS_NO_RECLAIM"] = "1"
 import pathlib
 
 # EVERY SHARED READING ANSWER IS CHECKED for in-place change on reuse

@@ -75,10 +75,16 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "env"))
 import mentis_env as me  # noqa: E402
 
-DEFAULT_REPOS = [r"C:\Work\Mentis"]
+DEFAULT_REPOS = [r"C:\Work\Mentis", r"C:\Work\MARS"]
 DEFAULT_ROOTS = [r"C:\Work\Mentis-wt", r"C:\Work\Mentis-workspace\day-to-day", r"C:\Work\MARS-wt"]
 DEFAULT_INTEGRATED = ["origin/main", "origin/test/integration"]
 DEFAULT_LOG = r"C:\Work\Mentis-env\reclaim-log.jsonl"
+#: THE RETENTION LIMIT (owner, 2026-11-28): a temporary development resource inactive for longer
+#: than this is removed -- worktrees, clones, local branches, releases, Brain copies, previews,
+#: build output, screenshots, reports, logs -- whatever it holds. Uncommitted or unpushed work in
+#: it, an old registration, an unfinished task or a suspended session is not a reason to keep it.
+#: Only the permanent set below, pushed work (on the remote) and running work are protected.
+MAX_IDLE_DAYS = 7.0
 INTEGRATION_BRANCHES = {"main", "master", "test/integration"}
 OWNERS_FILE = "mentis-owners.jsonl"
 HOOK_MARK = "# mentis-reclaim ownership hook"
@@ -267,13 +273,17 @@ def processes() -> list[dict]:
         r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
                            capture_output=True, text=True, encoding="utf-8", errors="replace",
                            timeout=90)
-        got = json.loads(r.stdout or "[]")
+        if r.returncode != 0 or not (r.stdout or "").strip():
+            return None
+        got = json.loads(r.stdout)
         return got if isinstance(got, list) else [got]
     except (OSError, subprocess.TimeoutExpired, ValueError):
-        return []
+        return None
 
 
 def users_of(path, procs) -> list[str]:
+    if procs is None:
+        return []
     """Processes whose executable is inside `path` or whose command line names it."""
     p = norm(path)
     pat = re.compile(re.escape(p).replace(r"\\", r"[\\/]") + r"(?:[\\/\"' ]|$)", re.I)
@@ -374,12 +384,15 @@ def read_owners(common) -> dict:
 
 class Context:
     def __init__(self, repos, roots, integrated=DEFAULT_INTEGRATED, *, grace_days=2.0, procs=None,
+                 max_idle_days=None,
                  config=None, retain=5, never_served_days=7.0, now=None):
         self.repos = [Repo(r, integrated) for r in repos]
         self.roots = [pathlib.Path(r) for r in roots]
         self.integrated = integrated
         self.grace_s = grace_days * 86400
-        self.procs = processes() if procs is None else procs
+        #: None keeps the old classification (tests); the command line passes MAX_IDLE_DAYS
+        self.max_idle_s = max_idle_days * 86400 if max_idle_days else None
+        self.procs = processes() if procs is None else procs     # None: the scan failed
         self.cfg = config
         self.retain = retain
         self.never_served_s = never_served_days * 86400
@@ -519,6 +532,16 @@ def classify_checkout(ctx: Context, path: pathlib.Path, reg) -> dict:
         R(f"git status failed: {err[-300:]}")
         return it
     lines = [ln for ln in out.splitlines() if ln.strip()]
+    # GITIGNORED IS NOT DISPOSABLE (review F M2): .gitignore also keeps evidence out of commits
+    # (brains/, scratch/, .preview/, reports). Only build and test output counts as throw-away.
+    rc_i, out_i, _ = git(path, "status", "--porcelain=v1", "--ignored=matching", "--untracked-files=normal")
+    if rc_i:
+        it["class"] = "unknown"
+        R("git status --ignored failed")
+        return it
+    ignored = [ln[3:].strip().strip('"') for ln in out_i.splitlines() if ln.startswith("!!")]
+    kept_ignored = [x for x in ignored if not set(re.split(r"[\\/]", x.rstrip("/"))) & (THROWAWAY | {"dist", ".venv"})
+                    and not re.search(r"\.(pyc|pyo)$", x)]
     tracked = [ln for ln in lines if not ln.startswith("??")]
     untracked = [ln[3:].strip().strip('"') for ln in lines if ln.startswith("??")]
     throwaway = [u for u in untracked if set(re.split(r"[\\/]", u.rstrip("/"))) & THROWAWAY]
@@ -556,6 +579,16 @@ def classify_checkout(ctx: Context, path: pathlib.Path, reg) -> dict:
         in_use.append("linked into from elsewhere: " + ", ".join(sorted(links)[:3]))
     if tracked:
         keep.append(f"{len(tracked)} tracked change(s)")
+    if kept_ignored:
+        keep.append(f"{len(kept_ignored)} ignored file(s)/folder(s) that are not build output "
+                    f"(may be evidence): " + ", ".join(kept_ignored[:5]))
+    if ctx.procs is None:
+        in_use.append("the process scan failed, so whether a process uses it is not known")
+    live = getattr(ctx, "live", [])
+    if live is None:
+        in_use.append("open agent runs could not be read, so whether one works here is not known")
+    elif any(norm(w) == norm(path) or norm(w).startswith(norm(path).rstrip("\\") + "\\") for w in live):
+        in_use.append("an open agent run works in it")
     if real_untracked:
         keep.append(f"{len(real_untracked)} untracked file(s)/folder(s) (may be evidence): "
                     + ", ".join(real_untracked[:3]))
@@ -586,6 +619,20 @@ def classify_checkout(ctx: Context, path: pathlib.Path, reg) -> dict:
     if recent and ctx.now - recent < ctx.grace_s:
         keep.append(f"touched within the grace period ({ts(recent)})")
 
+    idle_s = ctx.now - recent if recent else None
+    # a repository other worktrees depend on is never expired (2026-11-28 lesson)
+    depended_on = any("linked worktree" in k for k in keep)
+    if (not in_use and keep and ctx.max_idle_s and idle_s is not None and idle_s > ctx.max_idle_s
+            and not wt.get("primary") and not depended_on):
+        it["class"] = "reclaimable"
+        it["facts"]["expired"] = True
+        R(f"inactive {idle_s / 86400:.0f} days, past the {ctx.max_idle_s / 86400:.0f}-day retention limit "
+          f"(it held: {'; '.join(keep)})")
+        if kind == "clone":
+            it["action"] = f"delete clone folder {path}"
+        else:
+            it["action"] = f"git worktree remove --force {path}" + (f"; git branch -D {branch}" if branch else "")
+        return it
     if in_use:
         it["class"] = "in-use"
         reasons += in_use + keep
@@ -605,6 +652,14 @@ def classify_checkout(ctx: Context, path: pathlib.Path, reg) -> dict:
 class _Shim:
     def __init__(self, path):
         self.path = path
+
+
+def _tip_time(repo, tip) -> float:
+    rc, out, _ = git(repo.path, "log", "-1", "--format=%ct", tip)
+    try:
+        return float(out.strip()) if rc == 0 else time.time()
+    except ValueError:
+        return time.time()
 
 
 def local_branches(cwd) -> list[tuple[str, str]]:
@@ -641,14 +696,23 @@ def classify_branches(ctx: Context, repo: Repo, only=None) -> list[dict]:
         elif name in INTEGRATION_BRANCHES:
             it["class"] = "keep"
             it["reasons"].append("an integration branch")
-        elif st:
+        elif st and not (ctx.max_idle_s and ctx.now - _tip_time(repo, tip) > ctx.max_idle_s):
             it["class"] = "keep"
             it["reasons"].append("stash entries reference it: " + ", ".join(st))
-        elif not contained:
+        elif not contained and not (ctx.max_idle_s and ctx.now - _tip_time(repo, tip) > ctx.max_idle_s):
             it["class"] = "keep"
             it["reasons"].append("commits not contained in an integrated ref: "
                                  + ", ".join(f"{a.get(r, '?')} ahead of {r}" for r in repo.integrated)
                                  if repo.integrated else "the repo has no integrated ref to compare with")
+        elif (ctx.max_idle_s and ctx.now - _tip_time(repo, tip) > ctx.max_idle_s):
+            it["class"] = "reclaimable"
+            it["facts"]["expired"] = True
+            it["reasons"].append(f"its tip is older than the {ctx.max_idle_s / 86400:.0f}-day retention limit"
+                                 + ("" if contained else "; its unpushed commits go with it"))
+            it["action"] = f"git branch -D {name}  (in {repo.path})"
+        elif ctx.now - _tip_time(repo, tip) < ctx.grace_s:
+            it["class"] = "keep"
+            it["reasons"].append("its tip is newer than the grace period")
         else:
             it["class"] = "reclaimable"
             it["reasons"].append(f"contained in {contained[0]}")
@@ -705,7 +769,7 @@ def classify_releases(ctx: Context, only=None) -> list[dict]:
     in_use, retained, served = release_retention(cfg, ctx.retain)
     items = []
     for d in sorted(cfg.releases.iterdir()):
-        if not d.is_dir() or (only is not None and d.name != only):
+        if not d.is_dir() or d.name.startswith(".") or (only is not None and d.name != only):
             continue
         doc = me.read_json(d / "RELEASE.json")
         created = parse_time((doc or {}).get("created_at"))
@@ -850,13 +914,25 @@ def remove_item(ctx: Context, it: dict, log) -> tuple[bool, str]:
     try:
         if kind == "release":
             rm_tree(ctx.cfg.releases / ident)
-            return True, "release folder deleted"
+            # ITS REGISTRATION GOES WITH IT: an index entry for a release that is not there
+            # would still be listed and found (owner, 2026-11-28).
+            index_path = ctx.cfg.releases / "INDEX.json"
+            try:
+                index = json.loads(index_path.read_text(encoding="utf-8"))
+                if index.pop(ident, None) is not None:
+                    tmp = index_path.with_suffix(".json.tmp")
+                    tmp.write_text(json.dumps(index, indent=1, sort_keys=True), encoding="utf-8")
+                    os.replace(tmp, index_path)
+            except (OSError, ValueError):
+                pass
+            return True, "release folder and its index entry deleted"
         if kind == "leftover":
             rm_tree(pathlib.Path(ident))
             return True, "leftover folder deleted"
         if kind == "branch":
             repo = next(r for r in ctx.repos if r.name == it["facts"]["repo"])
-            rc, out, err = git(repo.path, "branch", "-d", it["facts"]["branch"])
+            rc, out, err = git(repo.path, "branch", "-D" if it["facts"].get("expired") else "-d",
+                               it["facts"]["branch"])
             return rc == 0, (out or err)
         path = pathlib.Path(ident)
         for t in it["facts"].get("untracked_throwaway") or []:
@@ -874,7 +950,12 @@ def remove_item(ctx: Context, it: dict, log) -> tuple[bool, str]:
             rm_tree(path)
             return True, "clone folder deleted"
         common = it["facts"]["common_dir"]
-        rc, out, err = git(common, "worktree", "remove", str(path), gitdir=True)
+        force = ["--force", "--force"] if it["facts"].get("expired") else []
+        rc, out, err = git(common, "worktree", "remove", *force, str(path), gitdir=True)
+        if rc and it["facts"].get("expired"):
+            rm_tree(path)                       # what git would not remove, the limit removes
+            git(common, "worktree", "prune", gitdir=True)
+            rc = 0 if not path.exists() else rc
         if rc:
             return False, err or out
         msg = "worktree removed"
@@ -884,6 +965,10 @@ def remove_item(ctx: Context, it: dict, log) -> tuple[bool, str]:
                 if norm(repo.common) == norm(common):
                     repo.worktrees = repo._worktrees()
                     b = classify_branches(ctx, repo, only=branch)
+                    if b and it["facts"].get("expired") and b[0]["class"] != "in-use" \
+                            and branch not in INTEGRATION_BRANCHES:
+                        b[0]["facts"]["expired"] = True
+                        b[0]["class"] = "reclaimable"
                     if b and b[0]["class"] == "reclaimable":
                         ok, said = remove_item(ctx, b[0], log)
                         log_action(log, {"target": b[0]["id"], "kind": "branch", "action": b[0]["action"],
@@ -920,6 +1005,123 @@ def cmd_reclaim(ctx: Context, targets, yes, log, out=sys.stdout) -> int:
     if not yes and rc != 2:
         out.write("(nothing was changed; add --yes to do it)\n")
     return rc
+
+
+def free_bytes(paths) -> int:
+    """Free space on the volumes these paths are on, summed once per volume."""
+    seen, total = set(), 0
+    for p in paths:
+        drive = os.path.splitdrive(os.path.abspath(str(p)))[0] or str(p)
+        if drive in seen:
+            continue
+        seen.add(drive)
+        try:
+            total += shutil.disk_usage(str(p)).free
+        except OSError:
+            pass
+    return total
+
+
+def _owner_path_exists(line) -> bool:
+    try:
+        return pathlib.Path(json.loads(line)["path"]).exists()
+    except (ValueError, KeyError, TypeError, OSError):
+        return False
+
+
+def cmd_sweep(ctx: Context, yes, log, out=sys.stdout) -> dict:
+    """RECLAIM EVERYTHING CLASSIFIED RECLAIMABLE OR LEFTOVER NOW, and nothing else: each item is
+    classified again at the moment it is removed (`cmd_reclaim`), removed without forcing, and
+    logged. Branches go after the checkouts that held them. Returns what was done and the free
+    space gained, measured on the disks themselves. This is what the release tool runs after
+    every successful switch, so reclaiming never depends on anyone remembering it."""
+    sys.path.insert(0, str(HERE))
+    import prune_generated as _pg
+    if yes:
+        held = _pg.switching()
+        if held:
+            out.write(f"sweep: a switch is in progress ({held}); nothing done\n")
+            return {"candidates": 0, "done": 0, "not_done": 0, "free_before": 0, "free_after": 0,
+                    "recovered": 0, "skipped": held}
+        lock = pathlib.Path(DEFAULT_LOG).with_name("sweep.lock")
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.write(fd, str(os.getpid()).encode())
+            os.close(fd)
+        except FileExistsError:
+            try:
+                other = int(lock.read_text().strip() or 0)
+            except (OSError, ValueError):
+                other = 0
+            if other and _pid_alive(other):
+                out.write(f"sweep: another sweep is running (pid {other}); nothing done\n")
+                return {"candidates": 0, "done": 0, "not_done": 0, "free_before": 0,
+                        "free_after": 0, "recovered": 0, "skipped": "another sweep"}
+            lock.write_text(str(os.getpid()))
+        try:
+            return _sweep(ctx, yes, log, out, _pg)
+        finally:
+            lock.unlink(missing_ok=True)
+    return _sweep(ctx, yes, log, out, _pg)
+
+
+def _pid_alive(pid) -> bool:
+    if os.name == "nt":
+        r = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True)
+        return str(pid) in r.stdout
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _sweep(ctx, yes, log, out, _pg) -> dict:
+    ctx.live = _pg.live_workspaces() if getattr(ctx, "prune_roots", None) else []
+    doc = report(ctx)
+    picked = [x for group in ("checkouts", "releases", "branches") for x in doc[group]
+              if x["class"] in ("reclaimable", "leftover")]
+    where = [*(r.path for r in ctx.repos), *ctx.roots,
+             *([ctx.cfg.releases] if ctx.cfg is not None else [])]
+    before = free_bytes(where)
+    done = failed = 0
+    for x in picked:
+        rc = cmd_reclaim(ctx, [x["id"]], yes, log, out)
+        done += rc == 0
+        failed += rc != 0
+    # REPRODUCIBLE OUTPUT TOO (owner, 2026-11-28): Brain copies, Cargo targets, node_modules,
+    # venvs and test temp in idle scratch folders, which no checkout classification sees.
+    pruned = {}
+    roots = getattr(ctx, "prune_roots", None)      # set by the command line only, never by tests
+    if roots:
+        try:
+            rows = _pg.plan(roots, 3.0, _pg.processes(), live=ctx.live)
+            pruned = _pg.prune(rows, yes, log, out)
+        except Exception as exc:                          # noqa: BLE001
+            out.write(f"prune did not run: {exc}\n")
+    # STALE REGISTRATIONS GO WITH THEIR RESOURCES: worktrees git still lists but that are gone,
+    # and ownership records for folders that no longer exist.
+    if yes:
+        for repo in ctx.repos:
+            git(repo.path, "worktree", "prune")
+            owners = pathlib.Path(repo.common) / OWNERS_FILE
+            try:
+                lines = owners.read_text(encoding="utf-8").splitlines()
+                kept = [ln for ln in lines if _owner_path_exists(ln)]
+                if len(kept) != len(lines):
+                    owners.write_text("".join(ln + "\n" for ln in kept), encoding="utf-8")
+            except OSError:
+                pass
+    after = free_bytes(where)
+    summary = {"candidates": len(picked), "done": done if yes else 0, "not_done": failed,
+               "pruned_bytes": pruned.get("freed", 0), "needs_elevation": pruned.get("elevated", []),
+               "free_before": before, "free_after": after,
+               "recovered": (after - before) if yes else 0}
+    out.write(f"sweep: {len(picked)} reclaimable; {summary['done']} removed, {failed} not; "
+              f"disk free {human(before)} -> {human(after)} ({human(max(0, after - before))} recovered)\n")
+    if yes:
+        log_action(log, {"sweep": summary})
+    return summary
 
 
 # -- the ownership hook -----------------------------------------------------------------
@@ -1002,7 +1204,10 @@ def main(argv=None, out=sys.stdout) -> int:
         p.add_argument("--no-releases", action="store_true")
         p.add_argument("--no-process-scan", action="store_true")
         p.add_argument("--grace-days", type=float, default=2.0)
-        p.add_argument("--retain", type=int, default=5)
+        p.add_argument("--max-idle-days", type=float, default=MAX_IDLE_DAYS,
+                       help="the retention limit for inactive temporary resources (0: off)")
+        p.add_argument("--retain", type=int, default=1,
+                       help="served releases kept per environment beyond serving and rollback")
         p.add_argument("--never-served-days", type=float, default=7.0)
 
     r = sub.add_parser("report")
@@ -1013,6 +1218,12 @@ def main(argv=None, out=sys.stdout) -> int:
     c.add_argument("targets", nargs="+")
     c.add_argument("--yes", action="store_true")
     c.add_argument("--log", default=DEFAULT_LOG)
+    sw = sub.add_parser("sweep", help="reclaim everything classified reclaimable or leftover")
+    scope(sw)
+    sw.add_argument("--yes", action="store_true")
+    sw.add_argument("--no-prune", action="store_true",
+                    help="skip pruning reproducible output (tools/prune_generated.py)")
+    sw.add_argument("--log", default=DEFAULT_LOG)
     h = sub.add_parser("install-hook")
     h.add_argument("--repo", required=True)
     a = ap.parse_args(argv)
@@ -1021,6 +1232,7 @@ def main(argv=None, out=sys.stdout) -> int:
             return install_hook(a.repo, out)
         ctx = Context(a.repo or DEFAULT_REPOS, a.root or DEFAULT_ROOTS, a.integrated or DEFAULT_INTEGRATED,
                       grace_days=a.grace_days, procs=[] if a.no_process_scan else None,
+                      max_idle_days=a.max_idle_days or None,
                       config=None if a.no_releases else load_config(a.config), retain=a.retain,
                       never_served_days=a.never_served_days)
         if a.cmd == "report":
@@ -1030,6 +1242,13 @@ def main(argv=None, out=sys.stdout) -> int:
             else:
                 print_report(doc, out)
             return 0
+        if a.cmd == "sweep":
+            if not getattr(a, "no_prune", False):
+                sys.path.insert(0, str(HERE))
+                import prune_generated as _pg
+                ctx.prune_roots = _pg.DEFAULT_ROOTS
+            got = cmd_sweep(ctx, a.yes, a.log, out)
+            return 0 if not got["not_done"] else 1
         return cmd_reclaim(ctx, a.targets, a.yes, a.log, out)
     except me.Refused as exc:
         print(f"refused: {exc}", file=sys.stderr)

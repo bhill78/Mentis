@@ -7880,8 +7880,9 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
             why_not = judge(constraints["runtime"]) if judge else None
             if why_not:
                 warnings.append(f"the named runtime {constraints['runtime']} "
-                                f"cannot take this work now ({why_not}); it is "
-                                f"kept because it was named")
+                                f"cannot take this work now ({why_not}); it is a "
+                                f"preference, so Mentis will run the work on a "
+                                f"capable runtime with capacity instead")
         # NOTHING SAYS HOW HARD THIS IS, so its run gets the soft default tier
         # (`routing.DEFAULT_TIER`), unchanged; the carrier is told so here,
         # where it can still state a difficulty. Discovered work picked up
