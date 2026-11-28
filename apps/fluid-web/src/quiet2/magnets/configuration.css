@@ -55,8 +55,21 @@
 .q2-magnet-source-rows li { display: flex; align-items: baseline; gap: 10px; padding: 7px 0; border-bottom: 1px solid color-mix(in srgb, currentColor 14%, transparent); }
 .q2-magnet-source-rows li > span { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .q2-magnet-source-rows li > span small { font: var(--type-meta); color: color-mix(in srgb, currentColor 72%, transparent); }
+/* EVERY KIND OF SOURCE ON ONE ROW, including the kinds that are declared
+   here rather than picked (web search, feeds, web pages). There are five or
+   six of them in a popover column, so the row wraps instead of pushing the
+   last kind out of sight. */
+.q2-magnet-kinds { flex-wrap: wrap; gap: 6px; }
 /* One kind's controls, after that kind is picked and never before. */
 .q2-magnet-kind-panel { margin: 4px 0 12px; padding: 2px 0; }
+/* DECLARING A NEW SOURCE, IN THIS COLUMN: the connector's own fields, then
+   the display name and the one press. Set in from the pills by the same
+   hairline the other editors use, so it reads as what the pressed kind
+   opened and not as a second form that was always there. */
+.q2-magnet-declare { border-left: 2px solid color-mix(in srgb, currentColor 18%, transparent); padding-left: 10px; }
+.q2-magnet-declare > label:first-of-type { margin-top: 4px; }
+.q2-magnet-declare small { display: block; color: color-mix(in srgb, currentColor 72%, transparent); font-size: 12px; }
+.q2-magnet-declare .mgd-row { margin: 10px 0 2px; }
 .q2-magnet-config-choices { display: flex; flex-direction: column; max-height: 180px; overflow: auto; gap: 5px; }
 .q2-magnet-config-choices button { text-align: left; overflow-wrap: anywhere; padding: 5px; }
 .q2-magnet-config-choices small { display: block; color: color-mix(in srgb, currentColor 78%, transparent); }

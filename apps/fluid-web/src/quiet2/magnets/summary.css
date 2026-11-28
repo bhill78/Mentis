@@ -371,6 +371,24 @@
 }
 .q2-magnet-card .q2-magnet-summary .q2-magnet-row-link:hover { color: #edc35d; }
 
+/* THE RECORD'S OWN ADDRESS, AS AN ICON ON THE ROW'S QUIET LINE (owner
+   `ent-a87ad04a72b0`: Summary's rows read "like I'm going to do an
+   investigation"). The icon-only principle approved for the headline's footer
+   this round, applied to the column every answerless Magnet actually shows:
+   the row is still the whole press that opens the captured copy, and the one
+   small `↗` sits at the far edge beside the row's own byline rather than
+   printing a second gold sentence under every record. */
+.q2-magnet-card .q2-magnet-summary .q2-magnet-record { display: flex; align-items: flex-end; gap: 8px; }
+.q2-magnet-card .q2-magnet-summary .q2-magnet-record > .q2-magnet-quote-row { flex: 1; min-width: 0; }
+.q2-magnet-card .q2-magnet-summary .q2-magnet-row-open {
+  flex: none;
+  margin: 0;
+  color: #a89991;
+  font-size: 15px !important;
+  text-decoration: none;
+}
+.q2-magnet-card .q2-magnet-summary .q2-magnet-row-open:hover { color: #edc35d; }
+
 /* An offered question reads as a question, in the reading serif, with the
    mark that takes it up kept off the page until the row is under the pointer
    or the keyboard. Nothing is hidden: the whole row has always been the press

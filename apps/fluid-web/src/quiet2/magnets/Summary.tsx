@@ -73,6 +73,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { CLIENT_HEADERS } from '../../api'
 import { Prose, blocksAt, blocksOf, isStructured, isTableDivider, isTableRow, rowCells, type Block } from '../../prose'
+import { DIRECT_CITE_RUN_IN_TEXT } from '../../refid'
 import type { MagnetResource, MagnetSnapshot, SavedMagnet, SearchEntry, SearchSource } from './contract'
 import type { MagnetSource } from '../../fluid/surface/magnet/types'
 import Inspection, { artifactOf, capturedText, plainEvidenceOrigin, retainedFiles, sourceLabel } from './Inspection'
@@ -1993,7 +1994,31 @@ export function briefingGroups(lines: AnswerLine[]): BriefingGroup[] {
  *  disclosed there. The renderer is the one that was already here: `Prose`
  *  reads the document, with citations drawn inside its running text by
  *  `citedInline` -- nothing of the Markdown reader is edited or replaced. */
-export function Briefing({ resource, answer }: { resource: MagnetResource; answer: InquiryEvent | null }) {
+/** THE DOCUMENT'S OWN TITLE, TAKEN OFF WHERE THE SURFACE IS ALREADY SHOWING
+ *  IT. A briefing opens with its title as a heading, and the Summary now sets
+ *  that title as the headline above the document -- so drawn unchanged, the
+ *  document printed it a second time, as its own `h1`, a line below the
+ *  headline that is the same words. Only a leading heading is taken, only
+ *  when the surface says it is already showing it, and nothing else about the
+ *  recorded characters changes: the citations are still counted over the
+ *  whole answer, and the words are still drawn by `Prose`. */
+export function leadsWithHeading(src: string): boolean {
+  const lines = String(src).split('\n')
+  const at = lines.findIndex((l) => l.trim())
+  return at >= 0 && /^\s{0,3}#{1,6}\s+\S/.test(lines[at])
+}
+export function withoutLeadingHeading(src: string): string {
+  if (!leadsWithHeading(src)) return src
+  const lines = String(src).split('\n')
+  const at = lines.findIndex((l) => l.trim())
+  return lines.slice(at + 1).join('\n').replace(/^\s*\n/, '')
+}
+
+export function Briefing({ resource, answer, withoutTitle }: {
+  resource: MagnetResource; answer: InquiryEvent | null
+  /** The Summary, where the document's own title is already the headline. */
+  withoutTitle?: boolean
+}) {
   /* READ, not merely fetched. `readFrozenAnswer` already reads an answer whose
      words come out of its frozen package; an answer that recorded its words on
      the event reaches this surface without passing through it, so the same
@@ -2010,15 +2035,18 @@ export function Briefing({ resource, answer }: { resource: MagnetResource; answe
     (id, from) => inspect(resource, id, from), answer?.data?.citations)
   const numbered = Array.isArray(answer?.data?.citations) && !!answer.data.citations.length
   const index = citationIndexOf(notes, numbered)
+  /* The numbering above is made over the WHOLE recorded answer, so taking the
+     title off what is drawn moves no citation's number. */
+  const shown = withoutTitle ? withoutLeadingHeading(words) : words
   const body = numbered
-    ? <div className="q2-prose"><Prose src={words} inlineOf={citedInline(index)}
+    ? <div className="q2-prose"><Prose src={shown} inlineOf={citedInline(index)}
       scope={`magnet-answer:${answer?.post ?? resource.saved.id}`} /></div>
     : isWrittenBriefing(words)
     ? !Array.isArray(answer?.data?.lines) || !answer.data.lines.length
-      ? <div className="q2-prose"><Prose src={words} inlineOf={citedInline(index)}
+      ? <div className="q2-prose"><Prose src={shown} inlineOf={citedInline(index)}
         scope={`magnet-answer:${answer?.post ?? resource.saved.id}`} /></div>
       : <>{briefingGroups(lines).map((group, i) => <div key={`answer-${i}`} className="q2-prose">
-        <Prose src={group.src} inlineOf={citedInline(index)}
+        <Prose src={withoutTitle && !i ? withoutLeadingHeading(group.src) : group.src} inlineOf={citedInline(index)}
           scope={`magnet-answer:${answer?.post ?? resource.saved.id}-${i}`} />
         {group.lines.map((line, j) => <Cites key={j} resource={resource} cites={line.cites}
           part={group.lines.length > 1 ? citedPart(line.text, group.places[j]) : undefined} />)}
@@ -2057,13 +2085,117 @@ export function Grounded({ answer }: { answer: InquiryEvent | null }) {
  *  already say -- no second model call, no fabricated subject line -- this
  *  only draws the synthesis's own first sentence as what it already is: the
  *  thing a reader needs to know without opening the card. */
+/** THE LONGEST A HEADLINE AND ITS EXCERPT ARE WORTH. A headline is a line a
+ *  reader takes in at a glance; an excerpt is the sentence or two under it. */
+export const HEADLINE_MOST = 110
+export const EXCERPT_MOST = 320
+
+/** RUNNING TEXT, READ AS A READER READS IT. A recorded briefing's characters
+ *  are a Markdown document with provenance tokens in them, and this surface
+ *  draws the headline as plain text rather than through `Prose`, so what it
+ *  would otherwise print is the authoring marks themselves: `**Nancy Grace
+ *  Roman Space Telescope**` and `[adm-d2a64ed97f0a@1ceb51248447[0:1195]]` in
+ *  the middle of a sentence. Nothing is paraphrased here -- the words are the
+ *  answer's own; only the marks that are not words are taken off, and the
+ *  citations stay in full on the answer itself, which is drawn by `Prose`
+ *  immediately below with every one of them numbered and pressable. */
+export function plainWords(src: string): string {
+  return String(src)
+    .replace(DIRECT_CITE_RUN_IN_TEXT, '')
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')            // a Markdown link reads as its words
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/(\*\*|__|\*|_)(?=\S)([\s\S]*?\S)\1/g, '$2') // emphasis marks are not words
+    .replace(/\s+([,.;:!?])/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/** Cut at a word, never mid-word, and say that it was cut. */
+export function clipped(said: string, most: number): string {
+  if (said.length <= most) return said
+  const cut = said.slice(0, most)
+  const at = cut.lastIndexOf(' ')
+  return `${(at > most * 0.6 ? cut.slice(0, at) : cut).replace(/[\s,;:.–—-]+$/, '')}…`
+}
+
+/** THE SENTENCES OF A PASSAGE, FOR A HEADLINE. A full stop ends a sentence
+ *  only where what
+ *  follows begins one: `Space.gov record shows…` and `U.S. launches` are one
+ *  sentence each, and reading them as two is why the excerpt under the
+ *  headline opened mid-clause with "gov record shows this isn't…". */
+export function headlineSentences(passage: string): string[] {
+  const said = passage.trim()
+  if (!said) return []
+  const out: string[] = []
+  let from = 0
+  const end = /[.!?]["')\]]?(?=\s)/g
+  for (let m = end.exec(said); m; m = end.exec(said)) {
+    const after = said.slice(m.index + m[0].length)
+    if (!/^\s+(?:[“"'(\[]?[A-Z0-9])/.test(after)) continue  // not a sentence boundary
+    out.push(said.slice(from, m.index + m[0].length).trim())
+    from = m.index + m[0].length
+  }
+  const rest = said.slice(from).trim()
+  if (rest) out.push(rest)
+  return out
+}
+
+/** THE HEADLINE AND ITS EXCERPT, READ OUT OF THE ANSWER AS THE DOCUMENT IT IS.
+ *
+ *  A briefing written by a run is a Markdown document: it opens with its own
+ *  title as a heading, and the prose begins under the first section heading.
+ *  Reading it as one undifferentiated run of sentences -- which is what this
+ *  did -- produced a "headline" that was the `#` title, the `##` section
+ *  heading and the first sentence of the body all set as one 24px line, with
+ *  the hashes printed:
+ *
+ *      # Research Briefing: Space Missions and Astronomy — What Launched,
+ *      What Was Found ## The year's defining storyline: two flagship
+ *      launches, one converging purpose The collection's most load-bearing
+ *      thread is the near-simultaneous arrival of two flagship NASA missions
+ *      in 2026.
+ *
+ *  So the document's structure is read: its own title is the headline where
+ *  it has one, and the excerpt is the first PROSE under it -- never another
+ *  heading, never a list marker, never a table rule. An answer that is plain
+ *  statements rather than a document keeps exactly what it had: its first
+ *  sentence leads and the next ones follow.
+ *
+ *  Nothing is generated: no second model call, no fabricated subject line.
+ *  Both pieces are the recorded answer's own characters, with the authoring
+ *  marks and provenance tokens taken off (`plainWords`) because this is the
+ *  one place on the surface the answer is drawn as plain text. */
 export function summaryHeadline(words: string): { title: string; excerpt: string } | null {
   const body = withoutNarration(words).trim()
   if (!body) return null
-  const sentences = body.replace(/\s+/g, ' ').match(/[^.!?]+[.!?]+(?=\s|$)|[^.!?]+$/g) ?? [body]
-  const title = sentences[0].trim()
-  const excerpt = sentences.slice(1, 4).join(' ').trim()
-  return title ? { title, excerpt } : null
+  const lines = body.split('\n')
+  const heading = (l: string) => /^\s{0,3}#{1,6}\s+\S/.test(l)
+  const headingWords = (l: string) => plainWords(l.replace(/^\s{0,3}#{1,6}\s+/, '').replace(/\s+#+\s*$/, ''))
+  /* A LIST ITEM, A QUOTE OR A TABLE RULE IS NOT A SENTENCE. A briefing whose
+     first block under the heading is a bulleted list of developments has no
+     opening paragraph, and the excerpt is then the first item's own words
+     rather than `- ` and a pipe table's dashes. */
+  const prose = (l: string) => !!l.trim() && !heading(l) && !isTableDivider(l) && !isTableRow(l)
+  const unlisted = (l: string) => l.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '').replace(/^\s*>\s?/, '')
+
+  const first = lines.findIndex((l) => l.trim())
+  const titled = first >= 0 && heading(lines[first])
+  const title = clipped(titled ? headingWords(lines[first])
+    : (headlineSentences(plainWords(lines.slice(first < 0 ? 0 : first).join(' ')))[0] ?? ''), HEADLINE_MOST)
+  if (!title) return null
+  /* WHERE THE EXCERPT STARTS. Under a title, the first prose after it --
+     skipping any further headings, which name sections rather than say
+     anything. Without one, the sentences after the leading one. */
+  let excerpt: string
+  if (titled) {
+    const at = lines.findIndex((l, i) => i > first && prose(l))
+    const block: string[] = []
+    for (let i = at; at >= 0 && i < lines.length && prose(lines[i]); i++) block.push(unlisted(lines[i]))
+    excerpt = clipped(headlineSentences(plainWords(block.join(' '))).slice(0, 3).join(' '), EXCERPT_MOST)
+  } else {
+    excerpt = clipped(headlineSentences(plainWords(body)).slice(1, 4).join(' '), EXCERPT_MOST)
+  }
+  return { title, excerpt }
 }
 
 /** The moment a collection was last captured, said the way the approved
@@ -2112,6 +2244,15 @@ function SummaryHeadline({ resource, headline, at }: { resource: MagnetResource;
   </section>
 }
 
+/** WHAT AN ICON-ONLY ADDRESS IS CALLED. Icon-only is presentation, never a
+ *  loss of what the control does: the words the text link used to print are
+ *  the accessible name and the tooltip instead, so a screen reader and a
+ *  pointer both still learn the host the row opens at. */
+export function recordLinkWords(excerpt: Excerpt): string {
+  const host = excerpt.link ? linkHost(excerpt.link) : null
+  return host ? `Open “${excerpt.title}” at ${host}` : `Open “${excerpt.title}” at its own address`
+}
+
 /** A ROW THE READER PRESSES, in the approved design's own shape: the ruled
  *  record row of `04-browse.png` (`mgd-item`) with the whole row as the control.
  *  The rule, the title weight, the quoted paragraph and the byline are the
@@ -2119,15 +2260,29 @@ function SummaryHeadline({ resource, headline, at }: { resource: MagnetResource;
  *  card, which is why the pressable element is a button and its words are
  *  phrasing content rather than a `<p>`. */
 function RecordRow({ excerpt, expanded, onOpen }: { excerpt: Excerpt; expanded: boolean; onOpen(): void }) {
-  return <div className="mgd-item">
+  return <div className="mgd-item q2-magnet-record">
     <button type="button" className="q2-magnet-quote-row" id={`excerpt-${excerpt.id}`} aria-expanded={expanded} onClick={onOpen}>
       <b>{excerpt.title}</b>
       {!!excerpt.text && <span className="q2-magnet-quote">“{excerpt.text}{excerpt.text.length >= 220 ? '…' : ''}”</span>}
       <small className="mgd-subtle">{excerpt.origin}</small>
     </button>
-    {/* Outside the press, for the same reason the Collection's rows put it
-        there: this row already opens the captured copy inside the card. */}
-    {!!excerpt.link && <SourceLink url={excerpt.link} />}
+    {/* THE ADDRESS IS AN ICON, NOT A STANDING LINK (owner `ent-b328aed7a160`,
+        `ent-a87ad04a72b0`: "the links are still there like I'm going to do an
+        investigation"). The round that icon-ised Summary's own metadata row
+        left this column alone, and this column is what most Magnets actually
+        show -- every Magnet with no frozen answer lands on the counted lead
+        and then reads this list, where each row carried a second gold press
+        reading "Open at www.nasa.gov ↗" in full. It is the same one real
+        action; it is now the same small icon-only control the headline's
+        footer uses (`q2-magnet-icon`), with the host in its accessible name
+        and its tooltip so nothing about where it goes is lost.
+
+        Outside the press, for the same reason the Collection's rows put it
+        there: this row already opens the captured copy inside the card, and a
+        link inside a button is neither valid nor pressable. */}
+    {!!excerpt.link && <a className="q2-magnet-icon q2-magnet-row-open" href={excerpt.link}
+      title={recordLinkWords(excerpt)} aria-label={recordLinkWords(excerpt)}
+      target="_blank" rel="noopener noreferrer"><span aria-hidden="true">↗</span></a>}
   </div>
 }
 
@@ -2285,6 +2440,9 @@ export default function Summary({ resource, onPost }: { resource: MagnetResource
    *  there is no answer to draw one from -- the counted-lead branch below
    *  keeps its own wording exactly as it was. */
   const headline = answered ? summaryHeadline(answered) : null
+  /** Whether the headline IS the document's own title, in which case the
+   *  document below does not print it a second time. */
+  const headlineIsTitle = !!headline && !!answered && leadsWithHeading(withoutNarration(answered))
   const writtenBriefing = !!answered && isWrittenBriefing(answered)
   const change: AnswerChange | null = answerDiff(current, summary?.superseded[0])
 
@@ -2371,7 +2529,7 @@ export default function Summary({ resource, onPost }: { resource: MagnetResource
                   characters are unchanged either way. What was grounded in what
                   is said by `Grounded`, below, exactly as before. */}
               {!!headline && <SummaryHeadline resource={resource} headline={headline} at={s.activation?.at} />}
-              <Briefing resource={resource} answer={current} />
+              <Briefing resource={resource} answer={current} withoutTitle={headlineIsTitle} />
               {/* WHICH COLLECTION THIS ANSWER WAS WRITTEN FROM, where it is not
                   the one shown beside it. The answer is preserved either way --
                   burying a briefing under the counted floor is what

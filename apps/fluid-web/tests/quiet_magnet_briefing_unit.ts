@@ -25,6 +25,8 @@
  *    checked before freezing it said beside it;
  *  - and the counted floor is never written over a briefing on its own. */
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -35,6 +37,7 @@ import Summary, {
   NOT_ANSWERED_YET, WRITE_THE_BRIEFING,
   agentWritten, askForBriefing, briefingFrozenWords, frozenWords, heldAnswer, needsWrittenAnswer,
   readFrozenAnswer, readStandingBriefing, withWords, writtenFromShown,
+  EXCERPT_MOST, HEADLINE_MOST, leadsWithHeading, recordLinkWords, summaryHeadline, withoutLeadingHeading,
   type BriefingFrozen, type StandingBriefing,
 } from '../src/quiet2/magnets/Summary'
 import { managedSelector } from '../src/quiet2/magnets/ComposerBar'
@@ -691,4 +694,93 @@ test('the counted answer is owed for a collection it has not answered, and never
   // this a briefing would be written over by the counted floor on the next open.
   assert.equal(needsWrittenAnswer({ perspective: STANDING, current: byRun(), superseded: [], batch: null }, BATCH),
     false, 'a run’s briefing is never written over on its own')
+})
+
+/* --- the headline a real briefing actually produces -------------------------- *
+ *
+ * Correction this round (owner `ent-a87ad04a72b0`). `SummaryHeadline` was
+ * never seen rendering on a real answer -- the screenshot offered as proof was
+ * of a Magnet with none -- and when it was, on the owner's own Magnet, it
+ * printed the document's `#` title, its first `##` section heading and the
+ * first sentence of the body as one 24px line, with the hashes, and an excerpt
+ * full of `**bold**` marks and raw `[adm-…@…[0:1195]]` provenance tokens.
+ * These are that briefing's own shape. */
+
+const REAL_BRIEFING = [
+  '# Research Briefing: Space Missions and Astronomy — What Launched, What Was Found',
+  '',
+  "## The year's defining storyline: two flagship launches",
+  '',
+  'The **Nancy Grace Roman Space Telescope** launched August 30, 2026, described as ready to '
+  + '"do things that currently are impossible" [adm-d2a64ed97f0a@1ceb51248447[0:1195]]. '
+  + 'A nasa.gov record shows this is not an isolated launch — it is the culmination of groundwork. '
+  + 'Follow-up reporting frames its purpose concretely [adm-206fd26bb880@3f61a45ac9b2[0:859]]. '
+  + 'A fourth sentence that the excerpt does not need.',
+  '',
+  '## Avenues worth exploring',
+].join('\n')
+
+test('a real briefing’s headline is its own title, and its excerpt is readable prose', () => {
+  const got = summaryHeadline(REAL_BRIEFING)
+  assert.ok(got, 'a briefing has a headline')
+  assert.equal(got!.title, 'Research Briefing: Space Missions and Astronomy — What Launched, What Was Found',
+    'the headline is the document’s own title: no hashes, no section heading, no first sentence run on after it')
+  assert.ok(!/#/.test(got!.title) && !/#/.test(got!.excerpt), 'no authoring mark reaches either')
+  assert.ok(!/\*\*/.test(got!.excerpt), 'and no emphasis mark: this is drawn as plain text, not through Prose')
+  assert.ok(!/adm-[0-9a-f]{8,}@/.test(got!.excerpt),
+    'nor a provenance token: the citations are on the answer below, numbered and pressable')
+  assert.ok(got!.excerpt.startsWith('The Nancy Grace Roman Space Telescope launched August 30, 2026'),
+    'the excerpt is the first PROSE under the title, not the section heading over it')
+  assert.ok(got!.excerpt.includes('A nasa.gov record shows this is not an isolated launch'),
+    'and a host inside a sentence does not end it')
+  assert.ok(!got!.excerpt.includes('A fourth sentence'), 'three sentences is an excerpt; the answer itself is below')
+  assert.ok(got!.title.length <= HEADLINE_MOST && got!.excerpt.length <= EXCERPT_MOST, 'both are bounded')
+})
+
+test('an answer that is statements rather than a document keeps the lead it had', () => {
+  const got = summaryHeadline('This Magnet has gathered 71 records from 1 source, collected 2026-11-26.\n'
+    + 'From the held file: 71 records.\nThe material it holds was written on 2026-11-26.')
+  assert.equal(got!.title, 'This Magnet has gathered 71 records from 1 source, collected 2026-11-26.',
+    'the first sentence leads, exactly as before')
+  assert.ok(got!.excerpt.startsWith('From the held file'), 'and the next ones are the excerpt')
+  assert.equal(summaryHeadline('   '), null, 'nothing to draw from is null, not an empty headline')
+})
+
+test('a long title is cut at a word, and the document does not print its title twice', () => {
+  const long = summaryHeadline('# ' + 'Artemis '.repeat(40))
+  assert.ok(long!.title.length <= HEADLINE_MOST + 1 && long!.title.endsWith('…'), 'cut, and said to be cut')
+  assert.ok(!/Artemi…$/.test(long!.title), 'at a word, never mid-word')
+  assert.equal(leadsWithHeading(REAL_BRIEFING), true, 'this briefing leads with its own title')
+  assert.ok(withoutLeadingHeading(REAL_BRIEFING).startsWith("## The year's defining storyline"),
+    'which the body drops when the surface above is already showing it')
+  assert.equal(leadsWithHeading('Counted, not titled.'), false, 'an untitled answer leads with no heading')
+  assert.equal(withoutLeadingHeading('Counted, not titled.'), 'Counted, not titled.', 'and is drawn unchanged')
+})
+
+/* --- the record column's own address, in BOTH leads -------------------------- *
+ *
+ * The icon-only principle approved this round for the headline's footer,
+ * applied to the column the owner actually looks at: most Magnets have no
+ * frozen answer, land on the counted lead, and then read these rows -- where
+ * every record carried a second gold press reading "Open at www.nasa.gov ↗"
+ * in full (owner `ent-a87ad04a72b0`: "like I'm going to do an investigation").
+ * One component draws the rows under BOTH leads, so one change covers both;
+ * that it is one component, outside the branch, is what this checks. */
+
+test('a record’s address is one icon, named in words, under the answered and the counted lead alike', () => {
+  const src = readFileSync(fileURLToPath(new URL('../src/quiet2/magnets/Summary.tsx', import.meta.url)), 'utf8')
+  const row = src.slice(src.indexOf('function RecordRow'), src.indexOf('function QuestionRow'))
+  assert.ok(!/<SourceLink/.test(row), 'the row no longer prints "Open at <host> ↗" as a text link')
+  assert.ok(/className="q2-magnet-icon q2-magnet-row-open"/.test(row), 'it is the small icon-only control the headline footer uses')
+  assert.ok(/aria-label=\{recordLinkWords\(excerpt\)\}/.test(row) && /title=\{recordLinkWords\(excerpt\)\}/.test(row),
+    'with the words it used to print as its accessible name and its tooltip, so nothing is lost')
+  assert.equal(recordLinkWords({ id: 'r1', title: 'Artemis II rolls out', origin: 'nasa.gov', text: '…', link: 'https://www.nasa.gov/a' }),
+    'Open “Artemis II rolls out” at nasa.gov', 'the host is still said, as `linkHost` says it')
+  assert.equal(recordLinkWords({ id: 'r2', title: 'A held note', origin: 'Held file', text: '…' }),
+    'Open “A held note” at its own address', 'and a record with no readable host is still named')
+  // ONE COMPONENT, BOTH LEADS: the excerpt column is drawn after the
+  // answered/counted choice closes, not inside either arm of it.
+  const view = src.slice(src.indexOf('export default function Summary'))
+  assert.ok(view.indexOf('{excerpts.map((e) => <RecordRow') > view.indexOf('{NOT_ANSWERED_YET}'),
+    'the records column follows both leads rather than belonging to one')
 })
