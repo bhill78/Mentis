@@ -11,13 +11,27 @@ pub fn fixtures() -> PathBuf {
     )
 }
 
+/// The oracle's interpreter: `MENTIS_PARITY_PYTHON` when set, else the fixtures' venv
+/// (`venv/Scripts/python.exe` on Windows, `venv/bin/python` elsewhere).
+pub fn parity_python() -> PathBuf {
+    if let Some(named) = std::env::var_os("MENTIS_PARITY_PYTHON") {
+        return PathBuf::from(named);
+    }
+    let venv = fixtures().join("venv");
+    if cfg!(windows) {
+        venv.join("Scripts").join("python.exe")
+    } else {
+        venv.join("bin").join("python")
+    }
+}
+
 pub fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
 }
 
 /// The test environment's Python, with this clone's `mentis` importable.
 pub fn python() -> Command {
-    let exe = fixtures().join("venv").join("Scripts").join("python.exe");
+    let exe = parity_python();
     assert!(exe.is_file(), "no test environment at {}", exe.display());
     let mut command = Command::new(exe);
     // Part C can compare its Rust commit with the exact, exported part B Python commit
