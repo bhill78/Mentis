@@ -310,6 +310,12 @@ struct Dispatch {
     /// `Conversations.active_execution_rows`.
     #[serde(default)]
     active: Vec<ActiveExecution>,
+    /// `web.drain.peek`: the drain's public flag, or `null` when none stands. Absent when the
+    /// dispatcher could not read it, which is not "not draining".
+    #[serde(default, deserialize_with = "present")]
+    draining: Option<Stored>,
+    #[serde(default)]
+    dispatches_held: Option<u64>,
 }
 
 #[derive(Debug, Default)]
@@ -600,6 +606,15 @@ impl Runs {
         out
     }
 
+    /// `/api/working`'s `draining` and `dispatches_held`, as the dispatcher last told them
+    /// (interim until M4, when the drain is the front's own). None when no dispatcher has said, or
+    /// it could not read them: a reader then forwards rather than say "not draining".
+    pub fn drain(&self) -> Option<(Stored, u64)> {
+        let inner = self.lock();
+        let (_, dispatch) = inner.dispatch.as_ref()?;
+        Some((dispatch.draining.clone()?, dispatch.dispatches_held?))
+    }
+
     /// Moves whenever anything here a reader could see does.
     pub fn version(&self) -> u64 {
         self.lock().version
@@ -855,6 +870,27 @@ mod tests {
         a.session_asked("inst-1");
         assert_ne!(a.hash(), held, "running moves it");
         assert!(a.dispatch(1, "not json").is_err());
+    }
+
+    #[test]
+    fn the_drain_is_what_the_dispatcher_last_said_and_unknown_when_it_said_nothing() {
+        let runs = Runs::new();
+        assert!(runs.drain().is_none(), "no dispatcher");
+        runs.dispatch(1, &dispatch("opr-1", "inst-1", None)).unwrap();
+        assert!(runs.drain().is_none(), "a dispatcher that did not say");
+        runs.dispatch(1, r#"{"draining": null, "dispatches_held": 2}"#)
+            .unwrap();
+        let (flag, held) = runs.drain().unwrap();
+        assert_eq!((flag.text(), held), ("null", 2));
+        runs.dispatch(
+            1,
+            r#"{"draining": {"phase": "draining", "since": 1.5}, "dispatches_held": 0}"#,
+        )
+        .unwrap();
+        let (flag, held) = runs.drain().unwrap();
+        assert_eq!((flag.text(), held), (r#"{"phase": "draining", "since": 1.5}"#, 0));
+        runs.client_gone(1);
+        assert!(runs.drain().is_none(), "its client went");
     }
 
     #[test]

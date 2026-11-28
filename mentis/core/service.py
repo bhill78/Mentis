@@ -206,6 +206,9 @@ class MentisService:
         #: () -> `Conversations.active_execution_rows()`, for the front's live state. Set by the
         #: web layer beside the policy.
         self.active_rows = None
+        #: () -> `web.drain.peek`: whether this server drains, and the dispatches it has admitted
+        #: and not finished, for the front's `/api/working`. Set by the web layer beside it.
+        self.drain_state = None
         if corpus_path:
             self.corpus_attach(corpus_path)
         if getattr(self.execution, "relayed", False):
@@ -235,7 +238,17 @@ class MentisService:
             active = list(self.active_rows()) if self.active_rows is not None else []
         except Exception:                                 # noqa: BLE001
             active = []
-        return json.dumps({"instances": instances, "runs": runs, "active": active},
+        # NOT TAKING NEW WORK (`web.drain`), and what is admitted: `/api/working`'s two members
+        # no record moves. Absent when they could not be read, so the front forwards rather than
+        # say "not draining".
+        drain = {}
+        try:
+            if self.drain_state is not None:
+                got = self.drain_state()
+                drain = {"draining": got["draining"], "dispatches_held": got["dispatches_held"]}
+        except Exception:                                 # noqa: BLE001
+            drain = {}
+        return json.dumps({"instances": instances, "runs": runs, "active": active, **drain},
                           default=str, allow_nan=False)
 
     def _push_live(self) -> None:

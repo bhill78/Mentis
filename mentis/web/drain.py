@@ -194,6 +194,29 @@ def _take_ended(slot: dict) -> dict | None:
     return slot.pop("ended", None)
 
 
+def _changed() -> None:
+    """The flag or the count moved: tell the front holding MARS (`live_dispatch`, M1, interim
+    until M4). Called outside `_LOCK`, since `peek` takes it. Never raises."""
+    try:
+        from mentis.execution import live_changed
+        live_changed()
+    except Exception:                                     # noqa: BLE001
+        pass
+
+
+def peek(st, *, mono: float | None = None) -> dict:
+    """{"draining": None or the flag, "dispatches_held": admitted dispatches}, as they stand,
+    for the front (`MentisService.live_dispatch`). Unlike `read` it changes nothing: a flag past
+    its bound reads as None here and is cleared, and what it held released, by the next call
+    that observes it, as before."""
+    _, mono = _clocks(None, mono)
+    with _LOCK:
+        slot = _slot(st)
+        d = slot["draining"]
+        return {"draining": _public(d, mono) if d is not None and mono < d["deadline"] else None,
+                "dispatches_held": slot["admitted"]}
+
+
 def _release_after(st, ended: dict | None, how: str) -> dict | None:
     """A drain ended in this process: start what it held, once
     (`dispatch.release_held`). Called OUTSIDE the lock, by the one call that
@@ -241,6 +264,7 @@ def admit(st, *, expectation: str | None = None, child_of=(), resumed: bool = Fa
         else:
             d["refused"] += 1
             met = {**_public(d, mono), "_drain": d["id"]}
+    _changed()
     _release_after(st, ended, "passed its bound")
     return met
 
@@ -254,6 +278,7 @@ def leave(st, expectation: str | None = None) -> None:
             slot["working"][expectation] -= 1
             if slot["working"][expectation] <= 0:
                 del slot["working"][expectation]
+    _changed()
 
 
 def draining_now(st) -> bool:
@@ -282,6 +307,8 @@ def read(st, *, now: float | None = None, mono: float | None = None) -> dict:
         got = {"draining": _public(_current(slot, mono), mono),
                "held": slot["admitted"]}
         ended = _take_ended(slot)
+    if ended is not None:
+        _changed()
     _release_after(st, ended, "passed its bound")
     return got
 
@@ -375,6 +402,7 @@ def request(st, *, on: bool, by: str, reason: str = "",
             answer["cleared"] = cleared
             answer["was"] = was
         ended, just_cleared = _take_ended(slot), slot.pop("cleared", None)
+    _changed()
     _release_after(st, ended, "passed its bound")
     if just_cleared is not None:
         got = _release_after(st, just_cleared, "was cleared")

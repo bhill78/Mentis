@@ -155,6 +155,13 @@ class _State:
         # covers the task's workspaces (docs/run-consent.md section 5).
         if hasattr(self.agents, "run_consent"):
             self.agents.run_consent = lambda run, ws: mars_consent(self.cv, run, ws)
+        # WHAT THE FRONT HOLDING MARS IS TOLD BESIDE THE RUNS (`live_dispatch`, M1): the live
+        # executions, and whether this server drains.
+        if hasattr(self.agents, "active_rows"):
+            self.agents.active_rows = lambda: self.cv.active_execution_rows()
+        if hasattr(self.agents, "drain_state"):
+            from mentis.web import drain as _drain_of
+            self.agents.drain_state = lambda: _drain_of.peek(self)
         if hasattr(self.agents, "run_options"):
             self.agents.run_options = (lambda run, ws, runtime:
                                        runtime_options(self.cv, run, ws, runtime,
