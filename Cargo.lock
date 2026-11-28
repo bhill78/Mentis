@@ -221,6 +221,7 @@ name = "mentis-server"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "mentis-extract",
  "mentis-mcp",
  "mentis-ops",
  "mentis-record",
