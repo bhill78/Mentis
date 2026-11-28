@@ -580,7 +580,7 @@ def test_deploy_with_a_run_active_lists_it_and_asks_whatever_the_flag(rig, flags
     rig.behaviour(ACTIVE)
     assert rig.launch(*rig.args()).returncode == 0
     before = rig.state()
-    done = deploy(rig, *flags, answer="no\n")
+    done = deploy(rig, "-InterruptRuns", *flags, answer="no\n")
     assert done.returncode == 3, done.stdout + done.stderr
     assert "opr-1" in done.stdout and "running" in done.stdout
     assert "Replace the front?" in done.stdout and "Nothing was changed" in done.stdout
@@ -595,6 +595,20 @@ def test_deploy_when_the_list_cannot_be_read_asks_even_with_the_standing_yes(rig
     assert done.returncode == 3, done.stdout + done.stderr
     assert "could not be read" in done.stdout
     assert rig.state() == before
+
+
+@pytest.mark.parametrize("flags", [(), ("-YesWhenIdle",)])
+def test_deploy_with_a_run_active_ends_no_run_without_the_owners_interrupt(rig, flags):
+    """M1: the front is MARS's parent, so replacing it ends every run. Even answered yes, a run
+    active refuses without -InterruptRuns, and nothing is changed."""
+    rig.behaviour(ACTIVE)
+    assert rig.launch(*rig.args()).returncode == 0
+    before = rig.state()
+    done = deploy(rig, *flags, answer="yes\n")
+    assert done.returncode == 3, done.stdout + done.stderr
+    assert "ends every active run" in done.stdout and "-InterruptRuns" in done.stdout
+    assert "Replace the front?" not in done.stdout
+    assert rig.state() == before and alive(before["front"]["pid"])
 
 
 def test_deploy_when_idle_with_the_standing_yes_replaces_the_front_and_says_what_changed(rig):
@@ -618,7 +632,7 @@ def test_deploy_answered_yes_once_with_more_open_than_it_can_list_goes_on(rig):
     rig.behaviour({"activity": {"open": 100, "items": ["opr-1"]}, "runs": ACTIVE["runs"]})
     assert rig.launch(*rig.args()).returncode == 0
     before = rig.state()
-    done = deploy(rig, answer="yes\n")
+    done = deploy(rig, "-InterruptRuns", answer="yes\n")
     assert done.returncode == 0, done.stdout + done.stderr
     assert "and 99 more" in done.stdout
     assert done.stdout.count("Replace the front?") == 1
@@ -629,7 +643,7 @@ def test_deploy_answered_yes_with_a_run_active_replaces_the_front(rig):
     rig.behaviour(ACTIVE)
     assert rig.launch(*rig.args()).returncode == 0
     before = rig.state()
-    done = deploy(rig, answer="yes\n")
+    done = deploy(rig, "-InterruptRuns", answer="yes\n")
     assert done.returncode == 0, done.stdout + done.stderr
     assert rig.state()["front"]["pid"] != before["front"]["pid"]
 

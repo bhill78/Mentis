@@ -181,10 +181,11 @@ def test_o3_deploy_with_a_run_active_lists_it_and_asks_and_no_changes_nothing(fi
     before = pair.launch_state(fixture_server["run"])
     done = pair.powershell(CUTOVER / "deploy-front.ps1", "-Front", str(new_front),
                            "-RunDir", str(fixture_server["run"]), "-Launcher", str(launcher_of()),
-                           "-YesWhenIdle", answer="no\n", env=script_env())
+                           "-YesWhenIdle", answer="yes\n", env=script_env())
     assert done.returncode == 3, done.stdout + done.stderr
     assert run in done.stdout, "the run is listed"
-    assert "Replace the front?" in done.stdout, "it asks, even with the standing yes"
+    # M1: replacing the front ends the run (it is MARS's parent): refused without -InterruptRuns
+    assert "ends every active run" in done.stdout and "Replace the front?" not in done.stdout
     assert pair.launch_state(fixture_server["run"]) == before
     assert pair.process_exists(before["front"]["pid"])
     assert pair.get(pair.PORT, "/api/server", client=False)[0] == 200

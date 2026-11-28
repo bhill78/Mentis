@@ -544,3 +544,37 @@ def test_status_never_prints_an_unconditional_ready(tmp_path, monkeypatch, capsy
     assert me.cmd_status(cfg, _Args(json=True)) == 0
     report = json.loads(capsys.readouterr().out)
     assert "ready_for_production" not in report["candidate"] and report["candidate"]["checks_passed"] is True
+
+
+# -- a stop ends runs (M1: the front is MARS's parent) -----------------------------------------
+
+def test_a_stop_is_gated_like_a_switch_a_front_stop_included(tmp_path, monkeypatch):
+    """`stop` used to stop whatever ran. With the front holding MARS a stop ends every run, so it
+    takes the switch's gate: refused with runs held, drained with --wait-for-runs, and ended only
+    with --interrupt-runs and the owner's words."""
+    cfg = _cfg(tmp_path, monkeypatch)
+    stopped, drained, cleared = [], [], []
+    monkeypatch.setattr(me, "_answering", lambda env: True)
+    monkeypatch.setattr(me, "stop_env", lambda c, env: stopped.append(env["name"]) or ["stopped"])
+    monkeypatch.setattr(me, "drain_to_quiet",
+                        lambda env, why, wait: drained.append(wait) or {"used": True, "id": "d1"})
+    monkeypatch.setattr(me, "drain_for_the_stop", lambda env, why, token: {"stopping": True})
+    monkeypatch.setattr(me, "_drain_clear", lambda env, token: cleared.append(token) or "cleared")
+    monkeypatch.setattr(me, "_open_runs", lambda env: 2)
+    with pytest.raises(me.Refused, match=r"2 run\(s\) are in flight and a stop ends them"):
+        me.cmd_stop(cfg, _Args(environment="test"))
+    with pytest.raises(me.Refused, match="needs --owner-approved"):
+        me.cmd_stop(cfg, _Args(environment="test", interrupt_runs=True))
+    monkeypatch.setattr(me, "_open_runs", lambda env: None)
+    with pytest.raises(me.Refused, match="could not read"):
+        me.cmd_stop(cfg, _Args(environment="test"))
+    assert stopped == [] and drained == []
+    monkeypatch.setattr(me, "_open_runs", lambda env: 2)
+    me.cmd_stop(cfg, _Args(environment="test", wait_for_runs=30.0))
+    assert drained == [30.0] and stopped == ["test"], "drained to quiet, then stopped"
+    me.cmd_stop(cfg, _Args(environment="test", interrupt_runs=True, owner_approved="end them"))
+    assert stopped == ["test", "test"] and drained == [30.0], "an interruption drains nothing"
+    monkeypatch.setattr(me, "stop_env", lambda c, env: (_ for _ in ()).throw(me.Refused("no")))
+    with pytest.raises(me.Refused):
+        me.cmd_stop(cfg, _Args(environment="test", wait_for_runs=5.0))
+    assert cleared == ["d1"], "a stop refused after the drain lets the server take work again"
