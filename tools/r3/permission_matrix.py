@@ -36,7 +36,10 @@ NO_GRANT = object()
 
 #: The axes, exactly as section 6 has them.
 SCOPES = [None, "", "worker", "organising", "intake", SESSION_SCOPE, TRANSIENT_SCOPE,
-          "no-such-scope", "it's a scope", "scöpe"]
+          "no-such-scope", "it's a scope", "scöpe",
+          # Magnet confinement (`mentis.magnet.scope`, M3): both kinds, and one whose id is
+          # unreadable, which is narrowed all the same and refused per target.
+          "magnet:mag-0123456789ab", "magnet-synthesis:mag-0123456789ab", "magnet:"]
 
 NAMES = list(OPERATIONS) + list(SESSION_ACTS) + ["", "no_such_op", "it's_an_op", "öp"]
 

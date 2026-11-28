@@ -20,7 +20,8 @@ def test_it_parses_and_covers_every_axis():
     shapes = held["shapes"]
     assert {s["scope"] for s in shapes} == {
         None, "", "worker", "organising", "intake", "manual-session", "transient-read",
-        "no-such-scope", "it's a scope", "scöpe"}
+        "no-such-scope", "it's a scope", "scöpe",
+        "magnet:mag-0123456789ab", "magnet-synthesis:mag-0123456789ab", "magnet:"}
     grants = [s["operations"] for s in shapes if s["scope"] == "worker"]
     assert None in grants and [] in grants
     assert len(grants) == 1 + 2 ** len(worker.AUTHORITY) + 4
@@ -31,8 +32,27 @@ def test_every_scope_the_mirror_holds_may_ask_all_six_moved_reads():
     """Which is why the door's `permitted` refusal is unreachable today (section 5)."""
     moved = {"kinds", "capabilities", "history", "owner_decisions", "governed", "resolve"}
     held = json.loads(matrix.TARGET.read_text(encoding="utf-8"))
+    from mentis.mirror import mirrored
     for shape in held["shapes"]:
+        if mirrored({"corpus": "c", "scope": shape["scope"],
+                     "operations": shape["operations"]}) is None:
+            continue        # never mirrored: Quick Ask, and a Magnet's confinement
         assert moved <= set(held["results"][shape["permitted"]]), shape["scope"]
+
+
+def test_a_magnet_confinement_narrows_and_never_widens():
+    """`magnet.scope.narrowed`, held in the matrix so Rust's `permitted` is held to it too: a
+    Magnet-scoped run never holds a Brain-wide read (`find`, `governed`, `owner_decisions`),
+    and only the conversation kind holds the source reads."""
+    held = json.loads(matrix.TARGET.read_text(encoding="utf-8"))
+    for shape in held["shapes"]:
+        scope = shape["scope"] or ""
+        if not scope.startswith("magnet"):
+            continue
+        got = set(held["results"][shape["permitted"]])
+        ordinary = set(worker.permitted("organising", shape["operations"]))
+        assert got <= ordinary and not got & {"find", "governed", "owner_decisions", "delegate"}
+        assert ("read_source" in got) == scope.startswith("magnet:")
 
 
 def test_a_sample_says_what_its_hash_says():
