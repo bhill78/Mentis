@@ -207,3 +207,60 @@ def test_scoped_read_does_not_read_the_whole_record(cv, monkeypatch):
     E.substantive_failure(cv, x)
     for kw in seen:
         assert set(kw) - {"act"}, f"unscoped read {kw}"
+
+
+def test_scoped_read_never_scans_a_table(cv):
+    """Owner, 2026-11-28: an ordinary operation's cost must not grow with
+    unrelated history. Every statement the scoped read runs is planned by
+    SQLite as an indexed SEARCH -- no SCAN of any table -- including the
+    `about`/`detail` lookups, which the reference index answers."""
+    import re
+    import sqlite3
+    x = work(cv)
+    s = start(cv, x, "h")
+    rec(cv, "result-returned", caused_by=s, execution="h",
+        detail={"terminal": "reported_done"})
+    rv = work(cv, because="review the work", repository={"review_of": x})
+    rec(cv, "review-verdict", actor="reviewer", caused_by=rv, about=[rv],
+        detail={"verdict": "block"})
+    rec(cv, E.RESULT_VERDICT, actor="owner", caused_by=x, about=[x],
+        detail={"verdict": "rejected"})
+    store = cv._c._store
+    seen = []
+    store._conn.set_trace_callback(seen.append)
+    try:
+        assert E.substantive_failure(cv, x)["failure_class"] == "substantive"
+        E.per_execution(cv, expectation=rv)
+    finally:
+        store._conn.set_trace_callback(None)
+    selects = [q for q in seen if q and q.lstrip().upper().startswith("SELECT")]
+    assert any("ref_index" in q for q in selects)
+    plan = sqlite3.connect(f"file:{store.path}?mode=ro", uri=True)
+    try:
+        for q in selects:
+            for row in plan.execute("EXPLAIN QUERY PLAN " + q):
+                detail = row[-1]
+                assert not re.match(r"SCAN (?!json_each|CONSTANT ROW)", detail), (q, detail)
+    finally:
+        plan.close()
+
+
+def test_naming_reads_the_index_lag_and_falls_back_where_it_cannot_say(cv):
+    """Acts after the index's mark (a writer that did not keep it) are still
+    found, by `seq`; a target the id pattern does not take is not answered
+    from the index (None), so the caller asks the way it always did."""
+    x = work(cv)
+    v = rec(cv, E.RESULT_VERDICT, actor="owner", caused_by=x, about=[x],
+            detail={"verdict": "rejected"})
+    r = work(cv, repository={"review_of": x})
+    store = cv._c._store
+    assert [a["id"] for a in store.operational_naming(
+        x, kinds=[f"act:{E.RESULT_VERDICT}"])] == [v]
+    store._conn.execute("UPDATE ref_index_mark SET op_seq = op_seq - 2")
+    store._conn.execute("DELETE FROM ref_index WHERE src IN (?, ?)", (v, r))
+    assert [a["id"] for a in store.operational_naming(
+        x, kinds=[f"act:{E.RESULT_VERDICT}"])] == [v]
+    assert [a["id"] for a in store.operational_naming(
+        x, kinds=["detail:expectation-recorded"])] == [r]
+    assert store.operational_naming("not-an-id", kinds=["detail:x"]) is None
+    assert E.per_execution(cv, expectation=x) == whole(cv, x)

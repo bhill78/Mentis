@@ -144,6 +144,21 @@ class _Requests:
         return default if got is None else got
 
 
+def _naming(cv, target, kinds, otherwise):
+    """The acts naming `target` by these reference kinds, from the reference
+    index (`Store.operational_naming`: indexed reads only); `otherwise()`
+    where this Brain's index cannot answer."""
+    ask = getattr(getattr(cv, "_c", None), "operational_naming", None)
+    got = ask(target, kinds=kinds) if ask is not None else None
+    return otherwise() if got is None else got
+
+
+def _about(cv, target, acts):
+    """`cv.history(about=target, act=acts)`, from the reference index."""
+    return _naming(cv, target, [f"act:{a}" for a in acts],
+                   lambda: cv.history(about=target, act=tuple(acts)))
+
+
 def _scoped_reads(cv, expectation):
     """What `per_execution(cv, expectation=X)` depends on, and nothing else.
 
@@ -187,7 +202,7 @@ def _scoped_reads(cv, expectation):
             for a in cv.history(caused_by=request, act=_STARTED):
                 take(a)
             if about:
-                for a in cv.history(about=request, act=_STARTED):
+                for a in _about(cv, request, (_STARTED,)):
                     take(a)
 
     def starts_on(handle):
@@ -199,7 +214,7 @@ def _scoped_reads(cv, expectation):
     take(cv._act(expectation))
     starts_of(expectation, about=False)
     # ONE read of what names X in `about`: older starts, verdicts, facts.
-    for a in cv.history(about=expectation, act=(_STARTED, RESULT_VERDICT, *_FACTS)):
+    for a in _about(cv, expectation, (_STARTED, RESULT_VERDICT, *_FACTS)):
         take(a)
     for a in cv._own_acts(expectation):
         take(a)
@@ -258,7 +273,8 @@ def _scoped_verdicts(cv, expectation) -> list[dict]:
                                                is_review_work)
     candidates = {a["id"]: a for a in cv._own_acts(expectation)
                   if a["act"] == "expectation-recorded"}
-    for a in cv.history(act="expectation-recorded", detail_names=expectation):
+    for a in _naming(cv, expectation, ["detail:expectation-recorded"], lambda: cv.history(
+            act="expectation-recorded", detail_names=expectation)):
         repo = (a.get("detail") or {}).get("repository")
         if isinstance(repo, dict) and repo.get("review_of") == expectation:
             candidates[a["id"]] = a
@@ -273,7 +289,7 @@ def _scoped_verdicts(cv, expectation) -> list[dict]:
         if not is_review_work(cv, rid):
             continue
         for v in (*cv.history(caused_by=rid, act=REVIEW_VERDICT),
-                  *cv.history(about=rid, act=REVIEW_VERDICT)):
+                  *_about(cv, rid, (REVIEW_VERDICT,))):
             if ((v.get("about") or [None])[0] or v.get("caused_by")) == rid:
                 found[v["id"]] = v
     if not found:
