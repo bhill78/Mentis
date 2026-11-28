@@ -128,6 +128,9 @@ pub struct Context {
     pub snapshots: Arc<Snapshots>,
     /// The post window's engines, and the readings of immutable versions.
     pub window: Arc<Window>,
+    /// The record's open runs, kept by position and shared by every read that needs them
+    /// (`mentis_ops::working_views`).
+    pub runs: Arc<mentis_ops::working_views::Registry<mentis_ops::working_views::AllOpenRuns>>,
 }
 
 /// One request, as a handler sees it. Text is Latin-1 decoded, as Python's is.

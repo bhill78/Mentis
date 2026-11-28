@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use mentis_record::{Flow, Id, Param, ReadScope};
 
 use crate::overlay::{LiveWorkers, OpenRun, Overlay};
+use crate::working_views::{AllOpenRuns, Registry};
 use crate::pyjson::{Py, dict};
 use crate::window::collections::PyRow;
 use crate::window::reads;
@@ -1027,8 +1028,6 @@ const CONVERSATION_TURNS: &str = "SELECT DISTINCT h.link_to,e.id,json_extract(e.
  AND e.family='entry' AND e.def_name='contribution' AND e.link_relation IS NULL";
 const TURN_OBSERVATIONS: &str = "SELECT l.link_to,o.body FROM entry l JOIN entry o ON o.id=l.link_from \
  WHERE l.link_relation='observes' AND o.def_name='observation' AND o.family='entry' AND l.link_to IN (SELECT value FROM json_each(?1)) ORDER BY l.seq";
-const RUN_MARKS: &str = "SELECT seq,id,act,execution,caused_by FROM operational \
- WHERE act IN ('execution-started','result-returned','delivery-failed','result-recovered') ORDER BY seq";
 const OPEN_STARTS: &str = "SELECT id,actor,conversation,turn,at FROM operational \
  WHERE id IN (SELECT value FROM json_each(?1)) ORDER BY seq";
 
@@ -1157,6 +1156,8 @@ fn set_state(row: &mut Py, away: Option<&Away>) {
 pub struct ConversationsArgs {
     pub mode: ConversationMode,
     pub overlay: Overlay,
+    /// The record's open runs, kept by position (`working_views`), shared by every listing.
+    pub runs: std::sync::Arc<Registry<AllOpenRuns>>,
 }
 pub struct Conversations;
 
@@ -1375,71 +1376,16 @@ fn awaiting(scope: &mut dyn ReadScope, list: &str) -> Result<HashMap<String, usi
 fn live_workers(
     scope: &mut dyn ReadScope,
     overlay: &Overlay,
+    runs: &Registry<AllOpenRuns>,
 ) -> Result<HashMap<String, Vec<Py>>, OpError> {
-    struct Mark {
-        id: String,
-        execution: Option<String>,
-        caused_by: Option<String>,
-    }
-    let mut marks: Vec<(i64, String, Mark)> = Vec::new();
-    scope.query(RUN_MARKS, &[], &mut |r| {
-        marks.push((
-            r.value(0)?.integer().unwrap_or_default(),
-            reads::text(r, 2)?.unwrap_or_default(),
-            Mark {
-                id: reads::text(r, 1)?.unwrap_or_default(),
-                execution: reads::text(r, 3)?.filter(|x| !x.is_empty()),
-                caused_by: reads::text(r, 4)?,
-            },
-        ));
-        Ok(Flow::Continue)
+    // `Conversations.open_runs`, from the working view: only the starts and ends since it last
+    // looked are read, never every run there ever was.
+    let open: Vec<String> = runs.with(&(), scope, |view, _| {
+        view.starts().map(|start| start.id.clone()).collect()
     })?;
-    // `closed_starts`: closed by an end on its own handle that names it, or whose mark is later.
-    let starts: HashMap<&str, (i64, Option<&str>)> = marks
-        .iter()
-        .filter(|m| m.1 == "execution-started")
-        .map(|m| (m.2.id.as_str(), (m.0, m.2.execution.as_deref())))
-        .collect();
-    let mut latest: HashMap<&str, i64> = HashMap::new();
-    let mut named: HashSet<&str> = HashSet::new();
-    for (seq, act, mark) in &marks {
-        if act == "execution-started" {
-            continue;
-        }
-        let Some(execution) = mark.execution.as_deref() else {
-            continue;
-        };
-        let own = mark
-            .caused_by
-            .as_deref()
-            .and_then(|cause| starts.get_key_value(cause))
-            .filter(|(_, start)| start.1.is_some());
-        let place = own.map_or(*seq, |(_, start)| start.0);
-        let held = latest.entry(execution).or_insert(place);
-        *held = (*held).max(place);
-        if let Some((id, start)) = own
-            && start.1 == Some(execution)
-        {
-            named.insert(id);
-        }
-    }
-    let mut open: Vec<&str> = Vec::new();
-    for (seq, act, mark) in &marks {
-        if act != "execution-started" {
-            continue;
-        }
-        let closed = mark.execution.as_deref().is_some_and(|execution| {
-            latest
-                .get(execution)
-                .is_some_and(|last| named.contains(mark.id.as_str()) || seq < last)
-        });
-        if !closed {
-            open.push(mark.id.as_str());
-        }
-    }
     let mut details = Vec::new();
     if !open.is_empty() {
-        let list = mentis_rules::id_list(open.iter().copied());
+        let list = mentis_rules::id_list(open.iter().map(String::as_str));
         scope.query(OPEN_STARTS, &[Param::Text(&list)], &mut |r| {
             details.push((
                 reads::text(r, 0)?.unwrap_or_default(),
@@ -1795,6 +1741,7 @@ fn listed_ids(
     scope: &mut dyn ReadScope,
     wanted: &[String],
     overlay: &Overlay,
+    runs: &Registry<AllOpenRuns>,
 ) -> Result<Py, OpError> {
     let asked = mentis_rules::id_list(wanted.iter().map(String::as_str));
     let roots = read_conversations(scope, THESE_CONVERSATIONS, &[Param::Text(&asked)])?;
@@ -1812,7 +1759,7 @@ fn listed_ids(
     let list = mentis_rules::id_list(roots.iter().map(|r| r.0.as_str()));
     let now = mentis_rules::now_reads(scope, &ids)?;
     let facts = conversation_facts(scope, &list)?;
-    let mut workers = live_workers(scope, overlay)?;
+    let mut workers = live_workers(scope, overlay, runs)?;
     let listed = states_of(
         scope,
         &roots.iter().map(|r| r.0.clone()).collect::<Vec<_>>(),
@@ -1853,6 +1800,7 @@ fn activity(
     state: Option<ListState>,
     limit: usize,
     overlay: &Overlay,
+    runs: &Registry<AllOpenRuns>,
 ) -> Result<Py, OpError> {
     let mut page = Vec::new();
     let mut total = 0i64;
@@ -1940,7 +1888,7 @@ fn activity(
     let ids: Vec<Id> = page.iter().map(|id| Id(id.clone())).collect();
     let now = mentis_rules::now_reads(scope, &ids)?;
     let facts = conversation_facts(scope, &list)?;
-    let mut workers = live_workers(scope, overlay)?;
+    let mut workers = live_workers(scope, overlay, runs)?;
     let owed = crate::needs_you::counts_by_conversation(scope, &page)?;
     let mut topics = conversation_topics(scope, &list)?;
     // `_conversation_rows`' states (`latest=True`): the page's latest act each, active ones too.
@@ -2030,7 +1978,7 @@ impl ReadOp for Conversations {
         let answer = match &request.args.mode {
             ConversationMode::Tombstones => tombstones(scope)?,
             ConversationMode::Api => api_list(scope, overlay)?,
-            ConversationMode::Ids(wanted) => listed_ids(scope, wanted, overlay)?,
+            ConversationMode::Ids(wanted) => listed_ids(scope, wanted, overlay, &request.args.runs)?,
             ConversationMode::Activity { after, q, state } => activity(
                 scope,
                 after.as_deref(),
@@ -2038,6 +1986,7 @@ impl ReadOp for Conversations {
                 *state,
                 request.limit.unwrap_or(100) as usize,
                 overlay,
+                &request.args.runs,
             )?,
         };
         Ok(ReadAnswer {

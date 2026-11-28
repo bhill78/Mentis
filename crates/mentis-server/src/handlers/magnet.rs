@@ -219,6 +219,7 @@ mod tests {
                 "s".into(),
             )),
             window: Arc::new(Window::new(root, &root.join("no-dist"))),
+            runs: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
         };
         answer(
             &context,

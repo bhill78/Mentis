@@ -6,7 +6,9 @@
 #[path = "../../mentis-rules/tests/support/mod.rs"]
 mod support;
 
-use mentis_ops::working_views::{ACT_PLACE, ENDS_ON_SINCE, OpenRuns, Registry, STARTS_SINCE};
+use mentis_ops::working_views::{
+    ACT_PLACE, AllOpenRuns, ENDS_ON_SINCE, OpenRuns, RUN_ACTS_SINCE, Registry, STARTS_SINCE,
+};
 use mentis_record::{Brain, BrainOpener, Flow, Param, ReadClass, RecordReader, Value};
 use serde_json::Value as Json;
 
@@ -50,8 +52,10 @@ elif step == "3":
 if step:
     json.dump(runs, open(state, "w"))
 else:
-    print(json.dumps({c: sorted(r["id"] for r in cv.open_runs() if r.get("conversation") == c)
-                      for c in ("conv-1", "conv-2")}))
+    said = {c: sorted(r["id"] for r in cv.open_runs() if r.get("conversation") == c)
+            for c in ("conv-1", "conv-2")}
+    said["all"] = sorted(r["id"] for r in cv.open_runs())
+    print(json.dumps(said))
 "#;
 
 fn python(brain: &std::path::Path, what: &str) -> String {
@@ -85,6 +89,7 @@ fn rust_open(registry: &Registry<OpenRuns>, brain: &dyn RecordReader, conversati
 fn the_view_says_what_open_runs_says_at_every_step_reading_only_what_came_since() {
     let brain_dir = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "views");
     let registry = Registry::<OpenRuns>::new(16);
+    let everywhere = Registry::<AllOpenRuns>::new(1);
     for step in ["1", "2", "3"] {
         python(&brain_dir, &format!("write:{step}"));
         let said: Json = serde_json::from_str(&python(&brain_dir, "open")).unwrap();
@@ -102,6 +107,20 @@ fn the_view_says_what_open_runs_says_at_every_step_reading_only_what_came_since(
                 "step {step}, {conversation}"
             );
         }
+        let mut scope = brain.read_scope(ReadClass::Background).unwrap();
+        let mut all: Vec<String> = everywhere
+            .with(&(), scope.as_mut(), |view, _| {
+                view.starts().map(|start| start.id.clone()).collect()
+            })
+            .unwrap();
+        all.sort();
+        let python_all: Vec<String> = said["all"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|id| id.as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(all, python_all, "step {step}, every conversation");
         // Nothing moved since: the shared view reads nothing at all.
         let mut scope = brain.read_scope(ReadClass::Background).unwrap();
         let before = scope.statements();
@@ -133,7 +152,12 @@ fn plan(brain: &dyn RecordReader, sql: &str, params: &[Param<'_>]) -> Vec<String
 fn every_statement_the_view_runs_searches_by_an_index_and_scans_nothing() {
     let brain_dir = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "views-plan");
     let brain = Brain::open(&brain_dir).unwrap();
-    let cases: [(&str, &[Param<'_>], &str); 3] = [
+    let cases: [(&str, &[Param<'_>], &str); 4] = [
+        (
+            RUN_ACTS_SINCE,
+            &[Param::Integer(0)],
+            "INTEGER PRIMARY KEY (rowid>?)",
+        ),
         (
             STARTS_SINCE,
             &[Param::Text("conv-1"), Param::Integer(0)],

@@ -119,7 +119,7 @@ fn listed(
         &Conversations,
         reader,
         ReadClass::Foreground,
-        &ask(ConversationsArgs { mode, overlay }, Some(24)),
+        &ask(ConversationsArgs { mode, overlay, runs: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)) }, Some(24)),
     )
 }
 
@@ -308,6 +308,7 @@ fn every_route_keeps_to_its_budget_at_this_size() {
             ConversationsArgs {
                 mode,
                 overlay: nobody(Some(at)),
+                runs: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
             },
             Some(100),
         );

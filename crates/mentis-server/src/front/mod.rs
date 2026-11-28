@@ -324,6 +324,7 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
             snapshots: Arc::new(snapshots),
             record,
             window,
+            runs: Arc::new(mentis_ops::working_views::Registry::new(1)),
         }),
         mirror: Arc::new(Mirror::new(
             config.upstream,

@@ -843,6 +843,7 @@ async fn r4_2_routes_forward_only_what_a_markerless_poll_would_change() {
         record: Arc::new(reader),
         snapshots: snapshots.clone(),
         window: Arc::new(Window::new(&brain, &no_dist)),
+        runs: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
     };
     let asking = |route: &str, path: &str, query: String| {
         snapshots.asked();

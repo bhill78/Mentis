@@ -115,7 +115,11 @@ fn conversations(context: &Context, mode: ConversationMode, limit: Option<u32>) 
         return Reply::NotOwned;
     };
     let activity = matches!(&mode, ConversationMode::Activity { .. });
-    let args = ConversationsArgs { mode, overlay };
+    let args = ConversationsArgs {
+        mode,
+        overlay,
+        runs: context.runs.clone(),
+    };
     if !activity {
         return run(context, &ConversationsOp, args, limit, false);
     }
@@ -153,6 +157,7 @@ fn fluid_conversations(context: &Context, ask: &Ask) -> Reply {
         let args = ConversationsArgs {
             mode: ConversationMode::Tombstones,
             overlay,
+            runs: context.runs.clone(),
         };
         return run(context, &ConversationsOp, args, None, true);
     }

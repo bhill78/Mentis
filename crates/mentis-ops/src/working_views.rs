@@ -154,6 +154,109 @@ pub const ENDS_ON_SINCE: &str = "SELECT seq, caused_by FROM operational \
 /// One act's place and handle, by the unique `id`.
 pub const ACT_PLACE: &str = "SELECT seq, execution, act FROM operational WHERE id = ?1";
 
+/// Every start and end after a position, by the primary key: `SEARCH ... (rowid>?)`.
+pub const RUN_ACTS_SINCE: &str = "SELECT seq, id, act, actor, execution, turn, caused_by FROM operational \
+     WHERE seq > ?1 AND act IN ('execution-started','result-returned','delivery-failed','result-recovered') \
+     ORDER BY seq";
+
+/// The record's open runs, everywhere: `Conversations.open_runs`, whose `closed_starts` it applies
+/// to each start and end as it comes. One statement per refresh, reading only what came after its
+/// position, by the primary key; nothing when nothing moved. The first build reads every start and
+/// end there is, once per process (or per eviction): that is the explicit exception, said when it
+/// happens.
+///
+/// Every start's place is kept (its seq and handle), open or not, since a later end names its
+/// start; that grows with the runs ever started (a few bytes each), not with the record.
+#[derive(Debug, Default)]
+pub struct AllOpenRuns {
+    open: BTreeMap<u64, OpenStart>,
+    places: HashMap<String, (u64, String)>,
+    /// Per handle, the furthest mark an end has set (`closed_starts`' `latest`).
+    latest: HashMap<String, u64>,
+}
+
+impl AllOpenRuns {
+    pub fn starts(&self) -> impl Iterator<Item = &OpenStart> {
+        self.open.values()
+    }
+
+    pub fn len(&self) -> usize {
+        self.open.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.open.is_empty()
+    }
+}
+
+impl View for AllOpenRuns {
+    type Scope = ();
+
+    fn empty(_scope: &()) -> Self {
+        Self::default()
+    }
+
+    fn refresh(&mut self, _scope: &(), read: &mut dyn ReadScope, since: u64) -> Result<(), OpError> {
+        if since == 0 {
+            eprintln!(
+                "working view: building the record's open runs from every start and end (once)"
+            );
+        }
+        let mut acts = Vec::new();
+        read.query(
+            RUN_ACTS_SINCE,
+            &[Param::Integer(i64::try_from(since).unwrap_or(i64::MAX))],
+            &mut |row| {
+                acts.push((
+                    seq_of(row.value(0)?),
+                    text(row.value(1)?).unwrap_or_default(),
+                    row.value(2)?.text() == Some(RUN_START),
+                    text(row.value(3)?).unwrap_or_default(),
+                    text(row.value(4)?),
+                    text(row.value(5)?),
+                    text(row.value(6)?),
+                ));
+                Ok(Flow::Continue)
+            },
+        )?;
+        for (seq, id, is_start, actor, execution, turn, caused_by) in acts {
+            let Some(execution) = execution else {
+                continue;
+            };
+            if is_start {
+                self.places.insert(id.clone(), (seq, execution.clone()));
+                // An end already further on, on this handle, closed it before it was read.
+                if self.latest.get(&execution).is_none_or(|last| seq >= *last) {
+                    self.open.insert(
+                        seq,
+                        OpenStart {
+                            seq,
+                            id,
+                            actor,
+                            execution,
+                            turn,
+                            caused_by,
+                        },
+                    );
+                }
+                continue;
+            }
+            let own = caused_by.as_ref().and_then(|cause| self.places.get(cause).cloned());
+            let mark = own.as_ref().map_or(seq, |(at, _)| *at);
+            let named = own
+                .as_ref()
+                .filter(|(_, handle)| *handle == execution)
+                .map(|(at, _)| *at);
+            let held = self.latest.entry(execution.clone()).or_insert(mark);
+            *held = (*held).max(mark);
+            self.open.retain(|at, start| {
+                start.execution != execution || !(named == Some(*at) || *at < mark)
+            });
+        }
+        Ok(())
+    }
+}
+
 fn text(value: Value<'_>) -> Option<String> {
     value.text().map(str::to_owned).filter(|text| !text.is_empty())
 }
