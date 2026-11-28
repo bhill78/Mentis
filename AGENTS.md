@@ -129,7 +129,16 @@ The destination is a fully Rust-owned backend, with the Brain unchanged and MARS
 - **Once Rust owns a responsibility, it changes in Rust.** The Python fallback stays
   compatible until it is retired. No permanent dual implementation, and no known semantic
   divergence: a difference between them is a defect to fix, not a difference to list.
-- **Rust never writes the Brain** until the release that has its own owner approval.
+- **Rust is the primary implementation and writes the Brain (owner, 2026-11-28).** Rust-first:
+  persistence, business logic, agent tools, coordination and background work move to Rust,
+  and the core must start and run without Python. Rust writes only through the one writer in
+  `mentis-record` (`src/write/`): one writer task, one SQLite write connection,
+  `BEGIN IMMEDIATE` transactions, the hash chain, `ref_index` and the deletion-ledger check
+  byte for byte with Python's `Store`, and erasure only through the sanctioned erasure writer.
+  While Python still writes, both go through that one writer, never two writers at once. Every
+  integrity, authority, transaction and provenance guarantee in this file holds unchanged
+  whichever language performs the write. The sequence is
+  `C:\Work\evidence\rust-first-2026-11-28\MIGRATION-PLAN.md` (M0-M7).
 
 ## Brains
 
