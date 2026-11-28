@@ -342,10 +342,9 @@ def follow_up_for(cv, expectation) -> object:
     convenience, not a constraint. At each request below it, only the
     owner's word counts: what they said on a request of theirs replaces what
     it inherited; a follow-up of theirs handed to it (`attach_follow_up`)
-    replaces it too; and a reply of theirs that continued it governs that
-    reply's own request, reaching back to this one only where it NARROWS
-    (owner, 2026-11-05 and 2026-11-28), so revoking takes effect on what is
-    still doing the work and nothing older is widened. A value an agent wrote
+    replaces it too; and so does a reply of theirs that continued it, widening
+    or narrowing (owner, 2026-11-28: their explicit authorization is honoured
+    on the work itself, without an artificial new request). A value an agent wrote
     on work it recorded or delegated is never read, so no agent widens what
     it may pursue. Every earlier grant stays recorded where it was given."""
     from mentis.conversation.owner import _owner
@@ -386,7 +385,7 @@ def _owner_words(cv, request, owner, inherited, *, origin):
     detail = request.get("detail") or {}
     if not origin and request.get("actor") == owner and "follow_up" in detail:
         eff = value(detail["follow_up"])
-    later = [(c["id"], c["detail"]["follow_up"], True)
+    later = [(c["id"], c["detail"]["follow_up"], False)
              for c in cv.owner_continuations(request["id"], owner)
              if "follow_up" in (c.get("detail") or {})]
     for att in cv.follow_ups(request["id"]):

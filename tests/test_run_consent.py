@@ -284,8 +284,10 @@ def test_the_owner_can_set_consent_on_a_reply_that_continues_work(world, ws):
     assert world["cv"]._act(new)["caused_by"] == first       # it does continue that work
     now = C.of_request(world["cv"], new)
     assert now["mode"] == "task" and ws["repo"] in now["workspaces"] and now["source"] == "request"
-    # the request it continues keeps its own
-    assert C.of_request(world["cv"], first)["mode"] == "ask"
+    # AND THE WORK IT CONTINUES TAKES IT (owner, 2026-11-28): the owner's explicit word is
+    # honoured on the existing work; its own record is unchanged
+    assert C.of_request(world["cv"], first)["mode"] == "task"
+    assert "consent" not in (world["cv"]._act(first)["detail"] or {})
 
 
 def test_the_owner_can_tighten_consent_on_a_reply_too(world, ws):

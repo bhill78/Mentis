@@ -1655,8 +1655,14 @@ def continuation(cv, spec, *, author, replying_to) -> dict:
     """
     from mentis.worker import AUTHORITY, COORDINATE, HANDS_OFF
     who = spec["participant"]
+    # THE OWNER SAYING WHAT THE WORK MAY DO on a reply continues that work,
+    # authorised or not: their authorization is about the work they reply to,
+    # not a reason for a new request beside it (owner, 2026-11-28).
+    says_permissions = any(spec.get(k) is not None for k in
+                           ("authority", "consent", "follow_up")) or bool(spec.get("coordinate"))
     candidates = (cv.continuation_candidates(replying_to, requester=author,
-                                             carrier=who)
+                                             carrier=who,
+                                             ordinary=says_permissions)
                   if replying_to else [])
     explicit = spec.get("authority")
     # "MAY COORDINATE THIS WORK": the author's one gesture, granting THIS

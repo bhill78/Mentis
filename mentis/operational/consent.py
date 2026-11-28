@@ -213,11 +213,11 @@ def _with_handed(cv, request, owner, changed) -> list[dict]:
     that hands it on chooses nothing -- and the request keeps its record."""
     handed = []
     # A REPLY OF THE OWNER'S THAT CONTINUES THIS WORK and says a Permission
-    # Mode governs that reply's request and what it delegates; the request it
-    # continues keeps its own (owner, 2026-11-05). But WHERE IT NARROWS, it
-    # also narrows this request -- a run still carrying it, and work delegated
-    # under it -- so taking permission away takes effect on whatever is still
-    # doing the work (owner, 2026-11-28). It is never read as a widening here.
+    # Mode is their newer word about this work, widening or narrowing, and it
+    # governs this request -- a run still carrying it, and work delegated under
+    # it -- from then on, as a change made on the run would (owner, 2026-11-28:
+    # "my explicit owner authorization must be honored without requiring an
+    # artificial new request"). The request's own record is unchanged.
     for cont in cv.owner_continuations(request, owner):
         cd = cont.get("detail") or {}
         if cd.get("consent") is None:
@@ -226,7 +226,7 @@ def _with_handed(cv, request, owner, changed) -> list[dict]:
             said = consent_value(cd["consent"], roots=[])
         except ValueError:
             said = None
-        handed.append({"id": cont["id"], "at": cont["at"], "narrows": True,
+        handed.append({"id": cont["id"], "at": cont["at"],
                        "detail": {"consent": said or {"mode": ASK}}})
     for att in cv.follow_ups(request):
         req = cv._act((att.get("detail") or {}).get("request"))

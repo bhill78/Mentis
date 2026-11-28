@@ -29,7 +29,9 @@ def test_side_work_permission_can_be_changed_on_a_reply_that_continues_work(worl
     cv = world["cv"]
     assert cv._act(new)["caused_by"] == first           # it still continues that work
     assert follow_up_for(cv, new) == {"depth": 2}
-    assert follow_up_for(cv, first) == ASK              # the earlier grant is untouched
+    # the owner's word reaches the work it continues (2026-11-28); its record is untouched
+    assert follow_up_for(cv, first) == {"depth": 2}
+    assert "follow_up" not in (cv._act(first)["detail"] or {})
 
 
 def test_ask_said_on_a_reply_narrows_what_the_work_carried(world):
@@ -69,7 +71,7 @@ def test_an_agent_cannot_widen_side_work_permission(world):
     child = under(cont, world["steward"], "unrestricted")           # an agent's, beneath it
     assert follow_up_for(cv, child) == {"depth": 1}
     beside = under(origin, world["steward"], "unrestricted")        # an agent continuing the origin
-    assert follow_up_for(cv, beside) == ASK
+    assert follow_up_for(cv, beside) == {"depth": 1}                # the owner's word, never the agent's
 
 
 def test_permissions_on_a_follow_up_handed_to_work_govern_that_work(world, ws):
@@ -149,18 +151,23 @@ def test_consent_narrowed_on_a_continuation_reaches_the_continued_work_and_its_c
     got = _continue(world, cid, ada, answered, consent={"mode": "ask"})
     assert "error" not in got, got
     assert C.of_request(cv, first)["mode"] == "ask"
-    assert C.of_request(cv, first)["source"] == "owner-narrowed"
+    assert C.of_request(cv, first)["source"] == "owner-changed"
     assert C.of_request(cv, child)["mode"] == "ask"
     assert C.of_request(cv, got["expectations"][0])["mode"] == "ask"
 
 
-def test_widening_on_a_continuation_does_not_widen_the_work_it_continues(world, ws):
+def test_widening_on_a_continuation_widens_the_work_it_continues(world, ws):
+    """Owner, 2026-11-28: explicit owner authorization is honoured on the existing work,
+    without an artificial new request."""
     cv = world["cv"]
     cid = a_conversation(world)
     ada, first, answered = _carried_with_a_result(world, cid)
+    child = cv.expect(cv._act(first)["turn"], of=world["steward"], kind="result",
+                      by=ada, caused_by=first)
     got = _continue(world, cid, ada, answered, consent={"mode": "all", "workspaces": [ws["repo"]]})
     assert C.of_request(cv, got["expectations"][0])["mode"] == "all"
-    assert C.of_request(cv, first)["mode"] == ASK
+    assert C.of_request(cv, first)["mode"] == "all"
+    assert C.of_request(cv, child)["mode"] == "all"      # inherited by what it delegated
 
 
 def test_coordination_taken_away_on_a_continuation_holds_the_line_of_work(world):
@@ -176,7 +183,7 @@ def test_coordination_taken_away_on_a_continuation_holds_the_line_of_work(world)
     new = got["expectations"][0]
     assert cv.authority_in_force(new)["operations"] == []
     now = cv.authority_in_force(first)
-    assert now["operations"] == [] and now["narrowed_by"] == new
+    assert now["operations"] == [] and now["changed_by"] == new
     assert "coordinate" in cv.authority_of(first)["operations"]       # the grant stays recorded
     # granting it again on a later continuation reaches the new request
     again = cv.say(cid, ada, [{"type": "text", "text": "done"}], replies_to=got["turn"])
@@ -196,6 +203,22 @@ def test_a_live_runs_grant_is_narrowed_at_the_door(world):
     assert _authority_now(st, grant) == grant
     _continue(world, cid, ada, answered, authority=[])
     assert _authority_now(st, grant)["operations"] == []
+
+
+def test_coordination_granted_on_a_continuation_reaches_the_work_it_continues(world):
+    cv = world["cv"]
+    cid = a_conversation(world)
+    ada, first, answered = _carried_with_a_result(world, cid, coordinate=False)
+    assert cv.authority_in_force(first)["operations"] == []
+    # a live run of it, dispatched as ordinary work
+    from mentis.web import _authority_now
+    st = type("St", (), {"cv": cv})()
+    grant = {"expectation": first, "scope": "worker", "operations": []}
+    got = _continue(world, cid, ada, answered, coordinate=True)
+    assert "error" not in got, got
+    assert "coordinate" in cv.authority_in_force(first)["operations"]
+    now = _authority_now(st, grant)
+    assert now["scope"] == "organising" and "coordinate" in now["operations"]
 
 
 def test_an_agent_cannot_change_authority_by_continuing(world):
