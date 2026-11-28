@@ -4482,13 +4482,14 @@ ACT_TOOLS = [
                 "review_of": {"type": "string",
                               "description": "for a review: the request "
                                              "(this work, or work you "
-                                             "delegated) it reviews. Give "
-                                             "the review its own workspace "
-                                             "with `repository` (a separate "
-                                             "checkout, reused across "
-                                             "rounds); a review never works "
-                                             "in the checkout the reviewed "
-                                             "work declared"},
+                                             "delegated) it reviews. Without "
+                                             "`repository` the review works "
+                                             "where the reviewed work was "
+                                             "done and reads the exact "
+                                             "commit there; name a separate "
+                                             "workspace with `repository` "
+                                             "only when the review must "
+                                             "build or test in isolation"},
                 "artifacts": {"type": "array", "items": {"type": "string"},
                               "description": "held artifact references "
                                              "(adm-...) to hand over with the "
@@ -7608,15 +7609,10 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
         # A REVIEW NAMES THE WORK IT REVIEWS: a request of this work's own
         # lineage -- this work, or work it delegated. Which runtime authored
         # it is read from that request's runs (`review_signal`).
-        # WHERE IT WORKS (owner correction 2026-11-22, workspace continuity):
-        # in its own review workspace when it names one (`repository`), so a
-        # standing review checkout can be reused round after round while the
-        # review stays independent. Never in its author's checkout: when the
-        # reviewed work declared a Git checkout, a review that names no other
-        # directory, or one overlapping that checkout, is refused, because
-        # building and testing there would change the author's working state.
-        # A reviewed directory that is not a checkout (a workspace root) is
-        # still where an unnamed review works, as before.
+        # WHERE IT WORKS: see the owner's 2026-11-25 rule below, which
+        # replaced the 2026-11-22 "never in its author's checkout" refusal.
+        # A review that names a workspace (`repository`) works there; one
+        # that names none works where the reviewed work was done.
         reviewed = str(args.get("review_of") or "").strip() or None
         if reviewed:
             mine = reviewed == parent or (
