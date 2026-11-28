@@ -4,8 +4,8 @@
 
 The server is `mentis.web.serve`, the real one. A second port takes one JSON line per request and acts
 on that process's own objects, `begin_execution`, `end_execution`, `agents_open_run` and `agents_end_run`,
-so `/private/live` answers from real registries through its real producers, and with `--count` says how
-many statements it ran. For tests and measurements on a copy only.
+so what its dispatcher tells a front holding MARS (`live_dispatch`) comes from real registries through
+its real producers, and with `--count` says how many statements it ran. For tests and measurements on a copy only.
 """
 
 from __future__ import annotations
@@ -87,15 +87,15 @@ def act(st, ask: dict):
         said, COUNT["n"] = COUNT["n"], 0
         return said
     if what == "measure":
-        # The whole added-field step, as `/private/live` takes it.
+        # What the dispatcher tells the front on each change (`live_dispatch`, M1), whole.
         took = []
         for _ in range(ask["times"]):
             started = time.perf_counter_ns()
-            fields = web._added_live_fields(st.agents, st.cv)
+            text = st.agents.live_dispatch()
             took.append(time.perf_counter_ns() - started)
         took.sort()
         return {"p50_ms": took[len(took) // 2] / 1e6, "p95_ms": took[int(len(took) * .95)] / 1e6,
-                "fields": {name: len(text) for name, text in fields}}
+                "fields": {"live_dispatch": len(text)}}
     raise ValueError(what)
 
 
