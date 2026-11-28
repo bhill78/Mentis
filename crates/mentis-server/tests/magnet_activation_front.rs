@@ -676,6 +676,7 @@ async fn front_on(
         route_table: table,
         secret: SECRET.into(),
         drain_limit: Duration::from_secs(5),
+        mars: None,
     };
     let running: Running = match front::start_with(config, record).await {
         Ok(running) => running,

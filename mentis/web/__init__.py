@@ -8488,6 +8488,10 @@ class _Server(ThreadingHTTPServer):
             self._stopper.join()
 
 
+#: Where the front that holds MARS relays it (M1): set by `mentis-launch`.
+MARS_RELAY_ENV = "MENTIS_MARS_RELAY"
+
+
 def mars_command(given: str | None) -> str:
     """The MARS command a server runs agents through: `--mars`, else
     `MENTIS_MARS_COMMAND`, else `mars stdio` (found on PATH by MARS's own
@@ -8529,9 +8533,15 @@ def serve(corpus_path, *, host="127.0.0.1", port=8790, demo_activity=False,
     lock = brainlock.serve(corpus_path, port=port, token=token,
                            boot_id=mirrored.boot_id if mirrored else None)
     command = mars_command(mars)
+    # BEHIND A FRONT THAT HOLDS MARS (M1, `mentis-launch`): runs reach MARS through the front's
+    # relay, never a `mars stdio` of this process's own. Taken out of the environment like the
+    # secret, so nothing this process starts holds it.
+    relay = os.environ.pop(MARS_RELAY_ENV, None) or None
     try:
         if execution is None:
-            execution = mars_execution(command)
+            execution = mars_execution(
+                command, relay=((relay, _Handler.boot_secret)
+                                if relay and _Handler.boot_secret else None))
         _Handler.state = _State(corpus_path, workspace,
                                 answers_at=answers,
                                 writable=writable, execution=execution)

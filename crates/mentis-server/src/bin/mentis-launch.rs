@@ -1,6 +1,11 @@
 //! Starts Python and the front as siblings, says they answer, and exits. Contract:
 //! `docs/rust/contracts/launcher.md`.
 //!
+//! **M1: the front is MARS's parent.** The front is given `--mars`, and Python is given the relay's
+//! address in `MENTIS_MARS_RELAY` in place of a MARS command, so its runs reach MARS through the
+//! front. Python is started first and the front at once after it, before Python answers, so the
+//! relay is there when Python first asks for MARS; then both are waited for.
+//!
 //! **Nothing here restarts anything,** and after step 5 of the order it touches nothing. A start
 //! that fails stops what this invocation started, which isn't recovery: nothing had been handed
 //! over. One killed before it could do that leaves `launch.starting.json`, which says what it had
@@ -36,6 +41,10 @@ const LOG_WRITER_FINISH: Duration = Duration::from_secs(2);
 /// The port `stop`, with neither `--port` nor `--run-dir`, means, as the contract's command does.
 const DEFAULT_PUBLIC_PORT: u16 = 8760;
 const FLUID_DIST_ENV: &str = "MENTIS_FLUID_DIST";
+/// Where Python's `MarsExecution` reaches MARS through the front (M1).
+const MARS_RELAY_ENV: &str = "MENTIS_MARS_RELAY";
+/// The MARS command when none is given: Python's own default (`web.mars_command`).
+const MARS_COMMAND_ENV: &str = "MENTIS_MARS_COMMAND";
 /// The verb this launcher starts itself with to write a process's log.
 const LOG_PIPE: &str = "log-pipe";
 const USAGE: &str = "\
@@ -901,10 +910,26 @@ fn python_args(
     for root in &remembered.writable_roots {
         args.extend(["--writable-root".to_owned(), root.clone()]);
     }
-    if let Some(mars) = &remembered.mars {
-        args.extend(["--mars".to_owned(), mars.clone()]);
-    }
     args
+}
+
+/// The MARS command the front starts: `--mars`, else `MENTIS_MARS_COMMAND`, else `mars stdio`, as
+/// Python chose it before M1.
+fn mars_line(remembered: &StartedWith) -> String {
+    remembered
+        .mars
+        .clone()
+        .or_else(|| env::var(MARS_COMMAND_ENV).ok().filter(|line| !line.trim().is_empty()))
+        .unwrap_or_else(|| "mars stdio".to_owned())
+}
+
+/// Where Python reaches the relay: the front's port, from this machine.
+fn relay_url(host: &str, port: u16) -> String {
+    format!(
+        "http://{}:{port}{}",
+        url_host(reachable_host(host)),
+        mentis_server::mars::RELAY_PATH
+    )
 }
 
 fn front_args(
@@ -930,6 +955,7 @@ fn front_args(
     if let Some(table) = &remembered.route_table {
         args.extend(["--route-table".to_owned(), table.clone()]);
     }
+    args.extend(["--mars".to_owned(), mars_line(remembered)]);
     args
 }
 
@@ -943,6 +969,8 @@ fn start_python(
     secret: &str,
     remembered: &StartedWith,
     attached: bool,
+    relay: &str,
+    wait: bool,
 ) -> Result<Starting, Refused> {
     let mut python = start(
         journal,
@@ -951,15 +979,26 @@ fn start_python(
         &python_args(brain, private_port, answers, remembered),
         Some(&remembered.code),
         // One build for both sides: Python's post checking reads Fluid's, as the front serves it.
-        &[(SECRET_ENV, secret), (FLUID_DIST_ENV, &remembered.dist)],
+        &[
+            (SECRET_ENV, secret),
+            (FLUID_DIST_ENV, &remembered.dist),
+            (MARS_RELAY_ENV, relay),
+        ],
         &run_dir.join("python.log"),
         attached,
     )?;
-    if let Err(refused) = wait_for_answer(&mut python, "127.0.0.1", private_port, PYTHON_LIMIT) {
+    if wait {
+        wait_for_python(&mut python, private_port)?;
+    }
+    Ok(python)
+}
+
+fn wait_for_python(python: &mut Starting, private_port: u16) -> Result<(), Refused> {
+    if let Err(refused) = wait_for_answer(python, "127.0.0.1", private_port, PYTHON_LIMIT) {
         python.stop();
         return Err(refused);
     }
-    Ok(python)
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -974,6 +1013,7 @@ fn start_front(
     secret: &str,
     remembered: &StartedWith,
     attached: bool,
+    wait: bool,
 ) -> Result<Starting, Refused> {
     let mut started = start(
         journal,
@@ -985,11 +1025,18 @@ fn start_front(
         &run_dir.join("front.log"),
         attached,
     )?;
-    if let Err(refused) = wait_for_answer(&mut started, host, port, FRONT_LIMIT) {
+    if wait {
+        wait_for_front(&mut started, host, port)?;
+    }
+    Ok(started)
+}
+
+fn wait_for_front(started: &mut Starting, host: &str, port: u16) -> Result<(), Refused> {
+    if let Err(refused) = wait_for_answer(started, host, port, FRONT_LIMIT) {
         started.stop();
         return Err(refused);
     }
-    Ok(started)
+    Ok(())
 }
 
 fn started_record(starting: &Starting, executable: &str) -> Started {
@@ -1086,6 +1133,8 @@ fn launch_both(given: Given) -> Result<(), Refused> {
         &secret,
         &remembered,
         given.attached,
+        &relay_url(&host, port),
+        false,
     ) {
         Ok(started) => started,
         Err(refused) => {
@@ -1107,6 +1156,7 @@ fn launch_both(given: Given) -> Result<(), Refused> {
         &secret,
         &remembered,
         given.attached,
+        false,
     ) {
         Ok(started) => started,
         Err(refused) => {
@@ -1115,6 +1165,15 @@ fn launch_both(given: Given) -> Result<(), Refused> {
             return Err(refused);
         }
     };
+    // Both are running: Python answers first, as the front's own `/api/server` is Python's.
+    let waited = wait_for_python(&mut python_started, private_port)
+        .and_then(|()| wait_for_front(&mut front_started, &host, port));
+    if let Err(refused) = waited {
+        front_started.stop();
+        python_started.stop();
+        journal.end();
+        return Err(refused);
+    }
 
     let state = LaunchState {
         format: STATE_FORMAT,
@@ -1225,6 +1284,8 @@ fn launch_one(given: Given, only: Only) -> Result<(), Refused> {
             &state.secret,
             &remembered,
             given.attached,
+            &relay_url(&state.public_host, state.public_port),
+            true,
         ),
         Only::Front => start_front(
             &mut journal,
@@ -1239,6 +1300,7 @@ fn launch_one(given: Given, only: Only) -> Result<(), Refused> {
             &state.secret,
             &remembered,
             given.attached,
+            true,
         ),
     };
     let mut started = match result {
@@ -1793,13 +1855,15 @@ mod tests {
         assert_eq!(
             python_args("b", 18871, "http://127.0.0.1:8871", &remembered).join(" "),
             "-m mentis.web b --host 127.0.0.1 --port 18871 --answers-at \
-             http://127.0.0.1:8871 --workspace ws --writable-root w1 --mars mars stdio"
+             http://127.0.0.1:8871 --workspace ws --writable-root w1"
         );
         assert_eq!(
             front_args("b", "h", 8871, "http://127.0.0.1:18871", &remembered).join(" "),
             "b --host h --port 8871 --upstream http://127.0.0.1:18871 --dist dist \
-             --route-table table"
+             --route-table table --mars mars stdio"
         );
+        assert_eq!(relay_url("0.0.0.0", 8871), "http://127.0.0.1:8871/private/mars");
+        assert_eq!(relay_url("::1", 8871), "http://[::1]:8871/private/mars");
     }
 
     #[test]

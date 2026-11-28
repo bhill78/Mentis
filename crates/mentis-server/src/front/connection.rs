@@ -24,7 +24,7 @@ use super::grants::GRANTS_PATH;
 use super::head::{self, Head, HeadEnd, Line, Reads, Refusal, python_reads};
 use super::latency::unnamed_route;
 use super::probe;
-use super::{Shared, secrets_match};
+use super::{Shared, say, secrets_match};
 use crate::handlers::{self, Ask, Reply};
 use crate::launch::{SECRET_HEADER, STOP_PATH};
 use crate::route_table::Decision;
@@ -38,6 +38,8 @@ const READ_AHEAD: usize = 16 * 1024;
 enum Next {
     Another,
     End,
+    /// `POST /private/mars` was taken: the connection is MARS's relay from here (M1).
+    Relay(Arc<crate::mars::Link>),
     /// Past `SEND_BOUND`, with `SO_LINGER` 0 set: the socket closes, and only then does this go.
     Aborted(Box<AbortedHold>),
 }
@@ -54,7 +56,7 @@ pub async fn serve(mut client: TcpStream, peer: SocketAddr, shared: Arc<Shared>)
         else {
             return;
         };
-        let _in_flight = shared.begin();
+        let in_flight = shared.begin();
         let mut still_unread = false;
         let next = match found {
             HeadEnd::RequestLineTooLong => {
@@ -83,6 +85,24 @@ pub async fn serve(mut client: TcpStream, peer: SocketAddr, shared: Arc<Shared>)
         };
         match next {
             Next::Another => {}
+            Next::Relay(link) => {
+                // A relay lasts as long as Python's connection: a stop doesn't wait for it.
+                drop(in_flight);
+                let Some(mars) = shared.mars.clone() else {
+                    return;
+                };
+                let switched = format!(
+                    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: {}\r\nConnection: Upgrade\r\n\r\n",
+                    crate::mars::UPGRADE
+                );
+                if client.write_all(switched.as_bytes()).await.is_err() {
+                    return;
+                }
+                let already = std::mem::take(&mut buffer);
+                let (reader, writer) = client.into_split();
+                mars.relay(link, reader, writer, already).await;
+                return;
+            }
             Next::Aborted(aborted) => {
                 // The close is the reset, and it comes before the locks go.
                 drop(client);
@@ -204,6 +224,25 @@ async fn request(
         {
             let answer = door::push(client, &head, buffer, still_unread, shared).await;
             return (give(client, answer).await, "private".into());
+        }
+        if method == "POST"
+            && path == crate::mars::RELAY_PATH
+            && peer.ip().to_canonical().is_loopback()
+            && secrets_match(head.get(SECRET_HEADER).unwrap_or(""), &shared.secret)
+            && head
+                .get("Upgrade")
+                .is_some_and(|asked| asked.eq_ignore_ascii_case(crate::mars::UPGRADE))
+            && head.content_length_if_framed() == 0
+            && let Some(mars) = &shared.mars
+        {
+            return match mars.link().await {
+                Ok(link) => (Next::Relay(link), "mars-relay".into()),
+                Err(why) => {
+                    say(&format!("relay refused: {why}"));
+                    let body = format!("{{\"error\": {}}}", answers::json_string(&why));
+                    (give(client, answers::send_json(503, &body, true, true)).await, "private".into())
+                }
+            };
         }
         let answer = private(&head, &method, &path, peer, body_unread, shared).await;
         let has_te = head.has_value("Transfer-Encoding");

@@ -8044,12 +8044,16 @@ class Conversations:
                        for_expectation=for_expectation)
         ex.boundary = boundary
         self._executions[ex.reference] = ex
+        from mentis.execution import live_changed
+        live_changed()
         return ex
 
     def end_execution(self, reference):
         ex = self._executions[reference]
         ex.ended = True
         ex.material = ()          # invocation material does not outlive it
+        from mentis.execution import live_changed
+        live_changed()
         return ex
 
     def active_executions(self, *, conversation=None) -> list[Execution]:

@@ -56,10 +56,14 @@ pub struct Config {
     pub secret: String,
     /// [`DRAIN_LIMIT`], but for tests that need a stop to end within them.
     pub drain_limit: Duration,
+    /// `--mars <command>` (M1): the front is MARS's parent and holds live run state, and Python
+    /// reaches MARS through the relay at [`crate::mars::RELAY_PATH`]. Without it, Python is MARS's
+    /// parent and the front polls `/private/live`, as before M1.
+    pub mars: Option<Vec<String>>,
 }
 
 /// The words for a command line that isn't one.
-pub const USAGE: &str = "mentis-server <brain> --host <host> --port <port> --upstream http://127.0.0.1:<port> --dist <Fluid's dist> [--route-table <file>], with MENTIS_BOOT_SECRET in the environment";
+pub const USAGE: &str = "mentis-server <brain> --host <host> --port <port> --upstream http://127.0.0.1:<port> --dist <Fluid's dist> [--route-table <file>] [--mars <command>], with MENTIS_BOOT_SECRET in the environment";
 
 impl Config {
     /// Arguments after the program's name, and `MENTIS_BOOT_SECRET`'s value.
@@ -70,6 +74,7 @@ impl Config {
         let mut upstream = None;
         let mut dist = None;
         let mut route_table = None;
+        let mut mars = None;
         let mut args = args.iter();
         while let Some(arg) = args.next() {
             let mut value = || {
@@ -88,6 +93,13 @@ impl Config {
                 "--upstream" => upstream = Some(parse_upstream(value()?)?),
                 "--dist" => dist = Some(PathBuf::from(value()?)),
                 "--route-table" => route_table = Some(PathBuf::from(value()?)),
+                "--mars" => {
+                    let words = crate::mars::command_words(value()?);
+                    if words.is_empty() {
+                        return Err(format!("--mars needs a command. {USAGE}"));
+                    }
+                    mars = Some(words);
+                }
                 other if other.starts_with("--") => {
                     return Err(format!("{other} is not an argument. {USAGE}"));
                 }
@@ -108,6 +120,7 @@ impl Config {
             route_table,
             secret,
             drain_limit: DRAIN_LIMIT,
+            mars,
         })
     }
 }
@@ -157,6 +170,8 @@ pub struct Shared {
     latency: Latency,
     /// The one activation that may hold a page or an artifact: taken, never waited for.
     activating: Semaphore,
+    /// MARS, when this front is its parent (M1).
+    pub(crate) mars: Option<Arc<crate::mars::Mars>>,
     stop_requested: watch::Sender<bool>,
     listener_gone: watch::Sender<bool>,
     in_flight: AtomicUsize,
@@ -175,6 +190,11 @@ impl Drop for InFlight<'_> {
 }
 
 impl Shared {
+    /// MARS, when this front is its parent (M1).
+    pub fn mars(&self) -> Option<&Arc<crate::mars::Mars>> {
+        self.mars.as_ref()
+    }
+
     fn begin(&self) -> InFlight<'_> {
         self.in_flight.fetch_add(1, Ordering::SeqCst);
         InFlight(self)
@@ -286,15 +306,21 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
     let (stop_requested, _) = watch::channel(false);
     let (listener_gone, _) = watch::channel(false);
     let window = Arc::new(Window::new(&config.brain, &config.dist));
+    let mars = config.mars.map(|command| {
+        Arc::new(crate::mars::Mars::new(
+            command,
+            Arc::new(crate::mars::runs::Runs::new()),
+        ))
+    });
+    let snapshots = match &mars {
+        Some(mars) => Snapshots::held(mars.runs().clone(), record.clone()),
+        None => Snapshots::sampling(config.upstream, config.secret.clone(), record.clone()),
+    };
     let shared = Arc::new(Shared {
         table,
         context: Arc::new(Context {
             dist: config.dist,
-            snapshots: Arc::new(Snapshots::sampling(
-                config.upstream,
-                config.secret.clone(),
-                record.clone(),
-            )),
+            snapshots: Arc::new(snapshots),
             record,
             window,
         }),
@@ -309,6 +335,7 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         allowed_hosts: AllowedHosts::from_env(),
         latency: Latency::default(),
         activating: Semaphore::new(1),
+        mars,
         stop_requested,
         listener_gone,
         in_flight: AtomicUsize::new(0),

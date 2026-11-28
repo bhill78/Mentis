@@ -3,6 +3,11 @@
 //!
 //! It only ever asks because a pulse was asked for recently, one poll at a time, with no retry but
 //! the next tick. Nothing here is used for authority or a write decision.
+//!
+//! **A front that holds MARS (M1) polls nothing.** Run state is then the front's own
+//! ([`crate::mars::runs::Runs`]): the pulse's live half and every overlay come from it, always
+//! fresh, and `/private/live` is never asked. The poller below serves only a front started without
+//! `--mars`, beside a Python that is still MARS's parent; it goes when no launch path starts one.
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -17,6 +22,7 @@ use tokio::task::JoinHandle;
 
 use super::say;
 use crate::launch::SECRET_HEADER;
+use crate::mars::runs::Runs;
 use crate::live::{
     LIVE_PATH, LiveMark, LiveSnapshot, Liveness, POLL_GIVE_UP, POLL_TIMEOUT,
     POLL_WHILE_ASKED_WITHIN, Pace, PollAnswer, discards, freshness,
@@ -279,6 +285,8 @@ pub struct Snapshots {
     upstream: SocketAddr,
     secret: String,
     sampler: Option<Sampler>,
+    /// The front's own run state, when it holds MARS: then nothing is polled.
+    held: Option<Arc<Runs>>,
     state: Mutex<State>,
     wake: Notify,
 }
@@ -332,18 +340,47 @@ impl Snapshots {
         Self::sampling(upstream, secret, record)
     }
 
+    /// Live state held here (M1): `runs` is the front's, and each overlay is marked with where
+    /// `record` stood just before its rows were copied.
+    pub fn held(runs: Arc<Runs>, record: Arc<dyn RecordReader>) -> Self {
+        let mut snapshots = Self::sampling(
+            std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0)),
+            String::new(),
+            record,
+        );
+        snapshots.held = Some(runs);
+        snapshots
+    }
+
+    /// The front's own run state, when it holds MARS.
+    pub fn runs(&self) -> Option<&Arc<Runs>> {
+        self.held.as_ref()
+    }
+
     fn with_sampler(upstream: SocketAddr, secret: String, sampler: Option<Sampler>) -> Self {
         Self {
             upstream,
             secret,
             sampler,
+            held: None,
             state: Mutex::new(State::default()),
             wake: Notify::new(),
         }
     }
 
-    /// See [`State::overlay`].
+    /// See [`State::overlay`]. Held here, the overlay is always given: the position is sampled
+    /// first and the rows copied after, so a durable change between the two is after the marker
+    /// and the read it changes forwards, as a poll's would.
     pub fn overlay(&self) -> Option<Overlay> {
+        if let Some(runs) = &self.held {
+            let marker = self.sampler.as_ref().and_then(|sample| sample());
+            let (active, observed) = runs.observed();
+            return Some(Overlay::from_decoded_poll_for_server(
+                Some(active),
+                Some(observed),
+                marker,
+            ));
+        }
         self.state
             .lock()
             .expect("no panic is held across this")
@@ -353,6 +390,13 @@ impl Snapshots {
     /// A pulse asks. It is told what is held now and never waits for a poll: on the first pulse
     /// after polling was off, polling starts and this answer is already decided.
     pub fn asked(&self) -> Seen {
+        if let Some(runs) = &self.held {
+            return Seen {
+                state: Liveness::Fresh,
+                hash: Some(runs.hash()),
+                age: Some(Duration::ZERO),
+            };
+        }
         let now = Instant::now();
         let (turned_on, seen, line) = {
             let mut state = self.state.lock().expect("no panic is held across this");
@@ -383,6 +427,9 @@ impl Snapshots {
     /// taken, its age counted from when it was sent. While answers are slow the next poll waits
     /// longer ([`Pace`]), and a prompt answer puts it back to [`POLL_EVERY`].
     pub async fn poll_while_asked(&self) {
+        if self.held.is_some() {
+            return;
+        }
         loop {
             self.wake.notified().await;
             let mut in_hand = None;
@@ -757,6 +804,7 @@ mod tests {
             upstream: "127.0.0.1:1".parse().unwrap(),
             secret: "s".into(),
             sampler: None,
+            held: None,
             state: Mutex::new(state),
             wake: Notify::new(),
         };

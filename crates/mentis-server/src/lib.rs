@@ -6,6 +6,7 @@ pub mod handlers;
 pub mod launch;
 pub mod live;
 pub mod logs;
+pub mod mars;
 pub mod object_worker_reads;
 pub mod route_table;
 pub mod worker_reads;
