@@ -13,10 +13,8 @@ import sys
 import pytest
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO / "tools" / "linux"))
-import mentis_linux as ml  # noqa: E402
-
-from tests.test_linux_release import Moves  # noqa: E402
+# The same module object `Moves` patches (test_linux_release loads it by path).
+from tests.test_linux_release import Moves, ml  # noqa: E402
 
 #: `Root.point` makes symlinks, which Windows refuses without a privilege (as test_linux_release).
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="release symlinks are POSIX")
