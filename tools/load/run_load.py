@@ -522,6 +522,9 @@ class Sampler(threading.Thread):
         super().__init__(daemon=True, name="sampler")
         self.h, self.every, self.samples = h, every, []
         self.done = threading.Event()      # its own: a level's stop is not the sampler's
+        #: Each time the environment's processes changed under the run (a redeploy, a restart):
+        #: {at, before, after, gap_s}, gap_s being the time since the last sample that found them.
+        self.restarts = []
 
     def roots(self):
         try:
@@ -536,9 +539,17 @@ class Sampler(threading.Thread):
         except ImportError:
             self.h.rec.note("no psutil: CPU and RSS not sampled")
             return
-        procs = {}
-        roots = self.roots()
+        procs, roots, last_seen = {}, None, None
         while not self.done.is_set():
+            # RE-READ EVERY SAMPLE: a redeploy mid-run gives new pids, and sampling the old ones
+            # would report nothing at all for the rest of the run.
+            now_roots = self.roots()
+            if roots and now_roots and now_roots != roots:
+                self.restarts.append({"at": time.time(), "before": roots, "after": now_roots,
+                                      "gap_s": round(time.time() - last_seen, 1) if last_seen else None})
+                procs = {}
+                self._ro = None
+            roots = now_roots or roots or {}
             row = {"t": time.time()}
             for role in ("front", "python", "mars"):
                 row[role] = {"cpu": 0.0, "rss_mb": 0.0, "n": 0}
@@ -561,6 +572,12 @@ class Sampler(threading.Thread):
                         row[role]["n"] += 1
                     except psutil.Error:
                         pass
+            if row["front"]["n"] or row["python"]["n"]:
+                last_seen = row["t"]
+            elif roots:
+                # The pids launch.json names are gone and nothing replaced them yet: a restart in
+                # progress. Look again next sample; launch.json is rewritten by the new launch.
+                procs = {}
             row["db"] = self.db_sample()
             self.samples.append(row)
             self.done.wait(self.every)
@@ -586,9 +603,25 @@ class Sampler(threading.Thread):
         return out
 
     def summary(self, frm, to):
-        rows = [r for r in self.samples if frm <= r["t"] <= to and any(r[k]["n"] for k in ("front", "python"))]
-        out = {"samples": len(rows), "every_s": self.every,
-               "note": "cpu is percent of one core, summed over the role's processes"}
+        window = [r for r in self.samples if frm <= r["t"] <= to]
+        rows = [r for r in window if any(r[k]["n"] for k in ("front", "python"))]
+        # THE LONGEST STRETCH IN THE WINDOW WITH NO SERVER PROCESS FOUND: a restart, said as one.
+        gap, start = 0.0, None
+        for r in window:
+            if any(r[k]["n"] for k in ("front", "python")):
+                if start is not None:
+                    gap = max(gap, r["t"] - start)
+                start = None
+            elif start is None:
+                start = r["t"]
+        if start is not None:
+            gap = max(gap, to - start)
+        restarts = [x for x in self.restarts if frm <= x["at"] <= to]
+        out = {"samples": len(rows), "samples_without_server": len(window) - len(rows), "every_s": self.every,
+               "environment_restarted_during_level": bool(restarts) or gap > 2 * self.every,
+               "restarts": restarts, "longest_gap_without_server_s": round(gap, 1),
+               "note": "cpu is percent of one core, summed over the role's processes; pids are re-read "
+                       "from run/launch.json every sample"}
         for role in ("front", "python", "mars"):
             cpu = [r[role]["cpu"] for r in rows]
             rss = [r[role]["rss_mb"] for r in rows]
@@ -881,7 +914,10 @@ def correctness(h, since_seq, agents):
         "problems": problems[:40], "problem_count": len(problems),
         "partial_groups": {"ids_named": len(ids), "absent": absent[:20], "absent_count": len(absent)},
         "ok": not problems and not absent,
-        "how": "operation-keyed acts since the level began, matched by the keys this run sent: each at "
+        "key_names": {"worker": "detail.op is `worker:<op>:<op_key>` (opkeys.remember)",
+                      "post": "detail.op is the posting `op` itself, no prefix (conversation.anchors); "
+                              "its answer is in detail.result"},
+        "how": "operation-keyed acts since the level began, matched by the keys this level sent: each at "
                "most once, once if it was answered (or its resend after abandoning was), never if it was "
                "refused; every ent-/opr- id an answer names exists in entry or operational"}
     return out
@@ -974,6 +1010,21 @@ class Harness:
                 return op
         return self.ops[-1]
 
+    def resolve_brain(self):
+        """Which Brain the server serves NOW (asked again at each level: a redeploy between levels
+        may move it), refusing DAY-TO-DAY's exactly as preflight does."""
+        st, ident, ms, kind = ask(self.base, "GET", "/api/brain?identity=1", timeout=30)
+        if kind != "ok":
+            return False
+        brain = pathlib.Path(ident["corpus_path"])
+        try:
+            if brain.resolve() == DAY_TO_DAY_BRAIN.resolve():
+                raise SystemExit("REFUSED: this server now serves DAY-TO-DAY's Brain")
+        except OSError:
+            pass
+        self.brain, self.corpus, self.identity = brain, ident["corpus_path"], ident
+        return True
+
     def preflight(self):
         u = urllib.parse.urlsplit(self.base)
         if u.port == DAY_TO_DAY_PORT:
@@ -1015,8 +1066,16 @@ class Harness:
             raise SystemExit(f"could not create the API lane's Conversation: {st} {doc}")
 
 
+def begin_level(h):
+    """EVERYTHING SENT IS THIS LEVEL'S: the integrity check reads the record from this level's
+    start, so keys sent at an earlier level would read as answered and never recorded."""
+    h.post_keys = []
+
+
 def run_level(h, n, a, sampler, out):
+    h.resolve_brain()
     h.stop.clear()
+    begin_level(h)
     h.rec, h.level, h.hot = Recorder(), n, {}
     h.hot_ready = threading.Event()
     kind = WriteAgent if a.workload == "write" else Agent
