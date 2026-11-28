@@ -187,6 +187,7 @@ fn answered(k: Keyed) -> Value {
     match k {
         Keyed::Ran(v) | Keyed::Replayed(v) => serde_json::from_str(&v.dumps()).unwrap(),
         Keyed::Refused(r) => json!({"refused": {"op": r.op, "why": r.why, "recovery": r.recovery}}),
+        Keyed::OpRefused(body) => serde_json::from_str(&body.dumps()).unwrap(),
     }
 }
 
@@ -241,11 +242,11 @@ fn a_key_is_recorded_once_as_python_records_it() {
                     args: &args,
                     execution: Some(&execution),
                     runtime: Some("claude"),
-                    act_id: ids.get(1).cloned().unwrap_or_default(),
                     at: times.get(1).copied().unwrap_or_default(),
                 };
                 let answer = py(&s["answer"]);
-                opkeys::keyed(tx, &call, |tx, plain| {
+                let key_id = ids.get(1).cloned().unwrap_or_default();
+                opkeys::keyed(tx, &call, &mut || key_id.clone(), |tx, plain| {
                     tx.append_act(&ActRecord {
                         id: ids[0].clone(),
                         at: times[0],
@@ -256,7 +257,7 @@ fn a_key_is_recorded_once_as_python_records_it() {
                         detail: Some(pyjson::dict([("call", plain.clone())])),
                         ..ActRecord::default()
                     })?;
-                    Ok(answer)
+                    Ok(Ok(answer))
                 })
             })
             .unwrap();
@@ -296,10 +297,10 @@ fn many_sends_of_one_key_at_once_record_it_once_without_a_lock() {
                             args: &args,
                             execution: Some("inst-1"),
                             runtime: None,
-                            act_id: format!("opr-{:012x}", 0x1000 + n),
                             at: 1_795_000_000.0,
                         };
-                        opkeys::keyed(tx, &call, |tx, _| {
+                        let key_id = format!("opr-{:012x}", 0x1000 + n);
+                        opkeys::keyed(tx, &call, &mut || key_id.clone(), |tx, _| {
                             tx.append_act(&ActRecord {
                                 id: format!("opr-{:012x}", 0x2000 + n),
                                 at: 1_795_000_000.0,
@@ -307,7 +308,7 @@ fn many_sends_of_one_key_at_once_record_it_once_without_a_lock() {
                                 act: "opkeys-test-wrote".into(),
                                 ..ActRecord::default()
                             })?;
-                            Ok(pyjson::dict([("turn", Py::str("ent-000000000001"))]))
+                            Ok(Ok(pyjson::dict([("turn", Py::str("ent-000000000001"))])))
                         })
                     })
                     .unwrap()

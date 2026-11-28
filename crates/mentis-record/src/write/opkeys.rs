@@ -80,8 +80,7 @@ pub struct Call<'a> {
     pub args: &'a Py,
     pub execution: Option<&'a str>,
     pub runtime: Option<&'a str>,
-    /// The id the key's act gets (`_new_id("opr")`), and when it is recorded.
-    pub act_id: String,
+    /// When the key's act is recorded.
     pub at: f64,
 }
 
@@ -94,6 +93,9 @@ pub enum Keyed {
     Replayed(Py),
     /// The key was used for a different call, or is malformed: nothing written.
     Refused(Refusal),
+    /// The operation itself refused (its 403 body), before writing: the key is not recorded,
+    /// as Python's keyed transaction rolls back, so a resend runs the operation again.
+    OpRefused(Py),
 }
 
 /// The call's arguments without `op_key`.
@@ -115,7 +117,9 @@ fn without_key(args: &Py) -> Py {
 pub fn keyed(
     tx: &mut Txn<'_>,
     call: &Call<'_>,
-    run: impl FnOnce(&mut Txn<'_>, &Py) -> Result<Py, WriteError>,
+    // The key's act id (`_new_id("opr")`), asked only after the operation, as Python asks it.
+    key_id: &mut dyn FnMut() -> String,
+    run: impl FnOnce(&mut Txn<'_>, &Py) -> Result<Result<Py, Py>, WriteError>,
 ) -> Result<Keyed, WriteError> {
     let key = match key_of(call.args) {
         Ok(key) => key,
@@ -123,7 +127,7 @@ pub fn keyed(
     };
     let plain = without_key(call.args);
     let Some(key) = key else {
-        return run(tx, &plain).map(Keyed::Ran);
+        return run(tx, &plain).map(|got| got.map_or_else(Keyed::OpRefused, Keyed::Ran));
     };
     let name = format!("worker:{}:{key}", call.op);
     let request = pyjson::dict([
@@ -160,7 +164,10 @@ pub fn keyed(
         answer.set("op_key", Py::str(&key));
         return Ok(Keyed::Replayed(answer));
     }
-    let out = run(tx, &plain)?;
+    let out = match run(tx, &plain)? {
+        Ok(out) => out,
+        Err(refused) => return Ok(Keyed::OpRefused(refused)),
+    };
     let result = kept(call.op, &out);
     let about: Vec<Py> = match &result {
         Py::Dict(items) => items
@@ -172,7 +179,7 @@ pub fn keyed(
         _ => Vec::new(),
     };
     tx.append_act(&ActRecord {
-        id: call.act_id.clone(),
+        id: key_id(),
         at: call.at,
         actor: call.owner.to_owned(),
         act: KEYED.to_owned(),
