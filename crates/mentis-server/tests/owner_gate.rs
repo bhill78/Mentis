@@ -1,0 +1,266 @@
+//! An EXPOSED front gates every API read on an owner session (server readiness, `front/owner.rs`),
+//! on real sockets with a stand-in where Python goes. A loopback front with no public origin is
+//! unchanged: that is every other test in this crate.
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use mentis_record::{ReadClass, ReadScope, RecordError, RecordReader};
+use mentis_server::front::{self, Config, Running};
+use sha2::{Digest, Sha256};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+const SECRET: &str = "the-boot-secret";
+const OK: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+const ORIGIN: &str = "https://mentis.example.ts.net";
+
+struct NoRecord;
+
+impl RecordReader for NoRecord {
+    fn read_scope(&self, _class: ReadClass) -> Result<Box<dyn ReadScope>, RecordError> {
+        Err(RecordError::Sqlite {
+            detail: "not in these tests".into(),
+        })
+    }
+
+    fn corpus_id(&self) -> &str {
+        ""
+    }
+}
+
+/// Answers OK to everything but the mirror's questions, and keeps each head it was sent.
+async fn stand_in() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let kept = seen.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let kept = kept.clone();
+            tokio::spawn(async move {
+                let mut buffer = Vec::new();
+                let mut chunk = [0; 8192];
+                while !buffer.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut chunk).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(got) => buffer.extend_from_slice(&chunk[..got]),
+                    }
+                }
+                let head = String::from_utf8_lossy(&buffer).into_owned();
+                if head.starts_with("GET /private/") {
+                    let _ = stream
+                        .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+                        .await;
+                    return;
+                }
+                kept.lock().unwrap().push(head);
+                let _ = stream.write_all(OK).await;
+            });
+        }
+    });
+    (address, seen)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A scratch Brain folder and its credential beside it, holding `sessions` (token, expires).
+fn scratch(name: &str, credential: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("mentis-gate-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("brain")).unwrap();
+    std::fs::create_dir_all(dir.join("dist")).unwrap();
+    std::fs::write(dir.join("dist/index.html"), "<index>").unwrap();
+    std::fs::write(dir.join("brain.owner-auth.json"), credential).unwrap();
+    dir
+}
+
+fn credential(sessions: &[(&str, f64)]) -> String {
+    let rows: Vec<serde_json::Value> = sessions
+        .iter()
+        .map(|(token, expires)| {
+            serde_json::json!({"sha256": hex(Sha256::digest(token.as_bytes()).as_slice()),
+                               "kind": "cookie", "expires": expires})
+        })
+        .collect();
+    serde_json::json!({"format": 1, "install": "inst1", "passphrase": {"scheme": "scrypt"},
+                       "sessions": rows})
+    .to_string()
+}
+
+fn config(dir: &std::path::Path, upstream: SocketAddr, origin: Option<&str>) -> Config {
+    let table = dir.join("routes.json");
+    std::fs::write(
+        &table,
+        r#"{"format":1,"routes":[{"id":"pulse","method":"GET","path":"/api/pulse","owner":"rust"},
+            {"id":"static","method":"GET","path":"*","owner":"rust"}]}"#,
+    )
+    .unwrap();
+    Config {
+        brain: dir.join("brain"),
+        host: "127.0.0.1".into(),
+        port: 0,
+        upstream,
+        dist: dir.join("dist"),
+        route_table: Some(table),
+        secret: SECRET.into(),
+        drain_limit: Duration::from_secs(5),
+        public_origin: origin.map(str::to_owned),
+    }
+}
+
+async fn up(config: Config) -> Result<SocketAddr, String> {
+    let running: Running = front::start_with(config, Arc::new(NoRecord))
+        .await
+        .map_err(|front::Refused(why)| why)?;
+    let address = running.address;
+    tokio::spawn(running.serve());
+    Ok(address)
+}
+
+async fn ask(address: SocketAddr, path: &str, extra: &str) -> String {
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    let request = format!(
+        "GET {path} HTTP/1.1\r\nHost: mentis.example.ts.net\r\nX-Mentis-Client: 1\r\n{extra}Connection: close\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut got = Vec::new();
+    let _ = stream.read_to_end(&mut got).await;
+    String::from_utf8_lossy(&got).into_owned()
+}
+
+fn status(answer: &str) -> &str {
+    answer.lines().next().unwrap_or("")
+}
+
+const LATER: f64 = 4_000_000_000.0;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exposed_front_answers_api_reads_only_for_a_live_owner_session() {
+    let (python, seen) = stand_in().await;
+    let dir = scratch("gate", &credential(&[("live", LATER), ("gone", 1.0)]));
+    let front = up(config(&dir, python, Some(ORIGIN))).await.unwrap();
+
+    // Forwarded (Python's) and front-owned reads alike: refused here, never forwarded.
+    for path in ["/api/conversations", "/fluid/api/posts", "/api/pulse"] {
+        let got = ask(front, path, "").await;
+        assert!(status(&got).contains("401"), "{path}: {got}");
+        assert!(got.contains("OwnerAuthRequired"), "{got}");
+    }
+    let expired = ask(
+        front,
+        "/api/conversations",
+        "Cookie: mentis_owner_inst1=gone\r\n",
+    )
+    .await;
+    assert!(status(&expired).contains("401"), "{expired}");
+    let wrong = ask(
+        front,
+        "/api/conversations",
+        "Cookie: mentis_owner_x=live\r\n",
+    )
+    .await;
+    assert!(status(&wrong).contains("401"), "{wrong}");
+    assert!(seen.lock().unwrap().is_empty());
+
+    // The two a login needs, and the interface's files, stay open.
+    assert!(status(&ask(front, "/api/server", "").await).contains("200"));
+    assert!(status(&ask(front, "/api/owner/session", "").await).contains("200"));
+    assert!(status(&ask(front, "/", "").await).contains("200"));
+
+    // A live session, by cookie or bearer, goes on as before.
+    let cookie = ask(
+        front,
+        "/api/conversations",
+        "Cookie: a=1; mentis_owner_inst1=live\r\n",
+    )
+    .await;
+    assert!(status(&cookie).contains("200"), "{cookie}");
+    let bearer = ask(front, "/fluid/api/posts", "Authorization: Bearer live\r\n").await;
+    assert!(status(&bearer).contains("200"), "{bearer}");
+
+    // A session ended in the file (revoke) is refused from the next request on.
+    std::fs::write(
+        dir.join("brain.owner-auth.json"),
+        credential(&[("other", LATER)]),
+    )
+    .unwrap();
+    let revoked = ask(
+        front,
+        "/api/conversations",
+        "Cookie: mentis_owner_inst1=live\r\n",
+    )
+    .await;
+    assert!(status(&revoked).contains("401"), "{revoked}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_public_origins_host_is_admitted_and_an_unknown_host_still_is_not() {
+    let (python, _) = stand_in().await;
+    let dir = scratch("host", &credential(&[("live", LATER)]));
+    let front = up(config(&dir, python, Some("https://mentis.home.arpa")))
+        .await
+        .unwrap();
+    for (host, want) in [
+        ("mentis.home.arpa", "HTTP/1.1 200"),
+        ("evil.example", "HTTP/1.1 421"),
+    ] {
+        let mut stream = TcpStream::connect(front).await.unwrap();
+        let request = format!(
+            "GET /api/conversations HTTP/1.1\r\nHost: {host}\r\nX-Mentis-Client: 1\r\nCookie: mentis_owner_inst1=live\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut got = Vec::new();
+        let _ = stream.read_to_end(&mut got).await;
+        let got = String::from_utf8_lossy(&got).into_owned();
+        assert!(got.starts_with(want), "{host}: {got}");
+    }
+    // Unauthenticated with an unknown Host: the Host refusal keeps its place first.
+    let mut stream = TcpStream::connect(front).await.unwrap();
+    stream
+        .write_all(b"GET /api/conversations HTTP/1.1\r\nHost: evil.example\r\nX-Mentis-Client: 1\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut got = Vec::new();
+    let _ = stream.read_to_end(&mut got).await;
+    assert!(String::from_utf8_lossy(&got).starts_with("HTTP/1.1 421"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exposed_front_refuses_to_start_in_trusted_local_mode() {
+    let (python, _) = stand_in().await;
+    let dir = scratch(
+        "trusted",
+        r#"{"format": 1, "install": "inst1", "mode": "trusted-local", "sessions": []}"#,
+    );
+    let why = up(config(&dir, python, Some(ORIGIN))).await.unwrap_err();
+    assert!(
+        why.contains("trusted-local") && why.contains("reached over a network"),
+        "{why}"
+    );
+    // The same file on a loopback front with no public origin: as before, it starts.
+    assert!(up(config(&dir, python, None)).await.is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_loopback_front_does_not_gate_reads() {
+    let (python, seen) = stand_in().await;
+    let dir = scratch("loopback", &credential(&[]));
+    let front = up(config(&dir, python, None)).await.unwrap();
+    let mut stream = TcpStream::connect(front).await.unwrap();
+    stream
+        .write_all(b"GET /api/conversations HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Mentis-Client: 1\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut got = Vec::new();
+    let _ = stream.read_to_end(&mut got).await;
+    assert_eq!(got, OK);
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
