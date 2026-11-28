@@ -225,3 +225,13 @@ def test_the_runner_presents_the_credential_and_nothing_a_browser_holds(due_worl
 def _suite_passphrase():
     from tests.conftest import OWNER_PASSPHRASE
     return OWNER_PASSPHRASE
+
+
+@pytest.mark.parametrize("sid", ["é" * 16, "zzzzzzzzzzzzzzzz", "0" * 15])
+def test_a_session_id_that_is_not_a_whole_hex_id_ends_nothing_and_raises_nothing(tmp_path, sid):
+    """Review note (server readiness): a non-ASCII id reached `compare_digest` and answered 500."""
+    cred = owner_auth.Credential(tmp_path / "owner-auth.json")
+    cred.set_passphrase("a-passphrase-long-enough")
+    cred.issue(kind="bearer", label="x", ttl_s=60)
+    assert cred.revoke_id(sid) is False
+    assert len(cred.sessions()) == 1

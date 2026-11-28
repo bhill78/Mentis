@@ -587,7 +587,9 @@ class Credential:
 
     def revoke_id(self, sid) -> bool:
         """End the one session whose public id is `sid` (a whole id, never a shorter prefix)."""
-        if not isinstance(sid, str) or len(sid) != SESSION_ID_LEN:
+        if not isinstance(sid, str) or len(sid) != SESSION_ID_LEN                 or not all(c in "0123456789abcdefABCDEF" for c in sid):
+            # A whole hex id or nothing: `compare_digest` refuses non-ASCII text with a TypeError,
+            # which was a 500 for the owner instead of "no such session".
             return False
         with self._lock:
             d = self.data()
