@@ -294,7 +294,7 @@ fn words(why: &str, recovery: &[String], who: Option<&str>) -> String {
 }
 
 /// A plain `NotPermitted(words)`: `{error, kind}`.
-fn plain_refusal(text: String) -> Answer {
+pub(crate) fn plain_refusal(text: String) -> Answer {
     Answer {
         status: 403,
         body: pyjson::dict([
@@ -305,7 +305,7 @@ fn plain_refusal(text: String) -> Answer {
 }
 
 /// `NotPermitted(op, boundary, why, recovery, who)` and `refusal.body`.
-fn structured(
+pub(crate) fn structured(
     op: &str,
     boundary: &str,
     why: String,
@@ -392,7 +392,7 @@ fn lease_error(text: String) -> Bad {
     Bad::Lease(LeaseError(text))
 }
 
-fn is_py_space(c: char) -> bool {
+pub(crate) fn is_py_space(c: char) -> bool {
     c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
 }
 

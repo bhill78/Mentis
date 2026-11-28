@@ -232,6 +232,12 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
         "the trace caught the door's statements: {statements:?}"
     );
 
+    // The artifact ops' own statements run in the writer's transaction, which the read trace
+    // doesn't see: each is planned as written (`artifacts::STATEMENTS`).
+    for sql in mentis_server::artifacts::STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
+
     let mut scans = Vec::new();
     let mut checked = 0;
     for sql in statements.keys() {
