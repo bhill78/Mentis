@@ -162,7 +162,9 @@ The destination is a fully Rust-owned backend, with the Brain unchanged and MARS
   - Reviewing and integrating use focused tests too. The ordinary suite runs ONCE, on the final
     combined commit, as the release's tests gate: plain `pytest` from the test venv
     (`C:\Work\Mentis-test-venv`, the runtime's packages plus pytest-xdist; see
-    `tools/env/README.md`). It runs in parallel by default and takes about 4 minutes. It stops at
+    `tools/env/README.md`). It runs in parallel by default and takes about 4 minutes. Run it without
+    `MENTIS_R1_FIXTURES`: that variable opts in the Rust acceptance tier (`tests/front`), where each
+    test copies the 3.4 GB master Brain; with it set the run took over 50 minutes (2026-11-28). It stops at
     once if the UI build or the UI's node modules are missing. Delivered behaviour is protected by
     its tests: `deploy test` refuses a release that drops a test the serving release has.
     - Never install test-only packages into `C:\Work\Mentis\.venv`: DAY-TO-DAY and TEST run
