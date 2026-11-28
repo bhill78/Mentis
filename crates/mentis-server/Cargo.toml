@@ -25,6 +25,8 @@ tail-probe = []
 mutant-release-after-first-write = ["tail-probe"]
 mutant-release-before-write = ["tail-probe"]
 mutant-no-serve-check = ["tail-probe"]
+# The write door's test build: a commit's answer lost on its way back (`tests/test_m2_write_door.py`).
+write-door-probe = []
 
 [dependencies]
 mentis-ops = { workspace = true }

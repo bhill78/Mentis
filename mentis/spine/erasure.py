@@ -367,6 +367,14 @@ def index_delivery(conn, row: dict, seq: int) -> None:
 def catch_up(conn) -> dict:
     """Index every row after the mark (idempotent: the index is UNIQUE), and
     move the mark to the end. Inside a write transaction."""
+    door = getattr(conn, "_store", None)
+    if door is not None and getattr(door, "_lease", None) is not None:
+        # the front's writer keeps the index; it catches up there (`Txn::catch_up_index`)
+        got = door._lease.catch_up()
+        m = conn.execute("SELECT entry_seq, op_seq, delivery_seq FROM "
+                         "ref_index_mark WHERE one = 1").fetchone()
+        return {"rows": got["rows"], "entry_seq": m[0], "op_seq": m[1],
+                "delivery_seq": m[2]}
     marks = _marks(conn)
     rows, top = _rows_after(
         lambda sql, args=(): conn.execute(sql, args).fetchall(),

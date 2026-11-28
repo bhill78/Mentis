@@ -276,6 +276,11 @@ class Store:
         #: `writes` when the open transaction on `_conn` began, else None: so
         #: `uncommitted` can say rows are appended that no reader can see yet
         self._began_at = None
+        #: THE ONE WRITE DOOR (`mentis.spine.writedoor`, M2): with
+        #: MENTIS_WRITE_DOOR=rust this store's transactions are the front's
+        #: Rust writer's, `_lease` the open one; None otherwise
+        self._door = False
+        self._lease = None
         #: idle read-only connections, and the lock that guards only the list
         self._idle: list[sqlite3.Connection] = []
         self._idle_lock = threading.Lock()
@@ -344,6 +349,13 @@ class Store:
                 # its one commit is the upgrade's commit point.
                 self._conn.execute("PRAGMA synchronous="
                                    + ("FULL" if _maintenance else "NORMAL"))
+                from mentis.spine import writedoor
+                if not _maintenance and writedoor.enabled():
+                    # NEVER TWO WRITERS: this connection can no longer write;
+                    # every transaction is the front's writer's
+                    self._conn.execute("PRAGMA query_only=ON")
+                    self._conn = writedoor.Conn(self, self._conn)
+                    self._door = True
         except BaseException:
             self._conn.close()
             if self._open_lock is not None:
@@ -521,6 +533,8 @@ class Store:
             # held for the WHOLE transaction: another thread slipping a
             # statement into an open BEGIN IMMEDIATE is the observed corruption
             self.lock.acquire()
+            if self.store._door:
+                return self._enter_door()
             if not self.conn.in_transaction:
                 # IMMEDIATE takes the write lock up front. A deferred
                 # transaction that upgrades later can fail with SQLITE_BUSY
@@ -539,7 +553,61 @@ class Store:
                 self.store._writer = threading.get_ident()
             return self
 
+        def _enter_door(self):
+            if self.store._lease is not None:
+                return self                  # nested: joins the outermost
+            from mentis.spine import writedoor
+            try:
+                self.store._lease = writedoor.begin(self.store)
+            except BaseException:
+                self.lock.release()
+                raise
+            self.owned = True
+            self.store._writer = threading.get_ident()
+            try:
+                self.store._watch(self.conn)
+            except BaseException:
+                lease, self.store._lease = self.store._lease, None
+                self.store._writer = None
+                lease.rollback()
+                self.lock.release()
+                raise
+            self.writes_before = self.store.writes
+            self.store._began_at = self.writes_before
+            return self
+
+        def _exit_door(self, exc_type):
+            lease = self.store._lease
+            try:
+                if exc_type is None:
+                    appended = self.store.writes != self.writes_before
+                    if appended:
+                        self.store.committing += 1
+                    try:
+                        lease.commit()
+                    finally:
+                        if appended:
+                            self.store.commits += 1
+                else:
+                    try:
+                        lease.rollback()
+                    finally:
+                        if self.store.writes != self.writes_before:
+                            self.store.rollbacks += 1
+            finally:
+                self.store._lease = None
+                self.store._writer = None
+                self.store._began_at = None
+            return False
+
         def __exit__(self, exc_type, exc, tb):
+            if self.store._door:
+                try:
+                    if not self.owned:
+                        return False
+                    return self._exit_door(exc_type)
+                finally:
+                    self.lock.release()
             try:
                 if not self.owned:
                     return False
@@ -861,6 +929,14 @@ class Store:
 
     def append_entry(self, record: dict) -> dict:
         flat = _flatten(record)
+        if self._door:
+            with self.write():
+                self._guard("entry", [flat])
+                self._lease.entries([flat])
+                self.writes += 1
+                if self.revisions is not None:
+                    self.revisions.note_write(record)
+            return record
         with self.write():
             self._guard("entry", [flat])
             prev, digest = self._link_in_chain("entry", flat)
@@ -891,6 +967,16 @@ class Store:
         """
         flats = [_flatten(r) for r in records]
         cols = list(_COLUMNS) + ["prev_hash", "hash"]
+        if self._door:
+            with self.write():
+                self._guard("entry", flats)
+                if flats:
+                    self._lease.entries(flats)
+                self.writes += len(flats)
+                if self.revisions is not None:
+                    for r in records:
+                        self.revisions.note_write(r)
+            return records
         with self.write():
             self._guard("entry", flats)
             head = self._conn.execute(
@@ -933,6 +1019,8 @@ class Store:
         from mentis.spine import imported
         cols = list(_COLUMNS) + ["prev_hash", "hash"]
         acols = list(self.CHAINED["operational"]) + ["prev_hash", "hash"]
+        if self._door:
+            return self._import_through_door(entries, acts, attested)
         with self.write():
             # THE DELETION LEDGER AT THE IMPORT DOOR ITSELF (review round 3,
             # finding 3): nothing it lists comes back unless attested erased
@@ -1007,6 +1095,45 @@ class Store:
                 "acts": [r["id"] for r in allowed["acts"]],
                 "rewritten": allowed["rewritten"]}
 
+    def _import_through_door(self, entries, acts, attested) -> dict:
+        """`append_imported`, its checks unchanged, its rows appended by the
+        front's writer in the order `append_imported` inserts them."""
+        from mentis.spine import erasure as _er
+        from mentis.spine import imported
+        with self.write():
+            _er.import_refusal(self._conn, self.root, entries, acts, attested)
+            allowed = imported.check(self, entries, acts)
+            flats = [_flatten(r) for r in allowed["entries"]]
+            self._guard("entry", flats)
+            arows = []
+            for r in allowed["acts"]:
+                arows.append({
+                    "id": r["id"], "at": r["at"], "actor": r["actor"],
+                    "act": r["act"], "conversation": r.get("conversation"),
+                    "turn": r.get("turn"),
+                    "execution": (r.get("execution") if r["act"] in
+                                  imported.EXECUTION_INERT_ACTS else None),
+                    "runtime": r.get("runtime"), "because": r.get("because"),
+                    "caused_by": r.get("caused_by"),
+                    "about": _dump(list(r.get("about") or [])),
+                    "detail": _dump(r.get("detail") or {})})
+            if arows:
+                self._guard("operational", arows)
+            if flats:
+                self._lease.entries(flats)
+            for a in arows:
+                self._lease.act(a)
+            imported.verify_work_invariants(self, allowed, entries, acts)
+            self.writes += len(flats) + len(arows)
+            if self.revisions is not None:
+                for r in allowed["entries"]:
+                    self.revisions.note_write(r)
+                for r in allowed["acts"]:
+                    self.revisions.note_write(r)
+        return {"entries": [r["id"] for r in allowed["entries"]],
+                "acts": [r["id"] for r in allowed["acts"]],
+                "rewritten": allowed["rewritten"]}
+
     def append_delivery(self, record: dict) -> dict:
         row = {"id": record["id"], "execution": record["execution"],
                "conversation": record.get("conversation"),
@@ -1017,6 +1144,12 @@ class Store:
                "behavioural_sources":
                    _dump(record.get("behavioural_sources") or []),
                "operation_ok": 1 if record["operation_ok"] else 0}
+        if self._door:
+            with self.write():
+                self._guard("delivery", [row])
+                self._lease.delivery(row)
+                self.writes += 1
+            return record
         with self.write():
             self._guard("delivery", [row])
             prev, digest = self._link_in_chain("delivery", row)
@@ -1043,6 +1176,14 @@ class Store:
                "about": _dump(record.get("about") or []),
                "detail": _dump(record.get("detail") or {})}
         cols = self.CHAINED["operational"]
+        if self._door:
+            with self.write():
+                self._guard("operational", [row])
+                self._lease.act(row)
+                self.writes += 1
+                if self.revisions is not None:
+                    self.revisions.note_write(record)
+            return record
         with self.write():
             self._guard("operational", [row])
             prev, digest = self._link_in_chain("operational", row)
@@ -1086,6 +1227,8 @@ class Store:
         from mentis.spine import erasure as _er
         targets = list(dict.fromkeys((t, r) for t, r in targets))
         aid = deletion_record["id"]
+        if self._door:
+            return self._erase_through_door(deletion_record, targets)
         with self.write():
             self._conn.execute("PRAGMA secure_delete=ON")
             planned = _er.plan_rows(self._conn, aid, targets)
@@ -1098,6 +1241,32 @@ class Store:
             n = _er.write_rows(self._conn, aid, planned)
         return {"act": aid, "rows": n, "digest": detail["erasure"]["digest"],
                 "planned": planned}
+
+    def _erase_through_door(self, deletion_record, targets) -> dict:
+        """`erase`, as the writer's one sanctioned erasure (`Txn::erase`):
+        the same plan, act, erasure rows, UPDATEs and index, in this store's
+        transaction. The write guard is asked here, as `append_operational`
+        would ask it."""
+        rec = dict(deletion_record)
+        row = {"id": rec["id"], "at": rec["at"], "actor": rec["actor"],
+               "act": rec["act"], "conversation": rec.get("conversation"),
+               "turn": rec.get("turn"), "execution": rec.get("execution"),
+               "runtime": rec.get("runtime"), "because": rec.get("because"),
+               "caused_by": rec.get("caused_by"),
+               "about": _dump(rec.get("about") or []),
+               "detail": _dump(rec.get("detail") or {})}
+        with self.write():
+            self._guard("operational", [row])
+            got = self._lease.erase(rec, targets)
+            detail = dict(rec.get("detail") or {})
+            detail["erasure"] = {"rows": got["rows"], "digest": got["digest"]}
+            rec["detail"] = detail
+            self.writes += 1
+            if self.revisions is not None:
+                self.revisions.note_write(rec)
+        return {"act": rec["id"], "rows": got["rows"],
+                "digest": got["digest"],
+                "planned": [tuple(p) for p in got["planned"]]}
 
     def erased_mark(self) -> int:
         """How far the erasure table has got (its greatest `seq`, or 0): for

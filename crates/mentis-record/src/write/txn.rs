@@ -413,7 +413,7 @@ impl Txn<'_> {
                 detail: "a read inside the transaction may not write".into(),
             });
         }
-        let names: Vec<String> = st.column_names().into_iter().map(str::to_owned).collect();
+        let names: Vec<String> = st.column_names().map(str::to_owned).collect();
         let bound: Vec<rusqlite::types::Value> = params
             .iter()
             .map(|p| match *p {

@@ -211,8 +211,7 @@ async fn request(
             && secrets_match(head.get(SECRET_HEADER).unwrap_or(""), &shared.secret)
             && let Some(door) = &shared.write_door
         {
-            let answer =
-                super::write_door::serve(client, &head, buffer, still_unread, door).await;
+            let answer = super::write_door::serve(client, &head, buffer, still_unread, door).await;
             return (give(client, answer).await, "write".into());
         }
         let answer = private(&head, &method, &path, peer, body_unread, shared).await;

@@ -20,8 +20,8 @@ use std::time::Duration;
 
 use mentis_record::pyjson::{self, Py};
 use mentis_record::write::{
-    ActRecord, Appended, DeliveryRecord, EntryRecord, Table, Txn, WriteError, Writer,
-    WriterConfig, WriterTask,
+    ActRecord, Appended, DeliveryRecord, EntryRecord, Table, Txn, WriteError, Writer, WriterConfig,
+    WriterTask,
 };
 use mentis_record::{Flow, Param, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -155,7 +155,10 @@ fn need(v: &Py, k: &str) -> Result<String, WriteError> {
 fn int(v: &Py, k: &str) -> Result<Option<i64>, WriteError> {
     match v.get(k) {
         None | Some(Py::None) => Ok(None),
-        Some(Py::Int(d)) => d.parse().map(Some).map_err(|_| bad(format!("{k} is an integer"))),
+        Some(Py::Int(d)) => d
+            .parse()
+            .map(Some)
+            .map_err(|_| bad(format!("{k} is an integer"))),
         Some(Py::Bool(b)) => Ok(Some(i64::from(*b))),
         _ => Err(bad(format!("{k} is an integer"))),
     }
@@ -281,7 +284,11 @@ fn run_op(tx: &mut Txn<'_>, op: &Py) -> Result<Py, WriteError> {
     match op.get("op").and_then(Py::as_str) {
         Some("query") => {
             let sql = need(op, "sql")?;
-            let given = op.get("params").and_then(Py::as_list).unwrap_or(&[]).to_vec();
+            let given = op
+                .get("params")
+                .and_then(Py::as_list)
+                .unwrap_or(&[])
+                .to_vec();
             let mut texts = Vec::new();
             for p in &given {
                 if let Py::Str(t) = p {
@@ -295,7 +302,8 @@ fn run_op(tx: &mut Txn<'_>, op: &Py) -> Result<Py, WriteError> {
                     Py::None => Param::Null,
                     Py::Bool(b) => Param::Integer(i64::from(*b)),
                     Py::Int(d) => Param::Integer(
-                        d.parse().map_err(|_| bad("an integer parameter past 64 bits"))?,
+                        d.parse()
+                            .map_err(|_| bad("an integer parameter past 64 bits"))?,
                     ),
                     Py::Float(n) => Param::Real(*n),
                     Py::Str(_) => {
@@ -331,15 +339,24 @@ fn run_op(tx: &mut Txn<'_>, op: &Py) -> Result<Py, WriteError> {
                 return Err(WriteError::Unsure { detail: why.into() });
             }
             ok(vec![
-                ("columns", Py::List(columns.into_iter().map(Py::Str).collect())),
+                (
+                    "columns",
+                    Py::List(columns.into_iter().map(Py::Str).collect()),
+                ),
                 ("rows", Py::List(rows)),
             ])
         }
         Some("entries") => {
-            let rows = op.get("rows").and_then(Py::as_list).ok_or_else(|| bad("rows"))?;
+            let rows = op
+                .get("rows")
+                .and_then(Py::as_list)
+                .ok_or_else(|| bad("rows"))?;
             let recs = rows.iter().map(entry_of).collect::<Result<Vec<_>, _>>()?;
             let done = tx.append_entries(&recs)?;
-            ok(vec![("appended", Py::List(done.iter().map(appended).collect()))])
+            ok(vec![(
+                "appended",
+                Py::List(done.iter().map(appended).collect()),
+            )])
         }
         Some("act") => {
             let done = tx.append_act(&act_of(op.get("row").ok_or_else(|| bad("row"))?)?)?;
@@ -354,7 +371,10 @@ fn run_op(tx: &mut Txn<'_>, op: &Py) -> Result<Py, WriteError> {
             let deletion = deletion_of(op.get("deletion").ok_or_else(|| bad("deletion"))?)?;
             let mut targets = Vec::new();
             for t in op.get("targets").and_then(Py::as_list).unwrap_or(&[]) {
-                let pair = t.as_list().filter(|p| p.len() == 2).ok_or_else(|| bad("a target"))?;
+                let pair = t
+                    .as_list()
+                    .filter(|p| p.len() == 2)
+                    .ok_or_else(|| bad("a target"))?;
                 let (Some(table), Some(id)) = (pair[0].as_str(), pair[1].as_str()) else {
                     return Err(bad("a target is [table, id]"));
                 };
@@ -457,7 +477,12 @@ pub(super) async fn serve(
     lease(client, buffer, door, wait).await
 }
 
-async fn lease(client: &mut TcpStream, buffer: &mut Vec<u8>, door: &WriteDoor, wait: Duration) -> Written {
+async fn lease(
+    client: &mut TcpStream,
+    buffer: &mut Vec<u8>,
+    door: &WriteDoor,
+    wait: Duration,
+) -> Written {
     let (commands, inbox) = mpsc::channel::<(Cmd, Reply)>();
     let (began, has_begun) = oneshot::channel::<()>();
     let pending = door.writer.submit(move |tx| {
@@ -513,14 +538,20 @@ async fn lease(client: &mut TcpStream, buffer: &mut Vec<u8>, door: &WriteDoor, w
     }
     let began = json_answer(&dict(vec![("began", Py::Bool(true))]), false);
     if client.write_all(&began.bytes).await.is_err() {
-        return Written { bytes: Vec::new(), closes: true };
+        return Written {
+            bytes: Vec::new(),
+            closes: true,
+        };
     }
     loop {
         let Some(op) = read_frame(client, buffer).await else {
             // the connection ended first: the transaction rolls back
             drop(commands);
             drop(pending);
-            return Written { bytes: Vec::new(), closes: true };
+            return Written {
+                bytes: Vec::new(),
+                closes: true,
+            };
         };
         let kind = op.get("op").and_then(Py::as_str).unwrap_or("").to_owned();
         let (reply, answered) = oneshot::channel();
@@ -537,7 +568,10 @@ async fn lease(client: &mut TcpStream, buffer: &mut Vec<u8>, door: &WriteDoor, w
                 _ => WriteError::Closed,
             };
             let _ = client.write_all(&frame(&error(&e))).await;
-            return Written { bytes: Vec::new(), closes: true };
+            return Written {
+                bytes: Vec::new(),
+                closes: true,
+            };
         }
         if last {
             let ended = tokio::task::spawn_blocking(move || pending.wait()).await;
@@ -550,9 +584,20 @@ async fn lease(client: &mut TcpStream, buffer: &mut Vec<u8>, door: &WriteDoor, w
                 (_, Ok(Ok(()))) => dict(vec![("committed", Py::Bool(true))]),
                 (_, Err(_)) => error(&WriteError::Panicked),
             };
-            let _ = answered;
+            // tests only: the commit's answer lost on its way back (`tests/test_m2_write_door.py`)
+            #[cfg(feature = "write-door-probe")]
+            if kind == "commit" && std::env::var_os("MENTIS_WRITE_DOOR_PROBE_LOSE_COMMIT").is_some()
+            {
+                return Written {
+                    bytes: Vec::new(),
+                    closes: true,
+                };
+            }
             let _ = client.write_all(&frame(&answer)).await;
-            return Written { bytes: Vec::new(), closes: true };
+            return Written {
+                bytes: Vec::new(),
+                closes: true,
+            };
         }
         let answer = match answered.await {
             Ok(answer) => answer,
@@ -561,7 +606,10 @@ async fn lease(client: &mut TcpStream, buffer: &mut Vec<u8>, door: &WriteDoor, w
         if client.write_all(&frame(&answer)).await.is_err() {
             drop(commands);
             drop(pending);
-            return Written { bytes: Vec::new(), closes: true };
+            return Written {
+                bytes: Vec::new(),
+                closes: true,
+            };
         }
     }
 }

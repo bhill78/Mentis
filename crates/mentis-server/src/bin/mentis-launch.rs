@@ -946,7 +946,10 @@ fn start_python(
     door_at: Option<&str>,
 ) -> Result<Starting, Refused> {
     // One build for both sides: Python's post checking reads Fluid's, as the front serves it.
-    let mut env = vec![(SECRET_ENV, secret), (FLUID_DIST_ENV, remembered.dist.as_str())];
+    let mut env = vec![
+        (SECRET_ENV, secret),
+        (FLUID_DIST_ENV, remembered.dist.as_str()),
+    ];
     if let Some(at) = door_at {
         env.push((DOOR_AT_ENV, at));
     }
