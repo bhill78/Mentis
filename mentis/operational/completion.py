@@ -383,9 +383,13 @@ def continuation(cv, expectation, *, owner_wait=None):
     handed = {r["report"]["id"] for a in cv._own_acts(expectation)
               if a["act"] == "work-resumed"
               for r in (a.get("detail") or {}).get("detached_reports", [])}
+    # AN UNREPORTED HELPER COUNTS ONLY UNTIL ITS DEADLINE (`detached.expired`,
+    # read now from the arm's own record, no timer): one that never reports
+    # does not hold the request "continuing" for ever.
     sources += [{"kind": "detached", "ref": d["operation"]}
                 for d in waiting.get("detached", [])
-                if not d["report"] or d["report"]["id"] not in handed]
+                if (d["report"] and d["report"]["id"] not in handed)
+                or (not d["report"] and not d.get("expired"))]
     if owner_wait:
         sources.append({"kind": "owner-wait", "action": owner_wait,
                         "automatic": False})
@@ -693,6 +697,9 @@ def _rules(cv, expectation, claim_act) -> tuple[list[str], list[str]]:
     handed_reports = {r["report"]["id"] for a in own if a["act"] == "work-resumed"
                       for r in (a.get("detail") or {}).get("detached_reports", [])}
     for operation in waiting.get("detached", []):
+        if not operation["report"] and operation.get("expired"):
+            # past its deadline it continues nothing, so it holds nothing
+            continue
         if not operation["report"]:
             reasons.append(f"detached operation {operation['operation']} has no report yet")
         elif operation["report"]["id"] not in handed_reports:

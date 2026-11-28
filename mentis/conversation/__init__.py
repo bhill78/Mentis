@@ -2051,7 +2051,8 @@ class Conversations:
                         or any(not i["answered"] and i.get("owed_by") != owner
                                for i in w["inputs"]) \
                         or any(not a["ended"] for a in w["awaited"]) \
-                        or any(not d.get("report") for d in w["detached"]):
+                        or any(not d.get("report") and not d.get("expired")
+                               for d in w["detached"]):
                     pending.add(e)
             n_waiting = len(waiting)
             if owner is not None:

@@ -204,6 +204,8 @@ def _surface(st):
     # What a delegation judges a Participant's declared default by
     # (`dispatch.runtime_judge`); None where no agent service is attached.
     st._refs.agents = getattr(st, "agents", None)
+    # Where this server answers: a detached helper is told to report here.
+    st._refs.answers_at = getattr(st, "answers_at", None)
     return st._refs
 
 

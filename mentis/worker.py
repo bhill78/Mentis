@@ -1029,6 +1029,9 @@ class Surface:
     #: execution, and the record holds no executions' authority.
     permits: tuple[str, ...] | None = None
     read_scope: str = "brain"
+    #: Where the server holding this Surface answers (`_State.answers_at`),
+    #: for an operation that must hand out this server's own address.
+    answers_at: str | None = None
 
     def __init__(self, corpus_path: str, *, corpus=None,
                  read_scope: str = "brain") -> None:
@@ -4056,11 +4059,20 @@ ACT_TOOLS = [
         "name": "arm_detached",
         "description": "Arm a detached helper on this request before ending your run. "
                        "Record what, result location, your promise post, and pid if known. "
-                       "Give its one-time report_token to that helper; its verdict resumes "
-                       "this same request. Mentis never starts or monitors it.",
+                       "Give that helper its one-time report_token and the report_url "
+                       "returned: report_url is this server's own address, so do not "
+                       "work out another. Its verdict resumes this same request. The "
+                       "helper counts as continuing the request only until expires_at "
+                       "(at most 6 hours; ask for less with expires_in); unreported "
+                       "after that, the request is no longer continuing. Mentis never "
+                       "starts or monitors it.",
         "inputSchema": {"type": "object", "properties": {
             "what": {"type": "string"}, "result_location": {"type": "string"},
-            "arming_post": {"type": "string"}, "pid": {"type": "integer"}},
+            "arming_post": {"type": "string"}, "pid": {"type": "integer"},
+            "expires_in": {"type": "integer",
+                           "description": "seconds until the helper no longer "
+                                          "counts as continuing this request; "
+                                          "at most and by default 21600 (6 h)"}},
             "required": ["what", "result_location", "arming_post"]},
     },
     {
@@ -6805,7 +6817,11 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
             return detached.arm(cv, parent, actor=actor, execution=execution,
                 runtime=runtime, what=args.get("what"),
                 result_location=args.get("result_location"),
-                arming_post=args.get("arming_post"), pid=args.get("pid"))
+                arming_post=args.get("arming_post"), pid=args.get("pid"),
+                expires_in=args.get("expires_in"),
+                # WHERE THIS SERVER ANSWERS, never the agent's guess: a helper
+                # once reported to another environment's server and was lost.
+                report_at=getattr(surface, "answers_at", None))
         except ValueError as exc:
             raise NotPermitted(str(exc))
 
