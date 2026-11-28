@@ -7,18 +7,136 @@
 //!   start act, its end act if the record holds one, and what the process holding MARS observed of
 //!   it. A pure function; its parity with Python's is held by `tests/working.rs`.
 //!
-//! The full answer's rows also carry `asked_with`, `_delegated` (`waiting_on`) and
-//! `delegated_from`, which are not here yet: until they are, the full form stays Python's, and
-//! nothing of it is answered in two ways.
+//! - [`delegated_from`]: whose Mentis delegation a run's request is (`runs._delegated_from_record`,
+//!   `work._delegation_of`), read by the request's id and `caused_by` alone.
+//!
+//! The full answer's rows also carry `asked_with` and `_delegated` (`waiting_on`), which are not
+//! here yet: until they are, the full form stays Python's, and nothing of it is answered in two
+//! ways.
 
 use std::sync::Arc;
 
-use mentis_record::ReadScope;
+use mentis_record::{Flow, Id, Param, ReadScope};
 
+use crate::acts::Act;
 use crate::pyjson::{Py, dict};
+use crate::stored::python_says;
 use crate::window::collections::PyRow;
 use crate::working_views::{AllOpenRuns, Registry};
-use crate::{Budget, OpError, ReadAnswer, ReadOp, ReadRequest};
+use crate::{Budget, OpError, ReadAnswer, ReadOp, ReadRequest, act_columns};
+
+/// One act by its id: the unique index.
+pub const ACT_BY_ID: &str = concat!("SELECT ", act_columns!(), " FROM operational WHERE id = ?1");
+/// `Conversations._children`: the acts one act caused, directly, in write order
+/// (`idx_operational_caused_by`).
+pub const ACTS_CAUSED_BY: &str = concat!(
+    "SELECT ",
+    act_columns!(),
+    " FROM operational WHERE caused_by = ?1 ORDER BY seq"
+);
+
+/// `cv._act(id)`.
+pub(crate) fn act_by_id(scope: &mut dyn ReadScope, id: &str) -> Result<Option<Act>, OpError> {
+    let mut out = None;
+    scope.query(ACT_BY_ID, &[Param::Text(id)], &mut |row| {
+        out = Some(Act::read(row, 0)?);
+        Ok(Flow::Stop)
+    })?;
+    Ok(out)
+}
+
+/// `cv.history(caused_by=parent)`.
+pub(crate) fn children(scope: &mut dyn ReadScope, parent: &str) -> Result<Vec<Act>, OpError> {
+    let mut out = Vec::new();
+    scope.query(ACTS_CAUSED_BY, &[Param::Text(parent)], &mut |row| {
+        out.push(Act::read(row, 0)?);
+        Ok(Flow::Continue)
+    })?;
+    Ok(out)
+}
+
+/// `cv.alias(who)`: a Participant's current alias, anything else as itself.
+pub(crate) fn alias(scope: &mut dyn ReadScope, who: &str) -> Result<String, OpError> {
+    let names = crate::lists::aliases_of(scope, &[Id(who.to_owned())])?;
+    Ok(names.get(who).cloned().unwrap_or_else(|| who.to_owned()))
+}
+
+/// `work._delegation_of(cv, expectation, exp, own)`: the newest `work-delegated` act that handed
+/// this request on, under the request that caused it or under one that picked it up. `exp` is the
+/// request's own act, `own` the acts it caused.
+pub(crate) fn delegation_of(
+    scope: &mut dyn ReadScope,
+    expectation: &str,
+    exp: Option<&Act>,
+    own: &[Act],
+) -> Result<Option<Act>, OpError> {
+    let mut unders: Vec<String> = Vec::new();
+    let under = |u: String, unders: &mut Vec<String>| {
+        if !u.is_empty() && !unders.contains(&u) {
+            unders.push(u);
+        }
+    };
+    if let Some(caused_by) = exp.and_then(|exp| exp.caused_by.clone()) {
+        under(caused_by, &mut unders);
+    }
+    for act in own.iter().filter(|act| act.is("expectation-assigned")) {
+        let Some(picked) = act.detail_object()?.get("picked_up_under").cloned() else {
+            continue;
+        };
+        match picked.string()? {
+            Some(picked) => under(picked, &mut unders),
+            None if picked.truthy() == Some(false) => {}
+            None => return Err(python_says("a `picked_up_under` that isn't text")),
+        }
+    }
+    let mut found: Option<Act> = None;
+    for u in &unders {
+        for act in children(scope, u)? {
+            if !act.is("work-delegated") {
+                continue;
+            }
+            let named = act
+                .about()?
+                .items_or_none()?
+                .iter()
+                .any(|item| item.string().ok().flatten().as_deref() == Some(expectation));
+            // `max` by `at`: the first of the newest
+            if named && found.as_ref().is_none_or(|held| act.at > held.at) {
+                found = Some(act);
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// `runs._delegated_from_record(cv, expectation)`: who delegated this request and under which
+/// request, from the record; `None` when it was not delegated. A record Python would have to read
+/// (an act that isn't JSON) forwards rather than say "not delegated".
+pub fn delegated_from(
+    scope: &mut dyn ReadScope,
+    expectation: Option<&str>,
+) -> Result<Option<Py>, OpError> {
+    let Some(expectation) = expectation.filter(|exp| !exp.is_empty()) else {
+        return Ok(None);
+    };
+    let exp = act_by_id(scope, expectation)?;
+    let own = children(scope, expectation)?;
+    let Some(found) = delegation_of(scope, expectation, exp.as_ref(), &own)? else {
+        return Ok(None);
+    };
+    let by = found.actor.clone().filter(|by| !by.is_empty());
+    let by_name = match &by {
+        Some(by) => Py::str(alias(scope, by)?.trim_start_matches('@')),
+        None => Py::None,
+    };
+    Ok(Some(dict([
+        ("by", Py::opt_str(found.actor.as_deref())),
+        ("by_name", by_name),
+        ("expectation", Py::opt_str(found.caused_by.as_deref())),
+        ("at", Py::Float(found.at)),
+        ("source", Py::str("recorded")),
+    ])))
+}
 
 /// `GET /api/working?count=1`.
 #[derive(Clone, Copy, Debug, Default)]
