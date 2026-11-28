@@ -32,7 +32,22 @@ filtered (`of`) -- and an index of what each item read:
     no difference.
   * GIT: items whose stage asked git are projected again every `GIT_S`.
   * TIME: an item whose stage is time-dependent (`stage.RESUME_GRACE_S` after
-    its last act) is projected again until that window has passed.
+    its last act) is projected again once that window has passed.
+
+M0 (2026-11-28, owner: no whole-Brain recomputation in ordinary or background
+work). The design above was complete; what still recomputed the Brain were the
+paths it left: a rebuild for every Conversation opened or renamed and every
+rule or other knowledge established, placed or superseded (`_entry_reaches`);
+every request recorded reading every trunk again (`_trunks_after`); every
+update reading every delegation, assignment and met act again
+(`_relations_after`) and inverting every item's dependencies again
+(`_reindexed`); and every item inside its time window projected again on every
+pass. Each now reaches only what it names. What still rebuilds: people,
+Personas, Workflows, Disciplines and designations (`REBUILDS`), governed
+material other than knowledge, a kind not yet classified, a permanent deletion,
+a gap past `CAP`, a failed pass and the first build after a start. Equivalence
+with a full build, over every transition in random order and after a start:
+`tests/test_current_work_incremental.py`.
 
 NOT A SECOND RECORD. Nothing here is written anywhere or read back as
 authority: it is the projection, kept in this process, derived only from the
@@ -72,6 +87,7 @@ import json
 import threading
 import time
 
+from mentis.operational import result_destinations as _rd
 from mentis.operational import work_overview as wo
 
 #: Rows of any one kind after the cursor beyond which the gap is not placed:
@@ -160,8 +176,17 @@ class _Reading(wo._Ctx):
     def __init__(self, cv):
         super().__init__(cv)
         self.read = set()
+        self.names = set()
         self.git_used = False
         self._stage_git = None
+
+    # WHICH CONVERSATIONS' NAMES AN ITEM QUOTES (`conversation_name`): a
+    # rename reaches those items, and no others (M0: a rename rebuilt the
+    # whole model).
+    def conversation_name(self, cid):
+        if cid:
+            self.names.add(cid)
+        return super().conversation_name(cid)
 
     # WHETHER AN ITEM ASKED GIT: `stage._git_of` keeps one `Git` on the
     # context; asking for it is what marks the item as depending on git,
@@ -271,6 +296,71 @@ def _invert(deps) -> dict:
     return got
 
 
+def _relations_after(relations, acts):
+    """`result_destinations._relationships`'s maps with `acts` -- written
+    after them, in write order -- added by its own rules; never edited in
+    place. None (the next projection reads them whole) where none is kept."""
+    if relations is None:
+        return None
+    delegated, picked, carried = relations
+    copied = set()
+    for a in acts:
+        d = a.get("detail") or {}
+        if a["act"] == "work-delegated" and a.get("about"):
+            if "delegated" not in copied:
+                delegated = dict(delegated)
+                copied.add("delegated")
+            key = a.get("caused_by")
+            delegated[key] = list(delegated.get(key, ())) + [a]
+        elif a["act"] == "expectation-assigned" and d.get("picked_up_under"):
+            if "picked" not in copied:
+                picked = dict(picked)
+                copied.add("picked")
+            picked[a.get("caused_by")] = a
+        elif a["act"] == "expectation-met" and d.get("carried_under"):
+            if "carried" not in copied:
+                carried = dict(carried)
+                copied.add("carried")
+            key = d["carried_under"]
+            carried[key] = list(carried.get(key, ())) + [a]
+    return delegated, picked, carried
+
+
+def _reindexed(reach, old_deps, new_deps, changed) -> dict | None:
+    """`reach` (an earlier model's `_invert(old_deps)`), brought to
+    `new_deps` for the `changed` keys only, without editing it: the sets a
+    change touches are copied, the rest shared (M0: every update inverted
+    every item's dependencies again). None if there was nothing to bring."""
+    if reach is None:
+        return None
+    got = dict(reach)
+    copied = set()
+    for key in changed:
+        old, new = old_deps.get(key, set()), new_deps.get(key, set())
+        for ref in old - new:
+            held = got.get(ref)
+            if held is None or key not in held:
+                continue
+            if ref not in copied:
+                held = got[ref] = set(held)
+                copied.add(ref)
+            held.discard(key)
+            if not held:
+                del got[ref]
+                copied.discard(ref)
+        for ref in new - old:
+            held = got.get(ref)
+            if held is None:
+                got[ref] = {key}
+                copied.add(ref)
+                continue
+            if ref not in copied:
+                held = got[ref] = set(held)
+                copied.add(ref)
+            held.add(key)
+    return got
+
+
 def _window(item, projected_at):
     """Until when this item's stage may still move with no write: its last
     act plus `stage.RESUME_GRACE_S`, if that was still ahead when it was
@@ -292,7 +382,10 @@ def _window(item, projected_at):
 #: to 2026-10-31: a few a day. Turn edits are placed (`_update`).
 REBUILDS = frozenset({"participant", "persona", "workflow", "discipline",
                       "establishes", "scoped-to", "designated-as",
-                      "conversation",
+                      # A CONVERSATION'S NAME is no longer here (M0): a new
+                      # Conversation is read by nothing yet, and a rename
+                      # reaches only the items that quote its name
+                      # (`_Reading.conversation_name`, `_update`).
                       # FORMS AND THEIR ANSWERS: whether an input is given is
                       # read from its response set's entries, whose links
                       # name the set and nothing an item read (re-review)
@@ -318,7 +411,13 @@ PLACED = frozenset({
 #: KINDS WHOSE ESTABLISHMENT NO PROJECTION READS: an `establishes` link on
 #: one of these is placed, not rebuilt. Topics (`Conversations.open_topic`)
 #: organise a Conversation's posts; no work, stage or obligation reads them.
-ESTABLISHED_UNREAD = frozenset({"topic"})
+#: M0: AND THE KNOWLEDGE KINDS `PLACED` already names -- rules, lessons,
+#: findings, decisions, notes and the like. No projection reads such an entry,
+#: so whether it stands, where it is placed (`scoped-to`) and what superseded
+#: it reach nothing either; each of those writes rebuilt the whole model.
+ESTABLISHED_UNREAD = frozenset({
+    "topic", "note", "finding", "lesson", "outcome", "problem",
+    "hypothesis", "solution", "rule", "decision", "observation"})
 
 #: How often items whose stage asked git are projected again: a merge or a
 #: deploy writes nothing to the record (review).
@@ -335,6 +434,12 @@ class CurrentWork:
         self._thread = None
         self.failed: str | None = None      # the last failure, until it works
         self._broken = False                # the next refresh rebuilds
+        #: The Work relationships result destinations read
+        #: (`result_destinations._relationships`): read whole at a build, then
+        #: kept with the model and brought up from each update's acts (M0:
+        #: every update read every delegation, assignment and met act in the
+        #: Brain again, ~250 ms per act at 60k acts).
+        self._relations = None
         self._wanted = threading.Event()
         self._moved = threading.Condition()
         #: What this process observes of runs (`web._runtime_observation`),
@@ -371,6 +476,7 @@ class CurrentWork:
         cv = self.cv
         viewer = wo.owner_of(cv)
         ctx.read, ctx.motion, ctx.visiting = set(), {}, set()
+        ctx.names = set()
         ctx.git_used = False
         item = wo.project(ctx, act, viewer=viewer, runtime=runtime)
         place = (item.pop("_seen", None), item.pop("_awaits", None))
@@ -392,6 +498,7 @@ class CurrentWork:
                             if a["act"] == "expectation-recorded"]:
                 frontier.extend(cv.awaits(e))
         under = {act["id"]}
+        under.update(("name", cid) for cid in ctx.names)
         under.update(item.get("_result_index", {}).get("deps", ()))
         if act.get("turn"):
             under.add(act["turn"])
@@ -474,10 +581,12 @@ class CurrentWork:
                 states, sdeps = self._obligations_all()
                 found = wo._found_ids(cv)
                 viewer = wo.owner_of(cv)
+                rel = _rd._relationships(ctx)
             return (advance, trunks, items, deps, git, place, below, rt,
-                    states, sdeps, found, viewer)
+                    states, sdeps, found, viewer, rel)
         (advance, trunks, items, deps, git, place, below, rt, states, sdeps,
-         found, viewer) = self._beside(read)
+         found, viewer, rel) = self._beside(read)
+        self._relations = rel
         due = {tid: _window(it, started) for tid, it in items.items()}
         old = self._model
         self._model = _Model(cursor_text(advance), items,
@@ -505,9 +614,14 @@ class CurrentWork:
         return states, sdeps
 
     @staticmethod
-    def _time_dependent(model):
-        """Items whose stage may have moved with no write (`_window`)."""
-        return {t for t, until in model.due.items() if until is not None}
+    def _time_dependent(model, now=None):
+        """Items whose stage may have moved with no write (`_window`): with
+        `now`, only those whose window has passed by then. Inside its window
+        an item's stage is what it was projected with; it moves once, as the
+        window ends (M0: every item inside its window was projected again on
+        every pass, every `MAINTAIN_S`, for two minutes after each act)."""
+        return {t for t, until in model.due.items() if until is not None
+                and (now is None or now >= until)}
 
     def _kind_of_entry(self, ref):
         """The Kind of the entry `ref` names, or None if it cannot be read
@@ -517,6 +631,122 @@ class CurrentWork:
             return self.cv._kind_of(got[0]) if got else None
         except Exception:                                 # noqa: BLE001
             return None
+
+    def _entry_reaches(self, entry, reach, sreach):
+        """What one written entry reaches: the refs to place against the
+        index, or -- a string, the reason -- that the model must be rebuilt.
+
+        ONLY WHAT A PROJECTION READS OF ENTRIES REBUILDS (`REBUILDS`, and a
+        kind not yet classified). Everything else is placed by the refs it
+        names, so unrelated activity re-projects nothing (M0)."""
+        eid, kind, frm, to, rel = entry
+        k = kind or rel
+        # A NEW VERSION OF A TURN (an edit, a deletion) changes only the
+        # items and obligations that read it -- none, if none did. A
+        # Conversation renamed reaches the items that quote its name, by the
+        # Conversation's own id (its line's root). A new version of material
+        # no projection reads reaches nothing more than its refs. Any other
+        # supersession -- governed material, people -- rebuilds.
+        # A REPLY, OR A TURN DELETED, CHANGES HOW MANY TURNS ARE UNDER EACH
+        # TURN ABOVE IT (`_Ctx.replies`): those Turns are placed, all the way
+        # up its thread. Until M0 every such write reached the items through
+        # the whole-model rebuilds other writes caused.
+        if rel == "replies-to":
+            return (eid, frm, to, *self._thread_above(to))
+        if rel in ("supersedes", "deletes"):
+            if to in reach or to in sreach:
+                return (to, *self._thread_above(to))
+            target = self._kind_of_entry(to) if to else None
+            if target == "contribution":
+                return tuple(self._thread_above(to))
+            if target == "conversation":
+                return (eid, to, ("name", to), ("name", self._root_of(to)))
+            if target in ESTABLISHED_UNREAD:
+                return (eid, frm, to)
+            return f"entry {k}"
+        # ESTABLISHING OR PLACING WHAT NO PROJECTION READS IS PLACED:
+        # `establishes` and `scoped-to` rebuild because governed material
+        # stands and applies by them, but Topics, knowledge and a
+        # Conversation's own versions are established the same way (TEST,
+        # 2026-11-26: every Topic opened rebuilt the whole model; 2026-11-28:
+        # every rule recorded, placed or superseded, and every Conversation
+        # opened or renamed, did too).
+        if k == "establishes" and to and self._kind_of_entry(to) in (
+                ESTABLISHED_UNREAD | {"conversation"}):
+            return (eid, frm, to)
+        if (k == "scoped-to" and frm
+                and self._kind_of_entry(frm) in ESTABLISHED_UNREAD):
+            return (eid, frm, to)
+        if k in REBUILDS or k not in PLACED:
+            return f"entry {k}"
+        return (eid, frm, to)
+
+    def _trunks_after(self, trunks, acts) -> dict:
+        """The trunks once `acts` are written, from `trunks` before them,
+        in write order, as `work_overview._trunks` lists them -- reading only
+        the expectations those acts can change: each one recorded, and the
+        two ends of each delegation (the child stops being a trunk; a
+        delegated child that delegates becomes one). M0: every request
+        recorded read every expectation and delegation in the Brain again.
+
+        Where an expectation written earlier than the newest trunk becomes a
+        trunk, its place in write order is not known here: then, and only
+        then, the whole list is read (`work_overview._trunks`)."""
+        cv = self.cv
+        added = [a["id"] for a in acts if a["act"] == "expectation-recorded"]
+        ends = []
+        for a in acts:
+            if a["act"] == "work-delegated" and a.get("caused_by") \
+                    and a.get("about"):
+                ends += [a["about"][0], a["caused_by"]]
+        ids = list(dict.fromkeys(added + ends))
+        if not ids:
+            return trunks
+        rows = {r["id"]: r for r in cv._c.operational(id=sorted(ids))}
+        out = dict(trunks)
+        for eid in ids:
+            row = rows.get(eid)
+            if (row is None or row["act"] != "expectation-recorded"
+                    or (self.cid is None and not row.get("conversation"))
+                    or (self.cid is not None
+                        and row.get("conversation") != self.cid)):
+                out.pop(eid, None)
+                continue
+            if not _is_trunk(cv, row):
+                out.pop(eid, None)
+            elif eid not in out:
+                if eid not in added:
+                    return {a["id"]: a for a in wo._trunks(cv, self.cid)}
+                out[eid] = row
+        return out
+
+    #: no thread is walked further up than this
+    THREAD_MOST = 256
+
+    def _thread_above(self, turn) -> list:
+        """The Turns `turn` replies to, up to its thread's root: one indexed
+        link read per level."""
+        out, seen, cur = [], {turn}, turn
+        for _ in range(self.THREAD_MOST):
+            try:
+                up = self.cv._c.links(relation="replies-to", frm=cur)
+            except Exception:                             # noqa: BLE001
+                break
+            nxt = up[-1]["link"]["to"] if up else None
+            if not nxt or nxt in seen:
+                break
+            out.append(nxt)
+            seen.add(nxt)
+            cur = nxt
+        return out
+
+    def _root_of(self, ref):
+        """The first entry of `ref`'s supersession line: what is named."""
+        try:
+            chain = self.cv._c.history(ref)
+            return chain[0] if chain else ref
+        except Exception:                                 # noqa: BLE001
+            return ref
 
     def _update(self):
         cv, model = self.cv, self._model
@@ -534,7 +764,7 @@ class CurrentWork:
             self._build("gap")
             return
         entries, acts, delivered = got
-        timed = self._time_dependent(model)
+        timed = self._time_dependent(model, now)
         git_due = now - model.git_at >= GIT_S and bool(model.git)
         observed = rtsig != model.rtsig
         if not (entries or acts or delivered or timed or git_due or observed):
@@ -563,33 +793,12 @@ class CurrentWork:
                     touched.update(reach.get(ref, ()))
                     owed.update(sreach.get(ref, ()))
 
-        for eid, kind, frm, to, rel in entries:
-            k = kind or rel
-            # A NEW VERSION OF A TURN (an edit, a deletion) changes only the
-            # items and obligations that read it -- none, if none did; any
-            # other supersession -- a Conversation renamed, governed
-            # material -- rebuilds.
-            if rel in ("supersedes", "deletes"):
-                if to in reach or to in sreach:
-                    place(to)
-                    continue
-                target = cv._entry(to) if to else []
-                if target and cv._kind_of(target[0]) == "contribution":
-                    continue
-                self._build(f"entry {k}")
+        for entry in entries:
+            refs = self._entry_reaches(entry, reach, sreach)
+            if isinstance(refs, str):
+                self._build(refs)
                 return
-            # ESTABLISHING WHAT NO PROJECTION READS IS PLACED: `establishes`
-            # rebuilds because governed material stands by it, but a Topic is
-            # established the same way, and a Magnet opens Topics as it works
-            # (TEST, 2026-11-26: every Topic opened rebuilt the whole model).
-            if (k == "establishes" and to
-                    and self._kind_of_entry(to) in ESTABLISHED_UNREAD):
-                place(eid, frm, to)
-                continue
-            if k in REBUILDS or k not in PLACED:
-                self._build(f"entry {k}")
-                return
-            place(eid, frm, to)
+            place(*refs)
         # A PERMANENT DELETION ERASED ROWS IN PLACE (0002): nothing appended
         # says which items read them, so the whole model is projected again
         if any(a["act"] == "conversation-deleted" for a in acts):
@@ -620,17 +829,21 @@ class CurrentWork:
         for _conversation, execution in delivered:
             touched |= reach.get(execution, set())
 
+        relations = _relations_after(self._relations, acts)
+
         def read():
             trunks = dict(model.trunks)
             with cv.reading():
                 hit = set(touched)
                 if new_trunk:
-                    now_trunks = {a["id"]: a for a in wo._trunks(cv, self.cid)}
+                    now_trunks = self._trunks_after(trunks, acts)
                     hit |= set(now_trunks) ^ set(trunks)
                     trunks = now_trunks
                 ids = [t for t in hit if t in trunks]
                 cv._prefetch_lineage(ids, acts=[trunks[t] for t in ids])
                 ctx = _Reading(cv)
+                if relations is not None:
+                    ctx._result_relationships = relations
                 ctx.prefetch_regards([trunks[t] for t in ids])
                 got = {t: self._project(ctx, trunks[t], runtime) for t in ids}
                 exps = [a for a in cv._c.operational(id=sorted(owed))
@@ -670,13 +883,21 @@ class CurrentWork:
                 states = {**{e: s for e, s in states.items()
                              if e in model.states},
                           **{e: states[e] for e in new}}
-        self._model = _Model(cursor_text(advance), items, trunks, deps,
-                             model.built_at, due, git,
-                             now if git_due else model.git_at,
-                             place=place_, below=below, rt=rt,
-                             runtime=runtime, rtsig=rtsig,
-                             viewer=model.viewer, states=states, sdeps=sdeps,
-                             found=found)
+        new_model = _Model(cursor_text(advance), items, trunks, deps,
+                           model.built_at, due, git,
+                           now if git_due else model.git_at,
+                           place=place_, below=below, rt=rt,
+                           runtime=runtime, rtsig=rtsig,
+                           viewer=model.viewer, states=states, sdeps=sdeps,
+                           found=found)
+        new_model._reach = _reindexed(
+            model._reach, model.deps, deps,
+            set(got) | (set(model.items) - set(trunks)))
+        new_model._sreach = (model._sreach if sdeps is model.sdeps else
+                             _reindexed(model._sreach, model.sdeps, sdeps,
+                                        set(obliged)))
+        self._model = new_model
+        self._relations = relations
         self.stats["updates"] += 1
         self.stats["projected"] += len(ids)
         self.stats["obligations"] += len(obliged)
@@ -835,23 +1056,11 @@ class CurrentWork:
                     if ref:
                         moved.update(sreach.get(ref, ()))
 
-            for eid, kind, frm, to, rel in entries:
-                k = kind or rel
-                if rel in ("supersedes", "deletes"):
-                    if to in sreach:
-                        place(to)
-                        continue
-                    target = cv._entry(to) if to else []
-                    if target and cv._kind_of(target[0]) == "contribution":
-                        continue
+            for entry in entries:
+                refs = self._entry_reaches(entry, {}, sreach)
+                if isinstance(refs, str):
                     return None
-                if (k == "establishes" and to
-                        and self._kind_of_entry(to) in ESTABLISHED_UNREAD):
-                    place(eid, frm, to)
-                    continue
-                if k in REBUILDS or k not in PLACED:
-                    return None
-                place(eid, frm, to)
+                place(*refs)
             for a in acts:
                 if a["act"] == "conversation-deleted":
                     return None
