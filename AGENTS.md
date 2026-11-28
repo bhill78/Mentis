@@ -150,10 +150,12 @@ The destination is a fully Rust-owned backend, with the Brain unchanged and MARS
 - **Testing** (owner, 2026-11-27):
   - While developing, run the tests for what you changed (`pytest tests/test_x.py -n 0`), plus
     the execution-boundary tests when touching dispatch or `mentis.execution`.
-  - Before integrating, and as a release's tests gate, run the ordinary suite with plain `pytest`
-    from the test venv (`C:\Work\Mentis-test-venv`, the runtime's packages plus pytest-xdist; see
+  - Reviewing and integrating use focused tests too. The ordinary suite runs ONCE, on the final
+    combined commit, as the release's tests gate: plain `pytest` from the test venv
+    (`C:\Work\Mentis-test-venv`, the runtime's packages plus pytest-xdist; see
     `tools/env/README.md`). It runs in parallel by default and takes about 4 minutes. It stops at
-    once if the UI build or the UI's node modules are missing.
+    once if the UI build or the UI's node modules are missing. Delivered behaviour is protected by
+    its tests: `deploy test` refuses a release that drops a test the serving release has.
     - Never install test-only packages into `C:\Work\Mentis\.venv`: DAY-TO-DAY and TEST run
       from it, and the release tool treats a change there as an unverified runtime.
     - Load-sensitive under parallel runs; rerun alone before treating a failure as real:
@@ -223,37 +225,17 @@ owner decisions belong in Mentis.
 
 ## Workspace hygiene
 
-Ordinary housekeeping, done by whoever coordinates the work (usually the CLI agent
-integrating it) with plain Git. It is not a service, a lifecycle, or a reconciler:
-nothing in Mentis or MARS creates, tracks or cleans workspaces.
+Development checkouts live under `C:\Work\Mentis-workspace\<environment>\<work>` (MARS beside
+it), never in the checkout a server runs from or in the main clone. Reuse a suitable one before
+creating another; one per piece of work, named for the work. Never delete unfinished work.
 
-- **Look before creating.** Before a new clone, worktree or branch, list what exists:
-  `git worktree list`, `git branch -vv`, `git branch -r`, and the extra clones beside the
-  repository (by convention `C:\Work\Mentis-wt\<name>`, `C:\Work\MARS-wt\<name>`), with
-  `git status` and `git log --branches --not --remotes` in each. Reuse a clean one
-  that fits rather than adding another.
-- **One per piece of work**, named for the work (`fix-sources`), not for the agent.
-  Temporary Brain copies and server workspaces follow the same rule.
-- **Remove after integration and push.** Once a branch is merged and the result pushed
-  (`git merge-base --is-ancestor <branch> origin/main`), delete its clone or
-  `git worktree remove` it, `git branch -d` the branch, and delete its temporary Brain
-  copy and server workspace. Use `-d`, never `-D`: refusal means it is not merged.
-- **Never delete work.** A workspace with uncommitted changes, stashes, or commits not in
-  `origin/main` is kept and reported (path, branch, what is unfinished), not removed.
-  Remote branches are deleted only when the owner agrees.
-- **The classification is mechanical: `tools/reclaim.py`.** A standalone tool you run; it
-  is not part of Mentis or MARS and nothing runs it on its own.
-  `C:\Work\Mentis\.venv\Scripts\python.exe tools\reclaim.py report [--json] [--repo R]...`
-  reads (never changes) every worktree, clone, leftover folder, local branch and release
-  folder and puts each in one class: `in-use`, `keep` (uncommitted or untracked work,
-  stashes, commits not in pushed `origin/main` or `origin/test/integration`, recent),
-  `reclaimable`, `leftover` (a half-removed worktree) or `unknown`.
-  `reclaim.py reclaim <path|branch|release>... [--yes]` classifies each again and removes
-  only what is reclaimable or leftover, with `git worktree remove` and `git branch -d`
-  (never forced), unlinking node_modules junctions first; without `--yes` it only says what
-  it would do; every action goes to `C:\Work\Mentis-env\reclaim-log.jsonl`. Releases keep
-  what is serving, each rollback target and the last 5 served per environment.
-  `reclaim.py install-hook --repo R` adds a `post-checkout` hook (an existing one still
-  runs) that records each new worktree's path, branch, time and creator (from
-  `MENTIS_PARTICIPANT`, `MENTIS_EXPECTATION`, `CLAUDE_CODE_SESSION_ID`, `USERNAME`, ...) in
-  `<git-common-dir>/mentis-owners.jsonl`; the report shows owner and age from it.
+Removal is mechanical, not remembered: after every successful `deploy` or `promote` the release
+tool runs `tools/reclaim.py sweep`, which removes only what it classifies `reclaimable` at that
+moment -- clean, every commit on pushed `origin/main` or `origin/test/integration`, untouched for
+its grace period, not in use by a process or junction -- plus half-removed worktree folders and
+release folders outside the retention set (serving, rollback targets, the last 5 served per
+environment). Anything with uncommitted or untracked work, stashes or unique commits is kept and
+reported. It removes without forcing, measures the disk, and logs to
+`C:\Work\Mentis-env\reclaim-log.jsonl`. `reclaim.py report` shows the classification;
+`install-hook --repo R` records who creates each worktree. Remote branches are deleted only when
+the owner agrees. The tool is part of the release tooling, not of Mentis or MARS.

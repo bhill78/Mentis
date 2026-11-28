@@ -75,7 +75,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "env"))
 import mentis_env as me  # noqa: E402
 
-DEFAULT_REPOS = [r"C:\Work\Mentis"]
+DEFAULT_REPOS = [r"C:\Work\Mentis", r"C:\Work\MARS"]
 DEFAULT_ROOTS = [r"C:\Work\Mentis-wt", r"C:\Work\Mentis-workspace\day-to-day", r"C:\Work\MARS-wt"]
 DEFAULT_INTEGRATED = ["origin/main", "origin/test/integration"]
 DEFAULT_LOG = r"C:\Work\Mentis-env\reclaim-log.jsonl"

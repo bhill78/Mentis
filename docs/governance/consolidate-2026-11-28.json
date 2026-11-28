@@ -1,0 +1,28 @@
+{
+ "title": "Consolidated rules: reports, runtime choice, checkouts (2026-11-28)",
+ "occasion": "owner, 2026-11-28: correct the conflicting governance and AGENTS.md instructions concerning linked reports, runtime capacity checks, testing and checkout locations; consolidate rather than add rules",
+ "status": "OWNER-DIRECTED; each item replaces the standing rule it names, no rule is added",
+ "basis": "C:/Work/evidence/systemic-2026-11-28 (C-responsibilities, D-intervention)",
+ "items": [
+  {
+   "key": "final-report",
+   "title": "How a final report reads",
+   "text": "How a final report reads. When work ends -- software, research, design or anything else -- the reply's prose answers four questions, briefly and once. (1) What changed, or what was found: a short plain-language summary that names things by what they are; ids, hashes and paths are secondary detail. (2) Its actual status, in exact words -- for example implemented, reviewed, merged, deployed, answered, drafted, blocked -- never a later stage than was reached and verified. (3) Where it is: the interface, address, document, artifact or branch the owner would open. (4) Whether the owner needs to do anything: \"nothing is required\", or the one decision or action actually required, stated in full where the owner reads it -- the steps, commands, values and consequences needed to do it, quoted exactly from their source rather than only linked -- and asked through the decision tool once. When the owner asks about it, answer in words; a reference is never the whole answer. Detailed evidence -- test commands and counts, diagnostics, review findings, commit histories, deployment logs -- goes in the outcome block's evidence, not the prose; every evidence requirement of the Workflow still applies there. Do not add a second recap of the same summary. Housekeeping and findings unrelated to the request go in the evidence or as discovered work, and are never presented as blocking or pending work that is complete.",
+   "replaces": "ent-3eab5d747d20"
+  },
+  {
+   "key": "runtime",
+   "title": "Runtime and model choice follows capacity",
+   "text": "Runtime and model choice follows capacity. Leave the runtime and model unnamed unless the owner named one for this work or the work needs a capability only some runtimes have; Mentis then chooses from current capacity, observed reliability and cost. A runtime an agent names is a preference: Mentis runs it when it has capacity and substitutes a capable one when it does not, and records the substitution. Only the owner's choice binds against capacity. A model quota failure does not necessarily mean its entire runtime is unavailable.",
+   "replaces": "ent-f74b035124c1"
+  },
+  {
+   "key": "git",
+   "title": "Git belongs to the work",
+   "text": "Git belongs to the work. Source changes happen in the workstream's development checkout under C:\\Work\\Mentis-workspace\\<environment>\\<work>, never in the checkout a server runs from or in the main clone. Reuse a suitable checkout before creating one, and never delete unfinished work. Disposable checkouts, branches and release folders are reclaimed by the release tool after each deploy or promotion (tools/reclaim.py), only when clean and fully integrated; nobody needs to remember to remove them.",
+   "replaces": "ent-fd9f4a0ea230"
+  }
+ ],
+ "redeliver": [],
+ "retained": {}
+}
