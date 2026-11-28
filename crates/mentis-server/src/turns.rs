@@ -31,17 +31,19 @@ use crate::artifacts::{
 use crate::leases::{Answer, Forward, plain_refusal, structured};
 
 /// The ops this module answers.
-pub const MOVED: [&str; 6] = [
+pub const MOVED: [&str; 7] = [
     "record_discovered_work",
     "respond",
     "request_decision",
     "contribute",
     "record_request",
     "take_up",
+    "request_input",
 ];
 
 /// The ops this module answers for a hand-started session (`manual-session`) too, with the
 /// session's annotations on every act (`_session_annotations`).
+/// (`request_input` is not among them: `permitted` gives a session no wait of its own.)
 pub const SESSION_SERVED: [&str; 3] = ["contribute", "record_request", "take_up"];
 
 /// The ops whose admission the owner's later word can change (`ORGANISES`): the door doesn't
@@ -60,18 +62,19 @@ pub fn family(op: &str) -> Option<&'static str> {
         "contribute" => Some("contribute"),
         "record_request" => Some("record_request"),
         "take_up" => Some("take_up"),
+        "request_input" => Some("request_input"),
         _ => None,
     }
 }
 
 const CONTRIBUTION: &str = "contribution";
 const CONVERSATION: &str = "conversation";
-const IN_CONVERSATION: &str = "in-conversation";
+pub(crate) const IN_CONVERSATION: &str = "in-conversation";
 const REPLIES_TO: &str = "replies-to";
 const ABOUT_TOPIC: &str = "about-topic";
 const TOPIC_OF: &str = "topic-of";
 /// The relation carrying the superseding role in every Brain this reads (`guard.rs` holds it too).
-const SUPERSEDES: &str = "supersedes";
+pub(crate) const SUPERSEDES: &str = "supersedes";
 pub(crate) const EXPECTATION: &str = "expectation-recorded";
 const DISCOVERED: &str = "work-discovered";
 const FOLLOW_UP_ATTACHED: &str = "follow-up-attached";
@@ -99,6 +102,9 @@ const OWNER: &str = "SELECT id FROM entry WHERE def_name = 'participant' AND fam
 const SEQ_OF: &str = "SELECT seq FROM operational WHERE id = ?1";
 
 pub const STATEMENTS: [&str; 4] = [DEFINITION, LINKS_FROM, OWNER, SEQ_OF];
+
+/// `request_input`'s own (`inputs.rs`).
+pub const INPUT_STATEMENTS: [&str; 1] = crate::inputs::STATEMENTS;
 
 // -- the job's world -----------------------------------------------------------------------------
 
@@ -130,7 +136,7 @@ pub(crate) fn definition(rec: &mut Rec<'_, '_>, name: &str) -> R<Option<(i64, Py
     Ok(got)
 }
 
-fn links_from(rec: &mut Rec<'_, '_>, from: &str, relation: &str) -> R<Vec<(String, String)>> {
+pub(crate) fn links_from(rec: &mut Rec<'_, '_>, from: &str, relation: &str) -> R<Vec<(String, String)>> {
     let mut out = Vec::new();
     rec.tx.query(
         LINKS_FROM,
@@ -1024,6 +1030,7 @@ fn run(rec: &mut Rec<'_, '_>, op: &str, grant: &Grant, args: &Py, world: &mut Wo
         "contribute" => crate::contribute::contribute(rec, grant, args, world),
         "record_request" => crate::session_work::record_request(rec, grant, args, world),
         "take_up" => crate::session_work::take_up(rec, grant, args, world),
+        "request_input" => crate::inputs::request_input(rec, grant, args, world),
         _ => fwd("not a Turn op this answers"),
     }
 }

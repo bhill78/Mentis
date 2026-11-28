@@ -369,6 +369,23 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&cli, op, json!({"expectation": "opr-ffffffffffff", "under": s("s_req"), "op_key": "u33"}));
     step(&cli, op, json!({"under": s("s_req"), "op_key": "u34"}));
     step(&bare, op, json!({"expectation": s("t_ask"), "under": s("s_other")}));
+
+    // `request_input`: the carried work waits on a block's set, named or found from its post;
+    // refused for somebody's own set, what isn't a set or a post, and no carried request.
+    let op = "request_input";
+    let unrestricted = grant(&s("coach"), "E-free", Some(&s("free")), &c1);
+    let cutover = json!({"set": s("cutover"), "op_key": "w1"});
+    step(&plain, op, cutover.clone());
+    step(&plain, op, cutover);
+    step(&deep, op, json!({"post": s("block_post"), "block": " cutover ", "part": null,
+                            "because": "the window only you know", "op_key": "w2"}));
+    step(&unrestricted, op, json!({"set": s("each"), "op_key": "w3"}));
+    step(&unrestricted, op, json!({"set": s("plain"), "op_key": "w4"}));
+    step(&unrestricted, op, json!({"post": s("block_post"), "op_key": "w5"}));
+    step(&unrestricted, op, json!({"post": "ent-ffffffffffff", "block": "x", "op_key": "w6"}));
+    step(&none, op, json!({"set": s("cutover"), "op_key": "w7"}));
+    step(&unrestricted, op, json!({"set": s("cutover"), "under": "opr-x", "op_key": "w8"}));
+    step(&widened, op, json!({"set": s("cutover")}));
     out
 }
 
@@ -577,7 +594,11 @@ fn the_rust_door_writes_turns_as_python_s_door_does() {
             steps[i]["op"],
             steps[i]["args"]["op_key"],
             p["body"]["error"].as_str().map_or(
-                format!("{} {}", p["status"], p["body"].get("workflow").unwrap_or(&Value::Null)),
+                format!(
+                    "{} {}",
+                    p["status"],
+                    p["body"].get("workflow").or(p["body"].get("ready_now")).unwrap_or(&Value::Null)
+                ),
                 |e| e.chars().take(90).collect()
             )
         );
@@ -829,6 +850,22 @@ fn concurrent_take_ups_of_one_key_are_recorded_once() {
 }
 
 #[test]
+fn concurrent_waits_of_one_key_are_recorded_once() {
+    sixteen_at_once(
+        "concurrent-input",
+        |ids| {
+            let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+            (
+                grant(&s("coach"), "E-wait", Some(&s("plain")), &s("c1")),
+                json!({"set": ids["cutover"], "op_key": "same"}),
+            )
+        },
+        "request_input",
+        "input-requested",
+    );
+}
+
+#[test]
 fn what_rust_forwards_it_leaves_unwritten() {
     let (base, ids) = seeded("forward");
     let s = |k: &str| ids[k].as_str().unwrap().to_owned();
@@ -939,8 +976,21 @@ fn what_rust_forwards_it_leaves_unwritten() {
     ] {
         cases.push((cli.clone(), args));
     }
+    // `request_input`: a set to open, a wait the request already holds, a part spelled as text, a
+    // `because` that isn't text.
+    let selfish = grant(&s("coach"), "E-self", Some(&s("selfish")), &c1);
+    for (g, args) in [
+        (plain.clone(), json!({"post": s("block_post"), "block": "later", "op_key": "l1"})),
+        (selfish, json!({"set": s("cutover"), "op_key": "l2"})),
+        (plain.clone(), json!({"post": s("block_post"), "block": "cutover", "part": "0", "op_key": "l3"})),
+        (plain.clone(), json!({"set": s("cutover"), "because": 7, "op_key": "l4"})),
+    ] {
+        cases.push((g, args));
+    }
     let op_of = |args: &Value| {
-        if args.get("expectation").is_some() {
+        if args.get("set").is_some() || args.get("block").is_some() {
+            "request_input"
+        } else if args.get("expectation").is_some() {
             "take_up"
         } else if args.get("conversation").is_some() {
             "record_request"

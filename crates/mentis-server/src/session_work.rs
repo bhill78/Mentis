@@ -483,6 +483,9 @@ pub(crate) fn session_carries(rec: &mut Rec<'_, '_>, expectation: &str, actor: &
     granted(rec, expectation, actor)
 }
 
+/// A carried request and its Conversation.
+pub(crate) type Carried = (String, Option<String>);
+
 /// `_operation`'s `under` for a session op that takes it: the carried request and its
 /// Conversation, or the ownership refusal.
 pub(crate) fn carried(
@@ -490,7 +493,7 @@ pub(crate) fn carried(
     args: &Py,
     op: &str,
     actor: &str,
-) -> R<Result<Option<(String, Option<String>)>, Answer>> {
+) -> R<Result<Option<Carried>, Answer>> {
     let under = text_arg(args, "under")?;
     if under.is_empty() {
         return Ok(Ok(None));

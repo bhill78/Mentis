@@ -23,7 +23,7 @@ Branch `rust-m3-agent-door` (on `rust-m2-writer`). Frequencies are `observed` ca
 |---|---|---|---|
 | Leases | `claim_resource` (618), `release_resource` (233), `resources` (105) | **in Rust** behind `MENTIS_RUST_WRITES=leases` (`leases.rs`, parity in `tests/leases.rs`); forwarded for a session's lease in view, a path Windows resolves elsewhere, or words it can't spell | Python handler removed once TEST runs it |
 | Artifacts | `read_artifact` (352), `return_artifact` (321) | **in Rust** behind `MENTIS_RUST_WRITES=artifacts` (`artifacts.rs`, parity in `tests/artifacts.rs`); forwarded for a Magnet, session or Quick Ask grant, an acquired admission, an asking Turn with an object reference, a request that waits on other work, a mirror push without `delivered`, an attachment no longer on its first Turn, a decision-form question, base64 Python reads its own way, a corrupt held blob | Python handler removed once TEST runs it |
-| Conversation writes | `record_discovered_work` (285: **in Rust** behind `MENTIS_RUST_WRITES=discovered_work`; forwarded for `regarding`, a Conversation in Trash or a later version of one, a Topic of the request in another Conversation, a session or Magnet grant, a value `str()` would spell, a check only Python words), `record_material` (95), `respond` (52: **in Rust** behind `MENTIS_RUST_WRITES=respond` for a reply claiming nothing; see below), `record_verdict` (43), `summon_participant` (21), `request_decision` (15: **in Rust** behind `MENTIS_RUST_WRITES=decisions` for a form on no post yet; see below), `answer`, `request_input`, `timer`, `anchor`, `react`, `propose_*`, `request_adoption`, `challenge`, `withdraw_challenge`, `change_workflow`, `open_topic`, `open_conversation` | post-time render check, Conversation write guard and memos are Python; blockers below | end of M3 (simple acts), M5 (posting, governance) |
+| Conversation writes | `record_discovered_work` (285: **in Rust** behind `MENTIS_RUST_WRITES=discovered_work`; forwarded for `regarding`, a Conversation in Trash or a later version of one, a Topic of the request in another Conversation, a session or Magnet grant, a value `str()` would spell, a check only Python words), `record_material` (95), `respond` (52: **in Rust** behind `MENTIS_RUST_WRITES=respond` for a reply claiming nothing; see below), `record_verdict` (43), `summon_participant` (21), `request_decision` (15: **in Rust** behind `MENTIS_RUST_WRITES=decisions` for a form on no post yet; see below), `answer`, `request_input` (**in Rust** behind `MENTIS_RUST_WRITES=request_input`; see below), `timer`, `anchor`, `react`, `propose_*`, `request_adoption`, `challenge`, `withdraw_challenge`, `change_workflow`, `open_topic`, `open_conversation` | post-time render check, Conversation write guard and memos are Python; blockers below | end of M3 (simple acts), M5 (posting, governance) |
 | Work reads | `orient` (222), `work_overview` (55) | read CurrentWork and live run state, which Python holds | M4 (projections maintained on write) |
 | Composition and retrieval | `brief` (11), `recall` (11) | composition, condensation, ContextCache are Python | M5 |
 | Dispatch and coordination | `delegate` (158), `await_work` (19), `attach_follow_up` (5), `arm_detached` (2), `deep_dive`, `resume_intake`, `workspace_objects` | dispatch to MARS, reassessment, evidence | M4 |
@@ -210,7 +210,24 @@ answered with its generation and `workflows_of(governed_named(picked))` (a refer
   request, no `under`, not carried); 16 concurrent sends of one key assign once; 2 forwards write
   nothing. `door_query_plans.rs`: 60 of 60.
 
-**Remaining, in order:** `request_input`, `record_outcome` (each
+**`request_input`, built** behind `MENTIS_RUST_WRITES=request_input` (`inputs.rs`), for a
+dispatched run (a session holds no wait: `permitted` gives it none): the set named, or the shared
+set of the named block already open on the post (`open_set`'s find), checked in the Conversation
+this run may act in (`_where`); the `kind="input"` expectation of the owner (or the requester),
+`ready_before` from the set's marked-ready entries (`_members`' order), `input-requested`, and
+`ready_now` from the set's heads and its last marked-ready (`state`'s `ready`).
+- *Refused in Python's words:* no carried request, `under`, not a response set, no block named, a
+  post in no Conversation, somebody else's own set, a Conversation that isn't one.
+- *Forwarded with nothing written (transitional):* a set to open (`open_set` checks the block's
+  rules with the render engine: next), an earlier wait of the request on the same set (whether it
+  is answered is `expectation_state`'s `_input_given`: next), a post with versions or a deletion on
+  its line (`post_root`, `inert_refusal`), another Conversation opened under the request (Python
+  words the place refusal in its own sentence), a `part` that isn't a plain whole number, a
+  `because` that isn't text, a set whose block part `state` can't read after the commit.
+- Parity in `tests/turns.rs` (121 steps): 3 served (with `ready_now`), a replay, 6 refusals; 16
+  concurrent sends of one key wait once; 4 forwards write nothing. `door_query_plans.rs`: 61 of 61.
+
+**Remaining, in order:** `record_outcome`, then `request_input`'s set opening and earlier-wait reads (each
 added to `turns::SESSION_SERVED` once ported; `record_outcome`'s learning hook stays forwarded,
 and anything that starts a dispatch until M4), `contribute`'s `finding`/`problem` (M5). After
 those, the claim path

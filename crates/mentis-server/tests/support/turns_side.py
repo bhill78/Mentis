@@ -212,6 +212,22 @@ def seed(root):
     t_governed = found(session, s_req, "a governed finding",
                        detail={"governed": [workflow, persona, "ent-ffffffffffff"]})
     t_deeper = found(session, t_free, "a finding under the first")
+    # Blocks awaiting input (`request_input`): a shared set answered and marked ready, one each
+    # set held by @Coach, a block with no set yet, and a wait the selfish request already holds.
+    from mentis.conversation import responses
+    block_post = cv.say(c1, coach, [text(
+        "Fill in the cut-over window.\n\n```form version=1 name=cutover\n"
+        "when: text \"When may it start?\" required\n```\n\n"
+        "```form version=1 name=rollback\n"
+        "how: text \"How is it rolled back?\" required\n```\n\n"
+        "```form version=1 name=later\n"
+        "why: text \"Why?\" required\n```")], addressed_to=[owner])
+    cutover = responses.open_set(cv, block_post, block="cutover", by=coach)["set"]
+    each = responses.open_set(cv, block_post, block="rollback", mode="each", by=coach)["set"]
+    responses.answer(cv, cutover, field="when", value="tonight", by=owner)
+    responses.mark_ready(cv, cutover, by=owner)
+    cv.expect(block_post, of=owner, kind="input", by=coach, caused_by=selfish,
+              detail={"response_set": cutover, "block": "cutover", "part": 0, "ready_before": []})
     cv.record_act(actor=owner, act="session-coordination-granted", conversation=c1,
                   caused_by=plain, about=[plain, session], because="carry it",
                   detail={"participant": session, "request": plain,
@@ -229,7 +245,8 @@ def seed(root):
         "t_dismissed": t_dismissed, "t_awaiting": t_awaiting, "t_deferred": t_deferred,
         "t_withdrawn": t_withdrawn, "t_pursued": t_pursued, "t_carried": t_carried,
         "t_parked": t_parked, "t_elsewhere": t_elsewhere, "t_governed": t_governed,
-        "t_deeper": t_deeper}, default=str))
+        "t_deeper": t_deeper, "block_post": block_post, "cutover": cutover, "each": each},
+        default=str))
 
 
 def door(surface, corpus, op, args, grant):

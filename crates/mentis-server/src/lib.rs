@@ -4,6 +4,7 @@
 pub mod artifacts;
 mod contribute;
 mod decisions;
+mod inputs;
 pub mod front;
 pub mod handlers;
 pub mod launch;
