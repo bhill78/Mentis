@@ -1962,72 +1962,75 @@ def _redact_call(call):
     return redact_call(call)
 
 
-class ServerDraining(RuntimeError):
-    """A run was asked for while this server drains for a deployment
-    (`mentis.web.drain`). Refused before anything started; the work stays open."""
+def _necessary_while_draining(st, kw) -> tuple[tuple, bool]:
+    """What would make this dispatch NECESSARY CHILD WORK while the server
+    drains (`mentis.web.drain`): (the requests whose being carried by an
+    admitted dispatch now makes it necessary, whether it is a resumption).
 
+    - its own request: a restart of work an admitted dispatch carries;
+    - when its request was recorded by somebody other than the owner (an
+      agent's delegation, discovery or request under the work it carries):
+      every request above it, so a child of running work starts;
+    - a resumption of work (`resumed_from`, `resume_dispatch`): the same work
+      continuing because what it waited on ended.
 
-def _refuse_draining(st, met, *, participant=None, conversation=None, turn=None,
-                     expectation=None, runtime=None, model=None, effort=None,
-                     requires=(), **_) -> dict:
-    """Refuse a start while the server drains, in the record and to the caller.
-
-    A `delivery-failed` on the request like every failure before a start
-    (`_failed_before_start`), with `detail.stage` `drain.STAGE`, saying who is
-    draining, since when and why. NOTHING IS RETRIED, QUEUED OR WATCHED, and
-    nothing restarts it later: the request stays open and is continued by
-    addressing it again, as after any failure before a start. Delegation
-    recovery at server start does not read it (`delegation_start`: a child
-    that failed is not one that never started).
-    """
-    from mentis.web import drain as _drain
-    said = (met.get("reason") or "").strip()
-    since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(met["since"]))
-    why = ("no run was started: the server is draining for a deployment"
-           + (f" ({said})" if said else "")
-           + f", since {since}, asked by {met.get('by')}; the work stays open: "
-             "address it again once the server is serving")
-    out = {"ok": False, "why": why, "before_execution_started": True,
-           "draining": {k: v for k, v in met.items() if k != "_drain"}}
-    out["failed_act"] = _failed_before_start(
-        st.cv, participant=participant, conversation=conversation, turn=turn,
-        expectation=expectation, stage=_drain.STAGE, exc=ServerDraining(why),
-        requested={"runtime": runtime, "model": model, "effort": effort,
-                   "requires": list(requires or ())})
-    _drain.note_refused(st, met, act=out["failed_act"], expectation=expectation,
-                        participant=participant)
-    return out
+    The owner's own new request is never a child: it is held, however close
+    to running work it was posted. Read only; asked only while draining."""
+    exp = kw.get("expectation")
+    resumed = bool(kw.get("resumed_from"))
+    if not exp:
+        return (), resumed
+    child_of = [exp]
+    try:
+        from mentis.operational.owner_stop import _owner, line
+        levels = line(st.cv, exp)
+        owner = _owner(st.cv)
+        if levels and not (owner and levels[0].get("actor") == owner):
+            child_of += [lv["id"] for lv in levels[1:]]
+    except Exception:                                     # noqa: BLE001
+        traceback.print_exc()           # unreadable: only its own request counts
+    return tuple(child_of), resumed
 
 
 def dispatch(st, **kw) -> dict:
     """Run one dispatch, then ask whether its ending lets waiting work resume.
 
-    THE ONE PLACE A RUN STARTS, AND SO THE ONE PLACE A DRAINING SERVER REFUSES
+    THE ONE PLACE A RUN STARTS, AND SO THE ONE PLACE A DRAINING SERVER HOLDS
     ONE (`mentis.web.drain`). Asked first, before anything is read or written:
     a dispatch is either admitted -- and counted as held from here until
     everything below has finished, the end-of-run work included -- or it met
-    the drain and starts nothing. The flag and the count share one lock, so
-    "draining, N held" is one answer and no dispatch is outside both.
+    the drain and starts nothing: its start is HELD for the deployment, in the
+    record (`_hold_for_deployment`), and released once (`release_held`). The
+    flag and the count share one lock, so "draining, N held" is one answer and
+    no dispatch is outside both. Necessary child work of an admitted dispatch
+    is admitted while draining (`_necessary_while_draining`).
     """
     from mentis.web import drain as _drain
-    met = _drain.admit(st)
+    child_of, resumed = ((), False)
+    if _drain.draining_now(st):
+        child_of, resumed = _necessary_while_draining(st, kw)
+    expectation = kw.get("expectation")
+    met = _drain.admit(st, expectation=expectation, child_of=child_of,
+                       resumed=resumed)
+    if met is not None:
+        # HELD, NOT ENDED: nothing that follows a run's end runs for it --
+        # no resumption, no reconciliation, no evaluation -- because its work
+        # has not ended; it has not begun.
+        return _hold_for_deployment(st, met, **kw)
     try:
-        return _dispatch_to_its_end(st, met, **kw)
+        return _dispatch_to_its_end(st, None, **kw)
     finally:
-        if met is None:
-            _drain.leave(st)
+        _drain.leave(st, expectation)
 
 
 def _dispatch_to_its_end(st, draining, **kw) -> dict:
-    """`dispatch`, once it has been admitted or has met a drain.
+    """`dispatch`, once it has been admitted (`draining` is None).
 
     The check runs however the run ended -- a result, a failure, a refusal
     before anything started, or an exception -- because each of those ends the
     wait on this child, and none of them says the child's work was adequate.
     """
     try:
-        if draining:
-            return _refuse_draining(st, draining, **kw)
         return _dispatch(st, **kw)
     finally:
         began = getattr(_here, "started", None)
@@ -4642,7 +4645,11 @@ def delegation_start(cv, delegation) -> dict:
             "started": [a for a in acts if a["act"] in (STARTED, FAILED)],
             "resolved": [a for a in acts
                          if a["act"] == DELEGATION_NOT_RECOVERED],
-            "attempts": [a for a in acts if a["act"] == DELEGATION_RECOVERED]}
+            "attempts": [a for a in acts if a["act"] == DELEGATION_RECOVERED],
+            # HELD FOR A DEPLOYMENT: its dispatch reached a draining server
+            # and is the hold's to release (`release_held`), never a second
+            # start by recovery
+            "held": [a for a in acts if a["act"] == DISPATCH_HELD]}
 
 
 def pending_delegations(cv, *, now: float | None = None,
@@ -4656,7 +4663,7 @@ def pending_delegations(cv, *, now: float | None = None,
         if not d.get("about"):
             continue
         s = delegation_start(cv, d)
-        if s["started"] or s["resolved"]:
+        if s["started"] or s["resolved"] or s["held"]:
             continue
         out.append({"delegation": d, **s})
     out.sort(key=lambda p: p["delegation"]["at"])
@@ -4852,3 +4859,282 @@ def _terminated_by(cv, instance, outcome) -> dict | None:
             own_calls=outcome.tool_calls or ())
     except Exception:                                     # noqa: BLE001
         return None
+
+
+# -- GRACEFUL DRAINING: a start held for a deployment, and its release -----------------
+#
+# Owner, 2026-11-28: "Allow existing work and necessary child work to finish,
+# hold new unrelated dispatches durably, deploy, and resume. Users should
+# remain able to submit requests." `mentis.web.drain` decides which dispatch
+# is held; this records the hold and releases it, once.
+
+#: The act a draining server writes instead of starting a run: on the request
+#: (`caused_by`), with the dispatch it would have made (`detail.dispatch`) and
+#: the drain it met. The request stays owed and is shown "held for a
+#: deployment" (`operational.work`).
+DISPATCH_HELD = "dispatch-held"
+#: The release's claim: written in the transaction that checks nothing has
+#: started, released or ended the hold in this process, so of two passes one
+#: writes it; then the held dispatch is made.
+DISPATCH_RELEASED = "dispatch-released"
+#: A release that will NOT start a held dispatch, with why (`detail.reason`):
+#: the hold is ended, and no later pass asks about it again.
+DISPATCH_HOLD_ENDED = "dispatch-hold-ended"
+#: THE BOUND, as delegation recovery's (AGENTS.md "Background work"). What
+#: starts a pass: a drain ending in this process (cleared, or past its bound;
+#: `drain._release_after`, in the call that saw it end) or a server starting to
+#: serve the Brain, before it serves a request (`web.serve`). It reads holds
+#: recorded in the HOLD_WINDOW_S before it; it starts at most
+#: HOLD_RELEASE_LIMIT per pass (the rest are ended, "limit", and stay owed);
+#: one hold is claimed at most once per server process and at most
+#: HOLD_RELEASE_ATTEMPTS times over all. No timer, thread or poll.
+HOLD_WINDOW_S = 24 * 3600
+HOLD_RELEASE_LIMIT = 50
+HOLD_RELEASE_ATTEMPTS = 2
+#: Which server process claimed a release (`detail.process`): one process
+#: claims a hold once, however many passes it runs.
+_PROCESS = f"{os.getpid()}-{int(time.time() * 1000)}"
+#: One pass at a time in this process.
+_RELEASE_LOCK = threading.RLock()
+
+#: Why a pass did not start one, in the words the work state shows.
+NOT_RELEASED_WORDS = {
+    "withdrawn": "the request was withdrawn",
+    "met": "the request is already recorded met",
+    "owner-stopped-work": "the owner stopped this work",
+    "started": "a run of it was started since it was held",
+    "superseded": "a later hold of the same request replaces it",
+    "attempts": f"it was released {HOLD_RELEASE_ATTEMPTS} times and no run "
+                f"was recorded starting",
+    "limit": f"more than {HOLD_RELEASE_LIMIT} starts were held at once",
+    "unreadable": "what it would have started could not be read",
+}
+
+
+def _held_dispatch(kw: dict) -> dict:
+    """The dispatch keywords as the record can keep them: what `dispatch`
+    is called with again on release. When it was asked for is not kept (the
+    release is a new ask); a value JSON cannot hold is left to its default."""
+    import json as _json
+    out = {}
+    for k, v in kw.items():
+        if k == "triggered_at" or v is Ellipsis:
+            continue
+        if isinstance(v, tuple):
+            v = list(v)
+        try:
+            _json.dumps(v)
+        except (TypeError, ValueError):
+            continue
+        out[k] = v
+    return out
+
+
+def _hold_for_deployment(st, met, **kw) -> dict:
+    """HOLD a start while the server drains, in the record and to the caller.
+
+    A `dispatch-held` on the request, saying who is draining, since when and
+    why, with the dispatch it would have made. Nothing starts and nothing is
+    dropped: the request stays owed, shown "held for a deployment", and the
+    hold is released once -- on this server when the drain ends without a
+    restart, or at the next server's start (`release_held`)."""
+    from mentis.web import drain as _drain
+    expectation = kw.get("expectation")
+    participant = kw.get("participant")
+    said = (met.get("reason") or "").strip()
+    since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(met["since"]))
+    why = ("held for a deployment: the server is draining"
+           + (f" ({said})" if said else "")
+           + f", since {since}, asked by {met.get('by')}. The request is "
+             "recorded; it starts once the deployment is done, or on this "
+             "server if the deployment does not happen")
+    draining = {k: v for k, v in met.items() if k != "_drain"}
+    out = {"ok": False, "held": True, "why": why, "before_execution_started": True,
+           "draining": draining}
+    out["held_act"] = st.cv.record_act(
+        actor="mentis", act=DISPATCH_HELD, conversation=kw.get("conversation"),
+        turn=kw.get("turn"), caused_by=expectation,
+        about=[expectation] if expectation else [], because=why,
+        detail={"stage": _drain.STAGE, "participant": participant,
+                "drain": {k: draining.get(k) for k in ("since", "by", "reason", "phase")},
+                "dispatch": _held_dispatch(kw)})
+    _drain.note_refused(st, met, act=out["held_act"], expectation=expectation,
+                        participant=participant, held=True)
+    return out
+
+
+def hold_standing(cv, hold) -> dict:
+    """What the record says of one hold since it was written: `started` (a run
+    of its request recorded starting or failing), `released` (the claims of
+    it), `ended` (a pass ended it), `newer` (a later hold of the same request).
+    """
+    exp = (hold.get("about") or [None])[0]
+    since = hold.get("at") or 0
+    acts = [a for a in cv.history(caused_by=exp)
+            if a.get("at") is not None and a["at"] >= since
+            and a["id"] != hold["id"]] if exp else []
+    about = [a for a in cv._c.operational(about=hold["id"])
+             if hold["id"] in (a.get("about") or ())]
+    return {"expectation": exp,
+            "started": [a for a in acts if a["act"] in (STARTED, FAILED)],
+            "released": [a for a in about if a["act"] == DISPATCH_RELEASED],
+            "ended": [a for a in about if a["act"] == DISPATCH_HOLD_ENDED],
+            "newer": [a for a in acts if a["act"] == DISPATCH_HELD]}
+
+
+def held_now(own) -> dict | None:
+    """The hold a request is in now, from its own acts (`own`), or None: the
+    newest `dispatch-held` with no run started or failed since, and not
+    ended. `released` is the newest claim of it, when one was written and no
+    run is recorded yet. Read by the work state."""
+    holds = [a for a in own if a["act"] == DISPATCH_HELD]
+    if not holds:
+        return None
+    hold = max(holds, key=lambda a: (a.get("at") or 0))
+    after = [a for a in own if a.get("at") is not None
+             and a["at"] >= (hold.get("at") or 0) and a["id"] != hold["id"]]
+    if any(a["act"] in (STARTED, FAILED) for a in after):
+        return None
+    mine = [a for a in after if hold["id"] in (a.get("about") or ())]
+    if any(a["act"] == DISPATCH_HOLD_ENDED for a in mine):
+        return None
+    claims = [a for a in mine if a["act"] == DISPATCH_RELEASED]
+    return {"hold": hold, "released": max(claims, key=lambda a: a.get("at") or 0)
+            if claims else None}
+
+
+def pending_holds(cv, *, now: float | None = None,
+                  window_s: float = HOLD_WINDOW_S) -> list[dict]:
+    """Holds recorded in the window that no pass has ended, oldest first, each
+    with `hold_standing`. Read only."""
+    now = time.time() if now is None else now
+    out = []
+    for h in cv._c.operational(act=DISPATCH_HELD, since=now - window_s):
+        s = hold_standing(cv, h)
+        if s["ended"]:
+            continue
+        out.append({"hold": h, **s})
+    out.sort(key=lambda p: p["hold"]["at"])
+    return out
+
+
+def _why_not_release(cv, p) -> str | None:
+    """Why this hold must not be started now, or None. Each is a boundary the
+    owner or the record already holds; none is new."""
+    exp = p["expectation"]
+    if p["started"]:
+        return "started"
+    if p["newer"]:
+        return "superseded"
+    if not isinstance((p["hold"].get("detail") or {}).get("dispatch"), dict):
+        return "unreadable"
+    if exp:
+        if withdrawal_of(cv, exp):
+            return "withdrawn"
+        from mentis.operational.owner_stop import parked_over as _parked_over
+        if _parked_over(cv, exp):
+            return "owner-stopped-work"
+        try:
+            if cv.expectation_state(exp).get("satisfied_by"):
+                return "met"
+        except ValueError:
+            return "unreadable"
+    if len(p["released"]) >= HOLD_RELEASE_ATTEMPTS:
+        return "attempts"
+    return None
+
+
+def _end_hold(cv, hold, exp, reason, pass_id, why) -> str | None:
+    """Record that this pass will not start it -- if, in this transaction, no
+    pass has ended it."""
+    with cv._c.atomic():
+        if hold_standing(cv, hold)["ended"]:
+            return None
+        return cv.record_act(
+            actor="mentis", act=DISPATCH_HOLD_ENDED,
+            conversation=hold.get("conversation"), turn=hold.get("turn"),
+            caused_by=exp or hold["id"], about=[x for x in (exp, hold["id"]) if x],
+            because=("held for a deployment and not started when it was "
+                     "released: " + NOT_RELEASED_WORDS[reason]
+                     + ("" if reason in ("started", "superseded")
+                        else "; continuing it is somebody's act")),
+            detail={"hold": hold["id"], "reason": reason, "pass": pass_id,
+                    "why": why})
+
+
+def _claim_hold(cv, hold, exp, pass_id, why) -> str | None:
+    """The release's claim: written only if, in this transaction, nothing has
+    started or ended the hold, this process has not claimed it, and fewer
+    than HOLD_RELEASE_ATTEMPTS claims exist."""
+    with cv._c.atomic():
+        s = hold_standing(cv, hold)
+        if s["started"] or s["ended"] or s["newer"] \
+                or len(s["released"]) >= HOLD_RELEASE_ATTEMPTS \
+                or any((c.get("detail") or {}).get("process") == _PROCESS
+                       for c in s["released"]):
+            return None
+        return cv.record_act(
+            actor="mentis", act=DISPATCH_RELEASED,
+            conversation=hold.get("conversation"), turn=hold.get("turn"),
+            caused_by=exp or hold["id"], about=[x for x in (exp, hold["id"]) if x],
+            because=f"held for a deployment; started now, as it was asked ({why})",
+            detail={"hold": hold["id"], "attempt": len(s["released"]) + 1,
+                    "pass": pass_id, "process": _PROCESS, "why": why})
+
+
+def release_held(st, *, start=None, now: float | None = None,
+                 window_s: float = HOLD_WINDOW_S,
+                 limit: int = HOLD_RELEASE_LIMIT, why: str = "") -> dict:
+    """ONE PASS: start once, as it was asked, each start held for a
+    deployment that nothing has started or ended; end, with why, each it must
+    not start. Returns what it did.
+
+    WHAT IT NEVER DOES. Create work: it makes only the recorded dispatch of
+    a recorded request. Start what has a run since it was held, or what this
+    process already released. Override the owner: a withdrawal, a met
+    request or the owner's Stop of the work ends the hold instead, recorded.
+
+    WHO CALLS IT: a drain ending in this process (`drain._release_after`), and
+    a server starting to serve the Brain, once, before it serves a request
+    (`web.serve`). `start` has `dispatch_soon`'s shape (st, **kw); the
+    released dispatch goes through `dispatch` like any other, so a server
+    draining again holds it again."""
+    cv = st.cv
+    if start is None:
+        import mentis.web as web
+        start = web.dispatch_soon
+    now = time.time() if now is None else now
+    pass_id = f"release-{int(now * 1000)}"
+    done = {"released": [], "not_released": [], "pass": pass_id}
+    with _RELEASE_LOCK:
+        started = 0
+        for p in pending_holds(cv, now=now, window_s=window_s):
+            hold, exp = p["hold"], p["expectation"]
+            try:
+                reason = _why_not_release(cv, p)
+                if reason is None and started >= limit:
+                    reason = "limit"
+                if reason:
+                    act = _end_hold(cv, hold, exp, reason, pass_id, why)
+                    if act:
+                        done["not_released"].append(
+                            {"hold": hold["id"], "expectation": exp,
+                             "reason": reason, "act": act})
+                    continue
+                claim = _claim_hold(cv, hold, exp, pass_id, why)
+                if not claim:
+                    continue
+                started += 1
+                kw = dict(hold["detail"]["dispatch"])
+                if isinstance(kw.get("requires"), list):
+                    kw["requires"] = tuple(kw["requires"])
+                kw["because"] = ((kw["because"] + "; ") if kw.get("because") else "") \
+                    + f"released by {claim}: held for a deployment in {hold['id']}"
+                done["released"].append({"hold": hold["id"], "expectation": exp,
+                                         "act": claim})
+                start(st, **kw)
+            except Exception:                             # noqa: BLE001
+                # ONE HOLD THAT CANNOT BE READ never keeps the server from
+                # serving, nor the others from being asked.
+                traceback.print_exc()
+    return done

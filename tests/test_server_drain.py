@@ -5,13 +5,16 @@ before anything is written; `POST /api/server/drain` (the owner's) sets and clea
 answers with the flag and the dispatches held, read in the same moment.
 
 What is tested: the invariant under a race of starts against the drain request; that a
-start refused while draining writes no `execution-started`, is recorded as a failure before
-start with the reason, and leaves the work open; that runs already going finish; that
-delegation recovery is exactly what it was (a delegation refused this way is NOT restarted);
-that a resumption, a consent restart and a continuation each meet the drain and do not loop;
-the stopping phase and its bound; that durations are measured on the monotonic clock; that
-a drain has an identity and only a call naming it changes it; the owner's authentication;
-the bound that ends a drain by itself, with no thread; and what the reads report.
+start not admitted while draining writes no `execution-started`, is HELD for the deployment
+in the record with the reason (graceful draining, owner 2026-11-28), leaves the work open
+and is released once when the drain ends; that runs already going finish; that a resumption
+is necessary child work and starts while draining; that a delegation held this way is
+released by the hold and not by delegation recovery; that a consent restart and a
+continuation are held and do not loop; the stopping phase and its bound; that durations are
+measured on the monotonic clock; that a drain has an identity and only a call naming it
+changes it; the owner's authentication; the bound that ends a drain by itself, with no
+thread; and what the reads report. The graceful-draining cases (children, holds, release
+after a restart, the owner's Stop) are in tests/test_graceful_drain.py.
 """
 from __future__ import annotations
 
@@ -39,8 +42,8 @@ def _starts(cv, exp):
     return [a for a in cv.history(caused_by=exp) if a["act"] == "execution-started"]
 
 
-def _refusals(cv, exp):
-    return [a for a in cv.history(caused_by=exp) if a["act"] == "delivery-failed"
+def _holds(cv, exp):
+    return [a for a in cv.history(caused_by=exp) if a["act"] == D.DISPATCH_HELD
             and (a.get("detail") or {}).get("stage") == drain.STAGE]
 
 
@@ -269,12 +272,12 @@ def test_no_start_passes_a_drain_and_none_admitted_is_missed_by_its_count(monkey
             gate.wait(10)
             return {"ok": True}
 
-        def fake_refusal(cv, *, stage, requested, **kw):
+        def fake_hold(st_, met, **kw):
             with lock:
-                refused.append(stage)
-            return "failed-act"
+                refused.append(met["phase"])
+            return {"ok": False, "held": True, "before_execution_started": True}
         monkeypatch.setattr(D, "_dispatch", fake_dispatch)
-        monkeypatch.setattr(D, "_failed_before_start", fake_refusal)
+        monkeypatch.setattr(D, "_hold_for_deployment", fake_hold)
         line_up = threading.Barrier(starters + 1)
         results = [None] * starters
 
@@ -299,7 +302,7 @@ def test_no_start_passes_a_drain_and_none_admitted_is_missed_by_its_count(monkey
             assert len(inside) == held, (n, "inside the start path", len(inside), "held", held)
             assert len(refused) == starters - held, (n, refused, held)
         assert drain.read(st)["held"] == held
-        # a start arriving later is refused too, however long the drain has stood
+        # a start arriving later is held too, however long the drain has stood
         late = D.dispatch(st, me=99)
         assert late["ok"] is False and late["before_execution_started"] is True
         with lock:
@@ -321,7 +324,7 @@ def test_no_start_passes_a_drain_and_none_admitted_is_missed_by_its_count(monkey
 def test_real_dispatches_racing_a_drain_write_a_start_only_when_they_were_counted(world, rt):
     """The same race through the real dispatch, on a real record: each start that was
     admitted is one `execution-started`; each that met the drain wrote none and is a
-    failure before start. The runs that were going FINISH, with their results."""
+    hold for the deployment. The runs that were going FINISH, with their results."""
     st, cv = world["state"], world["cv"]
     cid = a_conversation(world)
     gate = rt["gates"]["g"] = threading.Event()
@@ -344,9 +347,9 @@ def test_real_dispatches_racing_a_drain_write_a_start_only_when_they_were_counte
     assert 1 <= held <= 6 and answer["draining"]["reason"] == "deploying r2"
     while len(rt["grants"]) + len(results) < 6 and time.time() < deadline:
         time.sleep(0.01)
-    assert len(rt["grants"]) + len(results) == 6, "every start is performing or was refused"
+    assert len(rt["grants"]) + len(results) == 6, "every start is performing or was held"
     started = [exp for exp, _ in asked if _starts(cv, exp)]
-    refused = [exp for exp, _ in asked if _refusals(cv, exp)]
+    refused = [exp for exp, _ in asked if _holds(cv, exp)]
     assert len(started) == held and len(refused) == 6 - held
     assert not set(started) & set(refused)
     assert get(world, "/api/working")["dispatches_held"] == held
@@ -362,15 +365,17 @@ def test_real_dispatches_racing_a_drain_write_a_start_only_when_they_were_counte
                 if a["act"] in ("result-returned", "delivery-failed")] == ["result-returned"]
     for exp in refused:
         assert _starts(cv, exp) == [] and results[exp]["before_execution_started"] is True
+        assert results[exp]["held"] is True
     quiet = post(world, "/api/server/drain", {"on": True, "reason": "deploying r2",
                                               "drain": answer["drain"]})
     assert quiet["held"] == 0 and quiet["draining"]["extended"] == 1
     assert quiet["draining"]["refused"] == 6 - held
 
 
-# -- a start refused while draining ------------------------------------------------------
+# -- a start held while draining -------------------------------------------------------
 
-def test_a_start_while_draining_writes_no_start_says_why_and_the_work_stays_open(world, rt):
+def test_a_start_while_draining_writes_no_start_is_held_and_starts_once_when_cleared(world, rt):
+    from mentis.operational.work import trunk_status
     st, cv = world["state"], world["cv"]
     cid = a_conversation(world)
     exp, kw = _asked(world, cid)
@@ -380,54 +385,70 @@ def test_a_start_while_draining_writes_no_start_says_why_and_the_work_stays_open
     assert answer["held"] == 0 and answer["bound_s"] == drain.BOUND_S
     before = len(cv.history())
     out = D.dispatch(st, **kw)
-    assert out["ok"] is False and out["before_execution_started"] is True
-    assert "draining for a deployment (deploying r2)" in out["why"]
-    assert "the work stays open" in out["why"]
-    # NO START, and exactly one act: the failure before start, on the request
+    assert out["ok"] is False and out["held"] is True
+    assert out["before_execution_started"] is True
+    assert "held for a deployment: the server is draining (deploying r2)" in out["why"]
+    # NO START, and exactly one act: the hold, on the request, with what it would start
     assert _starts(cv, exp) == [] and rt["grants"] == []
     assert len(cv.history()) == before + 1
-    (failed,) = _refusals(cv, exp)
-    assert failed["id"] == out["failed_act"]
-    assert failed["detail"]["before_execution_started"] is True
-    assert failed["because"].startswith("ServerDraining: no run was started")
-    # THE WORK IS OPEN: not met, not withdrawn, still its carrier's
+    (held,) = _holds(cv, exp)
+    assert held["id"] == out["held_act"] and held["actor"] == "mentis"
+    assert held["detail"]["dispatch"]["expectation"] == exp
+    assert held["detail"]["drain"]["reason"] == "deploying r2"
+    # THE WORK IS OPEN: not met, not withdrawn, still its carrier's -- and SHOWN AS HELD
     state = cv.expectation_state(exp)
     assert not state.get("satisfied_by") and not state.get("withdrawn")
     assert cv.assigned_carrier(exp)["carrier"] == kw["participant"]
     assert D.withdrawal_of(cv, exp) is None
-    # OBSERVABLE: both reads say it, with what it refused
+    shown = trunk_status(cv, exp)["state"]
+    assert shown["value"] == "owed" and shown["label"] == "Held for a deployment"
+    assert shown["held_for_deployment"]["hold"] == held["id"]
+    # OBSERVABLE: both reads say it, with what it held
     for path in ("/api/working", "/api/server"):
         seen = get(world, path)["draining"]
         assert seen["reason"] == "deploying r2" and seen["refused"] == 1
+        assert seen["holds"] is True
         assert seen["by"] and seen["expires_at"] == seen["since"] + drain.BOUND_S
         assert seen["phase"] == "draining" and 0 < seen["lasts_s"] <= drain.BOUND_S
         assert "id" not in seen and answer["drain"] not in json.dumps(seen)
-        assert seen["refused_starts"] == [{"act": failed["id"], "expectation": exp,
-                                          "participant": kw["participant"]}]
+        assert seen["refused_starts"] == [{"act": held["id"], "expectation": exp,
+                                          "participant": kw["participant"], "held": True}]
     assert get(world, "/api/working")["dispatches_held"] == 0
-    # CLEARED (a cancelled deployment): the same work is addressed again and runs
+    # CLEARED (a deployment that gave up): the held start is released on this server, once
     unnamed = post(world, "/api/server/drain", {"on": False})
     assert unnamed["ok"] is False and unnamed["draining"] is not None, "a clear names its drain"
+    world["sent"].clear()
     cleared = post(world, "/api/server/drain", {"on": False, "drain": answer["drain"]})
     assert cleared["draining"] is None and cleared["was"]["refused"] == 1
+    assert cleared["released"] == {"started": 1, "not_started": 0}
     assert get(world, "/api/working")["draining"] is None
-    again = D.dispatch(st, **kw)
-    assert again["ok"] is True, again
+    (again,) = world["sent"]
+    assert again["expectation"] == exp and again["work"] == kw["work"]
+    assert trunk_status(cv, exp)["state"]["label"] == "Held for a deployment · released, starting"
+    assert D.dispatch(st, **again)["ok"] is True
     assert len(_starts(cv, exp)) == 1 and len(rt["grants"]) == 1
+    assert trunk_status(cv, exp)["state"]["label"] != "Held for a deployment"
+    # ONCE: a later release (the next server's start) finds nothing to start
+    world["sent"].clear()
+    assert D.release_held(st)["released"] == [] and world["sent"] == []
 
 
-def test_an_expired_drain_lets_work_start_again(world, rt):
+def test_an_expired_drain_releases_what_it_held(world, rt):
     st, cv = world["state"], world["cv"]
     cid = a_conversation(world)
     exp, kw = _asked(world, cid)
     threads = threading.active_count()
     post(world, "/api/server/drain", {"on": True, "reason": "a deploy that died",
                                       "seconds": 0.3})
-    assert D.dispatch(st, **kw)["ok"] is False and _starts(cv, exp) == []
+    assert D.dispatch(st, **kw)["held"] is True and _starts(cv, exp) == []
     assert threading.active_count() <= threads + 1, "no timer was started for the bound"
     time.sleep(0.35)
+    world["sent"].clear()
+    # the read that sees the bound passed releases what the drain held, once
     assert get(world, "/api/working")["draining"] is None
-    assert D.dispatch(st, **kw)["ok"] is True
+    (again,) = world["sent"]
+    assert get(world, "/api/working")["draining"] is None and len(world["sent"]) == 1
+    assert D.dispatch(st, **again)["ok"] is True
     assert len(_starts(cv, exp)) == 1
 
 
@@ -460,32 +481,33 @@ def _real(st, **kw):
     return D.dispatch(st, **kw)
 
 
-def test_a_delegation_refused_while_draining_is_not_started_by_recovery(delegated, rt):
-    """RECOVERY'S RULE IS UNCHANGED: it reads delegations with no run of the child started
-    OR FAILED since. A start refused while draining is a failure before start like any
-    other, so the next server start does not start it. The work is open, and continuing it
-    is somebody's act."""
+def test_a_delegation_held_while_draining_is_released_once_and_not_by_recovery(delegated, rt):
+    """A delegation whose delegating work is not being carried by this server is HELD (its
+    parent is not running here, so it is not necessary child work). The hold is the record
+    of it: delegation recovery leaves it to the hold's release, so the next server's start
+    starts it exactly once."""
     st, cv, child = delegated["state"], delegated["cv"], delegated["child"]
     assert [p["child"] for p in pending_delegations(cv)] == [child], "before: never started"
     drain.request(st, on=True, by="owner", reason="deploying r2")
     out = D.dispatch(st, **delegated["door"])
-    assert out["ok"] is False and _starts(cv, child) == []
-    assert len(_refusals(cv, child)) == 1
-    assert pending_delegations(cv) == [], "failed before start: not one recovery reads"
+    assert out["held"] is True and _starts(cv, child) == []
+    assert len(_holds(cv, child)) == 1
+    assert pending_delegations(cv) == [], "held: the hold's to release, not recovery's"
     st.drain = {"draining": None, "admitted": 0}        # the restart: never draining
+    released = D.release_held(st, start=_real)
     done = recover_delegations(st, start=_real)
+    assert [r["expectation"] for r in released["released"]] == [child]
     assert done["recovered"] == [] and done["not_recovered"] == []
-    assert _starts(cv, child) == [] and rt["grants"] == []
+    assert len(_starts(cv, child)) == 1 and len(rt["grants"]) == 1
     assert [a for a in cv.history(caused_by=child)
             if a["act"] in (DELEGATION_RECOVERED, DELEGATION_NOT_RECOVERED)] == []
-    # OPEN, and addressed again it runs
-    state = cv.expectation_state(child)
-    assert not state.get("satisfied_by") and not state.get("withdrawn")
-    assert D.dispatch(st, **delegated["door"])["ok"] is True
+    # and a second start of the server starts nothing more
+    assert D.release_held(st, start=_real)["released"] == []
+    assert recover_delegations(st, start=_real)["recovered"] == []
     assert len(_starts(cv, child)) == 1
 
 
-# -- what the server starts by itself meets the drain too, and does not loop --------------
+# -- what the server starts by itself: child work starts, the rest is held, no loop ------
 
 @pytest.fixture()
 def soon(world, monkeypatch):
@@ -512,10 +534,10 @@ def soon(world, monkeypatch):
     return calls
 
 
-def test_a_resumption_meets_the_drain_and_does_not_loop(world, soon, fake):
+def test_a_resumption_is_necessary_child_work_and_starts_while_draining(world, soon, fake):
     """A child that was running when the drain began finishes; its ending resumes the work
-    it was delegated under, and that resumption is a new start: refused, once. The refusal's
-    own ending asks about resumption again and finds nothing new."""
+    it was delegated under. That resumption is the same work continuing: it STARTS while
+    the server drains (graceful draining), once, and nothing loops."""
     from tests.test_decision_resume_parent import _resumes, _start_held
     from tests.test_delegate_coordinate import _present
     from tests.test_resume_on_return import _delegate
@@ -532,8 +554,8 @@ def test_a_resumption_meets_the_drain_and_does_not_loop(world, soon, fake):
     gate.set()
     t.join(30)
     assert not t.is_alive()
-    # the child finished normally; the parent was resumed in the record, once, and its start
-    # was refused, once
+    # the child finished normally; the parent was resumed in the record, once, and it
+    # started, once, while draining
     assert len(_starts(cv, child["expectation"])) == 1
     assert len(_resumes(cv, parent)) == 1
     assert [k["expectation"] for k in soon] == [parent]
@@ -541,17 +563,19 @@ def test_a_resumption_meets_the_drain_and_does_not_loop(world, soon, fake):
     # tests/respond_grant.py); the drain must start no other
     def started():
         return [a for a in _starts(cv, parent) if not str(a.get("execution")).startswith("coord-")]
-    assert started() == [] and len(_refusals(cv, parent)) == 1
+    assert len(started()) == 1 and _holds(cv, parent) == []
     now = drain.read(st)
-    assert now["held"] == 0 and now["draining"]["refused"] == 1
-    # NOTHING RESTARTS IT: cleared, the server starts nothing by itself
+    assert now["held"] == 0 and now["draining"]["refused"] == 0
+    assert now["draining"]["children_admitted"] == 1
+    # cleared, the server starts nothing more by itself: it held nothing
     assert drain.request(st, on=False, by="owner", force=True)["cleared"] is True
-    assert len(soon) == 1 and started() == []
+    assert len(soon) == 1 and len(started()) == 1
 
 
-def test_a_consent_restart_meets_the_drain_and_is_not_tried_again(world, soon, monkeypatch):
-    """A run halted because its consent was narrowed is restarted once, as a new start. While
-    draining that start is refused; nothing asks again."""
+def test_a_consent_restart_after_its_run_ended_is_held_and_not_tried_again(world, soon, monkeypatch):
+    """A run halted because its consent was narrowed is restarted once, as a new start. Asked
+    once its run is no longer carried here, while draining, that start is held; nothing asks
+    again."""
     from mentis.operational import consent as C
     from mentis.web import compiled_runs
     from tests.test_permission_compiled import _Agents, _tracked_run
@@ -572,14 +596,14 @@ def test_a_consent_restart_meets_the_drain_and_is_not_tried_again(world, soon, m
     assert compiled_runs.restart_if_asked(st, run)
     assert [k["expectation"] for k in soon] == [exp]
     assert len(_starts(cv, exp)) == 1, "only the halted run's own start: no new one"
-    assert len(_refusals(cv, exp)) == 1
+    assert len(_holds(cv, exp)) == 1
     assert compiled_runs.restart_if_asked(st, run) == compiled_runs.HELD
     assert len(soon) == 1 and drain.read(st)["draining"]["refused"] == 1
 
 
-def test_a_continuation_meets_the_drain_and_does_not_loop(world, soon):
+def test_a_continuation_is_held_and_does_not_loop(world, soon):
     """The owner replies in the thread and continues with the carrier: the Turn and its
-    request are recorded, and the start is refused, once."""
+    request are recorded -- the owner can still post -- and the start is held, once."""
     from tests._loop import _answer, _continue
     st, cv = world["state"], world["cv"]
     cid = a_conversation(world)
@@ -590,7 +614,7 @@ def test_a_continuation_meets_the_drain_and_does_not_loop(world, soon):
     out = _continue(world, cid, result, kw["participant"])
     (again,) = out["expectations"]
     assert [k["expectation"] for k in soon] == [again]
-    assert _starts(cv, again) == [] and len(_refusals(cv, again)) == 1
+    assert _starts(cv, again) == [] and len(_holds(cv, again)) == 1
     assert _starts(cv, exp) == [], "and the work it continues was not started either"
     assert drain.read(st)["draining"]["refused"] == 1
 
@@ -666,8 +690,8 @@ def test_stopping_and_a_start_at_the_same_moment_are_one_or_the_other(monkeypatc
             gate.wait(10)
             return {"ok": True}
         monkeypatch.setattr(D, "_dispatch", fake_dispatch)
-        monkeypatch.setattr(D, "_failed_before_start",
-                            lambda cv, **kw: refused.append(1) or "failed-act")
+        monkeypatch.setattr(D, "_hold_for_deployment",
+                            lambda st_, met, **kw: refused.append(1) or {"ok": False})
         line_up = threading.Barrier(5)
 
         def start(i):

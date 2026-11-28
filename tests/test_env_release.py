@@ -478,7 +478,7 @@ def test_readiness_never_runs_the_candidate_against_the_production_brain(tmp_pat
     monkeypatch.setattr(me, "observe", lambda c, name: looks[name])
     assert me.promotion_blockers(cfg, new, looks) == []
     needs = me.promotion_needs(cfg, new)
-    assert any("--interrupt-runs (2 run(s)" in n for n in needs)
+    assert any("--wait-for-runs SECONDS or --interrupt-runs (2 run(s)" in n for n in needs)
     assert any("--migrate" in n and "from schema 2 to 3" in n and "could not open it" in n for n in needs)
     assert ran == []
     db = pathlib.Path(cfg.env("prod")["brain"]) / "corpus.db"

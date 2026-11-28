@@ -722,6 +722,9 @@ def trunk_status(cv, expectation, *, viewer=None, runtime=None, now=None,
     # STOPPED FOR A CONSENT CHANGE (`web.compiled_runs`): its last run was
     # halted because the owner narrowed its consent, and no run started since.
     consent_stopped = consent_stopped_run(cv, last_run, last_end)
+    # HELD FOR A DEPLOYMENT, and not started since (graceful draining)
+    from mentis.web.dispatch import held_now as _held_now
+    held_for_deployment = _held_now(own)
 
     # -- continuations: this work running under another request ------------
     # A CONTINUATION IS THIS WORK RUNNING (`continuations_of`), and while it
@@ -924,6 +927,31 @@ def trunk_status(cv, expectation, *, viewer=None, runtime=None, now=None,
                        "What is running could not be asked: "
                        + str(runtime.get("why_not"))),
                    label="Started · no end recorded")
+    elif held_for_deployment:
+        # HELD FOR A DEPLOYMENT (`dispatch._hold_for_deployment`): accepted
+        # and recorded while the server drained; owed, never ended, and
+        # started once when the hold is released (`dispatch.release_held`).
+        h = held_for_deployment
+        drained = (h["hold"].get("detail") or {}).get("drain") or {}
+        state = _f("owed", RECORDED,
+                   "its start was held while the server drained for a "
+                   "deployment"
+                   + (f" ({drained['reason']})" if drained.get("reason") else "")
+                   + ("; the hold was released and no run of it is recorded "
+                      "yet" if h["released"] else
+                      "; it starts once the deployment is done, or on this "
+                      "server if the deployment does not happen"),
+                   label=("Held for a deployment · released, starting"
+                          if h["released"] else "Held for a deployment"),
+                   held_for_deployment={
+                       "hold": h["hold"]["id"], "at": h["hold"].get("at"),
+                       "drain": drained,
+                       "released": h["released"]["id"] if h["released"] else None,
+                       "next": "its run records its start, or a failure"
+                               if h["released"] else
+                               "released once when the drain ends or the next "
+                               "server starts, unless the owner stops, "
+                               "withdraws or meets the work first"})
     elif standing and standing["result"] == "met":
         reason = (standing["reasons"] or ["not yet reconciled"])[0]
         state = _f("claim-pending", RECORDED,
