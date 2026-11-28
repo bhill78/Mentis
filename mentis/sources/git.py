@@ -444,11 +444,18 @@ def _filter() -> str:
 _NO_HOOKS = "mentis-no-hooks"
 
 
-def source_cache() -> str:
-    """Where mirrors are kept: this machine's, never a corpus's."""
-    return os.environ.get("MENTIS_SOURCE_CACHE") or os.path.join(
-        os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"),
-        "Mentis", "Mark-IV", "source-cache")
+def source_cache(corpus=None) -> str:
+    """Where mirrors are kept: this machine's, never a corpus's. `MENTIS_SOURCE_CACHE`, else
+    beside the Brain this instance serves (`<brain>.source-cache`), as its bindings are
+    (`bindings.store_path`): a mirror is released when no binding of THIS instance uses it, so
+    the cache must be the instance's too. Without a corpus: the legacy per-user location."""
+    env = os.environ.get("MENTIS_SOURCE_CACHE")
+    if env:
+        return env
+    if corpus is not None:
+        return bindings._brain_root(corpus).rstrip("\\/") + ".source-cache"
+    return os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"),
+                        "Mentis", "Mark-IV", "source-cache")
 
 
 _URL = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*)://([^/]*)(/.*)?$")
@@ -558,7 +565,7 @@ def _remote_ok() -> None:
 
 
 def _cache_for(corpus, url: str) -> str:
-    cache = os.path.join(source_cache(), corpus.corpus_id,
+    cache = os.path.join(source_cache(corpus), corpus.corpus_id,
                          hashlib.sha256(url.encode("utf-8")).hexdigest()[:16])
     here = os.path.realpath(corpus.root)
     there = os.path.realpath(cache)
@@ -779,16 +786,16 @@ def _rmtree(path: str) -> None:
         shutil.rmtree(path, onerror=again)
 
 
-def _release(cache: str | None) -> bool:
+def _release(cache: str | None, corpus=None) -> bool:
     """Delete a mirror nothing uses any more: no binding on this machine and
     no preview this process holds. Only ever under the source cache."""
     if not cache:
         return False
-    base = os.path.realpath(source_cache())
+    base = os.path.realpath(source_cache(corpus))
     real = os.path.realpath(cache)
     if not bindings._inside(real, base) or _same(real, base):
         return False
-    doc = bindings._load(bindings.store_path())
+    doc = bindings._load(bindings.store_path(corpus))
     for cid, cols in doc.items():
         if cid == bindings.UNBOUND or not isinstance(cols, dict):
             continue
@@ -1755,7 +1762,7 @@ def _binding_extra(bnd):
 
 def _draft_gone(draft, root):
     if draft.get("remote") and not (root is not None and draft["root"] == root):
-        _release(draft["root"])
+        _release(draft["root"], draft.get("brain"))
 
 
 def _preview_result(corpus, s, d, pid, changed, bnd):
@@ -1951,7 +1958,7 @@ def preview_new(corpus, *, name: str, root: str | None = None,
     pid = _plan_id({"draft": draft, "name": name, "head": s["head"],
                     "options": opts}, scope, s, d, {})
     _forget_drafts(corpus.corpus_id, real)
-    _DRAFTS[(corpus.corpus_id, draft)] = {"name": name, "root": real,
+    _DRAFTS[(corpus.corpus_id, draft)] = {"name": name, "root": real, "brain": corpus.root,
                                           "remote": url,
                                           "include": inc, "exclude": exc,
                                           "options": opts, "at": time.time()}
@@ -2080,7 +2087,7 @@ class Connector:
             out = bindings.bind(self.corpus, collection, root,
                                 written_by=written_by)
         if was and was.get("remote"):
-            _release(was.get("root"))
+            _release(was.get("root"), self.corpus)
         return out
 
     def unbind(self, collection, written_by=None):
@@ -2090,7 +2097,7 @@ class Connector:
         was = bindings.binding(self.corpus, collection)
         out = bindings.unbind(self.corpus, collection, written_by=written_by)
         if was and was.get("remote"):
-            out["cache_removed"] = _release(was.get("root"))
+            out["cache_removed"] = _release(was.get("root"), self.corpus)
         return out
 
     def plan(self, collection, *, within=None, scope=None, progress=None):
