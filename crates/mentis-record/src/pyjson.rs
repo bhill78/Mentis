@@ -149,7 +149,7 @@ fn write_float(value: f64, out: &mut String) {
     } else if value.is_infinite() {
         out.push_str(if value > 0.0 { "Infinity" } else { "-Infinity" });
     } else {
-        mentis_record::python_float(value, out).expect("a finite float always has its repr");
+        crate::chain::python_float(value, out).expect("a finite float always has its repr");
     }
 }
 
@@ -451,6 +451,77 @@ impl Parser<'_> {
             }
         }
     }
+}
+
+/// `spine/store.py`'s `_dump`, the record's one encoder, byte for byte: an erasure marker
+/// (`{"erased": <text>}` and nothing else) in its one exact form, and otherwise
+/// `json.dumps(value, sort_keys=True, ensure_ascii=False)`. Keys sort by code point, which is how
+/// their UTF-8 bytes sort; a character is written as itself unless `encode_basestring` escapes it.
+/// Every JSON column a Rust writer stores goes through this (W0 section 3), never `serde_json`.
+pub fn dump(value: &Py) -> String {
+    if let Py::Dict(items) = value
+        && let [(key, Py::Str(deletion))] = items.as_slice()
+        && key == "erased"
+    {
+        return format!("{{\"erased\":\"{deletion}\"}}");
+    }
+    let mut out = String::new();
+    dump_into(value, &mut out);
+    out
+}
+
+fn dump_into(value: &Py, out: &mut String) {
+    match value {
+        Py::None => out.push_str("null"),
+        Py::Bool(true) => out.push_str("true"),
+        Py::Bool(false) => out.push_str("false"),
+        Py::Int(digits) => out.push_str(digits),
+        Py::Float(n) => write_float(*n, out),
+        Py::Str(text) => dump_str(text, out),
+        Py::List(items) => {
+            out.push('[');
+            for (at, item) in items.iter().enumerate() {
+                if at > 0 {
+                    out.push_str(", ");
+                }
+                dump_into(item, out);
+            }
+            out.push(']');
+        }
+        Py::Dict(items) => {
+            let mut sorted: Vec<&(String, Py)> = items.iter().collect();
+            sorted.sort_by(|a, b| a.0.cmp(&b.0));
+            out.push('{');
+            for (at, (key, item)) in sorted.into_iter().enumerate() {
+                if at > 0 {
+                    out.push_str(", ");
+                }
+                dump_str(key, out);
+                out.push_str(": ");
+                dump_into(item, out);
+            }
+            out.push('}');
+        }
+    }
+}
+
+/// `encode_basestring`, what `ensure_ascii=False` uses.
+fn dump_str(text: &str, out: &mut String) {
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            '\0'..='\u{1f}' => out.push_str(&format!("\\u{:04x}", c as u32)),
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
 }
 
 #[cfg(test)]

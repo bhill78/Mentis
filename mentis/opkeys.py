@@ -86,7 +86,18 @@ _locks: dict[tuple, threading.Lock] = {}
 _locks_guard = threading.Lock()
 
 
-def _lock_for(key: tuple) -> threading.Lock:
+def _lock_for(key: tuple):
+    # THROUGH THE WRITE DOOR NO RESEND WAITS ON A LOCK OF ITS OWN: the key is
+    # asked inside the transaction (`prior()` in `keyed` and `writing`), and
+    # the front's one writer runs one transaction at a time, so a resend finds
+    # the first's key, or writes first (M2, `mentis.spine.writedoor`)
+    from mentis.spine import writedoor
+    if writedoor.enabled():
+        return contextlib.nullcontext()
+    return _key_lock(key)
+
+
+def _key_lock(key: tuple) -> threading.Lock:
     with _locks_guard:
         lock = _locks.get(key)
         if lock is None:

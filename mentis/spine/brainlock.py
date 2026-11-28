@@ -54,10 +54,12 @@ RESTORING = ".mentis.restoring"
 SOLE_LOCK = ".mentis.sole.lock"
 OWNER_LOCK = ".mentis.owner.lock"
 CLAIM = ".mentis.claim"
+#: the Rust writer's lock (`crates/mentis-record/src/lock.rs`), held per write job
+WRITER_LOCK = ".mentis.writer.lock"
 
 #: never copied into a backup, never moved by a restore
 LOCK_FILES = (OPEN_LOCK, SERVE_LOCK, SERVE_INFO, RESTORING,
-              SOLE_LOCK, OWNER_LOCK, CLAIM)
+              SOLE_LOCK, OWNER_LOCK, CLAIM, WRITER_LOCK)
 
 #: How long a starting server waits on the claim's two locks, then refuses, and
 #: how often it tries. PROVISIONAL (`R3-mirror.md`, Timings): safety assumes
@@ -144,6 +146,10 @@ class Lock:
         fh, self._fh = self._fh, None
         if fh is None:
             return
+        alone = getattr(self, "_alone_root", None)
+        if alone is not None:
+            from mentis.spine import writedoor
+            writedoor.leave_alone(alone)
         try:
             _unlock(fh)
         except OSError:
@@ -220,7 +226,12 @@ def exclusive(root: str, purpose: str, *, restoring_ok: bool = False) -> Lock:
         raise BrainBusy(
             f"cannot {purpose}: the Brain at {root} is open in another "
             f"process or object (a server, a worker, a CLI). Stop it first")
-    return got
+    held = got
+    # alone with it: a Store this process opens on it writes locally (`writedoor`)
+    from mentis.spine import writedoor
+    held._alone_root = root
+    writedoor.mark_alone(root)
+    return held
 
 
 def _a_second_server(root: str) -> BrainBusy:

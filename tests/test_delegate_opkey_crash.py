@@ -148,7 +148,19 @@ def counted(cv, brain, key="deleg-1") -> dict:
 ONE = {"turns": 1, "children": 1, "delegations": 1, "keys": 1}
 
 
-@pytest.mark.parametrize("boundary", child.EVERY)
+_DOOR = os.environ.get("MENTIS_WRITE_DOOR") == "rust"
+#: `committing` and `committed` crash by hooking Python's own COMMIT, which the write door
+#: replaces with the front writer's; `tests/test_m2_write_door.py` kills that writer instead
+_COMMIT_HOOKED = pytest.mark.skipif(
+    _DOOR, reason="hooks Python's own COMMIT, which the write door replaces")
+
+
+def _at(boundaries):
+    return [pytest.param(b, marks=_COMMIT_HOOKED) if b in ("committing", "committed") else b
+            for b in boundaries]
+
+
+@pytest.mark.parametrize("boundary", _at(child.EVERY))
 def test_a_resend_after_a_crash_at_any_write_delegates_once(brain, boundary,
                                                           monkeypatch):
     args = delegation(brain)
@@ -177,8 +189,8 @@ def test_a_resend_after_a_crash_at_any_write_delegates_once(brain, boundary,
         server.close()
 
 
-@pytest.mark.parametrize("boundary", ("said", "delegated", "keying",
-                                      "committing", "committed"))
+@pytest.mark.parametrize("boundary", _at(("said", "delegated", "keying",
+                                          "committing", "committed")))
 def test_the_outbox_resends_a_crashed_delegation_once(brain, boundary,
                                                        monkeypatch):
     """The bridge kept the write, the server died under it, and the next

@@ -1,7 +1,7 @@
 [package]
 name = "mentis-record"
 version = "0.1.0"
-description = "The Brain, read only: opening, locks, read scopes, position, chain verification"
+description = "The Brain: opening, locks, read scopes, position, chain verification, and the one writer"
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
@@ -23,3 +23,8 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 
+
+[[bench]]
+# The writer under load (docs/rust/contracts/writer.md): `cargo bench -p mentis-record --bench writer_stress`.
+name = "writer_stress"
+harness = false

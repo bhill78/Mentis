@@ -205,6 +205,15 @@ async fn request(
             let answer = door::push(client, &head, buffer, still_unread, shared).await;
             return (give(client, answer).await, "private".into());
         }
+        if method == "POST"
+            && path == super::write_door::WRITE_PATH
+            && peer.ip().to_canonical().is_loopback()
+            && secrets_match(head.get(SECRET_HEADER).unwrap_or(""), &shared.secret)
+            && let Some(door) = &shared.write_door
+        {
+            let answer = super::write_door::serve(client, &head, buffer, still_unread, door).await;
+            return (give(client, answer).await, "write".into());
+        }
         let answer = private(&head, &method, &path, peer, body_unread, shared).await;
         let has_te = head.has_value("Transfer-Encoding");
         if head.expects_continue() {

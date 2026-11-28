@@ -286,7 +286,7 @@ fn unreadable(error: rusqlite::Error) -> OpenRefused {
     }
 }
 
-fn check_ledger(conn: &Connection) -> Result<(), OpenRefused> {
+pub(crate) fn check_ledger(conn: &Connection) -> Result<(), OpenRefused> {
     let tables: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migration'",

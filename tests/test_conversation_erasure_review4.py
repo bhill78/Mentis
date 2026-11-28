@@ -13,6 +13,14 @@ from pathlib import Path
 
 import pytest
 
+#: THROUGH THE WRITE DOOR (`MENTIS_WRITE_DOOR=rust`, M2) a store's connection cannot write: the
+#: record is the front's writer's. A test that tampers with the record by raw SQL through it, or
+#: hooks Python's own COMMIT, tests what the door replaces; the door's own tests cover the same.
+DOOR_RAW = pytest.mark.skipif(
+    __import__("os").environ.get("MENTIS_WRITE_DOOR") == "rust",
+    reason="raw SQL on the store's connection: through the write door it cannot write "
+           "(tests/test_m2_write_door.py covers the door)")
+
 import mentis.api as api
 from mentis.conversation import erasure as ER
 from mentis.exchange import format as fmt
@@ -91,6 +99,7 @@ def _earlier_rules_index(w, act):
                      "'detail:%'", (act,))
 
 
+@DOOR_RAW
 def test_2_an_index_of_earlier_rules_refuses_until_rebuilt(w):
     from mentis.web import _State
     _, adm, digest = file(w)
@@ -125,6 +134,7 @@ def test_2_an_index_of_earlier_rules_refuses_until_rebuilt(w):
     reopen(w)
 
 
+@DOOR_RAW
 def test_2_reindex_command_rebuilds_under_this_build_s_rules(w):
     _, adm, _ = file(w)
     act = w["cv"].record_act(actor=w["me"], act="material-recorded",

@@ -33,7 +33,7 @@ FILE_DOOR = re.compile(
 #: Every door in what ships, by file, with how many it may have and where its path comes from. A
 #: file may have fewer. A new one is a person's decision that its path can't be the database.
 FILE_DOORS = {
-    "mentis-record/src/lock.rs": (1, "`.mentis.lock`, `root.join(OPEN_LOCK)`, for locking only"),
+    "mentis-record/src/lock.rs": (2, "`.mentis.lock`, `root.join(OPEN_LOCK)`, and the writer's `.mentis.writer.lock`, `root.join(WRITER_LOCK)`, for locking only"),
     "mentis-record/src/deletions.rs": (3, "the deletion ledger beside the Brain, `<brain dir>.erasures.jsonl`, and its erase sets in `<brain dir>.erasures/` (listed, and each read), read-only"),
     "mentis-record/src/probe.rs": (3, "`ROW_H_PROBE_DIR`'s own files, with `row-h-probe`"),
     "mentis-record/src/trace.rs": (1, "`trace-<pid>.log` in `WORKLOAD_TRACE_DIR`, with `sql-trace`"),
@@ -69,7 +69,13 @@ DISGUISED_IMPORT = re.compile(
 NAMES_THE_DATABASE = re.compile(r'corpus\.db|CORPUS_DB|"[^"\n]*\.db\b[^"\n]*"|-wal\b|-shm\b')
 
 #: Where naming it is the point: the constant, and the one join on it.
-NAMES_THE_DATABASE_IN = {"mentis-record/src/lib.rs", "mentis-record/src/open.rs"}
+NAMES_THE_DATABASE_IN = {"mentis-record/src/lib.rs", "mentis-record/src/open.rs",
+                         "mentis-record/src/write/mod.rs"}
+
+#: THE ONE WRITE DOOR (owner, 2026-11-28: Rust becomes the primary implementation, persistence
+#: included; M2). The writer task's connection, opened read-write and never creating the database,
+#: and the one file whose pragmas may set the journal mode, as `Store.__init__` does.
+WRITER = "mentis-record/src/write/mod.rs"
 
 
 def state_of(brain) -> dict:
@@ -268,6 +274,8 @@ def door_violations(sources: dict[str, str], manifests: dict[str, str]) -> list[
         for found in SQLITE_DOOR.finditer(code):
             sqlite_doors.append((name, code[found.start():code.find(";", found.start())]))
         for found in WAYS_ROUND_THE_FLAGS.finditer(kept):
+            if name == WRITER and found.group(0) == "journal_mode":
+                continue
             wrong.append(f"{name}: {found.group(0)}")
         for statement in re.findall(r"\buse\s[^;]*;", code):
             if re.search(r"\bfs\b|\brusqlite\b", statement) and DISGUISED_IMPORT.search(statement):
@@ -287,11 +295,19 @@ def door_violations(sources: dict[str, str], manifests: dict[str, str]) -> list[
         if name.split("/")[0] != "mentis-record" and "rusqlite" in code:
             wrong.append(f"{name}: reaches for rusqlite")
 
-    # One connection is opened, in the crate that may, with the contract's flags.
-    if [name.split("/")[:2] for name, _ in sqlite_doors] != [["mentis-record", "src"]]:
-        wrong.append(f"not one way to open a connection: {sqlite_doors}")
-    elif not re.search(r"open_with_flags\s*\(\s*[^,]+,\s*OPEN_FLAGS\s*,?\s*\)", sqlite_doors[0][1]):
-        wrong.append(f"a connection opened other than with OPEN_FLAGS: {sqlite_doors[0][1]}")
+    # Two connections are opened, in the crate that may: the readers' with the contract's flags,
+    # and the one writer's with its own.
+    if [name for name, _ in sqlite_doors] != ["mentis-record/src/open.rs", WRITER]:
+        wrong.append(f"not the reader's and the writer's ways to open a connection: {sqlite_doors}")
+    else:
+        if not re.search(r"open_with_flags\s*\(\s*[^,]+,\s*OPEN_FLAGS\s*,?\s*\)", sqlite_doors[0][1]):
+            wrong.append(f"a connection opened other than with OPEN_FLAGS: {sqlite_doors[0][1]}")
+        if not re.search(r"open_with_flags\s*\(\s*[^,]+,\s*WRITE_FLAGS\s*,?\s*\)", sqlite_doors[1][1]):
+            wrong.append(f"the writer opened other than with WRITE_FLAGS: {sqlite_doors[1][1]}")
+        writing = re.search(r"const WRITE_FLAGS[^;]*;", _strip(sources[WRITER])[1])
+        if not writing or "SQLITE_OPEN_READ_WRITE" not in writing.group(0) or re.search(
+                r"CREATE|URI|MEMORY", writing.group(0)):
+            wrong.append(f"WRITE_FLAGS: {writing and writing.group(0)}")
 
     contract = _strip(sources["mentis-record/src/lib.rs"])[1]
     flags = re.search(r"const OPEN_FLAGS[^;]*;", contract)
@@ -365,6 +381,14 @@ def _planted(sources: dict[str, str]) -> dict[str, dict[str, str]]:
             **sources, "mentis-record/tests/x.rs": 'fn s() { std::fs::read("corpus.db"); }'},
         "a second connection": {
             **sources, helper: "fn c(p: &Path) { rusqlite::Connection::open(p); }"},
+        "the writer creating a database": _with(
+            sources, WRITER, ".union(OpenFlags::SQLITE_OPEN_NO_MUTEX)",
+            ".union(OpenFlags::SQLITE_OPEN_CREATE).union(OpenFlags::SQLITE_OPEN_NO_MUTEX)"),
+        "the writer opening by other flags": _with(
+            sources, WRITER, "Connection::open_with_flags(&db, WRITE_FLAGS)",
+            "Connection::open_with_flags(&db, OpenFlags::default())"),
+        "a journal mode set outside the writer": {
+            **sources, helper: 'const J: &str = "PRAGMA journal_mode=DELETE";'},
         "a second connection in the crate": _with(
             sources, open_rs, "let mut conn = open_connection(&self.db)?;",
             "let mut conn = Connection::open(&self.db)?;"),
