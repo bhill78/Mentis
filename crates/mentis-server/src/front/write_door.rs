@@ -15,7 +15,6 @@
 
 use std::path::Path;
 use std::sync::Mutex;
-use std::sync::mpsc;
 use std::time::Duration;
 
 use mentis_record::pyjson::{self, Py};
@@ -24,9 +23,8 @@ use mentis_record::write::{
     WriterTask,
 };
 use mentis_record::{Flow, Param, Value};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
-use tokio::sync::oneshot;
 
 use super::answers::{self, Written};
 use super::head::Head;
@@ -73,15 +71,6 @@ impl WriteDoor {
         &self.writer
     }
 }
-
-/// What the connection asks of its transaction.
-enum Cmd {
-    Op(Py),
-    Commit,
-    Rollback,
-}
-
-type Reply = oneshot::Sender<Py>;
 
 fn dict(fields: Vec<(&str, Py)>) -> Py {
     Py::Dict(fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
@@ -415,28 +404,6 @@ fn frame(value: &Py) -> Vec<u8> {
     out
 }
 
-async fn read_frame(client: &mut TcpStream, buffer: &mut Vec<u8>) -> Option<Py> {
-    let mut chunk = [0u8; 64 * 1024];
-    while buffer.len() < 4 {
-        match client.read(&mut chunk).await {
-            Ok(0) | Err(_) => return None,
-            Ok(n) => buffer.extend_from_slice(&chunk[..n]),
-        }
-    }
-    let length = u32::from_be_bytes([buffer[0], buffer[1], buffer[2], buffer[3]]) as usize;
-    if length > FRAME_MOST {
-        return None;
-    }
-    while buffer.len() < 4 + length {
-        match client.read(&mut chunk).await {
-            Ok(0) | Err(_) => return None,
-            Ok(n) => buffer.extend_from_slice(&chunk[..n]),
-        }
-    }
-    let body: Vec<u8> = buffer.drain(..4 + length).skip(4).collect();
-    pyjson::loads(std::str::from_utf8(&body).ok()?)
-}
-
 fn json_answer(value: &Py, closes: bool) -> Written {
     answers::send_json(200, &value.dumps(), false, closes)
 }
@@ -480,139 +447,183 @@ pub(super) async fn serve(
     lease(client, buffer, door, wait).await
 }
 
+/// A frame read straight off the socket by the writer task: `None` at the end of the
+/// connection, a broken frame, or the transaction's idle limit.
+fn read_frame_blocking(sock: &mut std::net::TcpStream, buffer: &mut Vec<u8>) -> Option<Py> {
+    use std::io::Read;
+    let mut chunk = [0u8; 64 * 1024];
+    while buffer.len() < 4 {
+        match sock.read(&mut chunk) {
+            Ok(0) | Err(_) => return None,
+            Ok(n) => buffer.extend_from_slice(&chunk[..n]),
+        }
+    }
+    let length = u32::from_be_bytes([buffer[0], buffer[1], buffer[2], buffer[3]]) as usize;
+    if length > FRAME_MOST {
+        return None;
+    }
+    while buffer.len() < 4 + length {
+        match sock.read(&mut chunk) {
+            Ok(0) | Err(_) => return None,
+            Ok(n) => buffer.extend_from_slice(&chunk[..n]),
+        }
+    }
+    let body: Vec<u8> = buffer.drain(..4 + length).skip(4).collect();
+    pyjson::loads(std::str::from_utf8(&body).ok()?)
+}
+
+/// The connection's socket, for the writer task to read and answer directly while the
+/// transaction lasts: one hop per op rather than three. The front's own task waits for the job
+/// and doesn't touch the socket meanwhile.
+fn borrowed_socket(client: &TcpStream) -> std::io::Result<std::net::TcpStream> {
+    #[cfg(unix)]
+    let owned = {
+        use std::os::fd::AsFd;
+        std::net::TcpStream::from(client.as_fd().try_clone_to_owned()?)
+    };
+    #[cfg(windows)]
+    let owned = {
+        use std::os::windows::io::AsSocket;
+        std::net::TcpStream::from(client.as_socket().try_clone_to_owned()?)
+    };
+    Ok(owned)
+}
+
+/// How a transaction's job ended, as the front's task reads it.
+enum Ended {
+    Commit,
+    Rollback,
+    /// The connection ended, or broke, first.
+    Gone,
+}
+
 async fn lease(
     client: &mut TcpStream,
     buffer: &mut Vec<u8>,
     door: &WriteDoor,
     wait: Duration,
 ) -> Written {
-    let (commands, inbox) = mpsc::channel::<(Cmd, Reply)>();
-    let (began, has_begun) = oneshot::channel::<()>();
+    let gone = || Written {
+        bytes: Vec::new(),
+        closes: true,
+    };
+    let Ok(mut sock) = borrowed_socket(client) else {
+        return json_answer(&error(&WriteError::Closed), true);
+    };
+    let carried = std::mem::take(buffer);
+    // who moves first: the job, saying it began, or this task, giving up on it
+    let turn: std::sync::Arc<Mutex<Option<bool>>> = std::sync::Arc::new(Mutex::new(None));
+    let job_turn = std::sync::Arc::clone(&turn);
     let pending = door.writer.submit(move |tx| {
-        let _ = began.send(());
-        loop {
-            let (cmd, reply) = match inbox.recv_timeout(IDLE) {
-                Ok(got) => got,
-                Err(_) => {
-                    return Err(WriteError::Refused {
-                        detail: "the transaction's caller went away".into(),
-                    });
-                }
-            };
-            match cmd {
-                Cmd::Commit => return Ok(()),
-                Cmd::Rollback => {
-                    let _ = reply.send(dict(vec![("rolled_back", Py::Bool(true))]));
-                    return Err(WriteError::Refused {
-                        detail: "rolled back by its caller".into(),
-                    });
-                }
-                Cmd::Op(op) => {
-                    let answer = run_op(tx, &op).unwrap_or_else(|e| error(&e));
-                    let _ = reply.send(answer);
+        {
+            let mut t = job_turn.lock().unwrap_or_else(|p| p.into_inner());
+            if *t == Some(false) {
+                return Err(WriteError::Cancelled);
+            }
+            *t = Some(true);
+        }
+        let mut leftover = carried;
+        let ended = (|| {
+            use std::io::Write;
+            if sock.set_nonblocking(false).is_err() || sock.set_read_timeout(Some(IDLE)).is_err() {
+                return Ended::Gone;
+            }
+            let began = json_answer(&dict(vec![("began", Py::Bool(true))]), false);
+            if sock.write_all(&began.bytes).is_err() {
+                return Ended::Gone;
+            }
+            loop {
+                let Some(op) = read_frame_blocking(&mut sock, &mut leftover) else {
+                    return Ended::Gone;
+                };
+                match op.get("op").and_then(Py::as_str) {
+                    Some("commit") => return Ended::Commit,
+                    Some("rollback") => return Ended::Rollback,
+                    _ => {
+                        let answer = run_op(tx, &op).unwrap_or_else(|e| error(&e));
+                        if sock.write_all(&frame(&answer)).is_err() {
+                            return Ended::Gone;
+                        }
+                    }
                 }
             }
+        })();
+        let _ = sock.set_read_timeout(None);
+        let _ = sock.set_nonblocking(true);
+        match ended {
+            Ended::Commit => Ok((Ended::Commit, leftover)),
+            Ended::Rollback => Err(WriteError::Refused {
+                detail: "rolled back by its caller".into(),
+            }),
+            Ended::Gone => Err(WriteError::Refused {
+                detail: "the transaction's caller went away".into(),
+            }),
         }
     });
     let pending = match pending {
         Ok(pending) => pending,
         Err(e) => return json_answer(&error(&e), true),
     };
-    tokio::select! {
-        got = has_begun => {
-            if got.is_err() {
-                // the job ended before it began: the ledger, the lock, a closed writer
-                drop(commands);
-                let ended = tokio::task::spawn_blocking(move || pending.wait()).await;
-                let e = match ended {
-                    Ok(Err(e)) => e,
-                    _ => WriteError::Closed,
-                };
-                return json_answer(&error(&e), true);
-            }
-        }
+    // Wait for the job, giving up on it if it hasn't begun within `wait`.
+    let waiting = tokio::task::spawn_blocking(move || pending.wait());
+    tokio::pin!(waiting);
+    let ended = tokio::select! {
+        done = &mut waiting => done,
         () = tokio::time::sleep(wait) => {
-            // given up while queued: the job is skipped, or rolls back if it begins now
-            drop(commands);
-            drop(pending);
-            return json_answer(&error(&WriteError::WriterLockBusy), true);
-        }
-    }
-    let began = json_answer(&dict(vec![("began", Py::Bool(true))]), false);
-    if client.write_all(&began.bytes).await.is_err() {
-        return Written {
-            bytes: Vec::new(),
-            closes: true,
-        };
-    }
-    loop {
-        let Some(op) = read_frame(client, buffer).await else {
-            // the connection ended first: the transaction rolls back
-            drop(commands);
-            drop(pending);
-            return Written {
-                bytes: Vec::new(),
-                closes: true,
-            };
-        };
-        let kind = op.get("op").and_then(Py::as_str).unwrap_or("").to_owned();
-        let (reply, answered) = oneshot::channel();
-        let cmd = match kind.as_str() {
-            "commit" => Cmd::Commit,
-            "rollback" => Cmd::Rollback,
-            _ => Cmd::Op(op),
-        };
-        let last = !matches!(cmd, Cmd::Op(_));
-        if commands.send((cmd, reply)).is_err() {
-            let ended = tokio::task::spawn_blocking(move || pending.wait()).await;
-            let e = match ended {
-                Ok(Err(e)) => e,
-                _ => WriteError::Closed,
-            };
-            let _ = client.write_all(&frame(&error(&e))).await;
-            return Written {
-                bytes: Vec::new(),
-                closes: true,
-            };
-        }
-        if last {
-            let ended = tokio::task::spawn_blocking(move || pending.wait()).await;
-            let answer = match (kind.as_str(), ended) {
-                ("commit", Ok(Ok(()))) => dict(vec![("committed", Py::Bool(true))]),
-                ("rollback", Ok(Err(WriteError::Refused { .. }))) => {
-                    dict(vec![("rolled_back", Py::Bool(true))])
+            let gave_up = {
+                let mut t = turn.lock().unwrap_or_else(|p| p.into_inner());
+                if t.is_none() {
+                    *t = Some(false);
+                    true
+                } else {
+                    false
                 }
-                (_, Ok(Err(e))) => error(&e),
-                (_, Ok(Ok(()))) => dict(vec![("committed", Py::Bool(true))]),
-                (_, Err(_)) => error(&WriteError::Panicked),
             };
-            // tests only: the commit's answer lost on its way back (`tests/test_m2_write_door.py`)
-            #[cfg(feature = "write-door-probe")]
-            if kind == "commit" && std::env::var_os("MENTIS_WRITE_DOOR_PROBE_LOSE_COMMIT").is_some()
-            {
-                return Written {
-                    bytes: Vec::new(),
-                    closes: true,
-                };
+            if gave_up {
+                // not begun: the job will skip itself, as "database is locked" would
+                return json_answer(&error(&WriteError::WriterLockBusy), true);
             }
-            // the connection stays, for this caller's next transaction
-            let written = client.write_all(&frame(&answer)).await.is_ok();
-            return Written {
-                bytes: Vec::new(),
-                closes: !written,
-            };
+            waiting.await
         }
-        let answer = match answered.await {
-            Ok(answer) => answer,
-            Err(_) => error(&WriteError::Closed),
-        };
-        if client.write_all(&frame(&answer)).await.is_err() {
-            drop(commands);
-            drop(pending);
-            return Written {
-                bytes: Vec::new(),
-                closes: true,
-            };
+    };
+    let begun = turn.lock().map(|t| *t == Some(true)).unwrap_or(false);
+    let ended = match ended {
+        Ok(got) => got,
+        Err(_) => Err(WriteError::Panicked),
+    };
+    if !begun {
+        // the job ended before it began: the ledger, the lock, a closed writer
+        let e = ended.err().unwrap_or(WriteError::Closed);
+        return json_answer(&error(&e), true);
+    }
+    let answer = match ended {
+        Ok((_, leftover)) => {
+            *buffer = leftover;
+            dict(vec![("committed", Py::Bool(true))])
         }
+        Err(WriteError::Refused { detail }) if detail == "rolled back by its caller" => {
+            dict(vec![("rolled_back", Py::Bool(true))])
+        }
+        Err(WriteError::Refused { detail }) if detail == "the transaction's caller went away" => {
+            return gone();
+        }
+        Err(e) => error(&e),
+    };
+    // tests only: the commit's answer lost on its way back (`tests/test_m2_write_door.py`)
+    #[cfg(feature = "write-door-probe")]
+    if answer.get("committed").is_some()
+        && std::env::var_os("MENTIS_WRITE_DOOR_PROBE_LOSE_COMMIT").is_some()
+    {
+        return gone();
+    }
+    // the socket back in the mode the front's task needs, whatever the job left it in
+    if let Ok(s) = borrowed_socket(client) {
+        let _ = s.set_nonblocking(true);
+    }
+    // the connection stays, for this caller's next transaction
+    let written = client.write_all(&frame(&answer)).await.is_ok();
+    Written {
+        bytes: Vec::new(),
+        closes: !written,
     }
 }
