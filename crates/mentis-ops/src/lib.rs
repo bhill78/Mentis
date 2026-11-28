@@ -36,6 +36,7 @@ pub mod turn_line;
 pub mod views;
 pub mod vocabulary;
 pub mod window;
+pub mod working;
 pub mod working_views;
 
 // R5.1: references and object reads.

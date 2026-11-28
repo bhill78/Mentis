@@ -22,6 +22,7 @@ mod topics;
 mod views;
 mod window;
 mod worker;
+mod working;
 
 /// Everything this build can answer.
 #[rustfmt::skip]
@@ -64,6 +65,7 @@ pub const ROUTES: &[Route] = &[
     views::TURNS,
     views::THREAD_VIEW,
     views::DECISIONS,
+    working::ROUTE,
 ];
 
 /// Routes whose work ends if the client leaves. A short read just finishes, and goes unread.

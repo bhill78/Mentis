@@ -14,7 +14,7 @@
 //! [`OpenRuns`] is the first view: a conversation's open runs, by `Conversations.open_runs`'s one
 //! rule (`closed_starts`) applied to the whole record, read incrementally.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::hash::Hash;
 use std::sync::{Arc, Mutex};
 
@@ -68,7 +68,11 @@ impl<V: View> Registry<V> {
 
     /// How many views are held now.
     pub fn len(&self) -> usize {
-        self.kept.lock().expect("no panic is held across this").views.len()
+        self.kept
+            .lock()
+            .expect("no panic is held across this")
+            .views
+            .len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -167,12 +171,31 @@ pub const RUN_ACTS_SINCE: &str = "SELECT seq, id, act, actor, execution, turn, c
 ///
 /// Every start's place is kept (its seq and handle), open or not, since a later end names its
 /// start; that grows with the runs ever started (a few bytes each), not with the record.
+///
+/// The same pass keeps the newest [`ENDS_KEPT`] ends, so the working surface's recently ended
+/// runs (`working`'s `history(act=RUN_ENDS, newest_first=True, limit=recent * 3)`) are read from
+/// the view and never by a pass over the whole table.
 #[derive(Debug, Default)]
 pub struct AllOpenRuns {
     open: BTreeMap<u64, OpenStart>,
     places: HashMap<String, (u64, String)>,
     /// Per handle, the furthest mark an end has set (`closed_starts`' `latest`).
     latest: HashMap<String, u64>,
+    /// The newest ends, oldest first, at most [`ENDS_KEPT`].
+    ends: VecDeque<RunEnd>,
+    /// Starts recorded with no handle: never open by `closed_starts`, still runs' starts.
+    unhandled: HashSet<String>,
+}
+
+/// How many ends the view keeps: `RECENT_ENDED * 3`, what `working` reads to find six runs.
+pub const ENDS_KEPT: usize = 18;
+
+/// One end act, as the view keeps it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunEnd {
+    pub seq: u64,
+    pub id: String,
+    pub caused_by: Option<String>,
 }
 
 impl AllOpenRuns {
@@ -187,6 +210,29 @@ impl AllOpenRuns {
     pub fn is_empty(&self) -> bool {
         self.open.is_empty()
     }
+
+    /// The newest ends, newest first: `history(act=RUN_ENDS, newest_first=True, limit=ENDS_KEPT)`.
+    pub fn newest_ends(&self) -> impl Iterator<Item = &RunEnd> {
+        self.ends.iter().rev()
+    }
+
+    /// Whether `id` is a run's start act (`_act(id)["act"] == RUN_START`).
+    pub fn is_start(&self, id: &str) -> bool {
+        self.places.contains_key(id) || self.unhandled.contains(id)
+    }
+
+    /// `working`'s recently ended runs: of the newest [`ENDS_KEPT`] ends, newest first, those that
+    /// name a run's start (an end of a dispatch that failed before any run started is not a run),
+    /// at most `most`. Each with the start it names.
+    pub fn recently_ended(&self, most: usize) -> Vec<(&RunEnd, &str)> {
+        self.newest_ends()
+            .filter_map(|end| {
+                let start = end.caused_by.as_deref()?;
+                self.is_start(start).then_some((end, start))
+            })
+            .take(most)
+            .collect()
+    }
 }
 
 impl View for AllOpenRuns {
@@ -196,7 +242,12 @@ impl View for AllOpenRuns {
         Self::default()
     }
 
-    fn refresh(&mut self, _scope: &(), read: &mut dyn ReadScope, since: u64) -> Result<(), OpError> {
+    fn refresh(
+        &mut self,
+        _scope: &(),
+        read: &mut dyn ReadScope,
+        since: u64,
+    ) -> Result<(), OpError> {
         if since == 0 {
             eprintln!(
                 "working view: building the record's open runs from every start and end (once)"
@@ -220,7 +271,33 @@ impl View for AllOpenRuns {
             },
         )?;
         for (seq, id, is_start, actor, execution, turn, caused_by) in acts {
+            if !is_start {
+                if self.ends.len() == ENDS_KEPT {
+                    self.ends.pop_front();
+                }
+                self.ends.push_back(RunEnd {
+                    seq,
+                    id: id.clone(),
+                    caused_by: caused_by.clone(),
+                });
+            }
             let Some(execution) = execution else {
+                // `closed_starts` knows a start only by a handle of its own, so a start with none
+                // is never closed: `open_runs` lists it open for good, and so does this.
+                if is_start {
+                    self.unhandled.insert(id.clone());
+                    self.open.insert(
+                        seq,
+                        OpenStart {
+                            seq,
+                            id,
+                            actor,
+                            execution: String::new(),
+                            turn,
+                            caused_by,
+                        },
+                    );
+                }
                 continue;
             };
             if is_start {
@@ -241,7 +318,9 @@ impl View for AllOpenRuns {
                 }
                 continue;
             }
-            let own = caused_by.as_ref().and_then(|cause| self.places.get(cause).cloned());
+            let own = caused_by
+                .as_ref()
+                .and_then(|cause| self.places.get(cause).cloned());
             let mark = own.as_ref().map_or(seq, |(at, _)| *at);
             let named = own
                 .as_ref()
@@ -258,11 +337,17 @@ impl View for AllOpenRuns {
 }
 
 fn text(value: Value<'_>) -> Option<String> {
-    value.text().map(str::to_owned).filter(|text| !text.is_empty())
+    value
+        .text()
+        .map(str::to_owned)
+        .filter(|text| !text.is_empty())
 }
 
 fn seq_of(value: Value<'_>) -> u64 {
-    value.integer().and_then(|n| u64::try_from(n).ok()).unwrap_or(0)
+    value
+        .integer()
+        .and_then(|n| u64::try_from(n).ok())
+        .unwrap_or(0)
 }
 
 impl OpenRuns {
@@ -376,8 +461,7 @@ impl View for OpenRuns {
                     _ => (end_seq, None),
                 };
                 self.open.retain(|seq, start| {
-                    start.execution != execution
-                        || !(named == Some(*seq) || *seq < mark)
+                    start.execution != execution || !(named == Some(*seq) || *seq < mark)
                 });
             }
         }
@@ -392,7 +476,14 @@ mod tests {
 
     /// A scope over rows held in memory, answering the three statements as SQLite would.
     struct Rows {
-        rows: Vec<(u64, &'static str, &'static str, &'static str, Option<&'static str>, Option<&'static str>)>,
+        rows: Vec<(
+            u64,
+            &'static str,
+            &'static str,
+            &'static str,
+            Option<&'static str>,
+            Option<&'static str>,
+        )>,
         position: u64,
         statements: u32,
     }
@@ -436,16 +527,18 @@ mod tests {
             let seen: Vec<_> = self.rows.iter().filter(|r| r.0 <= self.position).collect();
             for (seq, id, act, execution, conversation, caused_by) in seen {
                 let row = if sql == STARTS_SINCE {
-                    (*conversation == Some(txt(0)) && *seq > int(1) && *act == RUN_START).then(|| {
-                        vec![
-                            Value::Integer(*seq as i64),
-                            Value::Text(id.as_bytes()),
-                            Value::Text(b"ent-actor"),
-                            Value::Text(execution.as_bytes()),
-                            Value::Null,
-                            Value::Null,
-                        ]
-                    })
+                    (*conversation == Some(txt(0)) && *seq > int(1) && *act == RUN_START).then(
+                        || {
+                            vec![
+                                Value::Integer(*seq as i64),
+                                Value::Text(id.as_bytes()),
+                                Value::Text(b"ent-actor"),
+                                Value::Text(execution.as_bytes()),
+                                Value::Null,
+                                Value::Null,
+                            ]
+                        },
+                    )
                 } else if sql == ENDS_ON_SINCE {
                     (*execution == txt(0) && *seq > int(1) && RUN_ENDS.contains(act)).then(|| {
                         vec![
@@ -476,7 +569,11 @@ mod tests {
         }
     }
 
-    fn open_ids(registry: &Registry<OpenRuns>, scope: &mut Rows, conversation: &str) -> Vec<String> {
+    fn open_ids(
+        registry: &Registry<OpenRuns>,
+        scope: &mut Rows,
+        conversation: &str,
+    ) -> Vec<String> {
         registry
             .with(&conversation.to_owned(), scope, |view, _| {
                 view.starts().map(|s| s.id.clone()).collect()
@@ -491,10 +588,24 @@ mod tests {
                 (1, "opr-a", RUN_START, "inst-1", Some("c1"), None),
                 (2, "opr-b", RUN_START, "inst-2", Some("c1"), None),
                 (3, "opr-x", RUN_START, "inst-3", Some("c2"), None),
-                (4, "end-a", "result-returned", "inst-1", Some("c1"), Some("opr-a")),
+                (
+                    4,
+                    "end-a",
+                    "result-returned",
+                    "inst-1",
+                    Some("c1"),
+                    Some("opr-a"),
+                ),
                 // A later run on handle 2, in another conversation, ends: it closes opr-b too.
                 (5, "opr-b2", RUN_START, "inst-2", Some("c2"), None),
-                (6, "end-b2", "delivery-failed", "inst-2", Some("c2"), Some("opr-b2")),
+                (
+                    6,
+                    "end-b2",
+                    "delivery-failed",
+                    "inst-2",
+                    Some("c2"),
+                    Some("opr-b2"),
+                ),
                 (7, "opr-c", RUN_START, "inst-1", Some("c1"), None),
             ],
             position: 3,
