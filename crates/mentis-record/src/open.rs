@@ -323,17 +323,20 @@ fn check_ledger(conn: &Connection) -> Result<(), OpenRefused> {
     // (`migrations.status_of`: `version > target and min_reader <= target`): every row past what
     // this build knows must say a reader of this build's version may use the Brain. An index, say,
     // changes no row and no rule; a release that predates it can still open, and be rolled back to.
+    // A ledger that can't say its readers (no `min_reader`) is refused, as one that says too high.
     if known {
-        let mut later = conn
+        let readers: Option<Vec<Option<i64>>> = conn
             .prepare("SELECT min_reader FROM schema_migration ORDER BY seq")
-            .map_err(unreadable)?;
-        let readers: Vec<Option<i64>> = later
-            .query_map([], |row| row.get(0))
-            .map_err(unreadable)?
-            .collect::<Result<_, _>>()
-            .map_err(unreadable)?;
+            .ok()
+            .and_then(|mut later| {
+                later
+                    .query_map([], |row| row.get(0))
+                    .ok()?
+                    .collect::<Result<_, _>>()
+                    .ok()
+            });
         let this = READER_VERSION;
-        if readers.iter().all(|r| r.is_some_and(|r| r <= this)) {
+        if readers.is_some_and(|rs| rs.iter().all(|r| r.is_some_and(|r| r <= this))) {
             return Ok(());
         }
     }
