@@ -820,11 +820,12 @@ fn on_a_brain_copy_every_state_agrees_or_forwards() {
     assert_eq!(side(&["digest", where_]), digest, "this side wrote nothing");
 }
 
-/// R4.2's routes, on a poll with no marker: what the overlay would change forwards, and what it
-/// wouldn't is answered. A front always samples, and only a slow sample leaves a poll without one, so
-/// this is the handlers themselves on the poller's no-record constructor.
+/// R4.2's routes, on a poll with no marker. Until M0 what the overlay would change forwarded; now it
+/// is answered from the poll and marked stale (`live: {state, age_ms}`), and what it wouldn't change
+/// is answered in Python's shape, unmarked. A front always samples, and only a slow sample leaves a
+/// poll without one, so this is the handlers themselves on the poller's no-record constructor.
 #[tokio::test(flavor = "multi_thread")]
-async fn r4_2_routes_forward_only_what_a_markerless_poll_would_change() {
+async fn r4_2_routes_answer_a_markerless_poll_and_mark_only_what_it_changed() {
     use mentis_ops::window::Window;
     use mentis_server::handlers::{self, Ask, Context, Reply};
 
@@ -864,19 +865,395 @@ async fn r4_2_routes_forward_only_what_a_markerless_poll_would_change() {
             format!("ids={}", id_of(&built, name)),
         )
     };
-    // Only the registry holds these two, by its handle and by its fallback.
-    for name in ["unrecorded", "fallback"] {
-        assert_eq!(decisions(name), Reply::NotOwned, "{name}");
-    }
-    // Nothing live: the same on any poll.
-    assert!(matches!(
-        decisions("plain"),
-        Reply::Answer { status: 200, .. }
-    ));
-    // Durably open already, so the overlay's second reference changes no boolean.
-    let Reply::Answer { body, .. } = decisions("running") else {
-        panic!("a durably open run forwarded");
+    let answered = |name: &str| {
+        let Reply::Answer { status, body, .. } = decisions(name) else {
+            panic!("{name} forwarded");
+        };
+        assert_eq!(status, 200, "{name}");
+        serde_json::from_slice::<Value>(&body).unwrap()
     };
-    let answer: Value = serde_json::from_slice(&body).unwrap();
+    // Only the registry holds these two, by its handle and by its fallback: answered from the poll,
+    // and said to be from a poll that can't vouch for this read.
+    for name in ["unrecorded", "fallback"] {
+        let answer = answered(name);
+        assert_eq!(
+            answer["expectations"][0]["live_execution"],
+            json!(true),
+            "{name}"
+        );
+        assert_eq!(answer["live"]["state"], json!("stale"), "{name}: {answer}");
+        assert!(answer["live"]["age_ms"].is_u64(), "{name}: {answer}");
+    }
+    // Nothing live: the same on any poll, and Python's shape.
+    assert!(answered("plain").get("live").is_none());
+    // Durably open already, so the overlay's second reference changes no boolean.
+    let answer = answered("running");
     assert_eq!(answer["expectations"][0]["live_execution"], json!(true));
+    assert!(answer.get("live").is_none(), "{answer}");
+}
+
+/// M0: a stale snapshot no longer forwards. The poll goes unanswered past `STALE_AFTER`, and every
+/// R4.2 view is answered from the last snapshot, marked `stale` with its age; a fresh one again is
+/// Python's shape. With the stand-in gone, the reads still answer, durable-only, marked
+/// `unavailable`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stale_snapshot_is_answered_from_and_marked_never_forwarded() {
+    use mentis_ops::window::Window;
+    use mentis_server::handlers::{self, Ask, Context, Reply};
+
+    let (brain, mut python, built, reader) = world("m0-stale");
+    let reader = Arc::new(reader);
+    let mut stand = stand_in(python.envelope()).await;
+    let snapshots = Arc::new(Snapshots::sampling_for_server_test(
+        stand.address,
+        "s".into(),
+        reader.clone(),
+    ));
+    let polls = snapshots.clone();
+    tokio::spawn(async move { polls.poll_while_asked().await });
+    fresh_overlay(&snapshots).await;
+    let no_dist = brain.with_file_name("no-dist");
+    let context = Context {
+        dist: no_dist.clone(),
+        record: reader.clone(),
+        snapshots: snapshots.clone(),
+        window: Arc::new(Window::new(&brain, &no_dist)),
+    };
+    let ask = |route: &str, path: &str, query: String| {
+        (handlers::find(route).unwrap().answer)(
+            &context,
+            &Ask {
+                gone: Arc::default(),
+                method: "GET".into(),
+                path: path.into(),
+                query,
+                headers: Vec::new(),
+            },
+        )
+    };
+    let decisions = || {
+        ask(
+            "decisions",
+            "/fluid/api/decisions",
+            format!("ids={}", id_of(&built, "unrecorded")),
+        )
+    };
+    let body = |reply: Reply| -> Value {
+        let Reply::Answer { status, body, .. } = reply else {
+            panic!("forwarded");
+        };
+        assert_eq!(status, 200);
+        serde_json::from_slice(&body).unwrap()
+    };
+    let fresh = body(decisions());
+    assert!(fresh.get("live").is_none(), "{fresh}");
+    assert_eq!(fresh["expectations"][0]["live_execution"], json!(true));
+
+    // Python stops answering polls. Within STALE_AFTER plus a poll the snapshot is stale.
+    *stand.never_answer.lock().unwrap() = true;
+    while stand.requests.try_recv().is_ok() {}
+    wait_until(|| snapshots.asked().state == Liveness::Stale).await;
+    let stale = body(decisions());
+    assert_eq!(stale["live"]["state"], json!("stale"), "{stale}");
+    assert!(stale["live"]["age_ms"].as_u64().unwrap() > 2000, "{stale}");
+    // The live half is the last snapshot's: the registry's handle still says live.
+    assert_eq!(stale["expectations"][0]["live_execution"], json!(true));
+    assert_eq!(
+        without_live(stale["expectations"][0].clone()),
+        without_live(fresh["expectations"][0].clone()),
+        "the durable half is unchanged"
+    );
+    for (route, path, query) in [
+        ("intake", "/api/intake".to_owned(), String::new()),
+        (
+            "api-conversations",
+            "/api/conversations".to_owned(),
+            String::new(),
+        ),
+        (
+            "fluid-conversations",
+            "/fluid/api/conversations".to_owned(),
+            "activity=1".to_owned(),
+        ),
+    ] {
+        let answer = body(ask(route, &path, query));
+        assert_eq!(answer["live"]["state"], json!("stale"), "{route}: {answer}");
+    }
+
+    // Python gone: a second real client whose poll's connection ends with no answer, the
+    // immediate-unavailable path. Durable-only, marked unavailable, still answered by Rust.
+    let mut gone = stand_in(python.envelope()).await;
+    let gone_snapshots = Arc::new(Snapshots::sampling_for_server_test(
+        gone.address,
+        "s".into(),
+        reader.clone(),
+    ));
+    let polls = gone_snapshots.clone();
+    tokio::spawn(async move { polls.poll_while_asked().await });
+    fresh_overlay(&gone_snapshots).await;
+    *gone.close_next.lock().unwrap() = true;
+    while gone.requests.try_recv().is_ok() {}
+    gone_snapshots.asked();
+    gone.requests.recv().await.unwrap();
+    wait_until(|| gone_snapshots.asked().state == Liveness::Unavailable).await;
+    let gone_context = Context {
+        dist: no_dist.clone(),
+        record: reader.clone(),
+        snapshots: gone_snapshots.clone(),
+        window: Arc::new(Window::new(&brain, &no_dist)),
+    };
+    let gone = body((handlers::find("decisions").unwrap().answer)(
+        &gone_context,
+        &Ask {
+            gone: Arc::default(),
+            method: "GET".into(),
+            path: "/fluid/api/decisions".into(),
+            query: format!("ids={}", id_of(&built, "unrecorded")),
+            headers: Vec::new(),
+        },
+    ));
+    assert_eq!(gone["live"]["state"], json!("unavailable"), "{gone}");
+    assert_eq!(
+        gone["expectations"][0]["live_execution"],
+        json!(false),
+        "last-known run state is never shown once unavailable"
+    );
+}
+
+/// M0: a full foreground pool is waited out on Rust's own record, not forwarded. Every place in the
+/// pool is held; a view asked meanwhile answers once they go, inside `READ_PATIENCE`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_busy_record_is_waited_on_and_answered_within_the_budget_not_forwarded() {
+    use mentis_ops::window::Window;
+    use mentis_server::handlers::{self, Ask, Context, READ_PATIENCE, Reply};
+
+    let (brain, mut python, built, reader) = world("m0-busy");
+    let reader = Arc::new(reader);
+    let stand = stand_in(python.envelope()).await;
+    let snapshots = Arc::new(Snapshots::sampling_for_server_test(
+        stand.address,
+        "s".into(),
+        reader.clone(),
+    ));
+    let polls = snapshots.clone();
+    tokio::spawn(async move { polls.poll_while_asked().await });
+    fresh_overlay(&snapshots).await;
+    let no_dist = brain.with_file_name("no-dist");
+    let context = Context {
+        dist: no_dist.clone(),
+        record: reader.clone(),
+        snapshots: snapshots.clone(),
+        window: Arc::new(Window::new(&brain, &no_dist)),
+    };
+    let ask = Ask {
+        gone: Arc::default(),
+        method: "GET".into(),
+        path: "/fluid/api/decisions".into(),
+        query: format!("ids={}", id_of(&built, "plain")),
+        headers: Vec::new(),
+    };
+    let route = handlers::find("decisions").unwrap();
+    let mut held = Vec::new();
+    while let Ok(scope) = reader.read_scope(ReadClass::Foreground) {
+        held.push(scope);
+    }
+    assert!(!held.is_empty(), "the pool has places");
+    let hold = Duration::from_millis(700);
+    let (reply, took) = std::thread::scope(|threads| {
+        let asked = threads.spawn(|| {
+            let began = Instant::now();
+            ((route.answer)(&context, &ask), began.elapsed())
+        });
+        std::thread::sleep(hold);
+        held.clear();
+        asked.join().unwrap()
+    });
+    let Reply::Answer { status, .. } = reply else {
+        panic!("a busy record forwarded");
+    };
+    assert_eq!(status, 200);
+    assert!(took >= hold - Duration::from_millis(100), "{took:?}");
+    assert!(took < READ_PATIENCE, "{took:?}");
+}
+
+/// A measurement, not a check (M0's before and after): the front on a fixture Brain, in front of a
+/// Python that does one thing at a time (its interpreter lock), each forwarded read costing it 2 s
+/// and each `/private/live` poll 20 ms behind whatever it is already doing, under twenty clients
+/// polling Rust-owned views with a live half, and a pulse. It prints one JSON line: Python's requests
+/// by path, which is every forward, and the clients' statuses and latencies. It uses only what the
+/// front had before M0, so the same test runs against the parent commit. Run it with
+/// `cargo test -p mentis-server --test live_seam -- --ignored --nocapture forwards_under_a_slow_python`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "a measurement: about 40 s"]
+async fn forwards_under_a_slow_python() {
+    use mentis_server::front::{self, Config};
+    use std::collections::BTreeMap as Map;
+    use tokio::net::TcpStream;
+
+    const CLIENTS: usize = 20;
+    const HEAVY: Duration = Duration::from_secs(2);
+    const LIGHT: Duration = Duration::from_millis(20);
+    const RUN: Duration = Duration::from_secs(30);
+
+    let (brain, mut python, built, reader) = world("m0-load");
+    let envelope = python.envelope();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream = listener.local_addr().unwrap();
+    let seen: Arc<Mutex<Map<String, usize>>> = Arc::default();
+    let gil = Arc::new(tokio::sync::Mutex::new(()));
+    let counting = seen.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let (seen, gil, envelope) = (counting.clone(), gil.clone(), envelope.clone());
+            tokio::spawn(async move {
+                let mut got = Vec::new();
+                let mut chunk = [0; 8192];
+                loop {
+                    let Some(end) = got.windows(4).position(|w| w == b"\r\n\r\n") else {
+                        match stream.read(&mut chunk).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => got.extend_from_slice(&chunk[..n]),
+                        }
+                        continue;
+                    };
+                    let head = String::from_utf8_lossy(&got[..end]).into_owned();
+                    got.drain(..end + 4);
+                    let path = head
+                        .split(' ')
+                        .nth(1)
+                        .unwrap_or("")
+                        .split('?')
+                        .next()
+                        .unwrap_or("")
+                        .to_owned();
+                    *seen.lock().unwrap().entry(path.clone()).or_default() += 1;
+                    let (status, body) = {
+                        let _held = gil.lock().await;
+                        if path == "/private/live" {
+                            tokio::time::sleep(LIGHT).await;
+                            (200, envelope.clone())
+                        } else if path.starts_with("/private/") {
+                            tokio::time::sleep(LIGHT).await;
+                            (404, "{}".to_owned())
+                        } else {
+                            tokio::time::sleep(HEAVY).await;
+                            (200, "{}".to_owned())
+                        }
+                    };
+                    let answer = format!(
+                        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    );
+                    if stream.write_all(answer.as_bytes()).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    let dist = brain.with_file_name("load-dist");
+    std::fs::create_dir_all(&dist).unwrap();
+    std::fs::write(dist.join("index.html"), "<index>").unwrap();
+    let config = Config {
+        brain: brain.clone(),
+        host: "127.0.0.1".into(),
+        port: 0,
+        upstream,
+        dist,
+        route_table: None,
+        secret: "the-boot-secret".into(),
+        drain_limit: Duration::from_secs(5),
+    };
+    let running = match front::start_with(config, Arc::new(reader)).await {
+        Ok(running) => running,
+        Err(front::Refused(why)) => panic!("{why}"),
+    };
+    let front = running.address;
+    tokio::spawn(running.serve());
+
+    async fn ask(front: std::net::SocketAddr, target: &str) -> Option<(u16, Duration)> {
+        let began = Instant::now();
+        let request = format!(
+            "GET {target} HTTP/1.1\r\nHost: localhost\r\nX-Mentis-Client: 1\r\nConnection: close\r\n\r\n"
+        );
+        let asked = async {
+            let mut stream = TcpStream::connect(front).await.ok()?;
+            stream.write_all(request.as_bytes()).await.ok()?;
+            let mut got = Vec::new();
+            let _ = stream.read_to_end(&mut got).await;
+            let line = String::from_utf8_lossy(&got).lines().next()?.to_owned();
+            line.split(' ').nth(1)?.parse().ok()
+        };
+        let status = tokio::time::timeout(Duration::from_secs(120), asked)
+            .await
+            .ok()??;
+        Some((status, began.elapsed()))
+    }
+
+    let views: Vec<String> = vec![
+        format!("/fluid/api/decisions?ids={}", id_of(&built, "unrecorded")),
+        format!("/fluid/api/decisions?ids={}", id_of(&built, "running")),
+        format!("/fluid/api/decisions?ids={}", id_of(&built, "plain")),
+        "/api/conversations".to_owned(),
+        "/api/intake".to_owned(),
+    ];
+    let until = Instant::now() + RUN;
+    let results = Arc::new(Mutex::new(Vec::<(u16, Duration)>::new()));
+    let mut tasks = Vec::new();
+    for client in 0..CLIENTS {
+        let (results, target) = (results.clone(), views[client % views.len()].clone());
+        tasks.push(tokio::spawn(async move {
+            while Instant::now() < until {
+                if let Some(result) = ask(front, &target).await {
+                    results.lock().unwrap().push(result);
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        }));
+    }
+    let pulses = tokio::spawn(async move {
+        while Instant::now() < until {
+            let _ = ask(front, "/api/pulse").await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    });
+    for task in tasks {
+        let _ = task.await;
+    }
+    let _ = pulses.await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    let results = results.lock().unwrap().clone();
+    let mut statuses: Map<u16, usize> = Map::new();
+    for (status, _) in &results {
+        *statuses.entry(*status).or_default() += 1;
+    }
+    let mut took: Vec<Duration> = results.iter().map(|(_, took)| *took).collect();
+    took.sort();
+    let at = |percent: usize| {
+        took.get((took.len() * percent).div_ceil(100).max(1) - 1)
+            .map_or(0.0, |d| d.as_secs_f64() * 1000.0)
+    };
+    let by_path = seen.lock().unwrap().clone();
+    let forwarded: usize = by_path
+        .iter()
+        .filter(|(path, _)| !path.starts_with("/private/"))
+        .map(|(_, n)| n)
+        .sum();
+    println!(
+        "LOAD {}",
+        json!({
+            "clients": CLIENTS,
+            "run_s": RUN.as_secs(),
+            "client_requests": results.len(),
+            "client_statuses": statuses,
+            "client_p50_ms": at(50),
+            "client_p95_ms": at(95),
+            "forwarded_to_python": forwarded,
+            "python_requests": by_path,
+        })
+    );
 }

@@ -107,6 +107,24 @@ class World:
         assert ours.comparable == theirs.comparable, target
         return ours
 
+    def marked(self, target, *states) -> dict:
+        """M0: Rust's own answer, never a forward, its live half said (`live: {state, age_ms}`) to
+        come from a snapshot in one of `states`. Returned without `live`."""
+        ours, forwarded = self.front(target)
+        assert not forwarded, f"{target} was forwarded"
+        assert ours.status == 200, (target, ours)
+        doc = ours.json
+        live = doc.pop("live", None)
+        assert live and live["state"] in states, (target, live)
+        return doc
+
+    def marked_same(self, target, *states) -> dict:
+        """`marked`, and apart from `live` Python's answer: what Python's copy holds live is what
+        the snapshot did."""
+        doc = self.marked(target, *states)
+        assert doc == self.python(target).json, target
+        return doc
+
     def held_after_the_record_moved(self) -> None:
         """What is held was sampled before the record moved, and is still fresh: the next poll hangs
         while a real write lands. A write slower than a snapshot's two seconds is tried again."""
@@ -314,34 +332,34 @@ def test_a_held_open_run_is_a_worker_exactly(world):
     assert ours.body == wanted
 
 
-# -- what isn't fresh forwards -------------------------------------------------------------------
+# -- what isn't fresh is answered and marked (M0), never forwarded --------------------------------
 
 
 LIVE_ROUTES = (LISTS, "/fluid/api/conversations?activity=1&limit=7")
 
 
-def test_stale_forwards_and_durable_siblings_answer(world):
+def test_stale_is_answered_marked_and_durable_siblings_answer(world):
     world.live.held.set()
     world.until("stale")
     for target in LIVE_ROUTES:
-        world.forwarded_same(target)
+        world.marked_same(target, "stale")
     world.durable_siblings_answer()
 
 
-def test_resume_after_idle_forwards_until_its_first_good_poll(world):
+def test_resume_after_idle_is_answered_marked_until_its_first_good_poll(world):
     # Polling ends 5 s after the last pulse asked, and its last good poll is then 2 s from stale.
     world.live.held.set()
     time.sleep(8.0)
     assert world.pulse()["live"]["state"] == "stale"
     for target in LIVE_ROUTES:
-        world.forwarded_same(target)
+        world.marked_same(target, "stale", "unavailable")
     world.live.held.clear()
     world.fresh()
     world.answered_same(LISTS)
 
 
 @pytest.mark.parametrize("change", ["boot", "generation", "schema"])
-def test_a_discarded_snapshot_forwards_before_it_would_go_stale(world, change):
+def test_a_discarded_snapshot_is_durable_only_and_marked_before_it_would_go_stale(world, change):
     live = world.live
     live.hold_after_one = True
     if change == "boot":
@@ -352,7 +370,7 @@ def test_a_discarded_snapshot_forwards_before_it_would_go_stale(world, change):
         live.schema = 99
     world.until("unavailable", limit=2.0)
     for target in LIVE_ROUTES:
-        world.forwarded_same(target)
+        world.marked_same(target, "unavailable")
     world.durable_siblings_answer()
     live.schema = 1
     live.held.clear()
@@ -360,21 +378,21 @@ def test_a_discarded_snapshot_forwards_before_it_would_go_stale(world, change):
     world.answered_same(LISTS)
 
 
-def test_a_missing_field_forwards_what_needs_it_and_nothing_else(world):
+def test_a_missing_field_is_read_as_none_and_marks_only_what_needs_it(world):
     conversation, _, _ = busiest(world)
     ids = f"/fluid/api/conversations?ids={conversation}"
     world.live.fields = {"active_executions": []}
     time.sleep(0.8)
     world.fresh()
     world.answered_same(LISTS)  # the count reads no run observations
-    world.forwarded_same(ids)
-    world.forwarded_same("/fluid/api/conversations?activity=1&limit=7")
+    world.marked_same(ids, "stale")
+    world.marked_same("/fluid/api/conversations?activity=1&limit=7", "stale")
     world.durable_siblings_answer()
     world.live.fields = {"run_observations": {}}
     time.sleep(0.8)
     world.fresh()
-    world.forwarded_same(LISTS)
-    world.forwarded_same(ids)
+    world.marked_same(LISTS, "stale")
+    world.marked_same(ids, "stale")
     world.durable_siblings_answer()
 
 
@@ -382,10 +400,9 @@ def test_python_unavailable_past_ten_seconds_then_a_good_poll_restores_exact_ans
     world.live.held.set()
     world.relay.blocked = True
     world.until("unavailable", limit=15.0)
+    # M0: Python unreachable, the live routes still answer from Rust, durable-only, and say so.
     for target in LIVE_ROUTES:
-        got, _ = world.front(target)
-        assert got.status == 503, got
-        assert got.json["error"] in PYTHON_GONE, got
+        world.marked_same(target, "unavailable")
     for target in DURABLE:
         assert world.fetch(FRONT, target).status == 200, target
     world.relay.blocked = False
@@ -398,15 +415,16 @@ def test_python_unavailable_past_ten_seconds_then_a_good_poll_restores_exact_ans
 # -- coherence -----------------------------------------------------------------------------------
 
 
-def test_an_end_landing_while_a_poll_is_in_flight_forwards(world):
+def test_an_end_landing_while_a_poll_is_in_flight_is_the_poll_s_and_marked_stale(world):
     conversation, participant, _ = busiest(world)
     world.live.fields["active_executions"] = [execution(conversation, participant)]
     world.fresh()
-    for target in (LISTS, f"/fluid/api/conversations?ids={conversation}"):
-        world.held_after_the_record_moved()
-        ours, forwarded = world.front(target)
-        assert forwarded, target
-        assert ours.comparable == world.python(target).comparable, target
+    world.held_after_the_record_moved()
+    doc = world.marked(LISTS, "stale")
+    assert next(r for r in doc["conversations"] if r["id"] == conversation)["live_executions"] == 1
+    world.held_after_the_record_moved()
+    doc = world.marked(f"/fluid/api/conversations?ids={conversation}", "stale")
+    assert next(r for r in doc["conversations"] if r["id"] == conversation)["working"] == 1
 
 
 def test_a_moved_record_whose_overlay_changes_nothing_does_not_forward(world):
@@ -425,10 +443,11 @@ def test_the_correcting_reread_after_the_end_window(world):
     ours, forwarded = world.front(LISTS)
     assert not forwarded
     assert next(r for r in ours.json["conversations"] if r["id"] == conversation)["live_executions"] == 1
-    # `end_execution`, then the durable end, with a poll still older than it: forward, and be right.
+    # The durable end, with a poll still older than it: M0 answers from that poll and says it is
+    # stale; the next good poll corrects it.
     world.held_after_the_record_moved()
-    ours = world.forwarded_same(LISTS)
-    assert next(r for r in ours.json["conversations"] if r["id"] == conversation)["live_executions"] == 0
+    doc = world.marked(LISTS, "stale")
+    assert next(r for r in doc["conversations"] if r["id"] == conversation)["live_executions"] == 1
     # A poll after it already has the right count.
     live.fields["active_executions"] = []
     live.held.clear()

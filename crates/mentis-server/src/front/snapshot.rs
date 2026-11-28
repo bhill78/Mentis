@@ -5,6 +5,7 @@
 //! the next tick. Nothing here is used for authority or a write decision.
 
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -107,6 +108,31 @@ pub struct Seen {
 impl Seen {
     pub fn mark(&self) -> Option<LiveMark> {
         LiveMark::of(self.state, self.age)
+    }
+}
+
+/// What one read that shows live state has to work with (M0): a tolerant overlay, and what its
+/// answer must then say of its live half. See [`Snapshots::for_read`].
+#[derive(Clone, Debug)]
+pub struct LiveRead {
+    pub overlay: Overlay,
+    state: Liveness,
+    age: Option<Duration>,
+    noted: Arc<AtomicBool>,
+}
+
+impl LiveRead {
+    /// `live: {state, age_ms}` for this read's answer, as on a pulse, or `None` when the answer's
+    /// live half is exactly what a fresh, coherent snapshot gives, so Python's shape. A fresh poll
+    /// that had to answer for a read further on than it is (`Overlay::tolerant`) is stale for it.
+    /// Only call it once the read has run: the note is the read's.
+    pub fn mark(&self) -> Option<LiveMark> {
+        match self.state {
+            Liveness::Fresh if self.noted.load(Ordering::Relaxed) => {
+                LiveMark::of(Liveness::Stale, self.age)
+            }
+            state => LiveMark::of(state, self.age),
+        }
     }
 }
 
@@ -229,12 +255,30 @@ impl State {
         }
     }
 
-    /// What a read that shows live state has to work with: nothing unless what is held is fresh, so
-    /// a read with no overlay forwards, and saying Python is gone is the forward's. Asking doesn't
-    /// turn polling on: only a pulse does that, and without one this goes stale, and forwards.
+    /// A strict overlay: nothing unless what is held is fresh. Routes no longer use it (M0, see
+    /// [`State::for_read`]); the seam tests do.
     fn overlay(&self, now: Instant) -> Option<Overlay> {
         let held = self.held.as_ref()?;
         (self.seen(now).state == Liveness::Fresh).then(|| held.snapshot.overlay(held.marker))
+    }
+
+    /// What a route that shows live state reads it from (M0): the last snapshot held while it is
+    /// fresh or stale, and none at all while unavailable -- Python gone, a new boot, nothing held,
+    /// or older than [`crate::live::UNAVAILABLE_AFTER`] -- so last-known run state is never shown
+    /// once it can't be vouched for. Asking doesn't turn polling on: only a pulse does that.
+    fn for_read(&self, now: Instant) -> LiveRead {
+        let seen = self.seen(now);
+        let noted = Arc::new(AtomicBool::new(false));
+        let overlay = match (&self.held, seen.state) {
+            (Some(held), Liveness::Fresh | Liveness::Stale) => held.snapshot.overlay(held.marker),
+            _ => Overlay::default(),
+        };
+        LiveRead {
+            overlay: overlay.tolerant(noted.clone()),
+            state: seen.state,
+            age: seen.age,
+            noted,
+        }
     }
 
     /// What a poll sent at `sent` came to.
@@ -348,6 +392,14 @@ impl Snapshots {
             .lock()
             .expect("no panic is held across this")
             .overlay(Instant::now())
+    }
+
+    /// See [`State::for_read`]. Never `None`: a Rust-owned read is never forwarded for its live half.
+    pub fn for_read(&self) -> LiveRead {
+        self.state
+            .lock()
+            .expect("no panic is held across this")
+            .for_read(Instant::now())
     }
 
     /// A pulse asks. It is told what is held now and never waits for a poll: on the first pulse

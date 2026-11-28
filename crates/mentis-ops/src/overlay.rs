@@ -2,13 +2,14 @@
 //! fields are `/private/live`'s (`docs/rust/R4-R6-live-fields.md`); holding them and judging their
 //! age is the front's. An op takes an [`Overlay`] in its `Args` and never reads a snapshot itself.
 //!
-//! **Nothing here is authority or a write decision.** Every "no" is [`OpError::NotOwned`], which
-//! forwards the request to Python.
+//! **Nothing here is authority or a write decision.** Every "no" of a strict overlay is
+//! [`OpError::NotOwned`], which forwards the request to Python; a tolerant one notes it instead.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use mentis_record::{Position, ReadScope};
 use serde::de::{Deserializer, MapAccess, Visitor};
@@ -125,9 +126,11 @@ fn forward(why: &str) -> OpError {
 
 /// One fresh snapshot's two fields, and where the record stood just before it was asked for.
 ///
-/// **Having one means the snapshot is fresh:** the front gives none otherwise, so stale and
-/// unavailable reads forward before they get here. What remains to judge is per read: whether the
-/// field is present, and whether the poll is coherent with that read's durable position.
+/// A strict one (as decoded) is only ever a fresh snapshot's, and forwards whatever it can't speak
+/// for: an absent field, or a poll not coherent with that read's durable position. Since M0 the
+/// front's routes take a [`Overlay::tolerant`] one instead -- the last snapshot held, fresh or not,
+/// or an empty one with nothing held -- which answers in those cases and notes that it did, and the
+/// route marks its answer with the snapshot's state and age.
 ///
 /// Its `Debug` says which fields are there and where the marker is, and never what they hold. There
 /// is no `PartialEq`: comparing against a guess would read the lists without a coherence decision.
@@ -171,9 +174,38 @@ pub struct Overlay {
     active: Option<Arc<Vec<ActiveExecution>>>,
     runs: Option<Arc<RunObservations>>,
     marker: Option<Position>,
+    /// Set for a route that answers rather than forwards (M0): where this overlay would forward, it
+    /// notes that here and answers from what it holds, an absent field as empty. See
+    /// [`Overlay::tolerant`].
+    tolerant: Option<Arc<AtomicBool>>,
 }
 
+/// An absent `run_observations`, read by a tolerant overlay.
+static NO_RUNS: RunObservations = RunObservations(Vec::new());
+
 impl Overlay {
+    /// **M0: a Rust-owned read answers from Rust, never forwarded for its live half.** Wherever this
+    /// overlay would forward -- a field the snapshot omitted, or a poll older than the durable read
+    /// -- it sets `noted` and answers from what it holds: the last snapshot's lists, or none for an
+    /// omitted field. The route then says so in its answer (`live: {state, age_ms}`), so last-known
+    /// run state is never shown as current. Where nothing would forward, `noted` stays clear and the
+    /// answer is the one a strict overlay gives, byte for byte.
+    pub fn tolerant(mut self, noted: Arc<AtomicBool>) -> Self {
+        self.tolerant = Some(noted);
+        self
+    }
+
+    /// What a strict overlay forwards with `why`, a tolerant one notes and goes on from.
+    fn tolerated(&self, why: &str) -> Result<(), OpError> {
+        match &self.tolerant {
+            Some(noted) => {
+                noted.store(true, Ordering::Relaxed);
+                Ok(())
+            }
+            None => Err(forward(why)),
+        }
+    }
+
     /// Crate-boundary decoder hook for `mentis-server::live`. Route code should obtain an
     /// `Overlay` from the front's `Snapshots`; this remains public only because decoding and read
     /// operations are deliberately separate crates. A caller can forge `marker`, which is a stated
@@ -188,27 +220,35 @@ impl Overlay {
             active,
             runs,
             marker,
+            tolerant: None,
         }
     }
 
     fn active_field(&self) -> Result<&[ActiveExecution], OpError> {
-        self.active
-            .as_deref()
-            .map(Vec::as_slice)
-            .ok_or_else(|| forward("no active_executions in this snapshot"))
+        match self.active.as_deref() {
+            Some(active) => Ok(active.as_slice()),
+            None => {
+                self.tolerated("no active_executions in this snapshot")?;
+                Ok(&[])
+            }
+        }
     }
 
     fn runs_field(&self) -> Result<&RunObservations, OpError> {
-        self.runs
-            .as_deref()
-            .ok_or_else(|| forward("no run_observations in this snapshot"))
+        match self.runs.as_deref() {
+            Some(runs) => Ok(runs),
+            None => {
+                self.tolerated("no run_observations in this snapshot")?;
+                Ok(&NO_RUNS)
+            }
+        }
     }
 
     fn require_coherent(&self, read: &ReadToken<'_>) -> Result<(), OpError> {
         if self.coherent_with(read) {
             Ok(())
         } else {
-            Err(forward("this poll is before the durable read"))
+            self.tolerated("this poll is before the durable read")
         }
     }
 
@@ -353,6 +393,7 @@ impl Overlay {
             durably_open: !state.durable_open.is_empty(),
             coherent: self.coherent_with(read),
             refs,
+            tolerant: self.tolerant.clone(),
         })
     }
 }
@@ -575,6 +616,7 @@ impl fmt::Debug for Overlay {
             .field("has_active_executions", &self.active.is_some())
             .field("has_run_observations", &self.runs.is_some())
             .field("marker", &self.marker)
+            .field("tolerant", &self.tolerant.is_some())
             .finish()
     }
 }
@@ -597,15 +639,27 @@ pub struct LiveExecution {
     added: bool,
     durably_open: bool,
     coherent: bool,
+    /// The overlay's, when it was [`Overlay::tolerant`].
+    tolerant: Option<Arc<AtomicBool>>,
 }
 
 impl LiveExecution {
+    fn tolerated(&self, why: &str) -> Result<(), OpError> {
+        match &self.tolerant {
+            Some(noted) => {
+                noted.store(true, Ordering::Relaxed);
+                Ok(())
+            }
+            None => Err(forward(why)),
+        }
+    }
+
     /// `bool(union)`, what `_expectation_view` emits: Turn, thread, decision and intake views. A run
     /// the record holds open is true whatever the overlay adds, so only an overlay that alone makes
     /// it true has to be coherent.
     pub fn as_bool(&self) -> Result<bool, OpError> {
         if self.added && !self.durably_open && !self.coherent {
-            return Err(forward("only an older poll says this expectation is live"));
+            self.tolerated("only an older poll says this expectation is live")?;
         }
         Ok(!self.refs.is_empty())
     }
@@ -615,7 +669,7 @@ impl LiveExecution {
     /// coherent.
     pub fn refs(&self) -> Result<&[String], OpError> {
         if self.added && !self.coherent {
-            return Err(forward("this poll is before the durable read"));
+            self.tolerated("this poll is before the durable read")?;
         }
         Ok(&self.refs)
     }
@@ -1045,5 +1099,61 @@ mod tests {
                 assert!(!text.contains(secret), "{text}");
             }
         }
+    }
+
+    fn noting(overlay: Overlay) -> (Overlay, Arc<AtomicBool>) {
+        let noted = Arc::new(AtomicBool::new(false));
+        (overlay.tolerant(noted.clone()), noted)
+    }
+
+    #[test]
+    fn a_tolerant_overlay_answers_every_incoherent_poll_from_what_it_holds_and_notes_it() {
+        let read = token(AT);
+        for poll in incoherent() {
+            let (poll, noted) = noting(poll);
+            assert_eq!(poll.active_executions(&read).unwrap().len(), 1, "{poll:?}");
+            assert!(noted.load(Ordering::Relaxed), "{poll:?}");
+            let rows = |n| BTreeMap::from([("ent-c".to_owned(), n)]);
+            assert_eq!(poll.conversation_counts(&read, rows(0)), Ok(rows(1)));
+            let live = poll.live_execution(&state(&[]), &read).unwrap();
+            assert!(live.as_bool().unwrap());
+            assert_eq!(live.refs().unwrap(), ["x"]);
+        }
+    }
+
+    #[test]
+    fn a_tolerant_overlay_notes_nothing_where_a_strict_one_answers() {
+        let read = token(AT);
+        let (poll, noted) = noting(both(Some(AT)));
+        assert_eq!(poll.active_executions(&read).unwrap().len(), 1);
+        assert!(poll.run_observations(&read).unwrap().0.is_empty());
+        let rows = BTreeMap::from([("ent-c".to_owned(), 1)]);
+        assert_eq!(poll.conversation_counts(&read, rows.clone()), Ok(rows));
+        // Unchanged against the durable answer, whatever the poll: no note, as no forward.
+        let (old, old_noted) = noting(both(None));
+        let same = BTreeMap::from([("ent-c".to_owned(), 1)]);
+        assert_eq!(old.conversation_counts(&read, same.clone()), Ok(same));
+        let durable = old.live_execution(&state(&["x"]), &read).unwrap();
+        assert!(durable.as_bool().unwrap());
+        assert!(!noted.load(Ordering::Relaxed));
+        assert!(!old_noted.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_tolerant_overlay_reads_an_omitted_field_as_empty_and_notes_it() {
+        let read = token(AT);
+        let (none, noted) = noting(Overlay::default());
+        assert!(none.active_executions(&read).unwrap().is_empty());
+        assert!(none.run_observations(&read).unwrap().0.is_empty());
+        let rows = BTreeMap::from([("ent-c".to_owned(), 0)]);
+        assert_eq!(none.conversation_counts(&read, rows.clone()), Ok(rows));
+        assert!(
+            !none
+                .live_execution(&state(&[]), &read)
+                .unwrap()
+                .as_bool()
+                .unwrap()
+        );
+        assert!(noted.load(Ordering::Relaxed));
     }
 }

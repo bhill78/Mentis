@@ -6,12 +6,13 @@ use mentis_ops::views::{
     IntakeViewArgs, Personas, ThreadView, ThreadViewArgs, TurnView, TurnViewArgs, TurnsView,
     TurnsViewArgs,
 };
-use mentis_ops::{OpError, ReadClass, RecordError, python};
+use mentis_ops::{OpError, RecordError, python};
 
 use super::query::{Query, from_error};
-use super::r41::request;
+use super::r41::{marked, read};
 use super::window::ids_named;
 use super::{Ask, Context, Door, Reply, Route};
+use crate::front::snapshot::LiveRead;
 
 pub const PERSONAS: Route = Route {
     name: "personas",
@@ -49,8 +50,8 @@ pub const DECISIONS: Route = Route {
     answer: decisions,
 };
 
-/// A read that can't finish in its time, or at all just now, is one Python can still answer: no
-/// route here is left worse off than forwarding.
+/// A read that can't finish in its time, or at all just now, even after [`read`]'s patience, is one
+/// Python can still answer: no route here is left worse off than forwarding.
 fn failed(error: OpError) -> Reply {
     match error {
         OpError::Busy { .. } | OpError::Record(RecordError::ScopeExpired) => Reply::NotOwned,
@@ -76,18 +77,13 @@ fn turn_view(context: &Context, ask: &Ask) -> Reply {
     if !plain_id(id) {
         return Reply::NotOwned;
     }
-    let Some(overlay) = context.snapshots.overlay() else {
-        return Reply::NotOwned;
+    let live = context.snapshots.for_read();
+    let asked = TurnViewArgs {
+        turn: id.to_owned(),
+        overlay: live.overlay.clone(),
     };
-    let asked = request(
-        TurnViewArgs {
-            turn: id.to_owned(),
-            overlay,
-        },
-        None,
-    );
-    match mentis_ops::run(&TurnView, &*context.record, ReadClass::Foreground, &asked) {
-        Ok(mut read) => answer(read.rows.pop().expect("turn view answers one row").0),
+    match read(context, &TurnView, &asked, None) {
+        Ok(mut read) => answer_live(read.rows.pop().expect("turn view answers one row").0, &live),
         Err(OpError::NotFound { .. }) => Reply::NotOwned,
         Err(error) => failed(error),
     }
@@ -97,12 +93,12 @@ fn intake(context: &Context, ask: &Ask) -> Reply {
     if ask.path != "/api/intake" || Query::parse(&ask.query).is_none() {
         return Reply::NotOwned;
     }
-    let Some(overlay) = context.snapshots.overlay() else {
-        return Reply::NotOwned;
+    let live = context.snapshots.for_read();
+    let asked = IntakeViewArgs {
+        overlay: live.overlay.clone(),
     };
-    let asked = request(IntakeViewArgs { overlay }, None);
-    match mentis_ops::run(&IntakeView, &*context.record, ReadClass::Foreground, &asked) {
-        Ok(mut read) => answer(read.rows.pop().expect("intake answers one row").0),
+    match read(context, &IntakeView, &asked, None) {
+        Ok(mut read) => answer_live(read.rows.pop().expect("intake answers one row").0, &live),
         Err(error) => failed(error),
     }
 }
@@ -157,18 +153,13 @@ fn turns(context: &Context, ask: &Ask) -> Reply {
         Ok(v) => v,
         Err(r) => return r,
     };
-    let Some(overlay) = context.snapshots.overlay() else {
-        return Reply::NotOwned;
+    let live = context.snapshots.for_read();
+    let asked = TurnsViewArgs {
+        turns: ids,
+        overlay: live.overlay.clone(),
     };
-    let asked = request(
-        TurnsViewArgs {
-            turns: ids,
-            overlay,
-        },
-        None,
-    );
-    match mentis_ops::run(&TurnsView, &*context.record, ReadClass::Foreground, &asked) {
-        Ok(mut read) => answer(read.rows.pop().unwrap().0),
+    match read(context, &TurnsView, &asked, None) {
+        Ok(mut read) => answer_live(read.rows.pop().unwrap().0, &live),
         Err(error) => failed(error),
     }
 }
@@ -186,19 +177,14 @@ fn thread_view(context: &Context, ask: &Ask) -> Reply {
     if !plain_id(conversation) || !plain_id(root) {
         return Reply::NotOwned;
     }
-    let Some(overlay) = context.snapshots.overlay() else {
-        return Reply::NotOwned;
+    let live = context.snapshots.for_read();
+    let asked = ThreadViewArgs {
+        conversation: conversation.into(),
+        root: root.into(),
+        overlay: live.overlay.clone(),
     };
-    let asked = request(
-        ThreadViewArgs {
-            conversation: conversation.into(),
-            root: root.into(),
-            overlay,
-        },
-        None,
-    );
-    match mentis_ops::run(&ThreadView, &*context.record, ReadClass::Foreground, &asked) {
-        Ok(mut read) => answer(read.rows.pop().unwrap().0),
+    match read(context, &ThreadView, &asked, None) {
+        Ok(mut read) => answer_live(read.rows.pop().unwrap().0, &live),
         Err(error) => failed(error),
     }
 }
@@ -217,23 +203,20 @@ fn decisions(context: &Context, ask: &Ask) -> Reply {
     } else {
         return super::query::bad_request("name the post: ?post=<id>, or ?ids=");
     };
-    let Some(overlay) = context.snapshots.overlay() else {
-        return Reply::NotOwned;
+    let live = context.snapshots.for_read();
+    let asked = DecisionsViewArgs {
+        post,
+        ids,
+        overlay: live.overlay.clone(),
     };
-    let asked = request(DecisionsViewArgs { post, ids, overlay }, None);
-    match mentis_ops::run(
-        &DecisionsView,
-        &*context.record,
-        ReadClass::Foreground,
-        &asked,
-    ) {
+    match read(context, &DecisionsView, &asked, None) {
         Ok(mut read) => {
             let mut row = read.rows.pop().unwrap().0;
             row.set(
                 "cursor",
                 mentis_ops::window::reads::change_cursor(read.as_of),
             );
-            answer(row)
+            answer_live(row, &live)
         }
         // `raise NotFound`, which `handle_get` words without the id.
         Err(OpError::NotFound { .. }) => Reply::Answer {
@@ -258,16 +241,17 @@ fn answer(row: Py) -> Reply {
     }
 }
 
+/// An answer with a live half, marked with what that half was read from.
+fn answer_live(mut row: Py, live: &LiveRead) -> Reply {
+    marked(&mut row, Some(live));
+    answer(row)
+}
+
 fn personas(context: &Context, ask: &Ask) -> Reply {
     if ask.path != "/api/personas" || Query::parse(&ask.query).is_none() {
         return Reply::NotOwned;
     }
-    match mentis_ops::run(
-        &Personas,
-        &*context.record,
-        ReadClass::Foreground,
-        &request((), None),
-    ) {
+    match read(context, &Personas, &(), None) {
         Ok(mut read) => answer(read.rows.pop().expect("personas answers one row").0),
         Err(error) => failed(error),
     }
@@ -318,19 +302,11 @@ fn conversation_fields(context: &Context, ask: &Ask) -> Reply {
             ("fields", Py::str(raw)),
         ]));
     }
-    let asked = request(
-        ConversationFieldsArgs {
-            conversation: rest.to_owned(),
-            fields,
-        },
-        None,
-    );
-    match mentis_ops::run(
-        &ConversationFields,
-        &*context.record,
-        ReadClass::Foreground,
-        &asked,
-    ) {
+    let asked = ConversationFieldsArgs {
+        conversation: rest.to_owned(),
+        fields,
+    };
+    match read(context, &ConversationFields, &asked, None) {
         Ok(mut read) => answer(read.rows.pop().expect("fields answers one row").0),
         Err(OpError::NotFound { .. }) => answer(dict([
             ("error", Py::str(format!("not a conversation: '{rest}'"))),
