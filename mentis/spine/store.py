@@ -248,6 +248,12 @@ class Store:
         self._conn.row_factory = sqlite3.Row
         #: reentrant, because a read inside a transaction is ordinary
         self._lock = threading.RLock()
+        #: WHAT ANOTHER PROCESS COMMITTED (M3, the Rust writer beside this one): a
+        #: connection of its own whose `PRAGMA data_version` moves when any OTHER
+        #: connection commits, and its lock, so asking never waits on `_lock`'s
+        #: writer. Opened on first ask; `foreign` reads it.
+        self._version_conn = None
+        self._watch_lock = threading.Lock()
         #: HOW MANY ROWS THIS PROCESS HAS APPENDED, of any kind. Not identity,
         #: not a version, and never durable -- it exists so a caller holding a
         #: short-lived read scope can tell that the record moved underneath it
@@ -2117,6 +2123,22 @@ class Store:
         finally:
             dest.close()
 
+    @property
+    def foreign(self) -> int:
+        """`PRAGMA data_version` of a connection that never writes: it moves on
+        every commit made by any other connection -- this process's writer and,
+        what it exists for, another process's (the Rust writer, M2/M3). Folded
+        into `Corpus.writes`, so an answer kept by write count is not reused
+        after a commit this process did not make. 0 once closed."""
+        with self._watch_lock:
+            if self._closed:
+                return 0
+            if self._version_conn is None:
+                self._version_conn = sqlite3.connect(
+                    f"file:{__import__('pathlib').Path(self.path).as_posix()}?mode=ro", uri=True,
+                    isolation_level=None, check_same_thread=False)
+            return self._version_conn.execute("PRAGMA data_version").fetchone()[0]
+
     def close(self):
         """Clean close: checkpoint, then close.
 
@@ -2138,6 +2160,10 @@ class Store:
             idle, self._idle = self._idle, []
         for conn in idle:
             conn.close()
+        with self._watch_lock:
+            if self._version_conn is not None:
+                self._version_conn.close()
+                self._version_conn = None
         with self._lock:
             try:
                 self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
