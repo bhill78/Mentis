@@ -54,7 +54,9 @@ import type { MagnetResource } from './contract'
 import { conversationChoices, type ConversationChoice } from './managementApi'
 import { collectionChange, collectionIssue, collectionRhythm, collectsOnlyByHand, configurationRead, dayOf, exactFileIssue, fileChoiceIssue, findConfigurationLocation, identityChange, magnetName, MAGNET_NAME_MOST, MANUAL_COLLECTION, MANUAL_COLLECTION_MEANS, nameIssue, NO_SOURCE_TO_COLLECT, PROPOSED_REASON, PROPOSED_SOURCES, savedPlace, saveCollection, sourceIdentity, sourceRowName, SUPPORTED_REASON, SUPPORTED_SOURCES, supportsManualCollection, UNSUPPORTED_REASON, withDay, type ConfigurationChange } from './configuration'
 import { discardStagedSettings, panelDrafts, requestSettingsReturn, stageSettings, subscribePanelDrafts, type StagedSettings } from './panelDrafts'
-import { openInSources, type SourcesRoute } from '../../surfaces/sources/route'
+import { post } from '../../api'
+import { store } from '../../fluid/store'
+import type { ScopeField } from '../../surfaces/sources/route'
 import './design.css'
 import './configuration.css'
 import './collection.css'
@@ -150,26 +152,84 @@ export function collectionWord(id: string | undefined, names: Record<string, str
 }
 
 /** THE KINDS OF SOURCE THAT ARE DECLARED, NOT CHOSEN (`binding: 'endpoint'`:
- *  `web-search`, `rss-atom`, `web`). They have no folder and no file to pick,
- *  so there is nothing for this panel to browse: what they read is the
- *  queries or feed addresses given once in Manage Sources, after which they
- *  are a held collection like any other and are attached here as one. Read
- *  from the same `/api/sources` descriptors, so an unavailable kind is never
- *  offered and nothing is hardcoded about which kinds exist. */
-export function endpointKinds(descriptors: unknown): Choice[] {
+ *  `web-search`, `rss-atom`, `web`). They have no folder and no file to pick:
+ *  what they read is the queries or feed addresses somebody gives them once.
+ *
+ *  THAT ONCE IS HERE (owner `ent-b328aed7a160`, `ent-a87ad04a72b0`: "I may
+ *  need to setup a magnet WHILE i'm working in a conversation", "I did NOT
+ *  want to setup a source from another page"; approved mockup
+ *  `adm-c7a280b69174`, which draws the left column as type, feed/URL and
+ *  display name entered right there). This panel used to offer a link that
+ *  left the Conversation for Manage Sources, which is the one thing the use
+ *  case exists to avoid. The kind, what it reads and its display name are
+ *  entered in this column now and declared from it.
+ *
+ *  Every kind, and every field of every kind, is read from the same
+ *  `/api/sources` descriptors the wizard reads (`registry.Descriptor.public`),
+ *  so an unavailable kind is never offered and nothing about which kinds
+ *  exist, or what each one asks for, is hardcoded here. */
+export interface EndpointKind extends Choice { fields: ScopeField[] }
+export function endpointKinds(descriptors: unknown): EndpointKind[] {
   return (Array.isArray(descriptors) ? descriptors : [])
     .filter((d: any) => d?.available && d?.binding === 'endpoint')
-    .map((d: any) => ({ id: String(d.id), name: String(d.label || d.id) }))
+    .map((d: any) => ({ id: String(d.id), name: String(d.label || d.id),
+      fields: (Array.isArray(d.scope_fields) ? d.scope_fields : []) as ScopeField[] }))
 }
-export const ENDPOINT_FIRST = 'A web search, a feed or a web page is declared once in Manage Sources, with the queries or addresses it reads. It is then a held collection, and this panel attaches it like any other.'
+export const ENDPOINT_FIRST = 'A web search, a feed or a web page has no file to pick: name it and say what it reads, here. It is declared as a held collection and attached to this Magnet without leaving this Conversation.'
+/** What the press actually does, said beside it. Declaring records the source
+ *  and attaches it; it reads nothing, because reading is collection and
+ *  collection happens when the owner asks for it. */
+export const DECLARE_MEANS = 'Declaring records this source and attaches it to the Magnet. Nothing is fetched until you Save and press Collect now.'
+/** Said where this session may not make the owner act declaring is. */
+export const DECLARE_NOT_YOURS = 'Declaring a new source is the owner’s own act, and this session may not write to this Brain.'
 
-/** WHERE "DECLARE ONE" GOES: Add a source, on that kind, in the one wizard
- *  there is (`quiet2/sources/AddSourcePage.tsx`) -- announced as the Sources
- *  address it is, which the shell already listens for and enters with a
- *  history entry, so Back comes to the Magnet. Nothing here is a second
- *  wizard, and nothing here declares a source. */
-export function endpointRoute(connector: string | null): SourcesRoute {
-  return connector ? { at: 'flow', connector } : { at: 'add' }
+/** A connector's own option fields at their declared defaults -- the same
+ *  reading `ScopeForm.optionDefaults` makes of the same descriptors, over the
+ *  fields alone, so this panel owes the wizard's `Descriptor` type nothing. */
+export function declarableDefaults(fields: readonly ScopeField[]): Record<string, string | number | string[]> {
+  const out: Record<string, string | number | string[]> = {}
+  for (const f of fields) {
+    if (!f.option) continue
+    if (Array.isArray(f.default)) out[f.name] = [...f.default]
+    else if (typeof f.default === 'number' || typeof f.default === 'string') out[f.name] = f.default
+    else out[f.name] = f.type === 'list' ? [] : ''
+  }
+  return out
+}
+/** A `list` field's lines as the array the connector declares: one address,
+ *  feed or query per line, blank lines dropped. The wizard's own idiom. */
+export const declaredLines = (text: string): string[] =>
+  text.split('\n').map((l) => l.trim()).filter(Boolean)
+
+/** THE ONE RULE THIS PANEL CHECKS BEFORE IT ASKS. A new source with nothing
+ *  to read is not a source, and the owner should be told that here rather
+ *  than by a refusal from the door. Everything else about the options --
+ *  how many are allowed, whether an address is one, which providers exist --
+ *  belongs to the connector (`checked_options`) and is said in its own words
+ *  where it refuses, never second-guessed here. */
+export function declareIssue(fields: readonly ScopeField[], options: Record<string, unknown>): string | null {
+  for (const f of fields) {
+    if (!f.option || f.type !== 'list') continue
+    const got = options[f.name]
+    if (!Array.isArray(got) || !got.length)
+      return `${f.label} is empty. This source reads what you put there, one per line.`
+  }
+  return null
+}
+
+/** DECLARING THE SOURCE, THROUGH THE ONE DOOR THAT DECLARES ONE
+ *  (`POST /api/sources/declare` -> `mentis.sources.registry.declare`). The
+ *  same route, the same owner session and the same attribution the Add a
+ *  source wizard uses: no second door, no second wizard, and nothing about
+ *  the act is different because it was asked for from a Magnet. It records
+ *  the collection and acquires nothing. */
+export async function declareCollection(connector: string, name: string, options: Record<string, unknown>): Promise<string> {
+  const by = await store.loadMe()
+  const got = await post<{ collection?: string; error?: string }>('/api/sources/declare',
+    { name, connector, options, by })
+  if (!got || typeof got.collection !== 'string' || !got.collection)
+    throw new Error('The source was not declared: the door answered without a collection, so nothing was attached.')
+  return got.collection
 }
 
 /** What the Brain has actually saved: the baseline a staged copy is taken from. */
@@ -247,8 +307,9 @@ export default function CollectionConfiguration(p: { magnet: string; config: Mag
   const [names, setNames] = useState<Record<string, string>>({})
   const [catalogue, setCatalogue] = useState<CatalogueState>('reading'), [catalogueWhy, setCatalogueWhy] = useState<string | null>(null)
   /** The kinds that are declared rather than picked, as the catalogue reports
-   *  them; empty until it answers, and after a failed read. */
-  const [declarable, setDeclarable] = useState<Choice[]>([])
+   *  them, with the fields each one asks for; empty until it answers, and
+   *  after a failed read. */
+  const [declarable, setDeclarable] = useState<EndpointKind[]>([])
   /** A failed read is a read: pressing Try again asks again, and nothing else
    *  about the panel is reset. */
   const [reread, setReread] = useState(0)
@@ -259,8 +320,17 @@ export default function CollectionConfiguration(p: { magnet: string; config: Mag
   const [arrangement, setArrangement] = useState(''), [sendable, setSendable] = useState(false)
   const [locations, setLocations] = useState(false)
   /** Which source kind is being added, if any. Empty is the resting state: the
-   *  two supported kinds are offered and neither one's controls are present. */
-  const [adding, setAdding] = useState<'' | 'conversation' | 'file'>('')
+   *  kinds are offered and no kind's controls are present. `conversation` and
+   *  `file` attach something that already exists; `declare:<connector>` is a
+   *  new source of that kind, declared here. */
+  const [adding, setAdding] = useState<string>('')
+  /** THE NEW SOURCE BEING DECLARED, while one is. Its display name, its
+   *  connector's own option fields, and each `list` field's raw text while it
+   *  is being typed (so a half-typed line is not thrown away by the split). */
+  const [declareName, setDeclareName] = useState('')
+  const [declareOptions, setDeclareOptions] = useState<Record<string, string | number | string[]>>({})
+  const [declareText, setDeclareText] = useState<Record<string, string>>({})
+  const [declaring, setDeclaring] = useState(false)
   const [message, setMessage] = useState(''), [reading, setReading] = useState(''), [saving, setSaving] = useState(false)
   const [alert, setAlert] = useState('')
   /** The approved Sources surface says each thing once and opens its editors
@@ -509,43 +579,123 @@ export default function CollectionConfiguration(p: { magnet: string; config: Mag
           onClick={() => { setAlert(''); edit({ sources: sources.filter((_, j) => i !== j) }) }}>Remove</button>}
   </div>)
 
-  /** THE EDITOR'S OWN BODY, the same in every placement: the two kind pills,
-   *  whichever picker is open, declaring an endpoint source and a failed
-   *  read's own words. Anchored draws it without the `＋ Add source` toggle
-   *  around it -- the column is already titled "Add a source", so the editor
-   *  is simply always there. */
-  const addEditorBody = <>
+  /* -- DECLARING A NEW SOURCE, IN THIS COLUMN ------------------------------- *
+   *
+   * The approved mockup's left column is "type, feed/URL, display name"
+   * entered right there, and the owner has said twice that leaving the
+   * Conversation to set a source up defeats the whole use case. So the kind
+   * is a pill beside Conversations and Held files, the fields underneath are
+   * the connector's own, and the press declares the collection and attaches
+   * it to the staged copy without a navigation anywhere.
+   * ------------------------------------------------------------------------ */
+  const declaringKind = declarable.find((k) => adding === `declare:${k.id}`)
+  const mayDeclare = p.canWrite('home')
+  const pickKind = (kind: string) => {
+    setAlert('')
+    if (adding === kind) { setAdding(''); return }
+    setAdding(kind)
+    const k = declarable.find((d) => kind === `declare:${d.id}`)
+    setDeclareName(''); setDeclareText({}); setDeclareOptions(k ? declarableDefaults(k.fields) : {})
+  }
+  const declare = async (kind: EndpointKind) => {
+    if (declaring || locked || !mayDeclare) return
+    const name = declareName.trim()
+    if (!name) { setAlert('Give the new source a name you will recognise it by.'); return }
+    const issue = declareIssue(kind.fields, declareOptions)
+    if (issue) { setAlert(issue); return }
+    setAlert(''); setDeclaring(true)
+    const brainKey = p.brainKey, magnet = p.magnet
+    try {
+      const collection = await declareCollection(kind.id, name, declareOptions)
+      if (current.current.brainKey !== brainKey || current.current.magnet !== magnet) return
+      // The catalogue was read when the panel opened, so the new collection is
+      // not in it: it is put in both sets here -- the offerable one and the
+      // naming one -- so the row that appears says its own name rather than
+      // "Held collection" until something reads `/api/sources` again.
+      setCollections((old) => old.some((c) => c.id === collection) ? old : [...old, { id: collection, name }])
+      setNames((old) => ({ ...old, [collection]: name }))
+      add({ kind: 'file', collection, path: undefined })
+      setAnnounce(true)
+      setMessage(`“${name}” is declared and attached. ${DECLARE_MEANS}`)
+      setAdding(''); setDeclareName(''); setDeclareText({}); setDeclareOptions({})
+    } catch (e) {
+      // The door's own words, where adding happens. Nothing was attached.
+      if (current.current.brainKey === brainKey && current.current.magnet === magnet) setAlert((e as Error).message)
+    } finally { if (current.current.brainKey === brainKey && current.current.magnet === magnet) setDeclaring(false) }
+  }
+  /** ONE FIELD OF THE CONNECTOR'S OWN SCHEMA. A `list` field is the lines its
+   *  help text asks for; everything else is the input its declared type is.
+   *  Nothing here knows what a feed or a query is. */
+  const declareField = (f: ScopeField) => f.type === 'list'
+    ? <label key={f.name}>{f.label}
+        <textarea rows={3} disabled={locked || declaring}
+          value={declareText[f.name] ?? ((declareOptions[f.name] as string[] | undefined) ?? []).join('\n')}
+          onChange={(e) => {
+            setAlert(''); setDeclareText({ ...declareText, [f.name]: e.target.value })
+            setDeclareOptions({ ...declareOptions, [f.name]: declaredLines(e.target.value) })
+          }} />
+        {f.help && <small className="mgd-subtle">{f.help}</small>}
+      </label>
+    : <label key={f.name}>{f.label}
+        <input type={f.type === 'number' ? 'number' : f.type === 'date' ? 'date' : 'text'}
+          min={f.min} max={f.max} disabled={locked || declaring}
+          value={String(declareOptions[f.name] ?? '')}
+          onChange={(e) => {
+            setAlert('')
+            setDeclareOptions({ ...declareOptions, [f.name]: f.type === 'number'
+              ? (e.target.value === '' ? '' : Math.trunc(Number(e.target.value))) : e.target.value })
+          }} />
+        {f.help && <small className="mgd-subtle">{f.help}</small>}
+      </label>
+
+  const declarePicker = declaringKind && <div className="q2-magnet-kind-panel q2-magnet-declare">
+    <p className="mgd-small mgd-muted">{ENDPOINT_FIRST}</p>
+    {declaringKind.fields.filter((f) => f.option).map(declareField)}
+    {/* The display name is LAST, as the mockup's column has it: what it reads
+        is the decision, and what to call it follows from that. */}
+    <label>Display name
+      <input type="text" value={declareName} disabled={locked || declaring} placeholder={declaringKind.name}
+        onChange={(e) => { setAlert(''); setDeclareName(e.target.value) }} />
+    </label>
     <div className="mgd-row">
+      <button type="button" className="mgd-button mgd-secondary" disabled={locked || declaring || !mayDeclare}
+        onClick={() => void declare(declaringKind)}>{declaring ? 'Declaring…' : 'Declare and attach'}</button>
+    </div>
+    <p className="mgd-small mgd-muted">{mayDeclare ? DECLARE_MEANS : DECLARE_NOT_YOURS}</p>
+  </div>
+
+  /** THE EDITOR'S OWN BODY, the same in every placement: one pill per kind of
+   *  source -- the two that are picked from what exists, then each kind the
+   *  catalogue says can be declared -- and whichever picker or declaration
+   *  form is open. Anchored draws it without the `＋ Add source` toggle around
+   *  it -- the column is already titled "Add a source", so the editor is
+   *  simply always there. */
+  const addEditorBody = <>
+    <div className="mgd-row q2-magnet-kinds">
       <button type="button" className={`mgd-pill${adding === 'conversation' ? ' mgd-active' : ''}`} aria-pressed={adding === 'conversation'}
-        disabled={locked} onClick={() => { setAlert(''); setAdding(adding === 'conversation' ? '' : 'conversation') }}>Conversations</button>
+        disabled={locked || declaring} onClick={() => pickKind('conversation')}>Conversations</button>
       {/* "Held files", not "Files": in the split Collection surface this pill
           and the `Files` TYPE FILTER are in the same column, and two controls
           reading `Files` a hand's width apart mean two different things. It
           is also the truer name -- what this attaches is a held collection,
           a path under one, or one held file. */}
       <button type="button" className={`mgd-pill${adding === 'file' ? ' mgd-active' : ''}`} aria-pressed={adding === 'file'}
-        disabled={locked} onClick={() => { setAlert(''); setAdding(adding === 'file' ? '' : 'file') }}>Held files</button>
+        disabled={locked || declaring} onClick={() => pickKind('file')}>Held files</button>
+      {/* AND A NEW SOURCE OF EACH KIND THIS BRAIN CAN TAKE, as its own pill
+          rather than a link out of the Conversation. Named by the descriptor
+          ("Web search", "RSS / Atom feeds", "Web pages"), so a reader meets
+          the kind they came for among the kinds, and not a wizard. */}
+      {declarable.map((k) => <button type="button" key={k.id}
+        className={`mgd-pill${adding === `declare:${k.id}` ? ' mgd-active' : ''}`} aria-pressed={adding === `declare:${k.id}`}
+        disabled={locked || declaring} onClick={() => pickKind(`declare:${k.id}`)}>{k.name}</button>)}
     </div>
     {adding === 'conversation' && conversationPicker}
     {adding === 'file' && filePicker}
-    {/* A SOURCE THAT HAS TO BE DECLARED BEFORE IT CAN BE CHOSEN. The two
-        pills above are the two kinds this panel can pick from what already
-        exists; a web search, a feed or a web page exists only once somebody
-        has said what it reads. Until this was here, a Magnet offered
-        "Conversations" and "Held files" and a reader had no way to learn
-        that the web search they wanted was one wizard away -- it simply was
-        not among the files, because nothing had declared it. The route is
-        the one wizard there is, on the kind pressed. */}
-    <div className="q2-magnet-declare">
-      <p className="mgd-small mgd-muted">{ENDPOINT_FIRST}</p>
-      <div className="mgd-row">
-        {(declarable.length ? declarable : [{ id: '', name: 'a new source' }]).map((k) => <button type="button" key={k.id || 'any'}
-          className="mgd-link mgd-small" onClick={() => openInSources(endpointRoute(k.id || null))}>Declare {k.name} in Manage Sources →</button>)}
-      </div>
-    </div>
+    {declarePicker}
     {/* A failed read of the choices is feedback about adding a source, and is
         said where adding happens -- not on a surface somebody is only
-        looking at. */}
+        looking at. A failed catalogue read is also why no declarable kind is
+        offered, which `CatalogueNote` already says in the file chooser. */}
     {reading && <p className="mgd-subtle" role="status">{reading}</p>}
   </>
 

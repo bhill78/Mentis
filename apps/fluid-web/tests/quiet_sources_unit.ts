@@ -26,8 +26,8 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import AddSourcePage from '../src/quiet2/sources/AddSourcePage'
 import Browse, { chronological, chronologyFoot, noBrowseNote, recordedWhen } from '../src/surfaces/sources/Browse'
 import {
-  CATALOGUE_NONE, CATALOGUE_READING, CatalogueNote, ENDPOINT_FIRST, catalogueWords, collectionWord, endpointKinds,
-  endpointRoute, type CatalogueState,
+  CATALOGUE_NONE, CATALOGUE_READING, CatalogueNote, DECLARE_MEANS, ENDPOINT_FIRST, catalogueWords, collectionWord,
+  declarableDefaults, declareIssue, declaredLines, endpointKinds, type CatalogueState,
 } from '../src/quiet2/magnets/CollectionConfiguration'
 
 const src = fileURLToPath(new URL('../src/', import.meta.url))
@@ -393,26 +393,61 @@ ok(!/'Held · not refreshed'/.test(readFileSync(src + 'quiet2/sources/SourcePage
     'and its one option says which of the three is true')
 }
 
-/* -- 3: a Magnet's route to declaring a web search or a feed ----------------- */
+/* -- 3: a Magnet DECLARES a web search or a feed IN PLACE -------------------- *
+ *
+ * Superseded this round (owner `ent-b328aed7a160`, `ent-a87ad04a72b0`,
+ * approved mockup `adm-c7a280b69174`): this block used to assert that the
+ * Magnet's Sources panel offered "Declare {kind} in Manage Sources →" and
+ * navigated away with `openInSources(endpointRoute(...))`. The owner said
+ * twice that leaving the Conversation to set a source up is exactly what the
+ * use case exists to prevent, so the kind, its fields and its name are
+ * entered in the panel's own column and declared from there. What is checked
+ * now is that reading, and that no navigation is left in it.
+ * --------------------------------------------------------------------------- */
 {
-  eq(endpointKinds([
+  const kinds = endpointKinds([
     { id: 'filesystem', label: 'Folder on this machine', available: true, binding: 'local-folder' },
-    { id: 'web-search', label: 'Web search', available: true, binding: 'endpoint' },
-    { id: 'rss-atom', label: 'RSS / Atom feeds', available: true, binding: 'endpoint' },
+    { id: 'web-search', label: 'Web search', available: true, binding: 'endpoint',
+      scope_fields: [{ name: 'queries', type: 'list', label: 'Searches', default: [], option: true, help: 'at most 10' },
+        { name: 'provider', type: 'text', label: 'Provider', default: 'google-news', option: true },
+        { name: 'ignored', type: 'patterns', label: 'Include', default: ['*'] }] },
+    { id: 'rss-atom', label: 'RSS / Atom feeds', available: true, binding: 'endpoint',
+      scope_fields: [{ name: 'feeds', type: 'list', label: 'Feeds', default: [], option: true },
+        { name: 'since', type: 'date', label: 'From', default: '', option: true }] },
     { id: 'http-api', label: 'HTTP API', available: false, binding: 'endpoint' },
-  ]).map((k) => k.id), ['web-search', 'rss-atom'],
+  ])
+  eq(kinds.map((k) => k.id), ['web-search', 'rss-atom'],
     'the kinds that are declared rather than picked, and never an unavailable one')
+  eq(kinds.map((k) => k.name), ['Web search', 'RSS / Atom feeds'], 'each named as the descriptor names it')
   eq(endpointKinds(undefined), [], 'before the catalogue answers there are none, and nothing is hardcoded')
 
-  /* WHERE THE PRESS LANDS, decided by the machinery that already exists: the
-     announced Sources address is the one Quiet Chat turns into Add a source. */
-  eq(chipAsk(writeRoute(endpointRoute('web-search'))), { to: 'add', connector: 'web-search' },
-    'Declare Web search → Add a source, on web-search')
-  eq(chipAsk(writeRoute(endpointRoute(null))), { to: 'add', connector: null }, 'and with no kind known, the wizard itself')
+  /* THE FIELDS ARE THE CONNECTOR'S OWN, carried through from the descriptor:
+     nothing in the panel knows what a feed or a query is. */
+  eq(kinds[0].fields.map((f) => f.name), ['queries', 'provider', 'ignored'], 'the descriptor’s own scope fields reach the panel')
+  eq(declarableDefaults(kinds[0].fields), { queries: [], provider: 'google-news' },
+    'the option fields start at their declared defaults, and a pattern field is not one of them')
+  eq(declarableDefaults(kinds[1].fields), { feeds: [], since: '' }, 'and a list field with no default starts as a list')
+  eq(declaredLines(' https://a.example/feed \n\n  https://b.example/feed\n'),
+    ['https://a.example/feed', 'https://b.example/feed'], 'one per line, trimmed, blanks dropped')
+
+  /* THE ONE RULE THE PANEL CHECKS: a source with nothing to read is not a
+     source. Everything else is the connector's to refuse, in its own words. */
+  eq(declareIssue(kinds[1].fields, { feeds: [], since: '' }),
+    'Feeds is empty. This source reads what you put there, one per line.', 'an empty feed list is refused here, by its own label')
+  eq(declareIssue(kinds[1].fields, { feeds: ['https://a.example/feed'], since: '' }), null, 'and one feed is enough')
+  eq(declareIssue(kinds[0].fields, { queries: ['mars'], provider: '' }), null,
+    'a blank provider is not refused here: the connector owns what its options may be')
+
   const panelSrc = readFileSync(src + 'quiet2/magnets/CollectionConfiguration.tsx', 'utf8')
-  ok(/openInSources\(endpointRoute\(k\.id \|\| null\)\)/.test(panelSrc), 'the Magnet announces that address rather than building a second wizard')
-  ok(/\{ENDPOINT_FIRST\}/.test(panelSrc) && /declared once in Manage Sources/.test(ENDPOINT_FIRST),
-    'and says why the kind is not among the files it can pick')
+  ok(!/openInSources/.test(panelSrc), 'the panel no longer navigates away to declare a source')
+  ok(/post<\{ collection\?: string; error\?: string \}>\('\/api\/sources\/declare'/.test(panelSrc),
+    'it declares through the one door that declares a source, the wizard’s own')
+  ok(/add\(\{ kind: 'file', collection, path: undefined \}\)/.test(panelSrc),
+    'and attaches the collection it got back to the staged copy, in place')
+  ok(/\{ENDPOINT_FIRST\}/.test(panelSrc) && /without leaving this Conversation/.test(ENDPOINT_FIRST),
+    'and says that it is declared here')
+  ok(/Nothing is fetched until you Save and press Collect now/.test(DECLARE_MEANS),
+    'declaring records and attaches; it does not collect')
 }
 
 /* -- 4: an endpoint collection has a browse view ---------------------------- */
