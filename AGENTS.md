@@ -93,14 +93,18 @@ Approved by the owner (O7; the third in round 4). Keep each bounded exactly as d
   memory (`attempts_of`, `forget_attempts`) and never written -- after that the slot is let alone
   until its cadence gives a new one, and nothing of it survives the process. It runs the
   collection through the ONE activation path there is (the public door, then preflight and
-  commit), with every check on that path unchanged: it presents no credential of any kind, mints
-  and reads no grant, never touches `/api/worker`, and is admitted only where the owner has told
-  this installation to trust its local owner -- otherwise it is refused 401 and said. The author
+  commit), with every check on that path unchanged. It mints and reads no grant, never touches
+  `/api/worker`, and presents no owner session: it carries the server's own scheduled-activity
+  credential (owner decision 2026-11-28; `owner_auth.SCHEDULED_ACTIVITY`), made in memory by the
+  serving process and admitted on the two private activation steps alone, for a due slot by the
+  recorded author, so it works with no browser session and a logout does not stop it. The owner
+  revokes it explicitly (`python -m mentis.owner_auth scheduled revoke`); revoked, nothing is
+  fetched or asked. The author
   is read out of the Magnet's own record (the Participant its latest `magnet-extracted` names), so
   no Participant is introduced that the Magnet did not already carry. A failed pass changes
   nothing: no queue, no backoff, and no second try within the pass. An idle server with no
   scheduled Magnet reads the definition catalogue and does nothing else at all. Tests:
-  `tests/test_magnet_due_runner.py`.
+  `tests/test_magnet_due_runner.py`, `tests/test_scheduled_activity_authority.py`.
 
 Still prohibited: anything that wakes on its own to look for work or failures. That
 includes watchdogs, wake checks, polling loops over runs or the record, timers that

@@ -7171,6 +7171,7 @@ class _Handler(BaseHTTPRequestHandler):
         if session is None:
             return self._private_answer(segment, activation.refused(
                 segment, 401, owner_auth.required_answer(cred.configured(), state.path)))
+        due_only = session.get("kind") == owner_auth.SCHEDULED_ACTIVITY
         refusal = self._brain_refusal()
         if refusal:
             return self._private_answer(segment, activation.refused(segment, *refusal))
@@ -7180,7 +7181,7 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._private_answer(segment, activation.refused(
                     segment, 502, activation.internal_protocol_error(segment)))
             return self._private_answer(segment, activation.preflight(
-                state, segment, self._read_body(length)))
+                state, segment, self._read_body(length), due_only=due_only))
         if not activation.COMMIT_PLACE.acquire(blocking=False):
             return self._private_answer(segment, activation.refused(
                 segment, 503, activation.busy(segment)))
@@ -7195,7 +7196,7 @@ class _Handler(BaseHTTPRequestHandler):
                     segment, 502, activation.internal_protocol_error(segment)))
             return self._private_answer(segment, activation.commit(
                 state, segment, raw,
-                self.headers.get(activation.DIGEST_HEADER), ctype.lower()))
+                self.headers.get(activation.DIGEST_HEADER), ctype.lower(), due_only=due_only))
         finally:
             activation.COMMIT_PLACE.release()
 
@@ -7533,7 +7534,21 @@ class _Handler(BaseHTTPRequestHandler):
         session = cred.check_request(token, peer=self._peer(), exposed=self.exposed)
         if session is not None and session.get("kind") == owner_auth.TRUSTED_LOCAL:
             how = owner_auth.TRUSTED_LOCAL
+        elif session is None and token and self._scheduled_scope():
+            # THE SERVER'S OWN SCHEDULED-ACTIVITY AUTHORITY (owner decision 2026-11-28), on the
+            # two private activation steps alone, and only for a due slot's operation
+            # (`_activate_privately`, `activation.preflight(due_only=...)`).
+            session = cred.scheduled_session(token)
+            if session is not None:
+                how = owner_auth.SCHEDULED_ACTIVITY
         return cred, session, token, how
+
+    def _scheduled_scope(self) -> bool:
+        """Whether this request is one the scheduled-activity credential may be presented on:
+        a Magnet activation's private preflight or commit step, and nothing else."""
+        from mentis.magnet import activation
+        path = urllib.parse.urlsplit(self.path or "").path
+        return self.command == "POST" and activation.private_step(path) is not None
 
     def _other_brain(self) -> bool:
         """Refuse a write that names another Brain than this server serves. True if sent.

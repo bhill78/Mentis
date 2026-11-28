@@ -496,11 +496,13 @@ def test_the_keepers_interval_is_the_named_bound_and_a_failing_pass_keeps_its_in
 
 # -- the real door, with no credential at all -----------------------------------------------------
 
-def test_the_unattended_request_presents_no_credential_and_is_refused_where_the_owner_logs_in(world):
-    """THE OWNER'S AUTHENTICATION IS NOT WEAKENED FOR THE SCHEDULE. On a real server, with the
-    suite's passphrase installation, the unattended request -- which carries no cookie, no bearer
-    session, no boot secret and no worker grant -- is refused by the same owner gate a press
-    passes, and nothing is recorded. Nothing here works around it."""
+def test_the_public_door_still_asks_an_owner_session_of_the_unattended_request(world):
+    """THE OWNER'S AUTHENTICATION IS NOT WEAKENED FOR THE SCHEDULE. Python alone, with the suite's
+    passphrase installation: the unattended request carries the server's own scheduled-activity
+    credential and no cookie, owner session, boot secret or worker grant. That credential opens
+    the two private activation steps behind a front and nothing else
+    (`tests/test_scheduled_activity_authority.py`), so the public door here -- a client's door --
+    still asks for an owner session, refuses it 401, and nothing is recorded."""
     world.define(MAGNET)
     world.collected_by(MAGNET)
     port = world.serve()

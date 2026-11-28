@@ -35,35 +35,39 @@ in `tests/test_magnet_due_runner.py`:
                    no acquisition, no record read of a Magnet, no write, no activation.
 
 WHO AUTHORS AN UNATTENDED COLLECTION, and why it is not a side route (Part D2's design question).
-It is not the owner acting: nothing here mints, presents, forges or checks an owner session, and
-the request it makes carries no credential at all. It is not a worker: no grant is minted, read or
-presented, `/api/worker` is never touched, and no capability is asked for. The author is read out
-of the Magnet's OWN RECORD -- the Participant the latest recorded `magnet-extracted` act of this
-Magnet already names as the author of its collections (`author_of`). So the runner cannot name any
-Participant this Magnet's record does not already carry for exactly this operation, and a Magnet
-nobody has ever collected is not collected unattended either. What the schedule decides is WHEN,
-never WHO and never WHAT may be read. Authority is unchanged in both directions: the activation
-goes through the only activation path there is (the public door, then Python's preflight and
-commit), every check on that path runs exactly as it does for a press, and the record keeps
-`because` saying the collection was due rather than asked for (`activation.DUE_OP_PREFIX`).
+It is not the owner acting: nothing here mints, presents, forges or checks an owner session. It is
+not a worker: no grant is minted, read or presented, `/api/worker` is never touched, and no
+capability is asked for. The author is read out of the Magnet's OWN RECORD -- the Participant the
+latest recorded `magnet-extracted` act of this Magnet already names as the author of its
+collections (`author_of`). So the runner cannot name any Participant this Magnet's record does not
+already carry for exactly this operation, and a Magnet nobody has ever collected is not collected
+unattended either. What the schedule decides is WHEN, never WHO and never WHAT may be read. The
+activation goes through the only activation path there is (the public door, then Python's
+preflight and commit), every check on that path runs exactly as it does for a press, and the
+record keeps `because` saying the collection was due rather than asked for
+(`activation.DUE_OP_PREFIX`).
 
-AND THE OWNER'S AUTHENTICATION IS NOT WEAKENED FOR IT, which is the plainest thing to say about
-this runner. Activating writes the record, so the door asks for a live owner session
-(`_Handler._owner_refused`, and the private steps again behind the front). The unattended request
-presents none, so it is admitted on exactly one footing: where the installation trusts its local
-owner, which the owner set explicitly and recorded (`owner_auth trust-local`, owner decision
-2026-11-11, "every owner request this server admits is the owner's"). Where the owner keeps a
-passphrase instead, an unattended collection is refused 401 and said in the pass's result -- it is
-NOT worked around, and nothing here mints, reads, caches or asks for a session to get past it. If
-unattended collection should also happen on a passphrase installation, that is an owner decision
-about authentication, and it belongs to the owner and not to this file.
+ON WHAT FOOTING IT IS ADMITTED (owner decision 2026-11-28, which replaces the trusted-local-only
+rule of 2026-11-22): "a server-side activity must use its own appropriately scoped authority and
+credentials rather than relying on a browser session", and logging out or closing a client must
+not stop previously authorized background work. So the request carries the SERVER'S OWN
+SCHEDULED-ACTIVITY CREDENTIAL (`owner_auth.SCHEDULED_ACTIVITY`): a token this process makes in
+memory, never writes and presents only here, over loopback. Python admits it on the two private
+activation steps alone and only for this module's own key of a due slot by the author the
+Magnet's record names (`activation._due_footing`); it is not an owner session and opens no other
+door, the public door included. The owner's authentication is not weakened: no owner session is
+minted, read or cached, and a browser's login, logout or revocation neither grants nor removes
+it. EXPLICIT REVOCATION is the owner's (`python -m mentis.owner_auth scheduled revoke`): it is
+kept in the credential file, survives a passphrase change, stops the pass before anything is
+fetched or asked, and is checked again at the door. On a trusted-local installation the door
+admits the request as before.
 
 WHAT REACHES THE NETWORK WITHOUT THE OWNER PRESENT (Part D1). One loopback request per due
 Magnet, to this installation's own front; and, for a bound collection a due Magnet reads, the
 fetch its connector already makes for an owner's sweep -- `git fetch` over the transports
 `mentis.sources.git` already allows, with its existing timeouts, and whatever Part W's connectors
 fetch under their own bounds. Nothing new reaches anywhere: there is no new acquisition path, no
-new transport, no new address and no credential of any kind. A collection whose binding is new or
+new transport, no new address and no credential but the server's own scheduled-activity one. A collection whose binding is new or
 changed, whose connector is unavailable, that is unbound, or whose plan needs a decision about
 sensitive or categorised material is left alone and reported: those stay the owner's.
 """
@@ -362,6 +366,11 @@ def front_door(st):
     session, no boot secret, no worker grant. Loopback only -- an `answers_at` that is not this
     machine is refused here rather than asked.
     """
+    from mentis import owner_auth
+    # THE SERVER'S OWN SCHEDULED-ACTIVITY CREDENTIAL (owner decision 2026-11-28): made in memory by
+    # this process, presented only here, over loopback, and admitted only on the two private
+    # activation steps for a due slot (`owner_auth.SCHEDULED_ACTIVITY`). Not an owner session.
+    credential = owner_auth.for_brain(st.path).scheduled_token()
     split = urllib.parse.urlsplit(st.answers_at or "")
     host, port = split.hostname or "", split.port or 80
     if split.scheme != "http" or not _loopback(host):
@@ -375,6 +384,7 @@ def front_door(st):
             conn.request("POST", f"/fluid/api/magnets/{urllib.parse.quote(mid)}/activate", raw,
                          {"Content-Type": "application/json",
                           "Content-Length": str(len(raw)),
+                          "Authorization": f"Bearer {credential}",
                           _CLIENT_HEADER[0]: _CLIENT_HEADER[1]})
             answer = conn.getresponse()
             said = answer.read(X.ANSWER_MOST + 1)
@@ -460,6 +470,15 @@ def one_pass(st, *, now=None, activate=None, sources=None, acquire=True) -> dict
            "attempts_most": ATTEMPTS_PER_SLOT_MOST}
     if not found:
         return out                       # AN IDLE SERVER DOES NOTHING AT ALL beyond this read.
+    from mentis import owner_auth
+    if not owner_auth.for_brain(st.path).scheduled_state()["allowed"]:
+        # EXPLICIT REVOCATION STAYS EFFECTIVE: nothing is fetched and nothing is asked.
+        out["not_collected"] = [{"magnet": one["magnet"],
+                                 "why": "the owner has revoked scheduled activity on this "
+                                        "installation (`python -m mentis.owner_auth "
+                                        "scheduled allow` restores it)"} for one in found]
+        out["revoked"] = True
+        return out
     try:
         ask = activate if activate is not None else front_door(st)
     except Exception as exc:                                          # noqa: BLE001

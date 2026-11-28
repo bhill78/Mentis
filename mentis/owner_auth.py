@@ -87,6 +87,25 @@ TRUSTED_LOCAL_ACCEPTANCE = ("The owner runs this single-user installation locall
 #: What `Credential.check_request` answers when the installation trusts its local owner.
 TRUSTED_SESSION = {"kind": TRUSTED_LOCAL, "expires": float("inf")}
 
+#: THE SERVER'S OWN SCHEDULED-ACTIVITY AUTHORITY (owner decision 2026-11-28: "a server-side
+#: activity must use its own appropriately scoped authority and credentials rather than relying
+#: on a browser session"). It is not an owner session and no browser ever holds it:
+#:   the credential  a random token made in memory by the serving process (`scheduled_token`),
+#:                   never written, never logged, gone with the process. Only that process's own
+#:                   due runner presents it, over loopback (`mentis.magnet.due.front_door`).
+#:   its scope       Magnet activation's two private steps and nothing else
+#:                   (`scheduled_scope`), and there only for an operation the due runner derives
+#:                   for a cadence slot, by the author the Magnet's own record names
+#:                   (`mentis.magnet.activation`, `due_only`). Every other check on that path is
+#:                   unchanged.
+#:   its lifecycle   the server's, not a client's: logging out, ending every session, closing a
+#:                   browser or turning off the device leaves it as it is.
+#:   its revocation  explicit and durable: `python -m mentis.owner_auth scheduled revoke` (kept in
+#:                   the credential file as `scheduled`, which a passphrase change keeps). Revoked,
+#:                   no scheduled collection runs on any installation until `scheduled allow`.
+SCHEDULED_ACTIVITY = "scheduled-activity"
+SCHEDULED_SCOPE = "magnet-due"
+
 COOKIE_PREFIX = "mentis_owner_"
 LOGIN_PAGE = "/owner/login"
 LOGIN_ROUTE = "/api/owner/login"
@@ -277,6 +296,49 @@ class Credential:
         self._seen: tuple | None = None
         self._data: dict | None = None
         self._fails: list[float] = []
+        self._scheduled_token: str | None = None
+
+    # -- the server's scheduled-activity authority (SCHEDULED_ACTIVITY) -------------------------
+    def scheduled_token(self) -> str:
+        """This process's scheduled-activity credential, made once in memory. Never written."""
+        with self._lock:
+            if self._scheduled_token is None:
+                self._scheduled_token = "sched-" + secrets.token_urlsafe(32)
+            return self._scheduled_token
+
+    def scheduled_state(self) -> dict:
+        """{"allowed": bool, "at", "why"}: the owner's standing word on scheduled activity.
+        Allowed unless the owner revoked it: scheduling a Magnet is the owner's authorization of
+        its collection (owner decision 2026-11-28), and revocation is explicit."""
+        said = (self.data() or {}).get("scheduled")
+        if isinstance(said, dict) and said.get("allowed") is False:
+            return {"allowed": False, "at": said.get("at"), "why": said.get("why") or ""}
+        return {"allowed": True, "at": (said or {}).get("at") if isinstance(said, dict) else None,
+                "why": (said or {}).get("why", "") if isinstance(said, dict) else ""}
+
+    def set_scheduled(self, allowed: bool, why: str = "") -> None:
+        """Record the owner's word on scheduled activity (the console's `scheduled` action)."""
+        with self._lock:
+            d = self.data()
+            if d is None:
+                raise NotConfigured("this installation has no owner credential yet: set a "
+                                    f"passphrase first ({set_command()})")
+            d = json.loads(json.dumps(d))
+            d["scheduled"] = {"allowed": bool(allowed), "at": _iso(_now()),
+                              "why": str(why or "")[:200]}
+            self._write(d)
+
+    def scheduled_session(self, token) -> dict | None:
+        """The scheduled-activity footing for a request presenting `token`, or None: the token
+        must be this process's own and the owner must not have revoked scheduled activity. The
+        caller limits it to `scheduled_scope` paths; nothing here makes it an owner session."""
+        mine = self._scheduled_token
+        if not (isinstance(token, str) and mine and hmac.compare_digest(token.encode(),
+                                                                        mine.encode())):
+            return None
+        if not self.scheduled_state()["allowed"]:
+            return None
+        return {"kind": SCHEDULED_ACTIVITY, "scope": SCHEDULED_SCOPE, "expires": float("inf")}
 
     # -- the file ----------------------------------------------------------------------------
     def _stamp(self):
@@ -360,6 +422,10 @@ class Credential:
                 "trusts": "every owner request this server admits: this machine and the hosts "
                           "MENTIS_ALLOWED_HOSTS names",
                 "sessions": [],
+                # THE OWNER'S WORD ON SCHEDULED ACTIVITY OUTLIVES A NEW PASSPHRASE OR MODE: a
+                # revocation is not undone by changing how the owner logs in.
+                **({"scheduled": old["scheduled"]} if isinstance(old.get("scheduled"), dict)
+                   else {}),
             })
 
     def install_id(self) -> str | None:
@@ -389,6 +455,10 @@ class Credential:
                 "passphrase": {"scheme": "scrypt", "n": SCRYPT_N, "r": SCRYPT_R, "p": SCRYPT_P,
                                "salt": salt.hex(), "hash": key.hex()},
                 "sessions": [],
+                # THE OWNER'S WORD ON SCHEDULED ACTIVITY OUTLIVES A NEW PASSPHRASE OR MODE: a
+                # revocation is not undone by changing how the owner logs in.
+                **({"scheduled": old["scheduled"]} if isinstance(old.get("scheduled"), dict)
+                   else {}),
             })
 
     def _verify(self, passphrase: str) -> bool:
@@ -752,8 +822,10 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="python -m mentis.owner_auth",
                                  description="The Mentis owner's passphrase and sessions.")
     ap.add_argument("action", choices=("set", "trust-local", "status", "token", "revoke",
-                                       "sessions", "revoke-session"))
-    ap.add_argument("session", nargs="?", help="revoke-session: the session's id (`sessions`)")
+                                       "sessions", "revoke-session", "scheduled"))
+    ap.add_argument("session", nargs="?", help="revoke-session: the session's id (`sessions`); "
+                                               "scheduled: status, revoke or allow")
+    ap.add_argument("--why", default="", help="scheduled revoke|allow: the owner's reason, kept")
     ap.add_argument("--accept", default=TRUSTED_LOCAL_ACCEPTANCE,
                     help="trust-local: what the owner accepts (recorded in the file)")
     where = ap.add_mutually_exclusive_group()
@@ -788,7 +860,8 @@ def main(argv=None) -> int:
         print(json.dumps({"file": str(cred.path), "configured": d is not None,
                           "mode": (TRUSTED_LOCAL if cred.trusted_local() else
                                    "authenticated" if d is not None else None),
-                          "set_at": (d or {}).get("set_at"), "live_sessions": len(live)}))
+                          "set_at": (d or {}).get("set_at"), "live_sessions": len(live),
+                          "scheduled_activity": cred.scheduled_state()["allowed"]}))
         return 0
     if args.action == "trust-local":
         cred.trust_local(args.accept)
@@ -804,6 +877,22 @@ def main(argv=None) -> int:
         return 0
     if args.action == "sessions":
         print(json.dumps({"file": str(cred.path), "sessions": cred.sessions()}, indent=1))
+        return 0
+    if args.action == "scheduled":
+        what = args.session or "status"
+        if what not in ("status", "revoke", "allow"):
+            ap.error("scheduled takes status, revoke or allow")
+        if what != "status":
+            try:
+                cred.set_scheduled(what == "allow", args.why)
+            except NotConfigured as e:
+                raise SystemExit(str(e)) from None
+        state = cred.scheduled_state()
+        print(json.dumps({"file": str(cred.path), "scheduled_activity": state}))
+        if what == "revoke":
+            print("scheduled activity revoked: no scheduled Magnet is collected on this "
+                  "installation until `scheduled allow`; owner sessions are unchanged",
+                  file=sys.stderr)
         return 0
     if args.action == "revoke-session":
         if not args.session:
