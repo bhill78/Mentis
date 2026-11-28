@@ -23,7 +23,7 @@ Branch `rust-m3-agent-door` (on `rust-m2-writer`). Frequencies are `observed` ca
 |---|---|---|---|
 | Leases | `claim_resource` (618), `release_resource` (233), `resources` (105) | **in Rust** behind `MENTIS_RUST_WRITES=leases` (`leases.rs`, parity in `tests/leases.rs`); forwarded for a session's lease in view, a path Windows resolves elsewhere, or words it can't spell | Python handler removed once TEST runs it |
 | Artifacts | `read_artifact` (352), `return_artifact` (321) | **in Rust** behind `MENTIS_RUST_WRITES=artifacts` (`artifacts.rs`, parity in `tests/artifacts.rs`); forwarded for a Magnet, session or Quick Ask grant, an acquired admission, an asking Turn with an object reference, a request that waits on other work, a mirror push without `delivered`, an attachment no longer on its first Turn, a decision-form question, base64 Python reads its own way, a corrupt held blob | Python handler removed once TEST runs it |
-| Conversation writes | `record_discovered_work` (285: **in Rust** behind `MENTIS_RUST_WRITES=discovered_work`; forwarded for `regarding`, a Conversation in Trash or a later version of one, a Topic of the request in another Conversation, a session or Magnet grant, a value `str()` would spell, a check only Python words), `record_material` (95), `respond` (52: **in Rust** behind `MENTIS_RUST_WRITES=respond` for a reply claiming nothing; see below), `record_verdict` (43), `summon_participant` (21), `request_decision` (15), `answer`, `request_input`, `timer`, `anchor`, `react`, `propose_*`, `request_adoption`, `challenge`, `withdraw_challenge`, `change_workflow`, `open_topic`, `open_conversation` | post-time render check, Conversation write guard and memos are Python; blockers below | end of M3 (simple acts), M5 (posting, governance) |
+| Conversation writes | `record_discovered_work` (285: **in Rust** behind `MENTIS_RUST_WRITES=discovered_work`; forwarded for `regarding`, a Conversation in Trash or a later version of one, a Topic of the request in another Conversation, a session or Magnet grant, a value `str()` would spell, a check only Python words), `record_material` (95), `respond` (52: **in Rust** behind `MENTIS_RUST_WRITES=respond` for a reply claiming nothing; see below), `record_verdict` (43), `summon_participant` (21), `request_decision` (15: **in Rust** behind `MENTIS_RUST_WRITES=decisions` for a form on no post yet; see below), `answer`, `request_input`, `timer`, `anchor`, `react`, `propose_*`, `request_adoption`, `challenge`, `withdraw_challenge`, `change_workflow`, `open_topic`, `open_conversation` | post-time render check, Conversation write guard and memos are Python; blockers below | end of M3 (simple acts), M5 (posting, governance) |
 | Work reads | `orient` (222), `work_overview` (55) | read CurrentWork and live run state, which Python holds | M4 (projections maintained on write) |
 | Composition and retrieval | `brief` (11), `recall` (11) | composition, condensation, ContextCache are Python | M5 |
 | Dispatch and coordination | `delegate` (158), `await_work` (19), `attach_follow_up` (5), `arm_detached` (2), `deep_dive`, `resume_intake`, `workspace_objects` | dispatch to MARS, reassessment, evidence | M4 |
@@ -127,7 +127,28 @@ The order that follows from this: `read_artifact` and `return_artifact` (no Turn
 - Parity: in `tests/turns.rs` beside `record_discovered_work` (30 steps; widened admission served,
   resend replayed, second answer refused); 9 forwarded `respond` cases write nothing.
 
-**Remaining, in order:** `request_decision` (15: a decision form, no Turn), then `contribute`,
+**`request_decision` (15), built** behind `MENTIS_RUST_WRITES=decisions` (`decisions.rs`, on
+`turns::job`), for a form on no post yet:
+- *Checks in Python's words:* `validate_batch` and `validate_question` ported whole, so every
+  problem is refused as `InvalidDecision` words it (`path: code (SAYS)`), in its order; then
+  `_write_decision_form`'s own refusals (no request, no Conversation). `_POINTERS`, `_LOCAL` and
+  `self_contained` are matched by hand with `re`'s leftmost, greedy-with-backtracking semantics;
+  `the_hand_matchers_agree_with_re` checks them against Python's on 20,000 generated texts.
+- *Written in the job:* the `decision-form` act, one `kind="decision"` expectation of the owner per
+  question (form, index, words, presentation, `unheld`, requester), `decision-requested`, and the
+  answer `decision_form` draws (with `presentation_status` validated as stored, and C7's `unheld`
+  and warnings, record ids read in the job).
+- *Forwarded, before anything is written:* `on` (thread placement, `inert_refusal`), a run whose
+  earlier form waits for its answer post (`_pending_form_of_run` folds), `questions`/`options` as
+  JSON text, a letter or digit outside ASCII in text a pattern or `casefold` reads, two or more
+  unknown keys in one object (Python's set order words them), a URL `urlsplit` reads its own way
+  (a port, brackets, `@`, non-printable), a request that isn't an expectation, a non-text `because`.
+- Parity in `tests/turns.rs` (47 steps now): 4 forms served (one with two questions, held and unheld
+  references, warnings), a resend replayed both ways, 12 refusals word for word; 16 concurrent asks
+  of one key make one form; 8 forwarded cases write nothing. No new statement
+  (`door_query_plans.rs` passes unchanged).
+
+**Remaining, in order:** `contribute`,
 `take_up`, `request_input`, `record_request`, `record_outcome` (session grants:
 `_session_annotations` must be ported first, or they keep forwarding). After those, the claim path
 of `respond` (completion's `claim`/`reconcile`, forwarded until M4 where it can start work).

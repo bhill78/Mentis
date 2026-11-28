@@ -31,7 +31,7 @@ use crate::artifacts::{
 use crate::leases::{Answer, Forward, plain_refusal, structured};
 
 /// The ops this module answers.
-pub const MOVED: [&str; 2] = ["record_discovered_work", "respond"];
+pub const MOVED: [&str; 3] = ["record_discovered_work", "respond", "request_decision"];
 
 /// The ops whose admission the owner's later word can change (`ORGANISES`): the door doesn't
 /// refuse them from the mirror's operations; the job reads the authority in force and forwards
@@ -45,6 +45,7 @@ pub fn family(op: &str) -> Option<&'static str> {
     match op {
         "record_discovered_work" => Some("discovered_work"),
         "respond" => Some("respond"),
+        "request_decision" => Some("decisions"),
         _ => None,
     }
 }
@@ -57,7 +58,7 @@ const ABOUT_TOPIC: &str = "about-topic";
 const TOPIC_OF: &str = "topic-of";
 /// The relation carrying the superseding role in every Brain this reads (`guard.rs` holds it too).
 const SUPERSEDES: &str = "supersedes";
-const EXPECTATION: &str = "expectation-recorded";
+pub(crate) const EXPECTATION: &str = "expectation-recorded";
 const DISCOVERED: &str = "work-discovered";
 const FOLLOW_UP_ATTACHED: &str = "follow-up-attached";
 
@@ -131,7 +132,7 @@ fn links_from(rec: &mut Rec<'_, '_>, from: &str, relation: &str) -> R<Vec<(Strin
     Ok(out)
 }
 
-fn owner(rec: &mut Rec<'_, '_>) -> R<Option<String>> {
+pub(crate) fn owner(rec: &mut Rec<'_, '_>) -> R<Option<String>> {
     let mut got = None;
     rec.tx.query(OWNER, &[], &mut |row| {
         got = text_col(row, 0)?;
@@ -181,7 +182,7 @@ fn link(
 
 /// `record_operational`, for a grant with no session annotation.
 #[allow(clippy::too_many_arguments, reason = "the act's own columns")]
-fn act(
+pub(crate) fn act(
     rec: &mut Rec<'_, '_>,
     world: &mut World<'_>,
     actor: &str,
@@ -469,14 +470,14 @@ fn pursuit_permitted(rec: &mut Rec<'_, '_>, finding: &str) -> R<bool> {
 // -- the ops ---------------------------------------------------------------------------------------
 
 /// What a Turn writer's identity comes to: `_operation`'s prologue, off the grant.
-struct Who {
-    actor: String,
-    parent: Option<String>,
-    here: Option<String>,
-    wrote: Option<String>,
+pub(crate) struct Who {
+    pub(crate) actor: String,
+    pub(crate) parent: Option<String>,
+    pub(crate) here: Option<String>,
+    pub(crate) wrote: Option<String>,
 }
 
-fn who(grant: &Grant) -> R<Who> {
+pub(crate) fn who(grant: &Grant) -> R<Who> {
     let Some(actor) = grant.participant.clone().filter(|p| !p.is_empty()) else {
         return fwd("a grant naming no participant");
     };
@@ -897,6 +898,7 @@ fn run(rec: &mut Rec<'_, '_>, op: &str, grant: &Grant, args: &Py, world: &mut Wo
     match op {
         "record_discovered_work" => record_discovered_work(rec, grant, args, world),
         "respond" => respond(rec, grant, args, world),
+        "request_decision" => crate::decisions::request_decision(rec, grant, args, world),
         _ => fwd("not a Turn op this answers"),
     }
 }

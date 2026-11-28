@@ -194,7 +194,129 @@ fn steps(ids: &Value) -> Vec<Value> {
     // Ordinary work the owner later let answer: admitted by the record, not the minted grant.
     step(&r("wide"), op, json!({"text": "widened, so answered", "op_key": "a7"}));
     step(&r("r6"), op, json!({"text": "unkeyed answer"}));
+
+    // `request_decision`: each run asks once (a second ask of a run folds into its form, which
+    // Python does), so each served step is its own run.
+    let op = "request_decision";
+    let asker = |exe: &str| grant(&s("coach"), exe, Some(&s("plain")), &c1);
+    step(&asker("E-d1"), op, one_choice("d1"));
+    step(&asker("E-d1"), op, one_choice("d1"));
+    step(&asker("E-d2"), op, batch(ids, "d2"));
+    step(&asker("E-d3"), op, approval("d3"));
+    step(&asker("E-d4"), op, json!({"question": "See SETUP.md", "op_key": "d4"}));
+    let mut both = batch(ids, "d5");
+    both["question"] = json!("And this one?");
+    step(&asker("E-d5"), op, both);
+    step(&asker("E-d6"), op, json!({"questions": [], "op_key": "d6"}));
+    step(&grant(&s("coach"), "E-d7", None, &c1), op, one_choice("d7"));
+    step(&asker("E-d8"), op, many_problems("d8"));
+    let mut under = one_choice("d9");
+    under["under"] = json!("opr-x");
+    step(&asker("E-d9"), op, under);
+    let mut nowhere = asker("E-d10");
+    nowhere["conversation"] = Value::Null;
+    step(&nowhere, op, one_choice("d10"));
+    step(&asker("E-d11"), op, bad_references("d11"));
+    step(&asker("E-d12"), op, approve_the_work("d12"));
+    let mut long = one_choice("d13");
+    long["presentation"]["steps"] = json!((0..21).map(|i| format!("step {i}")).collect::<Vec<_>>());
+    step(&asker("E-d13"), op, long);
+    let mut unkeyed = one_choice("d14");
+    unkeyed.as_object_mut().unwrap().remove("op_key");
+    step(&asker("E-d14"), op, unkeyed);
+    let mut odd = one_choice("d15");
+    odd["questions"] = json!([7, {"question": "  Keep the old cache?  ", "because": " habit ",
+        "presentation": {"version": 1, "type": "free_response", "scope": " the cache ",
+                         "stages": [], "primary": null, "primary_reason": "nothing yet"}}]);
+    for k in ["question", "options", "presentation"] {
+        odd.as_object_mut().unwrap().remove(k);
+    }
+    step(&asker("E-d15"), op, odd);
+    let mut free = one_choice("d16");
+    free["options"] = Value::Null;
+    free["presentation"]["type"] = json!("free_response");
+    step(&asker("E-d16"), op, free);
     out
+}
+
+/// One `choice` question, shorthand, its `because` with a dash outside ASCII.
+fn one_choice(key: &str) -> Value {
+    json!({"question": "Ship the cache fix to TEST tonight?",
+           "because": "the cache \u{2014} it's stale, and the owner decides when it ships",
+           "options": [{"label": "Ship", "consequence": "  it goes to TEST now "},
+                       {"label": "Wait", "consequence": "it waits for Monday"}],
+           "presentation": {"version": 1, "type": "choice", "scope": "  the cache fix ",
+                            "stages": ["deployment"], "primary": null,
+                            "primary_reason": "nothing to point at"},
+           "op_key": key})
+}
+
+/// Two questions: references held and not, a commit, a URL, steps naming local files.
+fn batch(ids: &Value, key: &str) -> Value {
+    let c1 = ids["c1"].as_str().unwrap();
+    let plain = ids["plain"].as_str().unwrap();
+    json!({"because": "shared reason for both",
+           "questions": [
+               {"question": "Merge the cache branch into main now?",
+                "options": [{"label": "Merge", "consequence": "main gets docs/cache.md"},
+                            {"label": "Hold", "consequence": "nothing changes"}],
+                "presentation": {"version": 1, "type": "choice", "scope": "the cache branch",
+                    "stages": ["integration"],
+                    "primary": {"kind": "record", "id": c1, "label": " the Conversation "},
+                    "supporting": [
+                        {"kind": "record", "id": plain, "label": "the request"},
+                        {"kind": "record", "id": "ent-ffffffffffff", "label": "gone"},
+                        {"kind": "commit", "repository": " Mentis ",
+                         "sha": "0123456789abcdef0123456789abcdef01234567", "label": "the fix"},
+                        {"kind": "url", "url": "https://example.com/pr/1", "label": "the PR"}],
+                    "steps": ["  run tools/env/test_smoke.py ",
+                              "then read C:\\Work\\evidence\\run.log.", "open /etc/hosts"]}},
+               {"question": "What should the next cache size be?",
+                "because": "  its own reason ",
+                "presentation": {"version": 1, "type": "free_response", "scope": "sizing",
+                    "stages": [], "primary": null, "primary_reason": "no record yet",
+                    "applies_when": " after the merge "}}],
+           "op_key": key})
+}
+
+fn approval(key: &str) -> Value {
+    json!({"question": "Approve the new cache layout before release?",
+           "because": "it changes what every run reads",
+           "presentation": {"version": 1, "type": "action_approval", "scope": "the layout",
+                            "stages": ["design", "implementation"],
+                            "primary": {"kind": "url", "url": "http://example.com/layout",
+                                        "label": "layout"}},
+           "op_key": key})
+}
+
+fn many_problems(key: &str) -> Value {
+    json!({"question": "Pick a name for the cache?", "because": "   ",
+           "options": [{"label": "Alpha", "consequence": "a"}, {"label": " alpha", "consequence": ""},
+                       "not a dict"],
+           "presentation": {"version": 2, "type": "bogus", "scope": "x".repeat(2001),
+                            "stages": ["later"], "colour": "red"},
+           "op_key": key})
+}
+
+fn bad_references(key: &str) -> Value {
+    json!({"question": "Merge the reviewed fix?", "because": "reviewed",
+           "presentation": {"version": 1, "type": "artifact_approval", "scope": "the fix",
+                            "stages": ["integration"],
+                            "primary": {"kind": "url", "url": "ftp://example.com/x", "label": ""},
+                            "supporting": [{"kind": "record", "id": "ENT-12", "label": "x"},
+                                           {"kind": "commit", "repository": "r", "sha": "abc",
+                                            "label": "c", "extra": 1},
+                                           {"kind": "file", "label": "f"}, 3]},
+           "op_key": key})
+}
+
+fn approve_the_work(key: &str) -> Value {
+    json!({"question": "Approve this work?!", "because": "done",
+           "options": [{"label": "Yes", "consequence": "y"}, {"label": "No", "consequence": "n"}],
+           "presentation": {"version": 1, "type": "artifact_approval", "scope": "the work",
+                            "stages": [], "primary": null, "primary_reason": "none",
+                            "steps": "do it"},
+           "op_key": key})
 }
 
 /// A grant answering the seeded request `key` (`runs[key]`): organising with `respond`, or the
@@ -312,6 +434,12 @@ fn the_rust_door_writes_turns_as_python_s_door_does() {
         let b = &p["body"];
         let what = if b["replayed"] == json!(true) {
             "replayed".to_owned()
+        } else if p["status"] == 200 && b.get("form").is_some() {
+            format!(
+                "form questions={} warnings={}",
+                b["questions"].as_array().map_or(0, Vec::len),
+                b.get("warnings").is_some()
+            )
         } else if p["status"] == 200 {
             format!(
                 "may_pursue={} problems={}",
@@ -325,7 +453,7 @@ fn the_rust_door_writes_turns_as_python_s_door_does() {
     }
     assert_eq!(python_says.len(), rust_says.len());
     println!("{} steps equal: {said:?}", rust_says.len());
-    for want in ["may_pursue=true", "may_pursue=false"] {
+    for want in ["may_pursue=true", "may_pursue=false", "form questions=2 warnings=true"] {
         assert!(
             said.keys().any(|k| k.starts_with(want)),
             "a step answered {want}: {said:?}"
@@ -338,9 +466,14 @@ fn the_rust_door_writes_turns_as_python_s_door_does() {
     same_rows(&a, &b);
 
     // What Rust wrote, Python answers again from its key, and the other way round.
+    let d2 = steps
+        .iter()
+        .position(|s| s["args"]["op_key"] == json!("d2"))
+        .unwrap();
     let resend: Vec<Value> = steps[..1]
         .iter()
         .chain(&steps[3..4])
+        .chain(&steps[d2..d2 + 1])
         .cloned()
         .map(|mut s| {
             s["ids"] = json!(["x-1", "x-2", "x-3", "x-4", "x-5", "x-6", "x-7", "x-8"]);
@@ -404,6 +537,47 @@ fn concurrent_sends_of_one_key_are_recorded_once() {
 }
 
 #[test]
+fn concurrent_asks_of_one_key_make_one_form() {
+    let (base, ids) = seeded("concurrent-ask");
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let g = grant(&s("coach"), "E-ask", Some(&s("plain")), &s("c1"));
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let writer = Arc::new(writer);
+    let answers: Vec<Value> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..16)
+            .map(|i| {
+                let (writer, w, g) = (writer.clone(), w.clone(), g.clone());
+                scope.spawn(move || {
+                    let step = json!({"grant": g, "op": "request_decision",
+                        "args": one_choice("same-ask"), "at": T0,
+                        "ids": (0..8).map(|n| format!("q{i:02}-{n}")).collect::<Vec<_>>()});
+                    rust_answer(&writer, &w, &step)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    drop(writer);
+    task.join();
+    let ran: Vec<&Value> = answers
+        .iter()
+        .filter(|a| a["body"].get("replayed").is_none())
+        .collect();
+    assert_eq!(ran.len(), 1, "one send ran: {answers:?}");
+    for a in &answers {
+        assert_eq!(a["status"], 200, "{a}");
+        assert_eq!(a["body"]["form"], ran[0]["body"]["form"], "every send names one form");
+    }
+    let counted = rows(&base)["operational"]
+        .iter()
+        .filter(|r| r.contains("\"decision-form\""))
+        .count();
+    // The seeded Brain holds one form already (f7's).
+    assert_eq!(counted, 2, "one form recorded");
+}
+
+#[test]
 fn what_rust_forwards_it_leaves_unwritten() {
     let (base, ids) = seeded("forward");
     let s = |k: &str| ids[k].as_str().unwrap().to_owned();
@@ -457,8 +631,47 @@ fn what_rust_forwards_it_leaves_unwritten() {
     ] {
         cases.push((g, args));
     }
+    // `request_decision`: a placement, JSON text, letters outside ASCII, a run's waiting form,
+    // keys in Python's set order, a URL with a port, a request that isn't an expectation.
+    let asker = |exe: &str| grant(&s("coach"), exe, Some(&s("plain")), &c1);
+    let f7 = &ids["runs"]["f7"];
+    let waiting = grant(&s("coach"), f7["exe"].as_str().unwrap(), f7["exp"].as_str(), &c1);
+    let mut on = one_choice("h1");
+    on["on"] = other.clone();
+    let mut text = one_choice("h2");
+    text["questions"] = json!("[]");
+    for k in ["question", "options", "presentation"] {
+        text.as_object_mut().unwrap().remove(k);
+    }
+    let mut accented = one_choice("h3");
+    accented["question"] = json!("D\u{e9}ployer le cache maintenant?");
+    let mut two_unknown = one_choice("h5");
+    two_unknown["presentation"]["a"] = json!(1);
+    two_unknown["presentation"]["b"] = json!(2);
+    let mut port = approval("h6");
+    port["presentation"]["primary"]["url"] = json!("http://example.com:8080/x");
+    let mut options_text = one_choice("h8");
+    options_text["options"] = json!("[]");
+    for (g, args) in [
+        (asker("E-h1"), on),
+        (asker("E-h2"), text),
+        (asker("E-h3"), accented),
+        (waiting, one_choice("h4")),
+        (asker("E-h5"), two_unknown),
+        (asker("E-h6"), port),
+        (grant(&s("coach"), "E-h7", Some(&c1), &c1), one_choice("h7")),
+        (asker("E-h8"), options_text),
+    ] {
+        cases.push((g, args));
+    }
     let op_of = |args: &Value| {
-        if args.get("work").is_some() { "record_discovered_work" } else { "respond" }
+        if args.get("work").is_some() {
+            "record_discovered_work"
+        } else if args.get("text").is_some() || args.get("parts").is_some() {
+            "respond"
+        } else {
+            "request_decision"
+        }
     };
     let before = rows(&base);
     let w = window(&base);

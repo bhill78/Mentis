@@ -2,6 +2,7 @@
 //! everything else to Python. `docs/rust/README.md` says who builds what.
 
 pub mod artifacts;
+mod decisions;
 pub mod front;
 pub mod handlers;
 pub mod launch;
