@@ -144,8 +144,10 @@ impl Flavour {
         }
     }
 
-    /// `os.path.realpath(p)` (not strict).
-    fn realpath(self, p: &str) -> Result<String, OpError> {
+    /// `os.path.realpath(p)` (not strict). `as_built` takes the Windows cases not yet verified on a
+    /// Windows host ([`WINDOWS_UNVERIFIED_FORWARD`]) as this file reads them, for the tests that
+    /// verify them there.
+    fn realpath(self, p: &str, as_built: bool) -> Result<String, OpError> {
         if p.contains('\0') {
             return Err(python_says("a path with a NUL in it"));
         }
@@ -156,10 +158,22 @@ impl Flavour {
         }
         match self {
             Flavour::Posix => posix_realpath(p),
-            Flavour::Nt => nt_realpath(p),
+            Flavour::Nt => {
+                if !as_built && WINDOWS_UNVERIFIED_FORWARD && !p.is_ascii() {
+                    return Err(python_says(
+                        "a non-ASCII Windows path, whose case LCMapStringEx folds (not verified)",
+                    ));
+                }
+                nt_realpath(p, as_built)
+            }
         }
     }
 }
+
+/// **Kept forwarding until verified on a Windows host** (`tests/windows_paths.rs`, run there at TEST
+/// verification): a Windows path the OS can't resolve to its end, which Python goes on to read by
+/// hand (`_readlink_deep`), and a non-ASCII one, whose case `LCMapStringEx` folds.
+pub const WINDOWS_UNVERIFIED_FORWARD: bool = true;
 
 fn common_prefix(a: &[String], b: &[String]) -> Vec<String> {
     a.iter()
@@ -379,7 +393,7 @@ fn final_path(p: &str) -> Result<String, Option<i32>> {
 
 /// `ntpath.realpath(p)` (Python 3.12) of a rooted `p`. Links a final path name can't resolve are
 /// not read again by hand (`_readlink_deep`): the path is kept as far as it resolves.
-fn nt_realpath(p: &str) -> Result<String, OpError> {
+fn nt_realpath(p: &str, as_built: bool) -> Result<String, OpError> {
     const PREFIX: &str = "\\\\?\\";
     const UNC: &str = "\\\\?\\UNC\\";
     const ALLOWED: [i32; 15] = [1, 2, 3, 5, 21, 32, 50, 53, 65, 67, 87, 123, 161, 1920, 1921];
@@ -391,6 +405,11 @@ fn nt_realpath(p: &str) -> Result<String, OpError> {
     let (mut path, initial) = match final_path(&path) {
         Ok(found) => (found, Some(0)),
         Err(code) => {
+            if !as_built && WINDOWS_UNVERIFIED_FORWARD {
+                return Err(python_says(
+                    "a Windows path that doesn't resolve to its end (`_readlink_deep`, not verified)",
+                ));
+            }
             if !code.is_some_and(|code| ALLOWED.contains(&code)) {
                 return Err(python_says("a path Windows refuses to resolve"));
             }
@@ -441,7 +460,12 @@ fn nt_realpath(p: &str) -> Result<String, OpError> {
 
 /// `operations.norm(path)`: `normcase(realpath(path))`.
 pub fn norm(flavour: Flavour, path: &str) -> Result<String, OpError> {
-    Ok(flavour.normcase(&flavour.realpath(path)?))
+    Ok(flavour.normcase(&flavour.realpath(path, false)?))
+}
+
+/// [`norm`] without the forwards kept until a Windows host verifies them: for those tests only.
+pub fn norm_as_built(flavour: Flavour, path: &str) -> Result<String, OpError> {
+    Ok(flavour.normcase(&flavour.realpath(path, true)?))
 }
 
 /// `operations.inside(path, root)`.

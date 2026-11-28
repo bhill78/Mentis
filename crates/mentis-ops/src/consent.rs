@@ -214,6 +214,17 @@ const RESEARCH: &[&str] = &[
 
 /// `RESEARCH_ASKED.search(words)`: the words that matched, the leftmost and first that does.
 pub fn research_asked(words: &str) -> Result<Option<String>, OpError> {
+    research_asked_with(words, false)
+}
+
+/// [`research_asked`], reading a non-ASCII letter beside a match by Rust's `is_alphanumeric`
+/// instead of forwarding: for the test that checks that reading against Python's, which is kept
+/// forwarding until it agrees (`tests/windows_paths.rs`).
+pub fn research_asked_as_built(words: &str) -> Option<String> {
+    research_asked_with(words, true).expect("as built, nothing forwards")
+}
+
+fn research_asked_with(words: &str, as_built: bool) -> Result<Option<String>, OpError> {
     let text: Vec<char> = words.chars().collect();
     for at in 0..text.len() {
         for pattern in RESEARCH {
@@ -222,6 +233,10 @@ pub fn research_asked(words: &str) -> Result<Option<String>, OpError> {
             };
             // every alternative begins and ends with a letter: `\b` is a non-word on the outside
             let before = if at == 0 { None } else { text.get(at - 1) };
+            let word = |c: Option<&char>| match c {
+                Some(c) if as_built && !c.is_ascii() => Ok(c.is_alphanumeric()),
+                c => word(c),
+            };
             if word(before)? || word(text.get(at + n))? {
                 continue;
             }
@@ -306,6 +321,11 @@ fn workspaces(flavour: Flavour, raw: &Py) -> Result<Option<Vec<String>>, OpError
         let (_, rest) = flavour.splitdrive(&p);
         if rest.is_empty() || rest == "/" || rest == flavour.sep().to_string() {
             return Ok(None);
+        }
+        if flavour == Flavour::Nt && hostpath::WINDOWS_UNVERIFIED_FORWARD && !p.is_ascii() {
+            return Err(python_says(
+                "a non-ASCII Windows workspace, whose case LCMapStringEx folds (not verified)",
+            ));
         }
         if flavour.normcase(&p) == hostpath::home(flavour)? {
             return Ok(None);
