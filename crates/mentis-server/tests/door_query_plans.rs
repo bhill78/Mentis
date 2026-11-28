@@ -32,14 +32,6 @@ const ALLOWED: &[(&str, &str)] = &[
         ),
         "history, unfiltered",
     ),
-    (
-        // `find`'s "is any source declared": `operational.act` has NO index in schema 0001/0002
-        // (the plan's "indexed act" is not true of the record today). Python's
-        // `corpus.operational(act=DECLARED)` scans the same way, without the LIMIT. Removal: an
-        // index on `operational(act, seq)` (a schema migration, Lane A), then this is a SEARCH.
-        "SELECT 1 FROM operational WHERE act = 'source-collection-declared' LIMIT 1",
-        "find, no act index",
-    ),
 ];
 
 fn brain() -> PathBuf {

@@ -27,7 +27,17 @@ pub const LEDGER: &[(&str, &str)] = &[
         "0002-erasure",
         "b63e365b2978a121f7d26a1dc4040860f3ba56a01a06948d001df0721beddeae",
     ),
+    // An index on `operational(act, seq)`, additive, min_reader 2: no row or rule changes.
+    (
+        "0003-operational-act-index",
+        "2099ed22f94cfa79ffedd53dd7f1f91fd6d6105df1097a33f398fd38e0e8e133",
+    ),
 ];
+
+/// How much of [`LEDGER`] a Brain must hold to be read: through `0002-erasure`, whose rules every
+/// reader and the writer depend on. A later additive step (an index) may be absent -- a Brain not yet
+/// migrated, or rolled back to a release before it -- and is read the same.
+pub const LEDGER_LEAST: usize = 2;
 
 /// Each class's cap on open scopes: the one table of them. Foreground and Agent each take what
 /// `spine/store.py`'s readers keep idle (`_IDLE_READERS`). Only Foreground is exercised in R1.
@@ -307,7 +317,7 @@ pub(crate) fn check_ledger(conn: &Connection) -> Result<(), OpenRefused> {
         .map_err(unreadable)?
         .collect::<Result<_, _>>()
         .map_err(unreadable)?;
-    let same = found.len() == LEDGER.len()
+    let same = (LEDGER_LEAST..=LEDGER.len()).contains(&found.len())
         && found
             .iter()
             .zip(LEDGER)

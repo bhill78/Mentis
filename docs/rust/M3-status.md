@@ -41,9 +41,8 @@ Branch `rust-m3-agent-door` (on `rust-m2-writer`). Frequencies are `observed` ca
    `_authority_now`'s narrowing by the owner's later word. The push and pull schema
    (`mentis/mirror.py`, `front/grants.rs`) must carry them, and the narrowing must be read from
    the record inside the writer's transaction (the plan: authority is never served from a view).
-3. **No index on `operational.act`.** The plan's scoped-retrieval mechanism assumes one; schema
-   0001/0002 has none. The lease view, `find`'s "any source declared" and every "acts of kind X"
-   read scan without it. Needed: an `(act, seq)` index migration. Lane A.
+3. **No index on `operational.act`** -- addressed by `0003-operational-act-index` (additive,
+   min_reader 2; Rust reads a Brain at 0002 or 0003), to be integrated with M2.
 
 `opkeys.keyed`'s per-(participant, op) lock in Python is left to M0 (its own increment); the Rust
 side has none.
