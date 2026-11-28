@@ -31,7 +31,11 @@ use crate::artifacts::{
 use crate::leases::{Answer, Forward, plain_refusal, structured};
 
 /// The ops this module answers.
-pub const MOVED: [&str; 3] = ["record_discovered_work", "respond", "request_decision"];
+pub const MOVED: [&str; 4] = ["record_discovered_work", "respond", "request_decision", "contribute"];
+
+/// The ops this module answers for a hand-started session (`manual-session`) too, with the
+/// session's annotations on every act (`_session_annotations`).
+pub const SESSION_SERVED: [&str; 1] = ["contribute"];
 
 /// The ops whose admission the owner's later word can change (`ORGANISES`): the door doesn't
 /// refuse them from the mirror's operations; the job reads the authority in force and forwards
@@ -46,6 +50,7 @@ pub fn family(op: &str) -> Option<&'static str> {
         "record_discovered_work" => Some("discovered_work"),
         "respond" => Some("respond"),
         "request_decision" => Some("decisions"),
+        "contribute" => Some("contribute"),
         _ => None,
     }
 }
@@ -150,7 +155,7 @@ fn relation(rec: &mut Rec<'_, '_>, name: &str) -> R<i64> {
 
 /// `seam.write(link=...)`: one link, its Relation's current version.
 #[allow(clippy::too_many_arguments, reason = "the link's own columns")]
-fn link(
+pub(crate) fn link(
     rec: &mut Rec<'_, '_>,
     world: &mut World<'_>,
     from: &str,
@@ -180,7 +185,41 @@ fn link(
     Ok(id)
 }
 
-/// `record_operational`, for a grant with no session annotation.
+/// What every act of one call by its actor also says (`act_annotations.annotating`): a
+/// hand-started session's `host_claimed` and `authorized_by`, and its execution on an act of the
+/// actor written with none (`session_of`).
+#[derive(Clone, Debug)]
+pub(crate) struct Annotation {
+    pub(crate) actor: String,
+    pub(crate) execution: Option<String>,
+    pub(crate) runtime: Option<String>,
+    pub(crate) extra: Vec<(String, Py)>,
+}
+
+impl Annotation {
+    /// `annotate(actor, execution, detail)`: whether it applies to an act so written.
+    fn applies(&self, actor: &str, execution: Option<&str>) -> bool {
+        actor == self.actor
+            && !matches!((self.execution.as_deref(), execution), (Some(w), Some(e)) if w != e)
+    }
+
+    /// `merged = dict(extra); merged.update(detail)`.
+    fn merged(&self, detail: Py) -> R<Py> {
+        let mut out = Py::Dict(self.extra.clone());
+        match detail {
+            Py::Dict(items) => {
+                for (k, v) in items {
+                    out.set(&k, v);
+                }
+            }
+            Py::None => {}
+            _ => return fwd("an act's detail that isn't an object"),
+        }
+        Ok(out)
+    }
+}
+
+/// `record_operational`, with the call's annotation where it applies (`annotate`, `session_of`).
 #[allow(clippy::too_many_arguments, reason = "the act's own columns")]
 pub(crate) fn act(
     rec: &mut Rec<'_, '_>,
@@ -200,6 +239,17 @@ pub(crate) fn act(
         Py::Str(s) => Some(s),
         _ => return fwd("a because that isn't text"),
     };
+    let (mut execution, mut runtime) = (run.and_then(|r| r.0.clone()), run.and_then(|r| r.1.clone()));
+    let mut detail = detail;
+    if let Some(an) = rec.annotation.clone()
+        && an.applies(actor, execution.as_deref())
+    {
+        detail = an.merged(detail)?;
+        if execution.is_none() && an.execution.is_some() {
+            execution = an.execution.clone();
+            runtime = runtime.filter(|r| !r.is_empty()).or(an.runtime.clone());
+        }
+    }
     let id = (world.new_id)("opr");
     rec.tx.append_act(&ActRecord {
         id: id.clone(),
@@ -208,8 +258,8 @@ pub(crate) fn act(
         act: what.into(),
         conversation: conversation.map(str::to_owned),
         turn: turn.map(str::to_owned),
-        execution: run.and_then(|r| r.0.clone()),
-        runtime: run.and_then(|r| r.1.clone()),
+        execution,
+        runtime,
         because,
         caused_by: caused_by.map(str::to_owned),
         about: Some(Py::List(about)),
@@ -238,6 +288,7 @@ fn version_checked(rec: &mut Rec<'_, '_>, conversation: &str) -> R<()> {
 
 /// `cv.say(conversation, author, parts, replies_to=..., written_by=...)`, for plain text parts.
 /// `ensure_writable` is the writer's own row guard: a refusal there forwards ([`answer`]).
+#[allow(clippy::too_many_arguments, reason = "`say`'s own arguments")]
 pub(crate) fn say(
     rec: &mut Rec<'_, '_>,
     world: &mut World<'_>,
@@ -246,6 +297,7 @@ pub(crate) fn say(
     parts: Vec<Py>,
     replies_to: Option<&str>,
     written_by: &Option<String>,
+    addressed_to: Vec<Py>,
 ) -> R<String> {
     for p in &parts {
         match p.get("type") {
@@ -276,7 +328,7 @@ pub(crate) fn say(
         family: "entry".into(),
         def_name: Some(CONTRIBUTION.into()),
         def_version: Some(version),
-        body: pyjson::dict([("parts", Py::List(parts)), ("addressed_to", Py::List(Vec::new()))]),
+        body: pyjson::dict([("parts", Py::List(parts)), ("addressed_to", Py::List(addressed_to))]),
         attributed_to: author.into(),
         written_by: written_by.clone(),
         recorded_at: world.now,
@@ -547,7 +599,7 @@ fn record_discovered_work(
         _ => Py::str(&work),
     };
     let parts = vec![pyjson::dict([("type", Py::str("text")), ("text", Py::str(&work))])];
-    let turn = say(rec, world, &here, &w.actor, parts, None, &w.wrote)?;
+    let turn = say(rec, world, &here, &w.actor, parts, None, &w.wrote, Vec::new())?;
     file_with_package(rec, world, &turn, &parent, &here, &w.actor, &w.wrote)?;
     let exp = act(
         rec,
@@ -862,7 +914,7 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
             return fwd("a decision form waiting for this run's answer post");
         }
     }
-    let turn = say(rec, world, &here, &w.actor, parts, Some(&own_turn), &w.wrote)?;
+    let turn = say(rec, world, &here, &w.actor, parts, Some(&own_turn), &w.wrote, Vec::new())?;
     let said_act = act(
         rec,
         world,
@@ -899,6 +951,7 @@ fn run(rec: &mut Rec<'_, '_>, op: &str, grant: &Grant, args: &Py, world: &mut Wo
         "record_discovered_work" => record_discovered_work(rec, grant, args, world),
         "respond" => respond(rec, grant, args, world),
         "request_decision" => crate::decisions::request_decision(rec, grant, args, world),
+        "contribute" => crate::contribute::contribute(rec, grant, args, world),
         _ => fwd("not a Turn op this answers"),
     }
 }
@@ -916,9 +969,32 @@ fn decide(
     if !args.is_dict() || !MOVED.contains(&op) {
         return Ok(Err(Forward("not a Turn op this answers")));
     }
-    if !matches!(grant.scope.as_str(), "worker" | "organising") {
+    let session = grant.scope == SESSION_SCOPE;
+    if !matches!(grant.scope.as_str(), "worker" | "organising")
+        && !(session && SESSION_SERVED.contains(&op))
+    {
         return Ok(Err(Forward("a scope whose reach is Python's")));
     }
+    // A HAND-STARTED SESSION'S CALL says its claimed host and who authorized it on every act it
+    // writes, the key's own included, and is refused for a malformed `authorized_by` before the
+    // key is asked (the route's `_session_annotations` around `keyed`).
+    let annotation = if session {
+        match session_annotation(grant, args, op) {
+            Ok(Ok(an)) => an,
+            Ok(Err(refused)) => return Ok(Ok(refused)),
+            Err(Stop::Forward(f)) => return Ok(Err(Forward(f))),
+            Err(Stop::Write(e)) => return Err(e),
+        }
+    } else {
+        None
+    };
+    let key_extra = annotation
+        .as_ref()
+        .filter(|an| {
+            let owner = grant.participant.as_deref().or(grant.execution.as_deref());
+            owner.is_some_and(|o| an.applies(o, grant.execution.as_deref()))
+        })
+        .map(|an| Py::Dict(an.extra.clone()));
     let now = world.now;
     let (window, bundle) = (world.window, world.bundle);
     let ids = std::cell::RefCell::new(&mut *world.new_id);
@@ -936,6 +1012,7 @@ fn decide(
         execution: grant.execution.as_deref(),
         runtime: grant.runtime.as_deref(),
         at: now,
+        extra: key_extra.as_ref(),
     };
     let root = std::path::Path::new("");
     let got = opkeys::keyed(tx, &call, &mut || (ids.borrow_mut())("opr"), |tx, plain| {
@@ -947,6 +1024,7 @@ fn decide(
             bundle,
         };
         let mut rec = Rec::new(tx, root);
+        rec.annotation = annotation.clone();
         match run(&mut rec, op, grant, plain, &mut inner) {
             Err(Stop::Forward(f)) => {
                 forwarded = Some(Forward(f));
@@ -999,3 +1077,48 @@ pub fn job(
 }
 
 pub use crate::leases::forwarded;
+
+/// `worker.SESSION_SCOPE`.
+const SESSION_SCOPE: &str = "manual-session";
+
+/// `_session_annotations(grant, args)`: the annotation a session's call writes with, or its
+/// refusal (`authorization`'s words).
+fn session_annotation(grant: &Grant, args: &Py, op: &str) -> R<Result<Option<Annotation>, Answer>> {
+    let under = text_arg(args, "under")?;
+    let said = match crate::contribute::authorization(
+        args.get("authorized_by"),
+        Some(under.as_str()).filter(|u| !u.is_empty()),
+    )? {
+        Ok(said) => said,
+        Err(why) => {
+            return Ok(Err(structured(
+                op,
+                "validation",
+                why,
+                vec![crate::contribute::AUTHORIZED_BY_SHAPE.into()],
+                None,
+            )));
+        }
+    };
+    let mut extra = Vec::new();
+    if let Some(h) = grant.host.clone().filter(|h| !h.is_empty()) {
+        extra.push(("host_claimed".to_owned(), Py::Str(h)));
+    }
+    if let Some(s) = said {
+        extra.push(("authorized_by".to_owned(), s));
+    }
+    // `annotating`: nothing for no actor, or for nothing to say and no execution.
+    let Some(actor) = grant.participant.clone().filter(|p| !p.is_empty()) else {
+        return Ok(Ok(None));
+    };
+    let execution = grant.execution.clone().filter(|e| !e.is_empty());
+    if extra.is_empty() && execution.is_none() {
+        return Ok(Ok(None));
+    }
+    Ok(Ok(Some(Annotation {
+        actor,
+        execution,
+        runtime: grant.runtime.clone(),
+        extra,
+    })))
+}

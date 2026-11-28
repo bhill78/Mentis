@@ -94,7 +94,8 @@ def test_a_mint_pushes_a_set_and_is_not_fenced(recorder):
     assert seen["grant"] == {"corpus": CORPUS, "scope": "worker", "operations": None,
                              "identity": {"instance": "a", "participant": None,
                                           "runtime": None, "expectation": None,
-                                          "conversation": None, "run": None},
+                                          "conversation": None, "run": None,
+                                          "host": None},
                              "delivered": []}
     assert "X-Mentis-Boot-Secret: " + SECRET in seen["head"]
     assert seen["schema"] == 1 and seen["boot_id"] == table.mirror.boot_id
@@ -315,7 +316,8 @@ def test_a_pull_clears_down_and_confirms_and_holds_only_what_section_2_says(reco
     assert pulled["grants"][key_of(token)] == {
         "corpus": CORPUS, "scope": "worker", "operations": None,
         "identity": {"instance": "a", "participant": None, "runtime": None,
-                     "expectation": None, "conversation": None, "run": None},
+                     "expectation": None, "conversation": None, "run": None,
+                     "host": None},
         "delivered": []}
     assert token not in json.dumps(pulled)
     assert set(pulled) == {"schema", "boot_id", "generation", "corpus", "grants"}

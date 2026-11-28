@@ -243,6 +243,7 @@ fn a_key_is_recorded_once_as_python_records_it() {
                     execution: Some(&execution),
                     runtime: Some("claude"),
                     at: times.get(1).copied().unwrap_or_default(),
+                    extra: None,
                 };
                 let answer = py(&s["answer"]);
                 let key_id = ids.get(1).cloned().unwrap_or_default();
@@ -298,6 +299,7 @@ fn many_sends_of_one_key_at_once_record_it_once_without_a_lock() {
                             execution: Some("inst-1"),
                             runtime: None,
                             at: 1_795_000_000.0,
+                            extra: None,
                         };
                         let key_id = format!("opr-{:012x}", 0x1000 + n);
                         opkeys::keyed(tx, &call, &mut || key_id.clone(), |tx, _| {

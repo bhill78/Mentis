@@ -125,12 +125,18 @@ def seed(root):
     tr = cv.say(c3, owner, [text("@Coach renamed work")])
     renamed_req = cv.expect(tr, of=coach, kind="result", by=owner)
     renamed = cv.rename_conversation(c3, "New name", by=owner)["version"]
+
+    # The Brain's Contributions Conversation, opened once; a hand-started session's Participant.
+    from mentis.operational.contribution import contributions_conversation
+    contributions = contributions_conversation(cv, actor=owner, written_by=None)
+    session = cv.create_participant("@cli-claude")
     corpus.close()
     print(json.dumps({
         "owner": owner, "coach": coach, "builder": builder, "c1": c1, "c2": c2, "c3": c3,
         "plain": plain, "deep": deep, "finding": finding, "free": free, "widened": widened,
         "narrowed": narrowed, "selfish": selfish, "binned": binned,
-        "renamed_req": renamed_req, "renamed": renamed, "runs": runs}, default=str))
+        "renamed_req": renamed_req, "renamed": renamed, "runs": runs,
+        "contributions": contributions, "session": session}, default=str))
 
 
 def door(surface, corpus, op, args, grant):
@@ -142,10 +148,13 @@ def door(surface, corpus, op, args, grant):
     if op not in worker.permitted(grant.get("scope"), grant.get("operations")):
         return {"status": "not admitted"}
     try:
-        out = opkeys.keyed(corpus, surface.cv,
-                           participant=grant.get("participant") or grant["instance"], op=op,
-                           args=args, run=lambda call: worker._operate(surface, op, call, grant),
-                           execution=grant.get("instance"), runtime=grant.get("runtime"))
+        # The route's `_session_annotations` around `keyed`: a session's key act carries them too.
+        with worker._session_annotations(grant, args):
+            out = opkeys.keyed(corpus, surface.cv,
+                               participant=grant.get("participant") or grant["instance"], op=op,
+                               args=args,
+                               run=lambda call: worker._operate(surface, op, call, grant),
+                               execution=grant.get("instance"), runtime=grant.get("runtime"))
         return {"status": 200, "body": json.loads(json.dumps(out, default=str))}
     except worker.NotPermitted as exc:
         if exc.structured and exc.op is None:

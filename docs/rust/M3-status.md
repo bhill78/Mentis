@@ -28,7 +28,7 @@ Branch `rust-m3-agent-door` (on `rust-m2-writer`). Frequencies are `observed` ca
 | Composition and retrieval | `brief` (11), `recall` (11) | composition, condensation, ContextCache are Python | M5 |
 | Dispatch and coordination | `delegate` (158), `await_work` (19), `attach_follow_up` (5), `arm_detached` (2), `deep_dive`, `resume_intake`, `workspace_objects` | dispatch to MARS, reassessment, evidence | M4 |
 | Sources | `sources`, `source_history`, `source_links`, `read_source`, `search_sources`, `write_source` | R5.2 unmerged; acquisition is Python | M6 |
-| Hand-started sessions | their bridge is now `mentis-mcp --session` (started by `tools/mcp_bridge.py`); their ops `record_request`, `record_outcome`, `take_up`, `contribute` still forward | the ops are Turn writers (below) | end of M3 / M5 |
+| Hand-started sessions | their bridge is now `mentis-mcp --session` (started by `tools/mcp_bridge.py`); `contribute` **in Rust** behind `MENTIS_RUST_WRITES=contribute` (observation, proposed-work; see below); `record_request`, `record_outcome`, `take_up` still forward | the ops are Turn writers (below) | end of M3 / M5 |
 | Grants the mirror does not hold | Quick Ask (`transient-read`) and Magnet scopes, for every op | `note_deleted_reads` and `_magnet_confined` (per-target reach) are Python | M3 end (Magnet reach), M5 (Quick Ask) |
 
 **Artifacts: what was a gap, closed (`door.rs`, `tail::answer_committed`, `mirror.py`):**
@@ -148,7 +148,28 @@ The order that follows from this: `read_artifact` and `return_artifact` (no Turn
   of one key make one form; 8 forwarded cases write nothing. No new statement
   (`door_query_plans.rs` passes unchanged).
 
-**Remaining, in order:** `contribute`,
-`take_up`, `request_input`, `record_request`, `record_outcome` (session grants:
-`_session_annotations` must be ported first, or they keep forwarding). After those, the claim path
+**`_session_annotations`, built** (`turns::Annotation`, `session_annotation`): for a
+`manual-session` grant the job computes `authorization(authorized_by, under)` (its `ValueError`
+words refused before the key is asked, as the route's annotation around `keyed` does) and puts
+`host_claimed` and `authorized_by` first in the `detail` of every act by the session's actor
+(`annotate`), the key's own act included (`opkeys::Call::extra`), and the session's execution and
+runtime on its acts written with none (`session_of`). The mirror now carries the grant's claimed
+`host` (`mirror.IDENTITY`, `grants::Identity::host`, absent from an older push). Only ops in
+`turns::SESSION_SERVED` are served for a session; every other session op still forwards.
+
+**`contribute`, built** behind `MENTIS_RUST_WRITES=contribute` (`contribute.rs`), session only
+(the scope `permitted` gives it): `observation` and `proposed-work`, the Turn in the Brain's
+Contributions Conversation (found by its Brain-wide op key; the session joined to it first), the
+proposed work's expectation addressed to the owner, `contribution-recorded`, every refusal in
+Python's words. Forwarded with nothing written: `finding`/`problem` (governed material,
+`ladder_writes`, M5), `regarding`, a session's `under` (`_session_carries`), a Brain whose
+Contributions Conversation isn't opened yet. Parity in `tests/turns.rs` (60 steps): 5 served (with
+and without host and authorization, a join, evidence), a replay, 7 refusals; 16 concurrent sends of
+one key recorded once; 3 forwards write nothing. `door_query_plans.rs` now plans the op key's look
+(`opkeys::BY_KEY`): 56 of 56.
+
+**Remaining, in order:** `take_up`, `request_input`, `record_request`, `record_outcome` (each
+added to `turns::SESSION_SERVED` once ported; `record_outcome`'s learning hook stays forwarded,
+and anything that starts a dispatch until M4), `contribute`'s `finding`/`problem` (M5). After
+those, the claim path
 of `respond` (completion's `claim`/`reconcile`, forwarded until M4 where it can start work).

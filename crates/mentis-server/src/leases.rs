@@ -1096,6 +1096,7 @@ fn decide(
         execution: who.execution.as_deref(),
         runtime: who.runtime.as_deref(),
         at: now,
+        extra: None,
     };
     let got = opkeys::keyed(tx, &call, &mut || (ids.borrow_mut())(), |tx, plain| {
         let mut next = || (ids.borrow_mut())();

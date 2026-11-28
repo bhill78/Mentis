@@ -261,6 +261,7 @@ fn grant_of(v: &Value) -> Grant {
             .map(|d| d.iter().map(|x| x.as_str().unwrap().to_owned()).collect()),
         operations: None,
         run: None,
+        host: None,
     }
 }
 

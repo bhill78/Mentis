@@ -356,6 +356,7 @@ async fn artifact_answer(
         delivered: granted.grant.delivered.clone(),
         operations: granted.grant.operations.clone(),
         run: identity.run.clone(),
+        host: identity.host.clone(),
     };
     let root = shared.mirror.brain().to_path_buf();
     let op = op.to_owned();
@@ -411,7 +412,9 @@ async fn turn_answer(
     shared: &Shared,
 ) -> Result<(u16, String), &'static str> {
     let identity = granted.grant.identity.clone().ok_or("no identity mirrored")?;
-    if !matches!(granted.grant.scope.as_str(), "worker" | "organising") {
+    if !matches!(granted.grant.scope.as_str(), "worker" | "organising")
+        && !(granted.grant.scope == "manual-session" && turns::SESSION_SERVED.contains(&op))
+    {
         return Err("a scope whose reach is Python's");
     }
     if identity.participant.as_deref().is_none_or(str::is_empty) {
@@ -436,6 +439,7 @@ async fn turn_answer(
         delivered: granted.grant.delivered.clone(),
         operations: granted.grant.operations.clone(),
         run: identity.run.clone(),
+        host: identity.host.clone(),
     };
     let op = op.to_owned();
     let ran = tokio::task::spawn_blocking(move || {

@@ -82,6 +82,9 @@ pub struct Call<'a> {
     pub runtime: Option<&'a str>,
     /// When the key's act is recorded.
     pub at: f64,
+    /// What the call says of every act it writes (`act_annotations`: a hand-started session's
+    /// host and authorization), put first in the key act's `detail`. `None` for any other call.
+    pub extra: Option<&'a Py>,
 }
 
 /// How a keyed call ended.
@@ -187,21 +190,28 @@ pub fn keyed(
         runtime: call.runtime.map(str::to_owned),
         caused_by: Some(reference),
         about: Some(Py::List(about)),
-        detail: Some(pyjson::dict([
-            ("op", Py::str(&name)),
-            ("digest", Py::str(&wanted)),
-            ("result", result),
-        ])),
+        detail: Some({
+            let mut detail = match call.extra {
+                Some(Py::Dict(items)) => Py::Dict(items.clone()),
+                _ => Py::Dict(Vec::new()),
+            };
+            detail.set("op", Py::str(&name));
+            detail.set("digest", Py::str(&wanted));
+            detail.set("result", result);
+            detail
+        }),
         ..ActRecord::default()
     })?;
     Ok(Keyed::Ran(out))
 }
 
+/// [`find`]'s statement: a key's acts by the indexed `caused_by` (`door_query_plans.rs` plans it).
+pub const BY_KEY: &str =
+    "SELECT detail FROM operational WHERE caused_by = ?1 AND act = ?2 ORDER BY seq";
+
 /// `opkeys.find`: the act recording `name` for its owner, by the indexed `caused_by`, seen by this
 /// transaction (its own appends included).
-fn find(tx: &mut Txn<'_>, reference: &str, name: &str) -> Result<Option<Py>, WriteError> {
-    const BY_KEY: &str =
-        "SELECT detail FROM operational WHERE caused_by = ?1 AND act = ?2 ORDER BY seq";
+pub fn find(tx: &mut Txn<'_>, reference: &str, name: &str) -> Result<Option<Py>, WriteError> {
     let mut found = None;
     let mut unreadable = false;
     tx.query(

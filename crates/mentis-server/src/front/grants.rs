@@ -78,6 +78,9 @@ pub struct Identity {
     pub expectation: Option<String>,
     pub conversation: Option<String>,
     pub run: Option<String>,
+    /// A hand-started session's claimed host (`grant["host"]`). Absent from an older Python's push.
+    #[serde(default)]
+    pub host: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1196,7 +1199,11 @@ mod tests {
         assert_eq!(identity.participant.as_deref(), Some("@P"));
         assert_eq!(identity.run.as_deref(), Some("opr-r"));
         assert!(identity.expectation.is_none());
-        let odd = with.replace(r#""run":"opr-r""#, r#""run":"opr-r","host":"h""#);
+        assert!(identity.host.is_none(), "an older push carries no `host`");
+        let hosted = with.replace(r#""run":"opr-r""#, r#""run":"opr-r","host":"h""#);
+        let got_host = parse_push(hosted.as_bytes()).unwrap().grant.unwrap();
+        assert_eq!(got_host.identity.unwrap().host.as_deref(), Some("h"));
+        let odd = with.replace(r#""run":"opr-r""#, r#""run":"opr-r","shell":"h""#);
         assert!(parse_push(odd.as_bytes()).is_none(), "an unknown field is a malformed push");
         assert!(got.delivered.is_none(), "an older push carries no `delivered`");
         let told = with.replace(

@@ -139,6 +139,9 @@ pub struct Grant {
     pub operations: Option<Vec<String>>,
     /// The run's `execution-started` act (`grant["run"]`).
     pub run: Option<String>,
+    /// Where a hand-started session says it runs (`grant["host"]`, a claim): written on its acts
+    /// as `detail.host_claimed`.
+    pub host: Option<String>,
 }
 
 /// What the job needs from outside the record: the clock, the Brain's directory (for its held
@@ -315,6 +318,9 @@ pub(crate) struct Rec<'t, 's> {
     entries: HashMap<String, Option<Entry>>,
     held: HashMap<String, Possession>,
     now: HashMap<String, Option<Now>>,
+    /// What every act of this call by its actor also says (`act_annotations`), set by the Turn
+    /// writers' job for a hand-started session.
+    pub(crate) annotation: Option<crate::turns::Annotation>,
 }
 
 pub(crate) fn text_col(row: &dyn Row, i: usize) -> Result<Option<String>, RecordError> {
@@ -341,7 +347,13 @@ impl<'t, 's> Rec<'t, 's> {
             entries: HashMap::new(),
             held: HashMap::new(),
             now: HashMap::new(),
+            annotation: None,
         }
+    }
+
+    /// `versions.presented(corpus, read([id])[0])["body"]`, or `None` for no entry.
+    pub(crate) fn presented_body(&mut self, id: &str) -> R<Option<Py>> {
+        Ok(self.presented(id)?.map(|n| n.body))
     }
 
     fn acts_by(&mut self, sql: &'static str, key: &str) -> R<Vec<Act>> {
@@ -2072,6 +2084,7 @@ fn decide(
         execution: grant.execution.as_deref(),
         runtime: grant.runtime.as_deref(),
         at: now,
+        extra: None,
     };
     let got = opkeys::keyed(tx, &call, &mut || (ids.borrow_mut())("opr"), |tx, plain| {
         let mut next = |p: &str| (ids.borrow_mut())(p);

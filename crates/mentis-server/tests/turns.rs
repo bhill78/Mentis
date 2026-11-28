@@ -236,7 +236,46 @@ fn steps(ids: &Value) -> Vec<Value> {
     free["options"] = Value::Null;
     free["presentation"]["type"] = json!("free_response");
     step(&asker("E-d16"), op, free);
+
+    // `contribute` by a hand-started session: its host and authorization on every act, the key's
+    // included; joined to Contributions the first time; refusals in Python's words.
+    let op = "contribute";
+    let cli = session_grant(ids, "S-11111111-aaaa", Some("devbox"));
+    let bare = session_grant(ids, "S-22222222-bbbb", None);
+    let said = json!({"source": "owner-in-chat", "note": "  asked me to look  "});
+    step(&cli, op, json!({"kind": "observation", "text": " the cache is cold ",
+                          "authorized_by": said, "op_key": "c1"}));
+    step(&cli, op, json!({"kind": "observation", "text": " the cache is cold ",
+                          "authorized_by": said, "op_key": "c1"}));
+    step(&cli, op, json!({"kind": "proposed-work", "text": "warm it at start",
+                          "evidence": ["a", " a ", "b", ""], "authorized_by": "the owner said so",
+                          "op_key": "c2"}));
+    step(&bare, op, json!({"kind": "proposed-work", "text": "and measure it", "op_key": "c3"}));
+    step(&cli, op, json!({"kind": "idea", "text": "x", "op_key": "c4"}));
+    step(&cli, op, json!({"kind": "observation", "text": "  ", "op_key": "c5"}));
+    step(&cli, op, json!({"kind": "observation", "text": "x", "evidence": 5, "op_key": "c6"}));
+    step(&cli, op, json!({"kind": "observation", "text": "x", "authorized_by": {"source": "boss"},
+                          "op_key": "c7"}));
+    step(&bare, op, json!({"kind": "observation", "text": "x",
+                           "authorized_by": {"source": "request"}, "op_key": "c8"}));
+    step(&bare, op, json!({"kind": "observation", "text": "unkeyed, no authorization"}));
+    step(&cli, op, json!({"kind": "observation", "text": "x",
+                          "evidence": (0..31).map(|i| format!("e{i}")).collect::<Vec<_>>(),
+                          "op_key": "c10"}));
+    step(&bare, op, json!({"kind": "observation", "text": "said by request",
+                           "authorized_by": {"source": "request", "request": " opr-123 ",
+                                             "note": 7}, "op_key": "c11"}));
+    step(&bare, op, json!({"kind": "observation", "text": "said by request",
+                           "authorized_by": {"source": "request", "request": " opr-123 "},
+                           "op_key": "c12"}));
     out
+}
+
+/// A hand-started session's grant (`authority.mint_session`).
+fn session_grant(ids: &Value, exe: &str, host: Option<&str>) -> Value {
+    json!({"participant": ids["session"], "instance": exe, "runtime": "claude",
+           "scope": "manual-session", "operations": null, "expectation": null,
+           "conversation": null, "host": host, "delivered": []})
 }
 
 /// One `choice` question, shorthand, its `because` with a dash outside ASCII.
@@ -343,6 +382,7 @@ fn grant_of(v: &Value) -> Grant {
         delivered: None,
         operations: v["operations"].as_array().map(|o| o.iter().map(|x| x.as_str().unwrap().to_owned()).collect()),
         run: t("run"),
+        host: t("host"),
     }
 }
 
@@ -578,6 +618,42 @@ fn concurrent_asks_of_one_key_make_one_form() {
 }
 
 #[test]
+fn concurrent_contributions_of_one_key_are_recorded_once() {
+    let (base, ids) = seeded("concurrent-contribute");
+    let g = session_grant(&ids, "S-44444444-dddd", Some("devbox"));
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let writer = Arc::new(writer);
+    let answers: Vec<Value> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..16)
+            .map(|i| {
+                let (writer, w, g) = (writer.clone(), w.clone(), g.clone());
+                scope.spawn(move || {
+                    let step = json!({"grant": g, "op": "contribute",
+                        "args": {"kind": "proposed-work", "text": "at once", "op_key": "same"},
+                        "at": T0, "ids": (0..8).map(|n| format!("k{i:02}-{n}")).collect::<Vec<_>>()});
+                    rust_answer(&writer, &w, &step)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    drop(writer);
+    task.join();
+    let ran = answers.iter().filter(|a| a["body"].get("replayed").is_none()).count();
+    assert_eq!(ran, 1, "one send ran: {answers:?}");
+    for a in &answers {
+        assert_eq!(a["status"], 200, "{a}");
+        assert_eq!(a["body"]["turn"], answers[0]["body"]["turn"], "every send names one Turn");
+    }
+    let counted = rows(&base)["operational"]
+        .iter()
+        .filter(|r| r.contains("\"contribution-recorded\""))
+        .count();
+    assert_eq!(counted, 1, "one contribution recorded");
+}
+
+#[test]
 fn what_rust_forwards_it_leaves_unwritten() {
     let (base, ids) = seeded("forward");
     let s = |k: &str| ids[k].as_str().unwrap().to_owned();
@@ -664,8 +740,19 @@ fn what_rust_forwards_it_leaves_unwritten() {
     ] {
         cases.push((g, args));
     }
+    // `contribute`: governed material, `regarding`, a session's `under`.
+    let cli = session_grant(&ids, "S-33333333-cccc", Some("devbox"));
+    for args in [
+        json!({"kind": "finding", "text": "found", "op_key": "i1"}),
+        json!({"kind": "observation", "text": "x", "regarding": [c1.clone()], "op_key": "i2"}),
+        json!({"kind": "observation", "text": "x", "under": "opr-x", "op_key": "i3"}),
+    ] {
+        cases.push((cli.clone(), args));
+    }
     let op_of = |args: &Value| {
-        if args.get("work").is_some() {
+        if args.get("kind").is_some() {
+            "contribute"
+        } else if args.get("work").is_some() {
             "record_discovered_work"
         } else if args.get("text").is_some() || args.get("parts").is_some() {
             "respond"
