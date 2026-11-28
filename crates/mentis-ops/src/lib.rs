@@ -9,13 +9,16 @@
 
 pub mod acts;
 pub mod annotations;
+pub mod asked;
 pub mod capabilities;
 pub mod changes;
+pub mod consent;
 pub mod decision_presentation;
 pub mod expectation_states;
 pub mod forms;
 pub mod governed;
 pub mod history;
+pub mod hostpath;
 pub mod kinds;
 pub mod lists;
 pub mod magnet;

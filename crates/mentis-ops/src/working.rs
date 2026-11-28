@@ -10,9 +10,11 @@
 //! - [`delegated_from`]: whose Mentis delegation a run's request is (`runs._delegated_from_record`,
 //!   `work._delegation_of`), read by the request's id and `caused_by` alone.
 //!
-//! The full answer's rows also carry `asked_with` and `_delegated` (`waiting_on`), which are not
-//! here yet: until they are, the full form stays Python's, and nothing of it is answered in two
-//! ways.
+//! - [`crate::asked::asked_with`]: who a run wore and how far it may go (Persona, Task Gravity,
+//!   consent).
+//!
+//! The full answer's rows also carry `_delegated` (`waiting_on`), which is not here yet: until it
+//! is, the full form stays Python's, and nothing of it is answered in two ways.
 
 use std::sync::Arc;
 
