@@ -1,0 +1,145 @@
+//! The agents' admission lane end to end, through a real front: agent operations the door forwards
+//! take the agents' places in Python's hands; past them an agent is told, for sure, that nothing
+//! was done; and the person's own requests are answered all the while.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use mentis_record::{ReadClass, ReadScope, RecordError, RecordReader};
+use mentis_server::front::{self, Config};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+struct NoRecord;
+
+impl RecordReader for NoRecord {
+    fn read_scope(&self, _class: ReadClass) -> Result<Box<dyn ReadScope>, RecordError> {
+        Err(RecordError::Sqlite {
+            detail: "not in these tests".into(),
+        })
+    }
+
+    fn corpus_id(&self) -> &str {
+        ""
+    }
+}
+
+/// A Python that holds every `/api/worker` call for `hold`, and answers anything else at once.
+async fn python(hold: Duration, worker_calls: Arc<AtomicUsize>) -> SocketAddr {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let calls = worker_calls.clone();
+            tokio::spawn(async move {
+                let mut got = Vec::new();
+                let mut chunk = [0; 8192];
+                while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut chunk).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => got.extend_from_slice(&chunk[..n]),
+                    }
+                }
+                if got.starts_with(b"GET /private/grants") {
+                    let _ = stream
+                        .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+                        .await;
+                    return;
+                }
+                if got.starts_with(b"POST /api/worker") {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(hold).await;
+                }
+                let body = b"{\"ok\": true}";
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(body).await;
+            });
+        }
+    });
+    address
+}
+
+async fn exchange(front: SocketAddr, request: String) -> String {
+    let mut stream = TcpStream::connect(front).await.unwrap();
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut answer = Vec::new();
+    let _ = stream.read_to_end(&mut answer).await;
+    String::from_utf8_lossy(&answer).into_owned()
+}
+
+fn worker_call(front: SocketAddr) -> String {
+    let body = r#"{"op": "delegate", "args": {}}"#;
+    format!(
+        "POST /api/worker HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\n\
+         X-Mentis-Worker: some-grant\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        front.port(),
+        body.len()
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn agents_past_their_places_are_told_nothing_was_done_and_the_person_is_answered() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let upstream = python(Duration::from_millis(1500), calls.clone()).await;
+    let dir = std::env::temp_dir().join(format!("mentis-agent-lane-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("dist")).unwrap();
+    std::fs::write(dir.join("dist/index.html"), "<index>").unwrap();
+    let config = Config {
+        brain: dir.clone(),
+        host: "127.0.0.1".into(),
+        port: 0,
+        upstream,
+        dist: dir.join("dist"),
+        route_table: None,
+        secret: "s".into(),
+        drain_limit: Duration::from_secs(2),
+        mars: None,
+        // Two agent places, a half-second wait: small numbers for a quick test.
+        lanes: Some("agent=2/0.5/1".into()),
+    };
+    let running = front::start_with(config, Arc::new(NoRecord)).await.unwrap();
+    let front = running.address;
+    tokio::spawn(running.serve());
+
+    let agents: Vec<_> = (0..5)
+        .map(|_| tokio::spawn(exchange(front, worker_call(front))))
+        .collect();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    // The person, meanwhile: a route Python owns, answered while the agents' places are full.
+    let began = Instant::now();
+    let person = exchange(
+        front,
+        format!(
+            "GET /api/server HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
+            front.port()
+        ),
+    )
+    .await;
+    assert!(person.starts_with("HTTP/1.1 200"), "{person}");
+    assert!(began.elapsed() < Duration::from_millis(500), "{:?}", began.elapsed());
+
+    let mut answered = 0;
+    let mut busy = 0;
+    for agent in agents {
+        let said = agent.await.unwrap();
+        if said.starts_with("HTTP/1.1 200") {
+            answered += 1;
+        } else {
+            assert!(said.starts_with("HTTP/1.1 503"), "{said}");
+            assert!(said.contains("Retry-After: 2"), "{said}");
+            assert!(
+                said.contains("too many agent operations") && said.contains("nothing was done"),
+                "{said}"
+            );
+            busy += 1;
+        }
+    }
+    assert_eq!((answered, busy), (2, 3));
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "Python saw only the admitted two");
+}

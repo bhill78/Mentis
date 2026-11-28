@@ -122,6 +122,9 @@ DUE_WRITER = "scheduled:magnet-due"
 
 #: The client header every JSON route needs. It says a JSON client, and authorises nothing.
 _CLIENT_HEADER = ("X-Mentis-Client", "1")
+#: THE ADMISSION LANE IT ASKS IN (M1, the front's `lanes`): background, so an unattended pass
+#: never takes a place from the person at the screen. It says who asks, and authorises nothing.
+_LANE_HEADER = ("X-Mentis-Lane", "background")
 
 _ISO = re.compile(r"P(?=\d|T\d)(?:(\d+)W)?(?:(\d+)D)?(?:T(?=\d)(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$")
 _CRON_FIELD = re.compile(r"[0-9*/,-]+$")
@@ -375,7 +378,8 @@ def front_door(st):
             conn.request("POST", f"/fluid/api/magnets/{urllib.parse.quote(mid)}/activate", raw,
                          {"Content-Type": "application/json",
                           "Content-Length": str(len(raw)),
-                          _CLIENT_HEADER[0]: _CLIENT_HEADER[1]})
+                          _CLIENT_HEADER[0]: _CLIENT_HEADER[1],
+                          _LANE_HEADER[0]: _LANE_HEADER[1]})
             answer = conn.getresponse()
             said = answer.read(X.ANSWER_MOST + 1)
             try:
