@@ -32,6 +32,9 @@ def _address_for(root) -> str:
         front = _fronts.get(key)
         if front is None or front.proc is None or front.proc.poll() is not None:
             front = _fronts[key] = Front(key, secret=SECRET).start()
+        # a process the test starts (a server, a crashing child) writes the Brain the test
+        # last wrote, through the same front
+        os.environ["MENTIS_WRITE_DOOR_AT"] = front.at
         return front.at
 
 
