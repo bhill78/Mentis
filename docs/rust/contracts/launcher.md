@@ -20,6 +20,12 @@ What changes from the order below (`crates/mentis-server/src/mars`, `MIGRATION-P
   owner must know the runs end. (Before M1 a front restart cost a run only the calls in the gap.)
 - **Interim until M4:** Python, still the dispatcher, tells the front its dispatch marks as one
   `_mentis/live` notification on the relay whenever they change. It goes when dispatch moves to Rust.
+- **`--mars` is required of the front** (2026-11-28): a front without it refuses to start, exit 3, in
+  words. MARS is started only when a relay client connects, so a front nobody relays to (a test's,
+  a tool's) never runs the command it was given. Step 4 below gives `--mars` always.
+- **The snapshot poller is removed (done, 2026-11-28).** The front holds live run state itself and
+  never asks Python for it, so Python has no `/private/live` route any more
+  (`contracts/live-snapshot.md`).
 
 ## What it is
 
@@ -56,7 +62,7 @@ Absolute paths only: nothing is found through `PATH`, because the bench strips `
 1. **Look.** Public or private port in use: refuse, exit 3, in words. No state is written.
 2. **Secret.** `secrets.token_urlsafe(32)`'s equivalent, unless `--only`.
 3. **Python:** `<python> -m mentis.web <brain> --host 127.0.0.1 --port <private> --answers-at http://<host>:<port> --workspace ... [--mars ...]`, cwd `<code>`, with `MENTIS_BOOT_SECRET` in its environment. It refuses as it always has, exit 3, and `.mentis.serve.lock` stays Python's to write and to hold for its life; from R3 the front's tail also holds it shared, for moments (below). From R3 it can also refuse because it couldn't claim the Brain (below). Wait for `GET /api/server` on the private port, up to 240 s, the bench's own limit: a large Brain's start is slow.
-4. **Front:** `<front> <brain> --host <host> --port <port> --upstream http://127.0.0.1:<private> --dist <dist> [--route-table <file>]`, with `MENTIS_BOOT_SECRET` in its environment. Wait for `GET /api/server` through it, up to 30 s.
+4. **Front:** `<front> <brain> --host <host> --port <port> --upstream http://127.0.0.1:<private> --dist <dist> --mars <command> [--route-table <file>]`, with `MENTIS_BOOT_SECRET` in its environment. Wait for `GET /api/server` through it, up to 30 s.
 5. **Say so.** Write `<run dir>/launch.json` (below), atomically, readable by this user alone (`mentis/readonly.py:259`'s `keep_to_user`, before any secret goes in). If that can't be done: refuse. Print one line, `Mentis on http://<host>:<port>`, and exit 0.
 
 **A start that fails stops what this invocation started,** then exits 3 with the reason. It isn't recovery: nothing has been handed over yet, and no half-server is left behind. After step 5 it touches nothing.
@@ -114,7 +120,7 @@ Under `--attached` the journal is the same. A killed tree leaves it with nothing
 | **Another Windows user on this machine** | No: `launch.json` is this user's alone, and the environment of this user's processes isn't theirs to read. An administrator is not held off | It can't claim a peer, read the snapshot or stop the front. It can connect to the private port and is a loopback peer there, as on Python alone |
 | **Any process running as this user** | **Yes. This is not defended, and the secret can't defend it** | It can present the secret, claim any peer, stop the front and forge Magnet-extract writes naming any existing Participant |
 
-**Why the last row is out of scope and not a hole.** Holding the secret gets a process of this user nothing it doesn't already have. A claimed peer reaches one thing, `sources/picker.py`'s loopback check, which that process's own socket already passes, and any other claim only refuses the caller. `/private/stop` ends a front it could `taskkill`. `/private/live` is run state in a Python whose memory it can read. It can read the Brain's files too, whoever serves them, and write them, so a forged Magnet extract is a write it could already make. `tests/front/test_python_side.py` holds the part that can be run: the same picker answer and the same 403 from `/api/worker`, with the secret and without. One limit follows: an agent sandboxed to less than this user's rights gets from the secret whatever its sandbox lets it read. The agent's grant still decides its ordinary public operations. Possession of the boot secret separately grants the narrowly bounded Magnet-extract write authority described above; it grants no other record operation. So if that agent can read the run directory it can forge such a write as well as stop the front, which is why the run directory stays out of workspaces.
+**Why the last row is out of scope and not a hole.** Holding the secret gets a process of this user nothing it doesn't already have. A claimed peer reaches one thing, `sources/picker.py`'s loopback check, which that process's own socket already passes, and any other claim only refuses the caller. `/private/stop` ends a front it could `taskkill`. It can read the Brain's files too, whoever serves them, and write them, so a forged Magnet extract is a write it could already make. `tests/front/test_python_side.py` holds the part that can be run: the same picker answer and the same 403 from `/api/worker`, with the secret and without. One limit follows: an agent sandboxed to less than this user's rights gets from the secret whatever its sandbox lets it read. The agent's grant still decides its ordinary public operations. Possession of the boot secret separately grants the narrowly bounded Magnet-extract write authority described above; it grants no other record operation. So if that agent can read the run directory it can forge such a write as well as stop the front, which is why the run directory stays out of workspaces.
 
 ## The peer
 
@@ -135,7 +141,7 @@ Under `--attached` the journal is the same. A killed tree leaves it with nothing
 | Where | What |
 |---|---|
 | **Public port** | The front answers `/private/*` itself and **never forwards it**. `POST /private/stop` is honoured only from a loopback peer with the secret. Everything else is 404 `{"error": "no such semantic surface"}`. That is a listed difference from Python alone, where such a GET returns `index.html` |
-| **Private port** | Python answers `/private/live`, and from R3 the grant pull, only with the secret. A Magnet's activation adds exactly `POST /private/magnets/<id>/activate/preflight` and `POST /private/magnets/<id>/activate/commit`, only with the secret: without it they answer the same 403 as `/private/live`, and Python alone has neither, so there they keep their 404. On the methods Python handles, OPTIONS, GET and POST, anything else under `/private/` is 404. HEAD, PUT and DELETE have no handler in Python at all, and keep their 501 |
+| **Private port** | Python answers, only with the secret, the grant pull (from R3) and a Magnet's activation: exactly `POST /private/magnets/<id>/activate/preflight` and `POST /private/magnets/<id>/activate/commit`. Without the secret they answer 403 `{"error", "kind": "PermissionError"}`, and Python alone has none of them, so there they keep their 404. `/private/live` is gone (M1): it is 404 with or without the secret. On the methods Python handles, OPTIONS, GET and POST, anything else under `/private/` is 404. HEAD, PUT and DELETE have no handler in Python at all, and keep their 501 |
 
 ## Stopping
 
@@ -185,7 +191,7 @@ Until the launcher exists, a build from main still starts by `python -m mentis.w
 
 1. `--answers-at`.
 2. The trusted peer.
-3. `GET /private/live`, and a route guard for `/private/`.
+3. `GET /private/live` (removed in M1: the front holds live state itself), and a route guard for `/private/`.
 4. The worker's transport wording. No retry.
 
 Each leaves Python alone behaving exactly as it does today.
