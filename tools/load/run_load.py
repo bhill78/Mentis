@@ -563,21 +563,19 @@ class Sampler(threading.Thread):
                     try:
                         name = q.name().lower()
                         role = "mars" if (rname == "python" and (name.startswith("mars") or _under_mars(q))) else rname
-                        if q.pid not in procs:
-                            procs[q.pid] = q
-                            q.cpu_percent(None)
-                            continue
-                        row[role]["cpu"] += procs[q.pid].cpu_percent(None)
                         row[role]["rss_mb"] += q.memory_info().rss / 2**20
                         row[role]["n"] += 1
+                        if q.pid not in procs:
+                            # cpu_percent's first call only starts its clock: counted from next time.
+                            procs[q.pid] = q
+                            q.cpu_percent(None)
+                            row[role]["primed"] = row[role].get("primed", 0) + 1
+                        else:
+                            row[role]["cpu"] += procs[q.pid].cpu_percent(None)
                     except psutil.Error:
                         pass
             if row["front"]["n"] or row["python"]["n"]:
                 last_seen = row["t"]
-            elif roots:
-                # The pids launch.json names are gone and nothing replaced them yet: a restart in
-                # progress. Look again next sample; launch.json is rewritten by the new launch.
-                procs = {}
             row["db"] = self.db_sample()
             self.samples.append(row)
             self.done.wait(self.every)
@@ -623,13 +621,13 @@ class Sampler(threading.Thread):
                "note": "cpu is percent of one core, summed over the role's processes; pids are re-read "
                        "from run/launch.json every sample"}
         for role in ("front", "python", "mars"):
-            cpu = [r[role]["cpu"] for r in rows]
+            cpu = [r[role]["cpu"] for r in rows if not r[role].get("primed")]
             rss = [r[role]["rss_mb"] for r in rows]
             out[role] = {"cpu_mean": round(sum(cpu) / len(cpu), 1) if cpu else None,
                          "cpu_p95": pct(cpu, 95), "cpu_max": round(max(cpu), 1) if cpu else None,
                          "rss_mb_max": round(max(rss), 1) if rss else None,
                          "rss_mb_last": round(rss[-1], 1) if rss else None}
-        dbs = [r.get("db") or {} for r in rows]
+        dbs = [r.get("db") or {} for r in window]     # the Brain is read whether or not the pids were
         wal = [d["wal_mb"] for d in dbs if d.get("wal_mb") is not None]
         ro = [d["ro_read_ms"] for d in dbs if d.get("ro_read_ms") is not None]
         out["db"] = {"wal_mb_first": round(wal[0], 1) if wal else None, "wal_mb_max": round(max(wal), 1) if wal else None,
