@@ -83,7 +83,7 @@ const T0: f64 = 1_795_000_100.5;
 
 fn grant(who: &str, exe: &str, exp: Option<&str>, conv: &str) -> Value {
     json!({"participant": who, "instance": exe, "runtime": "claude", "scope": "worker",
-           "expectation": exp, "conversation": conv})
+           "expectation": exp, "conversation": conv, "delivered": []})
 }
 
 fn b64(data: &[u8]) -> String {
@@ -112,7 +112,22 @@ fn steps(ids: &Value) -> Vec<Value> {
     let bounded = grant(&s("stranger"), "E-bnd", Some(&s("bounded")), &c1);
     let side_ = grant(&s("builder"), "E-side", Some(&s("side")), &c1);
     let none = grant(&s("coach"), "E-none", None, &c1);
-    let quick = json!({"instance": "qa-1", "scope": "transient-read"});
+    let quick = json!({"instance": "qa-1", "scope": "transient-read", "delivered": []});
+    let told = |g: &Value, d: Vec<String>| {
+        let mut g = g.clone();
+        g["delivered"] = json!(d);
+        g
+    };
+    let governed = told(
+        &coach,
+        vec![
+            s("rule"),
+            s("candidate"),
+            "opr-not-an-entry".into(),
+            s("rule"),
+        ],
+    );
+    let side_told = told(&side_, vec![s("candidate"), s("rule")]);
     let mut out = Vec::new();
     let mut n = 0;
     let mut step = |g: &Value, op: &str, args: Value| {
@@ -223,6 +238,12 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&quick, "read_artifact", read(&ret1));
     step(&quick, "read_artifact", read(&s("elsewhere")));
     step(&quick, "read_artifact", read("nothing"));
+    // what governing material the run was told draws on: standing, not ended, held
+    step(&governed, "read_artifact", read(&s("styled")));
+    step(&governed, "read_artifact", read(&s("extra")));
+    step(&side_told, "read_artifact", read(&s("styled")));
+    step(&side_told, "read_artifact", read(&ret1));
+    step(&coach, "read_artifact", read(&s("styled")));
     out
 }
 
@@ -235,6 +256,9 @@ fn grant_of(v: &Value) -> Grant {
         runtime: t("runtime"),
         expectation: t("expectation"),
         conversation: t("conversation"),
+        delivered: v["delivered"]
+            .as_array()
+            .map(|d| d.iter().map(|x| x.as_str().unwrap().to_owned()).collect()),
     }
 }
 
@@ -346,6 +370,23 @@ fn the_rust_door_serves_and_holds_artifacts_as_python_s_door_does() {
     }
     assert_eq!(python_says.len(), rust_says.len());
     let reasons = supplied_because(&b);
+    // Exactly one supply act per read a dispatched run was answered, none for a refusal, a Quick
+    // Ask or anything else, on both sides.
+    let served = steps
+        .iter()
+        .zip(&rust_says)
+        .filter(|(s, r)| {
+            s["op"] == "read_artifact"
+                && r["status"] == 200
+                && s["grant"]["scope"] != "transient-read"
+        })
+        .count() as u32;
+    assert_eq!(
+        reasons.values().sum::<u32>(),
+        served,
+        "one supply act per served read"
+    );
+    assert_eq!(supplied_because(&a), reasons, "Python recorded the same");
     println!(
         "{} steps equal; statuses {statuses:?}; supplied {reasons:?}",
         rust_says.len()
@@ -359,6 +400,7 @@ fn the_rust_door_serves_and_holds_artifacts_as_python_s_door_does() {
         "returned-by-child",
         "returned-in-conversation",
         "posted-in-conversation",
+        "drawn-on-by-governed",
     ] {
         assert!(
             reasons.contains_key(r),
@@ -396,7 +438,11 @@ fn what_rust_forwards_it_leaves_unwritten() {
     let mut session = coach.clone();
     session["scope"] = json!("manual-session");
     let quick = json!({"instance": "qa-1", "scope": "transient-read"});
+    let mut untold = coach.clone();
+    untold.as_object_mut().unwrap().remove("delivered");
     let cases = [
+        // a mirror that doesn't carry `delivered` can't refuse where a `draws-on` link exists
+        (untold, "read_artifact", json!({"ref": s("elsewhere")})),
         // an attachment whose Turn was deleted: Python reads every Turn of the Conversation
         (coach.clone(), "read_artifact", json!({"ref": s("deleted")})),
         (quick.clone(), "read_artifact", json!({"ref": s("deleted")})),

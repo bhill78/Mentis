@@ -86,10 +86,48 @@ pub enum Tailed<H> {
 
 /// The whole of it. Generic so each line can be tested with the checks and the write as inputs.
 pub async fn answer<S: Socket, B: Barrier>(
+    socket: S,
+    bytes: &[u8],
+    barrier: &B,
+    send_bound: Duration,
+) -> Tailed<B::Hold> {
+    tail(socket, bytes, barrier, send_bound, false).await.0
+}
+
+/// The tail of an answer to a write Rust has **already committed**: it never forwards. The record
+/// holds the write, so Python answering the same request again would write it twice (a second
+/// supply act, a second lease). A check that refuses here is the mirror's news, not the answer's:
+/// the committed answer is sent without the locks, and the refusal is handed back for the caller to
+/// act on (a `Discard` discards the boot) once the client has it. Whether to forward at all was
+/// decided by the same checks before the job ran.
+pub async fn answer_committed<S: Socket, B: Barrier>(
+    socket: S,
+    bytes: &[u8],
+    barrier: &B,
+    send_bound: Duration,
+) -> (Tailed<B::Hold>, Option<Refused>) {
+    tail(socket, bytes, barrier, send_bound, true).await
+}
+
+async fn tail<S: Socket, B: Barrier>(
     mut socket: S,
     bytes: &[u8],
     barrier: &B,
     send_bound: Duration,
+    committed: bool,
+) -> (Tailed<B::Hold>, Option<Refused>) {
+    let mut refusal = None;
+    let ended = send(&mut socket, bytes, barrier, send_bound, committed, &mut refusal).await;
+    (ended, refusal)
+}
+
+async fn send<S: Socket, B: Barrier>(
+    socket: &mut S,
+    bytes: &[u8],
+    barrier: &B,
+    send_bound: Duration,
+    committed: bool,
+    refusal: &mut Option<Refused>,
 ) -> Tailed<B::Hold> {
     let id = probe::begin();
     loop {
@@ -99,14 +137,18 @@ pub async fn answer<S: Socket, B: Barrier>(
         }
         // Before the first lock: a tail stopped anywhere in its checks has said so already.
         probe::trace(id, "checking");
-        let hold = match barrier.check() {
-            Ok(hold) => hold,
+        let mut hold = match barrier.check() {
+            Ok(hold) => Some(hold),
+            Err(refused) if committed => {
+                probe::trace(id, "committed");
+                refusal.get_or_insert(refused);
+                None
+            }
             Err(refused) => {
                 probe::trace(id, "forward");
                 return Tailed::Forward(refused);
             }
         };
-        let mut hold = Some(hold);
         probe::trace(id, "checked");
         if cfg!(feature = "mutant-release-before-write") {
             hold = None;
@@ -137,15 +179,15 @@ pub async fn answer<S: Socket, B: Barrier>(
         while sent < bytes.len() {
             probe::stop("mid-send");
             if Instant::now() >= deadline {
-                return abort(&mut socket, hold, id);
+                return abort(socket, hold, id);
             }
             match tokio::time::timeout_at(deadline, socket.writable()).await {
-                Err(_) => return abort(&mut socket, hold, id),
+                Err(_) => return abort(socket, hold, id),
                 Ok(Err(_)) => return Tailed::ClientGone,
                 Ok(Ok(())) => {}
             }
             if Instant::now() >= deadline {
-                return abort(&mut socket, hold, id);
+                return abort(socket, hold, id);
             }
             match socket.try_write(probe::limited(&bytes[sent..])) {
                 Ok(0) => return Tailed::ClientGone,
@@ -368,6 +410,37 @@ mod tests {
             assert!(matches!(ended, Tailed::Forward(said) if said == refused));
             assert_eq!(said(&log), ["writable", "check"]);
         }
+    }
+
+    #[test]
+    fn a_committed_answer_is_sent_whatever_the_check_says_and_never_forwards() {
+        for refused in [Refused::Discard("x"), Refused::Forward("y")] {
+            let (socket, mut checks, log) = scripted(vec![Takes::Up(100)], 1);
+            checks.refusal = Some(refused);
+            let (ended, said_then) = run_pair(answer_committed(socket, &ANSWER, &checks, BOUND));
+            assert!(matches!(ended, Tailed::Sent));
+            assert_eq!(said_then, Some(refused));
+            assert_eq!(said(&log), ["writable", "check", "write 100"]);
+        }
+        // A check that passes holds the locks as any tail does, and reports nothing.
+        let (socket, checks, log) = scripted(vec![Takes::Blocks, Takes::Up(100)], 2);
+        let (ended, said_then) = run_pair(answer_committed(socket, &ANSWER, &checks, BOUND));
+        assert!(matches!(ended, Tailed::Sent));
+        assert_eq!(said_then, None);
+        assert_eq!(
+            said(&log),
+            ["writable", "check", "blocks", "release", "writable", "check", "write 100", "release"]
+        );
+    }
+
+    fn run_pair<H>(
+        future: impl Future<Output = (Tailed<H>, Option<Refused>)>,
+    ) -> (Tailed<H>, Option<Refused>) {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(future)
     }
 
     #[test]

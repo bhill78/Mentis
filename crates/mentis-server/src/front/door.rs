@@ -168,8 +168,34 @@ pub(super) async fn answer(
     if corpus.is_some_and(|corpus| corpus != granted.corpus) {
         return Door::Forward("corpus");
     }
-    if granted.grant.scope == rules::TRANSIENT_SCOPE {
+    // Quick Ask's grant is mirrored for its `read_artifact` only: its other reads note deleted
+    // material for the banner, in Python's memory.
+    if granted.grant.scope == rules::TRANSIENT_SCOPE
+        && !(op == "read_artifact" && shared.writes("artifacts"))
+    {
         return Door::Forward("transient scope");
+    }
+    // A WRITE IS NEVER FORWARDED AFTER RUST COMMITS IT: Python would write it again (a second
+    // supply act, a second lease). So the tail's checks are asked first, and a refusal forwards
+    // with nothing written; once the job has run, the tail sends what it committed whatever its
+    // checks then say (`tail::answer_committed`).
+    let writes = (artifacts::MOVED.contains(&op.as_str()) && shared.writes("artifacts"))
+        || (leases::MOVED.contains(&op.as_str()) && op != "resources" && shared.writes("leases"));
+    if writes && granted.grant.corpus == granted.corpus {
+        let barrier = OnFiles {
+            brain: shared.mirror.brain(),
+            boot: &granted.boot,
+            owner: &granted.owner,
+            watch: &*granted.watch,
+        };
+        match tail::Barrier::check(&barrier) {
+            Ok(hold) => drop(hold),
+            Err(Refused::Discard(why)) => {
+                shared.mirror.discard_boot(&granted.boot);
+                return Door::Forward(why);
+            }
+            Err(Refused::Forward(why)) => return Door::Forward(why),
+        }
     }
     if !rules::repr_is_simple(&granted.grant.scope) || !rules::repr_is_simple(&op) {
         return Door::Forward("repr");
@@ -236,13 +262,14 @@ pub(super) async fn answer(
         shared,
         &granted,
         answered,
+        writes,
     )
     .await
 }
 
 /// A lease op through the M2 writer: one job holds the op key's look, the op and the key's act.
 /// Every reason not to answer is a forward with nothing written. A write must carry an `op_key`
-/// (the bridge keys every write), so even a forward after this commits is a replay at Python.
+/// (the bridge keys every write). Nothing forwards after the job commits: see `answer`.
 async fn lease_answer(
     op: &str,
     args: &Map<String, Value>,
@@ -298,10 +325,11 @@ async fn artifact_answer(
     shared: &Shared,
 ) -> Result<(u16, String), &'static str> {
     let identity = granted.grant.identity.clone().ok_or("no identity mirrored")?;
-    if !matches!(granted.grant.scope.as_str(), "worker" | "organising") {
+    let quick = granted.grant.scope == rules::TRANSIENT_SCOPE;
+    if !(quick || matches!(granted.grant.scope.as_str(), "worker" | "organising")) {
         return Err("a scope whose reach is Python's");
     }
-    if identity.participant.as_deref().is_none_or(str::is_empty) {
+    if !quick && identity.participant.as_deref().is_none_or(str::is_empty) {
         return Err("no participant");
     }
     if op == "return_artifact"
@@ -320,6 +348,7 @@ async fn artifact_answer(
         runtime: identity.runtime,
         expectation: identity.expectation,
         conversation: identity.conversation,
+        delivered: granted.grant.delivered.clone(),
     };
     let root = shared.mirror.brain().to_path_buf();
     let op = op.to_owned();
@@ -355,6 +384,7 @@ fn new_id(prefix: &str) -> String {
     format!("{prefix}-{:012x}", h.finish() & 0xffff_ffff_ffff)
 }
 
+#[allow(clippy::too_many_arguments, reason = "the door's state, passed as it is held")]
 async fn through_the_tail(
     client: &mut TcpStream,
     buffer: &mut Vec<u8>,
@@ -363,6 +393,7 @@ async fn through_the_tail(
     shared: &Shared,
     granted: &Granted<ProcessWatch, BrainFile>,
     answered: Written,
+    committed: bool,
 ) -> Door {
     let barrier = OnFiles {
         brain: shared.mirror.brain(),
@@ -370,13 +401,28 @@ async fn through_the_tail(
         owner: &granted.owner,
         watch: &*granted.watch,
     };
-    let ended = tail::answer(
-        &mut *client,
-        &answered.bytes,
-        &barrier,
-        probe::send_bound(SEND_BOUND),
-    )
-    .await;
+    let ended = if committed {
+        let (ended, refused) = tail::answer_committed(
+            &mut *client,
+            &answered.bytes,
+            &barrier,
+            probe::send_bound(SEND_BOUND),
+        )
+        .await;
+        if let Some(Refused::Discard(why)) = refused {
+            say(&format!("a committed write was answered past a refused check: {why}"));
+            shared.mirror.discard_boot(&granted.boot);
+        }
+        ended
+    } else {
+        tail::answer(
+            &mut *client,
+            &answered.bytes,
+            &barrier,
+            probe::send_bound(SEND_BOUND),
+        )
+        .await
+    };
     match ended {
         // Past the first accepted byte nothing forwards, so only these leave the buffer as it was.
         Tailed::Forward(Refused::Discard(why)) => {

@@ -442,7 +442,7 @@ Each shape records `permitted`'s exact ordered result, and the SHA-256 of its fu
 | No watch, or the watch has ended | Discard: forward |
 | The claim says another boot, the serve lock is held exclusive, or the owner lock isn't held | Discard: forward |
 | The claim is busy, or any of the three files is missing or gives no clear answer | Forward |
-| Unknown token, or a Quick Ask grant | Forward |
+| Unknown token, or a Quick Ask grant (held since M3 for `read_artifact` only, behind `MENTIS_RUST_WRITES=artifacts`) | Forward |
 | Python has no secret, or an old Python answers the pull 404 | Never `Held`: forward |
 | Unknown schema on any private answer | Discard: forward |
 | Python gone | Discard at the check. Forwarded requests get R1's 503 with the reason |

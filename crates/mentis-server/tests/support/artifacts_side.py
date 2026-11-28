@@ -119,6 +119,27 @@ def seed(root):
     t4 = cv.say(c1, owner, [text("@Stranger only this")])
     bounded = cv.expect(t4, of=stranger, kind="result", by=owner, detail={"reach": "work"})
     side = delegated(stranger, builder, other, "@Builder unrelated")
+    # Governing material that draws on held artifacts: one standing and directing work, one
+    # superseded, one that states rather than directs, and a link somebody ended.
+    styled, _ = attach(c2, owner, b"house style", "style.md", "the style", media="text/markdown")
+    extra, _ = attach(c2, owner, b"another reference", "ref.txt", "a reference")
+    rule = corpus.create_and_establish(kind="conversation-instruction",
+                                       body={"text": "follow the house style", "about": ""},
+                                       attributed_to=owner)
+    corpus.write(body={"role": "reference", "label": "the style"}, attributed_to=owner,
+                 link={"from": rule, "to": styled, "relation": "draws-on"})
+    corpus.write(body={"role": "example"}, attributed_to=owner,
+                 link={"from": rule, "to": purged, "relation": "draws-on"})
+    corpus.write(body={"role": "check", "label": ""}, attributed_to=owner,
+                 link={"from": rule, "to": ref_turn, "relation": "draws-on"})
+    ended = corpus.write(body={"role": "reference", "label": "old"}, attributed_to=owner,
+                         link={"from": rule, "to": extra, "relation": "draws-on"})
+    cv._end_link(ended, by=owner, because="no longer")
+    candidate = corpus.write(kind="conversation-instruction",
+                             body={"text": "not established", "about": ""},
+                             attributed_to=owner)
+    corpus.write(body={"role": "reference"}, attributed_to=owner,
+                 link={"from": candidate, "to": extra, "relation": "draws-on"})
     corpus.close()
     print(json.dumps({
         "owner": owner, "coach": coach, "planner": planner, "builder": builder,
@@ -128,7 +149,8 @@ def seed(root):
         "side": side,
         "named": named, "in_ref": in_ref, "asked": asked, "purged": purged,
         "missing": missing, "big": big, "html": html, "blob": blob,
-        "elsewhere": elsewhere, "deleted": deleted}))
+        "elsewhere": elsewhere, "deleted": deleted, "styled": styled, "extra": extra,
+        "rule": rule, "candidate": candidate}))
 
 
 def door(surface, corpus, op, args, grant):

@@ -94,7 +94,8 @@ def test_a_mint_pushes_a_set_and_is_not_fenced(recorder):
     assert seen["grant"] == {"corpus": CORPUS, "scope": "worker", "operations": None,
                              "identity": {"instance": "a", "participant": None,
                                           "runtime": None, "expectation": None,
-                                          "conversation": None, "run": None}}
+                                          "conversation": None, "run": None},
+                             "delivered": []}
     assert "X-Mentis-Boot-Secret: " + SECRET in seen["head"]
     assert seen["schema"] == 1 and seen["boot_id"] == table.mirror.boot_id
     assert token not in json.dumps({k: v for k, v in seen.items() if k != "head"})
@@ -111,32 +112,43 @@ def test_authorise_for_pushes_only_what_the_mirror_holds_changing(recorder):
     table = authority(recorder.port)
     table._grant("a", CORPUS)
     assert len(recorder.seen) == 1
-    # `delivered` alone (`web/dispatch.py:1824`) pushes nothing.
+    # `delivered` (`web/dispatch.py:1824`) is held (M3): what the run reaches by it.
     table.authorise_for("a", {"delivered": ["ent-1"]})
-    assert len(recorder.seen) == 1
-    table.authorise_for("a", {"scope": "organising", "operations": ["delegate"]})
     assert len(recorder.seen) == 2
+    assert recorder.seen[-1]["grant"]["delivered"] == ["ent-1"]
+    table.authorise_for("a", {"delivered": ["ent-1"]})
+    assert len(recorder.seen) == 2, "the same again changes nothing held"
+    table.authorise_for("a", {"scope": "organising", "operations": ["delegate"]})
+    assert len(recorder.seen) == 3
     assert recorder.seen[-1]["grant"]["operations"] == ["delegate"]
     # Before anything is minted, nothing is pushed.
     table.authorise_for("b", {"scope": "organising"})
-    assert len(recorder.seen) == 2
+    assert len(recorder.seen) == 3
 
 
 def test_a_grant_that_can_no_longer_be_mirrored_is_a_drop(recorder):
     table = authority(recorder.port)
     table._grant("a", CORPUS)
-    table.authorise_for("a", {"scope": TRANSIENT_SCOPE})
+    table.authorise_for("a", {"delivered": [7]})
     assert recorder.seen[-1]["grant"] is None
 
 
 def test_what_cannot_be_mirrored_is_never_pushed(recorder):
     table = authority(recorder.port)
-    table.authorise_for("a", {"scope": TRANSIENT_SCOPE})
+    table.authorise_for("a", {"delivered": [7]})
     table._grant("a", CORPUS)
     assert recorder.seen == []
     table.revoke("a")
     assert recorder.seen == [], "nothing was held, so nothing is dropped"
     assert table.mirror.generation == 0
+
+
+def test_quick_ask_s_grant_is_held_for_its_read_artifact(recorder):
+    table = authority(recorder.port)
+    table.authorise_for("q", {"scope": TRANSIENT_SCOPE})
+    token = table._grant("q", CORPUS)
+    assert recorder.seen[-1]["key"] == key_of(token)
+    assert recorder.seen[-1]["grant"]["scope"] == TRANSIENT_SCOPE
 
 
 def test_a_revoke_pushes_a_drop_only_if_a_token_was_spent(recorder):
@@ -294,7 +306,7 @@ def test_a_grant_is_refused_from_the_moment_the_table_changes_during_a_push():
 def test_a_pull_clears_down_and_confirms_and_holds_only_what_section_2_says(recorder):
     table = authority(recorder.port)
     token = table._grant("a", CORPUS)
-    table.authorise_for("b", {"scope": TRANSIENT_SCOPE})
+    table.authorise_for("b", {"delivered": [7]})
     table._grant("b", CORPUS)
     table.mirror.down = True
     pulled = table.mirror_pull()
@@ -303,7 +315,8 @@ def test_a_pull_clears_down_and_confirms_and_holds_only_what_section_2_says(reco
     assert pulled["grants"][key_of(token)] == {
         "corpus": CORPUS, "scope": "worker", "operations": None,
         "identity": {"instance": "a", "participant": None, "runtime": None,
-                     "expectation": None, "conversation": None, "run": None}}
+                     "expectation": None, "conversation": None, "run": None},
+        "delivered": []}
     assert token not in json.dumps(pulled)
     assert set(pulled) == {"schema", "boot_id", "generation", "corpus", "grants"}
 

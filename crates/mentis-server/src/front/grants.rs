@@ -62,6 +62,10 @@ pub struct Grant {
     /// Absent from an older Python's push.
     #[serde(default)]
     pub identity: Option<Identity>,
+    /// What the run was told, by source id (`authority._shape`'s `delivered`, M3): which governing
+    /// material's `draws-on` artifacts `read_artifact` reaches. Absent from an older Python's push.
+    #[serde(default)]
+    pub delivered: Option<Vec<String>>,
 }
 
 /// `mentis.mirror.IDENTITY`.
@@ -219,6 +223,7 @@ enum Phase<W, O> {
 }
 
 /// What the door may do with a read.
+#[allow(clippy::large_enum_variant, reason = "one per request, moved once, never stored")]
 pub enum Serve<W, O> {
     /// The mirror says nothing about this: forward. Names why, for the count of forwards per reason.
     Forward(&'static str),
@@ -820,6 +825,7 @@ mod tests {
             scope: "worker".into(),
             operations: None,
             identity: None,
+            delivered: None,
         }
     }
 
@@ -1192,6 +1198,15 @@ mod tests {
         assert!(identity.expectation.is_none());
         let odd = with.replace(r#""run":"opr-r""#, r#""run":"opr-r","host":"h""#);
         assert!(parse_push(odd.as_bytes()).is_none(), "an unknown field is a malformed push");
+        assert!(got.delivered.is_none(), "an older push carries no `delivered`");
+        let told = with.replace(
+            r#""operations":null,"#,
+            r#""operations":null,"delivered":["ent-d1","ent-d2"],"#,
+        );
+        let got = parse_push(told.as_bytes()).unwrap().grant.unwrap();
+        assert_eq!(got.delivered.unwrap(), ["ent-d1", "ent-d2"]);
+        let odd = told.replace(r#"["ent-d1","ent-d2"]"#, r#"["ent-d1",7]"#);
+        assert!(parse_push(odd.as_bytes()).is_none(), "a source id that isn't text is malformed");
     }
 
     #[test]

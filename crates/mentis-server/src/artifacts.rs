@@ -96,12 +96,20 @@ const LINKS_TO: &str =
 /// `current_definition(name)`: the highest version, the first written of equals.
 const RELATION_VERSION: &str = "SELECT def_version FROM entry WHERE family = 'definition' \
      AND def_name = ?1 ORDER BY def_version DESC, seq LIMIT 1";
+/// `corpus.links(relation=relation, frm=from)`: (link id, to, body), in append order.
+const LINKS_FROM: &str =
+    "SELECT id, link_to, body FROM entry WHERE link_from = ?1 AND link_relation = ?2 ORDER BY seq";
+/// `knowing_of(corpus, kind)`: the Kind's current definition's body.
+const KNOWING: &str = "SELECT body FROM entry WHERE family = 'definition' AND def_name = ?1 \
+     ORDER BY def_version DESC, seq LIMIT 1";
 /// Whether the record holds any `draws-on` link: a link's definition is its Relation.
 const ANY_DRAWS_ON: &str =
     "SELECT 1 FROM entry WHERE def_name = 'draws-on' AND link_relation = 'draws-on' LIMIT 1";
 
 /// Every statement this module runs itself (the presented-version reads are `mentis-rules`').
-pub const STATEMENTS: [&str; 8] = [
+pub const STATEMENTS: [&str; 10] = [
+    LINKS_FROM,
+    KNOWING,
     ACT_BY_ID,
     ACTS_CAUSED_BY,
     ACTS_ON_TURN,
@@ -123,6 +131,9 @@ pub struct Grant {
     pub runtime: Option<String>,
     pub expectation: Option<String>,
     pub conversation: Option<String>,
+    /// What the run was told, by source id (`authority._shape`'s `delivered`). `None` where the
+    /// mirror doesn't carry it.
+    pub delivered: Option<Vec<String>>,
 }
 
 /// What the job needs from outside the record: the clock, the Brain's directory (for its held
@@ -1041,7 +1052,13 @@ fn available(rec: &mut Rec<'_, '_>, grant: &Grant, target: Option<&str>) -> R<Ve
                 }
             }
         }
-        // `drawn_on_by_governed`: the grant's `delivered` is not mirrored.
+        // `drawn_on_by_governed`, from the grant's `delivered`. A mirror that doesn't carry it
+        // (an older Python's push) can't say, and forwards wherever a `draws-on` link could.
+        if let Some(delivered) = &grant.delivered {
+            let w = drawn_on_by_governed(rec, delivered)?;
+            g.add(w);
+            break 'gather;
+        }
         let drawn = match &g.target {
             Some(t) => {
                 let t = t.clone();
@@ -1064,6 +1081,121 @@ fn available(rec: &mut Rec<'_, '_>, grant: &Grant, target: Option<&str>) -> R<Ve
                 return fwd("an acquired admission among what is offered");
             }
             out.push(w);
+        }
+    }
+    Ok(out)
+}
+
+/// `Corpus.stands(id)["stands"]` and `["superseded_by"]`, for these ids, read in the job.
+fn standings(rec: &mut Rec<'_, '_>, ids: &[String]) -> R<HashMap<String, (bool, bool)>> {
+    let ids: Vec<Id> = ids.iter().map(|i| Id(i.clone())).collect();
+    let mut scope = InTxn {
+        tx: &mut *rec.tx,
+        n: 0,
+    };
+    let got = rules::standing_many(&mut scope, &ids, None).map_err(|e| {
+        Stop::Write(WriteError::Refused {
+            detail: e.to_string(),
+        })
+    })?;
+    Ok(got
+        .into_iter()
+        .map(|(id, s)| (id.0, (s.stands, !s.superseded_by.is_empty())))
+        .collect())
+}
+
+/// `drawn_on_by_governed(corpus, cv, delivered)`: what standing governing material this run was
+/// told draws on (`Conversations.drawn_on`), where that is a held artifact.
+fn drawn_on_by_governed(rec: &mut Rec<'_, '_>, delivered: &[String]) -> R<Vec<Py>> {
+    let mut eids: Vec<String> = Vec::new();
+    for d in delivered {
+        if d.starts_with("ent-") && !eids.contains(d) {
+            eids.push(d.clone());
+        }
+    }
+    let mut out = Vec::new();
+    if eids.is_empty() {
+        return Ok(out);
+    }
+    let standing = standings(rec, &eids)?;
+    for eid in &eids {
+        if !standing.get(eid).is_some_and(|s| s.0) {
+            continue;
+        }
+        let Some(kind) = rec.entry(eid)?.and_then(|e| e.def_name) else {
+            continue;
+        };
+        let mut knowing = None;
+        let mut odd = false;
+        rec.tx.query(KNOWING, &[Param::Text(&kind)], &mut |row| {
+            match json_col(row, 0)? {
+                Some(body @ Py::Dict(_)) => knowing = body.get("knowing").cloned(),
+                Some(b) if !b.truthy() => {}
+                _ => odd = true,
+            }
+            Ok(Flow::Stop)
+        })?;
+        if odd {
+            return fwd("a Kind definition this can't read");
+        }
+        if knowing.as_ref().and_then(Py::as_str) != Some("how") {
+            continue;
+        }
+        let mut links: Vec<(String, Option<String>, Py)> = Vec::new();
+        let mut bad = false;
+        rec.tx.query(
+            LINKS_FROM,
+            &[Param::Text(eid), Param::Text("draws-on")],
+            &mut |row| {
+                let Some(body) = json_col(row, 2)? else {
+                    bad = true;
+                    return Ok(Flow::Stop);
+                };
+                links.push((
+                    text_col(row, 0)?.unwrap_or_default(),
+                    text_col(row, 1)?,
+                    body,
+                ));
+                Ok(Flow::Continue)
+            },
+        )?;
+        if bad {
+            return fwd("a link body this can't read");
+        }
+        let ids: Vec<String> = links.iter().map(|l| l.0.clone()).collect();
+        let ended = standings(rec, &ids)?;
+        for (id, to, body) in links {
+            if ended.get(&id).is_some_and(|s| s.1) {
+                continue;
+            }
+            let Some(to) = to.filter(|t| !t.is_empty()) else {
+                continue;
+            };
+            // Only an Admission is a held artifact, and `inert_refusal` refuses none: it is no
+            // node, no deletion and no link. Any other target lists nothing here.
+            let Some(e) = rec.entry(&to)? else { continue };
+            if e.family.as_deref() != Some("admission") {
+                continue;
+            }
+            if !rec.held(&to)?.is_held() {
+                continue;
+            }
+            let body = match body {
+                b @ Py::Dict(_) => b,
+                b if !b.truthy() => Py::Dict(Vec::new()),
+                _ => return fwd("a draws-on body that isn't an object"),
+            };
+            let label = match body.get("label") {
+                Some(l) if l.truthy() => l.clone(),
+                _ => Py::str(""),
+            };
+            out.push(pyjson::dict([
+                ("ref", Py::str(&to)),
+                ("because", Py::str("drawn-on-by-governed")),
+                ("governing", Py::str(eid)),
+                ("role", body.get("role").cloned().unwrap_or(Py::None)),
+                ("label", label),
+            ]));
         }
     }
     Ok(out)

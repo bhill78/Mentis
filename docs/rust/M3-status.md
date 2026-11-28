@@ -10,7 +10,7 @@ Branch `rust-m3-agent-door` (on `rust-m2-writer`). Frequencies are `observed` ca
 | The MCP bridge of every dispatched run (tools shown, write keys, outbox, artifact bytes, wire words) | `crates/mentis-mcp`, started by `mcp_servers_for` when the release ships `bin/mentis-mcp` | `tests/mcp_bridge.rs` (byte parity with `worker.serve`), `test_dispatched_idempotency` and `test_delegate_opkey_crash` with `MENTIS_MCP_BRIDGE` set |
 | `permitted` for every scope, Magnet confinement included | `mentis-rules::permitted` | `permitted_matrix.rs` / `test_permission_matrix.py`: 13 scopes x 133 grant shapes x 58 names, allow, refuse, words |
 | Reads at the door: `resolve` (843), `find` titles (138), `history` (118), `owner_decisions` (29), `capabilities` (15), `check_rendering` (9), `kinds` (3), `governed` (2) | `worker_reads.rs`, `object_worker_reads.rs` (for mirrored grants) | `worker_reads.rs`, `object_reads.rs` byte parity; `door_query_plans.rs`: 41 of 41 statements planned, no unlisted scan |
-| `read_artifact`, `return_artifact` (opt-in, `MENTIS_RUST_WRITES=artifacts`): reach read in the writer's transaction, the supply act, `held.put`, the Admission, its act and `produced` | `crates/mentis-server/src/artifacts.rs`, `front/door.rs` (`artifact_answer`) | `tests/artifacts.rs`: 42 steps on two copies of one seeded Brain, status and body equal, every row of every table and every file under `artifacts/` byte for byte; all eight reach reasons exercised; 8 forwarded cases write nothing. `door_query_plans.rs`: its 8 statements planned, no scan |
+| `read_artifact`, `return_artifact` (opt-in, `MENTIS_RUST_WRITES=artifacts`): reach read in the writer's transaction, the supply act, `held.put`, the Admission, its act and `produced` | `crates/mentis-server/src/artifacts.rs`, `front/door.rs` (`artifact_answer`) | `tests/artifacts.rs`: 47 steps on two copies of one seeded Brain, status and body equal, every row of every table and every file under `artifacts/` byte for byte; all nine reach reasons exercised; one supply act per served read; 9 forwarded cases write nothing. `door_query_plans.rs`: its 10 statements planned, no scan |
 | Op keys inside the writer transaction, no lock | `mentis-record::write::opkeys` (not yet called by the door) | `tests/opkeys.rs`: rows and hashes equal to Python's, 16 concurrent sends recorded once |
 
 ## Still forwarded to Python, by family, with removal point
@@ -21,7 +21,7 @@ Branch `rust-m3-agent-door` (on `rust-m2-writer`). Frequencies are `observed` ca
 | Family | Ops (7-day calls) | Why it forwards | Removal point |
 |---|---|---|---|
 | Leases | `claim_resource` (618), `release_resource` (233), `resources` (105) | **in Rust** behind `MENTIS_RUST_WRITES=leases` (`leases.rs`, parity in `tests/leases.rs`); forwarded for a session's lease in view, a path Windows resolves elsewhere, or words it can't spell | Python handler removed once TEST runs it |
-| Artifacts | `read_artifact` (352), `return_artifact` (321) | **in Rust** behind `MENTIS_RUST_WRITES=artifacts` (`artifacts.rs`, parity in `tests/artifacts.rs`); forwarded for a Magnet, session or Quick Ask grant, an acquired admission, an asking Turn with an object reference, a request that waits on other work, a `draws-on` link that could offer the artifact (refusals: any `draws-on` link), an attachment no longer on its first Turn, a decision-form question, base64 Python reads its own way, a corrupt held blob | Python handler removed once TEST runs it |
+| Artifacts | `read_artifact` (352), `return_artifact` (321) | **in Rust** behind `MENTIS_RUST_WRITES=artifacts` (`artifacts.rs`, parity in `tests/artifacts.rs`); forwarded for a Magnet, session or Quick Ask grant, an acquired admission, an asking Turn with an object reference, a request that waits on other work, a mirror push without `delivered`, an attachment no longer on its first Turn, a decision-form question, base64 Python reads its own way, a corrupt held blob | Python handler removed once TEST runs it |
 | Conversation writes | `record_discovered_work` (285), `record_material` (95), `respond` (52), `record_verdict` (43), `summon_participant` (21), `request_decision` (15), `answer`, `request_input`, `timer`, `anchor`, `react`, `propose_*`, `request_adoption`, `challenge`, `withdraw_challenge`, `change_workflow`, `open_topic`, `open_conversation` | post-time render check, Conversation write guard and memos are Python; blockers below | end of M3 (simple acts), M5 (posting, governance) |
 | Work reads | `orient` (222), `work_overview` (55) | read CurrentWork and live run state, which Python holds | M4 (projections maintained on write) |
 | Composition and retrieval | `brief` (11), `recall` (11) | composition, condensation, ContextCache are Python | M5 |
@@ -30,16 +30,19 @@ Branch `rust-m3-agent-door` (on `rust-m2-writer`). Frequencies are `observed` ca
 | Hand-started sessions | their bridge is now `mentis-mcp --session` (started by `tools/mcp_bridge.py`); their ops `record_request`, `record_outcome`, `take_up`, `contribute` still forward | the ops are Turn writers (below) | end of M3 / M5 |
 | Grants the mirror does not hold | Quick Ask (`transient-read`) and Magnet scopes, for every op | `note_deleted_reads` and `_magnet_confined` (per-target reach) are Python | M3 end (Magnet reach), M5 (Quick Ask) |
 
-**Artifacts, known gaps (to close before TEST runs them):**
-- `read_artifact` isn't a keyed write in Python (`opkeys.is_write`), so the door does not require an
-  `op_key`. If the tail forwards after the job committed (the mirror's boot or owner changed in
-  between), the Rust supply act stands and Python then answers (and records) the read again. Closing
-  it: key the supply act by the bridge's `op_key`, in both implementations.
-- Quick Ask's reach is ported (`artifacts::quick_reach`, parity-tested through the job) but unreachable
-  at the door until the mirror carries Quick Ask grants. A marked (deleted-material) answer forwards,
-  since its banner note is Python's memory.
-- The grant's `delivered` (what governing material the run was told) is not mirrored, so
-  `drawn_on_by_governed` is answered only where no `draws-on` link could matter.
+**Artifacts: what was a gap, closed (`door.rs`, `tail::answer_committed`, `mirror.py`):**
+- **No forward after a Rust commit.** For every write the door answers (artifact ops, lease
+  claims and releases) the tail's checks are asked before the job; a refusal forwards with nothing
+  written. After the job, `answer_committed` sends what was committed whatever the checks then say
+  (a `Discard` discards the boot after sending), so Python never records a second supply act or
+  lease. Tested: `tail.rs` (a committed answer is sent on either refusal, never forwarded), and
+  `tests/artifacts.rs` (exactly one supply act per served read, on both sides, none otherwise).
+- **`delivered` is mirrored** (`mirror.mirrored`, `grants::Grant::delivered`), and
+  `drawn_on_by_governed` is ported (standing via `mentis-rules`, the Kind's `knowing`, links nothing
+  ended, held Admissions). Only a push without it (an older Python) still forwards where a
+  `draws-on` link could matter.
+- **Quick Ask's grant is mirrored,** for `read_artifact` only; every other transient op forwards at
+  the door. A deleted-material answer forwards (its banner note is Python's memory).
 
 ## What blocks routing any write family to Rust
 

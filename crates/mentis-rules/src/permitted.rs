@@ -141,8 +141,8 @@ pub fn magnet_kind(scope: &str) -> Option<bool> {
         .map(|(_, conversation)| *conversation)
 }
 
-/// `worker.TRANSIENT_SCOPE`: a Quick Ask's. The mirror doesn't hold it and the door forwards it,
-/// because `note_deleted_reads` is Python's.
+/// `worker.TRANSIENT_SCOPE`: a Quick Ask's. The mirror holds it (M3), and the door forwards every
+/// op of it but `read_artifact`, because `note_deleted_reads` is Python's.
 pub const TRANSIENT_SCOPE: &str = "transient-read";
 
 /// `web/__init__.py:3046`: a token held for another corpus.
