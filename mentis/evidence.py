@@ -88,12 +88,218 @@ def per_execution(cv, *, expectation=None) -> list[dict]:
     Review targets/independence follow the existing completion projection.
     Later facts with an explicit result/claim reference stay with that attempt.
     Unscoped request verdicts attach to its latest attempt at the time stated.
-    """
-    from mentis.operational.completion import verdict_index
 
+    SCOPED WHEN ASKED ABOUT ONE EXPECTATION (incident 2026-11-28: under four
+    or five agents this was 40% of the server's GIL, read once per prior
+    request on every delegate). Asked about `expectation`, it reads only what
+    that expectation's answer depends on (`_scoped_reads`), by indexed reads,
+    never the whole record; the answer is the whole-record answer filtered to
+    it (`tests/test_evidence_scoped.py` holds the two equal). Unscoped, it
+    reads the whole record as it always did.
+    """
+    if expectation is not None and hasattr(cv, "_write_order"):
+        acts, positions, requests, verdicts = _scoped_reads(cv, expectation)
+    else:
+        acts, positions, requests, verdicts = _whole_reads(cv)
+    rows = _attempts(acts, positions, requests, verdicts)
+    return [r for r in rows if expectation is None or r["expectation"] == expectation]
+
+
+def _whole_reads(cv):
+    """The whole record's acts, in write order: what the unscoped answer reads."""
+    from mentis.operational.completion import verdict_index
     acts = cv.history(act=_ACTS)
     positions = {a["id"]: i for i, a in enumerate(acts)}
     requests = {a["id"]: a for a in acts if a["act"] == "expectation-recorded"}
+    return acts, positions, requests, verdict_index(cv)
+
+
+_STARTED = "execution-started"
+_FACTS = ("outcome-claimed", "expectation-met", "delivery-failed",
+          "result-returned", "result-recovered", "execution-stop-asked")
+
+
+class _Requests:
+    """`{id: expectation-recorded act}` over the whole record, answered one id
+    at a time by its (indexed) id: what the whole-record dict says of every
+    id, without reading every request."""
+
+    def __init__(self, cv):
+        self._cv, self._known = cv, {}
+
+    def _get(self, rid):
+        if not isinstance(rid, str) or not rid:
+            return None
+        if rid not in self._known:
+            a = self._cv._act(rid)
+            self._known[rid] = (a if a and a.get("act") == "expectation-recorded"
+                                else None)
+        return self._known[rid]
+
+    def __contains__(self, rid):
+        return self._get(rid) is not None
+
+    def get(self, rid, default=None):
+        got = self._get(rid)
+        return default if got is None else got
+
+
+def _naming(cv, target, kinds, otherwise):
+    """The acts naming `target` by these reference kinds, from the reference
+    index (`Store.operational_naming`: indexed reads only); `otherwise()`
+    where this Brain's index cannot answer."""
+    ask = getattr(getattr(cv, "_c", None), "operational_naming", None)
+    got = ask(target, kinds=kinds) if ask is not None else None
+    return otherwise() if got is None else got
+
+
+def _about(cv, target, acts):
+    """`cv.history(about=target, act=acts)`, from the reference index."""
+    return _naming(cv, target, [f"act:{a}" for a in acts],
+                   lambda: cv.history(about=target, act=tuple(acts)))
+
+
+def _scoped_reads(cv, expectation):
+    """What `per_execution(cv, expectation=X)` depends on, and nothing else.
+
+    CLOSED UNDER ATTRIBUTION. X's rows are its starts. A fact reaches one by
+    its `reconciled_from`, by its `caused_by` (a start), by its run handle
+    (`execution`, else `detail.claimed_by`) or -- a met naming only the
+    request -- by the request's latest start. So the set holds X's starts,
+    what X's lineage holds (`_own_acts`: under X and under its starts), what
+    names X in `about`, every start and fact on its starts' handles, and
+    then, until nothing is added, what decides whether each act in the set is
+    X's: the start that caused it, and the act it reconciles from -- which is
+    attributed EXACTLY (every start on its handle, and for a met every start
+    of its request), since the fact follows it. Each act in the set is
+    therefore X's exactly when the whole record says it is. Review verdicts
+    are `_scoped_verdicts`. The write order is the record's own (`seq`).
+
+    Two shapes are not found, and no writer makes either: a fact with no
+    `execution` naming one of X's handles only in `detail.claimed_by`
+    (`claimed_by` is written beside the same `execution`), and a fact that
+    reconciles from one of X's acts while lying outside X's lineage, off X's
+    handles and not naming X in `about` (`completion.reconcile` writes the
+    met under the claim's request, on the claim's handle). Either would be
+    found only by scanning every act's detail."""
+    requests = _Requests(cv)
+    got, pending, asked, exact = {}, [], set(), set()
+
+    def take(a, *, must=False):
+        if not a or a.get("act") not in _ACTS:
+            return
+        if must and a["id"] not in exact:
+            exact.add(a["id"])
+            if a["id"] in got:
+                pending.append(a)        # look at it again, exactly
+        if a["id"] not in got:
+            got[a["id"]] = a
+            pending.append(a)
+
+    def starts_of(request, *, about=True):
+        if isinstance(request, str) and ("request", request) not in asked:
+            asked.add(("request", request))
+            for a in cv.history(caused_by=request, act=_STARTED):
+                take(a)
+            if about:
+                for a in _about(cv, request, (_STARTED,)):
+                    take(a)
+
+    def starts_on(handle):
+        if isinstance(handle, str) and handle and ("handle", handle) not in asked:
+            asked.add(("handle", handle))
+            for a in cv.history(execution=handle, act=_STARTED):
+                take(a)
+
+    take(cv._act(expectation))
+    starts_of(expectation, about=False)
+    # ONE read of what names X in `about`: older starts, verdicts, facts.
+    for a in _about(cv, expectation, (_STARTED, RESULT_VERDICT, *_FACTS)):
+        take(a)
+    for a in cv._own_acts(expectation):
+        take(a)
+    mine = [a for a in got.values() if a["act"] == _STARTED]
+    for s in mine:
+        # A start found by `about` (older records) keeps its facts under
+        # it, outside X's own lineage.
+        for b in cv._children(s["id"]):
+            take(b)
+    handles = {s["execution"] for s in mine if s.get("execution")}
+    for h in sorted(handles):
+        starts_on(h)
+        for a in cv.history(execution=h, act=(*_FACTS, RESULT_VERDICT)):
+            take(a)
+    # WHERE EACH ACT IS ATTRIBUTED. Every fact needs the start that caused it
+    # (else the whole record's `by_start` would differ) and the act it
+    # reconciles from, which must be attributed EXACTLY -- to its own row or
+    # to none -- because the fact follows it. Such an act, and any fact that
+    # could reach X by its handle (caused by X, or by no request), has every
+    # start on its handle; an exact met, every start of its request.
+    while pending:
+        a = pending.pop()
+        name, d = a["act"], a.get("detail") or {}
+        if name not in _FACTS:
+            if name == RESULT_VERDICT and isinstance(d.get("result"), str):
+                take(cv._act(d["result"]))
+            continue
+        if d.get("reconciled_from"):
+            take(cv._act(d["reconciled_from"]), must=True)
+        cause = a.get("caused_by")
+        cause_act = cv._act(cause) if isinstance(cause, str) and cause else None
+        if cause_act and cause_act["act"] == _STARTED:
+            take(cause_act)
+        must = a["id"] in exact
+        if must or cause == expectation or cause not in requests:
+            starts_on(a.get("execution") or d.get("claimed_by"))
+        if must and name == "expectation-met":
+            starts_of(cause)
+    verdicts = _scoped_verdicts(cv, expectation)
+    ids = set(got) | {v["id"] for v in verdicts}
+    for v in verdicts:
+        r = next((r for r in v.get("about") or () if r in requests), v.get("caused_by"))
+        if r in requests:
+            ids.add(r)
+    positions = cv._write_order(sorted(ids))
+    acts = sorted((a for a in got.values() if a["id"] in positions),
+                  key=lambda a: positions[a["id"]])
+    return acts, positions, requests, {expectation: verdicts}
+
+
+def _scoped_verdicts(cv, expectation) -> list[dict]:
+    """`completion.verdict_index(cv).get(expectation)`, read from only the
+    requests that may review it: those its own lineage holds (it is their
+    enclosing work) and those declaring it `review_of`."""
+    from mentis.operational.completion import (REVIEW_VERDICT, _enclosing_work,
+                                               is_review_work)
+    candidates = {a["id"]: a for a in cv._own_acts(expectation)
+                  if a["act"] == "expectation-recorded"}
+    for a in _naming(cv, expectation, ["detail:expectation-recorded"], lambda: cv.history(
+            act="expectation-recorded", detail_names=expectation)):
+        repo = (a.get("detail") or {}).get("repository")
+        if isinstance(repo, dict) and repo.get("review_of") == expectation:
+            candidates[a["id"]] = a
+    found = {}
+    for rid, ra in candidates.items():
+        if rid == expectation:
+            continue
+        repo = (ra.get("detail") or {}).get("repository")
+        if not (isinstance(repo, dict) and repo.get("review_of") == expectation) \
+                and _enclosing_work(cv, rid) != expectation:
+            continue
+        if not is_review_work(cv, rid):
+            continue
+        for v in (*cv.history(caused_by=rid, act=REVIEW_VERDICT),
+                  *_about(cv, rid, (REVIEW_VERDICT,))):
+            if ((v.get("about") or [None])[0] or v.get("caused_by")) == rid:
+                found[v["id"]] = v
+    if not found:
+        return []
+    seq = cv._write_order(list(found))
+    return sorted(found.values(), key=lambda v: seq.get(v["id"], -1))
+
+
+def _attempts(acts, positions, requests, verdicts) -> list[dict]:
+    """Every attempt these acts record, with its evidence, in write order."""
     attempts, by_start = [], {}
     for a in acts:
         if a["act"] != "execution-started":
@@ -170,7 +376,7 @@ def per_execution(cv, *, expectation=None) -> list[dict]:
         if row is not None and row["expectation"] == request:
             facts[id(row)].append(a)
 
-    for request, reviews in verdict_index(cv).items():
+    for request, reviews in verdicts.items():
         for a in reviews:
             if a["id"] not in positions:
                 continue
@@ -221,7 +427,7 @@ def per_execution(cv, *, expectation=None) -> list[dict]:
         elif failures:
             row["failure_class"] = failure_class(failures[-1])
     attempts.sort(key=lambda r: positions[r["started"] or r["evidence"][0]])
-    return [r for r in attempts if expectation is None or r["expectation"] == expectation]
+    return attempts
 
 
 def classify(cv, execution) -> dict | None:
