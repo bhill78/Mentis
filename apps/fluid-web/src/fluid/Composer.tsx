@@ -790,18 +790,20 @@ export default function Composer({ conversation, start, asking, replyTo, onClear
   const [inherited, setInherited] = useState<Inherited | null>(null)
   useEffect(() => {
     setInherited(null)
-    if (!replyTo || !who?.dispatch || !operations) return
+    /* an Ask Mentis reply is handed to the one open request it follows up */
+    const whose = askPerm ? 'ask-mentis' : who?.dispatch ? who.participant : null
+    if (!replyTo || !whose || !operations) return
     let live = true
     void read<{ candidates: { number: number; coordinate: boolean; consent: { mode: Inherited['consentMode'] };
       follow_up: 'ask' | 'unrestricted' | { depth: number }; live: boolean }[] }>(
-      `/api/continuation?replies_to=${encodeURIComponent(replyTo)}&participant=${encodeURIComponent(who.participant)}`)
+      `/api/continuation?replies_to=${encodeURIComponent(replyTo)}&participant=${encodeURIComponent(whose)}`)
       .then((got) => {
         const c = got.candidates.length === 1 ? got.candidates[0] : null
         if (live && c) setInherited({ number: c.number, coordinate: c.coordinate, consentMode: c.consent.mode, live: c.live,
           followUp: c.follow_up === 'ask' ? undefined : c.follow_up === 'unrestricted' ? 'unrestricted' : c.follow_up.depth })
       }).catch(() => { /* nothing shown is the old behaviour: the server still decides */ })
     return () => { live = false }
-  }, [replyTo, who?.participant, who?.dispatch, operations])
+  }, [replyTo, who?.participant, who?.dispatch, operations, askPerm])
   /* ORDINARY ASK MENTIS'S OWN PERMISSIONS. Ask Mentis names nobody, so there
      is no pill to open and, until now, no way to say what the work it
      assigns may do. One compact entry on the top line opens the SAME
@@ -1255,7 +1257,7 @@ export default function Composer({ conversation, start, asking, replyTo, onClear
            absence ("Ask", "asks before side work") is not filled in either. */
         <Float at={section.current} width={380} align="end" className="fc-ops-float" label="Permissions for Ask Mentis"
           onClose={() => { setAskPerm(false); box.current?.focus() }}>
-          <Operations ask who={askWho} declared={declared} execution={ex} capacity={cap}
+          <Operations ask who={askWho} declared={declared} execution={ex} capacity={cap} inherited={inherited}
             preference={preferenceFor(draft.askMentis ?? {})}
             onClose={() => { setAskPerm(false); askAt.current?.focus() }}
             onChange={(next) => setDraft((d) => ({ ...d, seeded: true, seededIn: scope ?? undefined, askMentis: askOf(next) }))} />

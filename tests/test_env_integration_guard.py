@@ -192,3 +192,21 @@ def test_the_integration_branchs_manifest_holds_today(tmp_path):
     for f in doc["features"]:
         if f["kind"] == "code":
             assert f["text"] in (top / f["path"]).read_text("utf-8"), f["name"]
+
+
+def test_a_release_that_drops_a_feature_and_its_entry_is_still_refused(tmp_path):
+    """Review E-6: what the serving release promised counts too."""
+    class C:
+        def release_dir(self, rid):
+            return tmp_path / "releases" / rid
+    for rid, files in {"old": {"tools/env/features.json": MANIFEST, "m/a.py": "def kept(): pass\n",
+                               "apps/fluid-web/dist/assets/x.js": "Puck badge"},
+                       "new": {"tools/env/features.json": '{"format": 1, "features": []}',
+                               "m/a.py": "def other(): pass\n",
+                               "apps/fluid-web/dist/assets/x.js": "nothing"}}.items():
+        for rel, text in files.items():
+            p = tmp_path / "releases" / rid / "code" / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text, "utf-8")
+    assert me.missing_features(C(), "new") == []
+    assert [g.split()[0] for g in me.missing_features(C(), "new", also="old")] == ["badge", "fn"]

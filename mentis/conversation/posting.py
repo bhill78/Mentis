@@ -620,7 +620,10 @@ def post(cv, corpus, cid, body, *, agents=None, written_by, _managed=False,
                         # NOT ON A MAGNET'S CONVERSATION: its requests come
                         # through the managed door, and stay as they are.
                         attach=not _managed
-                        and not MC.association(cv, cid)))
+                        and not MC.association(cv, cid)
+                        # A DECISION ANSWER resumes through its own path
+                        # (`resume_closed_form`), never also as a follow-up.
+                        and not chose))
             if reconsidered:
                 out["reconsidered"] = reconsidered
             if withdrawn:
@@ -1193,9 +1196,9 @@ def follow_up_target(cv, request, replied, *, conversation, author):
         kept.append(r)
     if len(kept) != 1:
         return None
-    if cv.follow_ups(request) or any(
+    if request is not None and (cv.follow_ups(request) or any(
             a["act"] in ("expectation-recorded", "work-awaited")
-            for a in cv._children(request)):
+            for a in cv._children(request))):
         return None
     return kept[0]
 

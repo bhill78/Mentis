@@ -67,7 +67,10 @@ def self_contained(question) -> bool:
     """Whether a question says something once its references are set aside.
     Conservative: one ordinary word that does more than point is enough, so
     "Merge branch X into Y now?" and "Deploy?" stand; "Answer opr-...",
-    "Approve ent-...?" and "See SETUP.md" do not."""
+    "Approve ent-...?" and "See SETUP.md" do not. A question that points at
+    nothing cannot send the owner elsewhere: "Approve?" and "Decide?" stand."""
+    if not _POINTERS.search(question or ""):
+        return bool(str(question or "").strip())
     words = re.findall(r"[^\W\d_]{2,}", _POINTERS.sub(" ", question or ""))
     return any(w.casefold() not in _POINTING for w in words)
 

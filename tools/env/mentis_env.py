@@ -2275,8 +2275,8 @@ def remote_integration_head(cfg: Config, env: dict) -> str | None:
     branch = integration_branch(env)
     r = _gitr(cfg.repo, "ls-remote", "origin", f"refs/heads/{branch}", timeout=120)
     head = r.stdout.split()[0] if r.returncode == 0 and r.stdout.split() else None
-    if head:
-        _gitr(cfg.repo, "fetch", "--quiet", "origin", branch, timeout=600)
+    if head and _gitr(cfg.repo, "fetch", "--quiet", "origin", branch, timeout=600).returncode != 0:
+        return None
     return head
 
 
@@ -2345,7 +2345,12 @@ class _EnvLock:
                 if attempt == 1 and pid and not _pid_alive(int(pid)):
                     print(f"note: replacing a switch lock left by process {pid}, no longer running: "
                           f"{held}", file=sys.stderr)
-                    self.path.unlink(missing_ok=True)
+                    stale = self.path.with_name(f"switch.lock.stale-{os.getpid()}")
+                    try:
+                        os.rename(self.path, stale)      # one process wins this
+                        stale.unlink(missing_ok=True)
+                    except OSError:
+                        pass
                     continue
                 raise Refused(f"another switch of this environment is in progress: {held or self.path}. "
                               f"Nothing was changed; try again when it has finished")
@@ -2363,15 +2368,23 @@ def _pid_alive(pid: int) -> bool:
     return bool(process_facts(pid))
 
 
-def missing_features(cfg: Config, rid: str, removes=()) -> list[str]:
+def missing_features(cfg: Config, rid: str, removes=(), also=None) -> list[str]:
     """Delivered behaviour (tools/env/features.json, the integration branch's own copy in the
     release) that release `rid` no longer has: a later change inside the integration line can
     remove behaviour while every commit stays in the history, which no ancestry check sees
     (A-reversions: the puck badge, control typography, tab order). Looked for in the release's
     own files; nothing is run."""
     top = cfg.release_dir(rid) / "code"
-    manifest = read_json(top / "tools" / "env" / "features.json", None)
-    if not manifest:
+    manifest = read_json(top / "tools" / "env" / "features.json", None) or {}
+    # WHAT THE RELEASE BEING REPLACED PROMISED counts as well: a release that removes both a
+    # behaviour and its entry is still refused (review E-6).
+    if also:
+        theirs = read_json(cfg.release_dir(also) / "code" / "tools" / "env" / "features.json", None) or {}
+        names = {f.get("name") for f in manifest.get("features") or ()}
+        manifest = {**manifest, "features": [*(manifest.get("features") or ()),
+                                             *(f for f in theirs.get("features") or ()
+                                               if f.get("name") not in names)]}
+    if not manifest.get("features"):
         return []
     dist = top / "apps" / "fluid-web" / "dist" / "assets"
     bundle = None
@@ -2460,12 +2473,17 @@ def cmd_deploy(cfg: Config, a) -> int:
 
 def _deploy_locked(cfg: Config, env: dict, a) -> int:
     if env["role"] == "test":
-        for why in (tool_differs(cfg, env), off_integration(cfg, a.environment, a.release)):
+        # the integration check fetches the branch, so the tool check reads it fresh
+        for check in (lambda: off_integration(cfg, a.environment, a.release),
+                      lambda: tool_differs(cfg, env)):
+            why = check()
             if why:
                 raise Refused(f"release {a.release} is not deployed to {a.environment}: {why}. "
                               f"Nothing was changed")
         removes_features = [x.strip() for x in (getattr(a, "removes_feature", None) or []) if x.strip()]
-        gone = missing_features(cfg, a.release, removes_features)
+        serving_now = (cfg.serving(a.environment).get("current") or {}).get("release")
+        gone = missing_features(cfg, a.release, removes_features,
+                                also=serving_now if serving_now and serving_now != a.release else None)
         if gone:
             raise Refused(f"release {a.release} no longer has delivered behaviour: {'; '.join(gone)}. "
                           f"Restore it on the integration branch, or remove it explicitly with "
@@ -2533,6 +2551,12 @@ def cmd_promote(cfg: Config, a) -> int:
 
 
 def cmd_rollback(cfg: Config, a) -> int:
+    cfg.env(a.environment)
+    with _EnvLock(cfg, a.environment, "rollback"):
+        return _rollback_locked(cfg, a)
+
+
+def _rollback_locked(cfg: Config, a) -> int:
     env = cfg.env(a.environment)
     serving = cfg.serving(a.environment)
     recorded = (serving.get("current") or {}).get("release")
@@ -2577,13 +2601,12 @@ def cmd_rollback(cfg: Config, a) -> int:
         if dropped:
             lifecycle_log(cfg, target, f"rollback {a.environment}", "REMOVES INTEGRATED WORK",
                           {"dropped": dropped, "said": removes, "from": current})
-    with _EnvLock(cfg, a.environment, f"rollback to {target}"):
-        print(json.dumps(switch(cfg, a.environment, target,
-                                why=f"rolled back from {current}"
-                                    + (f" (REMOVES integrated work: {removes})" if removes else ""),
-                                approved=a.owner_approved, interrupt_runs=a.interrupt_runs, migrate=False,
-                                wait_for_runs=getattr(a, "wait_for_runs", 0.0)),
-                         indent=1))
+    print(json.dumps(switch(cfg, a.environment, target,
+                            why=f"rolled back from {current}"
+                                + (f" (REMOVES integrated work: {removes})" if removes else ""),
+                            approved=a.owner_approved, interrupt_runs=a.interrupt_runs, migrate=False,
+                            wait_for_runs=getattr(a, "wait_for_runs", 0.0)),
+                     indent=1))
     return 0
 
 

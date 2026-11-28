@@ -5125,8 +5125,21 @@ def _routes(st, path, query, body, method, presented=None, *, _enqueue_dispatch=
         if not replying_to or not who or not owner:
             return {"candidates": []}
         out = []
-        for c in cv.continuation_candidates(replying_to, requester=owner,
-                                            carrier=who):
+        if who == "ask-mentis":
+            # AN ASK MENTIS REPLY is handed to the one open request it follows
+            # up, where there is exactly one (`posting.follow_up_target`).
+            from mentis.conversation import threads as _threads
+            from mentis.conversation.posting import follow_up_target
+            target = follow_up_target(
+                cv, None, _threads.in_reply_to(cv, replying_to),
+                conversation=cv.conversation_of(replying_to), author=owner)
+            found = ([{"expectation": target,
+                       "number": cv.turn_number(cv._act(target)["turn"])}]
+                     if target else [])
+        else:
+            found = cv.continuation_candidates(replying_to, requester=owner,
+                                               carrier=who)
+        for c in found:
             exp = c["expectation"]
             auth = cv.authority_in_force(exp)
             consent = of_request(cv, exp)

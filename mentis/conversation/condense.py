@@ -155,10 +155,12 @@ def _delivery(corp, c, governs, known, question, repository=UNSTATED) -> Deliver
                         "the Persona this run operates as is always delivered "
                         "in full")
     # 3a. WRITTEN FOR OTHER PROJECTS (C-responsibilities, correction 3): a
-    # Workflow or Discipline whose `projects` do not cover this work is not
-    # this work's procedure, however it came to be composed for it -- named
-    # with the request or placed. It is still said to stand, with where to
-    # read it, so a run that is in fact one of those projects can.
+    # Workflow or Discipline whose `projects` clearly do not cover the
+    # repository PATH this request declares (no folder of it is, or is named
+    # after, one of them) is not this work's procedure, however it came to be
+    # composed for it. It is still said to stand, with where to read it.
+    # Never applied where no repository path is declared: an unknown
+    # repository is not evidence of another project.
     if repository is not UNSTATED:
         out = _out_of_projects(corp, c, repository, question)
         if out is not None:
@@ -231,6 +233,17 @@ def _projects_of(corp, ref) -> tuple:
     return tuple(str(p).strip() for p in named if str(p).strip())
 
 
+def _path_names_a_project(projects, repository) -> bool:
+    """Whether any folder of the repository's path is one of the projects, or
+    a checkout named after one (`Mentis-wt`, `Mentis-workspace`, `MARS-wt`,
+    `mentis-fix`): the layouts the owner's rules prescribe for work on them."""
+    import re as _re
+    names = [str(p).strip().lower() for p in projects or () if str(p).strip()]
+    parts = [x.lower() for x in _re.split(r"[\\/]+", str(repository)) if x]
+    return any(part == n or part.startswith(n + "-") or part.startswith(n + "_")
+               for part in parts for n in names)
+
+
 def _out_of_projects(corp, c, repository, question) -> Delivery | None:
     """REFERENCE when the entry's `projects` do not cover this work, else None.
 
@@ -242,20 +255,13 @@ def _out_of_projects(corp, c, repository, question) -> Delivery | None:
     if not projects:
         return None
     if isinstance(repository, dict):
-        repository = repository.get("path") or repository.get("base")
-    if isinstance(repository, str) and repository.strip():
-        from .workflow_change import _repository_admitted
-        if _repository_admitted(projects, repository):
-            return None
-        why = (f"written for {', '.join(projects)}, and this request declares "
-               f"repository {repository!r}")
-    else:
-        words = str(question or "").lower()
-        if any(re.search(r"(?<![\w-])" + re.escape(p.lower()) + r"(?![\w-])",
-                         words) for p in projects):
-            return None
-        why = (f"written for {', '.join(projects)}; this request declares no "
-               f"repository and its words name none of them")
+        repository = repository.get("path")        # a base ref is not a place
+    if not (isinstance(repository, str) and repository.strip()):
+        return None
+    if _path_names_a_project(projects, repository):
+        return None
+    why = (f"written for {', '.join(projects)}, and this request declares "
+           f"repository {repository!r}")
     return Delivery(c, REFERENCE, None,
                     why + ", so it is delivered by reference", (), projects)
 

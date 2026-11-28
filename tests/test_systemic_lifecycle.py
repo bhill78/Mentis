@@ -284,13 +284,18 @@ def test_a_workflow_for_other_projects_is_delivered_by_reference(gov):
     assert d.level == FULL and "WORKFLOW-BODY-TEXT" in text
 
 
-def test_no_repository_is_covered_only_by_the_work_naming_a_project(gov):
-    from mentis.conversation.condense import FULL, REFERENCE
+def test_no_repository_path_never_demotes(gov):
+    """Review E-1: an unknown repository is not evidence of another project, and a
+    checkout laid out the way the owner's rules prescribe is that project's."""
+    from mentis.conversation.condense import FULL
     wf = gov.workflow(["Mentis", "MARS"])
     assert gov.deliver(wf, repository=None,
-                       question="tidy the router")[0].level == REFERENCE
-    assert gov.deliver(wf, repository=None,
-                       question="fix the MARS dispatcher")[0].level == FULL
+                       question="tidy the router")[0].level == FULL
+    assert gov.deliver(wf, repository={"base": "origin/main"},
+                       question="tidy the router")[0].level == FULL
+    for checkout in (r"C:\Work\Mentis-wt\fix", r"C:\Work\Mentis-workspace\dayday\fix-composer",
+                     r"C:\Work\MARS-wt\x", "/home/dev/src/mentis"):
+        assert gov.deliver(wf, repository=checkout, question="x")[0].level == FULL, checkout
     # a caller that says nothing of the repository: unchanged, in full
     assert gov.deliver(wf, question="tidy the router")[0].level == FULL
     # a Workflow naming no projects is everybody's
