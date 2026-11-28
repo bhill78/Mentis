@@ -2,6 +2,25 @@
 
 Code: `crates/mentis-server/src/launch.rs`, the names and the state file. P1.5 builds `mentis-launch` and the Python side. The installer package (branch `installer-from-main`) consumes this contract and builds nothing of it.
 
+## M1: the front is MARS's parent (2026-11-28)
+
+What changes from the order below (`crates/mentis-server/src/mars`, `MIGRATION-PLAN.md` M1):
+
+- **The front gets `--mars <command>`** (the given `--mars`, else `MENTIS_MARS_COMMAND`, else
+  `mars stdio`). Python no longer gets `--mars`; it gets `MENTIS_MARS_RELAY=http://127.0.0.1:<public
+  port>/private/mars` and reaches MARS through the front (`POST /private/mars`, loopback with the
+  boot secret, `Upgrade: mentis-acp`, then ACP as on `mars stdio`).
+- **Order:** Python is started, then the front at once, before Python answers, so the relay is there
+  when Python first asks for MARS; then Python is waited for (240 s) and the front (30 s). A failure
+  of either stops both.
+- **MARS is started once per relay connection when none is running**, never by a timer. If it exits,
+  every relay closes and Python's next call opens a new connection, which starts it once.
+- **A front stop now ends active runs:** MARS's stdin closes with the front. `deploy-front.ps1`'s
+  standing yes for a front-only release (no run active) still holds; with runs active it asks, and the
+  owner must know the runs end. (Before M1 a front restart cost a run only the calls in the gap.)
+- **Interim until M4:** Python, still the dispatcher, tells the front its dispatch marks as one
+  `_mentis/live` notification on the relay whenever they change. It goes when dispatch moves to Rust.
+
 ## What it is
 
 `mentis-launch` starts both processes **as siblings,** says they answer, and exits. **Nothing restarts either one,** and no process watches the other, with the one exception R3 adds (below, "R3: the watch and the claim"). If Python dies, owned routes keep answering, forwarded routes answer 503 with the reason, and the owner restarts it. That is why this isn't the supervision `AGENTS.md` rules out, and why Python running beside the front needs no exception to it.

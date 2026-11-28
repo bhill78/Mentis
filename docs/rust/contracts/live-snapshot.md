@@ -6,6 +6,15 @@ Code: `crates/mentis-server/src/live.rs`, the type, timings and the state rule. 
 
 **It is never used for authority or a write decision.**
 
+**M1 (2026-11-28): a front started with `--mars` polls nothing.** It is MARS's parent and holds run
+state itself (`mars::runs::Runs`, fed by the ACP it relays and by Python's `_mentis/live`). Its pulse
+is always `fresh`; its live hash is the front's own stable encoding, twelve hex digits of the SHA-256
+of canonical JSON (`mentis-live/1`: instances, each run's marks sorted by run, live executions),
+**not Python's `repr`**, since a token is only ever compared with one from the same server. Each
+overlay is marked with the record position sampled just before its rows are copied, so the coherence
+rule below is unchanged. Everything below applies only to a front started without `--mars`, and goes
+with the last such launch path.
+
 ## The request
 
 `GET http://127.0.0.1:<private port>/private/live`, with `X-Mentis-Boot-Secret`. No `X-Mentis-Client`. Refused 403, `{"error", "kind": "PermissionError"}`, without the right secret. Only ever on the private port (`contracts/launcher.md`).
