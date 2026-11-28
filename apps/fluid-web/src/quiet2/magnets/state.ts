@@ -21,7 +21,25 @@ const batchRef = (v: unknown): v is string => typeof v === 'string' && /^adm-[a-
  *  by `workingState.ts`; the server keeps nothing per viewer. The frame takes
  *  the count when the card opens and when a new batch lands -- there is no
  *  timer and nothing polls. */
+/** WHAT ONE COLLECTION PRESS ACTUALLY DID, kept apart from what it SAID.
+ *
+ *  `collectionMessage` is one string for both outcomes, so a surface reading it
+ *  cannot tell a collection that happened from one that failed, and a surface
+ *  that guesses by its wording is guessing. The Summary has to tell them apart
+ *  exactly -- it reports a stage, and a failed collection reported as
+ *  "completed" would be the interface claiming something untrue (owner
+ *  `ent-1d2a3d8de77b` §2) -- so the outcome is recorded here as what it was.
+ *
+ *  `batch` is the collection in hand after the press and `before` the one
+ *  before it: equal means the press read the sources and brought back no new
+ *  collection, which is a success and not a failure. Nothing here is a summary:
+ *  collecting never writes one. */
+export interface CollectReport { ok: boolean; said: string; before: string | null; batch: string | null; items: number | null }
+
 export interface MagnetCollectionResource extends MagnetResource {
+  /** The outcome of the last collection press in this session, or `null` when
+   *  none has been pressed. Never inferred from the message's wording. */
+  lastCollection(): CollectReport | null
   /** The batch this viewer was last shown, or `null` when none is recorded. */
   shownBatch(): string | null
   /** Record a batch as shown. Called when the card is opened on it. */
@@ -86,14 +104,23 @@ export function createMagnetResource(at: { id: string; brainKey: string; saved: 
     return pending
   }
   let collecting: Promise<void> | null = null
+  /** What the last collection press did, recorded as it happens. */
+  let collected: CollectReport | null = null
   const collect = (): Promise<void> => {
     if (disposed) return Promise.resolve()
     if (collecting) return collecting
+    const was = current.activation?.artifact?.ref ?? null
+    const report = (ok: boolean, said: string, items: number | null = null) => {
+      collected = { ok, said, before: was, batch: current.activation?.artifact?.ref ?? null, items }
+    }
     // NOTHING CONFIGURED IS NOTHING TO COLLECT, said here rather than sent.
     // Collection walks the configured sources; with none there is nothing to
     // walk, so this is a no-op and not a wider read. The server would refuse it
     // too (`no-readable-source`), but it should not have to: no request is made.
-    if (!at.saved.config?.sources.length) { emit({ collectionMessage: NO_SOURCE_TO_COLLECT }); return Promise.resolve() }
+    if (!at.saved.config?.sources.length) {
+      report(false, NO_SOURCE_TO_COLLECT)
+      emit({ collectionMessage: NO_SOURCE_TO_COLLECT }); return Promise.resolve()
+    }
     emit({ collecting: true, collectionMessage: undefined })
     collecting = (async () => {
       try {
@@ -119,7 +146,13 @@ export function createMagnetResource(at: { id: string; brainKey: string; saved: 
         emit({ batchSelection: undefined })
         cancel()
         await read()
-      } catch (e) { emit({ collectionMessage: e instanceof Error ? e.message : 'Collection failed.' }) }
+        report(true, current.collectionMessage ?? '',
+          Number.isInteger(v.page?.results) ? v.page.results as number : null)
+      } catch (e) {
+        const said = e instanceof Error ? e.message : 'Collection failed.'
+        report(false, said)
+        emit({ collectionMessage: said })
+      }
       finally { collecting = null; emit({ collecting: false }) }
     })()
     return collecting
@@ -127,6 +160,7 @@ export function createMagnetResource(at: { id: string; brainKey: string; saved: 
   const cancel = () => { generation++; control?.abort(); control = null; pending = null; emit({ loading: false }) }
   return { id: at.id, brainKey: at.brainKey, saved: at.saved, snapshot: () => current,
     subscribe: (fn) => { if (!disposed) heard.add(fn); return () => { heard.delete(fn) } }, update: emit, read, collect, cancel,
+    lastCollection: () => collected,
     shownBatch: () => shown,
     markShown(batch) {
       if (!batchRef(batch) || batch === shown) return

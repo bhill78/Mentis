@@ -141,6 +141,38 @@
 .q2-magnet-headline-meta .q2-magnet-icon { color: #a89991; }
 .q2-magnet-headline-meta .q2-magnet-icon:hover { color: #f1e7e1; }
 
+/* WHETHER THE SUMMARY STILL ANSWERS THIS MAGNET, under the metadata row. One
+   quiet line in the apparatus type -- it is a statement about the summary, not
+   part of it -- and the one out-of-date case carries the surface's own warm
+   accent, because "out of date" is the single thing on this page a reader must
+   not read past. It is never a badge: the words say it. */
+.q2-magnet-freshness { margin: 6px 0 0; font-size: 12px; line-height: 1.5; color: #978983; }
+.q2-magnet-freshness-stale { color: #e0b65f; }
+
+/* WHAT EACH REFRESH PRESS DOES, under the row of them. Three short lines, set
+   as apparatus and not as prose: the owner asked for "very very little prose"
+   (ent-1d2a3d8de77b §5), and these exist only so that collecting source data
+   and writing the summary are never taken for one another. */
+.q2-magnet-operations { margin: 2px 0 0; padding: 0; list-style: none; }
+.q2-magnet-operations li { margin: 0 0 4px; font-size: 12px; line-height: 1.5; color: #8d807a; }
+.q2-magnet-operations b { font-weight: 600; color: #a89991; }
+
+/* THE ONE LINE A REFRESH REPORTS ITSELF ON. Nothing while it is at rest; while
+   it runs, the same quiet apparatus line, with the operation's own name in
+   front of it so the stage is never read under the wrong press. A refusal is
+   the one state that takes colour. */
+.q2-magnet-work { margin: 10px 0 0; font-size: 12px; line-height: 1.5; color: #a89991; }
+.q2-magnet-work b { font-weight: 600; }
+.q2-magnet-work-error { color: #e0b65f; }
+
+/* THE WHOLE ACCOUNT, BEHIND THE HEADLINE. The disclosure reads as every other
+   one on this surface; what it holds is the answer itself, so inside it the
+   reading type is restored -- `q2-magnet-disclosure > div` sets the apparatus
+   size for the mechanism the other disclosures hold, and this is not that. */
+.q2-magnet-card .q2-magnet-summary .q2-magnet-account { margin: 0 0 4px; }
+.q2-magnet-card .q2-magnet-summary .q2-magnet-account > div { margin: 10px 0 0; font-size: inherit; }
+.q2-magnet-card .q2-magnet-summary .q2-magnet-account .mgd-p { font-size: 1.0625rem; }
+
 /* Perspectives keeps its own secondary block. The rule over it is gone for the
    same reason the others are: the space already divides it. */
 .q2-magnet-secondary-actions { margin: 24px 0 0; }

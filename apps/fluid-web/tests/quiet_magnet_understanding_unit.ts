@@ -35,9 +35,11 @@ import type { MagnetConfig } from '../src/fluid/surface/magnet/types'
 import Summary, {
   ANSWER_THIS_COLLECTION, EXTRACTIVE_LABEL, Grounded, HOW_THIS_WAS_MADE,
   NOT_ANSWERED_YET, NO_COMPARISON, SUMMARY_IS_A_QUESTION,
-  askOrdinaryQuestion, capturedKeys, collectedExcerpts, collectedSpan, collectedText, collectionOverview,
+  EXCERPT_MOST, FULL_SUMMARY, HEADLINE_MOST,
+  accountOf, askOrdinaryQuestion, capturedKeys, collectedExcerpts, collectedSpan, collectedText, collectionOverview,
   compareCollections, compareWithPrevious, comparisonWords, exploreQuestion,
-  frequentWords, itemIdentity, offeredQuestions, recordedChallenges, startingAction, summaryFacts, summarySource,
+  frequentWords, headlineOf, itemIdentity, offeredQuestions, recordedChallenges, recordedHeadline,
+  startingAction, summaryFacts, summaryHeadline, summarySource,
 } from '../src/quiet2/magnets/Summary'
 import Perspectives, {
   ABOUT_THIS_ANSWER, ANSWER_WRITTEN_BY, AnswerGrounding, DISCUSSION_READS, PastQuestions, READ_AGAIN,
@@ -48,9 +50,11 @@ import { miniComposerDraft, saveMiniComposer } from '../src/quiet2/magnets/conve
 import { forgetPanelDrafts, panelAt, panelDrafts, setQuestionDraft, setRenameDraft } from '../src/quiet2/magnets/panelDrafts'
 import type { MagnetContext, MagnetResource } from '../src/quiet2/magnets/contract'
 import {
-  answerDiff, answerText, changeWords, derivedPerspectiveName, grounding, perspectivesOf, provenanceOf,
-  questionVersion, showPerspectiveContext, stampAttachedQuestion, statements,
-  ALLOWED_OUTSIDE_UNUSED, EXPLORED_OUTSIDE, GROUNDED_IN_COLLECTION, NOTHING_RECORDED_YET,
+  answerDiff, answerText, changeWords, derivedPerspectiveName, freshnessOf, freshnessWords, grounding,
+  perspectivesOf, provenanceOf,
+  questionVersion, showPerspectiveContext, stampAttachedQuestion, statements, summaryIsStale,
+  ALLOWED_OUTSIDE_UNUSED, EXPLORED_OUTSIDE, FRESHNESS_CURRENT, FRESHNESS_STALE, FRESHNESS_UNREAD,
+  GROUNDED_IN_COLLECTION, NOTHING_RECORDED_YET,
   PERSPECTIVE_DISCLOSURE, SUPPORTING_WHY, UNSTATED_PROVENANCE,
   type AnswerProvenance, type InquiryEvent, type Perspective,
 } from '../src/quiet2/magnets/perspectives'
@@ -1055,4 +1059,111 @@ test('a question typed into the Summary arrives in the Perspectives box ready to
   // The question draft is not sent anywhere by rendering it.
   assert.equal(perspectivesOf(r).snapshot().pending, undefined)
   setQuestionDraft(panelAt(r), '')
+})
+
+/* ===========================================================================
+   A2: THE SUMMARY IS A TITLE, AN EXCERPT AND THE WHOLE OF IT ONE PRESS AWAY,
+   WITH A TRUTHFUL STATUS (owner `ent-1d2a3d8de77b` §2: "It's still giving me
+   a shitty title and barely any info ... I should be able to know what the
+   magnet is about and where it last ended and maybe expand from that a bit";
+   plan `ent-72c0ef18b08b` A2, over A1's recorded title/excerpt/account).
+
+   What these prove:
+
+   - where A1 recorded a title and an excerpt, THOSE are what is drawn -- the
+     surface stops recovering them by reading the answer's characters, which
+     is what produced a heading and half a sentence as one headline;
+   - an answer a run wrote has its headline readable from the event alone, so
+     the title is there before the frozen package is qualified and fetched;
+   - an answer recorded before A1 keeps exactly the headline it had;
+   - the whole account is behind one quiet press under the excerpt, and every
+     word of it is still drawn by the same renderer;
+   - freshness is said in the owner's words from the record's own status, and
+     a freshness this surface has not read is never drawn as "up to date". === */
+
+test('A2: the recorded title and excerpt are what the headline draws', () => {
+  const recorded = {
+    seq: 9, post: 'ent-sum111111', event: 'answered', perspective: 'ent-standing1111',
+    snapshot: { ref: 'adm-sum111111', digest, size: 10, media_type: 'application/json' },
+    data: { title: '**Lunar missions advance**; launch dates remain uncertain',
+      excerpt: 'Two flagship launches landed in 2026 [1], and the reported 2028 dates are plans, not confirmations.',
+      account: '# Lunar missions advance\n\n## The year\nTwo flagship launches landed in 2026.' },
+  } as unknown as InquiryEvent
+  const head = recordedHeadline(recorded)!
+  assert.equal(head.title, 'Lunar missions advance; launch dates remain uncertain',
+    'the recorded title, with the authoring marks taken off because this is drawn as plain text')
+  assert.match(head.excerpt, /^Two flagship launches landed in 2026/, 'and the recorded excerpt under it')
+  assert.ok(head.title.length <= HEADLINE_MOST && head.excerpt.length <= EXCERPT_MOST + 1)
+  // A1 records `account` where `finalize` records no `text`: the headline and
+  // the body are both readable from the event, before the frozen package is.
+  assert.equal(accountOf(recorded), recorded.data.account)
+  assert.deepEqual(headlineOf(recorded, ''), head, 'so no words have to be read first')
+  // AND AN ANSWER FROM BEFORE A1 KEEPS THE HEADLINE IT HAD.
+  const legacy = { ...recorded, data: { text: '# An older briefing\n\nIts own opening paragraph.' } } as unknown as InquiryEvent
+  assert.equal(recordedHeadline(legacy), null, 'it records no title of its own')
+  assert.deepEqual(headlineOf(legacy, accountOf(legacy)), summaryHeadline(accountOf(legacy)),
+    'so it is still read out of its own characters, exactly as it was')
+})
+
+test('A2: the Summary rests on the title and excerpt, with the whole of it one press away', async () => {
+  store()
+  const { r } = resource('mag-a2read')
+  await r.read()
+  const s = perspectivesOf(r)
+  s.update({ standing: 'ent-standing1111', summary: { perspective: 'ent-standing1111', superseded: [], batch: 'adm-batch111111',
+    freshness: { status: 'current', reasons: [], current: null },
+    current: { seq: 9, post: 'ent-sum111111', event: 'answered', perspective: 'ent-standing1111',
+      snapshot: { ref: 'adm-sum111111', digest, size: 10, media_type: 'application/json' },
+      data: { text: '# Calibration drift is the thread\n\nThe bench reference drifted and was recalibrated.\n\nThe spare bench is still pending.',
+        title: 'Calibration drift is the thread',
+        excerpt: 'The bench reference drifted and was recalibrated.',
+        basis: { batch: 'adm-batch111111' } } } as unknown as InquiryEvent } })
+  const rendered = html(createElement(Summary, { resource: r, onPost: () => {} }))
+  assert.ok(rendered.includes('Calibration drift is the thread'), 'the recorded title is the headline')
+  assert.ok(rendered.includes('The bench reference drifted and was recalibrated.'), 'with the recorded excerpt under it')
+  assert.ok(rendered.includes(FULL_SUMMARY), 'and the whole account is offered as one press')
+  assert.ok(rendered.indexOf(FULL_SUMMARY) > rendered.indexOf('Calibration drift is the thread'),
+    'under the headline, not over it')
+  // NOTHING IS HIDDEN: the account is a disclosure, and it holds the whole
+  // recorded answer, drawn by the renderer that already drew it.
+  assert.ok(rendered.includes('The spare bench is still pending.'), 'every recorded word is still there to read')
+  // THE PAGE DOES NOT OPEN ON APPARATUS. What rests above the account is the
+  // title, the excerpt and the quiet metadata row, in that order.
+  const head = rendered.indexOf('Calibration drift is the thread')
+  assert.ok(head < rendered.indexOf('Last collected'), 'the metadata row is under the headline')
+  assert.ok(head < rendered.indexOf(HOW_THIS_WAS_MADE), 'and how it was made stays one press away')
+})
+
+test('A2: freshness is the record’s own, said in the owner’s words, and never assumed', async () => {
+  assert.equal(freshnessWords({ status: 'current', reasons: [], current: null }), FRESHNESS_CURRENT)
+  const stale = freshnessWords({ status: 'stale', reasons: ['batch', 'conversation_through'], current: null })
+  assert.ok(stale.startsWith(FRESHNESS_STALE), 'out of date is said first, because it changes what is above it')
+  assert.match(stale, /new source data has been collected/, 'and which input moved, in ordinary words')
+  assert.match(stale, /Conversation has new or edited posts/)
+  assert.match(freshnessWords({ status: 'missing', reasons: ['no-summary'], current: null }), /No summary has been written/)
+  assert.match(freshnessWords({ status: 'unknown', reasons: ['legacy-context-not-recorded'], current: null }),
+    /not recorded: it was written before this Magnet froze what it was written from/)
+  // A REASON THIS BUILD DOES NOT KNOW IS STILL SAID, never swallowed.
+  assert.match(freshnessWords({ status: 'stale', reasons: ['something_new'], current: null }), /something_new/)
+  // AND NOTHING READ IS NEVER "UP TO DATE".
+  assert.equal(freshnessWords(null), FRESHNESS_UNREAD)
+  assert.equal(freshnessWords(undefined), FRESHNESS_UNREAD)
+  assert.equal(freshnessOf({ status: 'invented', reasons: [], current: null }), null, 'a status the contract has no name for is not read')
+  assert.equal(summaryIsStale({ status: 'current', reasons: [], current: null }), false)
+  assert.equal(summaryIsStale({ status: 'stale', reasons: ['batch'], current: null }), true)
+
+  store()
+  const { r } = resource('mag-a2stale')
+  await r.read()
+  perspectivesOf(r).update({ standing: 'ent-standing1111',
+    summary: { perspective: 'ent-standing1111', superseded: [], batch: 'adm-older1111111',
+      freshness: { status: 'stale', reasons: ['batch'], current: null },
+      current: { seq: 9, post: 'ent-sum222222', event: 'answered', perspective: 'ent-standing1111',
+        snapshot: { ref: 'adm-sum222222', digest, size: 10, media_type: 'application/json' },
+        data: { text: 'A written account.', title: 'An account of this Magnet', excerpt: 'What it holds.',
+          basis: { batch: 'adm-older1111111' } } } as unknown as InquiryEvent } })
+  const rendered = html(createElement(Summary, { resource: r, onPost: () => {} }))
+  assert.ok(rendered.includes(FRESHNESS_STALE), 'the surface says the summary is out of date where the record does')
+  assert.match(rendered, /new source data has been collected/)
+  assert.ok(rendered.includes('q2-magnet-freshness'), 'as the one quiet line beside the collection time')
 })
