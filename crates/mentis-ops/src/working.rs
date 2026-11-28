@@ -13,8 +13,8 @@
 //! - [`crate::asked::asked_with`]: who a run wore and how far it may go (Persona, Task Gravity,
 //!   consent).
 //!
-//! The full answer's rows also carry `_delegated` (`waiting_on`), which is not here yet: until it
-//! is, the full form stays Python's, and nothing of it is answered in two ways.
+//! - [`crate::delegated`]: the Mentis-delegated work a run's request is still waiting on
+//!   (`_delegated`, `waiting_on`).
 
 use std::sync::Arc;
 
@@ -520,7 +520,8 @@ pub const RECENT_ENDED: usize = 6;
 /// The most open runs answered here; more is Python's, so one answer's statements stay bounded.
 pub const MOST_OPEN: usize = 64;
 /// The most statements one row reads, at the deepest lineage [`crate::asked`] answers.
-pub const ROW_STATEMENTS: u32 = 48 + 10 * crate::asked::MOST_DEPTH as u32;
+pub const ROW_STATEMENTS: u32 =
+    48 + 10 * crate::asked::MOST_DEPTH as u32 + crate::delegated::STATEMENTS;
 
 /// What the full `/api/working` is answered from besides the record: what the front holds of each
 /// run (MARS's child is the front's), the time it is asked at, the zone its times are worded in, and
@@ -528,6 +529,8 @@ pub const ROW_STATEMENTS: u32 = 48 + 10 * crate::asked::MOST_DEPTH as u32;
 pub struct WorkingArgs {
     pub runs: Arc<Registry<AllOpenRuns>>,
     pub observed: Arc<crate::overlay::RunObservations>,
+    /// `cv.active_executions()`, as the front holds them.
+    pub active: Arc<Vec<crate::overlay::ActiveExecution>>,
     pub now: f64,
     pub zone: Arc<dyn LocalTime + Send + Sync>,
     pub draining: Py,
@@ -541,46 +544,20 @@ pub struct WorkingArgs {
 /// **Interim forwards, each named for what lifts it:**
 /// - a run held here: its runtime-native `workers` are the run's feed's, not read here yet
 ///   (`RunObservation` gains them, M1 step 4);
-/// - a run's request that may wait on delegated work (`_delegated`, `waiting_on`): decided first,
-///   from the acts the request caused, before any row is read (M1 step 3 reads it here).
+/// - what [`crate::delegated`] says is Python's.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Working;
 
-/// Whether `_delegated` could say anything of this request: it lists only children recorded with a
-/// `returns_to`, or asking for input or a decision. Anything else among them (a detail that isn't a
-/// dict) is Python's too.
-fn may_wait(
-    scope: &mut dyn ReadScope,
-    kids: &mut crate::consent::Kids,
-    request: &str,
-) -> Result<bool, OpError> {
-    for child in kids.of(scope, request)? {
-        if !child.is("expectation-recorded") {
-            continue;
-        }
-        let Some(stored) = child.detail().ok() else {
-            return Ok(true);
-        };
-        let Some(detail) = crate::pyjson::loads(stored.text()) else {
-            return Ok(true);
-        };
-        if !detail.is_dict() {
-            return Ok(true);
-        }
-        let expects = get(&detail, "expects");
-        if matches!(expects.as_str(), Some("input" | "decision"))
-            || get(&detail, "returns_to").truthy()
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
+/// `_delegated` of each request, read once however many of its runs are listed.
+type Delegated = std::collections::HashMap<String, Py>;
 
 /// `_row(cv, start, end, observation, now=now)`.
+#[allow(clippy::too_many_arguments)]
 fn row(
     scope: &mut dyn ReadScope,
     kids: &mut crate::consent::Kids,
+    delegated: &mut Delegated,
+    active: &[crate::overlay::ActiveExecution],
     start: &Act,
     end: Option<&Act>,
     observation: Option<&Py>,
@@ -608,6 +585,17 @@ fn row(
         get(d, "selected_model").clone()
     };
     let from = delegated_from(scope, start.caused_by.as_deref())?.unwrap_or(Py::None);
+    let waits = match start.caused_by.as_deref().filter(|exp| !exp.is_empty()) {
+        Some(exp) => match delegated.get(exp) {
+            Some(held) => held.clone(),
+            None => {
+                let read = crate::delegated::delegated(scope, kids, Some(exp), active)?;
+                delegated.insert(exp.to_owned(), read.clone());
+                read
+            }
+        },
+        None => Py::None,
+    };
     let workers = match observation.map(|o| get(o, "workers")) {
         Some(Py::List(workers)) => Py::List(workers.clone()),
         Some(other) if other.truthy() => return Err(python_says("workers that aren't a list")),
@@ -622,7 +610,7 @@ fn row(
         ("expectation", opt(&start.caused_by)),
         ("model_requested", model),
         ("runtime", opt(&start.runtime)),
-        ("delegated", Py::None),
+        ("delegated", waits),
         ("delegated_from", from),
         ("workers", workers),
     ] {
@@ -689,18 +677,6 @@ pub(crate) fn working(
         };
         ends.push((start, end));
     }
-    // THE FORWARD IS DECIDED FIRST: no row is read while a request may wait on delegated work
-    let requests = open
-        .iter()
-        .filter_map(|start| start.caused_by.clone())
-        .chain(ends.iter().filter_map(|(start, _)| start.caused_by.clone()));
-    for request in requests.filter(|request| !request.is_empty()) {
-        if may_wait(scope, &mut kids, &request)? {
-            return Err(python_says(
-                "a request that may wait on delegated work (`_delegated`)",
-            ));
-        }
-    }
     let mut starts = Vec::with_capacity(open.len());
     for start in &open {
         starts.push(
@@ -711,9 +687,21 @@ pub(crate) fn working(
     // `sorted(opened, key=at, reverse=True)`: newest first, of equal times the earlier first
     starts.sort_by(|a, b| b.at.total_cmp(&a.at));
     let zone = &*args.zone;
+    let mut delegated = Delegated::new();
+    let active = args.active.as_slice();
     let mut rows = Vec::with_capacity(starts.len());
     for start in &starts {
-        rows.push(row(scope, &mut kids, start, None, None, args.now, zone)?);
+        rows.push(row(
+            scope,
+            &mut kids,
+            &mut delegated,
+            active,
+            start,
+            None,
+            None,
+            args.now,
+            zone,
+        )?);
     }
     // the open run a delegation came from, where one is open
     let mut by_request: Vec<(String, Py)> = Vec::new();
@@ -750,6 +738,8 @@ pub(crate) fn working(
         done.push(row(
             scope,
             &mut kids,
+            &mut delegated,
+            active,
             start,
             Some(end),
             None,

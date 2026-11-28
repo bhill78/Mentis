@@ -8,7 +8,6 @@
 //! Whatever `/api/working`'s full form forwards, this forwards too.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use mentis_record::{Flow, Param, ReadScope};
 
@@ -49,9 +48,8 @@ const NOTE: &str = "live executions are machine-local: this server sees the ones
 
 /// What `/api/activity` is answered from besides the record.
 pub struct ActivityArgs {
+    /// With `cv.active_executions()`, as the front holds them (`working.active`).
     pub working: WorkingArgs,
-    /// `cv.active_executions()`, as the front holds them.
-    pub active: Arc<Vec<ActiveExecution>>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -167,7 +165,7 @@ impl ReadOp for Activity {
         request: &ReadRequest<Self::Args>,
     ) -> Result<ReadAnswer<Self::Row>, OpError> {
         let args = &request.args;
-        if args.active.len() > MOST_LIVE {
+        if args.working.active.len() > MOST_LIVE {
             return Err(python_says(
                 "more live executions than one answer here reads",
             ));
@@ -201,7 +199,7 @@ impl ReadOp for Activity {
         }
         // `{e.participant: e for e in active_executions()}`: the last of one participant's stands
         let mut live: HashMap<&str, &ActiveExecution> = HashMap::new();
-        for ex in args.active.iter() {
+        for ex in args.working.active.iter() {
             live.insert(ex.participant.as_str(), ex);
         }
         let people = participants_now(scope)?;

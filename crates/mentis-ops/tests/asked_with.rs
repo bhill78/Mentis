@@ -140,6 +140,39 @@ elif step == "4":
     # B now waits on work it delegated: `_delegated` has something to say of it
     act("W", actor=ids["lead"], act="expectation-recorded", caused_by=ids["B"],
         detail={"returns_to": ids["B"]})
+elif step == "5":
+    # A asks: a decision, an input, a run's permission question, a decision answered; it awaits W,
+    # which now runs, and a child that returned
+    act("WR", actor=ids["lead"], act="execution-started", caused_by=ids["W"], execution="exe-9",
+        detail={})
+    act("D1", actor=ids["lead"], act="expectation-recorded", caused_by=ids["A"], turn=ids["T1"],
+        about=[ids["owner"]], detail={"expects": "decision"})
+    act("I1", actor=ids["lead"], act="expectation-recorded", caused_by=ids["A"], turn=ids["T1"],
+        about=[ids["owner"]], detail={"expects": "input"})
+    act("PF", actor=ids["lead"], act="decision-form", caused_by=ids["A"], turn=ids["T1"],
+        detail={"permission": True})
+    act("PQ", actor=ids["lead"], act="expectation-recorded", caused_by=ids["A"], turn=ids["T1"],
+        about=[ids["owner"]], detail={"expects": "decision", "form": ids["PF"]})
+    act("D2", actor=ids["lead"], act="expectation-recorded", caused_by=ids["A"], turn=ids["T1"],
+        about=[ids["owner"]], detail={"expects": "decision"})
+    act("D2M", actor=ids["owner"], act="expectation-met", caused_by=ids["D2"], detail={})
+    act("AW", actor=ids["lead"], act="work-awaited", caused_by=ids["A"], about=[ids["W"]])
+    act("C2", actor=ids["lead"], act="expectation-recorded", caused_by=ids["A"], turn=ids["T1"],
+        about=[ids["lead"]], detail={"returns_to": ids["A"]})
+    act("C2R", actor=ids["lead"], act="execution-started", caused_by=ids["C2"], execution="exe-10",
+        detail={})
+    act("C2E", actor=ids["lead"], act="result-returned", caused_by=ids["C2R"], execution="exe-10",
+        detail={})
+    act("C3", actor=ids["lead"], act="expectation-recorded", caused_by=ids["B"], turn=ids["T1"],
+        about=[ids["owner"]], detail={"returns_to": ids["B"]})
+    act("C3R", actor=ids["lead"], act="execution-started", caused_by=ids["C3"], execution="exe-11",
+        detail={})
+    act("C3E", actor=ids["lead"], act="delivery-failed", caused_by=ids["C3R"], execution="exe-11",
+        because="it failed", detail={"terminal": "failed"})
+    act("C3M", actor=ids["lead"], act="work-reassigned", caused_by=ids["C3"], detail={})
+elif step == "6":
+    # A awaits work that is not delegated to it: whether that wait is over is `_stop_walk`'s
+    act("AW2", actor=ids["lead"], act="work-awaited", caused_by=ids["A"], about=[ids["K"]])
 if step:
     json.dump(ids, open(state, "w"))
 elif what == "activity":
@@ -149,10 +182,12 @@ elif what == "activity":
     os._exit(0)
 elif what.startswith("working:"):
     from mentis.operational.runs import working
+    parts = what.split(":", 2)
+    held = json.loads(parts[2]) if len(parts) > 2 else {}
     class Agents:
         def agents_runs(self):
-            return {}
-    w = working(cv, Agents(), now=float(what.split(":", 1)[1]))
+            return held
+    w = working(cv, Agents(), now=float(parts[1]))
     print(json.dumps({**w, "draining": None, "dispatches_held": 0}))
 else:
     for name in sorted(ids):
@@ -428,10 +463,12 @@ fn every_statement_asked_with_adds_searches_an_index() {
 }
 
 /// The whole `/api/working` answer, at every step: Python's `working` (nothing held, in UTC) and
-/// Rust's [`Working`], byte for byte, within its budget; then, once a request waits on delegated
-/// work, Rust forwards before reading a row, and Python's answer does say so.
+/// Rust's [`Working`], byte for byte, within its budget, with what each request waits on
+/// (`_delegated`): a delegated child not started, running, returned and failed then sent on; a
+/// decision asked and one answered; an input; a run's permission question, which the work never
+/// waits on; awaited delegated work. Awaited work that isn't delegated (step 6) is Python's.
 #[test]
-fn the_full_working_answer_is_python_s_and_forwards_what_waits_on_delegated_work() {
+fn the_full_working_answer_is_python_s_with_what_waits_on_delegated_work() {
     use mentis_ops::activity::{Activity, ActivityArgs};
     use mentis_ops::overlay::RunObservations;
     use mentis_ops::pyjson::Py;
@@ -443,12 +480,13 @@ fn the_full_working_answer_is_python_s_and_forwards_what_waits_on_delegated_work
     const NOW: f64 = 1_795_873_507.25;
     let brain_dir = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "working-full");
     let views = Arc::new(Registry::new(1));
-    let ask = |brain: &dyn RecordReader| {
+    let ask = |brain: &dyn RecordReader, held: &RunObservations| {
         let mut scope = brain.read_scope(ReadClass::Background).unwrap();
         let request = ReadRequest {
             args: WorkingArgs {
                 runs: views.clone(),
-                observed: Arc::new(RunObservations::default()),
+                observed: Arc::new(held.clone()),
+                active: Arc::new(Vec::new()),
                 now: NOW,
                 zone: Arc::new(Utc),
                 draining: Py::None,
@@ -463,8 +501,10 @@ fn the_full_working_answer_is_python_s_and_forwards_what_waits_on_delegated_work
         assert!(used <= Working::BUDGET.statements, "{used} statements");
         answer.map(|mut read| read.rows.pop().unwrap().0.dumps())
     };
-    for step in ["1", "2", "3", "4"] {
+    let mut waited = Vec::new();
+    for step in ["1", "2", "3", "4", "5", "6"] {
         python(&brain_dir, &format!("write:{step}"));
+        let held = RunObservations::default();
         let theirs = python(&brain_dir, &format!("working:{NOW}"));
         let brain = Brain::open(&brain_dir).unwrap();
         let theirs_json: Json = serde_json::from_str(&theirs).unwrap();
@@ -485,12 +525,12 @@ fn the_full_working_answer_is_python_s_and_forwards_what_waits_on_delegated_work
                     working: WorkingArgs {
                         runs: views.clone(),
                         observed: Arc::new(RunObservations::default()),
+                        active: Arc::new(Vec::new()),
                         now,
                         zone: Arc::new(Utc),
                         draining: Py::None,
                         dispatches_held: 0,
                     },
-                    active: Arc::new(Vec::new()),
                 },
                 cursor: None,
                 limit: None,
@@ -512,31 +552,43 @@ fn the_full_working_answer_is_python_s_and_forwards_what_waits_on_delegated_work
                 }
             }
             Err(OpError::NotOwned { why }) => {
-                assert_eq!(step, "4", "activity, step {step} forwarded: {why}")
+                assert_eq!(step, "6", "activity, step {step} forwarded: {why}")
             }
             Err(other) => panic!("activity, step {step}: {other:?}"),
         }
-        match ask(&brain) {
+        match ask(&brain, &held) {
             Ok(ours) => {
-                assert!(
-                    !waits,
-                    "step {step}: Python says a run waits, and Rust answered"
-                );
                 if ours.trim() != theirs.trim() {
                     let o: Json = serde_json::from_str(&ours).unwrap();
-                    panic!("step {step}:\n ours   {o:#}\n theirs {theirs_json:#}");
+                    panic!("step {step}:
+ ours   {o:#}
+ theirs {theirs_json:#}");
                 }
                 assert!(
                     theirs_json["open"].as_array().unwrap().len() >= 4,
                     "step {step}"
                 );
+                if waits {
+                    waited.push(step);
+                }
             }
             Err(OpError::NotOwned { why }) => {
-                assert_eq!(step, "4", "step {step} forwarded: {why}");
-                assert!(why.contains("delegated"), "{why}");
+                assert_eq!(step, "6", "step {step} forwarded: {why}");
+                assert!(why.contains("_stop_walk"), "{why}");
                 assert!(waits, "the forward is for a run Python says waits");
             }
             Err(other) => panic!("step {step}: {other:?}"),
         }
+        if step == "5" {
+            let a = theirs_json["open"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["delegated"]["words"].as_str().is_some_and(|w| w.contains("decision")))
+                .unwrap_or_else(|| panic!("A waits on its decision: {theirs_json:#}"));
+            let outstanding = a["delegated"]["outstanding"].as_array().unwrap().len();
+            assert_eq!(outstanding, 3, "D1, I1 and W: {a:#}");
+        }
     }
+    assert_eq!(waited, ["4", "5"], "Rust answered, byte for byte, what waits");
 }

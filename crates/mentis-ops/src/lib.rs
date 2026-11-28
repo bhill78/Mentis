@@ -15,6 +15,7 @@ pub mod capabilities;
 pub mod changes;
 pub mod consent;
 pub mod decision_presentation;
+pub mod delegated;
 pub mod expectation_states;
 pub mod forms;
 pub mod governed;

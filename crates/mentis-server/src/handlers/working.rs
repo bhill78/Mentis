@@ -16,7 +16,6 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use mentis_ops::activity::{Activity, ActivityArgs};
-use mentis_ops::overlay::ActiveExecution;
 use mentis_ops::pyjson::{Py, loads};
 use mentis_ops::working::{Working, WorkingArgs, WorkingCount};
 
@@ -38,7 +37,7 @@ pub const ACTIVITY: Route = Route {
 };
 
 /// What the full form is answered from, where this front may answer it; `None` is Python's.
-fn held(context: &Context) -> Option<(WorkingArgs, Arc<Vec<ActiveExecution>>)> {
+fn held(context: &Context) -> Option<WorkingArgs> {
     let runs = context.snapshots.runs()?;
     let (draining, held) = runs.drain()?;
     if !draining.is_null() {
@@ -52,12 +51,13 @@ fn held(context: &Context) -> Option<(WorkingArgs, Arc<Vec<ActiveExecution>>)> {
     let args = WorkingArgs {
         runs: context.runs.clone(),
         observed,
+        active,
         now,
         zone: Arc::new(HostZone),
         draining,
         dispatches_held: held,
     };
-    Some((args, active))
+    Some(args)
 }
 
 fn working(context: &Context, ask: &Ask) -> Reply {
@@ -68,7 +68,7 @@ fn working(context: &Context, ask: &Ask) -> Reply {
         return run(context, &WorkingCount, context.runs.clone(), None, false);
     }
     match held(context) {
-        Some((args, _)) => run(context, &Working, args, None, false),
+        Some(args) => run(context, &Working, args, None, false),
         None => Reply::NotOwned,
     }
 }
@@ -79,13 +79,7 @@ fn activity(context: &Context, ask: &Ask) -> Reply {
         return Reply::NotOwned;
     }
     match held(context) {
-        Some((working, active)) => run(
-            context,
-            &Activity,
-            ActivityArgs { working, active },
-            None,
-            false,
-        ),
+        Some(working) => run(context, &Activity, ActivityArgs { working }, None, false),
         None => Reply::NotOwned,
     }
 }
