@@ -164,6 +164,16 @@
 .rb-dec-aside { font-size: 12px; color: var(--text-dim, inherit); }
 .rb-dec-then-missing { font-style: italic; color: var(--warn, #9a6700); }
 .rb-dec-gap { margin: 2px 0; font-size: 12px; color: var(--attention, #b26b00); }
+/* what the owner must do (C2): a numbered list, each step its own line */
+.rb-dec-steps { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.rb-dec-steps > ol { margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 3px; font-size: 13px; overflow-wrap: anywhere; }
+/* what a reference says, drawn under it (C3) */
+.rb-excerpt { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; min-width: 0; max-width: 100%; }
+.rb-excerpt-text {
+  margin: 2px 0 0; padding: 3px 8px; border-left: 2px solid var(--line, #ddd); white-space: pre-wrap; overflow-wrap: anywhere;
+  font-size: 12px; line-height: 1.45; color: var(--text-dim, inherit); max-width: 100%;
+}
+.rb-excerpt-more { border: 0; background: transparent; padding: 0 0 0 10px; cursor: pointer; font: inherit; font-size: 11px; color: var(--accent-ink, var(--accent, inherit)); text-decoration: underline; }
 .rb-dec-supporting > summary { cursor: pointer; font-size: 12px; color: var(--text-dim, inherit); }
 .rb-dec-supporting ul { margin: 3px 0 0; padding-left: 18px; font-size: 12px; display: flex; flex-direction: column; gap: 2px; }
 .rb-dec-q { border: 0; margin: 0; padding: 4px 0 0; min-width: 0; }

@@ -56,6 +56,7 @@ import * as P from '../decisionPresentation'
 import * as K from '../draftKeep'
 import * as M from '../materialStanding'
 import { OpenRef, RefWordsContext, Words, type RefWords } from '../refWords'
+import { Excerpt } from '../Excerpt'
 import '../renderable.css'
 import './data.css'
 
@@ -209,6 +210,9 @@ function Primary({ standing }: { standing: P.PrimaryStanding }) {
      host offers no way, that is said: approval material that cannot be
      inspected from here is said before the decision, not discovered after. */
   const opened = opens && 'record' in opens ? host?.open?.(opens.record, 'Open it') ?? null : null
+  /* AND WHAT IT SAYS, where the host read it (C3): its opening words under
+     it, folded, so the owner reads what the ask points to without leaving. */
+  const said = opens && 'record' in opens ? host?.excerpt?.(opens.record) ?? null : null
   return (
     <div className="rb-dec-primary" data-primary="ref" data-ref-kind={r.kind}>
       <span className="rb-dec-op-k">Inspect</span>
@@ -220,6 +224,7 @@ function Primary({ standing }: { standing: P.PrimaryStanding }) {
         {opens && 'record' in opens && !opened && (
           <span className="rb-dec-aside"> — it cannot be opened from here; the asking post has it.</span>
         )}
+        {said && <Excerpt text={said} />}
       </span>
     </div>
   )
@@ -253,6 +258,10 @@ export function Presented({ ask, status, form }: { ask: D.Ask; status: P.Present
      question's words (../decisionPresentation, ent-9f0291944c9a). */
   const gaps = P.gapsOf(status, ask, form, standing, read)
   const primary = P.primaryOf(ask)
+  /* WHAT THE OWNER MUST DO (C2), in the asker's order, and WHAT THE ASK NAMES
+     THAT MENTIS DOES NOT HOLD (C7), as the server kept it when it was asked. */
+  const steps = known ? P.stepsOf(ask) : []
+  const unheld = P.unheldOf(ask)
   return (
     <div className="rb-dec-asks" data-presentation={status.state}>
       {known && <div className="rb-dec-kind">{P.TYPE_WORDS[p!.type]}</div>}
@@ -274,7 +283,14 @@ export function Presented({ ask, status, form }: { ask: D.Ask; status: P.Present
           <span className="rb-dec-primary-what"><Words>{when}</Words><span className="rb-dec-aside"> {P.APPLIES_WHEN_SAYS}</span></span>
         </div>
       )}
+      {steps.length > 0 && (
+        <div className="rb-dec-steps" data-steps={steps.length}>
+          <span className="rb-dec-op-k">{P.STEPS_HEAD}</span>
+          <ol>{steps.map((s, i) => <li key={i}><Words>{s}</Words></li>)}</ol>
+        </div>
+      )}
       {known && <Primary standing={primary} />}
+      {unheld.map((u, i) => <p key={'unheld' + i} className="rb-dec-gap" role="note" data-unheld>{P.unheldWords(u)}</p>)}
       {supporting.length > 0 && (
         <details className="rb-dec-supporting" data-supporting={supporting.length}>
           <summary>{supporting.length === 1 ? 'One more thing it names' : `${supporting.length} more things it names`}</summary>
