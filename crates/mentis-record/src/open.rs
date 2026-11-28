@@ -29,6 +29,10 @@ pub const LEDGER: &[(&str, &str)] = &[
     ),
 ];
 
+/// The schema version this build reads to: the last of [`LEDGER`]. A Brain at a later version is
+/// opened when every ledger row's `min_reader` is at most this.
+pub const READER_VERSION: i64 = LEDGER.len() as i64;
+
 /// Each class's cap on open scopes: the one table of them. Foreground and Agent each take what
 /// `spine/store.py`'s readers keep idle (`_IDLE_READERS`). Only Foreground is exercised in R1.
 pub const READER_CAPS: [(ReadClass, usize); 4] = [
@@ -307,13 +311,34 @@ pub(crate) fn check_ledger(conn: &Connection) -> Result<(), OpenRefused> {
         .map_err(unreadable)?
         .collect::<Result<_, _>>()
         .map_err(unreadable)?;
-    let same = found.len() == LEDGER.len()
+    let known = found.len() >= LEDGER.len()
         && found
             .iter()
             .zip(LEDGER)
             .all(|((id, sum), (want_id, want_sum))| id == want_id && sum == want_sum);
-    if same {
+    if known && found.len() == LEDGER.len() {
         return Ok(());
+    }
+    // A LATER MIGRATION THIS BUILD DOESN'T NAME is read as Python's gate reads it
+    // (`migrations.status_of`: `version > target and min_reader <= target`): every row past what
+    // this build knows must say a reader of this build's version may use the Brain. An index, say,
+    // changes no row and no rule; a release that predates it can still open, and be rolled back to.
+    // A ledger that can't say its readers (no `min_reader`) is refused, as one that says too high.
+    if known {
+        let readers: Option<Vec<Option<i64>>> = conn
+            .prepare("SELECT min_reader FROM schema_migration ORDER BY seq")
+            .ok()
+            .and_then(|mut later| {
+                later
+                    .query_map([], |row| row.get(0))
+                    .ok()?
+                    .collect::<Result<_, _>>()
+                    .ok()
+            });
+        let this = READER_VERSION;
+        if readers.is_some_and(|rs| rs.iter().all(|r| r.is_some_and(|r| r <= this))) {
+            return Ok(());
+        }
     }
     let ids: Vec<&str> = found.iter().map(|(id, _)| id.as_str()).collect();
     let named: Vec<&str> = LEDGER.iter().map(|(id, _)| *id).collect();
