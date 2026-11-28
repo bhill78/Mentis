@@ -168,7 +168,7 @@ def start_front(root, port, upstream_port, out, log):
     env = {**os.environ, "MENTIS_BOOT_SECRET": SECRET}
     front = subprocess.Popen([FRONT, str(root), "--host", "127.0.0.1", "--port", str(port),
                               "--upstream", f"http://127.0.0.1:{upstream_port}",
-                              "--dist", str(out)], env=env, stdout=log, stderr=log)
+                              "--dist", str(out), "--mars", "no-mars-here"], env=env, stdout=log, stderr=log)
     wait(port)
     return front
 

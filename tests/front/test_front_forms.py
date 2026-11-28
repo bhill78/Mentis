@@ -72,7 +72,8 @@ def front(brain, port: int, upstream: int, log: pathlib.Path) -> subprocess.Pope
     with open(log, "ab") as out:
         started = subprocess.Popen(
             [exe, str(brain), "--host", "127.0.0.1", "--port", str(port),
-             "--upstream", f"http://127.0.0.1:{upstream}", "--dist", str(common.dist_dir())],
+             "--upstream", f"http://127.0.0.1:{upstream}", "--dist", str(common.dist_dir()),
+             "--mars", "no-mars-here"],
             env={**os.environ, "MENTIS_BOOT_SECRET": SECRET}, stdout=out, stderr=subprocess.STDOUT)
     deadline = time.monotonic() + 30
     while True:

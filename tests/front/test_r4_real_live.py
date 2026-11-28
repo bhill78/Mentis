@@ -92,7 +92,8 @@ def world(tmp_path_factory):
         routes_diff.wait_port(PY, process=python)
         binary = pathlib.Path(_template()[0]).with_name("mentis-server.exe")
         front = subprocess.Popen([str(binary), str(brain), "--host", "127.0.0.1", "--port", str(FRONT),
-                                  "--upstream", f"http://127.0.0.1:{RELAY}", "--dist", str(run)],
+                                  "--upstream", f"http://127.0.0.1:{RELAY}", "--dist", str(run),
+                                  "--mars", routes_diff.NO_MARS],
                                  env=env, stdout=open(run / "front.log", "ab"), stderr=subprocess.STDOUT)
         routes_diff.wait_port(FRONT, process=front)
         here = World(brain, relay)

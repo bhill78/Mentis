@@ -89,9 +89,7 @@ pub async fn serve(mut client: TcpStream, peer: SocketAddr, shared: Arc<Shared>)
             Next::Relay(link) => {
                 // A relay lasts as long as Python's connection: a stop doesn't wait for it.
                 drop(in_flight);
-                let Some(mars) = shared.mars.clone() else {
-                    return;
-                };
+                let mars = shared.mars.clone();
                 let switched = format!(
                     "HTTP/1.1 101 Switching Protocols\r\nUpgrade: {}\r\nConnection: Upgrade\r\n\r\n",
                     crate::mars::UPGRADE
@@ -234,9 +232,8 @@ async fn request(
                 .get("Upgrade")
                 .is_some_and(|asked| asked.eq_ignore_ascii_case(crate::mars::UPGRADE))
             && head.content_length_if_framed() == 0
-            && let Some(mars) = &shared.mars
         {
-            return match mars.link().await {
+            return match shared.mars.link().await {
                 Ok(link) => (Next::Relay(link), "mars-relay".into()),
                 Err(why) => {
                     say(&format!("relay refused: {why}"));

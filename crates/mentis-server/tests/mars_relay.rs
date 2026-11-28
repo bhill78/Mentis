@@ -82,7 +82,7 @@ struct Up {
 
 impl Up {
     fn mars(&self) -> &Arc<Mars> {
-        self.shared.mars().expect("this front holds MARS")
+        self.shared.mars()
     }
 }
 
@@ -97,7 +97,7 @@ async fn up(name: &str, mars: Vec<String>) -> Up {
         route_table: None,
         secret: SECRET.into(),
         drain_limit: Duration::from_secs(2),
-        mars: Some(mars),
+        mars,
         lanes: None,
     };
     let running: Running = match front::start_with(config, Arc::new(NoRecord)).await {
@@ -466,7 +466,7 @@ impl Killable {
                     route_table: None,
                     secret: SECRET.into(),
                     drain_limit: Duration::from_secs(1),
-                    mars: Some(fake_mars()),
+                    mars: fake_mars(),
                     lanes: None,
                 };
                 front::start_with(config, Arc::new(NoRecord)).await.unwrap()

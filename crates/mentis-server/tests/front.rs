@@ -169,7 +169,7 @@ fn config(scratch: &Path, upstream: SocketAddr, table: Option<PathBuf>) -> Confi
         route_table: table,
         secret: SECRET.into(),
         drain_limit: Duration::from_secs(5),
-        mars: None,
+        mars: vec!["no-mars-here".into()],
         lanes: None,
     }
 }
@@ -1066,162 +1066,41 @@ async fn body_of(address: SocketAddr, target: &str) -> (String, String) {
     (head.lines().next().unwrap().to_owned(), body.to_owned())
 }
 
-const SNAPSHOT: &[u8] = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"schema\": 1, \"boot_id\": \"b\", \"generation\": 1, \"live_hash\": \"abc\", \"taken_at\": 1.0, \"fields\": {\"live_now\": [], \"run_marks\": []}}";
+/// What a pulse says on a front that holds nothing live: its durable half, and the hash of the
+/// front's own empty run state, fresh, in Python's shape.
+fn fresh_nothing_live() -> String {
+    format!(
+        r#"{{"token": "1.2.3/{}"}}"#,
+        mentis_server::mars::runs::Runs::new().hash()
+    )
+}
 
+/// The front holds MARS (M1), so run state is its own: the first pulse is already fresh, and no
+/// pulse asks Python anything.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_first_pulse_is_unavailable_and_polling_makes_the_next_python_s_shape() {
-    let python = stand_in(Script::Answer(SNAPSHOT)).await;
+async fn the_first_pulse_is_fresh_in_python_s_shape_and_python_is_never_asked_for_live_state() {
+    let python = stand_in(Script::Answer(OK)).await;
     let front = owning_front("pulse", python.address).await;
-
-    let (line, first) = body_of(front.address, "/api/pulse").await;
-    assert_eq!(line, "HTTP/1.1 200 OK");
-    assert_eq!(
-        first,
-        r#"{"token": "1.2.3/unavailable", "live": {"state": "unavailable", "age_ms": null}}"#
-    );
-
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let (_, body) = body_of(front.address, "/api/pulse").await;
-        if body == r#"{"token": "1.2.3/abc"}"# {
-            break;
-        }
-        assert!(Instant::now() < deadline, "never fresh: {body}");
-        tokio::time::sleep(Duration::from_millis(20)).await;
+    for _ in 0..5 {
+        let (line, body) = body_of(front.address, "/api/pulse").await;
+        assert_eq!(line, "HTTP/1.1 200 OK");
+        assert_eq!(body, fresh_nothing_live());
     }
-    let asked = text(&python.seen.lock().unwrap()[0]);
-    assert!(
-        asked.starts_with("GET /private/live HTTP/1.1\r\n"),
-        "{asked}"
-    );
-    assert!(
-        asked.contains(&format!("X-Mentis-Boot-Secret: {SECRET}\r\n")),
-        "{asked}"
-    );
-    assert!(!asked.contains("X-Mentis-Client"), "{asked}");
-}
-
-async fn head_of(stream: &mut TcpStream) -> String {
-    let mut got = Vec::new();
-    let mut chunk = [0; 4096];
-    while !got.windows(4).any(|window| window == b"\r\n\r\n") {
-        let count = stream.read(&mut chunk).await.unwrap();
-        assert!(count > 0, "closed before asking");
-        got.extend_from_slice(&chunk[..count]);
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    for asked in python.seen.lock().unwrap().iter() {
+        assert!(!text(asked).contains("/private/live"), "{}", text(asked));
     }
-    text(&got)
-}
-
-async fn accepted_within(listener: &TcpListener, limit: Duration) -> Option<TcpStream> {
-    let accepted = tokio::time::timeout(limit, listener.accept()).await.ok()?;
-    Some(accepted.unwrap().0)
-}
-
-/// Python killed between polls, with nothing asked of it: the connection held for the next poll
-/// hears it, so the front doesn't wait to find out from a new connection, which Windows would hold
-/// pending for about 2.5 s before it said refused (K9).
-#[tokio::test(flavor = "multi_thread")]
-async fn a_kill_between_polls_is_heard_on_the_connection_held_for_the_next_one() {
-    let python = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-    let front = owning_front("held", python.local_addr().unwrap()).await;
-    the_mirror_asks_at_its_start(&python).await;
-    body_of(front.address, "/api/pulse").await;
-
-    let mut poll = accepted_within(&python, Duration::from_secs(5))
-        .await
-        .unwrap();
-    head_of(&mut poll).await;
-    poll.write_all(SNAPSHOT).await.unwrap();
-    drop(poll);
-
-    // Well before the next tick, and with nothing sent on it: this isn't a poll.
-    let held = accepted_within(&python, Duration::from_millis(250)).await;
-    let held = held.expect("no connection is held between polls");
-    let (_, body) = body_of(front.address, "/api/pulse").await;
-    assert_eq!(body, r#"{"token": "1.2.3/abc"}"#);
-    let mut nothing = [0; 1];
-    assert_eq!(
-        held.try_read(&mut nothing).map_err(|error| error.kind()),
-        Err(std::io::ErrorKind::WouldBlock),
-        "something was sent before the tick"
-    );
-
-    drop(held);
-    drop(python);
-    let killed = Instant::now();
-    loop {
-        let (_, body) = body_of(front.address, "/api/pulse").await;
-        if body.starts_with(r#"{"token": "1.2.3/unavailable""#) {
-            break;
-        }
-        assert!(
-            killed.elapsed() < Duration::from_millis(250),
-            "not at once: {body}"
-        );
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-}
-
-/// A front's first question to Python is the mirror's, and there's nothing to ask again after a 404.
-async fn the_mirror_asks_at_its_start(python: &TcpListener) {
-    let mut asked = accepted_within(python, Duration::from_secs(5))
-        .await
-        .unwrap();
-    let head = head_of(&mut asked).await;
-    assert!(head.starts_with("GET /private/grants/position "), "{head}");
-    asked
-        .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
-        .await
-        .unwrap();
-}
-
-/// Unanswered, a poll stays the one connection, tick after tick. A new one per tick is what filled
-/// a suspended Python's backlog until it read as a gone one (K4 to K8).
-#[tokio::test(flavor = "multi_thread")]
-async fn an_unanswered_poll_stays_the_one_connection() {
-    let python = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-    let front = owning_front("one", python.local_addr().unwrap()).await;
-    the_mirror_asks_at_its_start(&python).await;
-    body_of(front.address, "/api/pulse").await;
-
-    let mut poll = accepted_within(&python, Duration::from_secs(5))
-        .await
-        .unwrap();
-    let asked = head_of(&mut poll).await;
-    assert!(asked.starts_with("GET /private/live "), "{asked}");
-    for _ in 0..3 {
-        let another = accepted_within(&python, Duration::from_millis(500)).await;
-        assert!(
-            another.is_none(),
-            "a second connection while one is unanswered"
-        );
-        body_of(front.address, "/api/pulse").await;
-    }
-    drop(poll);
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_pulse_answers_with_python_gone_and_says_so_without_waiting() {
+async fn a_pulse_answers_fresh_with_python_gone_and_without_waiting() {
     let gone = nobody().await;
     let front = owning_front("pulse-gone", gone).await;
     let started = Instant::now();
     let (line, body) = body_of(front.address, "/api/pulse").await;
     assert_eq!(line, "HTTP/1.1 200 OK");
-    assert!(
-        body.starts_with(r#"{"token": "1.2.3/unavailable""#),
-        "{body}"
-    );
+    assert_eq!(body, fresh_nothing_live());
     assert!(started.elapsed() < Duration::from_secs(1));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn nothing_polls_until_a_pulse_asks() {
-    let python = stand_in(Script::Answer(SNAPSHOT)).await;
-    let front = owning_front("no-poll", python.address).await;
-    let (_, body) = body_of(front.address, "/fluid/api/names?ids=ent-x").await;
-    assert_eq!(body, r#"{"names": {"ent-x": null}, "limit": 64}"#);
-    tokio::time::sleep(Duration::from_millis(700)).await;
-    assert!(python.seen.lock().unwrap().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]

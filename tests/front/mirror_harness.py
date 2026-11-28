@@ -254,7 +254,7 @@ class Front:
         with open(self.dir / "front.log", "ab") as log:
             self.process = subprocess.Popen(
                 [front_exe(), str(brain), "--host", "127.0.0.1", "--port", str(port),
-                 "--upstream", f"http://127.0.0.1:{upstream}", "--dist", str(dist)],
+                 "--upstream", f"http://127.0.0.1:{upstream}", "--dist", str(dist), "--mars", "no-mars-here"],
                 cwd=str(self.dir), env=env, stdout=log, stderr=subprocess.STDOUT)
         self.suspended = False
 

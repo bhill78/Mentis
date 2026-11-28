@@ -99,7 +99,7 @@ async fn agents_past_their_places_are_told_nothing_was_done_and_the_person_is_an
         route_table: None,
         secret: "s".into(),
         drain_limit: Duration::from_secs(2),
-        mars: None,
+        mars: vec!["no-mars-here".into()],
         // Two agent places, a half-second wait: small numbers for a quick test.
         lanes: Some("agent=2/0.5/1".into()),
     };

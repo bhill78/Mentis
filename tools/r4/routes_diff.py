@@ -750,7 +750,8 @@ def run(args) -> int:
         wait_port(py_port)
         front_log = open(out / "front.log", "ab")
         front = subprocess.Popen([args.front, str(copy), "--host", "127.0.0.1", "--port", str(front_port),
-                                  "--upstream", f"http://127.0.0.1:{relay_port}", "--dist", str(out)],
+                                  "--upstream", f"http://127.0.0.1:{relay_port}", "--dist", str(out),
+                                  "--mars", NO_MARS],
                                  env=env, stdout=front_log, stderr=front_log)
         wait_port(front_port)
         threading.Thread(target=keep_pulsing, args=(front_port, stop), daemon=True).start()
@@ -993,7 +994,8 @@ def load(args) -> int:
         wait_port(py_port)
         front_log = open(out / "front.log", "ab")
         front = subprocess.Popen([args.front, str(copy), "--host", "127.0.0.1", "--port", str(front_port),
-                                  "--upstream", f"http://127.0.0.1:{relay_port}", "--dist", str(out)],
+                                  "--upstream", f"http://127.0.0.1:{relay_port}", "--dist", str(out),
+                                  "--mars", NO_MARS],
                                  env=env, stdout=front_log, stderr=front_log)
         wait_port(front_port)
         threading.Thread(target=keep_pulsing, args=(front_port, stop), daemon=True).start()

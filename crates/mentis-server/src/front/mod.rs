@@ -57,17 +57,17 @@ pub struct Config {
     pub secret: String,
     /// [`DRAIN_LIMIT`], but for tests that need a stop to end within them.
     pub drain_limit: Duration,
-    /// `--mars <command>` (M1): the front is MARS's parent and holds live run state, and Python
-    /// reaches MARS through the relay at [`crate::mars::RELAY_PATH`]. Without it, Python is MARS's
-    /// parent and the front polls `/private/live`, as before M1.
-    pub mars: Option<Vec<String>>,
+    /// `--mars <command>` (M1), required: the front is MARS's parent and holds live run state, and
+    /// Python reaches MARS through the relay at [`crate::mars::RELAY_PATH`]. MARS is started only
+    /// when a relay client connects, so a front nobody relays to never runs it.
+    pub mars: Vec<String>,
     /// `--lanes <spec>`, else `MENTIS_LANES`: the admission lanes' limits, over their defaults
     /// (`lanes::Lanes::parse`). `None` is the defaults.
     pub lanes: Option<String>,
 }
 
 /// The words for a command line that isn't one.
-pub const USAGE: &str = "mentis-server <brain> --host <host> --port <port> --upstream http://127.0.0.1:<port> --dist <Fluid's dist> [--route-table <file>] [--mars <command>] [--lanes <spec>], with MENTIS_BOOT_SECRET in the environment";
+pub const USAGE: &str = "mentis-server <brain> --host <host> --port <port> --upstream http://127.0.0.1:<port> --dist <Fluid's dist> --mars <command> [--route-table <file>] [--lanes <spec>], with MENTIS_BOOT_SECRET in the environment";
 
 impl Config {
     /// Arguments after the program's name, and `MENTIS_BOOT_SECRET`'s value.
@@ -130,7 +130,7 @@ impl Config {
             route_table,
             secret,
             drain_limit: DRAIN_LIMIT,
-            mars,
+            mars: mars.ok_or_else(|| needs("--mars"))?,
             lanes,
         })
     }
@@ -181,8 +181,8 @@ pub struct Shared {
     latency: Latency,
     /// The one activation that may hold a page or an artifact: taken, never waited for.
     activating: Semaphore,
-    /// MARS, when this front is its parent (M1).
-    pub(crate) mars: Option<Arc<crate::mars::Mars>>,
+    /// MARS: this front is its parent (M1).
+    pub(crate) mars: Arc<crate::mars::Mars>,
     stop_requested: watch::Sender<bool>,
     listener_gone: watch::Sender<bool>,
     in_flight: AtomicUsize,
@@ -201,9 +201,9 @@ impl Drop for InFlight<'_> {
 }
 
 impl Shared {
-    /// MARS, when this front is its parent (M1).
-    pub fn mars(&self) -> Option<&Arc<crate::mars::Mars>> {
-        self.mars.as_ref()
+    /// MARS: this front is its parent (M1).
+    pub fn mars(&self) -> &Arc<crate::mars::Mars> {
+        &self.mars
     }
 
     fn begin(&self) -> InFlight<'_> {
@@ -321,16 +321,11 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         Some(spec) => lanes::Lanes::parse(spec).map_err(Refused)?,
         None => lanes::Lanes::default(),
     };
-    let mars = config.mars.map(|command| {
-        Arc::new(crate::mars::Mars::new(
-            command,
-            Arc::new(crate::mars::runs::Runs::new()),
-        ))
-    });
-    let snapshots = match &mars {
-        Some(mars) => Snapshots::held(mars.runs().clone(), record.clone()),
-        None => Snapshots::sampling(config.upstream, config.secret.clone(), record.clone()),
-    };
+    let mars = Arc::new(crate::mars::Mars::new(
+        config.mars,
+        Arc::new(crate::mars::runs::Runs::new()),
+    ));
+    let snapshots = Snapshots::held(mars.runs().clone(), record.clone());
     let shared = Arc::new(Shared {
         table,
         context: Arc::new(Context {
@@ -433,6 +428,8 @@ mod tests {
         "http://127.0.0.1:18861",
         "--dist",
         r"C:\d",
+        "--mars",
+        "mars stdio",
     ];
 
     #[test]
@@ -445,6 +442,7 @@ mod tests {
         assert!(config.upstream.ip().is_loopback());
         assert_eq!(config.drain_limit, DRAIN_LIMIT);
         assert!(config.route_table.is_none());
+        assert_eq!(config.mars, ["mars", "stdio"]);
     }
 
     fn refused(words: &[&str], secret: Option<&str>) -> String {
@@ -462,6 +460,8 @@ mod tests {
         assert!(refused(&["--what", "x"], Some("s")).contains("not an argument"));
         assert!(refused(&[r"C:\b", r"C:\c"], Some("s")).contains("one Brain too many"));
         assert!(refused(&["--port", "x"], Some("s")).contains("not a port"));
+        let without_mars = &WHOLE[..WHOLE.len() - 2];
+        assert!(refused(without_mars, Some("s")).contains("--mars is needed"));
     }
 
     #[test]
