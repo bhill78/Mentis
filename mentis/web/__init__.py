@@ -7688,6 +7688,28 @@ class _Handler(BaseHTTPRequestHandler):
         self._send(401, owner_auth.required_answer(cred.configured(), self.state.path))
         return True
 
+    def _server_probe_only(self) -> bool:
+        """On an EXPOSED server, `/api/server` without an owner session: which release and
+        commit it runs and whether it is draining, and nothing else. True if sent. The
+        launcher's readiness probe and `mentis_linux.healthy` need exactly that before any
+        login; the full answer (absolute paths of the Brain, workspace and release, the
+        Brain's corpus id, process id, start time, imported modules) is the owner's. A
+        loopback-only server, and any caller with a session, get the full answer as before."""
+        if self.exposed is None:
+            return False
+        _, session, _, _ = self._owner_session()
+        if session is not None:
+            return False
+        st = self.state
+        full = _identity.identity(workspace=st.workspace, corpus=st.path)
+        release = full.get("release") or {}
+        self._send(200, {
+            "release": {"release": release.get("release"), "commit": release.get("commit")},
+            "code": {"commit": (full.get("code") or {}).get("commit")},
+            "draining": _drain_now(st)["draining"],
+            "owner_session_required": True})
+        return True
+
     def _refused_origin(self) -> bool:
         """Answer 403 for a state-changing request from another origin. True if sent. See
         `owner_auth.origin_refusal`: same-origin always passes, a tool sending no Origin is
@@ -7733,6 +7755,8 @@ class _Handler(BaseHTTPRequestHandler):
             return
         # AN EXPOSED SERVER'S READS ARE THE OWNER'S, before any route reads.
         if self._owner_read_refused(parsed.path):
+            return
+        if parsed.path == "/api/server" and self._server_probe_only():
             return
         if parsed.path.startswith("/api/artifacts/"):
             return self._artifact(

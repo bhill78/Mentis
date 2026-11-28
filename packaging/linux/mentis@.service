@@ -52,9 +52,10 @@ ExecStart=/bin/sh -c 'r=$$(readlink -f "$$MENTIS_ROOT/current") || exit 3; \
 KillMode=mixed
 TimeoutStartSec=300
 TimeoutStopSec=100
-Restart=on-failure
-RestartSec=5
-RestartPreventExitStatus=3
+# Nothing restarts Python by itself (AGENTS.md): a process that died leaves the unit failed,
+# with the reason in the journal, until the owner starts it. Automatic restart is the owner's
+# decision (docs/linux-server.md, "Restart policy").
+Restart=no
 # Debian's default soft limit is 1024 open files. Python holds the Brain's SQLite files (and
 # their -wal/-shm) per open connection, every client socket, MARS's pipes and stored files it
 # reads; Windows has no such default, so this is a Linux-only requirement. Set it explicitly.

@@ -304,12 +304,19 @@ def test_an_exposed_server_gates_every_api_read(exposed):
                  "/api/pulse", owner_auth.SESSIONS_ROUTE, "/api/artifacts/x"):
         got = call(port, "GET", path)
         assert got["status"] == 401 and got["json"]["kind"] == "OwnerAuthRequired", path
-    assert call(port, "GET", "/api/server")["status"] == 200
+    probe = call(port, "GET", "/api/server")
+    assert probe["status"] == 200
+    # without a session: which release, never where anything is or which Brain
+    assert set(probe["json"]) == {"release", "code", "draining", "owner_session_required"}
+    assert exposed["st"].path not in probe["raw"].decode()
+    assert b"corpus" not in probe["raw"] and b"process" not in probe["raw"]
     info = call(port, "GET", owner_auth.SESSION_INFO_ROUTE)
     assert info["status"] == 200 and info["json"]["exposed"] is True
     assert call(port, "GET", owner_auth.LOGIN_PAGE, client=False)["status"] == 200
     mine = cookie_of(login(port))
     assert call(port, "GET", "/api/conversations", headers=mine)["status"] == 200
+    full = call(port, "GET", "/api/server", headers=mine)["json"]
+    assert "process" in full and "corpus_id" in full       # the owner still gets everything
     token = call(port, "POST", owner_auth.LOGIN_ROUTE,
                  {"passphrase": PASSPHRASE, "token": True})["json"]["token"]
     assert call(port, "GET", "/api/participants",

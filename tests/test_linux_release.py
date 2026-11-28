@@ -143,10 +143,11 @@ def test_healthy_means_the_new_release_answers(monkeypatch):
     assert "503" in ml.healthy("http://x", "r2")
 
 
-def test_the_unit_runs_the_launcher_in_the_foreground_and_never_restarts_a_refusal():
+def test_the_unit_runs_the_launcher_in_the_foreground_and_restarts_nothing():
     unit = (REPO / "packaging" / "linux" / "mentis@.service").read_text()
-    for line in ("Type=notify", "NotifyAccess=main", "KillMode=mixed",
-                 "RestartPreventExitStatus=3", "StartLimitBurst=5",
+    # AGENTS.md: nothing restarts Python by itself; automatic restart is the owner's opt-in
+    assert "\nRestart=no\n" in unit and "Restart=on-failure" not in unit
+    for line in ("Type=notify", "NotifyAccess=main", "KillMode=mixed", "StartLimitBurst=5",
                  "EnvironmentFile=%h/.config/mentis/%i.env", "LimitNOFILE=65536"):
         assert line in unit, line
     assert "--foreground" in unit and "readlink -f" in unit
