@@ -897,6 +897,42 @@ def form_answer_refusal(cv, chose, *, author, text) -> dict | None:
     return None
 
 
+#: How an answer in the owner's own words begins when it is itself a question.
+_ASKING = ("how", "what", "why", "which", "where", "can", "could")
+
+
+def asks_back(words) -> bool:
+    """Whether the owner's own words read as a question back to the asker:
+    they end with "?" or begin with how/what/why/which/where/can/could.
+    Advisory only (C5): it decides nothing about the answer."""
+    w = " ".join((words or "").split())
+    if not w:
+        return False
+    first = w.split(" ", 1)[0].strip(",:;.!").casefold()
+    return w.endswith("?") or first in _ASKING
+
+
+def unanswerable_as_asked(cv, form) -> list[dict]:
+    """THE QUESTIONS OF A CLOSED FORM THE OWNER COULD NOT ACT ON AS ASKED
+    (C5): each withdrawn with a reason, and each answered in their own words
+    that ask back. Read from the record when the form closes; nothing new is
+    recorded for it beyond the resumption act's own event."""
+    from mentis.conversation.versions import flow_text
+    out = []
+    for q in form.get("questions") or ():
+        w, a = q.get("withdrawn"), q.get("answer")
+        if isinstance(w, dict) and (w.get("because") or "").strip():
+            out.append({"question": q["expectation"], "why": "withdrawn",
+                        "owner_said": w["because"].strip()[:2000]})
+        elif a and a.get("words") and a.get("reply"):
+            got = cv.corpus.read([a["reply"]])
+            said = flow_text(((got[0].get("body") or {}) if got else {}).get("parts"))
+            if asks_back(said):
+                out.append({"question": q["expectation"], "why": "asked-back",
+                            "owner_said": said.strip()[:2000]})
+    return out
+
+
 def resume_closed_form(cv, exp_id, *, enqueue) -> list[str]:
     """If this question's decision form is now closed -- every question
     answered or withdrawn -- resume the work that asked it, once
@@ -933,12 +969,16 @@ def resume_closed_form(cv, exp_id, *, enqueue) -> list[str]:
         request)["state"] == "returned"
     if returned:
         target = returns_to
+    restate = unanswerable_as_asked(cv, form)
     act = cv.claim_resumption(target, event={
         "kind": "decision-form-closed", "form": fid, "expectation": exp_id,
         # WHICH DECISION CLOSED, and whose it was: the form, the question
         # whose answer closed it, and the request that asked it.
         "asked_by": request, "question": exp_id,
-        "resumes": "parent" if returned else "asker"})
+        "resumes": "parent" if returned else "asker",
+        # AND WHICH OF ITS QUESTIONS THE OWNER COULD NOT ACT ON AS ASKED (C5),
+        # so the resumed run is told to restate them in full.
+        **({"restate": restate} if restate else {})})
     if act is None:
         return []
     from mentis.web.dispatch import resume_dispatch

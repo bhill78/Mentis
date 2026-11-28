@@ -26,6 +26,10 @@ export interface RefWords {
    *  claimed about any of them -- not that they are there, and not that they
    *  are gone (../decisionPresentation `Standing`). */
   standing?: (id: string) => { available: boolean; state: string; why?: string | null } | null
+  /** THE OPENING WORDS OF THIS EXACT REFERENCE, where the host read them
+   *  (`quiet2/needs/inspect.ts` `excerpt`), to draw under it (C3). Null where
+   *  it read none; a host that reads none leaves this out. */
+  excerpt?: (id: string) => string | null
 }
 
 export const RefWordsContext = createContext<RefWords | null>(null)

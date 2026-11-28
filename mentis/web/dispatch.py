@@ -2764,6 +2764,25 @@ def resume_dispatch(cv, parent, resumed_act) -> dict:
                    f"read it" if a else
                    f"withdrawn: {w.get('because') or 'no reason given'}"
                    if w else "open"))
+    # WHAT THE OWNER COULD NOT ACT ON AS ASKED (C5): a question they withdrew
+    # with a reason, or answered with a question of their own. Said as what it
+    # is and what is owed for it -- the request restated in full -- through
+    # this same resumption; nothing else is started for it.
+    for r in (act["detail"].get("event") or {}).get("restate") or ():
+        q = cv._act(r["question"]) or {}
+        words = (q.get("detail") or {}).get("question") or r["question"]
+        lines.append(
+            f"- the owner could not act on your question {words!r} "
+            f"({r['question']}) as you asked it: they "
+            + ("withdrew it, saying" if r["why"] == "withdrawn"
+               else "answered it with a question")
+            + f": {r['owner_said']!r}. In your reply, restate the request in "
+            "full and self-contained: what is being decided or what they must "
+            "do, and every step, value, name, address and command they need, "
+            "written out (quote the reviewed source rather than rewriting it) "
+            "-- never only a file, a link or an id. If it is still theirs to "
+            "decide, ask it again with request_decision, with those steps in "
+            "presentation.steps.")
     # A DECISION FORM IT ASKED THAT IS STILL OPEN: each question, by its
     # words, and which are answered so far. Not handed over: its closing
     # resumes this work with it.

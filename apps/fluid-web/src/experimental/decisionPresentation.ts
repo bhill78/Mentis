@@ -74,6 +74,8 @@ export interface Presentation {
   primary_reason?: string | null
   supporting?: PresentationRef[] | null
   applies_when?: string | null
+  /** what the owner must do, in order, each step written out (C2); optional */
+  steps?: string[] | null
 }
 
 export type PresentationState = 'complete' | 'legacy' | 'incomplete' | 'unsupported'
@@ -97,6 +99,8 @@ export interface Asked {
   options?: { label: string; consequence?: string }[] | null
   presentation?: unknown
   presentation_status?: unknown
+  /** what the ask names that Mentis did not hold when it was asked (C7) */
+  unheld?: unknown
 }
 
 /** The form the question belongs to, as much of it as presentation reads. */
@@ -277,6 +281,15 @@ function derived(ask: Asked, form?: Asking | null): PresentationStatus {
   if (p.type === 'choice' && !ask.options) problems.push({ path: 'options', code: 'choice_options_required' })
   /* A NEW APPROVAL MAY NOT BE THE GENERIC ONE: the backends refuse "Approve
      this work?" and nothing else as the whole question of an approval. */
+  /* WHAT THE OWNER MUST DO, where the asker wrote it: the backends' own rule
+     (1 to 20 non-blank steps of at most 600 characters). */
+  if (Object.prototype.hasOwnProperty.call(p as object, 'steps')) {
+    const s = (p as { steps?: unknown }).steps
+    if (!Array.isArray(s) || s.length < 1 || s.length > 20
+      || s.some((x) => typeof x !== 'string' || !x.trim() || x.trim().length > 600)) {
+      problems.push({ path: 'presentation.steps', code: 'steps_array_1_to_20' })
+    }
+  }
   if (approving(p.type) && /^approve (?:this|the) work[?.! ]*$/i.test((ask.question ?? '').trim())) {
     problems.push({ path: 'question', code: 'specific_approval_question_required' })
   }
@@ -680,6 +693,29 @@ export function scopeWords(ask: Asked | null | undefined): string | null {
   return p && p.version === 1 ? text(p.scope) : null
 }
 
+/** WHAT THE OWNER MUST DO, IN ORDER, as the asker wrote it (C2): each step
+ *  that is text, in its recorded order. Empty where none was recorded, or
+ *  where the presentation is not one this page reads. */
+export function stepsOf(ask: Asked | null | undefined): string[] {
+  const p = presentationOf(ask)
+  const s = p && p.version === 1 ? (p as { steps?: unknown }).steps : null
+  return Array.isArray(s) ? s.map(text).filter((x): x is string => !!x) : []
+}
+
+/** WHAT THE ASK NAMES THAT MENTIS DOES NOT HOLD (C7), as the server kept it
+ *  when the ask was made: each a path, a commit or an id, as written. */
+export function unheldOf(ask: Asked | null | undefined): string[] {
+  const u = ask?.unheld
+  return Array.isArray(u) ? u.map(text).filter((x): x is string => !!x) : []
+}
+
+/** How one of them is said on the card. */
+export const unheldWords = (what: string): string =>
+  `Not held in Mentis: ${what}. It cannot be opened from here; ask for it to be returned as an artifact or written into the question.`
+
+/** The heading over the steps. */
+export const STEPS_HEAD = 'What you need to do'
+
 /** The asker's own condition on the question. It answers nothing by itself. */
 export function appliesWhen(ask: Asked | null | undefined): string | null {
   const p = presentationOf(ask)
@@ -782,6 +818,7 @@ const FIELD: Record<string, string> = {
   'presentation.primary.url': 'The address of the source this decision is about',
   'presentation.primary.kind': 'What kind of thing the source is',
   'presentation.primary_reason': 'Why there is no source to look at',
+  'presentation.steps': 'What it asks you to do',
   'presentation.supporting': 'The further material it names',
   'presentation.supporting[]': 'One of the further things it names',
   'presentation.supporting[].label': 'The words for one of the further things it names',
@@ -821,6 +858,8 @@ const CODE: Record<string, string> = {
   specific_approval_question_required: 'does not say what would be approved.',
   array_length_1_to_20: 'holds more questions than one form may be asked with.',
   use_shorthand_or_batch: 'was recorded in two ways at once.',
+  steps_array_1_to_20: 'was not recorded as steps this page can show.',
+  self_contained_question_required: 'says nothing once its references are set aside.',
 }
 
 /** The path with its indexes removed: `options[2].consequence` is about the
@@ -912,7 +951,7 @@ export const APPLIES_WHEN_SAYS =
 export const WITHDRAW_CLOSES =
   'Withdraw closes this question without answering it. Your reason is recorded as your reply, and the question and its choices stay in the record, unchanged.'
 export const WITHDRAW_RESUMES_FORM =
-  'When every question in this form is closed, the Work may resume under its existing rules. This does not itself create a replacement question.'
+  'When every question in this form is closed, the Work may resume under its existing rules, and its asker is given your reason and told to restate the question in full. This does not itself create a replacement question.'
 export const WITHDRAW_RESUMES_ALONE =
   'Once it is closed, the Work it belongs to may resume under its existing rules. This does not itself create a replacement question.'
 

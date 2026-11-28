@@ -3534,6 +3534,18 @@ def _write_decision_form(cv, args, *, actor, parent, here, wrote, act, where,
                           and because.strip() else None,
                           **({"presentation": q["presentation"]}
                              if "presentation" in q else {})})
+    # WHAT THE OWNER COULD NOT OPEN FROM MENTIS (C7): a file path, a commit,
+    # a record this Brain does not hold. Kept with the ask and shown on its
+    # card, and told to the asker; it refuses nothing.
+    from mentis.decision_presentation import unheld as _unheld
+
+    def _holds(i):
+        return bool(cv._act(i)) if i.startswith("opr-") else bool(cv.corpus.read([i]))
+    for q in questions:
+        if "presentation" in q:
+            found = _unheld(q, _holds)
+            if found:
+                q["unheld"] = found
     on = str(args.get("on") or "").strip() or None
     conversation = here
     if on:
@@ -3593,6 +3605,7 @@ def _write_decision_form(cv, args, *, actor, parent, here, wrote, act, where,
                             "form": form, "index": i,
                             "question": q["question"],
                             **({"presentation": q["presentation"]} if "presentation" in q else {}),
+                            **({"unheld": q["unheld"]} if q.get("unheld") else {}),
                             "requester": asked_by}))
             act("decision-requested", conversation=conversation, turn=None,
                 about=[*exps, form], detail={"form": form, "added": True})
@@ -3602,12 +3615,14 @@ def _write_decision_form(cv, args, *, actor, parent, here, wrote, act, where,
                 "added_to_form": True,
                 "questions": [{k: q[k] for k in ("expectation", "index",
                                                   "question", "options", "because", "presentation_status")}
+                              | {k: q[k] for k in ("unheld",) if k in q}
                               | ({"presentation": q["presentation"]} if "presentation" in q else {})
                               for q in drawn["questions"]],
                 "expectation": exps[0], "created_questions": exps,
                 "note": f"added to this run's decision form {form}, which "
                         "goes on your answer post when that is written: one "
-                        "form per run. Each question is answered on its own"}
+                        "form per run. Each question is answered on its own",
+                **_unheld_warnings(questions)}
     with cv.corpus.atomic():
         form = act(DECISION_FORM, conversation=conversation, turn=on,
                    because=args.get("because") or "decisions only the owner "
@@ -3624,6 +3639,7 @@ def _write_decision_form(cv, args, *, actor, parent, here, wrote, act, where,
                         "form": form, "index": i,
                         "question": q["question"],
                         **({"presentation": q["presentation"]} if "presentation" in q else {}),
+                        **({"unheld": q["unheld"]} if q.get("unheld") else {}),
                         "requester": asked_by}))
         act("decision-requested", conversation=conversation, turn=on,
             about=[*exps, form], detail={"form": form})
@@ -3632,6 +3648,7 @@ def _write_decision_form(cv, args, *, actor, parent, here, wrote, act, where,
             "pending": drawn["pending"], "of": of, "requester": asked_by,
             "questions": [{k: q[k] for k in ("expectation", "index",
                                               "question", "options", "because", "presentation_status")}
+                              | {k: q[k] for k in ("unheld",) if k in q}
                               | ({"presentation": q["presentation"]} if "presentation" in q else {})
                           for q in drawn["questions"]],
             # the first question's expectation, and its options, for a
@@ -3648,7 +3665,21 @@ def _write_decision_form(cv, args, *, actor, parent, here, wrote, act, where,
                "written, and until then is shown only in Needs You")
             + "; each question is answered on its own, in one of its "
               "options or the owner's own words; it is not an answer and "
-              "obliges nobody to agree"}
+              "obliges nobody to agree",
+            **_unheld_warnings(questions)}
+
+
+def _unheld_warnings(questions) -> dict:
+    """C7: told to the asker beside the form it made -- advisory, never a
+    refusal: what its questions name that the owner cannot open from Mentis."""
+    found = list(dict.fromkeys(x for q in questions for x in q.get("unheld") or ()))
+    if not found:
+        return {}
+    return {"warnings": [
+        "not held in Mentis, so the owner cannot open it from the card: "
+        + "; ".join(found) + ". Return the file as an artifact and name its "
+        "adm- id, or write what the owner needs from it into the question or "
+        "presentation.steps"]}
 
 
 #: THE OPERATIONS BEYOND READING. Offered to every execution, and ADMITTED
@@ -3824,7 +3855,10 @@ ACT_TOOLS = [
             "consequences for every choice, and presentation version 1 with type, "
             "scope, stages and explicit primary reference or null with primary_reason. "
             "Artifact approvals identify the exact record or full commit/repository; "
-            "free_response omits options. Generic approvals and incomplete batches "
+            "free_response omits options. The question must be answerable from its "
+            "own text: the steps, values and commands the owner needs go in the "
+            "question or presentation.steps, not only behind a link or an id. "
+            "Generic approvals and incomplete batches "
             "are refused before writing. Presentation grants no authority. "
             "Say that a decision belongs to the owner. Records it as something "
             "OWED BY THEM, so it appears as needing them rather than sitting "

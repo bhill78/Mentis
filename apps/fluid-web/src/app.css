@@ -1090,6 +1090,8 @@ kbd {
 .ref-go { font: var(--type-meta); color: var(--accent-ink); font-weight: 500; }
 /* A reference somebody typed in a Turn sits in the sentence as a reference. */
 .turn-body .ref { font: var(--type-ref); max-width: none; }
+/* the question's own words beside a decision id in prose (C4, src/decisionWords.ts) */
+.ref-decision-q { color: var(--text-dim, inherit); font-style: italic; }
 .turn-body .ref-code { background: var(--wash-strong); border-radius: 2px; padding: 0.5px 4px; }
 .topic-row {
   display: flex; align-items: center; gap: 9px; width: 100%;
