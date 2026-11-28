@@ -22,6 +22,7 @@
 #![allow(clippy::result_large_err)]
 
 pub mod files;
+pub mod outbox;
 pub mod pyjson;
 pub mod wire;
 
@@ -50,6 +51,10 @@ pub struct Surface {
     pub ask_timeout_s: u64,
     pub replayed_why: String,
     pub capability_header: String,
+    pub session_permits: Vec<String>,
+    pub session_needs_under: Vec<String>,
+    pub needs_under_words: String,
+    pub session_route: String,
     pub tools: Vec<V>,
 }
 
@@ -88,6 +93,16 @@ pub fn surface() -> &'static Surface {
                 .get("capability_header")
                 .and_then(V::as_text)
                 .expect("capability_header"),
+            session_permits: texts(v.get("session_permits")),
+            session_needs_under: texts(v.get("session_needs_under")),
+            needs_under_words: v
+                .get("needs_under_words")
+                .and_then(V::as_text)
+                .expect("needs_under_words"),
+            session_route: v
+                .get("session_route")
+                .and_then(V::as_text)
+                .expect("session_route"),
             tools: match v.get("tools") {
                 Some(V::List(t)) => t.clone(),
                 _ => panic!("tools.json holds no tools"),
@@ -106,11 +121,19 @@ pub struct Config {
     pub scratch: Option<String>,
     pub project: Option<String>,
     pub execution: Option<String>,
+    /// A hand-started session: the runtime it was registered for (`serve(session=...)`).
+    pub session: Option<String>,
+    pub participant: Option<String>,
+    pub host: Option<String>,
+    pub outbox: Option<String>,
 }
 
-pub const USAGE: &str = "usage: mentis-mcp --record <corpus> --via <http://host:port> \
---capability <grant> [--permits op,op,...] [--scratch DIR] [--project DIR] [--execution ID]\n\
-A dispatched run's bridge. A hand-started session still uses tools/mcp_bridge.py.";
+pub const USAGE: &str =
+    "usage: mentis-mcp --record <corpus> --via <http://host:port> --capability <grant> \
+[--permits op,op,...] [--scratch DIR] [--project DIR] [--execution ID]
+       mentis-mcp --record <corpus> --via <url> --session <runtime> [--participant @P] [--host H] \
+[--outbox DIR]
+A dispatched run's bridge, or a hand-started session's, which asks the server for its grant.";
 
 pub fn parse_args(argv: &[String]) -> Result<Config, String> {
     let mut c = Config::default();
@@ -139,18 +162,16 @@ pub fn parse_args(argv: &[String]) -> Result<Config, String> {
             "--scratch" => c.scratch = Some(need()?),
             "--project" => c.project = Some(need()?),
             "--execution" => c.execution = Some(need()?),
-            "--session" | "--participant" | "--host" | "--outbox" => {
-                return Err(format!(
-                    "{flag}: a hand-started session is served by tools/mcp_bridge.py, not this \
-                     bridge (yet)\n{USAGE}"
-                ));
-            }
+            "--session" => c.session = Some(need()?),
+            "--participant" => c.participant = Some(need()?),
+            "--host" => c.host = Some(need()?),
+            "--outbox" => c.outbox = Some(need()?),
             "-h" | "--help" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other:?}\n{USAGE}")),
         }
         i += 2;
     }
-    if c.record.is_empty() || c.via.is_empty() || c.capability.is_empty() {
+    if c.record.is_empty() || c.via.is_empty() || (c.capability.is_empty() && c.session.is_none()) {
         return Err(format!(
             "--record, --via and --capability are required\n{USAGE}"
         ));
@@ -173,7 +194,7 @@ fn now() -> f64 {
 }
 
 /// `uuid.uuid4()`, from the process's OS-seeded hasher keys: unique per write, not a secret.
-fn uuid4() -> String {
+pub(crate) fn uuid4() -> String {
     use std::collections::hash_map::RandomState;
     use std::hash::{BuildHasher, Hasher};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -232,6 +253,67 @@ pub struct Bridge {
     offered: Vec<V>,
     kept: Vec<Kept>,
     notices: Vec<String>,
+    /// A hand-started session's state: `None` for a dispatched run.
+    session: Option<Session>,
+}
+
+/// What `serve` holds for a hand-started session: who it is, its grant, and its outbox files.
+struct Session {
+    runtime: String,
+    participant: Option<String>,
+    host: String,
+    directory: Option<PathBuf>,
+    box_name: String,
+    grant: Option<String>,
+    execution: Option<String>,
+    mine: Option<outbox::FileBox>,
+    strays: Vec<outbox::FileBox>,
+}
+
+/// `session_identity.host_label`.
+fn host_label(host: Option<&str>) -> String {
+    let raw = host
+        .map(str::to_owned)
+        .filter(|h| !h.trim().is_empty())
+        .or_else(|| std::env::var("COMPUTERNAME").ok().filter(|h| !h.is_empty()))
+        .or_else(|| std::env::var("HOSTNAME").ok().filter(|h| !h.is_empty()))
+        .or_else(|| {
+            std::fs::read_to_string("/etc/hostname")
+                .ok()
+                .map(|h| h.trim().to_owned())
+        })
+        .unwrap_or_else(|| "host".into());
+    let label = keep_name(raw.trim());
+    let label = label.trim_matches(|c| c == '-' || c == '_');
+    let label = if label.is_empty() { "host" } else { label };
+    label.chars().take(40).collect()
+}
+
+/// `_HOST_OK.sub("-", text)`: runs of anything but `[A-Za-z0-9_-]` become `-`.
+fn keep_name(text: &str) -> String {
+    let mut out = String::new();
+    let mut run = false;
+    for c in text.chars() {
+        if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+            out.push(c);
+            run = false;
+        } else if !run {
+            out.push('-');
+            run = true;
+        }
+    }
+    out
+}
+
+/// `session_identity.default_alias(runtime, host)`.
+fn default_alias(runtime: &str, host: &str) -> String {
+    let text = keep_name(runtime.trim());
+    let text = text.trim_matches(|c| c == '-' || c == '_');
+    let label = match text.chars().next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), &text[first.len_utf8()..]),
+        None => "Session".into(),
+    };
+    format!("@{label}-CLI-{host}")
 }
 
 #[derive(PartialEq)]
@@ -262,13 +344,18 @@ impl Bridge {
                 &files::sha256_hex(config.capability.as_bytes())[..24]
             )
         });
-        let allowed: HashSet<String> = config
-            .permits
-            .clone()
-            .filter(|p| !p.is_empty())
-            .unwrap_or_else(|| s.reads.clone())
-            .into_iter()
-            .collect();
+        let hand_started = config.session.is_some() && config.capability.is_empty();
+        let allowed: HashSet<String> = if hand_started {
+            s.session_permits.iter().cloned().collect()
+        } else {
+            config
+                .permits
+                .clone()
+                .filter(|p| !p.is_empty())
+                .unwrap_or_else(|| s.reads.clone())
+                .into_iter()
+                .collect()
+        };
         let offered = s
             .tools
             .iter()
@@ -278,7 +365,41 @@ impl Bridge {
                     .is_some_and(|n| allowed.contains(&n))
             })
             .cloned()
+            .map(|mut t: V| {
+                // `session_tools`: what needs `under` says so first.
+                let named = t.get("name").and_then(V::as_text).unwrap_or_default();
+                if hand_started && s.session_needs_under.contains(&named) {
+                    let was = t
+                        .get("description")
+                        .and_then(V::as_text)
+                        .unwrap_or_default();
+                    t.set(
+                        "description",
+                        pyjson::s(&format!("{}{was}", s.needs_under_words)),
+                    );
+                }
+                t
+            })
             .collect();
+        let session = hand_started.then(|| {
+            let runtime = config.session.clone().unwrap_or_default();
+            let host = host_label(config.host.as_deref());
+            let box_name = config
+                .participant
+                .clone()
+                .unwrap_or_else(|| default_alias(&runtime, &host));
+            Session {
+                runtime,
+                participant: config.participant.clone(),
+                host,
+                directory: config.outbox.as_ref().map(PathBuf::from),
+                box_name,
+                grant: None,
+                execution: None,
+                mine: None,
+                strays: Vec::new(),
+            }
+        });
         Ok(Bridge {
             config,
             door,
@@ -288,6 +409,7 @@ impl Bridge {
             offered,
             kept: Vec::new(),
             notices: Vec::new(),
+            session,
         })
     }
 
@@ -300,7 +422,13 @@ impl Bridge {
 
     /// `_over_for`: one operation over the wire, with the two that carry bytes handled here.
     fn over_for(&self, name: &V, args: &V) -> Result<(V, Option<Vec<u8>>), Failure> {
-        let cap = Some(self.config.capability.as_str());
+        let held = self.config.capability.clone();
+        self.over_with(name, args, &held)
+    }
+
+    /// `_over_for` under a named grant.
+    fn over_with(&self, name: &V, args: &V, grant: &str) -> Result<(V, Option<Vec<u8>>), Failure> {
+        let cap = Some(grant);
         let named = name.as_text();
         if named.as_deref() == Some("return_artifact") {
             let sent = files::read_for_return(
@@ -317,6 +445,280 @@ impl Bridge {
             return Ok((meta, Some(data)));
         }
         Ok((self.door.over(&self.config.record, name, args, cap)?, None))
+    }
+
+    // -- a hand-started session (`serve(session=...)`) -------------------------------------------
+
+    /// `_session_grant(continues=...)`: a session grant for this session, or one it continues.
+    fn session_grant(&self, continues: Option<&str>) -> Result<(String, Option<String>), Failure> {
+        let s = self.session.as_ref().expect("a session");
+        let mut body = vec![
+            (u("corpus"), pyjson::s(&self.config.record)),
+            (u("runtime"), pyjson::s(&s.runtime)),
+        ];
+        if let Some(c) = continues.filter(|c| !c.is_empty()) {
+            body.push((u("continues"), pyjson::s(c)));
+        }
+        if let Some(p) = s.participant.as_deref().filter(|p| !p.is_empty()) {
+            body.push((u("participant"), pyjson::s(p)));
+        }
+        if !s.host.is_empty() {
+            body.push((u("host"), pyjson::s(&s.host)));
+        }
+        let got = self
+            .door
+            .session_post(&surface().session_route, &V::Dict(body))?;
+        let Some(grant) = got.get("grant").and_then(V::as_text) else {
+            return Err(Failure::Other {
+                class: "KeyError",
+                words: "'grant'".into(),
+            });
+        };
+        Ok((grant, got.get("execution").and_then(V::as_text)))
+    }
+
+    /// `_session_end(grant)`: best effort; a restart forgets it anyway.
+    fn session_end(&self, grant: &str) {
+        let body = V::Dict(vec![
+            (u("corpus"), pyjson::s(&self.config.record)),
+            (u("grant"), pyjson::s(grant)),
+        ]);
+        let _ = self
+            .door
+            .session_post(&format!("{}/end", surface().session_route), &body);
+    }
+
+    /// `_granted(fresh)`: the grant this session sends its calls under. A renewal continues the
+    /// same execution, so what the session opened before the server forgot it is still its own.
+    fn granted(&mut self, fresh: bool) -> Result<String, Failure> {
+        let Some(s) = self.session.as_ref() else {
+            return Ok(self.config.capability.clone());
+        };
+        if fresh || s.grant.is_none() {
+            let continues = s.execution.clone();
+            let (grant, execution) = self.session_grant(continues.as_deref())?;
+            let s = self.session.as_mut().expect("a session");
+            s.grant = Some(grant);
+            s.execution = execution;
+        }
+        Ok(self
+            .session
+            .as_ref()
+            .and_then(|s| s.grant.clone())
+            .unwrap_or_default())
+    }
+
+    /// `_call`: under the session's grant, asked again once when the server no longer holds it.
+    fn call(&mut self, name: &V, args: &V) -> Result<(V, Option<Vec<u8>>), Failure> {
+        if self.session.is_none() {
+            return self.over_for(name, args);
+        }
+        let grant = self.granted(false)?;
+        match self.over_with(name, args, &grant) {
+            Err(Failure::NotPermitted { said, .. })
+                if said.contains("needs a live worker grant") =>
+            {
+                let grant = self.granted(true)?;
+                self.over_with(name, args, &grant)
+            }
+            other => other,
+        }
+    }
+
+    /// `my_box()`: this session's outbox, bound to its execution once the server names it.
+    fn my_box(&mut self) {
+        if self
+            .session
+            .as_ref()
+            .and_then(|s| s.mine.as_ref())
+            .is_some_and(outbox::FileBox::bound)
+        {
+            return;
+        }
+        let _ = self.granted(false);
+        let s = self.session.as_mut().expect("a session");
+        if let Some(execution) = s.execution.clone() {
+            let mut bound =
+                outbox::FileBox::new(&s.box_name, s.directory.as_deref(), Some(&execution));
+            bound.hold();
+            if let Some(was) = s.mine.take() {
+                s.strays.push(was);
+            }
+            s.mine = Some(bound);
+        } else if s.mine.is_none() {
+            let mut unbound = outbox::FileBox::new(&s.box_name, s.directory.as_deref(), None);
+            unbound.hold();
+            s.mine = Some(unbound);
+        }
+    }
+
+    /// The session's boxes in `flush`'s order: its own, then the strays.
+    fn session_boxes(&mut self) -> Vec<&mut outbox::FileBox> {
+        let s = self.session.as_mut().expect("a session");
+        s.mine.iter_mut().chain(s.strays.iter_mut()).collect()
+    }
+
+    /// `resend` with a refusal told to the agent; false when the answer was lost again.
+    fn resent(&mut self, op: &V, args: &V, key: &str, grant: Option<&str>) -> bool {
+        let got = match grant {
+            Some(g) => self.over_with(op, args, g),
+            None => self.call(op, args),
+        };
+        if let Err(failure) = got {
+            if failure.lost() {
+                return false;
+            }
+            self.notices.push(format!(
+                "mentis outbox: a write kept from an earlier attempt -- {} (op_key {key}) -- was \
+                 sent again and REFUSED, so it is not recorded: {}",
+                pyjson::py_str(op),
+                failure.words()
+            ));
+        }
+        eprintln!("mentis outbox: resent {} ({key})", pyjson::py_str(op));
+        true
+    }
+
+    /// `flush(skip)` over the session's files.
+    fn flush_session(&mut self, skip: Option<&str>) {
+        let count = self.session_boxes().len();
+        for at in 0..count {
+            let entries = self.session_boxes()[at].pending();
+            for e in entries {
+                if Some(e.key.as_str()) == skip {
+                    continue;
+                }
+                if !self.resent(&e.op, &e.args, &e.key, None) {
+                    return;
+                }
+                self.session_boxes()[at].ack(&e.key);
+            }
+        }
+    }
+
+    /// `recover()`: at start, the writes of this participant's gone sessions, each resent as that
+    /// session where the server lets this one continue it, else under this session's grant.
+    fn recover(&mut self) {
+        let (name, dir, mine) = {
+            let s = self.session.as_ref().expect("a session");
+            (s.box_name.clone(), s.directory.clone(), s.execution.clone())
+        };
+        for mut b in outbox::orphans(&name, dir.as_deref(), mine.as_deref()) {
+            let mut grant = None;
+            if b.bound() {
+                match self.session_grant(Some(&b.execution)) {
+                    Ok((g, _)) => grant = Some(g),
+                    Err(f) if f.lost() => {
+                        b.release();
+                        return;
+                    }
+                    Err(_) => {}
+                }
+            }
+            let mut stopped = false;
+            for e in b.pending() {
+                if !self.resent(&e.op, &e.args, &e.key, grant.as_deref()) {
+                    stopped = true;
+                    break;
+                }
+                b.ack(&e.key);
+            }
+            if let Some(g) = &grant {
+                self.session_end(g);
+            }
+            b.release();
+            if stopped {
+                return;
+            }
+        }
+    }
+
+    /// What a session does before its first line: resend what gone sessions kept.
+    pub fn start(&mut self) {
+        let Some(s) = self.session.as_ref() else {
+            return;
+        };
+        if outbox::pending_all(&s.box_name, s.directory.as_deref()) {
+            self.my_box();
+            self.recover();
+        }
+    }
+
+    /// What a session does at the end of stdin: give its grant back, and its files' locks.
+    pub fn end(&mut self) {
+        let Some(s) = self.session.as_ref() else {
+            return;
+        };
+        if let Some(g) = s.grant.clone() {
+            self.session_end(&g);
+        }
+        for b in self.session_boxes() {
+            b.release();
+        }
+    }
+
+    /// `call_kept` for a session: its writes kept in its file before they are sent.
+    fn call_kept_session(&mut self, name: &V, args: &V) -> Result<(V, Option<Vec<u8>>), Failure> {
+        self.my_box();
+        if !Self::is_write(name) {
+            self.flush_session(None);
+            return self.call(name, args);
+        }
+        let mut args = match args {
+            V::Dict(_) => args.clone(),
+            _ => return Err(not_a_dict(args)),
+        };
+        let mut how = How::Fresh;
+        if let Some(V::Str(k)) = args.get("op_key")
+            && !k.is_empty()
+        {
+            how = How::Agent;
+        } else {
+            let want = pyjson::canonical(&without_key(&args));
+            let same = self
+                .session_boxes()
+                .first()
+                .map(|b| b.pending())
+                .unwrap_or_default()
+                .into_iter()
+                .find(|e| e.op == *name && pyjson::canonical(&without_key(&e.args)) == want);
+            match same {
+                Some(e) => {
+                    args.set("op_key", pyjson::s(&e.key));
+                    how = How::Kept;
+                }
+                None => args.set("op_key", pyjson::s(&uuid4())),
+            }
+        }
+        let key = self.session_boxes()[0].put(name, &args);
+        self.flush_session(Some(&key));
+        match self.call(name, &args) {
+            Err(failure) if !failure.lost() => {
+                self.session_boxes()[0].ack(&key);
+                Err(failure)
+            }
+            Err(failure) => Err(Failure::Owner {
+                words: format!(
+                    "{} KEPT IN THIS SESSION'S OUTBOX under op_key {key}: it is sent again, with \
+                     the same key, before your next call and when the next session starts, and \
+                     Mentis records it once however often it arrives. Do not call it again \
+                     yourself with a new key.",
+                    failure.words()
+                ),
+                status: None,
+                lost: false,
+            }),
+            Ok((mut value, data)) => {
+                self.session_boxes()[0].ack(&key);
+                if how == How::Kept
+                    && value.is_dict()
+                    && value.get("replayed") == Some(&V::Bool(true))
+                {
+                    value.set("replayed_why", pyjson::s(&surface().replayed_why));
+                }
+                Ok((value, data))
+            }
+        }
     }
 
     fn pending(&mut self) -> usize {
@@ -400,31 +802,15 @@ impl Bridge {
 
     /// `call_kept`.
     fn call_kept(&mut self, name: &V, args: &V) -> Result<(V, Option<Vec<u8>>), Failure> {
+        if self.session.is_some() {
+            return self.call_kept_session(name, args);
+        }
         if !Self::is_write(name) {
             self.flush(None);
             return self.over_for(name, args);
         }
         if !args.is_dict() {
-            // `dict(args)`, as `write_key` takes them, says what Python says of each.
-            return Err(match args {
-                V::Str(_) | V::List(_) => Failure::Other {
-                    class: "ValueError",
-                    words: "dictionary update sequence element #0 has length 1; 2 is required"
-                        .into(),
-                },
-                V::Int(_) => Failure::Other {
-                    class: "TypeError",
-                    words: "'int' object is not iterable".into(),
-                },
-                V::Float(_) => Failure::Other {
-                    class: "TypeError",
-                    words: "'float' object is not iterable".into(),
-                },
-                _ => Failure::Other {
-                    class: "TypeError",
-                    words: "'bool' object is not iterable".into(),
-                },
-            });
+            return Err(not_a_dict(args));
         }
         let (args, how) = self.write_key(name, args);
         let key = args.get("op_key").and_then(V::as_text).unwrap_or_default();
@@ -593,6 +979,28 @@ fn u(text: &str) -> Vec<u16> {
     text.encode_utf16().collect()
 }
 
+/// `dict(args)`, as `write_key` takes them, says what Python says of each.
+fn not_a_dict(args: &V) -> Failure {
+    match args {
+        V::Str(_) | V::List(_) => Failure::Other {
+            class: "ValueError",
+            words: "dictionary update sequence element #0 has length 1; 2 is required".into(),
+        },
+        V::Int(_) => Failure::Other {
+            class: "TypeError",
+            words: "'int' object is not iterable".into(),
+        },
+        V::Float(_) => Failure::Other {
+            class: "TypeError",
+            words: "'float' object is not iterable".into(),
+        },
+        _ => Failure::Other {
+            class: "TypeError",
+            words: "'bool' object is not iterable".into(),
+        },
+    }
+}
+
 fn text_block(text: &str) -> V {
     V::Dict(vec![
         (u("type"), pyjson::s("text")),
@@ -608,6 +1016,7 @@ fn py_strip(text: &str) -> &str {
 /// Serve MCP over stdio until stdin ends. Lines end as Python's text-mode stdout ends them.
 pub fn serve(config: Config) -> io::Result<()> {
     let mut bridge = Bridge::new(config).map_err(io::Error::other)?;
+    bridge.start();
     let stdin = io::stdin();
     let mut input = stdin.lock();
     let stdout = io::stdout();
@@ -616,6 +1025,7 @@ pub fn serve(config: Config) -> io::Result<()> {
     loop {
         raw.clear();
         if input.read_until(b'\n', &mut raw)? == 0 {
+            bridge.end();
             return Ok(());
         }
         let line = String::from_utf8_lossy(&raw);

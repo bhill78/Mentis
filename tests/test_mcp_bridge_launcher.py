@@ -216,3 +216,54 @@ def test_an_older_serve_is_started_without_identity(tmp_path, fake_server):
     assert out.returncode == 0, out.stderr
     assert json.loads(out.stdout) == {"session": "claude"}
     assert "does not take host" in out.stderr
+
+
+def _release_with_rust_bridge(tmp_path):
+    """An installed release (`<id>/code` beside `<id>/bin`) shipping `bin/mentis-mcp`, a stand-in
+    that says how it was started."""
+    root = tmp_path / "releases" / "20261128-test" / "code"
+    (root / "mentis").mkdir(parents=True)
+    (root / "mentis" / "__init__.py").write_text("")
+    (root / "mentis" / "worker.py").write_text(
+        "import json\ndef serve(corpus, **kw):\n    print(json.dumps({'python': True}))\n")
+    bindir = root.parent / "bin"
+    bindir.mkdir()
+    exe = bindir / ("mentis-mcp.exe" if os.name == "nt" else "mentis-mcp")
+    exe.write_text(f"#!{sys.executable}\nimport json, sys\nprint(json.dumps({{'rust': sys.argv[1:]}}))\n")
+    exe.chmod(0o755)
+    return root
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the stand-in is a script, not a Windows program")
+def test_a_release_s_rust_bridge_serves_the_session(tmp_path, fake_server):
+    """M3: a release that ships `mentis-mcp` serves a hand-started session with it, with the
+    session's runtime, host, participant and outbox, and imports no `mentis.worker`."""
+    srv, handler, _ = fake_server
+    root = _release_with_rust_bridge(tmp_path)
+    handler.payload = {"code": {"commit": None}, "corpus": "C:/brain",
+                       "release": {"version": "1", "commit": COMMIT, "path": str(root)}}
+    url = f"http://127.0.0.1:{srv.server_address[1]}"
+    out = subprocess.run(
+        [sys.executable, "-I", str(LAUNCHER), "--session", "claude", "--server", url,
+         "--home", str(tmp_path), "--participant", "@Cleanup-CLI", "--host", "BOX-7",
+         "--outbox", str(tmp_path / "box")],
+        capture_output=True, text=True, timeout=60,
+        env={k: v for k, v in os.environ.items() if k != "MENTIS_MCP_BRIDGE"})
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == {"rust": [
+        "--record", "C:/brain", "--via", url, "--session", "claude", "--host", "BOX-7",
+        "--participant", "@Cleanup-CLI", "--outbox", str(tmp_path / "box")]}
+
+
+def test_the_owner_can_keep_the_python_bridge(tmp_path, fake_server):
+    srv, handler, _ = fake_server
+    root = _release_with_rust_bridge(tmp_path)
+    handler.payload = {"code": {"commit": None}, "corpus": "C:/brain",
+                       "release": {"version": "1", "commit": COMMIT, "path": str(root)}}
+    out = subprocess.run(
+        [sys.executable, "-I", str(LAUNCHER), "--session", "claude", "--server",
+         f"http://127.0.0.1:{srv.server_address[1]}", "--home", str(tmp_path)],
+        capture_output=True, text=True, timeout=60,
+        env={**os.environ, "MENTIS_MCP_BRIDGE": "python"})
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == {"python": True}

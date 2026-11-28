@@ -12,9 +12,14 @@ Windows. `mcp_servers_for` now hands the run `bin/mentis-mcp[.exe]` when the rel
 keeps Python). The arguments are `worker.boot_command`'s keywords as flags: `--record --via
 --capability [--permits a,b] [--project] [--execution]`.
 
-**Not replaced yet:** a hand-started session (`tools/mcp_bridge.py`, `serve(session=...)`): its
-file outbox, session grant, renewal and orphan recovery stay Python until the session family
-moves. `mentis-mcp` refuses `--session` and says so. Removal point of the Python bridge: end of M3.
+**Hand-started sessions too:** `tools/mcp_bridge.py` starts the release's `bin/mentis-mcp`
+with `--session <runtime> --host H [--participant @P] [--outbox DIR]` when the release ships it
+(`MENTIS_MCP_BRIDGE=python` keeps `serve`). It asks `/api/worker/session` for its grant, renews it
+(continuing the same execution) when the server forgot it, keeps every write in the same file
+outbox `mentis.outbox.Outbox` writes (`<dir>/<participant>/<execution>.jsonl`, `.live` held
+locked), resends gone sessions' writes at start as those sessions, and ends its grant at the end
+of stdin. Either bridge recovers the other's kept writes. Removal point of the Python bridge: end
+of M3.
 
 ## What it owns, and what it does not
 

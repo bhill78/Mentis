@@ -45,7 +45,7 @@ fn the_rust_bridge_says_what_the_python_bridge_says() {
     let mut lines = 0;
     for (name, both) in report.as_object().unwrap() {
         let (py, rs) = (&both["python"], &both["rust"]);
-        for part in ["stdout", "requests"] {
+        for part in ["stdout", "requests", "outbox"] {
             let (a, b) = (py[part].as_str().unwrap(), rs[part].as_str().unwrap());
             if part == "stdout" {
                 lines += a.lines().count();

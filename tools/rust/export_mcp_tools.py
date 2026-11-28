@@ -41,6 +41,10 @@ def exported() -> str:
         "ask_timeout_s": worker.ASK_TIMEOUT_S,
         "replayed_why": worker.REPLAYED_WHY,
         "capability_header": worker.CAPABILITY_HEADER,
+        "session_permits": list(worker.permitted(worker.SESSION_SCOPE)),
+        "session_needs_under": list(worker.SESSION_NEEDS_UNDER),
+        "needs_under_words": worker._NEEDS_UNDER_WORDS,
+        "session_route": worker.SESSION_ROUTE,
         "tools": worker.ALL_TOOLS,
     }
     return json.dumps(payload, indent=1) + "\n"

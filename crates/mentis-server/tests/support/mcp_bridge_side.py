@@ -43,6 +43,16 @@ class Door:
         self.sends: dict[str, int] = {}
 
 
+def session_answer(door: Door, path: str, body: dict):
+    """`/api/worker/session` and its `/end`: a grant per ask, the execution continued if named."""
+    door.seen.append({"route": path, "body": body})
+    if path.endswith("/end"):
+        return 200, json.dumps({"ok": True}).encode()
+    door.grants = getattr(door, "grants", 0) + 1
+    return 200, json.dumps({"grant": f"session-grant-{door.grants}",
+                            "execution": body.get("continues") or "exec-new"}).encode()
+
+
 def answer(door: Door, body: dict, grant: str):
     """(status, body bytes | None to close without answering)."""
     op, args = body.get("op"), body.get("args") or {}
@@ -53,6 +63,9 @@ def answer(door: Door, body: dict, grant: str):
     js = lambda v: json.dumps(v).encode()  # noqa: E731
     if say == "cut":
         return None
+    if say == "expire-first" and grant == "session-grant-1":
+        return 403, js({"error": "this question needs a live worker grant for this corpus",
+                        "kind": "PermissionError"})
     if say == "cut-once" and n == 1:
         return None
     if say == "fail500-once" and n == 1:
@@ -115,7 +128,10 @@ def serve_door(door: Door):
         def do_POST(self):
             n = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(n).decode("utf-8"))
-            got = answer(door, body, self.headers.get(worker.CAPABILITY_HEADER) or "")
+            if self.path.startswith(worker.SESSION_ROUTE):
+                got = session_answer(door, self.path, body)
+            else:
+                got = answer(door, body, self.headers.get(worker.CAPABILITY_HEADER) or "")
             if got is None:
                 self.close_connection = True
                 self.connection.shutdown(2)
@@ -214,6 +230,19 @@ def scenarios(work: str) -> dict[str, dict]:
             call(13, "read_artifact", {"ref": "ent-none", "say": "no-bytes"}),
         ]},
         "magnet-surface": {"permits": MAGNET, "lines": common},
+        "session": {"session": True, "lines": common + [
+            call(3, "orient"),
+            call(4, "history", {"say": "expire-first"}),
+            call(5, "record_request", {"text": "asked é"}),
+            call(6, "contribute", {"kind": "finding", "text": "kept", "say": "cut-once"}),
+            call(7, "find", {"q": "after"}),
+            call(8, "contribute", {"kind": "finding", "text": "kept twice", "say": "cut"}),
+            call(9, "contribute", {"kind": "finding", "text": "kept twice", "say": "cut"}),
+            call(10, "contribute", {"kind": "x", "say": "refuse"}),
+        ]},
+        "session-recovers": {"session": True, "recover": True, "lines": common + [
+            call(3, "orient"),
+        ]},
         "empty-permits": {"permits": [], "lines": common},
     }
 
@@ -237,6 +266,23 @@ def run_one(argv: list[str], lines: list[str], cwd: str, door: Door) -> dict:
             "exit": done.returncode, "stderr": done.stderr.decode("utf-8", "replace")[-2000:]}
 
 
+def outbox_of(box: str, cwd: str) -> str:
+    """Every outbox file a run left, its lines with times and fresh keys normalised."""
+    out = []
+    for dirpath, _, names in sorted(os.walk(box)):
+        for n in sorted(names):
+            if n.endswith(".jsonl"):
+                rel = os.path.relpath(os.path.join(dirpath, n), box)
+                rel = re.sub(r"unbound-[0-9a-f-]{36}", "unbound-<uuid>", rel)
+                with open(os.path.join(dirpath, n), encoding="utf-8") as fh:
+                    lines = [re.sub(r'"at": [0-9.e+]+', '"at": <t>', ln) for ln in fh]
+                out.append(rel + "\n" + "".join(lines))
+            elif not n.endswith((".live", ".lock")):
+                out.append(os.path.relpath(os.path.join(dirpath, n), box))
+    seen: dict = {}
+    return numbered("\n".join(out), seen)
+
+
 def main(rust_exe: str, work: str) -> None:
     report = {}
     for name, sc in scenarios(work).items():
@@ -252,10 +298,27 @@ def main(rust_exe: str, work: str) -> None:
             door = Door()
             server = serve_door(door)
             via = f"http://127.0.0.1:{server.server_address[1]}"
-            permits = sc["permits"]
+            permits = sc.get("permits")
             lines = [ln.replace(os.path.join(work, "made.md"), os.path.join(cwd, "made.md"))
                      for ln in sc["lines"]]
-            if side == "python":
+            box = os.path.join(cwd, "outbox")
+            if sc.get("recover"):
+                # A gone session's write, kept by Python's own Outbox: both bridges must resend it.
+                from mentis.outbox import Outbox
+                old = Outbox("@Tester", box, "exec-old")
+                old.put("contribute", {"kind": "finding", "text": "left é",
+                                       "op_key": "kept-by-a-gone-session"})
+            if sc.get("session"):
+                if side == "python":
+                    boot = worker.boot_command("C:/brain/corpus-parity", via=via,
+                                               session="claude", participant="@Tester",
+                                               host="parity-host", outbox=box)
+                    argv = [sys.executable, "-I", "-c", boot]
+                else:
+                    argv = [rust_exe, "--record", "C:/brain/corpus-parity", "--via", via,
+                            "--session", "claude", "--participant", "@Tester",
+                            "--host", "parity-host", "--outbox", box]
+            elif side == "python":
                 boot = worker.boot_command("C:/brain/corpus-parity", via=via, capability=GRANT,
                                            permits=permits, execution="inst-1:abcdef")
                 argv = [sys.executable, "-I", "-c", boot]
@@ -266,6 +329,7 @@ def main(rust_exe: str, work: str) -> None:
                     argv += ["--permits", ",".join(permits)]
             got = run_one(argv, lines, cwd, door)
             server.shutdown()
+            got["outbox"] = outbox_of(box, cwd)
             both[side] = {k: v.replace(via, "<via>") if isinstance(v, str) else v
                           for k, v in got.items()}
         report[name] = both

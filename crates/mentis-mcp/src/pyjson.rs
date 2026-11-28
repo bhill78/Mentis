@@ -325,6 +325,13 @@ pub fn dumps_indent1(v: &V) -> String {
     out
 }
 
+/// `json.dumps(value, ensure_ascii=False)`: an outbox line.
+pub fn dumps_unicode(v: &V) -> String {
+    let mut out = String::new();
+    write(v, &mut out, &Style::UNICODE, 0);
+    out
+}
+
 /// `outbox.canonical`: `json.dumps(v, sort_keys=True, ensure_ascii=False, separators=(",", ":"))`.
 pub fn canonical(v: &V) -> String {
     let mut out = String::new();
@@ -352,6 +359,13 @@ impl Style {
         ascii: true,
         indent: Some(1),
         item: ",",
+        key: ": ",
+        sort: false,
+    };
+    const UNICODE: Style = Style {
+        ascii: false,
+        indent: None,
+        item: ", ",
         key: ": ",
         sort: false,
     };
