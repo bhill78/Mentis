@@ -439,12 +439,6 @@ impl Txn<'_> {
         Ok(names)
     }
 
-    /// The write door's caller (Python's `Store`) asks its own write guard, exactly as it does
-    /// today, so this transaction's appends don't ask this one as well.
-    pub fn guarded_by_caller(&mut self) {
-        self.state.guard.erasing = true;
-    }
-
     /// `erasure.catch_up`, asked for by name: every record row after the index's mark indexed,
     /// and the mark moved to the end. Answers how many index rows it found.
     pub fn catch_up_index(&mut self) -> Result<usize, WriteError> {

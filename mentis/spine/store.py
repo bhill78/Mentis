@@ -281,6 +281,8 @@ class Store:
         #: Rust writer's, `_lease` the open one; None otherwise
         self._door = False
         self._lease = None
+        #: the door connection kept between transactions (`writedoor.Lease._keep`)
+        self._door_link = None
         #: idle read-only connections, and the lock that guards only the list
         self._idle: list[sqlite3.Connection] = []
         self._idle_lock = threading.Lock()
@@ -931,8 +933,7 @@ class Store:
         flat = _flatten(record)
         if self._door:
             with self.write():
-                self._guard("entry", [flat])
-                self._lease.entries([flat])
+                self._lease.entries([flat], self._door_guard("entry", [flat]))
                 self.writes += 1
                 if self.revisions is not None:
                     self.revisions.note_write(record)
@@ -969,9 +970,8 @@ class Store:
         cols = list(_COLUMNS) + ["prev_hash", "hash"]
         if self._door:
             with self.write():
-                self._guard("entry", flats)
                 if flats:
-                    self._lease.entries(flats)
+                    self._lease.entries(flats, self._door_guard("entry", flats))
                 self.writes += len(flats)
                 if self.revisions is not None:
                     for r in records:
@@ -1104,6 +1104,7 @@ class Store:
             _er.import_refusal(self._conn, self.root, entries, acts, attested)
             allowed = imported.check(self, entries, acts)
             flats = [_flatten(r) for r in allowed["entries"]]
+            # the import asks its guard here, before any row, as append_imported does
             self._guard("entry", flats)
             arows = []
             for r in allowed["acts"]:
@@ -1146,8 +1147,7 @@ class Store:
                "operation_ok": 1 if record["operation_ok"] else 0}
         if self._door:
             with self.write():
-                self._guard("delivery", [row])
-                self._lease.delivery(row)
+                self._lease.delivery(row, self._door_guard("delivery", [row]))
                 self.writes += 1
             return record
         with self.write():
@@ -1178,8 +1178,7 @@ class Store:
         cols = self.CHAINED["operational"]
         if self._door:
             with self.write():
-                self._guard("operational", [row])
-                self._lease.act(row)
+                self._lease.act(row, self._door_guard("operational", [row]))
                 self.writes += 1
                 if self.revisions is not None:
                     self.revisions.note_write(record)
@@ -1203,6 +1202,20 @@ class Store:
     def _guard(self, table, rows):
         if self.write_guard is not None and rows:
             self.write_guard(table, rows)
+
+    def _door_guard(self, table, rows) -> bool:
+        """Through the write door: whether the writer asks the write guard.
+        It does for the Conversations' own `Guard` (the same rules, ported;
+        `crates/mentis-record/src/write/guard.rs`), unless a deletion is
+        writing its own rows; any other guard is asked here, as always."""
+        g = self.write_guard
+        if g is None or not rows:
+            return False
+        from mentis.conversation.erasure import Guard
+        if type(g) is Guard:
+            return not getattr(g.erasing, "on", False)
+        g(table, rows)
+        return False
 
     def _index_appended(self, flats):
         """The reference index rows of entries just inserted, in order."""
@@ -1256,8 +1269,8 @@ class Store:
                "about": _dump(rec.get("about") or []),
                "detail": _dump(rec.get("detail") or {})}
         with self.write():
-            self._guard("operational", [row])
-            got = self._lease.erase(rec, targets)
+            got = self._lease.erase(rec, targets,
+                                    self._door_guard("operational", [row]))
             detail = dict(rec.get("detail") or {})
             detail["erasure"] = {"rows": got["rows"], "digest": got["digest"]}
             rec["detail"] = detail

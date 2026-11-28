@@ -375,7 +375,7 @@ print(json.dumps({"commits": len(lat), "errors": errors, "lat": lat}))
 
 def _run_writers(root, n, secs, env):
     procs = [subprocess.Popen([sys.executable, "-c", WRITER, str(REPO), str(root),
-                               f"{0xa0 + p:02x}", str(secs)],
+                               f"{(n << 4) + p:02x}", str(secs)],
                               env={**os.environ, **env}, stdout=subprocess.PIPE, text=True)
              for p in range(n)]
     return [json.loads(p.communicate()[0]) for p in procs]

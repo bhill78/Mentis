@@ -183,12 +183,18 @@ def _raise(error: dict, store=None):
 
 
 class Lease:
-    """One transaction of the front's writer, on its own connection."""
+    """One transaction of the front's writer, on its store's connection."""
 
     def __init__(self, store, sock, buffer):
         self.store, self.sock, self.buffer = store, sock, buffer
         self.first_id = None
         self.broken = False
+
+    def _keep(self):
+        """The transaction is over and the connection still good: the store's
+        next transaction uses it (one connection per store, not per write)."""
+        self.broken = True
+        self.store._door_link = (self.sock, self.buffer)
 
     # -- the frames ---------------------------------------------------------
 
@@ -233,20 +239,22 @@ class Lease:
             self.first_id = ids[0]
         return got["appended"]
 
-    def entries(self, flats):
-        return self._appended(self._call({"op": "entries", "rows": flats}),
-                              [("entry", f["id"]) for f in flats])
+    def entries(self, flats, guard=False):
+        return self._appended(
+            self._call({"op": "entries", "rows": flats, "guard": guard}),
+            [("entry", f["id"]) for f in flats])
 
-    def act(self, row):
-        return self._appended(self._call({"op": "act", "row": row}),
+    def act(self, row, guard=False):
+        return self._appended(self._call({"op": "act", "row": row, "guard": guard}),
                               [("operational", row["id"])])[0]
 
-    def delivery(self, row):
-        return self._appended(self._call({"op": "delivery", "row": row}),
-                              [("delivery", row["id"])])[0]
+    def delivery(self, row, guard=False):
+        return self._appended(
+            self._call({"op": "delivery", "row": row, "guard": guard}),
+            [("delivery", row["id"])])[0]
 
-    def erase(self, deletion, targets):
-        got = self._call({"op": "erase", "deletion": deletion,
+    def erase(self, deletion, targets, guard=False):
+        got = self._call({"op": "erase", "deletion": deletion, "guard": guard,
                           "targets": [list(t) for t in targets]})
         if self.first_id is None:
             self.first_id = ("operational", deletion["id"])
@@ -263,18 +271,21 @@ class Lease:
             if self._confirm():
                 return
             raise
-        self._close()
         if "error" in got:
+            self._close()
             _raise(got["error"], self.store)
+        self._keep()
 
     def rollback(self):
         try:
             if not self.broken:
-                self._send({"op": "rollback"})
+                got = self._send({"op": "rollback"})
+                if "rolled_back" in got:
+                    self._keep()
+                    return
         except WriteDoorUnavailable:
             pass
-        finally:
-            self._close()
+        self._close()
 
     def _close(self):
         self.broken = True
@@ -327,6 +338,20 @@ def _address(store=None) -> tuple[str, int]:
 
 
 def begin(store, wait_ms: int = BUSY_MS) -> Lease:
+    kept = getattr(store, "_door_link", None)
+    store._door_link = None
+    if kept is not None:
+        try:
+            return _begin_on(store, wait_ms, *kept)
+        except WriteDoorUnavailable:
+            # A KEPT CONNECTION THAT HAS GONE (the front restarted, or closed it
+            # idle) is tried once afresh: a begin on a dead connection began
+            # nothing, and one whose connection died after it began rolls back
+            pass
+    return _begin_on(store, wait_ms, None, b"")
+
+
+def _begin_on(store, wait_ms, sock, buffer) -> Lease:
     host, port = _address(store)
     secret = os.environ.get(SECRET_ENV, "")
     body = json.dumps({"begin": {"wait_ms": wait_ms}}).encode("utf-8")
@@ -335,11 +360,11 @@ def begin(store, wait_ms: int = BUSY_MS) -> Lease:
             "Content-Type: application/json\r\n"
             f"Content-Length: {len(body)}\r\n\r\n").encode("ascii")
     try:
-        sock = socket.create_connection((host, port), timeout=10)
-        sock.settimeout(None)
-        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        if sock is None:
+            sock = socket.create_connection((host, port), timeout=10)
+            sock.settimeout(None)
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         sock.sendall(head + body)
-        buffer = b""
         while b"\r\n\r\n" not in buffer:
             got = sock.recv(1 << 16)
             if not got:
@@ -360,6 +385,8 @@ def begin(store, wait_ms: int = BUSY_MS) -> Lease:
             buffer += got
         answer, buffer = buffer[:length], buffer[length:]
     except (OSError, ValueError, IndexError) as e:
+        if sock is not None:
+            sock.close()
         raise WriteDoorUnavailable(f"the write door is unreachable: {e}") from None
     if status != 200:
         sock.close()

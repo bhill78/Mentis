@@ -281,6 +281,9 @@ fn hex(bytes: &[u8]) -> String {
 /// One op inside the transaction.
 fn run_op(tx: &mut Txn<'_>, op: &Py) -> Result<Py, WriteError> {
     let ok = |fields: Vec<(&str, Py)>| Ok(dict(fields));
+    // `"guard": true`: the caller's write guard is the Conversations' own `Guard`, which the
+    // writer asks for it (the same rules, `write/guard.rs`); otherwise the caller asked its own
+    tx.set_erasing(!matches!(op.get("guard"), Some(Py::Bool(true))));
     match op.get("op").and_then(Py::as_str) {
         Some("query") => {
             let sql = need(op, "sql")?;
@@ -486,7 +489,6 @@ async fn lease(
     let (commands, inbox) = mpsc::channel::<(Cmd, Reply)>();
     let (began, has_begun) = oneshot::channel::<()>();
     let pending = door.writer.submit(move |tx| {
-        tx.guarded_by_caller();
         let _ = began.send(());
         loop {
             let (cmd, reply) = match inbox.recv_timeout(IDLE) {
@@ -593,10 +595,11 @@ async fn lease(
                     closes: true,
                 };
             }
-            let _ = client.write_all(&frame(&answer)).await;
+            // the connection stays, for this caller's next transaction
+            let written = client.write_all(&frame(&answer)).await.is_ok();
             return Written {
                 bytes: Vec::new(),
-                closes: true,
+                closes: !written,
             };
         }
         let answer = match answered.await {
