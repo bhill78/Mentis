@@ -211,8 +211,7 @@ pub fn permitted(scope: Option<&str>, operations: Option<&[String]>) -> Vec<&'st
             organising(names)
                 .into_iter()
                 .filter(|name| {
-                    MAGNET_MAY_CALL.contains(name)
-                        || (conversation && SOURCE_READS.contains(name))
+                    MAGNET_MAY_CALL.contains(name) || (conversation && SOURCE_READS.contains(name))
                 })
                 .collect()
         }

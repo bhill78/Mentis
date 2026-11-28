@@ -39,6 +39,11 @@ serde_json = { workspace = true, features = ["raw_value"] }
 sha2 = { workspace = true }
 tokio = { workspace = true }
 
+[dev-dependencies]
+# tests/door_query_plans.rs reads the door's statements from the trace. It traces only when
+# WORKLOAD_TRACE_DIR is set, and no release is built with it.
+mentis-record = { workspace = true, features = ["sql-trace"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_IO", "Win32_System_Performance", "Win32_System_Threading"] }
 

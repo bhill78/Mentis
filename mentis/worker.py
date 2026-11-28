@@ -2157,9 +2157,12 @@ class Surface:
             kw["conversation"] = conversation
         if turn:
             kw["turn"] = turn
-        acts = self.cv.history(**kw)
         if participant:
-            acts = [a for a in acts if a.get("actor") == participant]
+            # SCOPED BY THE INDEX (`idx_operational_actor`), never by reading every act in
+            # the Brain to keep one actor's (owner, 2026-11-28: no whole-Brain scans). The
+            # Rust door reads the same statement (`mentis-ops` `history::BY_ACTOR`).
+            kw["actor"] = participant
+        acts = self.cv.history(**kw)
         rows = []
         gone: dict[str, dict | None] = {}
         for a in acts[:limit]:
