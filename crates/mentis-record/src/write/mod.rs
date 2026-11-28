@@ -25,6 +25,8 @@ mod txn;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -161,8 +163,9 @@ pub enum WriteError {
     QueueFull,
     /// The writer task has stopped.
     Closed,
-    /// No answer within the caller's wait. The job may still commit: ask the record.
-    TimedOut,
+    /// The submitter gave up (its wait ran out, or it dropped the [`Pending`]) before the job
+    /// committed. Nothing of the job was written, and it never will be.
+    Cancelled,
     /// `.mentis.writer.lock` stayed held past [`WriterConfig::lock_wait`].
     WriterLockBusy,
     /// The deletion ledger lists a permanent deletion this Brain does not hold.
@@ -194,7 +197,9 @@ impl fmt::Display for WriteError {
         match self {
             WriteError::QueueFull => f.write_str("the writer's queue is full"),
             WriteError::Closed => f.write_str("the writer has stopped"),
-            WriteError::TimedOut => f.write_str("the write was not answered in time"),
+            WriteError::Cancelled => {
+                f.write_str("the write was given up before it committed; nothing was written")
+            }
             WriteError::WriterLockBusy => f.write_str("the writer lock was not free in time"),
             WriteError::DeletionsNotHeld { detail }
             | WriteError::Unsure { detail }
@@ -245,7 +250,48 @@ type Job = Box<dyn FnOnce(&mut txn::State) + Send>;
 pub struct Writer {
     jobs: SyncSender<Job>,
     corpus_id: String,
+    counts: Arc<Counts>,
 }
+
+/// What the writer has done since it opened. Read with [`Writer::stats`].
+#[derive(Default)]
+pub(crate) struct Counts {
+    pub(crate) submitted: AtomicU64,
+    pub(crate) refused_full: AtomicU64,
+    pub(crate) started: AtomicU64,
+    pub(crate) committed: AtomicU64,
+    pub(crate) failed: AtomicU64,
+    pub(crate) cancelled: AtomicU64,
+}
+
+/// A snapshot of [`Writer::stats`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WriterStats {
+    /// Jobs accepted into the queue.
+    pub submitted: u64,
+    /// Jobs refused because the queue was full.
+    pub refused_full: u64,
+    /// Jobs taken off the queue (run, or skipped as given up).
+    pub started: u64,
+    pub committed: u64,
+    /// Rolled back on an error or a panic.
+    pub failed: u64,
+    /// Given up by their submitter before committing.
+    pub cancelled: u64,
+}
+
+impl WriterStats {
+    /// Jobs waiting in the queue now.
+    pub fn queued(&self) -> u64 {
+        self.submitted.saturating_sub(self.started)
+    }
+}
+
+/// Where a job is, shared by its [`Pending`] and the writer task: the one decision of whether it
+/// commits or is given up, so a submitter that stops waiting is never left unsure.
+pub(crate) const QUEUED: u8 = 0;
+pub(crate) const COMMITTING: u8 = 1;
+pub(crate) const ABANDONED: u8 = 2;
 
 /// The task's join handle, kept by whoever opened the writer.
 pub struct WriterTask {
@@ -262,9 +308,11 @@ impl WriterTask {
     }
 }
 
-/// An answer still to come.
+/// An answer still to come. Dropping it before the job commits gives the job up: it is skipped if
+/// it hasn't started, and rolled back at its commit if it has.
 pub struct Pending<T> {
     answer: Receiver<Result<T, WriteError>>,
+    state: Arc<AtomicU8>,
 }
 
 impl<T> Pending<T> {
@@ -273,13 +321,33 @@ impl<T> Pending<T> {
         self.answer.recv().unwrap_or(Err(WriteError::Closed))
     }
 
-    /// As [`Pending::wait`], for at most `limit`. [`WriteError::TimedOut`] does not cancel the job.
+    /// As [`Pending::wait`], for at most `limit`. Past it the job is given up and this answers
+    /// [`WriteError::Cancelled`] (nothing was or will be written) unless the job had already
+    /// reached its commit: then this waits for the commit's answer, which is short. The answer is
+    /// never "maybe".
     pub fn wait_for(self, limit: Duration) -> Result<T, WriteError> {
         match self.answer.recv_timeout(limit) {
             Ok(answer) => answer,
-            Err(RecvTimeoutError::Timeout) => Err(WriteError::TimedOut),
+            Err(RecvTimeoutError::Timeout) => {
+                if self
+                    .state
+                    .compare_exchange(QUEUED, ABANDONED, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    return Err(WriteError::Cancelled);
+                }
+                self.answer.recv().unwrap_or(Err(WriteError::Closed))
+            }
             Err(RecvTimeoutError::Disconnected) => Err(WriteError::Closed),
         }
+    }
+}
+
+impl<T> Drop for Pending<T> {
+    fn drop(&mut self) {
+        let _ = self
+            .state
+            .compare_exchange(QUEUED, ABANDONED, Ordering::AcqRel, Ordering::Acquire);
     }
 }
 
@@ -362,7 +430,11 @@ impl Writer {
                 detail: error.to_string(),
             })?;
         Ok((
-            Writer { jobs, corpus_id },
+            Writer {
+                jobs,
+                corpus_id,
+                counts: Arc::new(Counts::default()),
+            },
             WriterTask {
                 thread: Some(thread),
             },
@@ -374,6 +446,20 @@ impl Writer {
         &self.corpus_id
     }
 
+    /// What this writer has done so far, and how many jobs wait.
+    pub fn stats(&self) -> WriterStats {
+        let c = &self.counts;
+        let get = |n: &AtomicU64| n.load(Ordering::Relaxed);
+        WriterStats {
+            submitted: get(&c.submitted),
+            refused_full: get(&c.refused_full),
+            started: get(&c.started),
+            committed: get(&c.committed),
+            failed: get(&c.failed),
+            cancelled: get(&c.cancelled),
+        }
+    }
+
     /// Queues one job: everything in it is one transaction (the atomic multi-write). It may read
     /// through [`Txn::query`] and append through `Txn`'s methods; returning `Err` rolls it all
     /// back. Refuses at once with [`WriteError::QueueFull`] when the queue is full.
@@ -383,17 +469,45 @@ impl Writer {
         F: FnOnce(&mut Txn<'_>) -> Result<T, WriteError> + Send + 'static,
     {
         let (answer, pending) = mpsc::sync_channel(1);
+        let shared = Arc::new(AtomicU8::new(QUEUED));
+        let decided = Arc::clone(&shared);
+        let counts = Arc::clone(&self.counts);
         let run: Job = Box::new(move |state: &mut txn::State| {
-            let got = catch_unwind(AssertUnwindSafe(|| state.transact(job))).unwrap_or_else(|_| {
-                state.after_panic();
-                Err(WriteError::Panicked)
-            });
+            counts.started.fetch_add(1, Ordering::Relaxed);
+            let got = if decided.load(Ordering::Acquire) == ABANDONED {
+                Err(WriteError::Cancelled)
+            } else {
+                catch_unwind(AssertUnwindSafe(|| state.transact(job, &decided))).unwrap_or_else(
+                    |_| {
+                        state.after_panic();
+                        Err(WriteError::Panicked)
+                    },
+                )
+            };
+            let counter = match &got {
+                Ok(_) => &counts.committed,
+                Err(WriteError::Cancelled) => &counts.cancelled,
+                Err(_) => &counts.failed,
+            };
+            counter.fetch_add(1, Ordering::Relaxed);
             let _ = answer.send(got);
         });
+        // counted before it can start, so `queued` never goes below zero
+        self.counts.submitted.fetch_add(1, Ordering::Relaxed);
         match self.jobs.try_send(run) {
-            Ok(()) => Ok(Pending { answer: pending }),
-            Err(TrySendError::Full(_)) => Err(WriteError::QueueFull),
-            Err(TrySendError::Disconnected(_)) => Err(WriteError::Closed),
+            Ok(()) => Ok(Pending {
+                answer: pending,
+                state: shared,
+            }),
+            Err(TrySendError::Full(_)) => {
+                self.counts.submitted.fetch_sub(1, Ordering::Relaxed);
+                self.counts.refused_full.fetch_add(1, Ordering::Relaxed);
+                Err(WriteError::QueueFull)
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                self.counts.submitted.fetch_sub(1, Ordering::Relaxed);
+                Err(WriteError::Closed)
+            }
         }
     }
 

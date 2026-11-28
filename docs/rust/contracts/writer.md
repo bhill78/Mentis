@@ -18,6 +18,12 @@ route uses it yet**, and nothing here changes what Python writes.
   `BEGIN IMMEDIATE`, the deletion-ledger watch (`Store._watch`), the job, `COMMIT`; any error or
   panic rolls back. A job's checks are made through `Txn::query` (read-only statements, seeing the
   job's own appends), so no check is carried across the lock.
+- **Giving up is exact.** `Pending::wait_for` past its limit, or dropping the `Pending`, gives the
+  job up: skipped if it hasn't started, rolled back at its commit if it has. One atomic decides
+  between "commit" and "given up", so the answer is `Cancelled` (nothing was or will be written)
+  or the commit's own answer, never "maybe". `Writer::stats` counts submitted, refused (queue
+  full), started, committed, failed and cancelled jobs, and the queue's depth; `Txn::waited` is how
+  long a job waited for the writer lock and `BEGIN IMMEDIATE`.
 - **API:** `Writer::{append_act, create_entry, create_entries, record_delivery}` for one row, and
   `Writer::submit/run(|tx| ...)` for an atomic multi-write over `Txn::{append_act, append_entry,
   append_entries, append_delivery, erase, query}`.
@@ -38,7 +44,11 @@ an `about` Python's guard would raise on, and an id written directly against a n
 whose `\w` class Python and Rust might disagree on.
 
 Proof: `tests/test_m2_writer_parity.py` (both writers, two copies, every table compared, both
-verifiers, readers beside each writer), `crates/mentis-record/tests/writer.rs`.
+verifiers, readers beside each writer), `crates/mentis-record/tests/writer.rs`. Under stress
+(threads and processes, a full queue, Python's `Store` on the same copy, cancellation, failed
+writes, a killed writer process): `crates/mentis-record/tests/writer_stress.rs`; numbers:
+`crates/mentis-record/benches/writer_stress.rs` and
+`C:\Work\evidence\rust-first-2026-11-28\writer-stress.md`.
 
 ## Not here
 
