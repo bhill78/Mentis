@@ -16,7 +16,7 @@ This reconciles the remaining Python backend traced originally at `5f5170b`, and
 | Writes | None | Python sole Brain writer; W0 and owner-approved recovery remain prerequisites |
 | Durable files outside SQLite | Read-only use where a package names it | Python owns `artifacts/`, `presentation/`, `instances/`, bindings and `derived/` writers until their write family moves |
 
-For You and its rebuild thread remain on Python until the owner rules on Rust `derived/` writes. R5 writes nothing under `derived/`. P1.0 rows B2, B3, C4, D2, D3, E20 and E21 now say that explicitly.
+For You and its rebuild thread remain on Python until they move to Rust (the owner ruled Rust-first on 2026-11-28, which covers `derived/` writes). R5 writes nothing under `derived/`. P1.0 rows B2, B3, C4, D2, D3, E20 and E21 now say that explicitly.
 
 ## One retirement check
 

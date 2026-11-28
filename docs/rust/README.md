@@ -2,7 +2,7 @@
 
 Plan: `PLAN-r3.md` (`adm-6e15a0d880ba`), as corrected by the owner in Turn #1025 `ent-9a3dff0b382f` and Turn #1034 `ent-a60e9f7e22b4`, which win where they differ. Where note `ent-beb03f957b87` says so, `adm-56082aa297b0` governs: restart (3.2), snapshot (3.3), retirement lists (5) and write prerequisites (6). Source citations here are at `b8e324c`.
 
-**Destination:** one Rust executable owns the backend, `corpus.db` stays authoritative and unchanged, MARS stays separate, and Python leaves at the end. Rust never writes a Brain until R7, and R7 needs its own approval.
+**Destination:** one Rust executable owns the backend, `corpus.db` stays authoritative and unchanged, MARS stays separate, and Python leaves at the end. **Superseded by the owner's Rust-first decision (2026-11-28):** Rust is the primary implementation, writes the Brain through the one writer in `mentis-record/src/write/` (parity-proven against Python's `Store`), and Python leaves the core. The order of the remaining work (M0-M7) is in `C:\Work\evidence\rust-first-2026-11-28\MIGRATION-PLAN.md`; the record format and every integrity guarantee are unchanged.
 
 **Performance under concurrent agents, Fluid and Magnets stays a primary objective.** It is measured and reported at every release, and no release is held back by a threshold.
 
