@@ -432,7 +432,11 @@ fn held_live_state_is_always_fresh_and_moves_only_with_what_it_holds() {
     assert_eq!(first.state, Liveness::Fresh);
     assert!(first.mark().is_none(), "a fresh answer has Python's shape");
     python.ask("post", json!({}));
-    assert_eq!(snapshots.asked(), first, "a durable write is not a live change");
+    assert_eq!(
+        snapshots.asked(),
+        first,
+        "a durable write is not a live change"
+    );
 
     python.ask("expect-running", json!({"name": "moves"}));
     runs.dispatch(1, &python.dispatch()).unwrap();

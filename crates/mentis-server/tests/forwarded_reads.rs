@@ -187,7 +187,10 @@ async fn identical_reads_in_flight_share_one_request_to_python() {
     let asks = (0..20).map(|_| tokio::spawn(exchange(front, read_of("/api/turns/~t-1"))));
     for answer in futures_join(asks).await {
         assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
-        assert!(answer.ends_with(r#"{"for": "/api/turns/~t-1"}"#), "{answer}");
+        assert!(
+            answer.ends_with(r#"{"for": "/api/turns/~t-1"}"#),
+            "{answer}"
+        );
     }
     assert_eq!(python.asked.load(Ordering::SeqCst), 1);
 }

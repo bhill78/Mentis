@@ -118,11 +118,7 @@ mod tests {
         assert_eq!(pace.every(), EVERY);
         assert!(!pace.is_slow());
         pace.heard(true, Duration::from_millis(800));
-        assert_eq!(
-            pace.every(),
-            EVERY,
-            "late but prompt enough to stay fresh"
-        );
+        assert_eq!(pace.every(), EVERY, "late but prompt enough to stay fresh");
         pace.heard(true, POLL_PROMPT + Duration::from_millis(1));
         assert_eq!(pace.every(), secs(1));
         pace.heard(false, Duration::ZERO);
