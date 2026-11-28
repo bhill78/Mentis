@@ -74,6 +74,17 @@ Approved by the owner (O7; the third in round 4). Keep each bounded exactly as d
   will not start (owner Stop on the delegating run, withdrawn or met work, an unread
   follow-up, a reassignment, over the limit) it resolves in the record, once. Tests:
   `tests/test_delegation_recovery.py`.
+- **Release of starts held for a deployment** (owner, 2026-11-28, graceful draining;
+  `mentis.web.dispatch.release_held`). While a server drains (`mentis.web.drain`), child work of
+  the runs it carries starts, and every other dispatch is recorded as held (`dispatch-held`).
+  What starts a release: the drain ending in that process (cleared, or past its bound), in the
+  call that observes it, or a server starting to serve the Brain, once, before it serves a
+  request (before delegation recovery, which leaves held delegations to it). It reads holds
+  recorded in the last `HOLD_WINDOW_S` (24 h), starts at most `HOLD_RELEASE_LIMIT` (50) per
+  pass, claims one hold at most once per server process and `HOLD_RELEASE_ATTEMPTS` (2) times
+  over all, and ends instead (recorded, once) what the owner stopped, withdrew or met, what was
+  started since, and what is over a limit. No timer or thread. Tests:
+  `tests/test_graceful_drain.py`, `tests/test_server_drain.py`.
 - **Scheduled Magnet collection** (owner request #802 `ent-d8b83ce78ac2` and its correction
   `ent-8a4357b5f7fc`; `mentis.magnet.due`). A Magnet whose `collection.mode` is `scheduled` is
   collected when its already-stored cadence says it is due. What starts it: a server starting to
@@ -129,7 +140,16 @@ The destination is a fully Rust-owned backend, with the Brain unchanged and MARS
 - **Once Rust owns a responsibility, it changes in Rust.** The Python fallback stays
   compatible until it is retired. No permanent dual implementation, and no known semantic
   divergence: a difference between them is a defect to fix, not a difference to list.
-- **Rust never writes the Brain** until the release that has its own owner approval.
+- **Rust is the primary implementation and writes the Brain (owner, 2026-11-28).** Rust-first:
+  persistence, business logic, agent tools, coordination and background work move to Rust,
+  and the core must start and run without Python. Rust writes only through the one writer in
+  `mentis-record` (`src/write/`): one writer task, one SQLite write connection,
+  `BEGIN IMMEDIATE` transactions, the hash chain, `ref_index` and the deletion-ledger check
+  byte for byte with Python's `Store`, and erasure only through the sanctioned erasure writer.
+  While Python still writes, both go through that one writer, never two writers at once. Every
+  integrity, authority, transaction and provenance guarantee in this file holds unchanged
+  whichever language performs the write. The sequence is
+  `C:\Work\evidence\rust-first-2026-11-28\MIGRATION-PLAN.md` (M0-M7).
 
 ## Brains
 
@@ -227,15 +247,22 @@ owner decisions belong in Mentis.
 
 Development checkouts live under `C:\Work\Mentis-workspace\<environment>\<work>` (MARS beside
 it), never in the checkout a server runs from or in the main clone. Reuse a suitable one before
-creating another; one per piece of work, named for the work. Never delete unfinished work.
+creating another; one per piece of work, named for the work. Push what you want kept.
 
-Removal is mechanical, not remembered: after every successful `deploy` or `promote` the release
-tool runs `tools/reclaim.py sweep`, which removes only what it classifies `reclaimable` at that
-moment -- clean, every commit on pushed `origin/main` or `origin/test/integration`, untouched for
-its grace period, not in use by a process or junction -- plus half-removed worktree folders and
-release folders outside the retention set (serving, rollback targets, the last 5 served per
-environment). Anything with uncommitted or untracked work, stashes or unique commits is kept and
-reported. It removes without forcing, measures the disk, and logs to
-`C:\Work\Mentis-env\reclaim-log.jsonl`. `reclaim.py report` shows the classification;
-`install-hook --repo R` records who creates each worktree. Remote branches are deleted only when
-the owner agrees. The tool is part of the release tooling, not of Mentis or MARS.
+**Seven-day retention (owner, 2026-11-28).** Any temporary development resource inactive for more
+than seven days is removed, whatever it holds: worktrees and clones (uncommitted or unpushed work
+included), local branches, Brain copies and test databases, previews and temporary installations,
+build output and dependencies, screenshots, reports, logs and intermediate files, release folders
+other than serving and rollback targets, and scheduled tasks left by agents. An old registration,
+an unfinished task or a suspended session is no reason to keep one. Completed work is removed at
+once where practical. Only the permanent set is protected: DAY-TO-DAY, TEST, the canonical
+repositories (`C:\Work\Mentis`, `MARS`, `homelab`), pushed work (it is on the remote), designated
+backups (`C:\Work\Mentis-brains`), persistent development environments (`Mentis-test-venv`,
+`MARS-venv`, `Mentis-workspace\r1-fixtures`) and anything a running process uses.
+
+It is mechanical: `tools/reclaim.py sweep` (with `tools/prune_generated.py`) runs daily from a
+scheduled task and after every deploy or promotion. It removes the expired resource and its
+registration together (git worktree and branch, release index entry, ownership record), logs to
+`C:\Work\Mentis-env\reclaim-log.jsonl`, and reports what Windows refuses as needing elevation.
+`reclaim.py report` and `prune_generated.py report` show what would go. The tools are part of the
+release tooling, not of Mentis or MARS.

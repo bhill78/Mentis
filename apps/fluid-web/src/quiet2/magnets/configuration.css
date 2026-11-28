@@ -70,6 +70,41 @@
 .q2-magnet-declare > label:first-of-type { margin-top: 4px; }
 .q2-magnet-declare small { display: block; color: color-mix(in srgb, currentColor 72%, transparent); font-size: 12px; }
 .q2-magnet-declare .mgd-row { margin: 10px 0 2px; }
+/* A CONFIGURED ROW THAT OPENS (plan part A3). The row's own body is the
+   control, so it has to read as the row it replaced and not as a button: the
+   title and its kind keep their two lines, the whole width stays pressable,
+   and the only thing added is the mark that says whether it is open. */
+.q2-magnet-source-open { display: flex; align-items: center; gap: 8px; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.q2-magnet-source-said { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.q2-magnet-source-mark { opacity: .6; font-size: 11px; }
+.q2-magnet-source-open:disabled { cursor: default; }
+/* WHAT THE OPEN ROW SAYS, set in from the row by the same hairline the other
+   editors use, so it reads as what the row opened rather than as a second
+   list beside it. */
+.q2-magnet-detail { margin: 8px 0 2px; padding: 2px 0 2px 10px; border-left: 2px solid color-mix(in srgb, currentColor 18%, transparent); }
+/* THE FACTS, LABEL OVER VALUE. The popover's existing-sources column is a
+   third of an already narrow panel, and a feed address, a web address or a
+   search query is a long single word: given its own full-width line it reads,
+   and in a label-beside-value grid it does not. */
+.q2-magnet-facts { display: block; margin: 4px 0 10px; }
+.q2-magnet-facts dt { margin-top: 7px; font-size: 11px; letter-spacing: .04em; opacity: .66; }
+/* An address, a feed or a query is kept on its own line, the way it was
+   typed: these lists are the one place a source's own words are read back. */
+.q2-magnet-facts dd { margin: 1px 0 0; overflow-wrap: anywhere; white-space: pre-line; }
+/* THE TWO CHANGES AN OPEN ROW HOLDS ARE NOT THE SAME CHANGE, so they are not
+   one run of text: what this Magnet reads, and the collection's own settings,
+   each begin on their own ruled group under the facts. */
+.q2-magnet-reading, .q2-magnet-owned { margin-top: 12px; padding-top: 10px; border-top: 1px solid color-mix(in srgb, currentColor 14%, transparent); }
+.q2-magnet-reading { margin-bottom: 10px; }
+.q2-magnet-reading .mgd-row { margin: 6px 0; flex-wrap: wrap; gap: 8px; }
+.q2-magnet-reading p { margin: 4px 0 0; }
+/* The prefix field shares its line with the press that uses it, and gives way
+   to it rather than pushing it off the column. */
+.q2-magnet-config .q2-magnet-reading input[type=text] { flex: 1 1 9em; min-width: 8em; width: auto; }
+.q2-magnet-scope > label:first-of-type { margin-top: 2px; }
+.q2-magnet-scope small { display: block; color: color-mix(in srgb, currentColor 72%, transparent); font-size: 12px; }
+.q2-magnet-scope .q2-magnet-commit { margin-top: 10px; }
+
 .q2-magnet-config-choices { display: flex; flex-direction: column; max-height: 180px; overflow: auto; gap: 5px; }
 .q2-magnet-config-choices button { text-align: left; overflow-wrap: anywhere; padding: 5px; }
 .q2-magnet-config-choices small { display: block; color: color-mix(in srgb, currentColor 78%, transparent); }

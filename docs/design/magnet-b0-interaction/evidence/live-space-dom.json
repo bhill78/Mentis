@@ -1,0 +1,267 @@
+{
+  "served_build": null,
+  "tabs": [
+    "Summary",
+    "Collection 89",
+    "Perspectives",
+    "Conversation"
+  ],
+  "tab_summary": "Space missions and astronomy \u2014 what launched, what was found\n\ud83d\udc41\nSources\n\u2922\n\u2699\n\u00d7\nSummary\nCollection 89\nPerspectives\nConversation\nWhat this Magnet holds 0 posts \u00b7 89 files\nCollected items \u2192\nResearch Briefing: Space Missions and Astronomy \u2014 What Launched, What Was Found\n\nThe collection's most load-bearing thread is the near-simultaneous arrival of two flagship NASA missions in 2026. The Nancy Grace Roman Space Telescope launched August 30, 2026, described across multiple sources as ready to \"do things that currently are impossible\", as a space telescope that \"could change how we see\u2026\n\nLast collected today, 1:09 PM\n\ud83d\udc41\n\ud83d\udcac\nThe year's defining storyline: two flagship launches, one converging purpose\n\nThe collection's most load-bearing thread is the near-simultaneous arrival of two flagship NASA missions in 2026. The Nancy Grace Roman Space Telescope launched August 30, 2026, described across multiple sources as ready to \"do things that currently are impossible\" [1], as a space telescope that \"could change how we see the universe\" [2], and, post-launch, confirmed as having launched and set to \"transform astronomy\" [3] [4]. Follow-up reporting frames its purpose concretely: Roman will attempt to \"directly\" image exoplanets, with coverage probing what that claim actually means in practice [5].\n\nCrucially, the collected NASA.gov record shows this isn't an isolated launch \u2014 it is the culmination of deliberate groundwork. Hubble's late-2026 survey of the Milky Way's galactic bulge was explicitly designed \"to aid Roman in its search for exoplanets, black holes, neutron stars, and more,\" using an observing program built so that months or years later, when Roman captures a gravitational microlensing event, researchers can compare Hubble data to Roman data of the same stars and interpret the signal far more precisely [6]. That same record also connects Roman to the galaxy's longer-term exoplanet count: astronomers had passed \"6,000 exoplanets\" discovered as of September 2025, characterized as entering \"the next great chapter of exploration\" [7] \u2014 a chapter Roman is positioned to open.\n\nIn parallel, NASA's human-exploration track advanced: Artemis II is referenced as a launched/imminent mission that \"captured the imagination of the Artemis generation,\" with Artemis III and a Moon Base explicitly named as the next milestones in NASA's public messaging [8], and the Artemis program's broader shape is summarized in a dedicated backgrounder [9]. Supporting this, a late-breaking claim reports that the Artemis II launch \"tore a hole in Earth's atmosphere\" [10] \u2014 a striking assertion that stands as an interpretation worth independent scientific verification rather than settled fact, since it appears only as a single headline-level claim without supporting physical detail in the collection.\n\nExoplanet science is accelerating on multiple fronts simultaneously\n\nBeyond Roman, the collection documents a dense cluster of exoplanet results, suggesting the field is in an active discovery surge rather than a single breakthrough:\n\nA planet was found \"hiding\" in TESS spacecraft data using an Einstein-predicted lensing effect [11], and a separate \"100 new alien worlds\" were pulled from a \"hidden haul\" in exoplanet-hunting spacecraft data [12] \u2014 both pointing to improved post-hoc data-mining of archival observations as a major source of new finds, independent of new hardware.\nTESS itself produced \"its most complete look at the night sky yet\" [13].\nDiscoveries span the unusual: a \"weird 'inside out' planetary system\" [14], a possible first exomoon detection (\"or is it something weirder?\") [15], the faintest exoplanet ever directly seen from Earth after a decade-long search [16], and a potentially habitable planet just 25 light-years away [17].\nNot all signals are clean: a distant exoplanet \"mysteriously vanished from sight\" before astronomers later worked out why [18] \u2014 a reminder that detection methods (transits, lensing, direct imaging) each carry their own failure modes and false negatives.\n\nTaken together, these records imply exoplanet science is now a high-throughput enterprise: new worlds increasingly come from re-mining existing archives as much as from new telescopes, and Roman's design is explicitly meant to industrialize the microlensing channel that several of these finds already used in prototype form.\n\nThe distant universe keeps getting pushed further back\n\nA second recurring theme is JWST repeatedly breaking its own distance/age records: the \"most distant and ancient supermassive black hole-powered quasar in the universe\" [19], the \"most distant galaxy ever detected,\" reported as looking \"nothing like what we predicted\" [20], and \"the oldest supernova ever seen\" [21]. A related record describes an \"extremely rare star from ancient universe\" found \"at the edge of what we thought possible\" [22], and a black hole's jet was imaged emanating from its \"glowing 'shadow'\" over a 3,000-light-year span [23]. The recurring language (\"nothing like what we predicted,\" \"edge of what we thought possible\") signals that these aren't incremental refinements \u2014 each is described as challenging existing models of early-universe galaxy and black-hole formation, which implies the theoretical framework for the early universe is under active revision rather than settled.\n\nA further anomaly sits close to home rather than at cosmic distances: a rare triple star system only 28 light-years away was found with \"no clean explanation for how it got here\" [24] \u2014 evidence that formation puzzles aren't confined to the deep universe.\n\nThe solar system still surprises, even as attention turns outward\n\nEven with focus skewed toward exoplanets and deep cosmology, nearby solar-system science produced genuine novelties: landslides on Pluto \"large enough to bury entire cities on Earth\" [25], a newly found object beyond Neptune that \"could be a new dwarf planet\" [26], and the first three-headed asteroid found in the solar system, itself possessing a small moon [27]. A more whimsical find \u2014 an asteroid named after \"Weird Al\" Yankovic [28] \u2014 shows the naming/outreach side of this work continuing alongside the science.\n\nA brewing conflict: megaconstellations versus astronomy\n\nA distinct and consequential theme is the tension between commercial satellite deployment and both ground- and space-based astronomy. SpaceX reportedly received approval to deploy \"1 million AI satellites\" under a project described as \"Starmind\" [29]. Set against this, a dedicated piece states flatly that \"satellite megaconstellations will threaten space-based astronomy\" [30], and a separate record catalogs Starlink's documented impact on astronomical observation [31]. This is one of the sharpest unresolved tensions in the collection: the same orbital environment that is enabling unprecedented communications/AI infrastructure is explicitly flagged as a growing threat to the observational capability the rest of this briefing's discoveries depend on. It is an avenue that deserves direct follow-up \u2014 specifically, whether Roman's or other flagship observatories' operations have begun reporting measurable interference, and what regulatory responses (if any) are following the reported approval.\n\nMission infrastructure for crewed deep-space exploration\n\nA quieter but consistent thread concerns preparing to sustain humans beyond Earth. NASA's Biological and Physical Sciences Division is testing candidate space crops \u2014 strawberries (the cultivar \"Delizz\" vs. a wild strawberry variant), cucumbers, and lemon basil \u2014 for future Moon Base and Mars-mission menus, with a new ISS growth-chamber investigation described as a \"first-of-its-kind prototype\" [32]. This pairs with organizational moves clearly aimed at the same horizon: NASA's \"Restoring NASA's Core Competencies\" directive is converting experienced contractor staff (e.g., a Goddard budget analyst) into civil servants explicitly to support lunar and Mars-bound programs [33], and a new Mentor-Prot\u00e9g\u00e9 agreement between Boeing and a small aerospace supplier (GRACE Aerospace) is framed as strengthening the industrial base behind SLS and future exploration hardware [34]. A NASA+ distribution deal bringing agency content to a physical cinema is likewise tied explicitly to building public engagement around Artemis II/III and the Moon Base plan, including a documentary on Europa [8]. None of these are scientific discoveries in themselves, but together they imply NASA is building parallel institutional and biological infrastructure specifically to support the crewed lunar/Mars trajectory the Artemis records describe.\n\nInternational and competitive context\n\nThe collection also captures competitive dynamics in lunar and Mars exploration: China's Chang'e 7 is described as \"the most ambitious lunar mission in history\" [35], China is separately reported \"on track\" for a 2028 Mars sample-return mission characterized as a potential \"Sputnik moment\" if accurate [36], and a planned African lunar science mission is noted for 2029 [37]. On the U.S. side, a \"hidden route to the moon that saves fuel\" was found [38], and NASA has newly selected a mission to hunt for caves on the Moon [39] \u2014 both suggesting active trajectory and site-selection work ahead of renewed lunar surface operations.\n\nLoose ends and open threads worth following\nSwift's status is ambiguous in the record. One item reports \"NASA's Swift Mission Ends\" (Oct. 23, 2026) [40], while another, dated earlier in the year, reports \"NASA Launches Swift Boost mission to rescue space telescope\" (July 6, 2026) [41]. The collection does not resolve whether the rescue succeeded, failed, or was simply overtaken by the mission's eventual end \u2014 this is a concrete gap worth chasing down.\nWhether Roman's microlensing campaign, informed by the Hubble bulge survey, yields its first exoplanet detections is a direct, trackable follow-on to two already-collected records [6] [5].\nWhether the \"Starmind\" megaconstellation approval provokes a measurable astronomy-interference response \u2014 the collection states the approval and the concern as separate facts [29] [30] but does not yet connect them causally.\nIndependent verification of the Artemis II atmospheric-hole claim [10], which currently rests on a single headline-level record.\nWhether the Perseverance sample-return question is resolved \u2014 the collection poses it as open (\"we need to haul its samples home to find out\") [42] against the backdrop of China's competing 2028 Mars sample-return target [36].\n\nThe collection also holds a substantial layer of historical/reference material (Kepler, Hubble's mirror flaw, Copernicus, the Space Shuttle's retirement, Juno, early infrared telescopes) that functions as background context for the 2025\u20132026 developments above rather than as new findings, plus a few Earth-observation items (Resolution Island conservation history, Georgia's pecan belt, the Richat Structure/\"Eye of the Sahara\") and two Astronomy Picture of the Day entries (the Milky Way over Len\u00e7\u00f3is; SPHEREx's infrared view through galactic dust) that illustrate NASA's imaging output alongside its mission science.\n\nSources\n'It's going to do things that currently are impossible': The Roman Space Telescope, NASA's next great observatory, is ready to launch Aug. 30 - Space\n\u00b7 news.google.com \u00b7 captured 11/25/2026, 11:55:13 PM\nNASA is about to launch a space telescope that could change how we see the universe - NPR\n\u00b7 news.google.com \u00b7 captured 11/25/2026, 11:55:13 PM\nThe Nancy Grace Roman Space Telescope has launched - The Planetary Society\n\u00b7 news.google.com \u00b7 captured 11/25/2026, 11:55:13 PM\nNASA\u2019s powerful Roman Space Telescope is about to transform astronomy - ScienceDaily\n\u00b7 news.google.com \u00b7 captured 11/25/2026, 11:55:13 PM\nNASA's newly launched Roman Space Telescope will 'directly' image exoplanets. But what does that mean? - Space\n\u00b7 news.google.com \u00b7 captured 11/25/2026, 11:55:13 PM\nNASA\u2019s Hubble Views Ocean of Stars in Groundwork for Roman\n\u00b7 science.nasa.gov \u00b7 captured 11/26/2026, 7:42:56 PM\nWe've officially found 6,000 exoplanets, NASA says: 'We're entering the next great chapter of exploration' - Space\n\u00b7 news.google.com \u00b7 captured 11/25/2026, 11:55:13 PM\nNASA+ Content Coming to Big Screen at Greenbelt, Maryland Cinema\n\u00b7 nasa.gov \u00b7 captured 11/26/2026, 7:42:56 PM\nArtemis Programme: what you need to know about NASA\u2019s Moon missions - Royal Museums Greenwich\n\u00b7 news.google.com \u00b7 captured 11/25/2026, 11:59:13 PM\nArtemis II launch tore a hole in Earth's atmosphere, say scientists - BBC Sky at Night Magazine\n\u00b7 news.google.com \u00b7 captured 11/25/2026, 11:55:13 PM\nNASA just found a planet 'hiding' in TESS spacecraft data, all thanks to Einstein - Space\n\u00b7 news.google.com \u00b7 captured 11/26/2026, 7:02:05 PM\n100 new alien worlds: Scientists find hidden haul in data from NASA exoplanet-hunting spacecraft - Space\n\u00b7 news.google.com \u00b7 captured 11/25/2026, 11:55:13 PM\nNASA exoplanet-hunting spacecraft TESS reveals its most complete look at the night sky yet - Space\n\u00b7 news.google.com \u00b7 captured 11/25/2026, 11:55:13 PM\nScientists have found a weird 'inside out' planetary system. Here's what it looks like - Space\n\u00b7 news.google.com \u00b7 captured 11/26/2026, 1:00:48 PM\nAstronomers may have discovered the 1st moon outside of our solar system \u2014 or is it something weirder? - Space\n\u00b7 news.google.com \u00b7 captured 11/25/2026, 11:59:13 PM\n'Found you!' Astronomers spot faintest exoplanet ever seen from Earth after a decade of hide-and-seek - Space\n\u00b7 news.google.com \u00b7 captured 11/25/2026, 11:59:13 PM\nAstronomers discover a potentially habitable planet just 25 light-years away. 'This one is exciting' - Space\n\u00b7 news.google.com \u00b7 captured 11/25/2026, 11:59:13 PM\nA distant exoplanet mysteriously vanished from sight. Astronomers just discovered why - Space\n\u00b7 news.google.com \u00b7 captured 11/25/2026, 11:59:13 PM\nAstronomers discover the most distant and ancient supermassive black hole-powered quasar in the universe - Space\n\u00b7 news.google.com \u00b7 captured 11/25/2026, 11:59:13 PM\nJames Webb Space Telescope finds most distant galaxy ever detected: 'It looks nothing like what we predicted' - Space\n\u00b7 news.google.com \u00b7 captured 11/25/2026, 11:59:13 PM\nThe James Webb Space Telescope just found the oldest supernova ever seen - Space\n\u00b7 news.google.com \u00b7 captured 11/25/2026, 11:55:13 PM\n'At the edge of what we thought possible': Astronomers find extremely rare star from ancient universe - Space\n\u00b7 news.google.com \u00b7 captured 11/25/2026, 11:55:13 PM\nAstronomers watch 1st black hole ever imaged launch a 3,000\u2011light\u2011year\u2011long cosmic jet from its glowing 'shadow' - Space\n\u00b7 news.google.com \u00b7 captured 11/25/2026, 11:55:13 PM\nAstronomers just discovered a rare triple star system 28 light-years away, and they have \u2018no clean explanation for how it got here\u2019 - Space\n\u00b7 news.google.com \u00b7 captured 11/25/2026, 11:59:13 PM\nAstronomers discover landslides on Pluto large enough to bury entire cities on Earth - Space\n\u00b7 news.google.com \u00b7 captured 11/25/2026, 11:55:13 PM\nAstronomers found a mysterious object beyond Neptune, and it could be a new dwarf planet - Space\n\u00b7 news.google.com \u00b7 captured 11/25/2026, 11:55:13 PM\n1st three-headed asteroid found in our solar system \u2014 and it has a little moon - Space\n\u00b7 news.google.com \u00b7 captured 11/25/2026, 11:55:13 PM\nAstronomers just named an asteroid after 'Weird Al' Yankovic - Space\n\u00b7 news.google.com \u00b7 captured 11/25/2026, 11:59:13 PM\nGreen light for Starmind: SpaceX gets approval to deploy 1 million AI satellites - Space\n\u00b7 news.google.com \u00b7 captured 11/27/2026, 1:02:26 PM\nSatellite megaconstellations will threaten space-based astronomy - Nature\n\u00b7 news.google.com \u00b7 captured 11/25/2026, 11:59:13 PM\nStarlink satellites: Facts, tracking and impact on astronomy - Space\n\u00b7 news.google.com \u00b7 captured 11/25/2026, 11:55:13 PM\nNASA Eyes Crop Candidates for Future Menus\n\u00b7 science.nasa.gov \u00b7 captured 11/26/2026, 7:42:56 PM\nChildhood, Career Come Full Circle for Budget Analyst at NASA Goddard\n\u00b7 nasa.gov \u00b7 captured 11/26/2026, 7:42:56 PM\nNASA Enhances Supplier Program, Announces Mentor-Prot\u00e9g\u00e9 Agreement\n\u00b7 nasa.gov \u00b7 captured 11/26/2026, 7:42:56 PM\nChina's Chang'e 7 moon probe will launch this weekend on the most ambitious lunar mission in history - Space\n\u00b7 news.google.com \u00b7 captured 11/25/2026, 11:55:13 PM\nChina on track to launch Mars sample-return mission in 2028: 'If accurate, this represents a Sputnik moment' - Space\n\u00b7 news.google.com \u00b7 captured 11/25/2026, 11:55:13 PM\nBALLS on the moon: China set to launch Africa's 1st lunar science mission in 2029 - Space\n\u00b7 news.google.com \u00b7 captured 11/25/2026, 11:55:13 PM\nScientists find a hidden route to the moon that saves fuel - Space\n\u00b7 news.google.com \u00b7 captured 11/25/2026, 11:55:13 PM\nNewly selected NASA mission will hunt for caves on the Moon - Astronomy Magazine\n\u00b7 news.google.com \u00b7 captured 11/25/2026, 11:55:13 PM\nNASA\u2019s Swift Mission Ends, Leaves Behind Scientific Bonanza - NASA Science (.gov)\n\u00b7 news.google.com \u00b7 captured 11/27/2026, 1:02:26 PM\nNASA launches Swift Boost mission to rescue space telescope - Astronomy Magazine\n\u00b7 news.google.com \u00b7 captured 11/25/2026, 11:55:13 PM\nDid NASA's Perseverance rover actually find evidence of life on Mars? We need to haul its samples home to find out, scientists say - Space\n\u00b7 news.google.com \u00b7 captured 11/25/2026, 11:55:13 PM\n\nThis answer was written from an earlier collection of this Magnet, not the one shown here. Nothing collected since has been written into it: ask again from the collection shown when you want an answer that has read it.\n\nHow this answer was made \u25be\n12 configured sources. Collect when you are ready.\nAnswer again from this collection\nAsk an agent for a briefing\nReview sources\nIn the records\u2019 own words\nAll 89 collected items \u2192\nHow We Find and Characterize - NASA Science (.gov)\nnews.google.com\n\u2197\nGreen light for Starmind: SpaceX gets approval to deploy 1 million AI satellites - Space\nnews.google.com\n\u2197\nNASA\u2019s Swift Mission Ends, Leaves Behind Scientific Bonanza - NASA Science (.gov)\nnews.google.com\n\u2197\nNASA just found a planet 'hiding' in TESS spacecraft data, all thanks to Einstein - Space\nnews.google.com\n\u2197\nWhat it holds, by date\nPublished\tWhat it is\tPublisher\n2026-11-26\tAPOD: 2026 November 26 \u2013 Eye in the Sky: The Milky Way over Len\u00e7\u00f3is\t\u2014\n2026-11-26\tSeeking Refuge on Resolution Island\t\u2014\n2026-11-25\tAPOD: 2026 November 25 \u2013 SPHEREx Seeing Through Dust\t\u2014\n2026-11-25\tAstronomers discover the most distant and ancient supermassive black hole-power\u2026\tSpace\n2026-11-25\tChildhood, Career Come Full Circle for Budget Analyst at NASA Goddard\t\u2014\n2026-11-25\tEye of the Sahara\t\u2014\n2026-11-25\tGeorgia\u2019s Pecan Belt\t\u2014\n2026-11-25\tGreen light for Starmind: SpaceX gets approval to deploy 1 million AI satellite\u2026\tSpace\n2026-11-25\tNASA Enhances Supplier Program, Announces Mentor-Prot\u00e9g\u00e9 Agreement\t\u2014\n2026-11-25\tNASA Eyes Crop Candidates for Future Menus\t\u2014\n\nPublished dates and publishers as the records themselves recorded them \u2014 not when this Magnet collected them.\n\nQuestions to explore\nWhat do the collected records say about Astronomy Magazine?\n\u2197\nWhat do the collected records say about NASA Science?\n\u2197\nWhat is in the material collected from each source?\n\u2197\nWhere do the collected sources disagree with each other?\n\u2197\nWhat is missing from this collection that I would need?\n\u2197\nWhat changed \u25be\n\nThis answer was written from an earlier collection of this Magnet, not the one shown here. Nothing collected since has been written into it: ask again from the collection shown when you want an answer that has read it.\n\nNo comparison with an earlier collection. Nothing here claims anything changed.\n\nCompare with the previous collection\nPast questions \u25be\nLimits and dates \u25be",
+  "tab_perspectives": "Space missions and astronomy \u2014 what launched, what was found\n\ud83d\udc41\nSources\n\u2922\n\u2699\n\u00d7\nSummary\nCollection 89\nPerspectives\nConversation\nWhat is the state of what this Magnet has gathered? Write the answer as a research briefing: the meaningful themes running through the collected records, the noteworthy discoveries and developments they report, what those imply, and the interesting avenues they leave worth exploring. Ground every statement in the attached collected records and cite the exact ones each statement is written from. Counts and collection statistics are secondary; put them last or leave them out.\nBuilding your overview\u2026\nEarlier answers (8)\nAbout this answer \u25be\nOrdinary discussion\nSend \u2191\nPast questions\nAll \u2192\nHas anything new been discovered?\n5 recorded changes\nWhat are missions slated for the next 5 years?\n21 recorded changes\nWhat has the collection found about upcoming spac\u2026\n41 recorded changes\nWhat is the state of what this Magnet has gathered? Write the answer as a research briefing: the meaningful themes running through the collected records, the noteworthy discoveries and developments they report, what those imply, and the interesting avenues they leave worth exploring. Ground every statement in the attached collected records and cite the exact ones each statement is written from. Counts and collection statistics are secondary; put them last or leave them out.\nCurrent discussion \u00b7 79 recorded changes\n\uff0b Ask something new\nAsking keeps an answer written from your collected records; discussing it is ordinary conversation.",
+  "tab_conversation": "Space missions and astronomy \u2014 what launched, what was found\n\ud83d\udc41\nSources\n\u2922\n\u2699\n\u00d7\nSummary\nCollection 89\nPerspectives\nConversation\nCONVERSATION\nSpace missions and astronomy \u2014 what launched, what was found (Magnet) 175 posts \u00b7 1 request still to be answered\nCURRENT MODE\nOrdinary discussion\n\nReading this Conversation\u2026\n\nAbout What this Magnet has gathered question\nRemove\n\nOrdinary discussion",
+  "sources_panel_text": "Sources \u2014 Space missions and astronomy \u2014 what launched, what was found\nLast collected today, 1:09 PM\nADD A SOURCE\nConversations\nHeld files\nWeb pages\nRSS / Atom feeds\nWeb search\nEXISTING SOURCES (12)\nWeb search \u00b7 Space missions and astronomy \u2014 what launched, what was found\nEverything in this collection\n\ud83d\uddd1\nRSS / Atom feeds \u00b7 NASA published news and discoveries from https://www.nasa.gov/news-release/feed/\nOne held item of this collection\n\ud83d\uddd1\nRSS / Atom feeds \u00b7 NASA published news and discoveries from https://www.nasa.gov/news-release/feed/\nOne held item of this collection\n\ud83d\uddd1\nRSS / Atom feeds \u00b7 NASA published news and discoveries from https://www.nasa.gov/news-release/feed/\nOne held item of this collection\n\ud83d\uddd1\nRSS / Atom feeds \u00b7 NASA published news and discoveries from https://www.nasa.gov/news-release/feed/\nOne held item of this collection\n\ud83d\uddd1\nRSS / Atom feeds \u00b7 NASA published news and discoveries from https://www.nasa.gov/news-release/feed/\nOne held item of this collection\n\ud83d\uddd1\nRSS / Atom feeds \u00b7 NASA published news and discoveries from https://www.nasa.gov/news-release/feed/\nOne held item of this collection\n\ud83d\uddd1\nRSS / Atom feeds \u00b7 NASA published news and discoveries from https://www.nasa.gov/news-release/feed/\nOne held item of this collection\n\ud83d\uddd1\nRSS / Atom feeds \u00b7 NASA published news and discoveries from https://www.nasa.gov/news-release/feed/\nOne held item of this collection\n\ud83d\uddd1\nRSS / Atom feeds \u00b7 NASA published news and discoveries from https://www.nasa.gov/news-release/feed/\nOne held item of this collection\n\ud83d\uddd1\nRSS / Atom feeds \u00b7 NASA published news and discoveries from https://www.nasa.gov/news-release/feed/\nOne held item of this collection\n\ud83d\uddd1\nUGreen\nEverything in this collection\n\ud83d\uddd1\nWhat to collect\nPosts, files and images\nChange\nCollect manually\nLast collected today, 1:09 PM\nCollect now",
+  "sources_panel_buttons": [
+    "Conversations",
+    "Held files",
+    "Web pages",
+    "RSS / Atom feeds",
+    "Web search",
+    "\ud83d\uddd1",
+    "\ud83d\uddd1",
+    "\ud83d\uddd1",
+    "\ud83d\uddd1",
+    "\ud83d\uddd1",
+    "\ud83d\uddd1",
+    "\ud83d\uddd1",
+    "\ud83d\uddd1",
+    "\ud83d\uddd1",
+    "\ud83d\uddd1",
+    "\ud83d\uddd1",
+    "\ud83d\uddd1",
+    "Change",
+    "Collect now"
+  ],
+  "card_buttons": [
+    {
+      "text": "\ud83d\udc41 Sources",
+      "aria": "Sources",
+      "title": null
+    },
+    {
+      "text": "\u2922",
+      "aria": "Use a smaller panel",
+      "title": "Smaller panel"
+    },
+    {
+      "text": "\u2699",
+      "aria": "Magnet settings",
+      "title": "Settings"
+    },
+    {
+      "text": "\u00d7",
+      "aria": "Close Magnet",
+      "title": "Close Magnet"
+    },
+    {
+      "text": "\u00d7",
+      "aria": "Close Sources",
+      "title": "Close Sources"
+    },
+    {
+      "text": "Conversations",
+      "aria": null,
+      "title": null
+    },
+    {
+      "text": "Held files",
+      "aria": null,
+      "title": null
+    },
+    {
+      "text": "Web pages",
+      "aria": null,
+      "title": null
+    },
+    {
+      "text": "RSS / Atom feeds",
+      "aria": null,
+      "title": null
+    },
+    {
+      "text": "Web search",
+      "aria": null,
+      "title": null
+    },
+    {
+      "text": "\ud83d\uddd1",
+      "aria": "Remove Web search \u00b7 Space missions and astronomy \u2014 what launched, what was found",
+      "title": "Remove Web search \u00b7 Space missions and astronomy \u2014 what launched, what was found"
+    },
+    {
+      "text": "\ud83d\uddd1",
+      "aria": "Remove RSS / Atom feeds \u00b7 NASA published news and discoveries from https://www.nasa.gov/news-release/feed/",
+      "title": "Remove RSS / Atom feeds \u00b7 NASA published news and discoveries from https://www.nasa.gov/news-release/feed/"
+    },
+    {
+      "text": "\ud83d\uddd1",
+      "aria": "Remove RSS / Atom feeds \u00b7 NASA published news and discoveries from https://www.nasa.gov/news-release/feed/",
+      "title": "Remove RSS / Atom feeds \u00b7 NASA published news and discoveries from https://www.nasa.gov/news-release/feed/"
+    },
+    {
+      "text": "\ud83d\uddd1",
+      "aria": "Remove RSS / Atom feeds \u00b7 NASA published news and discoveries from https://www.nasa.gov/news-release/feed/",
+      "title": "Remove RSS / Atom feeds \u00b7 NASA published news and discoveries from https://www.nasa.gov/news-release/feed/"
+    },
+    {
+      "text": "\ud83d\uddd1",
+      "aria": "Remove RSS / Atom feeds \u00b7 NASA published news and discoveries from https://www.nasa.gov/news-release/feed/",
+      "title": "Remove RSS / Atom feeds \u00b7 NASA published news and discoveries from https://www.nasa.gov/news-release/feed/"
+    },
+    {
+      "text": "\ud83d\uddd1",
+      "aria": "Remove RSS / Atom feeds \u00b7 NASA published news and discoveries from https://www.nasa.gov/news-release/feed/",
+      "title": "Remove RSS / Atom feeds \u00b7 NASA published news and discoveries from https://www.nasa.gov/news-release/feed/"
+    },
+    {
+      "text": "\ud83d\uddd1",
+      "aria": "Remove RSS / Atom feeds \u00b7 NASA published news and discoveries from https://www.nasa.gov/news-release/feed/",
+      "title": "Remove RSS / Atom feeds \u00b7 NASA published news and discoveries from https://www.nasa.gov/news-release/feed/"
+    },
+    {
+      "text": "\ud83d\uddd1",
+      "aria": "Remove RSS / Atom feeds \u00b7 NASA published news and discoveries from https://www.nasa.gov/news-release/feed/",
+      "title": "Remove RSS / Atom feeds \u00b7 NASA published news and discoveries from https://www.nasa.gov/news-release/feed/"
+    },
+    {
+      "text": "\ud83d\uddd1",
+      "aria": "Remove RSS / Atom feeds \u00b7 NASA published news and discoveries from https://www.nasa.gov/news-release/feed/",
+      "title": "Remove RSS / Atom feeds \u00b7 NASA published news and discoveries from https://www.nasa.gov/news-release/feed/"
+    },
+    {
+      "text": "\ud83d\uddd1",
+      "aria": "Remove RSS / Atom feeds \u00b7 NASA published news and discoveries from https://www.nasa.gov/news-release/feed/",
+      "title": "Remove RSS / Atom feeds \u00b7 NASA published news and discoveries from https://www.nasa.gov/news-release/feed/"
+    },
+    {
+      "text": "\ud83d\uddd1",
+      "aria": "Remove RSS / Atom feeds \u00b7 NASA published news and discoveries from https://www.nasa.gov/news-release/feed/",
+      "title": "Remove RSS / Atom feeds \u00b7 NASA published news and discoveries from https://www.nasa.gov/news-release/feed/"
+    },
+    {
+      "text": "\ud83d\uddd1",
+      "aria": "Remove UGreen",
+      "title": "Remove UGreen"
+    },
+    {
+      "text": "Change",
+      "aria": null,
+      "title": null
+    },
+    {
+      "text": "Collect now",
+      "aria": null,
+      "title": null
+    },
+    {
+      "text": "View collected information",
+      "aria": null,
+      "title": null
+    },
+    {
+      "text": "",
+      "aria": "Status: Objective met. @Caretaker: met. Show who was addressed and where each stands.",
+      "title": "Objective met \u00b7 @Caretaker: met"
+    },
+    {
+      "text": "brian",
+      "aria": null,
+      "title": "Show only @brian's posts"
+    },
+    {
+      "text": "#6",
+      "aria": "Read the whole thread of #6",
+      "title": "Read the whole thread"
+    },
+    {
+      "text": "1 reply",
+      "aria": null,
+      "title": "Read the whole thread"
+    },
+    {
+      "text": "Reply",
+      "aria": null,
+      "title": "Reply to this post"
+    },
+    {
+      "text": "",
+      "aria": "Bookmark (design candidate, not functional)",
+      "title": "Bookmark: a design candidate only; it does nothing yet"
+    },
+    {
+      "text": "",
+      "aria": "Copy link",
+      "title": "Copy link to this post"
+    },
+    {
+      "text": "",
+      "aria": "More actions",
+      "title": "More"
+    },
+    {
+      "text": "1 reply \u25be",
+      "aria": null,
+      "title": null
+    },
+    {
+      "text": "Read the thread",
+      "aria": null,
+      "title": null
+    },
+    {
+      "text": "",
+      "aria": "Status: Objective met. @Caretaker: met. Show who was addressed and where each stands.",
+      "title": "Objective met \u00b7 @Caretaker: met"
+    },
+    {
+      "text": "brian",
+      "aria": null,
+      "title": "Show only @brian's posts"
+    },
+    {
+      "text": "#68",
+      "aria": "Read the whole thread of #68",
+      "title": "Read the whole thread"
+    },
+    {
+      "text": "1 reply",
+      "aria": null,
+      "title": "Read the whole thread"
+    },
+    {
+      "text": "Reply",
+      "aria": null,
+      "title": "Reply to this post"
+    },
+    {
+      "text": "",
+      "aria": "Bookmark (design candidate, not functional)",
+      "title": "Bookmark: a design candidate only; it does nothing yet"
+    },
+    {
+      "text": "",
+      "aria": "Copy link",
+      "title": "Copy link to this post"
+    },
+    {
+      "text": "",
+      "aria": "More actions",
+      "title": "More"
+    },
+    {
+      "text": "1 reply \u25be",
+      "aria": null,
+      "title": null
+    },
+    {
+      "text": "Read the thread",
+      "aria": null,
+      "title": null
+    },
+    {
+      "text": "Remove",
+      "aria": "Remove What this Magnet has gathered from this message",
+      "title": null
+    }
+  ],
+  "url": "http://127.0.0.1:8780/quiet2?c=ent-0db5ea9a3307"
+}

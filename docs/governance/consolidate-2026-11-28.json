@@ -19,7 +19,7 @@
   {
    "key": "git",
    "title": "Git belongs to the work",
-   "text": "Git belongs to the work. Source changes happen in the workstream's development checkout under C:\\Work\\Mentis-workspace\\<environment>\\<work>, never in the checkout a server runs from or in the main clone. Reuse a suitable checkout before creating one, and never delete unfinished work. Disposable checkouts, branches and release folders are reclaimed by the release tool after each deploy or promotion (tools/reclaim.py), only when clean and fully integrated; nobody needs to remember to remove them.",
+   "text": "Git belongs to the work. Source changes happen in the workstream's development checkout under C:\\Work\\Mentis-workspace\\<environment>\\<work>, never in the checkout a server runs from or in the main clone. Reuse a suitable checkout before creating one, and push what should be kept. Temporary development resources inactive for more than seven days -- checkouts, branches, Brain copies, previews, build output, screenshots, reports and logs -- are removed mechanically with their registrations, whatever they hold; do not treat an old one you find as current information.",
    "replaces": "ent-fd9f4a0ea230"
   }
  ],

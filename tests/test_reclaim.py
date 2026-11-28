@@ -407,3 +407,40 @@ def test_a_new_branch_has_the_grace_period(world):
     got = [b for b in rc.classify_branches(rc.Context([repo], [wt], grace_days=2, procs=[]),
                                             rc.Repo(repo, rc.DEFAULT_INTEGRATED)) if b["facts"]["branch"] == "fresh"]
     assert got and got[0]["class"] == "keep"
+
+
+def test_past_the_retention_limit_a_worktree_goes_whatever_it_holds(world):
+    """Owner, 2026-11-28: uncommitted or unpushed work in an inactive worktree is no reason to keep it."""
+    repo, wt, add, ctx, log = world
+    p = add("abandoned", commit="unpushed")
+    (p / "a.txt").write_text("uncommitted")
+    old = time.time() - 10 * 86400
+    for dirpath, dirs, files in os.walk(p, topdown=False):
+        for f in files + dirs:
+            os.utime(os.path.join(dirpath, f), (old, old))
+    os.utime(p, (old, old))
+    c = rc.Context([repo], [wt], grace_days=0, procs=[], max_idle_days=7)
+    it = one(c, p)
+    assert it["class"] == "reclaimable" and it["facts"].get("expired")
+    assert one(ctx(), p)["class"] == "keep"                  # without the limit: kept, as before
+    out = io.StringIO()
+    assert rc.cmd_reclaim(c, [str(p)], True, log, out) == 0, out.getvalue()
+    assert not p.exists()
+    assert "abandoned" not in git(repo, "worktree", "list")
+    assert "abandoned" not in git(repo, "branch", "--list", "abandoned")
+
+
+def test_the_sweep_waits_for_a_switch_and_for_another_sweep(world, monkeypatch, tmp_path):
+    repo, wt, add, ctx, log = world
+    import prune_generated as pg
+    lock = tmp_path / "switch.lock"
+    lock.write_text("{}")
+    monkeypatch.setattr(pg, "SWITCH_LOCKS", (str(lock),))
+    monkeypatch.setattr(rc, "DEFAULT_LOG", str(tmp_path / "reclaim-log.jsonl"))
+    merged = add("merged-during-switch", commit="done", push_to="main")
+    got = rc.cmd_sweep(ctx(), True, log, io.StringIO())
+    assert got.get("skipped") and merged.exists()
+    lock.unlink()
+    (tmp_path / "sweep.lock").write_text(str(os.getpid()))          # this process: alive
+    got = rc.cmd_sweep(ctx(), True, log, io.StringIO())
+    assert got.get("skipped") == "another sweep" and merged.exists()

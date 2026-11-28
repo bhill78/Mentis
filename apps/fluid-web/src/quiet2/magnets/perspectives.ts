@@ -70,10 +70,29 @@ export function grounding(p: AnswerProvenance | null): Grounding {
 /** THE STANDING PERSPECTIVE: one question every Magnet keeps, whose answer is
  *  the evolving summary. It is created with its deterministic key, so it is
  *  created exactly once however often this is called. */
-export const STANDING_QUESTION = 'What is the state of what this Magnet has gathered?'
+/** A1 (`mentis/magnet/perspectives.py::STANDING_QUESTION`) rewrote this: the
+ *  standing question asks what the Magnet IS ABOUT and WHERE ITS WORK LEFT OFF,
+ *  not merely what sits in its latest collection, because that is what the
+ *  frozen summary context can now answer (owner `ent-1d2a3d8de77b` §2: "I
+ *  should be able to know what the magnet is about and where it last ended").
+ *  The two must agree character for character: this client compares the
+ *  composer's held words against it before it carries a frozen ask over. */
+export const STANDING_QUESTION = 'What is this Magnet about, what has it learned, and where did its work leave off?'
 export const STANDING_NAME = 'What this Magnet has gathered'
 export const standingOp = (magnet: string) => `magnet-standing:${magnet}`
 export const standingAnswerOp = (magnet: string, batch: string) => `magnet-standing-answer:${magnet}:${batch}`
+/** THE KEY OF AN EXPLICIT REGENERATION, which is a DIFFERENT ACT from the one
+ *  write a newly observed collection earns.
+ *
+ *  `standingAnswerOp` is keyed by the collection alone, so a second press over
+ *  the same collection replays the first answer and records nothing -- exactly
+ *  right for "one answer per collection", and exactly wrong for the owner
+ *  asking for a poor summary to be written again from unchanged sources (A1's
+ *  hand-back: "use a new per-action op for explicit regeneration instead of the
+ *  old batch-only key"). Each press carries its own key, so each press is one
+ *  recorded act and a retry of that same press is still a replay of it. */
+export const standingRegenerateOp = (magnet: string, batch: string) =>
+  `magnet-standing-regenerate:${magnet}:${batch}:${crypto.randomUUID()}`
 /** What the answer says about itself, so no reader has to guess who wrote it.
  *  The server records the same sentence on every answer package it writes
  *  (`perspectives_work.WRITTEN_BY_MENTIS`); this is the fallback for an answer
@@ -121,6 +140,98 @@ export function answerHistory(events: InquiryEvent[]): AnswerHistory {
 /** The words an answer event stands for, exactly as recorded. */
 export const answerText = (e?: InquiryEvent | null): string =>
   typeof e?.data?.text === 'string' ? e.data.text : ''
+
+/* ---------------------------------------------------------------------------
+   WHAT A SUMMARY ANSWER SAYS ABOUT ITSELF (A1, commit 5421e217).
+
+   Both paths that record the standing summary now write three explicit fields
+   beside the legacy `text`/`lines`/`parts` contract
+   (`perspectives_work._presentation`): a subject-specific `title`, an
+   informative `excerpt`, and the whole `account` the two were read out of.
+   They are read here rather than recovered by parsing the answer's characters
+   on the surface -- the surface still does that for an answer recorded before
+   A1, which carries none of them.
+
+   The agent path is the one this matters most for: `finalize` records `title`,
+   `excerpt` and `account` on the event but NOT `text`, so the headline is
+   readable the moment the event is, without first fetching and verifying the
+   frozen package. */
+export const answerTitle = (e?: InquiryEvent | null): string =>
+  typeof e?.data?.title === 'string' ? e.data.title.trim() : ''
+export const answerExcerpt = (e?: InquiryEvent | null): string =>
+  typeof e?.data?.excerpt === 'string' ? e.data.excerpt.trim() : ''
+export const answerAccount = (e?: InquiryEvent | null): string =>
+  typeof e?.data?.account === 'string' ? e.data.account : ''
+
+/* ---------------------------------------------------------------------------
+   WHETHER THE SUMMARY STANDING NOW STILL ANSWERS THIS MAGNET AS IT IS.
+
+   A1 publishes this beside the standing Perspective's detail and history
+   (`mentis/magnet/perspectives.py::summary_freshness`). It is about the
+   summary's INPUTS -- the definition, the retained collection, the kept
+   question's wording, this Magnet's own Conversation and its other
+   Perspectives' answers -- and never a claim that the words themselves are
+   right or wrong.
+
+   `missing` is no summary at all; `unknown` is a summary recorded before the
+   context was frozen, which is reported as unknown rather than quietly as
+   current; `stale` names which inputs moved. Nothing here derives any of it:
+   the four states and the reason keys are the server's own. */
+export type SummaryStatus = 'current' | 'stale' | 'unknown' | 'missing'
+export interface SummaryFreshness { status: SummaryStatus; reasons: string[]; current: Record<string, any> | null }
+const SUMMARY_STATUSES: SummaryStatus[] = ['current', 'stale', 'unknown', 'missing']
+/** The freshness a read carries, or null where it carried none (a build before
+ *  A1, or a Perspective that is not the standing one). Null is never read as
+ *  `current`: the surface says it does not know. */
+export function freshnessOf(value: unknown): SummaryFreshness | null {
+  const v = value && typeof value === 'object' ? value as Record<string, any> : null
+  if (!v || !SUMMARY_STATUSES.includes(v.status)) return null
+  return { status: v.status, current: v.current && typeof v.current === 'object' ? v.current : null,
+    reasons: (Array.isArray(v.reasons) ? v.reasons : []).filter((r: unknown): r is string => typeof r === 'string' && !!r) }
+}
+
+/** WHICH INPUT MOVED, in the owner's words rather than the record's field
+ *  names. A reason this build does not recognise is still shown -- as its own
+ *  recorded word -- because silence would understate what changed. */
+export const FRESHNESS_REASONS: Record<string, string> = {
+  batch: 'new source data has been collected',
+  definition: 'this Magnet’s own definition has changed',
+  conversation: 'this Magnet’s Conversation has moved',
+  conversation_through: 'this Magnet’s Conversation has new or edited posts',
+  conversation_total: 'posts have been added to or removed from this Magnet’s Conversation',
+  question: 'the kept question has been reworded',
+  perspectives_through: 'its other questions have been asked, answered or challenged since',
+  answer_states: 'another Perspective’s recorded answer has changed',
+  version: 'the summary was written against an earlier context version',
+  'no-summary': 'no summary has been written yet',
+  'legacy-context-not-recorded': 'it was written before this Magnet froze what it was written from',
+  'context-unreadable': 'what the summary would be written from could not be read',
+}
+export const FRESHNESS_CURRENT = 'Up to date with what this Magnet holds'
+export const FRESHNESS_STALE = 'Out of date'
+export const FRESHNESS_UNKNOWN = 'Whether this summary is up to date is not recorded'
+export const FRESHNESS_MISSING = 'No summary has been written for this Magnet yet'
+/** Said where the record published no freshness at all. */
+export const FRESHNESS_UNREAD = 'Whether this summary is up to date has not been read'
+
+/** The one quiet line the surface prints about freshness. Never a promise: a
+ *  status this build cannot read says so instead of claiming currency. */
+export function freshnessWords(f: SummaryFreshness | null | undefined): string {
+  if (!f) return FRESHNESS_UNREAD
+  const named = f.reasons.map((r) => FRESHNESS_REASONS[r] ?? r).filter(Boolean)
+  if (f.status === 'current') return FRESHNESS_CURRENT
+  if (f.status === 'missing') return FRESHNESS_MISSING
+  if (f.status === 'unknown')
+    return named.length ? `${FRESHNESS_UNKNOWN}: ${named.join('; ')}.` : `${FRESHNESS_UNKNOWN}.`
+  return named.length ? `${FRESHNESS_STALE} — ${named.join('; ')}.`
+    : `${FRESHNESS_STALE} — this Magnet has changed since the summary was written.`
+}
+/** Whether the surface may offer "regenerate" as something that would change
+ *  anything. A summary the record calls current is still regenerable -- the
+ *  owner may simply think it poor (owner `ent-1d2a3d8de77b` §2) -- so this
+ *  only decides how the press is DESCRIBED, never whether it is offered. */
+export const summaryIsStale = (f: SummaryFreshness | null | undefined): boolean =>
+  !!f && (f.status === 'stale' || f.status === 'missing')
 
 /** An answer's own statements, in the order it recorded them. An answer is
  *  written as one statement per line, each naming the records it was written
@@ -217,7 +328,11 @@ export interface InquirySnapshot { pending?: PendingAction; viewedDetail?: Persp
    *  as its lead and the difference from the previous one as what changed. */
   summary?: StandingSummary | null
 }
-export interface StandingSummary { perspective: string; current: InquiryEvent | null; superseded: InquiryEvent[]; batch: string | null }
+export interface StandingSummary { perspective: string; current: InquiryEvent | null; superseded: InquiryEvent[]; batch: string | null
+  /** What the record says about whether the answer standing now still answers
+   *  this Magnet as it is (A1). Optional, and `null` rather than absent when a
+   *  read returned none, so the surface can tell "not read" from "current". */
+  freshness?: SummaryFreshness | null }
 const stores = new WeakMap<MagnetResource, PerspectiveStore>()
 const uuid = (kind: string) => `perspective-${kind}-${crypto.randomUUID()}`
 
@@ -590,14 +705,20 @@ export class PerspectiveStore {
     const topic = this.state.standing
     if (!topic) { this.update({ summary: null }); return null }
     const seen: InquiryEvent[] = []
+    /* The record publishes the standing question's freshness on every page of
+       its history, computed when that page was read. The FIRST page is the one
+       taken: it is the read whose moment the surface is about to describe, and
+       a later page's recomputation would quietly move the statement under it. */
+    let freshness: SummaryFreshness | null = null, first = true
     await walkPages(async (cursor) => {
       const v = await this.get(`/${topic}/history?` + new URLSearchParams({ limit: '100', ...(cursor ? { cursor } : {}) }))
       if (v.perspective !== topic) throw new Error('History answered for another Perspective.')
+      if (first) { freshness = freshnessOf(v.freshness); first = false }
       if (Array.isArray(v.events)) seen.push(...v.events)
       return v.next ?? null
     })
     const { current, superseded } = answerHistory(seen)
-    const summary: StandingSummary = { perspective: topic, current, superseded,
+    const summary: StandingSummary = { perspective: topic, current, superseded, freshness,
       batch: typeof current?.data?.basis?.batch === 'string' ? current.data.basis.batch : null }
     this.update({ summary })
     return summary
@@ -611,10 +732,22 @@ export class PerspectiveStore {
    *  history. The server decides whether there is anything new to answer --
    *  Part E's own `new_since` count, read there and not trusted from here --
    *  and refuses `nothing-new` rather than recording a second answer that says
-   *  the same thing. */
-  async summarise(batch: string): Promise<StandingSummary | null> {
+   *  the same thing.
+   *
+   *  EXPLICIT REGENERATION IS THE OTHER ACT (A1, `answer`'s `regenerate`
+   *  field). The refusal above is right for the automatic write and wrong for
+   *  the owner, who may ask for a poor summary to be written again from sources
+   *  that have not moved at all (`ent-1d2a3d8de77b` §2). `regenerate` tells the
+   *  server this was asked for, and the key is the press's own
+   *  (`standingRegenerateOp`) rather than the collection's, so the request is
+   *  not replayed as the earlier answer. Earlier answers are untouched either
+   *  way: the server appends. */
+  async summarise(batch: string, options?: { regenerate?: boolean; op?: string }): Promise<StandingSummary | null> {
     const topic = await this.ensureStanding()
-    await this.write(`/${topic}/answer`, {}, standingAnswerOp(this.resource.saved.id, batch))
+    const again = options?.regenerate === true
+    await this.write(`/${topic}/answer`, again ? { regenerate: true } : {},
+      options?.op ?? (again ? standingRegenerateOp(this.resource.saved.id, batch)
+                            : standingAnswerOp(this.resource.saved.id, batch)))
     return this.readSummary()
   }
 

@@ -22,8 +22,9 @@ DISCLOSURE = ("Selected evidence is recorded. This Magnet's answers are grounded
               "collection: a run carrying one of its exchanges reads that Magnet's recorded "
               "collection batches, the posts of its own Conversation and the references the owner "
               "selected, and every other Brain record or acquired source is refused at the door "
-              "(mentis.magnet.scope). A Perspective answer and an evolving summary are grounded in "
-              "the collected rows and nothing else; no authorization widens them. The owner may "
+              "(mentis.magnet.scope). A Perspective answer uses retained evidence; an evolving "
+              "summary also freezes this Magnet's definition, Conversation and Perspective "
+              "interpretations, with its cutoff and omissions; no authorization widens them. The owner may "
               "authorize one conversation exchange to reach a named outside source, and an answer "
               "that reached one says so in its provenance.")
 # THE OWNER'S CORRECTION ent-d85254fe5e1b IS NOW ENFORCED, which is the only
@@ -46,8 +47,28 @@ TEXT_MAX = 65536
 #: that is never retired, asking the one question a collection always answers,
 #: re-answered whenever a collection brings rows the last answer did not read.
 #: Its earlier answers become the superseded history the panel already renders.
-STANDING_QUESTION = "What is the state of what this Magnet has gathered?"
+STANDING_QUESTION = "What is this Magnet about, what has it learned, and where did its work leave off?"
 STANDING_NAME = "What this Magnet has gathered"
+
+
+def summary_freshness(st, mid):
+    """Freshness concerns inputs, not a claim that the answer is correct."""
+    from . import perspectives_evidence as E
+    topic = standing(st, mid)
+    last = _last(st, mid, topic, 'answered') if topic else None
+    before = ((last or {}).get('data') or {}).get('basis', {}).get('summary_context')
+    try:
+        current = E.summary_basis(st, mid)
+    except (OSError, ValueError, Refused):
+        return {"status": "unknown", "reasons": ["context-unreadable"], "current": None}
+    if not last:
+        status, reasons = 'missing', ['no-summary']
+    elif not isinstance(before, dict) or before.get('version') != E.SUMMARY_VERSION:
+        status, reasons = 'unknown', ['legacy-context-not-recorded']
+    else:
+        reasons = [key for key in current if before.get(key) != current[key]]
+        status = 'stale' if reasons else 'current'
+    return {"status": status, "reasons": reasons, "current": current}
 
 
 def refuse(code, words, **detail):
@@ -135,7 +156,9 @@ def state(st, mid, topic, *, detail=False):
     resumed = _last(st, mid, topic, "resumed")
     q = _last(st, mid, topic, "question")
     renamed = _last(st, mid, topic, "rename")
-    return {**({"current_question": {"text": q["data"]["text"],
+    return {**({"freshness": summary_freshness(st, mid)}
+               if detail and standing(st, mid) == topic else {}),
+            **({"current_question": {"text": q["data"]["text"],
                     "revision": q["snapshot"]["ref"]} if q else None} if detail else {}),
             "perspective": topic, "name": (renamed or created)["data"]["name"],
             "retired": bool(life and (not resumed or life["seq"] > resumed["seq"])),
@@ -258,6 +281,7 @@ def history(st, mid, topic, *, limit=20, cursor=None):
     after, through = _cursor(st, mid, topic, cursor)
     rows = _rows(st, mid, topic, after=after, through=through, limit=limit + 1)
     return {"magnet": mid, "perspective": topic, "events": rows[:limit],
+            **({"freshness": summary_freshness(st, mid)} if standing(st, mid) == topic else {}),
             "next": _next(st, mid, topic, rows[limit - 1], through) if len(rows) > limit else None,
             "through": through, "brain": brain_key(st.corpus), "disclosure": DISCLOSURE}
 
@@ -279,7 +303,7 @@ FIELDS = {
     # The grounded answer written from this Magnet's own collected rows. `text`
     # is an owner's new question, optional: without one the Perspective's
     # saved current question is re-answered over the rows that arrived since.
-    "answer": {"text", "reason"},
+    "answer": {"text", "reason", "regenerate"},
     "question": {"text", "reason"}, "challenge": {"text", "reason"},
     "retire": {"reason"}, "resume": {"reason"}, "branch": {"name", "question", "reason"},
     "prepare": {"question", "batches", "selections", "priors", "declared_context", "continuation"},

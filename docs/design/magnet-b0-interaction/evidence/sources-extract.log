@@ -1,0 +1,834 @@
+﻿== config.sources (12) ==
+{"kind": "file", "collection": "col-fea202869d76"}
+{"kind": "file", "collection": "col-3027c08e5b09", "path": "www-nasa-gov/0033172620276ee1"}
+{"kind": "file", "collection": "col-3027c08e5b09", "path": "www-nasa-gov/0b890baece2f68d2"}
+{"kind": "file", "collection": "col-3027c08e5b09", "path": "www-nasa-gov/31d51918dd2b44eb"}
+{"kind": "file", "collection": "col-3027c08e5b09", "path": "www-nasa-gov/50ec26238900a57f"}
+{"kind": "file", "collection": "col-3027c08e5b09", "path": "www-nasa-gov/540136650cbe4fce"}
+{"kind": "file", "collection": "col-3027c08e5b09", "path": "www-nasa-gov/5e9cb9003e1bacb3"}
+{"kind": "file", "collection": "col-3027c08e5b09", "path": "www-nasa-gov/91ad342092e20eab"}
+{"kind": "file", "collection": "col-3027c08e5b09", "path": "www-nasa-gov/c509944375f39967"}
+{"kind": "file", "collection": "col-3027c08e5b09", "path": "www-nasa-gov/ce035f775d0cf817"}
+{"kind": "file", "collection": "col-3027c08e5b09", "path": "www-nasa-gov/ec349123538b946a"}
+{"kind": "file", "collection": "col-a5c6d56e4f43"}
+
+== page.sources ==
+{
+  "key": "file:col-fea202869d76:",
+  "source": {
+    "collection": "col-fea202869d76",
+    "kind": "file"
+  },
+  "status": "ok",
+  "reason": null,
+  "summary": null,
+  "dates": {
+    "after": null,
+    "before": null
+  },
+  "results": 79,
+  "result_at_min": 1795668913.8510866,
+  "result_at_max": 1795802546.787928,
+  "first_result": {
+    "kind": "file",
+    "id": "adm-58c47ca5f0a7",
+    "version": "adm-58c47ca5f0a7",
+    "conversation": null,
+    "author": null,
+    "at": 1795802546.787928,
+    "via": "held-source",
+    "value": {
+      "ref": "adm-58c47ca5f0a7",
+      "digest": "8d80c2a839b31e02e99a5487e5d97940aecf62eeffb59967b1e756879d05e43c",
+      "collection": "col-fea202869d76",
+      "path": "space-missions-and-astronomy-what-launch/cc3ab16d0b5801a2",
+      "text": "How We Find and Characterize - NASA Science (.gov)\n\nhttps://news.google.com/rss/articles/CBMic0FVX3lxTE9HMUluRUVWR193WVdwQ3lCWmkxT2pmck5ReVFoWnVOaWI3dXVmcGhSdVdpbkwwM3dmY0hyUjFKbE16MGRPeEFkQWRaR0pXMFZGUHpBYVhHUGFIbkhoUnprUW1uQkJna1hsWW1yelByd1ByT3M?oc=5\n\nHow We Find and Characterize NASA Science (.gov)\n\n--\nPublished: 2024-04-22T22:43:40+00:00\nPublisher: NASA Science (.gov)\nSearch: 'Space missions and astronomy \u2014 what launched, what was found' through Google News search\nEntry id (guid): CBMic0FVX3lxTE9HMUluRUVWR193WVdwQ3lCWmkxT2pmck5ReVFoWnVOaWI3dXVmcGhSdVdpbkwwM3dmY0hyUjFKbE16MGRPeEFkQWRaR0pXMFZGUHpBYVhHUGFIbkhoUnprUW1uQkJna1hsWW1yelByd1ByT3M\n",
+      "offset": 0,
+      "end": 653,
+      "size": 653,
+      "acquired_at": 1795802546.787928,
+      "shortened": false,
+      "omitted_bytes":
+{
+  "key": "file:col-3027c08e5b09:www-nasa-gov/0033172620276ee1",
+  "source": {
+    "collection": "col-3027c08e5b09",
+    "kind": "file",
+    "path": "www-nasa-gov/0033172620276ee1"
+  },
+  "status": "ok",
+  "reason": null,
+  "summary": null,
+  "dates": {
+    "after": null,
+    "before": null
+  },
+  "results": 1,
+  "result_at_min": 1795740176.2974331,
+  "result_at_max": 1795740176.2974331,
+  "first_result": {
+    "kind": "file",
+    "id": "adm-4f1af7de147b",
+    "version": "adm-4f1af7de147b",
+    "conversation": null,
+    "author": null,
+    "at": 1795740176.2974331,
+    "via": "held-source",
+    "value": {
+      "ref": "adm-4f1af7de147b",
+      "digest": "96bf4a237d8ee06cbbe74a80c58c0eea439728fb51e1ac58bb49dad6067f682c",
+      "collection": "col-3027c08e5b09",
+      "path": "www-nasa-gov/0033172620276ee1",
+      "text": "NASA Enhances Supplier Program, Announces Mentor-Prot\u00e9g\u00e9 Agreement\n\nhttps://www.nasa.gov/organizations/osbp/nasa-enhances-supplier-program-announces-mentor-protege-agreement/\n\nNASA\u2019s Office of Small Business Programs (OSBP) hosted a ceremonial Mentor-Prot\u00e9g\u00e9 Agreement signing between The Boeing Company and GRACE Aerospace on Oct. 29, 2026, at the U.S. Space and Rocket Center in Huntsville, Alabama. Pictured in the front row, from left to right, are Pauline Sevigny, president and owner, GRACE Aerospace; Christian Diamond, Mentor-Prot\u00e9g\u00e9 Program manager, The Boeing Company; and Dwight Deneal, assistant administrator, OSBP. Pictured in the back row, from left to right, are Danielle Barnes, small business specialist, OSBP;
+{
+  "key": "file:col-3027c08e5b09:www-nasa-gov/0b890baece2f68d2",
+  "source": {
+    "collection": "col-3027c08e5b09",
+    "kind": "file",
+    "path": "www-nasa-gov/0b890baece2f68d2"
+  },
+  "status": "ok",
+  "reason": null,
+  "summary": null,
+  "dates": {
+    "after": null,
+    "before": null
+  },
+  "results": 1,
+  "result_at_min": 1795740176.2974331,
+  "result_at_max": 1795740176.2974331,
+  "first_result": {
+    "kind": "file",
+    "id": "adm-02eead2bf2bb",
+    "version": "adm-02eead2bf2bb",
+    "conversation": null,
+    "author": null,
+    "at": 1795740176.2974331,
+    "via": "held-source",
+    "value": {
+      "ref": "adm-02eead2bf2bb",
+      "digest": "f84b8f85df02c261609d6491b753057e7c2eec25c3f78ba0864b2d71441d091d",
+      "collection": "col-3027c08e5b09",
+      "path": "www-nasa-gov/0b890baece2f68d2",
+      "text": "APOD: 2026 November 26 \u2013 Eye in the Sky: The Milky Way over Len\u00e7\u00f3is\n\nhttps://science.nasa.gov/image-article/apod-2026-november-26-eye-in-the-sky-the-milky-way-over-lencois/\n\nScience\n\nAPOD\n\nAPOD: 2026 November 26 \u2013 Eye\u2026\n\nToday\u2019s APOD\n\nArchive\n\nSubmissions\n\nIndex\n\nSearch\n\nCalendar\n\nRSS\n\nEducation\n\nAbout\n\nDiscuss\n\nAPOD\n\nAstronomy Picture of the Day\n\nDiscover the cosmos! Each day a different image or photograph of our fascinating universe is featured, along with a brief explanation written by a professional astronomer.\n\nEye in the Sky: The Milky Way over Len\u00e7\u00f3is\n\nExplanation: Beauty is in the eye of the beholder. And there is much to behold in today\u2019s featured image. The Milky Wa
+{
+  "key": "file:col-3027c08e5b09:www-nasa-gov/31d51918dd2b44eb",
+  "source": {
+    "collection": "col-3027c08e5b09",
+    "kind": "file",
+    "path": "www-nasa-gov/31d51918dd2b44eb"
+  },
+  "status": "ok",
+  "reason": null,
+  "summary": null,
+  "dates": {
+    "after": null,
+    "before": null
+  },
+  "results": 1,
+  "result_at_min": 1795740176.2974331,
+  "result_at_max": 1795740176.2974331,
+  "first_result": {
+    "kind": "file",
+    "id": "adm-068c7960271c",
+    "version": "adm-068c7960271c",
+    "conversation": null,
+    "author": null,
+    "at": 1795740176.2974331,
+    "via": "held-source",
+    "value": {
+      "ref": "adm-068c7960271c",
+      "digest": "2680837a37f992909c74863c2d78fcc86606f76014be2d29beb111aeb41ee5d2",
+      "collection": "col-3027c08e5b09",
+      "path": "www-nasa-gov/31d51918dd2b44eb",
+      "text": "APOD: 2026 November 25 \u2013 SPHEREx Seeing Through Dust\n\nhttps://science.nasa.gov/image-article/apod-2026-november-25-spherex-seeing-through-dust/\n\nScience\n\nAPOD\n\nAPOD: 2026 November 25 \u2013\u2026\n\nToday\u2019s APOD\n\nArchive\n\nSubmissions\n\nIndex\n\nSearch\n\nCalendar\n\nRSS\n\nEducation\n\nAbout\n\nDiscuss\n\nAPOD\n\nAstronomy Picture of the Day\n\nDiscover the cosmos! Each day a different image or photograph of our fascinating universe is featured, along with a brief explanation written by a professional astronomer.\n\nTo view this video please enable JavaScript, and consider upgrading to a web browser that\n\nsupports HTML5 video\n\nCredit: NASA/JPL-Caltech SPHEREx; data from NASA/IPAC IRSA. Processing: The Bright Nobles (Muhammet M\u00
+{
+  "key": "file:col-3027c08e5b09:www-nasa-gov/50ec26238900a57f",
+  "source": {
+    "collection": "col-3027c08e5b09",
+    "kind": "file",
+    "path": "www-nasa-gov/50ec26238900a57f"
+  },
+  "status": "ok",
+  "reason": null,
+  "summary": null,
+  "dates": {
+    "after": null,
+    "before": null
+  },
+  "results": 1,
+  "result_at_min": 1795740176.2974331,
+  "result_at_max": 1795740176.2974331,
+  "first_result": {
+    "kind": "file",
+    "id": "adm-e3d8cae2cb43",
+    "version": "adm-e3d8cae2cb43",
+    "conversation": null,
+    "author": null,
+    "at": 1795740176.2974331,
+    "via": "held-source",
+    "value": {
+      "ref": "adm-e3d8cae2cb43",
+      "digest": "a796733495718fdf96cd607c54ceb4fed726ded4f50d7ef5ab8c13b3bc705127",
+      "collection": "col-3027c08e5b09",
+      "path": "www-nasa-gov/50ec26238900a57f",
+      "text": "NASA\u2019s Hubble Views Ocean of Stars in Groundwork for Roman\n\nhttps://science.nasa.gov/missions/hubble/nasas-hubble-views-ocean-of-stars-in-groundwork-for-roman/\n\nHubble Home\n\nAbout Hubble\n\nThe History of Hubble\n\nHubble Timeline\n\nWhy Have a Telescope in Space?\n\nHubble by the Numbers\n\nAt the Museum\n\nFAQs\n\nHubble\u2019s Impact & Benefits\n\nScience Impacts\n\nCultural Impact\n\nTechnology Benefits\n\nImpact on Human Spaceflight\n\nAstro Community Impacts\n\nHubble Science\n\nScience Themes\n\nScience Highlights\n\nScience Behind Discoveries\n\nUniverse Uncovered\n\nHubble\u2019s Partners in Science\n\nHubble & Citizen Science\n\nSI & Hubble Science\n\nExplore the Night Sky\n\nHubble Observatory\n\nHubble Design\n\nMission Operations\n\n
+{
+  "key": "file:col-3027c08e5b09:www-nasa-gov/540136650cbe4fce",
+  "source": {
+    "collection": "col-3027c08e5b09",
+    "kind": "file",
+    "path": "www-nasa-gov/540136650cbe4fce"
+  },
+  "status": "ok",
+  "reason": null,
+  "summary": null,
+  "dates": {
+    "after": null,
+    "before": null
+  },
+  "results": 1,
+  "result_at_min": 1795740176.2974331,
+  "result_at_max": 1795740176.2974331,
+  "first_result": {
+    "kind": "file",
+    "id": "adm-28e3c44fb825",
+    "version": "adm-28e3c44fb825",
+    "conversation": null,
+    "author": null,
+    "at": 1795740176.2974331,
+    "via": "held-source",
+    "value": {
+      "ref": "adm-28e3c44fb825",
+      "digest": "0a46d36ea1eb5ac7d471775177939feb88d705c72e164615918e9a03fda4b30c",
+      "collection": "col-3027c08e5b09",
+      "path": "www-nasa-gov/540136650cbe4fce",
+      "text": "Seeking Refuge on Resolution Island\n\nhttps://science.nasa.gov/earth/earth-observatory/seeking-refuge-on-resolution-island/\n\nScience\n\nEarth Observatory\n\nSeeking Refuge on Resolution\u2026\n\nEarth\n\nEarth Observatory\n\nImage of the Day\n\nEO Explorer\n\nAll Topics\n\nAtmosphere\n\nLand\n\nHeat & Radiation\n\nLife on Earth\n\nHuman Dimensions\n\nNatural Events\n\nOceans\n\nRemote Sensing Technology\n\nSnow & Ice\n\nWater\n\nCollections\n\nGlobal Maps\n\nWorld of Change\n\nArticles\n\nEarth Matters Blog\n\nBlue Marble: Next Generation\n\nEO Kids\n\nMission: Biomes\n\nAbout Us\n\nSubscribe\n\n\ud83d\udedc RSS\n\nContact Us\n\nSearch\n\nIn the late 1800s, wildlife conservationists in New Zealand were recognizing how predators such as stoats, brought to
+{
+  "key": "file:col-3027c08e5b09:www-nasa-gov/5e9cb9003e1bacb3",
+  "source": {
+    "collection": "col-3027c08e5b09",
+    "kind": "file",
+    "path": "www-nasa-gov/5e9cb9003e1bacb3"
+  },
+  "status": "ok",
+  "reason": null,
+  "summary": null,
+  "dates": {
+    "after": null,
+    "before": null
+  },
+  "results": 1,
+  "result_at_min": 1795740176.2974331,
+  "result_at_max": 1795740176.2974331,
+  "first_result": {
+    "kind": "file",
+    "id": "adm-b7e2fd991bfc",
+    "version": "adm-b7e2fd991bfc",
+    "conversation": null,
+    "author": null,
+    "at": 1795740176.2974331,
+    "via": "held-source",
+    "value": {
+      "ref": "adm-b7e2fd991bfc",
+      "digest": "7de2dbf768b8abd523803ee545edd4c59749f41bb9d53d2d92bce85b3fcf8e6d",
+      "collection": "col-3027c08e5b09",
+      "path": "www-nasa-gov/5e9cb9003e1bacb3",
+      "text": "Childhood, Career Come Full Circle for Budget Analyst at NASA Goddard\n\nhttps://www.nasa.gov/centers-and-facilities/goddard/childhood-career-come-full-circle-for-budget-analyst-at-nasa-goddard/\n\nConversations about NASA were the norm around the dinner table during Ashley Knight\u2019s childhood. Her parents worked at NASA\u2019s Goddard Space Flight Center in Greenbelt, Maryland, and discussions about happenings at the agency continued even when they came home from the office.\n\n\u201cI remember a poignant dialogue we had after the space shuttle Challenger disaster,\u201d Knight recalled. \u201cHowever, we talked just as much about the engaging work my parents were doing inside Goddard\u2019s gates.\u201d\n\nHer father Lyle Knight was a mechanical engin
+{
+  "key": "file:col-3027c08e5b09:www-nasa-gov/91ad342092e20eab",
+  "source": {
+    "collection": "col-3027c08e5b09",
+    "kind": "file",
+    "path": "www-nasa-gov/91ad342092e20eab"
+  },
+  "status": "ok",
+  "reason": null,
+  "summary": null,
+  "dates": {
+    "after": null,
+    "before": null
+  },
+  "results": 1,
+  "result_at_min": 1795740176.2974331,
+  "result_at_max": 1795740176.2974331,
+  "first_result": {
+    "kind": "file",
+    "id": "adm-aaf41f72cb02",
+    "version": "adm-aaf41f72cb02",
+    "conversation": null,
+    "author": null,
+    "at": 1795740176.2974331,
+    "via": "held-source",
+    "value": {
+      "ref": "adm-aaf41f72cb02",
+      "digest": "de000eb4c7e2e6840e5b4503c89c182669d10701dcf28ca1db2ee8a23eca7d5f",
+      "collection": "col-3027c08e5b09",
+      "path": "www-nasa-gov/91ad342092e20eab",
+      "text": "NASA Eyes Crop Candidates for Future Menus\n\nhttps://science.nasa.gov/directorates/smd/nasa-eyes-crop-candidates-for-future-menus/\n\nAs NASA prepares for future missions to the Moon and Mars, researchers are studying crops that could provide astronauts with fresh food, nutrition, and variety far from Earth. Such crop variety can help with menus in deep space, something top of mind this week as the nation celebrates Thanksgiving.\n\nStrawberries (left) grown in the Space Life Sciences Lab\u2019s controlled environment chamber. Cucumbers (center) and lemon basil (right) grown in a controlled environment chamber at NASA\u2019s Kennedy Space Center in Florida.\n\nNASA\n\nRecent testing points to strawberries, cucumbers, and lemon basil as potential options fo
+{
+  "key": "file:col-3027c08e5b09:www-nasa-gov/c509944375f39967",
+  "source": {
+    "collection": "col-3027c08e5b09",
+    "kind": "file",
+    "path": "www-nasa-gov/c509944375f39967"
+  },
+  "status": "ok",
+  "reason": null,
+  "summary": null,
+  "dates": {
+    "after": null,
+    "before": null
+  },
+  "results": 1,
+  "result_at_min": 1795740176.297957,
+  "result_at_max": 1795740176.297957,
+  "first_result": {
+    "kind": "file",
+    "id": "adm-05a6ff789897",
+    "version": "adm-05a6ff789897",
+    "conversation": null,
+    "author": null,
+    "at": 1795740176.297957,
+    "via": "held-source",
+    "value": {
+      "ref": "adm-05a6ff789897",
+      "digest": "b4ca3c8a2ad6b3f0ddffe1774e6ce70c1e6335c6ea3419191f61cecf62e1c67e",
+      "collection": "col-3027c08e5b09",
+      "path": "www-nasa-gov/c509944375f39967",
+      "text": "Georgia\u2019s Pecan Belt\n\nhttps://science.nasa.gov/earth/earth-observatory/georgias-pecan-belt/\n\nScience\n\nEarth Observatory\n\nGeorgia\u2019s Pecan Belt\n\nEarth\n\nEarth Observatory\n\nImage of the Day\n\nEO Explorer\n\nAll Topics\n\nAtmosphere\n\nLand\n\nHeat & Radiation\n\nLife on Earth\n\nHuman Dimensions\n\nNatural Events\n\nOceans\n\nRemote Sensing Technology\n\nSnow & Ice\n\nWater\n\nCollections\n\nGlobal Maps\n\nWorld of Change\n\nArticles\n\nEarth Matters Blog\n\nBlue Marble: Next Generation\n\nEO Kids\n\nMission: Biomes\n\nAbout Us\n\nSubscribe\n\n\ud83d\udedc RSS\n\nContact Us\n\nSearch\n\nPecan orchards share the landscape of southwest Georgia with fields of peanuts, cotton, and corn. The OLI (Operational Land Imager) on Landsat 8 captured t
+{
+  "key": "file:col-3027c08e5b09:www-nasa-gov/ce035f775d0cf817",
+  "source": {
+    "collection": "col-3027c08e5b09",
+    "kind": "file",
+    "path": "www-nasa-gov/ce035f775d0cf817"
+  },
+  "status": "ok",
+  "reason": null,
+  "summary": null,
+  "dates": {
+    "after": null,
+    "before": null
+  },
+  "results": 1,
+  "result_at_min": 1795740176.297957,
+  "result_at_max": 1795740176.297957,
+  "first_result": {
+    "kind": "file",
+    "id": "adm-40a349c017ed",
+    "version": "adm-40a349c017ed",
+    "conversation": null,
+    "author": null,
+    "at": 1795740176.297957,
+    "via": "held-source",
+    "value": {
+      "ref": "adm-40a349c017ed",
+      "digest": "844856b49a9bb6c6c712063d90004db8294ebcac93a1e2eba0296808bdd154ad",
+      "collection": "col-3027c08e5b09",
+      "path": "www-nasa-gov/ce035f775d0cf817",
+      "text": "NASA+ Content Coming to Big Screen at Greenbelt, Maryland Cinema\n\nhttps://www.nasa.gov/nasa/nasa-content-coming-to-big-screen-at-greenbelt-maryland-cinema/\n\nCredit: NASA\n\nNASA announced Monday that NASA+ content has found its first theatrical home at The Greenbelt Cinema in Greenbelt, Maryland, expanding the agency\u2019s reach across major viewing platforms and bringing space even closer to home.\n\n\u201cThe National Aeronautics and Space Act of 1958 calls us to share our story of space exploration with the broadest possible audience, and our partners help us accomplish that,\u201d said Rebecca Sirmons, general manager of NASA+ at the agency\u2019s Headquarters in Washington. \u201cArtemis II captured the imagination of the Artemis generation, but we a
+{
+  "key": "file:col-3027c08e5b09:www-nasa-gov/ec349123538b946a",
+  "source": {
+    "collection": "col-3027c08e5b09",
+    "kind": "file",
+    "path": "www-nasa-gov/ec349123538b946a"
+  },
+  "status": "ok",
+  "reason": null,
+  "summary": null,
+  "dates": {
+    "after": null,
+    "before": null
+  },
+  "results": 1,
+  "result_at_min": 1795740176.2974331,
+  "result_at_max": 1795740176.2974331,
+  "first_result": {
+    "kind": "file",
+    "id": "adm-dd47ee4b1c57",
+    "version": "adm-dd47ee4b1c57",
+    "conversation": null,
+    "author": null,
+    "at": 1795740176.2974331,
+    "via": "held-source",
+    "value": {
+      "ref": "adm-dd47ee4b1c57",
+      "digest": "eb925532a4347a7f8039ef461a430340290d216ac6736844816757056f581285",
+      "collection": "col-3027c08e5b09",
+      "path": "www-nasa-gov/ec349123538b946a",
+      "text": "Eye of the Sahara\n\nhttps://www.nasa.gov/image-article/eye-of-the-sahara/\n\nNASA/Luke Delaney\n\nThe Richat Structure, also known as the \u201cEye of the Sahara,\u201d is seen from the International Space Station as it orbited above on Nov. 14, 2026. It is an eroded geological dome about 100 million years old created by igneous activity and uplift in the nation of Mauritania. In this type of geologic structure, rocks exposed in the center of the \u201cbullseye\u201d are older than rocks forming the outer rings. This structure measures 45 kilometers (28 miles) across and is made up of igneous and sedimentary rocks.\n\nImage credit: NASA/Luke Delaney\n\n--\nPublished: 2026-11-25T16:21:04+00:00\nFeed: https://www.nasa.gov/news-release/feed/\nEntry id (guid):
+{
+  "key": "file:col-a5c6d56e4f43:",
+  "source": {
+    "collection": "col-a5c6d56e4f43",
+    "kind": "file"
+  },
+  "status": "unavailable",
+  "reason": "nothing in this collection could be read; see its objects' history",
+  "summary": null,
+  "dates": {
+    "after": null,
+    "before": null
+  },
+  "results": 0,
+  "result_at_min": null,
+  "result_at_max": null,
+  "first_result": null
+}
+
+== /api/sources registry ==
+{
+  "collections": [
+    {
+      "collection": "col-03e151c45c10",
+      "name": "D&D Knowledge",
+      "connector": "filesystem",
+      "declared_by": "ent-5936369158a8",
+      "declared_at": 1791307570.9480493,
+      "declaration": "opr-bf6c564553fd",
+      "declared_scope": {
+        "include": [
+          "*"
+        ],
+        "exclude": []
+      },
+      "scope": {
+        "include": [
+          "*"
+        ],
+        "exclude": [],
+        "options": {},
+        "act": "opr-bf6c564553fd",
+        "declaration": "opr-bf6c564553fd",
+        "revision": null,
+        "revised_by": null,
+        "at": 1791307570.9480493
+      },
+      "revisions": [],
+      "counts": {
+        "present": 1078,
+        "absent": 0,
+        "links_to": 1315,
+        "embeds": 964,
+        "held_bytes": 522954167,
+        "visible_not_selected": 0
+      },
+      "last_sweep": {
+        "act": "opr-56f6128449b4",
+        "at": 1791307571.1758265,
+        "actor": "ent-5936369158a8",
+        "batch": "batch-5ef71fc16568",
+        "plan": "plan-faa3e5f539faea2fd7fbdfc1",
+        "counts": {
+          "absent": 0,
+          "changed": 0,
+          "new": 1078,
+          "not_examined": 0,
+          "reappeared": 0,
+          "unchanged": 0,
+          "withheld": 0
+        },
+        "scope": {
+          "declaration": "opr-bf6c564553fd",
+          "revision": null,
+          "within": null
+        },
+        "binding": "bnd-27e8028fc4c3",
+        "binding_changed": false,
+        "not_acquired": [],
+        "refused": [],
+        "unexamined": [],
+        "visible_not_selected": 0
+      },
+      "sweeps": [
+        {
+          "act": "opr-56f6128449b4",
+          "at": 1791307571.1758265,
+          "actor": "ent-5936369158a8",
+          "batch": "batch-5ef71fc16568",
+          "plan": "plan-faa3e5f539faea2fd7fbdfc1",
+          "counts": {
+            "absent": 0,
+            "changed": 0,
+            "new": 1078,
+            "not_examined": 0,
+            "reappeared": 0,
+            "unchanged": 0,
+            "withheld": 0
+          },
+          "scope": {
+            "declaration": "opr-bf6c564553fd",
+            "revision": null,
+            "within": null
+          },
+          "binding": "bnd-27e8028fc4c3",
+          "binding_changed": false,
+          "not_acquired": [],
+          "refused": [],
+          "unexamined": [],
+          "visible_not_selected": 0
+        }
+      ],
+      "note": "past observations held here, not the live source",
+      "binding": {
+        "bound": false,
+        "binding": null,
+        "state": "not bound on this machine"
+      },
+      "state": "not bound on this machine",
+      "run": null,
+      "extraction": {
+        "sources_with_extractor": 2,
+        "by_state": {
+          "ok": 2
+        },
+        "note": "derived material beside the record; nothing about it is recorded"
+      }
+    },
+    {
+      "collection": "col-fcb56fb47f56",
+      "name": "Old Mentis Directives",
+      "connector": "filesystem",
+      "declared_by": "ent-5936369158a8",
+      "declared_at": 1791405713.2388492,
+      "declaration": "opr-7da95638a388",
+      "declared_scope": {
+        "include": [
+          "*"
+        ],
+        "exclude": []
+      },
+      "scope": {
+        "include": [
+          "*"
+        ],
+        "exclude": [],
+        "options": {},
+        "act": "opr-7da95638a388",
+        "declaration": "opr-7da95638a388",
+        "revision": null,
+        "revised_by": null,
+        "at": 1791405713.2388492
+      },
+      "revisions": [],
+      "counts": {
+        "present": 86,
+        "absent": 0,
+        "links_to": 263,
+        "embeds": 0,
+        "held_bytes": 268671,
+        "visible_not_selected": 0
+      },
+      "last_sweep": {
+        "act": "opr-3d6625e92e74",
+        "at": 1791405713.2730134,
+        "actor": "ent-5936369158a8",
+        "batch": "batch-5ce2d091ab33",
+        "plan": "plan-b85b010575bfa7208133ec88",
+        "counts": {
+          "absent": 0,
+          "changed": 0,
+          "new": 86,
+          "not_examined": 0,
+          "reappeared": 0,
+          "unchanged": 0,
+          "withheld": 0
+        },
+        "scope": {
+          "declaration": "opr-7da95638a388",
+          "revision": null,
+          "within": null
+        },
+        "binding": "bnd-f0dd68cd1f6b",
+        "binding_changed": false,
+        "not_acquired": [],
+        "refused": [],
+        "unexamined": [],
+        "visible_not_selected": 0
+      },
+      "sweeps": [
+        {
+          "act": "opr-3d6625e92e74",
+          "at": 1791405713.2730134,
+          "actor": "ent-5936369158a8",
+          "batch": "batch-5ce2d091ab33",
+          "plan": "plan-b85b010575bfa7208133ec88",
+          "counts": {
+            "absent": 0,
+            "changed": 0,
+            "new": 86,
+            "not_examined": 0,
+            "reappeared": 0,
+            "unchanged": 0,
+            "withheld": 0
+          },
+          "scope": {
+            "declaration": "opr-7da95638a388",
+            "revision": null,
+            "within": null
+          },
+          "binding": "bnd-f0dd68cd1f6b",
+          "binding_changed": false,
+          "not_acquired": [],
+          "refused": [],
+          "unexamined": [],
+          "visible_not_selected": 0
+        }
+      ],
+      "note": "past observations held here, not the live source",
+      "binding": {
+        "bound": false,
+        "binding": null,
+        "state": "not bound on this machine"
+      },
+      "state": "not bound on this machine",
+      "run": null,
+      "extraction": {
+        "sources_with_extractor": 0,
+        "by_state": {},
+        "note": "derived material beside the record; nothing about it is recorded"
+      }
+    },
+    {
+      "collection": "col-487808549b01",
+      "name": "Agent Memory Git Test",
+      "connector": "git",
+      "declared_by": "ent-5936369158a8",
+      "declared_at": 1791691180.6013563,
+      "declaration": "opr-bddbf45ae960",
+      "declared_scope": {
+        "include": [
+          "*"
+        ],
+        "exclude": [],
+        "options": {
+          "commits": 25,
+          "ref": "main"
+        }
+      },
+      "scope": {
+        "include": [
+          "*"
+        ],
+        "exclude": [],
+        "options": {
+          "commits": 25,
+          "ref": "main"
+        },
+        "act": "opr-bddbf45ae960",
+        "declaration": "opr-bddbf45ae960",
+        "revision": null,
+        "revised_by": null,
+        "at": 1791691180.6013563
+      },
+      "revisions": [],
+      "counts": {
+        "present": 677,
+        "absent": 0,
+        "links_to": 264,
+        "embeds": 10,
+        "held_bytes": 26100327,
+        "visible_not_selected": 0
+      },
+      "last_sweep": {
+        "act": "opr-93c77cabac85",
+        "at": 1791691180.7443638,
+        "actor": "ent-5936369158a8",
+        "batch": "batch-56697256b0b3",
+        "plan": "plan-2c3c066efaf595d07241adf1",
+        "counts": {
+          "absent": 0,
+          "changed": 0,
+          "new": 677,
+          "not_examined": 0,
+          "reappeared": 0,
+          "unchanged": 0,
+          "withheld": 0
+        },
+        "scope": {
+          "declaration": "opr-bddbf45ae960",
+          "revision": null,
+          "within": null
+        },
+        "binding": "bnd-d8eb15df5139",
+        "binding_changed": false,
+        "not_acquired": [],
+        "refused": [],
+        "unexamined": [],
+        "visible_not_selected": 0
+      },
+      "sweeps": [
+        {
+          "act": "opr-93c77cabac85",
+          "at": 1791691180.7443638,
+          "actor": "ent-5936369158a8",
+          "batch": "batch-56697256b0b3",
+          "plan": "plan-2c3c066efaf595d07241adf1",
+          "counts": {
+            "absent": 0,
+            "changed": 0,
+            "new": 677,
+            "not_examined": 0,
+            "reappeared": 0,
+            "unchanged": 0,
+            "withheld": 0
+          },
+          "scope": {
+            "declaration": "opr-bddbf45ae960",
+            "revision": null,
+            "within": null
+          },
+          "binding": "bnd-d8eb15df5139",
+          "binding_changed": false,
+          "not_acquired": [],
+          "refused": [],
+          "unexamined": [],
+          "visible_not_selected": 0
+        }
+      ],
+      "note": "past observations held here, not the live source",
+      "binding": {
+        "bound": false,
+        "binding": null,
+        "state": "not bound on this machine"
+      },
+      "state": "not bound on this machine",
+      "run": null,
+      "extraction": {
+        "sources_with_extractor": 0,
+        "by_state": {},
+        "note": "derived material beside the record; nothing about it is recorded"
+      }
+    },
+    {
+      "collection": "col-cc1a3ec2a042",
+      "name": "Project Mentis Mark 3",
+      "connector": "git",
+      "declared_by": "ent-5936369158a8",
+      "declared_at": 1791737781.4759111,
+      "declaration": "opr-95f6a2845a58",
+      "declared_scope": {
+        "include": [
+          "*"
+        ],
+        "exclude": [],
+        "options": {
+          "commits": 10,
+          "ref": "main"
+        }
+      },
+      "scope": {
+        "include": [
+          "*"
+        ],
+        "exclude": [],
+        "options": {
+          "commits": 10,
+          "ref": "main"
+        },
+        "act": "opr-95f6a2845a58",
+        "declaration": "opr-95f6a2845a58",
+        "revision": null,
+        "revised_by": null,
+        "at": 1791737781.4759111
+      },
+      "revisions": [],
+      "counts": {
+        "present": 866,
+        "absent": 0,
+        "links_to": 0,
+        "embeds": 0,
+        "held_bytes": 21107502,
+        "visible_not_selected": 0
+      },
+      "last_sweep": {
+        "act": "opr-6c912f1860b3",
+        "at": 1791737781.6624877,
+        "actor": "ent-5936369158a8",
+        "batch": "batch-63b4a7b2dacc",
+        "plan": "plan-968c9bed89566857e25025f8",
+        "counts": {
+          "absent": 0,
+          "changed": 0,
+          "new": 866,
+          "not_examined": 0,
+          "reappeared": 0,
+          "unchanged": 0,
+          "withheld": 0
+        },
+        "scope": {
+          "declaration": "opr-95f6a2845a58",
+          "revision": null,
+          "within": null
+        },
+        "binding": "bnd-aeb87dc116b7",
+        "binding_changed": false,
+        "not_acquired": [],
+        "refused": [],
+        "unexamined": [],
+        "visible_not_selected": 0
+      },
+      "sweeps": [
+        {
+          "act": "opr-6c912f1860b3",
+          "at": 1791737781.6624877,
+          "actor": "ent-5936369158a8",
+          "batch": "batch-63b4a7b2dacc",
+          "plan": "plan-968c9bed89566857e25025f8",
+          "counts": {
+            "absent": 0,
+            "changed": 0,
+            "new": 866,
+            "not_examined": 0,
+            "reappeared": 0,
+            "unchanged": 0,
+            "withheld": 0
+          },
+          "scope": {
+            "declaration": "opr-95f6a2845a58",
+            "revision": null,
+            "within": null
+          },
+          "binding": "bnd-aeb87dc116b7",
+          "binding_changed": false,
+          "not_acquired": [],
+          "refused": [],
+          "unexamined": [],
+          "visible_not_selected": 0
+        }
+      ],
+      "note": "past observations held here, not the live source",
+      "binding": {
+        "bound": false,
+        "binding": null,
+        "state": "not bound on this machine"
+      },
+      "state": "not bound on this machine",
+      "run": null,
+      "extraction": {
+        "sources_with_extractor": 0,
+        "by_state": {},
+        "note": "derived material beside the record; nothing about it is recorded"
+      }
+    },
+    {
+      "collection": "col-b9a5eafa0761",
+      "name": "notes-folder",
+      "connector": "filesystem",
+      "declared_by": "ent-5936369158a8",
+      "declared_at": 1794869259.6614552,
+      "declaration": "opr-cf89c79d734d",
+      "declared_scope": {
+        "include": [
+          "*"
+        ],
+        "exclude": [
+          ".env"
+        ]
+      },
+      "scope": {
+        "include": [
+          "*.md",
+      

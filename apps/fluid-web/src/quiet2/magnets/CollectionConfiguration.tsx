@@ -48,11 +48,12 @@
  *  still indexed in full by `settingsSource`, so it stays findable by search.
  *  NO SOURCE AT ALL is also an answer: a Magnet may be saved with none, the last
  *  one may be removed, and nothing is read in their place. */
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { MagnetConfig, MagnetSource } from '../../fluid/surface/magnet/types'
 import type { MagnetResource } from './contract'
-import { conversationChoices, type ConversationChoice } from './managementApi'
+import { conversationChoices, listMagnets, type ConversationChoice } from './managementApi'
 import { collectionChange, collectionIssue, collectionRhythm, collectsOnlyByHand, configurationRead, dayOf, exactFileIssue, fileChoiceIssue, findConfigurationLocation, identityChange, magnetName, MAGNET_NAME_MOST, MANUAL_COLLECTION, MANUAL_COLLECTION_MEANS, nameIssue, NO_SOURCE_TO_COLLECT, PROPOSED_REASON, PROPOSED_SOURCES, savedPlace, saveCollection, sourceIdentity, sourceRowName, SUPPORTED_REASON, SUPPORTED_SOURCES, supportsManualCollection, UNSUPPORTED_REASON, withDay, type ConfigurationChange } from './configuration'
+import { collectionRecords, connectorKinds, connectorLabel, CONVERSATION_SELECTION, editableOption, editablePatterns, fieldSaid, NO_SETTABLE_SCOPE, READING_IS_THE_MAGNETS, READING_WORDS, readingOf, REVISE_MEANS, REVISE_NOT_YOURS, reviseScope, scopeEditOf, scopeEdited, scopeIssue, scopeRequest, SHARED_READING, sharedWith, sharedWords, SHARED_WITH_NOBODY, sourceFacts, type CollectionRecord, type ConnectorKind, type DetailField, type ScopeEdit } from './sourceDetail'
 import { discardStagedSettings, panelDrafts, requestSettingsReturn, stageSettings, subscribePanelDrafts, type StagedSettings } from './panelDrafts'
 import { post } from '../../api'
 import { store } from '../../fluid/store'
@@ -305,6 +306,33 @@ export default function CollectionConfiguration(p: { magnet: string; config: Mag
   /** Every collection the catalogue listed, by id, for NAMING a configured
    *  row; `collections` above is the narrower set that may be added. */
   const [names, setNames] = useState<Record<string, string>>({})
+  /** EVERY LISTED COLLECTION AS THE RECORD HOLDS IT, and every connector the
+   *  catalogue describes: what a configured row opens on (plan part A3). Both
+   *  come out of the same one `/api/sources` read as the names above, so
+   *  opening a source costs no request and collects nothing. */
+  const [records, setRecords] = useState<Record<string, CollectionRecord>>({})
+  const [kinds, setKinds] = useState<Record<string, ConnectorKind>>({})
+  /** Which configured row is open, by its source identity; empty is the
+   *  resting list. One at a time: the panel is narrow, and two open editors
+   *  for two collections would be two unsaved changes with one Save. */
+  const [opened, setOpened] = useState('')
+  /** Which open row's COLLECTION SETTINGS editor is showing, by collection.
+   *  A row opens on what it is; changing it is one press further in. */
+  const [settingsOf, setSettingsOf] = useState('')
+  /** The staged edit of a collection's own scope, by collection, kept while
+   *  the panel is open so Cancel has something definite to drop and another
+   *  row may be looked at without losing it. */
+  const [scopeEdits, setScopeEdits] = useState<Record<string, ScopeEdit>>({})
+  const [revising, setRevising] = useState(false)
+  const [detailAlert, setDetailAlert] = useState(''), [detailSaid, setDetailSaid] = useState('')
+  /** WHICH OTHER MAGNETS READ THE COLLECTION BEING LOOKED AT. Null until it
+   *  has been asked for -- which happens when a configured row is opened, not
+   *  when the panel is -- so a shared revision's reach is known before Save is
+   *  offered and the resting panel reads nothing extra. */
+  const [magnets, setMagnets] = useState<{ id: string; name: string; config?: MagnetConfig }[] | null>(null)
+  const [magnetsWhy, setMagnetsWhy] = useState('')
+  /** A path prefix being typed in an open row, for what THIS Magnet reads. */
+  const [readPrefix, setReadPrefix] = useState('')
   const [catalogue, setCatalogue] = useState<CatalogueState>('reading'), [catalogueWhy, setCatalogueWhy] = useState<string | null>(null)
   /** The kinds that are declared rather than picked, as the catalogue reports
    *  them, with the fields each one asks for; empty until it answers, and
@@ -376,6 +404,12 @@ export default function CollectionConfiguration(p: { magnet: string; config: Mag
       // WHAT EVERY LISTED COLLECTION IS CALLED, availability aside: a row for a
       // collection this machine cannot currently read still says which one it is.
       setNames(Object.fromEntries((s.collections ?? []).map((c: any) => [String(c.collection), String(c.name || c.collection)])))
+      // AND WHAT EVERY LISTED COLLECTION ACTUALLY IS, from the same reply: its
+      // connector, the scope in force and what is held (plan part A3). A
+      // configured row's detail is drawn from these, so clicking into a source
+      // asks the server nothing and collects nothing.
+      setRecords(collectionRecords(s.collections))
+      setKinds(connectorKinds(s.descriptors))
       setDeclarable(endpointKinds(s.descriptors))
       setArrangements([{ id: 'home', name: 'Brain Home' }, ...(w.workspaces ?? []).map((v: any) => ({ id: v.id, name: v.name }))])
       setCatalogue('read')
@@ -427,6 +461,18 @@ export default function CollectionConfiguration(p: { magnet: string; config: Mag
     }).catch((e) => { if (!ctl.signal.aborted) setReading(e.message) })
     return () => ctl.abort()
   }, [collection, fileQuery, fileOffset, p.brainKey])
+  // WHO ELSE READS WHAT IS BEING LOOKED AT, asked once, when a row is opened.
+  // A collection belongs to the Brain and not to this Magnet, so a revision of
+  // its settings reaches every Magnet whose sources name it; this is how that
+  // is SAID BEFORE Save rather than discovered after it. Reads only, and only
+  // the list Magnet Management already reads.
+  useEffect(() => {
+    if (!opened || magnets !== null) return
+    const ctl = new AbortController()
+    void listMagnets(ctl.signal).then((rows) => { if (!ctl.signal.aborted) { setMagnets(rows); setMagnetsWhy('') } })
+      .catch((e) => { if (!ctl.signal.aborted) { setMagnets([]); setMagnetsWhy((e as Error).message) } })
+    return () => ctl.abort()
+  }, [opened, magnets, p.brainKey])
   // THE CLEAN ROW (approved mockup round 3, 03-sources.png): a title a reader
   // recognises, and what kind it is underneath -- never the source's raw
   // identity (a Conversation entry id, a collection key) on the row itself.
@@ -449,11 +495,22 @@ export default function CollectionConfiguration(p: { magnet: string; config: Mag
   const storageKey = (path: string) => /^[a-f0-9]{10,}$/i.test((path.split('/').pop() ?? path).replace(/\.[a-z0-9]{1,8}$/i, ''))
   const sourceTitle = (s: MagnetSource) => s.kind === 'conversation' ? conversations.find((c) => c.id === s.conversation)?.name || 'Saved Conversation'
     : s.kind === 'file' ? (s.path === undefined || storageKey(s.path) ? collectionName(s.collection) : s.path) : `${s.kind} (unavailable)`
+  /** WHAT A CONFIGURED FILE SOURCE READS of its collection, said. */
+  const fileReadWords = (s: MagnetSource & { kind: 'file' }) => s.path === undefined ? 'Everything in this collection'
+    : s.path.endsWith('/') ? `Everything under this path · ${collectionName(s.collection)}`
+      : storageKey(s.path) ? 'One held item of this collection'
+        : `Held file · ${collectionName(s.collection)}`
+  /** AND WHAT KIND OF SOURCE IT IS, FIRST (owner request §4: "I can't even
+   *  tell if the one I just setup is the 'Web Search' one I created"). Every
+   *  held collection carries `kind: 'file'` in the definition, whether it is a
+   *  folder, a repository, a feed or a web search, so the row used to say
+   *  "Everything in this collection" of all four alike. The CONNECTOR is what
+   *  distinguishes them and the catalogue knows it, so the row says it --
+   *  "Web search · Everything in this collection" -- without opening anything.
+   *  Before the catalogue answers, and if it cannot, the collection's own
+   *  fallback name stands exactly where it did. */
   const sourceSubtitle = (s: MagnetSource) => s.kind === 'conversation' ? 'Conversation · posts and attachments'
-    : s.kind === 'file' ? (s.path === undefined ? 'Everything in this collection'
-      : s.path.endsWith('/') ? `Everything under this path · ${collectionName(s.collection)}`
-        : storageKey(s.path) ? 'One held item of this collection'
-          : `Held file · ${collectionName(s.collection)}`)
+    : s.kind === 'file' ? `${connectorLabel(records[s.collection], kinds)} · ${fileReadWords(s)}`
       : 'Unavailable in this build'
   const add = (s: MagnetSource) => {
     if (locked) return
@@ -567,17 +624,228 @@ export default function CollectionConfiguration(p: { magnet: string; config: Mag
    *  text link, since the popover has no room to spare and Remove is the only
    *  action a configured row actually has. Every other placement keeps the
    *  text link exactly as it was. */
-  const existingRows = sources.map((s, i) => <div className="mgd-row mgd-spread mgd-source" key={sourceIdentity(s)}>
+  /* -- A CONFIGURED ROW OPENS ON WHAT IT IS (plan part A3) ------------------- *
+   *
+   * Owner request §4: "I have no clear way to edit or even see what a sources
+   * existing configuration is. I can't even tell if the one I just setup is
+   * the 'Web Search' one I created because there's no way to click into it."
+   * So the row's own body is the control that opens it, in place, in this same
+   * anchored panel -- never a navigation to Manage Sources, and never a
+   * collection on opening: everything the detail says was already read when
+   * the panel opened.
+   *
+   * TWO CHANGES LIVE IN IT, AND THEY ARE NOT THE SAME CHANGE. What THIS Magnet
+   * reads inside a collection is the Magnet's own definition and is committed
+   * by this panel's Save, through the reconfigure door. The COLLECTION's own
+   * settings are the Brain's, are shared with every other Magnet that reads
+   * it, and are recorded through `revise-scope` by the detail's own Save. Each
+   * says which it is, and which Magnets a shared save reaches.
+   * ------------------------------------------------------------------------ */
+  const mayRevise = p.canWrite('home')
+  const stageScope = (col: string, was: ScopeEdit, change: Partial<ScopeEdit>) => {
+    setDetailAlert(''); setDetailSaid('')
+    setScopeEdits({ ...scopeEdits, [col]: { ...was, ...change } })
+  }
+  const forgetScope = (col: string) =>
+    setScopeEdits(Object.fromEntries(Object.entries(scopeEdits).filter(([k]) => k !== col)))
+  const cancelScope = (col: string) => {
+    setDetailAlert(''); setDetailSaid('The edits to this collection’s settings were discarded. Nothing was sent.')
+    forgetScope(col)
+  }
+  /** WHAT THIS MAGNET READS, restaged. The definition's own change, so it goes
+   *  into the staged copy and is committed by this panel's Save -- the row's
+   *  identity changes with it, so the open row follows. */
+  const reselect = (i: number, s: MagnetSource) => {
+    if (locked || revising) return
+    setAlert(''); setDetailSaid('')
+    const id = sourceIdentity(s)
+    if (sources.some((v, j) => j !== i && sourceIdentity(v) === id)) {
+      setDetailAlert('This Magnet already reads exactly that. Nothing was changed.'); return
+    }
+    setDetailAlert('')
+    edit({ sources: sources.map((v, j) => (j === i ? s : v)) })
+    setOpened(id)
+  }
+  const saveScope = async (record: CollectionRecord, kind: ConnectorKind | undefined, staged: ScopeEdit) => {
+    if (revising || locked || !mayRevise) return
+    const issue = scopeIssue(kind, staged)
+    if (issue) { setDetailAlert(issue); return }
+    setDetailAlert(''); setDetailSaid(''); setRevising(true)
+    const brainKey = p.brainKey, magnet = p.magnet
+    try {
+      const got = await reviseScope(scopeRequest(record, kind, staged))
+      if (current.current.brainKey !== brainKey || current.current.magnet !== magnet) return
+      // WHAT IS NOW IN FORCE, as the door answered it -- not what was asked
+      // for -- so the facts above the editor are the saved scope and reopening
+      // the row shows exactly that.
+      setRecords((old) => ({ ...old, [record.collection]: { ...(old[record.collection] ?? record),
+        include: got.include, exclude: got.exclude, options: got.options, revision: got.revision, at: got.at } }))
+      setScopeEdits((old) => Object.fromEntries(Object.entries(old).filter(([k]) => k !== record.collection)))
+      setSettingsOf('')
+      setDetailSaid(`Saved. “${record.name}” now reads what is shown above. ${REVISE_MEANS}`)
+    } catch (e) {
+      // THE DOOR'S OWN WORDS, WHERE THE CHANGE WAS ASKED FOR, and nothing
+      // changed by it: a refused revision records nothing at all, and the
+      // staged edit is kept so it can be corrected rather than retyped.
+      if (current.current.brainKey === brainKey && current.current.magnet === magnet) setDetailAlert((e as Error).message)
+    } finally { if (current.current.brainKey === brainKey && current.current.magnet === magnet) setRevising(false) }
+  }
+  /** ONE SCOPE FIELD OF THE CONNECTOR'S OWN SCHEMA, as a control. The same
+   *  reading of the same descriptors the declare editor and the Add a source
+   *  wizard make: nothing here knows what a feed, a query or a ref is. A field
+   *  this editor cannot draw is said, with the value in force, rather than
+   *  drawn as a control that would misread it. */
+  const scopeControl = (col: string, f: DetailField, staged: ScopeEdit) => {
+    const stop = locked || revising || !mayRevise
+    if (editablePatterns(f)) {
+      const value = f.name === 'exclude' ? staged.exclude : staged.include
+      return <label key={f.name}>{f.label}
+        <textarea rows={2} disabled={stop} value={staged.text[f.name] ?? value.join('\n')}
+          onChange={(e) => stageScope(col, staged, { text: { ...staged.text, [f.name]: e.target.value },
+            ...(f.name === 'exclude' ? { exclude: declaredLines(e.target.value) } : { include: declaredLines(e.target.value) }) })} />
+        {f.help && <small className="mgd-subtle">{f.help}</small>}
+      </label>
+    }
+    if (!editableOption(f)) return <p key={f.name} className="mgd-small mgd-muted">
+      {f.label}: {fieldSaid(f, records[col]?.options ?? {})} — kept as it is; this setting is changed in Manage Sources.
+    </p>
+    if (f.type === 'list') return <label key={f.name}>{f.label}
+      <textarea rows={3} disabled={stop}
+        value={staged.text[f.name] ?? ((staged.options[f.name] as string[] | undefined) ?? []).join('\n')}
+        onChange={(e) => stageScope(col, staged, { text: { ...staged.text, [f.name]: e.target.value },
+          options: { ...staged.options, [f.name]: declaredLines(e.target.value) } })} />
+      {f.help && <small className="mgd-subtle">{f.help}</small>}
+    </label>
+    if (f.choices?.length) {
+      const got = String(staged.options[f.name] ?? '')
+      const listed = f.choices.some((c) => c.id === got)
+      return <label key={f.name}>{f.label}
+        <select disabled={stop} value={got}
+          onChange={(e) => stageScope(col, staged, { options: { ...staged.options, [f.name]: e.target.value } })}>
+          {/* A RECORDED VALUE THIS BUILD DOES NOT LIST IS STILL WHAT IS IN
+              FORCE, so it is offered as itself rather than silently replaced
+              by the first choice the moment the editor is opened. */}
+          {!listed && <option value={got}>{got || 'Not set'} (recorded)</option>}
+          {f.choices.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
+        </select>
+        {f.choices.find((c) => c.id === got)?.terms && <small className="mgd-subtle">{f.choices.find((c) => c.id === got)?.terms}</small>}
+        {f.help && <small className="mgd-subtle">{f.help}</small>}
+      </label>
+    }
+    return <label key={f.name}>{f.label}
+      <input type={f.type === 'number' ? 'number' : f.type === 'date' ? 'date' : 'text'}
+        min={f.min} max={f.max} disabled={stop} value={String(staged.options[f.name] ?? '')}
+        onChange={(e) => stageScope(col, staged, { options: { ...staged.options, [f.name]: f.type === 'number'
+          ? (e.target.value === '' ? '' : Math.trunc(Number(e.target.value))) : e.target.value } })} />
+      {f.help && <small className="mgd-subtle">{f.help}</small>}
+    </label>
+  }
+  /** WHAT THIS MAGNET READS INSIDE THE COLLECTION, and the two ways to change
+   *  it -- the whole collection, or everything under a path prefix. One exact
+   *  held item is how a source already is where it is one, and is picked in
+   *  Add a source, so it is shown rather than typed here: an opaque held key
+   *  is not something to edit by hand. */
+  const readingSection = (s: MagnetSource & { kind: 'file' }, i: number) => <div className="q2-magnet-reading">
     <div className="mgd-grow">
-      <b>{sourceTitle(s)}</b>
-      <div className="mgd-subtle">{sourceSubtitle(s)}</div>
+      <b>What this Magnet reads</b>
+      <div className="mgd-subtle">{READING_WORDS[readingOf(s)]}{s.path !== undefined ? ` · ${s.path}` : ''}</div>
     </div>
-    {p.anchored
-      ? <button type="button" className="q2-magnet-icon" aria-label={`Remove ${sourceTitle(s)}`} title={`Remove ${sourceTitle(s)}`}
-          disabled={locked} onClick={() => { setAlert(''); edit({ sources: sources.filter((_, j) => i !== j) }) }}><span aria-hidden="true">🗑</span></button>
-      : <button type="button" className="mgd-link mgd-small" disabled={locked}
-          onClick={() => { setAlert(''); edit({ sources: sources.filter((_, j) => i !== j) }) }}>Remove</button>}
-  </div>)
+    <div className="mgd-row">
+      <button type="button" className="mgd-link mgd-small" disabled={locked || revising || readingOf(s) === 'whole'}
+        onClick={() => reselect(i, { kind: 'file', collection: s.collection, path: undefined })}>Read the whole collection</button>
+    </div>
+    <div className="mgd-row">
+      <input type="text" value={readPrefix} disabled={locked || revising} placeholder="A path prefix, e.g. notes/"
+        aria-label="A path prefix this Magnet reads" onChange={(e) => { setDetailAlert(''); setReadPrefix(e.target.value) }} />
+      <button type="button" className="mgd-link mgd-small" disabled={locked || revising || !readPrefix.trim()}
+        onClick={() => {
+          const v = readPrefix.trim().endsWith('/') ? readPrefix.trim() : readPrefix.trim() + '/'
+          const issue = fileChoiceIssue(s.collection, v)
+          if (issue) { setDetailAlert(issue); return }
+          reselect(i, { kind: 'file', collection: s.collection, path: v }); setReadPrefix('')
+        }}>Read everything under this prefix</button>
+    </div>
+    <p className="mgd-small mgd-muted">{READING_IS_THE_MAGNETS}</p>
+  </div>
+  /** THE OPEN ROW'S BODY. A Conversation source has no shared configuration of
+   *  its own -- what is taken from a Conversation is this Magnet's one
+   *  selection, said where it is set -- so it is told what it is and nothing is
+   *  offered that would be a second place to set the same thing. */
+  const sourceDetail = (s: MagnetSource, i: number) => {
+    if (s.kind === 'conversation') return <>
+      <dl className="q2-magnet-facts">
+        <dt>Kind</dt><dd>Conversation · posts and their file or image attachments</dd>
+        <dt>Conversation</dt><dd>{conversations.find((c) => c.id === s.conversation)?.name ?? 'Named by the Conversation list, which has not answered here yet'}</dd>
+        <dt>What is taken</dt><dd>{whatIsCollected(types, after, before)}</dd>
+      </dl>
+      <p className="mgd-small mgd-muted">{CONVERSATION_SELECTION}</p>
+    </>
+    if (s.kind !== 'file') return <p className="mgd-small mgd-muted">{sourceSubtitle(s)}</p>
+    const record = records[s.collection]
+    const kind = record ? kinds[record.connector] : undefined
+    const staged = record ? (scopeEdits[s.collection] ?? scopeEditOf(record, kind)) : null
+    const dirty = !!(record && staged && scopeEdited(staged, record, kind))
+    const others = record ? sharedWith(magnets ?? [], record.collection, p.magnet) : []
+    const settable = (kind?.fields ?? []).length > 0
+    return <>
+      <dl className="q2-magnet-facts">
+        {sourceFacts(record, kind).map((f) => <Fragment key={f.label}><dt>{f.label}</dt><dd>{f.says}</dd></Fragment>)}
+      </dl>
+      {readingSection(s, i)}
+      {record && staged ? <>
+        <div className="mgd-row mgd-spread q2-magnet-owned">
+          <div className="mgd-grow">
+            <b>The collection’s own settings</b>
+            <div className="mgd-subtle">{record.name}{dirty ? ' · unsaved' : ''}</div>
+          </div>
+          <button type="button" className="mgd-link mgd-small" aria-expanded={settingsOf === s.collection} disabled={locked}
+            onClick={() => { setDetailAlert(''); setDetailSaid(''); setSettingsOf(settingsOf === s.collection ? '' : s.collection) }}>Change</button>
+        </div>
+        {settingsOf === s.collection && <div className="q2-magnet-editor q2-magnet-scope">
+          {settable ? (kind?.fields ?? []).map((f) => scopeControl(s.collection, f, staged))
+            : <p className="mgd-small mgd-muted">{NO_SETTABLE_SCOPE}</p>}
+          {/* WHOSE SETTINGS THESE ARE, BEFORE SAVE IS PRESSED. */}
+          <p className="mgd-small mgd-muted" role="status">{magnets === null ? SHARED_READING
+            : others.length ? sharedWords(others) : SHARED_WITH_NOBODY}</p>
+          {magnetsWhy && <p className="mgd-small mgd-muted">Which other Magnets read this collection could not be read, so a shared change cannot be listed here: {magnetsWhy}</p>}
+          <div className="mgd-row mgd-spread q2-magnet-commit">
+            <span className="mgd-subtle">{dirty ? 'Unsaved changes' : 'Nothing changed yet'}</span>
+            <span className="mgd-row">
+              <button type="button" className="mgd-link mgd-small" disabled={revising || !dirty}
+                onClick={() => cancelScope(s.collection)}>Cancel</button>
+              <button type="button" className="mgd-button" disabled={revising || locked || !dirty || !mayRevise || !settable}
+                onClick={() => void saveScope(record, kind, staged)}>{revising ? 'Saving…' : 'Save'}</button>
+            </span>
+          </div>
+          <p className="mgd-small mgd-muted">{mayRevise ? REVISE_MEANS : REVISE_NOT_YOURS}</p>
+        </div>}
+      </> : <CatalogueNote state={catalogue} why={catalogueWhy} onRetry={() => setReread(reread + 1)} />}
+      {detailAlert && <p className="q2-magnet-alert" role="alert">{detailAlert}</p>}
+      {detailSaid && <p className="mgd-subtle" role="status">{detailSaid}</p>}
+    </>
+  }
+
+  const existingRows = sources.map((s, i) => {
+    const id = sourceIdentity(s), open = opened === id, panel = `q2-source-${p.magnet}-${i}`
+    return <div className="mgd-source" key={id}>
+      <div className="mgd-row mgd-spread">
+        <button type="button" className="mgd-grow q2-magnet-source-open" aria-expanded={open} aria-controls={panel}
+          onClick={() => { setAlert(''); setDetailAlert(''); setDetailSaid(''); setReadPrefix(''); setOpened(open ? '' : id) }}>
+          <span className="q2-magnet-source-said">
+            <b>{sourceTitle(s)}</b>
+            <span className="mgd-subtle">{sourceSubtitle(s)}</span>
+          </span>
+          <span className="q2-magnet-source-mark" aria-hidden="true">{open ? '▾' : '▸'}</span>
+        </button>
+        {p.anchored
+          ? <button type="button" className="q2-magnet-icon" aria-label={`Remove ${sourceTitle(s)}`} title={`Remove ${sourceTitle(s)}`}
+              disabled={locked} onClick={() => { setAlert(''); edit({ sources: sources.filter((_, j) => i !== j) }) }}><span aria-hidden="true">🗑</span></button>
+          : <button type="button" className="mgd-link mgd-small" disabled={locked}
+              onClick={() => { setAlert(''); edit({ sources: sources.filter((_, j) => i !== j) }) }}>Remove</button>}
+      </div>
+      {open && <div className="q2-magnet-detail" id={panel}>{sourceDetail(s, i)}</div>}
+    </div>
+  })
 
   /* -- DECLARING A NEW SOURCE, IN THIS COLUMN ------------------------------- *
    *
@@ -615,6 +883,11 @@ export default function CollectionConfiguration(p: { magnet: string; config: Mag
       setCollections((old) => old.some((c) => c.id === collection) ? old : [...old, { id: collection, name }])
       setNames((old) => ({ ...old, [collection]: name }))
       add({ kind: 'file', collection, path: undefined })
+      // AND THE CATALOGUE IS ASKED AGAIN, once, so the row that just appeared
+      // opens on what the RECORD says about it rather than on what was typed
+      // here (plan part A3). The hand-patched name above still carries the row
+      // while that read is in flight, so nothing goes back to "Held collection".
+      setReread((n) => n + 1)
       setAnnounce(true)
       setMessage(`“${name}” is declared and attached. ${DECLARE_MEANS}`)
       setAdding(''); setDeclareName(''); setDeclareText({}); setDeclareOptions({})

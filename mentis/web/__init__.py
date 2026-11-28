@@ -8619,6 +8619,20 @@ def serve(corpus_path, *, host="127.0.0.1", port=8790, demo_activity=False,
         _magnet_due.start(_Handler.state)
     except Exception as e:      # a bad record must not keep the Brain unserved
         print(f"could not start the scheduled Magnet collection pass: {e}")
+    # STARTS HELD FOR A DEPLOYMENT by the server that stopped (or by this
+    # Brain's previous server, on a rollback): released once, now, before a
+    # request is served (`dispatch.release_held`; graceful draining). Before
+    # recovery, which leaves a held delegation to this.
+    from mentis.web.dispatch import release_held
+    try:
+        released = release_held(_Handler.state, start=dispatch_soon,
+                                why="the server started again after a deployment")
+        if released["released"] or released["not_released"]:
+            print(f"starts held for a deployment: started "
+                  f"{len(released['released'])}, not started "
+                  f"{len(released['not_released'])} (said in the record)")
+    except Exception as e:      # a bad record must not keep the Brain unserved
+        print(f"could not release starts held for a deployment: {e}")
     from mentis.web.dispatch import recover_delegations
     try:
         recovered = recover_delegations(_Handler.state, start=dispatch_soon)
