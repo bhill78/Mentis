@@ -199,14 +199,18 @@ impl Feed {
         let title = entry.title.clone();
         let status = entry.status.clone();
         self.put(entry);
+        // Python's truthiness: an empty title says nothing, and `None == None` is a match.
         if matches!(status.as_deref(), None | Some("pending" | "in_progress"))
-            && let Some(title) = &title
+            && let Some(title) = title.as_deref().filter(|title| !title.is_empty())
         {
             self.now_doing(title, at, true);
-        } else if self.activity.is_some() && self.activity == title {
-            if let Some(running) = self.tool_running().and_then(|entry| entry.title.clone()) {
-                self.now_doing(&running, at, true);
-            }
+        } else if self.activity == title
+            && let Some(running) = self
+                .tool_running()
+                .and_then(|entry| entry.title.clone())
+                .filter(|title| !title.is_empty())
+        {
+            self.now_doing(&running, at, true);
         }
         said
     }
