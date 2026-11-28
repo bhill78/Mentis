@@ -147,3 +147,48 @@ def test_only_the_integration_branchs_copy_of_the_tool_switches_test(world, monk
     _git(repo, "push", "-q", "origin", "HEAD:test/integration")
     _git(repo, "fetch", "-q", "origin")
     assert "not the one on origin/test/integration" in me.tool_differs(cfg, cfg.env("test"))
+
+
+# -- delivered behaviour that must still be present --------------------------------------------
+
+
+def _release_with(tmp_path, files):
+    class C:
+        def release_dir(self, rid):
+            return tmp_path / "releases" / rid
+    for rel, text in files.items():
+        p = tmp_path / "releases" / "r" / "code" / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, "utf-8")
+    return C()
+
+
+MANIFEST = ('{"format": 1, "features": ['
+            '{"name": "badge", "since": "d", "kind": "dist", "text": "Puck badge"},'
+            '{"name": "fn", "since": "d", "kind": "code", "path": "m/a.py", "text": "def kept"}]}')
+
+
+def test_a_release_that_still_has_its_features_passes(tmp_path):
+    cfg = _release_with(tmp_path, {"tools/env/features.json": MANIFEST, "m/a.py": "def kept(): pass\n",
+                                   "apps/fluid-web/dist/assets/x.js": "...'Puck badge'..."})
+    assert me.missing_features(cfg, "r") == []
+
+
+def test_a_release_that_lost_delivered_behaviour_is_named(tmp_path):
+    """A change inside the integration line removed it; every commit is still in the history."""
+    cfg = _release_with(tmp_path, {"tools/env/features.json": MANIFEST, "m/a.py": "def other(): pass\n",
+                                   "apps/fluid-web/dist/assets/x.js": "no badge here"})
+    gone = me.missing_features(cfg, "r")
+    assert [g.split()[0] for g in gone] == ["badge", "fn"]
+    assert me.missing_features(cfg, "r", removes=["badge", "fn"]) == []
+
+
+def test_the_integration_branchs_manifest_holds_today(tmp_path):
+    """Every probe in the manifest is present in this checkout's own code (dist probes are
+    checked against built releases at deploy)."""
+    import json
+    top = pathlib.Path(me.__file__).resolve().parents[2]
+    doc = json.loads((top / "tools" / "env" / "features.json").read_text("utf-8"))
+    for f in doc["features"]:
+        if f["kind"] == "code":
+            assert f["text"] in (top / f["path"]).read_text("utf-8"), f["name"]

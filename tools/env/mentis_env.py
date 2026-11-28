@@ -2363,6 +2363,38 @@ def _pid_alive(pid: int) -> bool:
     return bool(process_facts(pid))
 
 
+def missing_features(cfg: Config, rid: str, removes=()) -> list[str]:
+    """Delivered behaviour (tools/env/features.json, the integration branch's own copy in the
+    release) that release `rid` no longer has: a later change inside the integration line can
+    remove behaviour while every commit stays in the history, which no ancestry check sees
+    (A-reversions: the puck badge, control typography, tab order). Looked for in the release's
+    own files; nothing is run."""
+    top = cfg.release_dir(rid) / "code"
+    manifest = read_json(top / "tools" / "env" / "features.json", None)
+    if not manifest:
+        return []
+    dist = top / "apps" / "fluid-web" / "dist" / "assets"
+    bundle = None
+    out = []
+    for f in manifest.get("features") or ():
+        if f.get("name") in removes:
+            continue
+        if f.get("kind") == "code":
+            path = top / f.get("path", "")
+            ok = path.is_file() and f["text"] in path.read_text("utf-8", errors="replace")
+        elif f.get("kind") == "dist":
+            if bundle is None:
+                bundle = "".join(p.read_text("utf-8", errors="replace") for p in sorted(dist.glob("*.js"))) \
+                    if dist.is_dir() else ""
+            ok = f["text"] in bundle
+        else:
+            ok = False
+        if not ok:
+            out.append(f"{f.get('name')} (since {f.get('since')}: {f.get('kind')} {f.get('path', '')} "
+                       f"lacks {f.get('text')!r})")
+    return out
+
+
 def integration_dropped(cfg: Config, name: str, rid: str) -> dict | None:
     """What deploying `rid` to test environment `name` would REMOVE from it: None when the
     candidate contains everything the release serving there was built from, else what it lacks.
@@ -2432,6 +2464,16 @@ def _deploy_locked(cfg: Config, env: dict, a) -> int:
             if why:
                 raise Refused(f"release {a.release} is not deployed to {a.environment}: {why}. "
                               f"Nothing was changed")
+        removes_features = [x.strip() for x in (getattr(a, "removes_feature", None) or []) if x.strip()]
+        gone = missing_features(cfg, a.release, removes_features)
+        if gone:
+            raise Refused(f"release {a.release} no longer has delivered behaviour: {'; '.join(gone)}. "
+                          f"Restore it on the integration branch, or remove it explicitly with "
+                          f"--removes-feature NAME (and take it out of tools/env/features.json). "
+                          f"Nothing was changed")
+        if removes_features:
+            lifecycle_log(cfg, a.release, f"deploy {a.environment}", "REMOVES FEATURES",
+                          {"features": removes_features})
     dropped = integration_dropped(cfg, a.environment, a.release)
     replaces = (getattr(a, "replaces_integration", None) or "").strip()
     if dropped and not (replaces and (a.owner_approved or "").strip()):
@@ -2634,6 +2676,8 @@ def main(argv=None) -> int:
     switching(d)
     d.add_argument("release")
     d.add_argument("--migrate", action="store_true")
+    d.add_argument("--removes-feature", action="append",
+                   help="a features.json entry this release removes on purpose (repeatable); recorded")
     d.add_argument("--replaces-integration",
                    help="what integrated work this deploy removes from the test environment, and why; "
                         "needs --owner-approved with the owner's words")
