@@ -323,7 +323,15 @@ def for_agent(
     def compute() -> dict:
         comp = composed(brain, cid, participant=participant, persona=persona,
                         workflow=workflow, work=work)
-        deliveries = condense(corpus, comp, question=work)
+        # A Workflow or Discipline written for other projects than the
+        # work's declared repository goes by reference (`condense`), as it
+        # does for a dispatched run of the same request.
+        if expectation:
+            from mentis.web.dispatch import declared
+            deliveries = condense(corpus, comp, question=work,
+                                  repository=declared(cv, expectation))
+        else:
+            deliveries = condense(corpus, comp, question=work)
         # WHAT GOVERNS AND WHAT THE BRAIN KNOWS ABOUT THE WORK: every tier the
         # composition delivers, in its own order (governing, then the request's
         # knowledge -- adopted, then experience). The orientation and the
