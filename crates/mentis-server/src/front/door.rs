@@ -24,6 +24,7 @@ use super::{Shared, say};
 use crate::artifacts;
 use crate::leases;
 use crate::object_worker_reads;
+use crate::turns;
 use crate::worker_reads::{self, MOVED, Read};
 
 /// What was decided about one request.
@@ -106,7 +107,8 @@ fn asked(head: &Head, shared: &Shared, body: &[u8]) -> Result<Asked, &'static st
             if MOVED.contains(&op.as_str())
                 || object_worker_reads::MOVED.contains(&op.as_str())
                 || (leases::MOVED.contains(&op.as_str()) && shared.writes("leases"))
-                || (artifacts::MOVED.contains(&op.as_str()) && shared.writes("artifacts")) =>
+                || (artifacts::MOVED.contains(&op.as_str()) && shared.writes("artifacts"))
+                || turn_writes(shared, op) =>
         {
             op.clone()
         }
@@ -180,7 +182,8 @@ pub(super) async fn answer(
     // with nothing written; once the job has run, the tail sends what it committed whatever its
     // checks then say (`tail::answer_committed`).
     let writes = (artifacts::MOVED.contains(&op.as_str()) && shared.writes("artifacts"))
-        || (leases::MOVED.contains(&op.as_str()) && op != "resources" && shared.writes("leases"));
+        || (leases::MOVED.contains(&op.as_str()) && op != "resources" && shared.writes("leases"))
+        || turn_writes(shared, &op);
     if writes && granted.grant.corpus == granted.corpus {
         let barrier = OnFiles {
             brain: shared.mirror.brain(),
@@ -209,6 +212,11 @@ pub(super) async fn answer(
         );
         if allowed.contains(&op.as_str()) && artifacts::MOVED.contains(&op.as_str()) {
             match artifact_answer(&op, &args, &granted, shared).await {
+                Ok(answered) => answered,
+                Err(why) => return Door::Forward(why),
+            }
+        } else if allowed.contains(&op.as_str()) && turns::MOVED.contains(&op.as_str()) {
+            match turn_answer(&op, &args, &granted, shared).await {
                 Ok(answered) => answered,
                 Err(why) => return Door::Forward(why),
             }
@@ -368,6 +376,77 @@ async fn artifact_answer(
         Ok(Ok(Err(leases::Forward(why)))) => Err(why),
         Ok(Err(_)) => Err("the writer did not take it"),
         Err(_) => Err("the artifact job panicked"),
+    }
+}
+
+/// Whether `op` is a Turn op whose family `MENTIS_RUST_WRITES` names.
+fn turn_writes(shared: &Shared, op: &str) -> bool {
+    turns::family(op).is_some_and(|f| shared.writes(f))
+}
+
+/// A Turn op through the M2 writer, as [`artifact_answer`] does an artifact op: the grant's
+/// identity routes it, the render bundle is read before the job, and the job writes the Turn,
+/// reads authority from the record and checks the Turn's rendering in one transaction. A dispatched
+/// run's bridge keys every such write, so one without an `op_key` forwards.
+async fn turn_answer(
+    op: &str,
+    args: &Map<String, Value>,
+    granted: &Granted<ProcessWatch, BrainFile>,
+    shared: &Shared,
+) -> Result<(u16, String), &'static str> {
+    let identity = granted.grant.identity.clone().ok_or("no identity mirrored")?;
+    if !matches!(granted.grant.scope.as_str(), "worker" | "organising") {
+        return Err("a scope whose reach is Python's");
+    }
+    if identity.participant.as_deref().is_none_or(str::is_empty) {
+        return Err("no participant");
+    }
+    if !matches!(args.get("op_key"), Some(Value::String(k)) if !k.trim().is_empty()) {
+        return Err("a write with no op_key");
+    }
+    let Some(parsed) = mentis_ops::pyjson::loads(&Value::Object(args.clone()).to_string()) else {
+        return Err("arguments pyjson can't hold");
+    };
+    let window = shared.context.window.clone();
+    let bundle = window.bundle().map_err(|_| "a render bundle Python words")?;
+    let writer = shared.writer().ok_or("no writer")?;
+    let grant = artifacts::Grant {
+        scope: granted.grant.scope.clone(),
+        participant: identity.participant,
+        execution: identity.instance,
+        runtime: identity.runtime,
+        expectation: identity.expectation,
+        conversation: identity.conversation,
+        delivered: granted.grant.delivered.clone(),
+    };
+    let op = op.to_owned();
+    let ran = tokio::task::spawn_blocking(move || {
+        writer.0.run(move |tx| {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0.0, |since| since.as_secs_f64());
+            let mut next = new_id;
+            let mut world = turns::World {
+                now,
+                new_id: &mut next,
+                window: &window,
+                bundle: &bundle,
+            };
+            turns::job(tx, &op, &grant, &parsed, &mut world)
+        })
+    })
+    .await;
+    match ran {
+        Ok(Ok(leases::Answer { status, body })) => Ok((status, body.dumps())),
+        // Rolled back: nothing of the job is written, so Python answers it whole.
+        Ok(Err(e)) => match turns::forwarded(&e) {
+            Some(why) => {
+                say(&format!("a Turn op forwards: {why}"));
+                Err("the Turn job forwarded")
+            }
+            None => Err("the writer did not take it"),
+        },
+        Err(_) => Err("the Turn job panicked"),
     }
 }
 

@@ -11,6 +11,7 @@ Branch `rust-m3-agent-door` (on `rust-m2-writer`). Frequencies are `observed` ca
 | `permitted` for every scope, Magnet confinement included | `mentis-rules::permitted` | `permitted_matrix.rs` / `test_permission_matrix.py`: 13 scopes x 133 grant shapes x 58 names, allow, refuse, words |
 | Reads at the door: `resolve` (843), `find` titles (138), `history` (118), `owner_decisions` (29), `capabilities` (15), `check_rendering` (9), `kinds` (3), `governed` (2) | `worker_reads.rs`, `object_worker_reads.rs` (for mirrored grants) | `worker_reads.rs`, `object_reads.rs` byte parity; `door_query_plans.rs`: 41 of 41 statements planned, no unlisted scan |
 | `read_artifact`, `return_artifact` (opt-in, `MENTIS_RUST_WRITES=artifacts`): reach read in the writer's transaction, the supply act, `held.put`, the Admission, its act and `produced` | `crates/mentis-server/src/artifacts.rs`, `front/door.rs` (`artifact_answer`) | `tests/artifacts.rs`: 47 steps on two copies of one seeded Brain, status and body equal, every row of every table and every file under `artifacts/` byte for byte; all nine reach reasons exercised; one supply act per served read; 9 forwarded cases write nothing. `door_query_plans.rs`: its 10 statements planned, no scan |
+| The Turn-writing core (`turns.rs`) and `record_discovered_work` on it (opt-in, `MENTIS_RUST_WRITES=discovered_work`): the Turn, its `in-conversation` link, Topic filing from the request's Turn, the expectation and act, `version_refusal`, the erasure guard, `pursuit_permitted` read in the job, and `render_check.of_turn` in the keyed transaction with the front's `Window` | `crates/mentis-server/src/turns.rs`, `front/door.rs` (`turn_answer`), `mentis-ops::render_report::of_posted_text` | `tests/turns.rs`: 21 steps on two copies of one seeded Brain, status and body equal (the rendering included, problems found and clean), every row of every table equal; a resend Python answers of what Rust wrote and the reverse; 16 concurrent sends of one key recorded once; 8 forwarded cases write nothing. `door_query_plans.rs`: its 3 statements planned, no scan |
 | Op keys inside the writer transaction, no lock | `mentis-record::write::opkeys` (not yet called by the door) | `tests/opkeys.rs`: rows and hashes equal to Python's, 16 concurrent sends recorded once |
 
 ## Still forwarded to Python, by family, with removal point
@@ -22,7 +23,7 @@ Branch `rust-m3-agent-door` (on `rust-m2-writer`). Frequencies are `observed` ca
 |---|---|---|---|
 | Leases | `claim_resource` (618), `release_resource` (233), `resources` (105) | **in Rust** behind `MENTIS_RUST_WRITES=leases` (`leases.rs`, parity in `tests/leases.rs`); forwarded for a session's lease in view, a path Windows resolves elsewhere, or words it can't spell | Python handler removed once TEST runs it |
 | Artifacts | `read_artifact` (352), `return_artifact` (321) | **in Rust** behind `MENTIS_RUST_WRITES=artifacts` (`artifacts.rs`, parity in `tests/artifacts.rs`); forwarded for a Magnet, session or Quick Ask grant, an acquired admission, an asking Turn with an object reference, a request that waits on other work, a mirror push without `delivered`, an attachment no longer on its first Turn, a decision-form question, base64 Python reads its own way, a corrupt held blob | Python handler removed once TEST runs it |
-| Conversation writes | `record_discovered_work` (285), `record_material` (95), `respond` (52), `record_verdict` (43), `summon_participant` (21), `request_decision` (15), `answer`, `request_input`, `timer`, `anchor`, `react`, `propose_*`, `request_adoption`, `challenge`, `withdraw_challenge`, `change_workflow`, `open_topic`, `open_conversation` | post-time render check, Conversation write guard and memos are Python; blockers below | end of M3 (simple acts), M5 (posting, governance) |
+| Conversation writes | `record_discovered_work` (285: **in Rust** behind `MENTIS_RUST_WRITES=discovered_work`; forwarded for `regarding`, a Conversation in Trash or a later version of one, a Topic of the request in another Conversation, a session or Magnet grant, a value `str()` would spell, a check only Python words), `record_material` (95), `respond` (52), `record_verdict` (43), `summon_participant` (21), `request_decision` (15), `answer`, `request_input`, `timer`, `anchor`, `react`, `propose_*`, `request_adoption`, `challenge`, `withdraw_challenge`, `change_workflow`, `open_topic`, `open_conversation` | post-time render check, Conversation write guard and memos are Python; blockers below | end of M3 (simple acts), M5 (posting, governance) |
 | Work reads | `orient` (222), `work_overview` (55) | read CurrentWork and live run state, which Python holds | M4 (projections maintained on write) |
 | Composition and retrieval | `brief` (11), `recall` (11) | composition, condensation, ContextCache are Python | M5 |
 | Dispatch and coordination | `delegate` (158), `await_work` (19), `attach_follow_up` (5), `arm_detached` (2), `deep_dive`, `resume_intake`, `workspace_objects` | dispatch to MARS, reassessment, evidence | M4 |
@@ -74,7 +75,7 @@ side has none.
 
 **Left forwarded because they start or continue runs (M4 dispatch):** `delegate` (158), `summon_participant` (21), `await_work` (19), `attach_follow_up` (5), `arm_detached` (2), `deep_dive`, `resume_intake`, and `respond`/`record_outcome` where their answer carries `dispatch`/`dispatches` or the learning hook.
 
-## The Turn-writing core: what it is made of (surveyed, not started)
+## The Turn-writing core: what it is made of (built: `turns.rs`)
 
 Every posting op writes through `Conversations.say` and answers with `rendering`
 (`worker._operate`, `TURN_WRITERS`), and both run inside `opkeys.keyed`'s transaction, so the
@@ -92,3 +93,26 @@ rendering is part of the key's stored result. The Rust core is one job that does
 Parity follows `tests/artifacts.rs`: seeded Brain, two copies, every row, every file.
 
 The order that follows from this: `read_artifact` and `return_artifact` (no Turn), then the Turn-writing core with the render check, which unlocks the posting ops together.
+
+**Built (`turns.rs`), how each piece above landed:**
+- *Writable check:* the writer's row guard is asked by writing; its `NotWritable` forwards with the
+  job rolled back, so Python says its 409. `version_refusal` forwards.
+- *The Turn:* plain text parts only (an anchor or any other part forwards); the Kind's current
+  version and its `fields` read in the job.
+- *Topic filing:* the request's Turn's filings that stand, written for the new Turn; a Topic of
+  another Conversation forwards (Python asks that Conversation's guard first).
+- *Render check:* `render_report::of_posted_text` on the job's transaction (`InTxn`), the bundle
+  read before the job; an engine failure, a malformed report or a NUL forwards.
+- *`pursuit_permitted`:* walked up the request's line by `caused_by` in the job: the owner's word
+  on each level (their own continuations, follow-ups attached whose request is theirs), never an
+  agent's. `owner_decided` is nothing for a finding the job just made: no earlier act can name it.
+- **A forward after a write rolls the job back** (`turns::job` returns it as the job's error).
+  `artifacts::answer` returns a forward as `Ok`, which commits; it is safe only because every
+  artifact forward is found before the first append. Any op ported later must use `job`'s shape.
+
+**Remaining, in order:** `respond` (52: `ORGANISES`, so admission must read `authority_in_force`
+in the job, not the mirror's operations; `replies_to` and `addressed_to`; `prose_decisions`'
+decision form and `with_choices`; forward when the answer would carry `dispatch`/`dispatches`),
+`request_decision` (15: a decision form, no Turn), then `contribute`, `take_up`,
+`request_input`, `record_request`, `record_outcome` (session grants: `_session_annotations` must be
+ported first, or they keep forwarding).

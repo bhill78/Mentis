@@ -237,6 +237,11 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_server::artifacts::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }
+    // And the Turn writers' (`turns::STATEMENTS`), which also read through `artifacts`' and run
+    // `heads` for the render check's `about=` ids, as `check_rendering` does above.
+    for sql in mentis_server::turns::STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
 
     let mut scans = Vec::new();
     let mut checked = 0;

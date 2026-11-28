@@ -31,6 +31,7 @@ mutant-release-before-write = ["tail-probe"]
 mutant-no-serve-check = ["tail-probe"]
 
 [dependencies]
+mentis-extract = { workspace = true }
 mentis-mcp = { workspace = true }
 mentis-ops = { workspace = true }
 mentis-record = { workspace = true }

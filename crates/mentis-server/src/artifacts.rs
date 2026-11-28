@@ -144,7 +144,7 @@ pub struct World<'a> {
     pub new_id: &'a mut dyn FnMut(&str) -> String,
 }
 
-enum Stop {
+pub(crate) enum Stop {
     Forward(&'static str),
     Write(WriteError),
 }
@@ -155,33 +155,33 @@ impl From<WriteError> for Stop {
     }
 }
 
-type R<T> = Result<T, Stop>;
+pub(crate) type R<T> = Result<T, Stop>;
 
-fn fwd<T>(why: &'static str) -> R<T> {
+pub(crate) fn fwd<T>(why: &'static str) -> R<T> {
     Err(Stop::Forward(why))
 }
 
 /// An act as `_act_of` gives it.
 #[derive(Clone, Debug)]
-struct Act {
-    id: String,
-    act: String,
-    actor: Option<String>,
-    conversation: Option<String>,
-    turn: Option<String>,
-    execution: Option<String>,
-    caused_by: Option<String>,
-    about: Py,
-    detail: Py,
+pub(crate) struct Act {
+    pub(crate) id: String,
+    pub(crate) act: String,
+    pub(crate) actor: Option<String>,
+    pub(crate) conversation: Option<String>,
+    pub(crate) turn: Option<String>,
+    pub(crate) execution: Option<String>,
+    pub(crate) caused_by: Option<String>,
+    pub(crate) about: Py,
+    pub(crate) detail: Py,
 }
 
 impl Act {
-    fn is(&self, act: &str) -> bool {
+    pub(crate) fn is(&self, act: &str) -> bool {
         self.act == act
     }
 
     /// `x in (a["about"] or ())`, for a list. Anything else forwards.
-    fn about_has(&self, id: &str) -> R<bool> {
+    pub(crate) fn about_has(&self, id: &str) -> R<bool> {
         match &self.about {
             Py::None => Ok(false),
             Py::List(items) => Ok(items.iter().any(|i| i.as_str() == Some(id))),
@@ -189,7 +189,7 @@ impl Act {
         }
     }
 
-    fn about_first(&self) -> R<Option<&Py>> {
+    pub(crate) fn about_first(&self) -> R<Option<&Py>> {
         match &self.about {
             Py::None => Ok(None),
             Py::List(items) => Ok(items.first()),
@@ -198,7 +198,7 @@ impl Act {
     }
 
     /// `(a["detail"] or {}).get(key)`.
-    fn detail_get(&self, key: &str) -> R<Option<&Py>> {
+    pub(crate) fn detail_get(&self, key: &str) -> R<Option<&Py>> {
         match &self.detail {
             Py::Dict(_) => Ok(self.detail.get(key)),
             d if !d.truthy() => Ok(None),
@@ -207,7 +207,7 @@ impl Act {
     }
 
     /// The detail's text value at `key`, `None` when absent or falsy. A truthy non-text forwards.
-    fn detail_text(&self, key: &str) -> R<Option<String>> {
+    pub(crate) fn detail_text(&self, key: &str) -> R<Option<String>> {
         match self.detail_get(key)? {
             None => Ok(None),
             Some(v) if !v.truthy() => Ok(None),
@@ -218,12 +218,12 @@ impl Act {
 }
 
 #[derive(Clone, Debug)]
-struct Entry {
-    family: Option<String>,
-    def_name: Option<String>,
-    body: Py,
-    attributed_to: Option<String>,
-    written_by: Option<String>,
+pub(crate) struct Entry {
+    pub(crate) family: Option<String>,
+    pub(crate) def_name: Option<String>,
+    pub(crate) body: Py,
+    pub(crate) attributed_to: Option<String>,
+    pub(crate) written_by: Option<String>,
 }
 
 /// What `describe(ref, verify=False)` says of a ref, short of whether the file is there.
@@ -263,9 +263,9 @@ impl Possession {
 }
 
 /// A `ReadScope` over the job's own transaction, for `mentis-rules`' presented-version reads.
-struct InTxn<'a, 'b> {
-    tx: &'a mut Txn<'b>,
-    n: u32,
+pub(crate) struct InTxn<'a, 'b> {
+    pub(crate) tx: &'a mut Txn<'b>,
+    pub(crate) n: u32,
 }
 
 impl ReadScope for InTxn<'_, '_> {
@@ -302,8 +302,8 @@ struct Now {
 }
 
 /// The record, read through the transaction, each question asked once per job.
-struct Rec<'t, 's> {
-    tx: &'t mut Txn<'s>,
+pub(crate) struct Rec<'t, 's> {
+    pub(crate) tx: &'t mut Txn<'s>,
     root: PathBuf,
     acts: HashMap<String, Option<Act>>,
     children: HashMap<String, Vec<Act>>,
@@ -312,14 +312,14 @@ struct Rec<'t, 's> {
     now: HashMap<String, Option<Now>>,
 }
 
-fn text_col(row: &dyn Row, i: usize) -> Result<Option<String>, RecordError> {
+pub(crate) fn text_col(row: &dyn Row, i: usize) -> Result<Option<String>, RecordError> {
     Ok(match row.value(i)? {
         Value::Null => None,
         v => v.text().map(str::to_owned),
     })
 }
 
-fn json_col(row: &dyn Row, i: usize) -> Result<Option<Py>, RecordError> {
+pub(crate) fn json_col(row: &dyn Row, i: usize) -> Result<Option<Py>, RecordError> {
     Ok(match row.value(i)? {
         Value::Null => Some(Py::None),
         v => v.text().and_then(pyjson::loads),
@@ -327,7 +327,7 @@ fn json_col(row: &dyn Row, i: usize) -> Result<Option<Py>, RecordError> {
 }
 
 impl<'t, 's> Rec<'t, 's> {
-    fn new(tx: &'t mut Txn<'s>, root: &Path) -> Self {
+    pub(crate) fn new(tx: &'t mut Txn<'s>, root: &Path) -> Self {
         Rec {
             tx,
             root: root.to_path_buf(),
@@ -371,7 +371,7 @@ impl<'t, 's> Rec<'t, 's> {
     }
 
     /// `cv._act(id)`.
-    fn act(&mut self, id: Option<&str>) -> R<Option<Act>> {
+    pub(crate) fn act(&mut self, id: Option<&str>) -> R<Option<Act>> {
         let Some(id) = id.filter(|i| !i.is_empty()) else {
             return Ok(None);
         };
@@ -384,12 +384,12 @@ impl<'t, 's> Rec<'t, 's> {
     }
 
     /// `_expectation_act`.
-    fn expectation(&mut self, id: Option<&str>) -> R<Option<Act>> {
+    pub(crate) fn expectation(&mut self, id: Option<&str>) -> R<Option<Act>> {
         Ok(self.act(id)?.filter(|a| a.is(EXPECTATION)))
     }
 
     /// `cv._children(id)`: `operational(caused_by=id)`.
-    fn children(&mut self, id: &str) -> R<Vec<Act>> {
+    pub(crate) fn children(&mut self, id: &str) -> R<Vec<Act>> {
         if let Some(got) = self.children.get(id) {
             return Ok(got.clone());
         }
@@ -398,7 +398,7 @@ impl<'t, 's> Rec<'t, 's> {
         Ok(got)
     }
 
-    fn on_turn(&mut self, turn: &str) -> R<Vec<Act>> {
+    pub(crate) fn on_turn(&mut self, turn: &str) -> R<Vec<Act>> {
         self.acts_by(ACTS_ON_TURN, turn)
     }
 
@@ -407,7 +407,7 @@ impl<'t, 's> Rec<'t, 's> {
     }
 
     /// `corpus.read([id])[0]`.
-    fn entry(&mut self, id: &str) -> R<Option<Entry>> {
+    pub(crate) fn entry(&mut self, id: &str) -> R<Option<Entry>> {
         if id.is_empty() {
             return Ok(None);
         }
@@ -438,7 +438,7 @@ impl<'t, 's> Rec<'t, 's> {
     }
 
     /// `corpus.links(relation=relation, to=to)`: (link id, from), in append order.
-    fn links_to(&mut self, to: &str, relation: &str) -> R<Vec<(String, Option<String>)>> {
+    pub(crate) fn links_to(&mut self, to: &str, relation: &str) -> R<Vec<(String, Option<String>)>> {
         let mut out = Vec::new();
         self.tx.query(
             LINKS_TO,
@@ -460,7 +460,7 @@ impl<'t, 's> Rec<'t, 's> {
         Ok(any)
     }
 
-    fn relation_version(&mut self, name: &str) -> R<Option<i64>> {
+    pub(crate) fn relation_version(&mut self, name: &str) -> R<Option<i64>> {
         let mut got = None;
         self.tx
             .query(RELATION_VERSION, &[Param::Text(name)], &mut |row| {
@@ -633,7 +633,7 @@ fn opt(v: &Option<String>) -> Py {
     v.clone().map_or(Py::None, Py::str)
 }
 
-fn repr(text: &str) -> R<String> {
+pub(crate) fn repr(text: &str) -> R<String> {
     match pyjson::repr(text) {
         Some(r) => Ok(r),
         None => fwd("a repr this can't spell"),
@@ -880,7 +880,7 @@ fn object_referenced_by_request(rec: &mut Rec<'_, '_>, exp: &str) -> R<Vec<Py>> 
     Ok(Vec::new())
 }
 
-fn is_finding(rec: &mut Rec<'_, '_>, exp: &Act) -> R<bool> {
+pub(crate) fn is_finding(rec: &mut Rec<'_, '_>, exp: &Act) -> R<bool> {
     let Some(turn) = exp.turn.clone().filter(|t| !t.is_empty()) else {
         return Ok(false);
     };
@@ -1087,7 +1087,7 @@ fn available(rec: &mut Rec<'_, '_>, grant: &Grant, target: Option<&str>) -> R<Ve
 }
 
 /// `Corpus.stands(id)["stands"]` and `["superseded_by"]`, for these ids, read in the job.
-fn standings(rec: &mut Rec<'_, '_>, ids: &[String]) -> R<HashMap<String, (bool, bool)>> {
+pub(crate) fn standings(rec: &mut Rec<'_, '_>, ids: &[String]) -> R<HashMap<String, (bool, bool)>> {
     let ids: Vec<Id> = ids.iter().map(|i| Id(i.clone())).collect();
     let mut scope = InTxn {
         tx: &mut *rec.tx,
@@ -1614,7 +1614,7 @@ fn artifact_bytes(rec: &mut Rec<'_, '_>, r: &str) -> R<Result<(Py, String, Py), 
 }
 
 /// `str(args.get(name) or "").strip()`, for a text or nothing. Anything else forwards.
-fn text_arg(args: &Py, name: &str) -> R<String> {
+pub(crate) fn text_arg(args: &Py, name: &str) -> R<String> {
     match args.get(name) {
         None => Ok(String::new()),
         Some(v) if !v.truthy() => Ok(String::new()),
@@ -1624,7 +1624,7 @@ fn text_arg(args: &Py, name: &str) -> R<String> {
 }
 
 /// `_operate`'s checks before any op branch, for a grant this answers: `under` is a session's only.
-fn under_refused(args: &Py, op: &str) -> R<Option<Answer>> {
+pub(crate) fn under_refused(args: &Py, op: &str) -> R<Option<Answer>> {
     if text_arg(args, "under")?.is_empty() {
         return Ok(None);
     }

@@ -1,0 +1,407 @@
+//! The Turn-writing core through the Rust door's job (`mentis_server::turns::answer` on the M2
+//! writer) against Python's door (`opkeys.keyed` around `worker._operate`, `refusal.body`): one
+//! script on two copies of one seeded Brain, the same status and body for every step (the render
+//! check of the written Turn included), and every row of every table the same, chain hashes
+//! included. Then: a resend Python answers of what Rust wrote, concurrent sends of one key, and
+//! what Rust forwards, with nothing written.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+
+use mentis_ops::window::Window;
+use mentis_record::pyjson;
+use mentis_record::write::{Writer, WriterConfig};
+use mentis_server::artifacts::Grant;
+use mentis_server::leases::Answer;
+use mentis_server::turns::{self, World};
+use serde_json::{Value, json};
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
+}
+
+/// The UI build both sides check rendering with.
+fn dist() -> PathBuf {
+    PathBuf::from(std::env::var_os("MENTIS_R1_FIXTURES").expect("MENTIS_R1_FIXTURES"))
+        .join("py-b8e324c")
+        .join("apps")
+        .join("fluid-web")
+        .join("dist")
+}
+
+fn python() -> Command {
+    let exe =
+        std::env::var_os("MENTIS_PARITY_PYTHON").expect("MENTIS_PARITY_PYTHON names the oracle");
+    let mut c = Command::new(exe);
+    c.current_dir(repo_root())
+        .env("PYTHONPATH", repo_root())
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .env("PYTHONIOENCODING", "utf-8")
+        .env("MENTIS_FLUID_DIST", dist());
+    c
+}
+
+fn side(args: &[&str]) -> String {
+    let script = repo_root().join("crates/mentis-server/tests/support/turns_side.py");
+    let done = python().arg(script).args(args).output().unwrap();
+    assert!(
+        done.status.success(),
+        "Python: {}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    String::from_utf8(done.stdout).unwrap()
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let d = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("turns-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn seeded(name: &str) -> (PathBuf, Value) {
+    let root = scratch(name).join("base");
+    let made = python()
+        .arg("-c")
+        .arg("import sys\nfrom mentis.api import create_corpus\ncreate_corpus(sys.argv[1]).close()")
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let ids = serde_json::from_str(&side(&["seed", root.to_str().unwrap()])).unwrap();
+    (root, ids)
+}
+
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let t = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy(&e.path(), &t);
+        } else {
+            std::fs::copy(e.path(), t).unwrap();
+        }
+    }
+}
+
+const T0: f64 = 1_795_000_100.5;
+
+fn grant(who: &str, exe: &str, exp: Option<&str>, conv: &str) -> Value {
+    json!({"participant": who, "instance": exe, "runtime": "claude", "scope": "worker",
+           "expectation": exp, "conversation": conv, "delivered": []})
+}
+
+fn rdw(work: &str, key: &str) -> Value {
+    json!({"work": work, "op_key": key})
+}
+
+/// Each step: the grant, the op and its arguments, and the ids its writes take in order.
+fn steps(ids: &Value) -> Vec<Value> {
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let c1 = s("c1");
+    let plain = grant(&s("coach"), "E-plain", Some(&s("plain")), &c1);
+    let deep = grant(&s("coach"), "E-deep", Some(&s("deep")), &c1);
+    let found = grant(&s("builder"), "E-found", Some(&s("finding")), &c1);
+    let free = grant(&s("coach"), "E-free", Some(&s("free")), &c1);
+    let widened = grant(&s("coach"), "E-wide", Some(&s("widened")), &c1);
+    let narrowed = grant(&s("coach"), "E-narrow", Some(&s("narrowed")), &c1);
+    let selfish = grant(&s("coach"), "E-self", Some(&s("selfish")), &c1);
+    let none = grant(&s("coach"), "E-none", None, &c1);
+    let mut organising = plain.clone();
+    organising["scope"] = json!("organising");
+    let mut out = Vec::new();
+    let mut n = 0;
+    let mut step = |g: &Value, op: &str, args: Value| {
+        n += 1;
+        out.push(json!({"grant": g, "op": op, "args": args, "at": T0 + n as f64,
+                        "ids": (0..8).map(|i| format!("id-{n:04}-{i}")).collect::<Vec<_>>()}));
+    };
+    let op = "record_discovered_work";
+    // Filed under the request's Topics now (not the one ended), kept for the owner to decide.
+    step(&plain, op, rdw("the cache is stale", "k1"));
+    // A resend, and the key used for another call.
+    step(&plain, op, rdw("the cache is stale", "k1"));
+    step(&plain, op, rdw("something else", "k1"));
+    // Its own because; the organising scope writes the same.
+    step(
+        &organising,
+        op,
+        json!({"work": "  the index is cold\n", "because": "seen in the trace", "op_key": "k2"}),
+    );
+    // Permission one generation deep: a finding under the request is pursuable, one under a
+    // finding is two deep and is not.
+    step(&deep, op, rdw("the build is slow on CI", "k3"));
+    step(&found, op, rdw("and the cache key is wrong", "k4"));
+    step(&free, op, rdw("free to follow", "k5"));
+    // The owner's continuation widened one line; an attached follow-up narrowed another.
+    step(&widened, op, rdw("widened, so pursuable", "k6"));
+    step(&narrowed, op, rdw("narrowed, so asked", "k7"));
+    // An agent's own words on its request widen nothing.
+    step(&selfish, op, rdw("still asks", "k8"));
+    // What the render check says of the written Turn.
+    step(&plain, op, rdw("```mermaid\nthis is not a diagram\n```", "k9"));
+    step(&plain, op, rdw("```json\n{\"unclosed\": \n```", "k10"));
+    step(&plain, op, rdw("```timer\nabout=ent-ffffffffffff\n```", "k11"));
+    step(
+        &plain,
+        op,
+        rdw(&format!("```timer\nabout={}\n```", s("c1")), "k12"),
+    );
+    step(&plain, op, rdw("plain words, **bold**, and `code`", "k13"));
+    // What the door refuses before writing.
+    step(&plain, op, rdw("   ", "k14"));
+    step(&plain, op, json!({"op_key": "k15"}));
+    step(&none, op, rdw("found with no request", "k16"));
+    step(
+        &plain,
+        op,
+        json!({"work": "under", "under": "opr-x", "op_key": "k17"}),
+    );
+    step(&plain, op, rdw("a key too long", &"k".repeat(161)));
+    // No key: run unkeyed, as Python runs it.
+    step(&plain, op, json!({"work": "unkeyed"}));
+    out
+}
+
+fn grant_of(v: &Value) -> Grant {
+    let t = |k: &str| v[k].as_str().map(str::to_owned);
+    Grant {
+        scope: t("scope").unwrap(),
+        participant: t("participant"),
+        execution: t("instance"),
+        runtime: t("runtime"),
+        expectation: t("expectation"),
+        conversation: t("conversation"),
+        delivered: None,
+    }
+}
+
+fn rust_answer(w: &Writer, window: &Arc<Window>, s: &Value) -> Value {
+    let s = s.clone();
+    let window = window.clone();
+    let bundle = window.bundle().expect("the render bundle reads");
+    let ran = w.run(move |tx| {
+        let mut ids: Vec<String> = s["ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i.as_str().unwrap().to_owned())
+            .collect();
+        let mut next = |_: &str| ids.remove(0);
+        let mut world = World {
+            now: s["at"].as_f64().unwrap(),
+            new_id: &mut next,
+            window: &window,
+            bundle: &bundle,
+        };
+        let args = pyjson::loads(&s["args"].to_string()).unwrap();
+        let g = grant_of(&s["grant"]);
+        turns::job(tx, s["op"].as_str().unwrap(), &g, &args, &mut world)
+    });
+    match ran {
+        Ok(Answer { status, body }) => json!({"status": status,
+            "body": serde_json::from_str::<Value>(&body.dumps()).unwrap()}),
+        Err(e) => json!({"forwarded": turns::forwarded(&e).expect("a forward, not a failure")}),
+    }
+}
+
+/// Every row of every table.
+fn rows(root: &Path) -> BTreeMap<String, Vec<String>> {
+    let out = python()
+        .arg("-c")
+        .arg(
+            "import sqlite3, sys, json\nc = sqlite3.connect(sys.argv[1])\nout = {}\n\
+             for (t,) in c.execute(\"SELECT name FROM sqlite_master WHERE type='table'\"):\n\
+             \x20   out[t] = sorted(json.dumps(list(r)) for r in c.execute(f'SELECT * FROM \"{t}\"'))\n\
+             print(json.dumps(out))",
+        )
+        .arg(root.join("corpus.db"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+fn same_rows(a: &Path, b: &Path) {
+    let (pr, rr) = (rows(a), rows(b));
+    assert_eq!(pr.keys().collect::<Vec<_>>(), rr.keys().collect::<Vec<_>>());
+    for (t, p) in &pr {
+        let r = &rr[t];
+        assert_eq!(p.len(), r.len(), "the same number of {t} rows");
+        for (p, r) in p.iter().zip(r) {
+            assert_eq!(p, r, "one {t} row, column for column");
+        }
+    }
+}
+
+fn window(root: &Path) -> Arc<Window> {
+    Arc::new(Window::new(root, &dist()))
+}
+
+#[test]
+fn the_rust_door_writes_turns_as_python_s_door_does() {
+    let (base, ids) = seeded("parity");
+    let (a, b) = (base.with_file_name("python"), base.with_file_name("rust"));
+    copy(&base, &a);
+    copy(&base, &b);
+    let steps = steps(&ids);
+    let file = base.with_file_name("steps.json");
+    std::fs::write(&file, Value::from(steps.clone()).to_string()).unwrap();
+    let python_says: Vec<Value> =
+        serde_json::from_str(&side(&["run", a.to_str().unwrap(), file.to_str().unwrap()])).unwrap();
+    let w = window(&b);
+    let (writer, task) = Writer::open(&b, WriterConfig::default()).unwrap();
+    let rust_says: Vec<Value> = steps.iter().map(|s| rust_answer(&writer, &w, s)).collect();
+    drop(writer);
+    task.join();
+    let mut said = BTreeMap::new();
+    for (i, (p, r)) in python_says.iter().zip(&rust_says).enumerate() {
+        assert_eq!(p, r, "step {i}: {}", steps[i]);
+        let b = &p["body"];
+        let what = if b["replayed"] == json!(true) {
+            "replayed".to_owned()
+        } else if p["status"] == 200 {
+            format!(
+                "may_pursue={} problems={}",
+                b["may_pursue"],
+                b["rendering"]["problems"].as_array().map_or(0, Vec::len)
+            )
+        } else {
+            format!("refused {}", p["status"])
+        };
+        *said.entry(what).or_insert(0) += 1;
+    }
+    assert_eq!(python_says.len(), rust_says.len());
+    println!("{} steps equal: {said:?}", rust_says.len());
+    for want in ["may_pursue=true", "may_pursue=false"] {
+        assert!(
+            said.keys().any(|k| k.starts_with(want)),
+            "a step answered {want}: {said:?}"
+        );
+    }
+    assert!(
+        said.keys().any(|k| k.contains("problems=") && !k.ends_with("problems=0")),
+        "a written Turn the render check found problems in: {said:?}"
+    );
+    same_rows(&a, &b);
+
+    // What Rust wrote, Python answers again from its key, and the other way round.
+    let resend: Vec<Value> = steps[..1]
+        .iter()
+        .chain(&steps[3..4])
+        .cloned()
+        .map(|mut s| {
+            s["ids"] = json!(["x-1", "x-2", "x-3", "x-4", "x-5", "x-6", "x-7", "x-8"]);
+            s
+        })
+        .collect();
+    let rfile = base.with_file_name("resend.json");
+    std::fs::write(&rfile, Value::from(resend.clone()).to_string()).unwrap();
+    let python_again: Vec<Value> =
+        serde_json::from_str(&side(&["run", b.to_str().unwrap(), rfile.to_str().unwrap()]))
+            .unwrap();
+    let (writer, task) = Writer::open(&a, WriterConfig::default()).unwrap();
+    let rust_again: Vec<Value> = resend.iter().map(|s| rust_answer(&writer, &w, s)).collect();
+    drop(writer);
+    task.join();
+    assert_eq!(python_again, rust_again, "a resend is answered alike, whoever wrote it");
+    for got in &python_again {
+        assert_eq!(got["body"]["replayed"], json!(true), "{got}");
+    }
+    same_rows(&a, &b);
+}
+
+#[test]
+fn concurrent_sends_of_one_key_are_recorded_once() {
+    let (base, ids) = seeded("concurrent");
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let g = grant(&s("coach"), "E-plain", Some(&s("plain")), &s("c1"));
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let writer = Arc::new(writer);
+    let answers: Vec<Value> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..16)
+            .map(|i| {
+                let (writer, w, g) = (writer.clone(), w.clone(), g.clone());
+                scope.spawn(move || {
+                    let step = json!({"grant": g, "op": "record_discovered_work",
+                        "args": rdw("found at once", "same-key"), "at": T0,
+                        "ids": (0..8).map(|n| format!("c{i:02}-{n}")).collect::<Vec<_>>()});
+                    rust_answer(&writer, &w, &step)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    drop(writer);
+    task.join();
+    let ran: Vec<&Value> = answers
+        .iter()
+        .filter(|a| a["body"].get("replayed").is_none())
+        .collect();
+    assert_eq!(ran.len(), 1, "one send ran: {answers:?}");
+    for a in &answers {
+        assert_eq!(a["status"], 200);
+        assert_eq!(a["body"]["turn"], ran[0]["body"]["turn"], "every send names one Turn");
+    }
+    let counted = rows(&base)["operational"]
+        .iter()
+        .filter(|r| r.contains("\"work-discovered\"") && r.contains("found at once"))
+        .count();
+    assert_eq!(counted, 1, "one finding recorded");
+}
+
+#[test]
+fn what_rust_forwards_it_leaves_unwritten() {
+    let (base, ids) = seeded("forward");
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let c1 = s("c1");
+    let plain = grant(&s("coach"), "E-plain", Some(&s("plain")), &c1);
+    let binned = grant(&s("coach"), "E-bin", Some(&s("binned")), &s("c2"));
+    let renamed = grant(&s("coach"), "E-ren", Some(&s("renamed_req")), &s("renamed"));
+    let mut magnet = plain.clone();
+    magnet["scope"] = json!("magnet:ent-000000000000");
+    let mut session = plain.clone();
+    session["scope"] = json!("manual-session");
+    let op = "record_discovered_work";
+    let cases = [
+        (binned, json!({"work": "in Trash", "op_key": "f1"})),
+        (renamed, json!({"work": "a version", "op_key": "f2"})),
+        (
+            plain.clone(),
+            json!({"work": "regards", "regarding": [s("plain")], "op_key": "f3"}),
+        ),
+        (plain.clone(), json!({"work": ["a", "list"], "op_key": "f4"})),
+        (
+            plain.clone(),
+            json!({"work": "why", "because": 7, "op_key": "f5"}),
+        ),
+        (plain.clone(), json!({"work": "a NUL \u{0} here", "op_key": "f6"})),
+        (magnet, json!({"work": "magnet", "op_key": "f7"})),
+        (session, json!({"work": "session", "op_key": "f8"})),
+    ];
+    let before = rows(&base);
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    for (i, (g, args)) in cases.iter().enumerate() {
+        let step = json!({"grant": g, "op": op, "args": args, "at": T0,
+                          "ids": (0..8).map(|n| format!("f{i}-{n}")).collect::<Vec<_>>()});
+        let got = rust_answer(&writer, &w, &step);
+        assert!(got.get("forwarded").is_some(), "case {i} forwards: {got}");
+    }
+    drop(writer);
+    task.join();
+    assert_eq!(rows(&base), before, "nothing written");
+}

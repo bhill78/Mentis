@@ -10,6 +10,7 @@ pub mod live;
 pub mod logs;
 pub mod object_worker_reads;
 pub mod route_table;
+pub mod turns;
 pub mod worker_reads;
 
 /// The handlers this build has. A route table can name no others. One line each.
