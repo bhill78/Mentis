@@ -390,10 +390,38 @@ def continuation(cv, expectation, *, owner_wait=None):
                 for d in waiting.get("detached", [])
                 if (d["report"] and d["report"]["id"] not in handed)
                 or (not d["report"] and not d.get("expired"))]
+    # A CHILD THAT RETURNS TO ITS PARENT is continued by the parent: delegated
+    # with `returns_to`, its run's end hands what it left to the work it was
+    # delegated from, which resumes on it. So a partial result handed back to
+    # a parent somebody carries -- not met, withdrawn or stopped by the owner
+    # -- is not stopped work; it is the parent's to go on with.
+    parent = _carried_parent(cv, expectation)
+    if parent:
+        sources.append({"kind": "parent", "ref": parent})
     if owner_wait:
         sources.append({"kind": "owner-wait", "action": owner_wait,
                         "automatic": False})
     return {"recorded": bool(sources), "sources": sources}
+
+
+def _carried_parent(cv, expectation):
+    """The request this one returns to, while somebody still carries it."""
+    exp = cv._act(expectation) or {}
+    parent = exp.get("caused_by")
+    if not parent or not (exp.get("detail") or {}).get("returns_to"):
+        return None
+    up = cv._act(parent)
+    if not up or up["act"] != "expectation-recorded":
+        return None
+    state = cv.expectation_state(parent)
+    if state["satisfied_by"] or state.get("withdrawn"):
+        return None
+    if not cv.assigned_carrier(parent)["carrier"]:
+        return None
+    from mentis.operational.owner_stop import parked_over
+    if parked_over(cv, parent):
+        return None
+    return parent
 
 
 NO_CONTINUATION = ("stopped: nothing will resume it. Record delegate with "
