@@ -21,6 +21,7 @@ use super::held::{BrainFile, ProcessWatch};
 use super::probe;
 use super::tail::{self, OnFiles, Refused, SEND_BOUND, Tailed};
 use super::{Shared, say};
+use crate::leases;
 use crate::object_worker_reads;
 use crate::worker_reads::{self, MOVED, Read};
 
@@ -102,7 +103,8 @@ fn asked(head: &Head, shared: &Shared, body: &[u8]) -> Result<Asked, &'static st
     let op = match payload.get("op") {
         Some(Value::String(op))
             if MOVED.contains(&op.as_str())
-                || object_worker_reads::MOVED.contains(&op.as_str()) =>
+                || object_worker_reads::MOVED.contains(&op.as_str())
+                || (leases::MOVED.contains(&op.as_str()) && shared.writes("leases")) =>
         {
             op.clone()
         }
@@ -177,7 +179,12 @@ pub(super) async fn answer(
             Some(&granted.grant.scope),
             granted.grant.operations.as_deref(),
         );
-        if allowed.contains(&op.as_str()) && object_worker_reads::MOVED.contains(&op.as_str()) {
+        if allowed.contains(&op.as_str()) && leases::MOVED.contains(&op.as_str()) {
+            match lease_answer(&op, &args, &granted, shared).await {
+                Ok(answered) => answered,
+                Err(why) => return Door::Forward(why),
+            }
+        } else if allowed.contains(&op.as_str()) && object_worker_reads::MOVED.contains(&op.as_str()) {
             let record = shared.context.record.clone();
             let window = shared.context.window.clone();
             let read = tokio::task::spawn_blocking(move || {
@@ -224,6 +231,67 @@ pub(super) async fn answer(
         answered,
     )
     .await
+}
+
+/// A lease op through the M2 writer: one job holds the op key's look, the op and the key's act.
+/// Every reason not to answer is a forward with nothing written. A write must carry an `op_key`
+/// (the bridge keys every write), so even a forward after this commits is a replay at Python.
+async fn lease_answer(
+    op: &str,
+    args: &Map<String, Value>,
+    granted: &Granted<ProcessWatch, BrainFile>,
+    shared: &Shared,
+) -> Result<(u16, String), &'static str> {
+    let identity = granted.grant.identity.clone().ok_or("no identity mirrored")?;
+    if granted.grant.scope == "manual-session" {
+        return Err("a session's grant");
+    }
+    let participant = identity.participant.filter(|p| !p.is_empty()).ok_or("no participant")?;
+    if op != "resources"
+        && !matches!(args.get("op_key"), Some(Value::String(k)) if !k.trim().is_empty())
+    {
+        return Err("a write with no op_key");
+    }
+    let Some(parsed) = mentis_ops::pyjson::loads(&Value::Object(args.clone()).to_string()) else {
+        return Err("arguments pyjson can't hold");
+    };
+    let writer = shared.writer().ok_or("no writer")?;
+    let who = leases::Holder {
+        participant,
+        execution: identity.instance,
+        runtime: identity.runtime,
+    };
+    let op = op.to_owned();
+    let ran = tokio::task::spawn_blocking(move || {
+        writer.0.run(move |tx| {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0.0, |since| since.as_secs_f64());
+            let mut next = new_act_id;
+            let mut world = leases::World { now, new_id: &mut next };
+            leases::answer(tx, &op, &who, &parsed, &mut world)
+        })
+    })
+    .await;
+    match ran {
+        Ok(Ok(Ok(leases::Answer { status, body }))) => Ok((status, body.dumps())),
+        Ok(Ok(Err(leases::Forward(why)))) => Err(why),
+        Ok(Err(_)) => Err("the writer did not take it"),
+        Err(_) => Err("the lease job panicked"),
+    }
+}
+
+/// `_new_id("opr")`: `opr-` and 12 hex digits, from the process's OS-seeded hasher keys.
+fn new_act_id() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = RandomState::new().build_hasher();
+    h.write_u128(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos()),
+    );
+    format!("opr-{:012x}", h.finish() & 0xffff_ffff_ffff)
 }
 
 async fn through_the_tail(

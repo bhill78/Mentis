@@ -161,6 +161,34 @@ pub struct Shared {
     listener_gone: watch::Sender<bool>,
     in_flight: AtomicUsize,
     quiet: Notify,
+    /// The write families this front answers itself (`MENTIS_RUST_WRITES`, comma-separated:
+    /// `leases`). Empty -- the default -- forwards every write, as before M3.
+    rust_writes: Vec<String>,
+    /// The M2 writer, opened on the first write this front answers, and kept.
+    writer: std::sync::Mutex<Option<Arc<(mentis_record::write::Writer, mentis_record::write::WriterTask)>>>,
+}
+
+impl Shared {
+    /// Whether this front answers `family`'s writes itself.
+    pub(super) fn writes(&self, family: &str) -> bool {
+        self.rust_writes.iter().any(|f| f == family)
+    }
+
+    /// The writer, opened on first use. `None` when the Brain can't be opened for writing:
+    /// then the write forwards, as it always has.
+    pub(super) fn writer(&self) -> Option<Arc<(mentis_record::write::Writer, mentis_record::write::WriterTask)>> {
+        let mut held = self.writer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if held.is_none() {
+            match mentis_record::write::Writer::open(self.mirror.brain(), Default::default()) {
+                Ok(pair) => *held = Some(Arc::new(pair)),
+                Err(refused) => {
+                    say(&format!("the Rust writer did not open, so writes forward: {refused:?}"));
+                    return None;
+                }
+            }
+        }
+        held.clone()
+    }
 }
 
 /// Held while a request is in hand, so a stop can wait for it.
@@ -313,6 +341,13 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         listener_gone,
         in_flight: AtomicUsize::new(0),
         quiet: Notify::new(),
+        rust_writes: std::env::var("MENTIS_RUST_WRITES")
+            .unwrap_or_default()
+            .split(',')
+            .map(|f| f.trim().to_owned())
+            .filter(|f| !f.is_empty())
+            .collect(),
+        writer: std::sync::Mutex::new(None),
     });
     if let (Some(file), Some(digest)) = (&config.route_table, shared.table.started_on()) {
         say(&format!("route table {}: {digest}", file.display()));
