@@ -71,4 +71,21 @@ side has none.
 
 **Left forwarded because they start or continue runs (M4 dispatch):** `delegate` (158), `summon_participant` (21), `await_work` (19), `attach_follow_up` (5), `arm_detached` (2), `deep_dive`, `resume_intake`, and `respond`/`record_outcome` where their answer carries `dispatch`/`dispatches` or the learning hook.
 
+## The Turn-writing core: what it is made of (surveyed, not started)
+
+Every posting op writes through `Conversations.say` and answers with `rendering`
+(`worker._operate`, `TURN_WRITERS`), and both run inside `opkeys.keyed`'s transaction, so the
+rendering is part of the key's stored result. The Rust core is one job that does all of it:
+
+| Piece | Python | In Rust already | Still to write |
+|---|---|---|---|
+| Writable check | `ensure_writable` (erasure guard's `home`), `version_refusal` | the writer's row guard refuses, but not in Python's 409 words | ask the guard's home first and forward a trashed/deleted Conversation; `version_refusal` (superseding link `frm=` the Conversation) |
+| The Turn | `say`: contribution entry (Kind's current version, `fields` check), `in-conversation` link, `replies-to` link; `anchors.check_parts` | `append_entry`, `RELATION_VERSION`-style lookups (`artifacts.rs`) | the Kind lookup and fields check; forward any part that isn't plain text until anchors are ported |
+| Topic filing | `topics_of` (`_links_now(about-topic)`, `stands`), `assign_topic` (`filing`, `conversation_of_topic`, `linked_into`) | `mentis-rules` standing reads | the filing writes |
+| Expectation and act | `expect`, `record_act` | `append_act` | nothing beyond the rows |
+| Render check of the written Turn | `render_check.of_turn`: `check_parts`, `about_unresolved`, `said` | the engine and words (`mentis-extract`, `mentis-ops::render_report`) over a `Window` and a read scope | run them on the job's own transaction (`artifacts.rs`'s `InTxn` adapter shows the shape), with the front's `Window` handed into the job |
+| Per-op extras | `record_discovered_work`: `completion.check_regarding/link_regarding`, `pursuit_permitted` (`is_finding`, `owner_decided` reads `reconsideration-offered` by act, `discovery`, `follow_up_for` read authority); `respond`: `prose_decisions.raise_from_reply`, `with_choices` | `is_finding` (`artifacts.rs`) | forward `regarding`; port `pursuit_permitted` reading authority in the job (never from the mirror) |
+
+Parity follows `tests/artifacts.rs`: seeded Brain, two copies, every row, every file.
+
 The order that follows from this: `read_artifact` and `return_artifact` (no Turn), then the Turn-writing core with the render check, which unlocks the posting ops together.
