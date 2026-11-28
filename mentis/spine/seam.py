@@ -1142,6 +1142,12 @@ class Corpus:
         `Store.operational_under`."""
         return self._store.operational_under(parents, act=act)
 
+    def operational_naming(self, target, *, kinds) -> list[dict] | None:
+        """The acts the reference index says name `target` (`act:<act>`
+        about, `detail:<act>`), indexed only; None where it cannot say. See
+        `Store.operational_naming`."""
+        return self._store.operational_naming(target, kinds=kinds)
+
     def operational_marks(self, *, act, execution=None) -> list[dict]:
         """Which acts of these kinds exist, as marks (seq, id, act,
         execution, caused_by) with nothing decoded. See
