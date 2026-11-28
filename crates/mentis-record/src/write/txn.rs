@@ -2,6 +2,7 @@
 //! reference index upkeep and its erasure, statement for statement.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OptionalExtension, params, types::ValueRef};
@@ -9,7 +10,8 @@ use rusqlite::{Connection, OptionalExtension, params, types::ValueRef};
 use super::guard::{Guard, Guarded};
 use super::refs::{self, Ref};
 use super::{
-    ActRecord, Appended, DeliveryRecord, EntryRecord, Erased, Table, WriteError, sql, wait_for_lock,
+    ActRecord, Appended, COMMITTING, DeliveryRecord, EntryRecord, Erased, QUEUED, Table,
+    WriteError, sql, wait_for_lock,
 };
 use crate::lock::WriterLockFile;
 use crate::pyjson::{self, Py};
@@ -192,6 +194,8 @@ pub(crate) struct State {
     ledger_seen: crate::deletions::Signature,
     ledger_looked: Option<Instant>,
     gated: bool,
+    /// How long the current job waited for the writer lock and `BEGIN IMMEDIATE`.
+    waited: Duration,
 }
 
 impl State {
@@ -215,6 +219,7 @@ impl State {
             ledger_seen,
             ledger_looked: None,
             gated: false,
+            waited: Duration::ZERO,
         }
     }
 
@@ -252,9 +257,11 @@ impl State {
     pub(crate) fn transact<T>(
         &mut self,
         job: impl FnOnce(&mut Txn<'_>) -> Result<T, WriteError>,
+        decided: &AtomicU8,
     ) -> Result<T, WriteError> {
+        let asked = Instant::now();
         wait_for_lock(&self.lock, self.lock_wait)?;
-        let got = self.locked(job);
+        let got = self.locked(job, decided, asked);
         self.lock.release();
         got
     }
@@ -262,11 +269,21 @@ impl State {
     fn locked<T>(
         &mut self,
         job: impl FnOnce(&mut Txn<'_>) -> Result<T, WriteError>,
+        decided: &AtomicU8,
+        asked: Instant,
     ) -> Result<T, WriteError> {
         self.conn().execute_batch("BEGIN IMMEDIATE").map_err(sql)?;
+        self.waited = asked.elapsed();
         let got = self.watch().and_then(|()| {
             let mut tx = Txn { state: self };
             job(&mut tx)
+        });
+        // THE ONE DECISION: this commits, unless its submitter gave it up first.
+        let got = got.and_then(|value| {
+            decided
+                .compare_exchange(QUEUED, COMMITTING, Ordering::AcqRel, Ordering::Acquire)
+                .map(|_| value)
+                .map_err(|_| WriteError::Cancelled)
         });
         let conn = self.conn();
         match got {
@@ -379,6 +396,11 @@ impl Txn<'_> {
             }
         }
         Ok(())
+    }
+
+    /// How long this job waited for the writer lock and `BEGIN IMMEDIATE` before it ran.
+    pub fn waited(&self) -> Duration {
+        self.state.waited
     }
 
     /// The sanctioned deletion's own rows skip the Trash guard (`Guard.erasing`). For the

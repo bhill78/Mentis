@@ -23,3 +23,8 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 
+
+[[bench]]
+# The writer under load (docs/rust/contracts/writer.md): `cargo bench -p mentis-record --bench writer_stress`.
+name = "writer_stress"
+harness = false

@@ -2,9 +2,12 @@
 
 Code: `crates/mentis-record/src/lib.rs`. P1.1 implements these traits and the rest of the workspace programs against them. The traits only gain: new methods with defaults, new variants of `#[non_exhaustive]` enums.
 
-## Rules that hold until the first Rust write (R7)
+## Rules for writing (Rust-first, owner, 2026-11-28)
 
-- **Rust never writes the Brain:** not `corpus.db`, `artifacts/`, `instances/`, `presentation/` or `mentis-corpus.json`.
+- **Rust writes the Brain only through the one writer** (`src/write/`): one writer task owning the
+  single write connection, `BEGIN IMMEDIATE`, the deletion-ledger check, the hash chain and
+  `ref_index` exactly as Python's `Store`, erasure only through `Txn::erase`. No other Rust code
+  opens a write connection; reads stay read-only by construction.
 - **`corpus.db*` is opened only through SQLite.** Closing any other handle on it drops SQLite's POSIX locks. P1.1 adds a source check that fails the build's tests on any other open.
 - **Only `mentis-record` depends on `rusqlite`.** Nothing else can reach a connection.
 
