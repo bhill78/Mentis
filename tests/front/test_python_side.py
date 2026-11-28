@@ -1,5 +1,6 @@
 """R1's Python changes, on real Python and BRAIN-SEED, with no front: `--answers-at`, the trusted
-peer, `/private/live`, and the worker's transport wording.
+peer, the private guard (`/private/live` itself is gone: a front holding MARS asks Python for no live
+state, M1), and the worker's transport wording.
 
 P1.5's own tests, and not a frozen row. `docs/rust/contracts/launcher.md`, "R1's Python changes".
 What matters as much is that each leaves Python alone as it was, so rows L and M stand beside these.
@@ -106,29 +107,16 @@ def test_python_alone_answers_private_paths_as_it_always_did(brain):
         assert status == 404, body
 
 
-def test_the_snapshot_needs_the_secret_and_nothing_else_is_private(brain):
+def test_behind_a_front_private_live_is_gone_and_nothing_else_is_private(brain):
+    """M1: a front holding MARS asks Python for no live state, so `/private/live` is no route."""
     with python(brain, secret=SECRET):
-        refused, body = ask("/private/live")
-        assert refused == 403
-        assert json.loads(body)["kind"] == "PermissionError"
-        assert ask("/private/live", {BOOT_SECRET: "wrong"})[0] == 403
-        assert ask("/private/live", {BOOT_SECRET: "é"})[0] == 403, "a non-ASCII guess is refused"
+        for headers in ({}, {BOOT_SECRET: SECRET}, {BOOT_SECRET: "wrong"}):
+            status, body = ask("/private/live", headers)
+            assert status == 404 and json.loads(body) == {"error": "no such semantic surface"}
         for path in ("/private/stop", "/private/live/", "/private/x"):
             status, body = ask(path, {BOOT_SECRET: SECRET})
             assert status == 404 and json.loads(body) == {"error": "no such semantic surface"}
         assert ask("/private/live", {BOOT_SECRET: SECRET, **CLIENT}, "POST")[0] == 404
-
-
-def test_the_snapshot_carries_the_added_fields_on_a_real_server(brain):
-    with python(brain, secret=SECRET):
-        status, body = ask("/private/live", {BOOT_SECRET: SECRET})
-        assert status == 200
-        got = json.loads(body)
-        assert got["schema"] == 1
-        assert got["fields"]["active_executions"] == []
-        assert got["fields"]["run_observations"] == {}
-        assert set(got["fields"]) == {"live_now", "run_marks", "active_executions",
-                                      "run_observations"}
 
 
 @pytest.mark.parametrize("method", ["HEAD", "PUT", "DELETE"])
@@ -140,67 +128,26 @@ def test_methods_python_has_no_handler_for_keep_their_501(brain, method):
             assert ask("/private/x", headers, method)[0] == 501
 
 
-def raw_status(target: str, *headers: str) -> int:
+def raw_status(target: str, *headers: str, method: str = "GET") -> int:
     """`target` exactly as sent, which urllib wouldn't do."""
     with socket.create_connection(("127.0.0.1", PRIVATE), timeout=20) as conn:
-        lines = [f"GET {target} HTTP/1.1", "Host: 127.0.0.1", "Connection: close", *headers]
+        lines = [f"{method} {target} HTTP/1.1", "Host: 127.0.0.1", "Connection: close",
+                 "Content-Length: 0", *headers]
         conn.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1"))
         return int(conn.makefile("rb").readline().split()[1])
 
 
-@pytest.mark.parametrize("target", ["//private/live", "///private/live", "http://host/private/live",
-                                    "/private/live?x=1", "/private/live;x"])
+#: A private route Python still has behind a front: a Magnet's activation's first step.
+ACTIVATE = "/private/magnets/ent-000000000000/activate/preflight"
+
+
+@pytest.mark.parametrize("target", [f"/{ACTIVATE}", f"//{ACTIVATE}", f"http://host{ACTIVATE}",
+                                    f"{ACTIVATE}?x=1", f"{ACTIVATE};x"])
 def test_the_guard_reads_the_path_python_will_act_on(brain, target):
     """The front keeps these from the public port, and this holds on the private port by itself."""
     with python(brain, secret=SECRET):
-        assert raw_status(target) == 403
-        assert raw_status(target, f"{BOOT_SECRET}: {SECRET}") == 200
-
-
-def test_the_snapshot_is_the_envelope_and_says_the_pulses_live_half(brain):
-    with python(brain, secret=SECRET):
-        status, body = ask("/private/live", {BOOT_SECRET: SECRET})
-        assert status == 200
-        one = json.loads(body)
-        assert set(one) == {"schema", "boot_id", "generation", "live_hash", "taken_at", "fields"}
-        assert one["schema"] == 1 and isinstance(one["generation"], int)
-        assert isinstance(one["boot_id"], str) and one["boot_id"]
-        assert one["fields"]["live_now"] == [] and one["fields"]["run_marks"] == []
-        token = json.loads(ask("/api/pulse", CLIENT)[1])["token"]
-        assert token.split("/")[1] == one["live_hash"]
-        two = json.loads(ask("/private/live", {BOOT_SECRET: SECRET})[1])
-        assert two["generation"] == one["generation"], "nothing live moved, so nothing moved it"
-        assert two["boot_id"] == one["boot_id"]
-    with python(brain, secret=SECRET):
-        third = json.loads(ask("/private/live", {BOOT_SECRET: SECRET})[1])
-        assert third["boot_id"] != one["boot_id"]
-
-
-def test_the_generation_rises_when_live_state_moves_and_only_then():
-    from mentis.web import _live_hash, _LiveSnapshots
-
-    class Agents:
-        live, marks = [], []
-
-        def live_now(self):
-            return list(self.live)
-
-        def run_marks(self):
-            return list(self.marks)
-
-    agents, taken = Agents(), _LiveSnapshots()
-    first = taken.take(agents)["generation"]
-    assert taken.take(agents)["generation"] == first
-    agents.live = [("inst-1", "live")]
-    second = taken.take(agents)
-    assert second["generation"] == first + 1
-    assert second["live_hash"] == _live_hash(([("inst-1", "live")], []))
-    assert taken.take(agents)["generation"] == first + 1
-    agents.marks = [("opr-1", 1.5, None, None, False, 2, "Run npm test")]
-    moved = taken.take(agents)
-    assert moved["generation"] == first + 2
-    assert json.loads(json.dumps(moved))["fields"]["run_marks"] == [
-        ["opr-1", 1.5, None, None, False, 2, "Run npm test"]]
+        assert raw_status(target, method="POST") == 403
+        assert raw_status(target, f"{BOOT_SECRET}: {SECRET}", method="POST") not in (403, 404)
 
 
 def picker_says(headers: dict) -> dict:

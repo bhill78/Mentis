@@ -2544,9 +2544,10 @@ class MentisService:
                  "consent_applied", "tooling")
 
     def run_observations(self) -> dict[str, dict]:
-        """`agents_runs`, for `/private/live`'s `run_observations` field
-        (`docs/rust/R4-R6-live-fields.md`): the same answer, holding one lock
-        at a time.
+        """`agents_runs`, as the rows a front's reads join (`run_observations`,
+        `docs/rust/R4-R6-live-fields.md`): the same answer, holding one lock
+        at a time. A front holding MARS (M1) builds these rows itself; this is
+        Python's own, which the seam tests hold the front's to.
 
         MARS's `running()` is read first, under MARS's lock alone. The named
         members are then copied under the service's lock alone, with the

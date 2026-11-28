@@ -127,7 +127,7 @@ fn held(python: &mut Python, brain: &Path) -> (Arc<Snapshots>, Arc<Runs>, Arc<Re
 
 /// What a read is given now.
 fn overlay(snapshots: &Snapshots) -> Overlay {
-    snapshots.overlay().expect("live state held here is always given")
+    snapshots.overlay()
 }
 
 impl Drop for Python {

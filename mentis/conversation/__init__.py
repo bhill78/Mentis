@@ -8062,7 +8062,7 @@ class Conversations:
                 and (conversation is None or e.conversation == conversation)]
 
     def active_execution_rows(self) -> list[dict]:
-        """What `/private/live`'s `active_executions` field carries, in
+        """The live executions a front holding MARS is told (`live_dispatch`), in
         `active_executions`' order: only the six members `expectation_state`
         and the live counts read. `material` and the boundary stay here.
 

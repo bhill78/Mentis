@@ -38,7 +38,7 @@ pub const ACTIVITY: Route = Route {
 
 /// What the full form is answered from, where this front may answer it; `None` is Python's.
 fn held(context: &Context) -> Option<WorkingArgs> {
-    let runs = context.snapshots.runs()?;
+    let runs = context.snapshots.runs();
     let (draining, held) = runs.drain()?;
     if !draining.is_null() {
         return None;
@@ -136,7 +136,7 @@ mod tests {
         }
     }
 
-    fn asking(runs: Option<Arc<Runs>>, query: &str) -> Reply {
+    fn asking(runs: Arc<Runs>, query: &str) -> Reply {
         with_context(runs, |context| {
             working(
                 context,
@@ -151,13 +151,10 @@ mod tests {
         })
     }
 
-    fn with_context(runs: Option<Arc<Runs>>, ask: impl FnOnce(&Context) -> Reply) -> Reply {
+    fn with_context(runs: Arc<Runs>, ask: impl FnOnce(&Context) -> Reply) -> Reply {
         let root = std::env::temp_dir();
         let record: Arc<dyn RecordReader> = Arc::new(Empty);
-        let snapshots = match runs {
-            Some(runs) => Snapshots::held(runs, record.clone()),
-            None => Snapshots::new("127.0.0.1:9".parse().unwrap(), "s".into()),
-        };
+        let snapshots = Snapshots::held(runs, record.clone());
         let context = Context {
             dist: root.join("no-dist"),
             record,
@@ -169,7 +166,7 @@ mod tests {
         ask(&context)
     }
 
-    fn activity_of(runs: Option<Arc<Runs>>) -> Reply {
+    fn activity_of(runs: Arc<Runs>) -> Reply {
         with_context(runs, |context| {
             activity(
                 context,
@@ -185,11 +182,10 @@ mod tests {
     }
 
     #[test]
-    fn the_full_form_is_answered_only_by_a_front_holding_mars_that_has_heard_it_is_not_draining() {
-        assert_eq!(asking(None, ""), Reply::NotOwned, "no --mars");
+    fn the_full_form_is_answered_only_once_the_dispatcher_has_said_it_is_not_draining() {
         let runs = Arc::new(Runs::new());
         assert_eq!(
-            asking(Some(runs.clone()), ""),
+            asking(runs.clone(), ""),
             Reply::NotOwned,
             "no dispatcher has said"
         );
@@ -198,10 +194,10 @@ mod tests {
             r#"{"draining": {"phase": "draining", "since": 1.5}, "dispatches_held": 0}"#,
         )
         .unwrap();
-        assert_eq!(asking(Some(runs.clone()), ""), Reply::NotOwned, "draining");
+        assert_eq!(asking(runs.clone(), ""), Reply::NotOwned, "draining");
         runs.dispatch(1, r#"{"draining": null, "dispatches_held": 2}"#)
             .unwrap();
-        let Reply::Answer { status, body, .. } = asking(Some(runs.clone()), "") else {
+        let Reply::Answer { status, body, .. } = asking(runs.clone(), "") else {
             panic!("not draining, nothing open: answered here");
         };
         assert_eq!(status, 200);
@@ -212,7 +208,7 @@ mod tests {
             "{body}"
         );
         assert!(
-            matches!(asking(Some(runs), "count=1"), Reply::Answer { .. }),
+            matches!(asking(runs, "count=1"), Reply::Answer { .. }),
             "the count is answered as before"
         );
     }
@@ -220,9 +216,8 @@ mod tests {
     #[test]
     fn activity_is_answered_by_the_same_rule() {
         let runs = Arc::new(Runs::new());
-        assert_eq!(activity_of(None), Reply::NotOwned, "no --mars");
         assert_eq!(
-            activity_of(Some(runs.clone())),
+            activity_of(runs.clone()),
             Reply::NotOwned,
             "no dispatcher has said"
         );
@@ -231,10 +226,10 @@ mod tests {
             r#"{"draining": {"phase": "draining"}, "dispatches_held": 0}"#,
         )
         .unwrap();
-        assert_eq!(activity_of(Some(runs.clone())), Reply::NotOwned, "draining");
+        assert_eq!(activity_of(runs.clone()), Reply::NotOwned, "draining");
         runs.dispatch(1, r#"{"draining": null, "dispatches_held": 0}"#)
             .unwrap();
-        let Reply::Answer { body, .. } = activity_of(Some(runs)) else {
+        let Reply::Answer { body, .. } = activity_of(runs) else {
             panic!("answered here");
         };
         assert!(

@@ -76,9 +76,7 @@ fn turn_view(context: &Context, ask: &Ask) -> Reply {
     if !plain_id(id) {
         return Reply::NotOwned;
     }
-    let Some(overlay) = context.snapshots.overlay() else {
-        return Reply::NotOwned;
-    };
+    let overlay = context.snapshots.overlay();
     let asked = request(
         TurnViewArgs {
             turn: id.to_owned(),
@@ -97,9 +95,7 @@ fn intake(context: &Context, ask: &Ask) -> Reply {
     if ask.path != "/api/intake" || Query::parse(&ask.query).is_none() {
         return Reply::NotOwned;
     }
-    let Some(overlay) = context.snapshots.overlay() else {
-        return Reply::NotOwned;
-    };
+    let overlay = context.snapshots.overlay();
     let asked = request(IntakeViewArgs { overlay }, None);
     match mentis_ops::run(&IntakeView, &*context.record, ReadClass::Foreground, &asked) {
         Ok(mut read) => answer(read.rows.pop().expect("intake answers one row").0),
@@ -157,9 +153,7 @@ fn turns(context: &Context, ask: &Ask) -> Reply {
         Ok(v) => v,
         Err(r) => return r,
     };
-    let Some(overlay) = context.snapshots.overlay() else {
-        return Reply::NotOwned;
-    };
+    let overlay = context.snapshots.overlay();
     let asked = request(
         TurnsViewArgs {
             turns: ids,
@@ -186,9 +180,7 @@ fn thread_view(context: &Context, ask: &Ask) -> Reply {
     if !plain_id(conversation) || !plain_id(root) {
         return Reply::NotOwned;
     }
-    let Some(overlay) = context.snapshots.overlay() else {
-        return Reply::NotOwned;
-    };
+    let overlay = context.snapshots.overlay();
     let asked = request(
         ThreadViewArgs {
             conversation: conversation.into(),
@@ -217,9 +209,7 @@ fn decisions(context: &Context, ask: &Ask) -> Reply {
     } else {
         return super::query::bad_request("name the post: ?post=<id>, or ?ids=");
     };
-    let Some(overlay) = context.snapshots.overlay() else {
-        return Reply::NotOwned;
-    };
+    let overlay = context.snapshots.overlay();
     let asked = request(DecisionsViewArgs { post, ids, overlay }, None);
     match mentis_ops::run(
         &DecisionsView,

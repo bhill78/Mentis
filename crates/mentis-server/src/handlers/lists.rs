@@ -111,9 +111,7 @@ fn latest(context: &Context, ask: &Ask) -> Reply {
 }
 
 fn conversations(context: &Context, mode: ConversationMode, limit: Option<u32>) -> Reply {
-    let Some(overlay) = context.snapshots.overlay() else {
-        return Reply::NotOwned;
-    };
+    let overlay = context.snapshots.overlay();
     let activity = matches!(&mode, ConversationMode::Activity { .. });
     let args = ConversationsArgs {
         mode,
@@ -152,9 +150,7 @@ fn fluid_conversations(context: &Context, ask: &Ask) -> Reply {
     // Tombstones of permanently deleted Conversations (`fluid.route`), asked before anything
     // else, with or without `activity=` or `ids=`.
     if q.first("state") == Some("deleted") {
-        let Some(overlay) = context.snapshots.overlay() else {
-            return Reply::NotOwned;
-        };
+        let overlay = context.snapshots.overlay();
         let args = ConversationsArgs {
             mode: ConversationMode::Tombstones,
             overlay,

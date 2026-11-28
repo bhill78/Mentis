@@ -254,8 +254,6 @@ impl Running {
             ..
         } = self;
         let log = spawn_latency_log(shared.clone());
-        let snapshots = shared.context.snapshots.clone();
-        let polls = tokio::spawn(async move { snapshots.poll_while_asked().await });
         let mirror = shared.mirror.clone();
         let mirroring = tokio::spawn(async move { mirror.run().await });
         spawn_reread(shared.clone());
@@ -283,7 +281,6 @@ impl Running {
             say("stopping: the drain limit passed with calls still in hand; they are cut");
         }
         log.abort();
-        polls.abort();
         mirroring.abort();
         for line in shared.latency.lines_if_changed() {
             say(&line);

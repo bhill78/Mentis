@@ -10,7 +10,6 @@
 mod support;
 
 use std::collections::BTreeMap;
-use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
@@ -21,6 +20,7 @@ use mentis_ops::window::Window;
 use mentis_ops::{OpError, ReadClass};
 use mentis_record::{Brain, BrainOpener, RecordReader};
 use mentis_server::front::snapshot::Snapshots;
+use mentis_server::mars::runs::Runs;
 use mentis_server::handlers::{self, Ask, Context, Reply};
 use mentis_server::object_worker_reads;
 use mentis_server::worker_reads::Read;
@@ -74,10 +74,9 @@ fn context(brain: &Path) -> Context {
     Context {
         dist: dist(),
         record,
-        snapshots: Arc::new(Snapshots::without_record_for_server_test(
-            SocketAddr::from((Ipv4Addr::LOCALHOST, 1)),
-            String::new(),
-        )),
+        snapshots: Arc::new(Snapshots::held_without_record_for_server_test(Arc::new(
+            Runs::new(),
+        ))),
         window: Arc::new(Window::new(brain, &dist())),
         runs: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
         needs_you: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
@@ -375,10 +374,9 @@ fn a_missing_bundle_forwards_what_needs_it_and_answers_what_does_not() {
     let context = Context {
         dist: dist(),
         record,
-        snapshots: Arc::new(Snapshots::without_record_for_server_test(
-            SocketAddr::from((Ipv4Addr::LOCALHOST, 1)),
-            String::new(),
-        )),
+        snapshots: Arc::new(Snapshots::held_without_record_for_server_test(Arc::new(
+            Runs::new(),
+        ))),
         window: Arc::new(Window::new(brain, "no-such-dist".as_ref())),
         runs: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
         needs_you: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
