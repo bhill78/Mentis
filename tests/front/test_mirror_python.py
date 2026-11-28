@@ -91,7 +91,10 @@ def test_a_mint_pushes_a_set_and_is_not_fenced(recorder):
     token = table._grant("a", CORPUS)
     seen = recorder.seen[-1]
     assert (seen["generation"], seen["key"]) == (1, key_of(token))
-    assert seen["grant"] == {"corpus": CORPUS, "scope": "worker", "operations": None}
+    assert seen["grant"] == {"corpus": CORPUS, "scope": "worker", "operations": None,
+                             "identity": {"instance": "a", "participant": None,
+                                          "runtime": None, "expectation": None,
+                                          "conversation": None, "run": None}}
     assert "X-Mentis-Boot-Secret: " + SECRET in seen["head"]
     assert seen["schema"] == 1 and seen["boot_id"] == table.mirror.boot_id
     assert token not in json.dumps({k: v for k, v in seen.items() if k != "head"})
@@ -297,8 +300,10 @@ def test_a_pull_clears_down_and_confirms_and_holds_only_what_section_2_says(reco
     pulled = table.mirror_pull()
     assert not table.mirror.down and table.mirror.last_confirmed is not None
     assert list(pulled["grants"]) == [key_of(token)]
-    assert pulled["grants"][key_of(token)] == {"corpus": CORPUS, "scope": "worker",
-                                               "operations": None}
+    assert pulled["grants"][key_of(token)] == {
+        "corpus": CORPUS, "scope": "worker", "operations": None,
+        "identity": {"instance": "a", "participant": None, "runtime": None,
+                     "expectation": None, "conversation": None, "run": None}}
     assert token not in json.dumps(pulled)
     assert set(pulled) == {"schema", "boot_id", "generation", "corpus", "grants"}
 

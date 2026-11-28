@@ -65,8 +65,20 @@ def mirrored(grant: dict[str, Any]) -> dict[str, Any] | None:
             isinstance(operations, list)
             and all(isinstance(name, str) for name in operations)):
         return None
+    # WHO THE GRANT ACTS AS (M3), so the front can route a write it owns. It ROUTES
+    # only: what a write may do is checked against the record inside the writer's
+    # transaction (the owner's later narrowing included, `web._authority_now`),
+    # never from this copy. A field that isn't text or null isn't mirrored at all.
+    identity = {k: grant.get(k) for k in IDENTITY}
+    if not all(v is None or isinstance(v, str) for v in identity.values()):
+        return None
     return {"corpus": grant["corpus"], "scope": scope,
-            "operations": list(operations) if operations is not None else None}
+            "operations": list(operations) if operations is not None else None,
+            "identity": identity}
+
+
+#: What the front is told of a grant's identity: `authority._shape` and the minted grant.
+IDENTITY = ("instance", "participant", "runtime", "expectation", "conversation", "run")
 
 
 class Mirror:
