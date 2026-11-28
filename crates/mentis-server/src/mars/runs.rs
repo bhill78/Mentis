@@ -27,7 +27,8 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-/// Entries one session's feed keeps, as `run_feed.KEPT`. Only what `activity` needs is held.
+/// Entries one session's feed keeps, as `run_feed.KEPT`. Only what `activity` and `workers` read is
+/// held.
 const KEPT: usize = 300;
 /// Closed sessions kept for their run's observation after the session ends.
 const CLOSED_KEPT: usize = 64;
@@ -40,19 +41,141 @@ fn now() -> f64 {
         .map_or(0.0, |since| since.as_secs_f64())
 }
 
-/// One entry of a feed, as far as `activity` reads it.
+/// `WORKER_FACTS`: what MARS may say of a runtime-native worker, in the order `native_facts` keeps.
+const WORKER_FACTS: [&str; 11] = [
+    "description",
+    "requested_model",
+    "agent_type",
+    "agent_id",
+    "model",
+    "elapsed_s",
+    "duration_ms",
+    "tool_calls",
+    "context_tokens",
+    "event",
+    "count",
+];
+/// What `RunFeed.workers` says of a worker, of what it holds.
+const WORKER_SAID: [&str; 9] = [
+    "model",
+    "requested_model",
+    "agent_type",
+    "elapsed_s",
+    "duration_ms",
+    "tool_calls",
+    "context_tokens",
+    "event",
+    "count",
+];
+
+/// A dict, in insertion order, as `{**a, **b}` merges it.
+type Facts = Vec<(String, Py)>;
+
+fn merge(into: &mut Facts, from: &Facts) {
+    for (key, value) in from {
+        match into.iter_mut().find(|(held, _)| held == key) {
+            Some((_, held)) => *held = value.clone(),
+            None => into.push((key.clone(), value.clone())),
+        }
+    }
+}
+
+fn fact<'a>(facts: &'a Facts, key: &str) -> Option<&'a Py> {
+    facts
+        .iter()
+        .find(|(held, _)| held == key)
+        .map(|(_, value)| value)
+}
+
+fn says(facts: &Facts, key: &str, word: &str) -> bool {
+    fact(facts, key).and_then(Py::as_str) == Some(word)
+}
+
+/// A JSON scalar as `json.loads` reads it and `native_facts` keeps it: text and numbers, never a
+/// bool.
+fn scalar(value: &Value) -> Option<Py> {
+    match value {
+        Value::String(text) => Some(Py::str(text.clone())),
+        Value::Number(n) if n.is_i64() || n.is_u64() => Some(Py::int(n)),
+        Value::Number(n) => n.as_f64().map(Py::Float),
+        _ => None,
+    }
+}
+
+/// `native_facts(meta)`: the `parent` and `worker` MARS said of a tool call (`_meta["mars/tool"]`).
+fn native_facts(update: &Value) -> (Option<String>, Option<Facts>) {
+    let Some(tool) = update
+        .get("_meta")
+        .and_then(|meta| meta.get("mars/tool"))
+        .filter(|tool| tool.is_object())
+    else {
+        return (None, None);
+    };
+    let parent = tool
+        .get("parent")
+        .and_then(Value::as_str)
+        .filter(|parent| !parent.is_empty())
+        .map(str::to_owned);
+    let worker = tool.get("worker").and_then(Value::as_object).map(|worker| {
+        WORKER_FACTS
+            .iter()
+            .filter_map(|key| Some(((*key).to_owned(), scalar(worker.get(*key)?)?)))
+            .collect()
+    });
+    (parent, worker)
+}
+
+/// One entry of a feed, as far as `activity` and `workers` read it.
 #[derive(Clone, Debug)]
 struct Entry {
     id: String,
     kind: &'static str,
     title: Option<String>,
     status: Option<String>,
-    /// A tool call that starts a runtime-native worker, and the worker's report event.
-    worker_event: Option<String>,
-    worker_agent: Option<String>,
+    started_at: f64,
+    at: f64,
+    /// The native worker's entry this call belongs to.
+    parent: Option<String>,
+    /// This call starts a native worker: what was reported of it.
+    worker: Option<Facts>,
 }
 
-/// `RunFeed`, holding what its `activity` and `activity_at` are decided from.
+impl Entry {
+    fn plain(id: String, kind: &'static str, at: f64) -> Self {
+        Entry {
+            id,
+            kind,
+            title: None,
+            status: None,
+            started_at: at,
+            at,
+            parent: None,
+            worker: None,
+        }
+    }
+}
+
+/// `MarsExecution._record_tool`'s record of one call: what decides the status the feed is told.
+#[derive(Clone, Debug)]
+struct ToolRecord {
+    id: String,
+    status: Option<String>,
+    worker: Option<Facts>,
+    worker_done: bool,
+}
+
+/// What `_record_tool` adds to an event's data.
+#[derive(Default)]
+struct Placed {
+    parent: Option<String>,
+    worker: Option<Facts>,
+    /// `Some` where the launch decides the call's status, which may be `None`.
+    status: Option<Option<String>>,
+    worker_ended: Option<String>,
+}
+
+/// `RunFeed`, holding what its `activity`, `activity_at` and `workers` are decided from, with the
+/// session's `_record_tool` records.
 #[derive(Debug, Default)]
 struct Feed {
     entries: Vec<Entry>,
@@ -60,6 +183,9 @@ struct Feed {
     last_text: Option<String>,
     activity: Option<String>,
     activity_at: Option<f64>,
+    /// `state.tools`, in the order the calls were first seen.
+    tools: Vec<ToolRecord>,
+    tool_at: HashMap<String, usize>,
 }
 
 impl Feed {
@@ -113,17 +239,13 @@ impl Feed {
             .filter(|last| last.kind == which)
             .cloned();
         match continues {
-            Some(last) => self.put(last),
+            Some(mut last) => {
+                last.at = at;
+                self.put(last);
+            }
             None => {
                 let id = self.fresh(which);
-                self.put(Entry {
-                    id: id.clone(),
-                    kind: which,
-                    title: None,
-                    status: None,
-                    worker_event: None,
-                    worker_agent: None,
-                });
+                self.put(Entry::plain(id.clone(), which, at));
                 self.last_text = Some(id);
             }
         }
@@ -136,71 +258,128 @@ impl Feed {
         }
     }
 
-    /// `RunFeed._tool`, with `MarsExecution._record_tool`'s reading of a native worker's start and
-    /// end folded in, since that is where the status the feed sees is decided.
-    fn tool(&mut self, data: &Value, at: f64) -> ToolSaid {
+    /// `MarsExecution._record_tool`: the call's record, and what MARS said of its place in the run.
+    fn record(&mut self, tool_id: &str, update: &Value) -> Placed {
+        let at = match self.tool_at.get(tool_id) {
+            Some(at) => *at,
+            None => {
+                self.tools.push(ToolRecord {
+                    id: tool_id.to_owned(),
+                    status: None,
+                    worker: None,
+                    worker_done: false,
+                });
+                self.tool_at.insert(tool_id.to_owned(), self.tools.len() - 1);
+                self.tools.len() - 1
+            }
+        };
+        if let Some(status) = update.get("status").and_then(Value::as_str) {
+            self.tools[at].status = Some(status.to_owned());
+        }
+        let (parent, worker) = native_facts(update);
+        if let Some(facts) = &worker {
+            merge(self.tools[at].worker.get_or_insert_with(Vec::new), facts);
+        }
+        let held = self.tools[at].worker.clone().unwrap_or_default();
+        if says(&held, "event", "completed") {
+            let agent = fact(&held, "agent_id").map(Py::dumps);
+            let start = self.tools.iter().position(|r| {
+                let Some(w) = r.worker.as_ref() else {
+                    return false;
+                };
+                r.id != tool_id
+                    && says(w, "event", "started")
+                    && fact(w, "agent_id").is_some_and(Py::truthy)
+                    && fact(w, "agent_id").map(Py::dumps) == agent
+            });
+            if let Some(start) = start {
+                let start_id = self.tools[start].id.clone();
+                self.tools[start].status = Some("completed".into());
+                self.tools[start].worker_done = true;
+                self.tools[at].worker = None;
+                return Placed {
+                    parent: Some(start_id.clone()),
+                    worker_ended: Some(start_id),
+                    ..Placed::default()
+                };
+            }
+        } else if (says(&held, "event", "started") || says(&held, "event", "launched"))
+            && self.tools[at].status.as_deref() != Some("failed")
+        {
+            if !self.tools[at].worker_done {
+                self.tools[at].status = Some("in_progress".into());
+            }
+            return Placed {
+                parent,
+                worker: Some(held),
+                status: Some(self.tools[at].status.clone()),
+                worker_ended: None,
+            };
+        }
+        Placed {
+            parent,
+            worker,
+            ..Placed::default()
+        }
+    }
+
+    /// `_record_tool`, then `RunFeed._tool` with what it said. Returns the status the event is
+    /// worded with.
+    fn tool(&mut self, data: &Value, at: f64) -> Option<String> {
         let text = |key: &str| data.get(key).and_then(Value::as_str).map(str::to_owned);
-        let tid = text("toolCallId")
-            .or_else(|| text("tool_call_id"))
+        let given = text("toolCallId").or_else(|| text("tool_call_id"));
+        let placed = match &given {
+            Some(tool_id) => self.record(tool_id, data),
+            None => Placed::default(),
+        };
+        let tid = given
+            .filter(|tid| !tid.is_empty())
             .unwrap_or_else(|| self.fresh("t"));
         let id = format!("tool-{tid}");
-        let mut entry = self.get(&id).cloned().unwrap_or(Entry {
-            id: id.clone(),
-            kind: "tool",
-            title: None,
-            status: None,
-            worker_event: None,
-            worker_agent: None,
-        });
+        let mut entry = self
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| Entry::plain(id.clone(), "tool", at));
         if let Some(title) = text("title") {
             entry.title = Some(title);
         }
-        if let Some(status) = text("status") {
-            entry.status = Some(status);
-        }
-        let worker = data
-            .get("_meta")
-            .and_then(|meta| meta.get("mars/tool"))
-            .and_then(|tool| tool.get("worker"))
-            .filter(|worker| worker.is_object());
-        if let Some(worker) = worker {
-            if let Some(event) = worker.get("event").and_then(Value::as_str) {
-                entry.worker_event = Some(event.to_owned());
-            }
-            if let Some(agent) = worker.get("agent_id").and_then(Value::as_str) {
-                entry.worker_agent = Some(agent.to_owned());
-            }
-        }
-        let mut said = ToolSaid {
-            status: entry.status.clone(),
+        let status = match &placed.status {
+            Some(status) => status.clone(),
+            None => text("status"),
         };
-        match entry.worker_event.as_deref() {
-            Some("completed") => {
-                let start = self.entries.iter().position(|held| {
-                    held.id != id
-                        && held.worker_event.as_deref() == Some("started")
-                        && held.worker_agent.is_some()
-                        && held.worker_agent == entry.worker_agent
-                });
-                if let Some(at_start) = start {
-                    let mut ended = self.entries[at_start].clone();
-                    ended.status = Some("completed".into());
-                    ended.worker_event = Some("done".into());
-                    self.put(ended);
-                    entry.worker_event = None;
-                }
-            }
-            Some("started" | "launched") if entry.status.as_deref() != Some("failed") => {
-                entry.status = Some("in_progress".into());
-                said.status = entry.status.clone();
-            }
-            _ => {}
+        if let Some(status) = &status {
+            entry.status = Some(status.clone());
         }
+        if let Some(parent) = &placed.parent {
+            entry.parent = Some(format!("tool-{parent}"));
+        }
+        if let Some(worker) = &placed.worker {
+            merge(entry.worker.get_or_insert_with(Vec::new), worker);
+        }
+        if let Some(ended) = &placed.worker_ended {
+            let ended_id = format!("tool-{ended}");
+            if let Some(mut ended) = self.get(&ended_id).cloned()
+                && ended.status.as_deref() != Some("completed")
+            {
+                let began = ended.started_at;
+                ended.status = Some("completed".into());
+                ended.at = at;
+                let worker = ended.worker.get_or_insert_with(Vec::new);
+                if fact(worker, "duration_ms").is_none() {
+                    // `int((at - began) * 1000)`
+                    let ms = ((at - began) * 1000.0).trunc() as i64;
+                    worker.push(("duration_ms".into(), Py::int(ms)));
+                    worker.push(("duration_how".into(), Py::str("between-reports")));
+                }
+                self.put(ended);
+            }
+        }
+        entry.at = at;
         let title = entry.title.clone();
-        let status = entry.status.clone();
+        let now_status = entry.status.clone();
         self.put(entry);
         // Python's truthiness: an empty title says nothing, and `None == None` is a match.
-        if matches!(status.as_deref(), None | Some("pending" | "in_progress"))
+        if matches!(now_status.as_deref(), None | Some("pending" | "in_progress"))
             && let Some(title) = title.as_deref().filter(|title| !title.is_empty())
         {
             self.now_doing(title, at, true);
@@ -212,19 +391,61 @@ impl Feed {
         {
             self.now_doing(&running, at, true);
         }
-        said
+        status
+    }
+
+    /// `RunFeed.workers`: the run's native workers still in the feed, oldest first, each in a few
+    /// facts.
+    fn workers(&self) -> Vec<Py> {
+        let mut starts: Vec<&Entry> = self
+            .entries
+            .iter()
+            .filter(|entry| entry.kind == "tool" && entry.worker.is_some())
+            .collect();
+        // `sorted(key=started_at)` is stable
+        starts.sort_by(|a, b| a.started_at.total_cmp(&b.started_at));
+        starts
+            .into_iter()
+            .map(|e| {
+                let own: Vec<&Entry> = self
+                    .entries
+                    .iter()
+                    .filter(|c| c.kind == "tool" && c.parent.as_deref() == Some(e.id.as_str()))
+                    .collect();
+                let running = own
+                    .iter()
+                    .rev()
+                    .find(|c| matches!(c.status.as_deref(), Some("pending" | "in_progress")));
+                let mut out: Facts = vec![
+                    ("id".into(), Py::str(e.id.clone())),
+                    ("title".into(), Py::opt_str(e.title.as_deref())),
+                    ("status".into(), Py::opt_str(e.status.as_deref())),
+                    ("started_at".into(), Py::Float(e.started_at)),
+                    ("at".into(), Py::Float(e.at)),
+                ];
+                let said: Facts = e
+                    .worker
+                    .iter()
+                    .flatten()
+                    .filter(|(key, _)| WORKER_SAID.contains(&key.as_str()))
+                    .cloned()
+                    .collect();
+                merge(&mut out, &said);
+                out.push(("calls_seen".into(), Py::int(own.len())));
+                if let Some(title) = running
+                    .and_then(|c| c.title.as_deref())
+                    .filter(|title| !title.is_empty())
+                {
+                    out.push(("now".into(), Py::str(title)));
+                }
+                Py::Dict(out)
+            })
+            .collect()
     }
 
     fn plan(&mut self, data: &Value, at: f64) {
         self.last_text = None;
-        self.put(Entry {
-            id: "plan".into(),
-            kind: "plan",
-            title: None,
-            status: None,
-            worker_event: None,
-            worker_agent: None,
-        });
+        self.put(Entry::plain("plan".into(), "plan", at));
         let step = data
             .get("entries")
             .and_then(Value::as_array)
@@ -244,21 +465,9 @@ impl Feed {
         }
     }
 
-    fn keyed(&mut self, id: &str, kind: &'static str) {
-        self.put(Entry {
-            id: id.into(),
-            kind,
-            title: None,
-            status: None,
-            worker_event: None,
-            worker_agent: None,
-        });
+    fn keyed(&mut self, id: &str, kind: &'static str, at: f64) {
+        self.put(Entry::plain(id.into(), kind, at));
     }
-}
-
-/// What a tool event said, after the worker reading, for `_event_words`.
-struct ToolSaid {
-    status: Option<String>,
 }
 
 /// One ACP session the front relays.
@@ -512,7 +721,11 @@ impl Runs {
 
     /// One `session/update`'s `update`.
     pub fn update(&self, session: &str, update: &Value) {
-        let at = now();
+        self.update_at(session, update, now());
+    }
+
+    /// [`Runs::update`], as observed at `at`.
+    pub fn update_at(&self, session: &str, update: &Value, at: f64) {
         let kind = update
             .get("sessionUpdate")
             .and_then(Value::as_str)
@@ -532,20 +745,10 @@ impl Runs {
             "agent_thought_chunk" => feed.text("thought", at),
             "tool_call" | "tool_call_update" => {
                 feed.last_text = None;
-                let said = feed.tool(update, at);
-                if update
-                    .get("_meta")
-                    .and_then(|meta| meta.get("mars/tool"))
-                    .and_then(|tool| tool.get("worker"))
-                    .and_then(|worker| worker.get("event"))
-                    .and_then(Value::as_str)
-                    .is_some_and(|event| matches!(event, "started" | "launched"))
-                {
-                    status = said.status;
-                }
+                status = feed.tool(update, at);
             }
             "plan" => feed.plan(update, at),
-            "usage_update" => feed.keyed("usage", "usage"),
+            "usage_update" => feed.keyed("usage", "usage", at),
             _ => {}
         }
         let what = event_words(&kind, update, status.as_deref());
@@ -559,7 +762,7 @@ impl Runs {
         if let Some(held) = inner.sessions.get_mut(session) {
             held.feed.last_text = None;
             let id = held.feed.fresh("permission");
-            held.feed.keyed(&id, "permission");
+            held.feed.keyed(&id, "permission", at);
         }
         inner.event(session, "permission", "permission".into(), at);
     }
@@ -582,7 +785,7 @@ impl Runs {
         let at = now();
         let mut inner = self.lock();
         if let Some(held) = inner.sessions.get_mut(session) {
-            held.feed.keyed("turn-usage", "turn_usage");
+            held.feed.keyed("turn-usage", "turn_usage", at);
         }
         inner.event(session, "turn_usage", "turn_usage".into(), at);
     }
@@ -659,6 +862,13 @@ impl Runs {
                     activity: session.and_then(|session| session.feed.activity.clone()),
                     activity_at: session.and_then(|session| session.feed.activity_at),
                     running: inner.running(&run.instance),
+                    workers: Some(
+                        Stored::parse(
+                            &Py::List(session.map(|s| s.feed.workers()).unwrap_or_default())
+                                .dumps(),
+                        )
+                        .expect("dumps makes JSON"),
+                    ),
                 }
             })
             .collect();

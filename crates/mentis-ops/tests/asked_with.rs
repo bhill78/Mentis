@@ -466,7 +466,8 @@ fn every_statement_asked_with_adds_searches_an_index() {
 /// Rust's [`Working`], byte for byte, within its budget, with what each request waits on
 /// (`_delegated`): a delegated child not started, running, returned and failed then sent on; a
 /// decision asked and one answered; an input; a run's permission question, which the work never
-/// waits on; awaited delegated work. Awaited work that isn't delegated (step 6) is Python's.
+/// waits on; awaited delegated work. One run is held here, with its feed's workers. Awaited work
+/// that isn't delegated (step 6) is Python's.
 #[test]
 fn the_full_working_answer_is_python_s_with_what_waits_on_delegated_work() {
     use mentis_ops::activity::{Activity, ActivityArgs};
@@ -504,8 +505,19 @@ fn the_full_working_answer_is_python_s_with_what_waits_on_delegated_work() {
     let mut waited = Vec::new();
     for step in ["1", "2", "3", "4", "5", "6"] {
         python(&brain_dir, &format!("write:{step}"));
-        let held = RunObservations::default();
-        let theirs = python(&brain_dir, &format!("working:{NOW}"));
+        // R1 is held here, with a runtime-native worker in its feed
+        let ids: Json =
+            serde_json::from_slice(&std::fs::read(brain_dir.join("asked-ids.json")).unwrap())
+                .unwrap();
+        let r1 = ids["R1"].as_str().unwrap();
+        let observation = format!(
+            r#"{{"run": "{r1}", "instance": "inst-1", "opened_at": 1.5, "performing_since": 2.5, "last_event": {{"kind": "tool_call", "at": 3.5, "what": "tool_call: Read x (in_progress)"}}, "ended_at": null, "stop": null, "outcome": null, "permission": null, "permissions": [], "activity": "Read x", "activity_at": 3.5, "workers": [{{"id": "tool-w", "title": "Agent: look", "status": "in_progress", "started_at": 3.0, "at": 3.5, "model": "sonnet", "tool_calls": 2, "calls_seen": 1, "now": "Read x"}}], "running": true}}"#
+        );
+        let held = RunObservations(vec![serde_json::from_str(&observation).unwrap()]);
+        let theirs = python(
+            &brain_dir,
+            &format!("working:{NOW}:{{\"{r1}\": {observation}}}"),
+        );
         let brain = Brain::open(&brain_dir).unwrap();
         let theirs_json: Json = serde_json::from_str(&theirs).unwrap();
         let waits = theirs_json["open"]
@@ -579,6 +591,14 @@ fn the_full_working_answer_is_python_s_with_what_waits_on_delegated_work() {
             }
             Err(other) => panic!("step {step}: {other:?}"),
         }
+        let r1_row = theirs_json["open"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["run"] == r1)
+            .unwrap();
+        assert_eq!(r1_row["state"], "running", "step {step}: {r1_row:#}");
+        assert_eq!(r1_row["workers"][0]["model"], "sonnet");
         if step == "5" {
             let a = theirs_json["open"]
                 .as_array()

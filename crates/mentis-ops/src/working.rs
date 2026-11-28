@@ -541,10 +541,7 @@ pub struct WorkingArgs {
 /// newest first, and the few most recently ended, each in one sentence with what the record says
 /// of its request.
 ///
-/// **Interim forwards, each named for what lifts it:**
-/// - a run held here: its runtime-native `workers` are the run's feed's, not read here yet
-///   (`RunObservation` gains them, M1 step 4);
-/// - what [`crate::delegated`] says is Python's.
+/// What [`crate::delegated`] says is Python's is forwarded.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Working;
 
@@ -643,6 +640,39 @@ impl ReadOp for Working {
     }
 }
 
+/// `agents_runs()[run]`: what the front holds of a run, in the shape [`run_state`] and `_row` read.
+fn observation(o: &crate::overlay::RunObservation) -> Result<Py, OpError> {
+    let load = |held: &crate::stored::Stored| {
+        crate::pyjson::loads(held.text())
+            .ok_or_else(|| python_says("a run's member this can't read"))
+    };
+    let float = |at: Option<f64>| at.map_or(Py::None, Py::Float);
+    let workers = o
+        .workers
+        .as_ref()
+        .ok_or_else(|| python_says("a run whose workers the front doesn't hold"))?;
+    let mut permissions = Vec::with_capacity(o.permissions.len());
+    for asked in &o.permissions {
+        permissions.push(load(asked)?);
+    }
+    Ok(dict([
+        ("run", Py::str(o.run.as_str())),
+        ("instance", Py::str(o.instance.as_str())),
+        ("opened_at", Py::Float(o.opened_at)),
+        ("performing_since", float(o.performing_since)),
+        ("last_event", load(&o.last_event)?),
+        ("ended_at", float(o.ended_at)),
+        ("stop", load(&o.stop)?),
+        ("outcome", load(&o.outcome)?),
+        ("permission", load(&o.permission)?),
+        ("permissions", Py::List(permissions)),
+        ("activity", Py::opt_str(o.activity.as_deref())),
+        ("activity_at", float(o.activity_at)),
+        ("workers", load(workers)?),
+        ("running", Py::Bool(o.running)),
+    ]))
+}
+
 /// `working(cv, agents, recent=recent)`, with `draining` and `dispatches_held`.
 pub(crate) fn working(
     scope: &mut dyn ReadScope,
@@ -660,14 +690,6 @@ pub(crate) fn working(
     })?;
     if open.len() > MOST_OPEN {
         return Err(python_says("more open runs than one answer here reads"));
-    }
-    if open
-        .iter()
-        .any(|start| args.observed.get(&start.id).is_some())
-    {
-        return Err(python_says(
-            "a run held here, whose runtime-native workers its feed holds",
-        ));
     }
     let mut kids = crate::consent::Kids::default();
     let mut ends = Vec::with_capacity(ended.len());
@@ -691,6 +713,7 @@ pub(crate) fn working(
     let active = args.active.as_slice();
     let mut rows = Vec::with_capacity(starts.len());
     for start in &starts {
+        let observation = args.observed.get(&start.id).map(observation).transpose()?;
         rows.push(row(
             scope,
             &mut kids,
@@ -698,7 +721,7 @@ pub(crate) fn working(
             active,
             start,
             None,
-            None,
+            observation.as_ref(),
             args.now,
             zone,
         )?);
