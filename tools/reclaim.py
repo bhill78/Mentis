@@ -1,0 +1,1040 @@
+"""Who owns what on the development host, and what can be reclaimed: classified mechanically.
+
+    python tools/reclaim.py report [--json]                      read-only; changes nothing
+    python tools/reclaim.py reclaim <path|branch|release>... [--yes]
+    python tools/reclaim.py install-hook --repo <repo>           record who makes each worktree
+
+A standalone tool, run by whoever is tidying up. It is NOT part of Mentis or MARS, it is not a
+service, a timer or a watchdog, and nothing runs it on its own (AGENTS.md, "Workspace hygiene").
+It replaces "remember what you made and look at the end" with one deterministic reading.
+
+WHAT IT READS (all read-only: `git status` runs with GIT_OPTIONAL_LOCKS=0, nothing is fetched)
+
+  checkouts   every registered worktree of each `--repo` (default C:\\Work\\Mentis), and every
+              folder directly under each `--root` (default C:\\Work\\Mentis-wt,
+              C:\\Work\\Mentis-workspace\\day-to-day, C:\\Work\\MARS-wt): a worktree, a separate
+              clone, a worktree of some other clone, a half-removed worktree, or a plain folder
+  branches    the local branches of each repo
+  releases    the Mentis release folders, through tools/env/mentis_env.py's Config and every
+              environment's serving.json
+
+THE CLASSES
+
+  in-use       a repo's primary checkout; a checkout a running process runs from or names on its
+               command line; a checkout another checkout's node_modules junction points into;
+               the checkout this tool runs in; a branch checked out somewhere; a release an
+               environment serves, its rollback target, or one a process runs from
+  keep         anything with tracked changes, untracked files (other than throw-away test/build
+               output), a stash, commits not contained in a pushed integrated ref
+               (origin/main, origin/test/integration), a HEAD the repo does not have, a locked
+               worktree, an integration branch itself, anything touched within the grace period
+               (default 2 days), and the last N (default 5) releases each environment served
+  reclaimable  clean, nothing untracked but throw-away output, every commit contained in a
+               pushed integrated ref, not in use, older than the grace period; a served release
+               outside the retention set; a never-served release older than 7 days
+  leftover     a folder of a removed worktree: no .git, only test temp / build output left
+  unknown      anything this tool cannot read with certainty (git failed or timed out, a folder
+               that is not a checkout, a release folder without a readable RELEASE.json)
+
+Nothing with uncommitted or untracked work, a stash, or a unique commit is ever reclaimable.
+
+RECLAIM acts only on items that are reclaimable or leftover WHEN IT RUNS (each is classified
+again first), and only with non-forcing operations: `git worktree remove` (never --force),
+`git branch -d` (never -D), deleting a clone that has no worktrees of its own, deleting a
+leftover folder or a release folder (read-only attribute cleared). Without --yes it says what it
+would do. Every action, done or refused, is appended to the log (default
+C:\\Work\\Mentis-env\\reclaim-log.jsonl).
+
+OWNERSHIP. `install-hook --repo R` installs a `post-checkout` hook (an existing hook is kept and
+still runs) that, when git creates a worktree, appends {path, branch, head, created_at, creator}
+to `<git-common-dir>/mentis-owners.jsonl`. The creator comes from the environment
+(MENTIS_PARTICIPANT, MENTIS_EXPECTATION, MENTIS_EXECUTION, MENTIS_RUN, CLAUDE_CODE_SESSION_ID,
+CLAUDE_SESSION_ID, CODEX_SESSION_ID, USERNAME), so no agent has to remember to say who it is.
+The report shows each checkout's owner and age from it.
+
+Exit: 0 done, 2 refused or nothing to do, 1 a removal failed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import datetime as dt
+import json
+import os
+import pathlib
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import threading
+import time
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "env"))
+import mentis_env as me  # noqa: E402
+
+DEFAULT_REPOS = [r"C:\Work\Mentis"]
+DEFAULT_ROOTS = [r"C:\Work\Mentis-wt", r"C:\Work\Mentis-workspace\day-to-day", r"C:\Work\MARS-wt"]
+DEFAULT_INTEGRATED = ["origin/main", "origin/test/integration"]
+DEFAULT_LOG = r"C:\Work\Mentis-env\reclaim-log.jsonl"
+INTEGRATION_BRANCHES = {"main", "master", "test/integration"}
+OWNERS_FILE = "mentis-owners.jsonl"
+HOOK_MARK = "# mentis-reclaim ownership hook"
+CREATOR_VARS = ("MENTIS_PARTICIPANT", "MENTIS_EXPECTATION", "MENTIS_EXECUTION", "MENTIS_RUN",
+                "CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID", "CODEX_SESSION_ID", "USERNAME")
+
+#: test temp and build output: never work. A folder holding only these is a leftover; an
+#: untracked path inside one of these does not make a checkout "keep".
+THROWAWAY = {".pytest_tmp", ".final-test-temp", ".pytest_cache", "__pycache__", "target",
+             "node_modules", ".tmp", ".test-temp", "pytest-tmp"}
+#: not descended into when looking for the newest file
+NO_WALK = {".git", "node_modules", "target", ".venv", "dist", "__pycache__"}
+CLASSES = ("in-use", "keep", "reclaimable", "leftover", "unknown")
+GIT_TIMEOUT_S = 120
+WALK_LIMIT = 4000
+SIZE_LIMIT = 20000
+
+
+# -- small helpers ----------------------------------------------------------------------
+
+def norm(p) -> str:
+    return os.path.normcase(os.path.abspath(str(p))).rstrip("\\/")
+
+
+def under(path, top) -> bool:
+    p, t = norm(path), norm(top)
+    return p == t or p.startswith(t + os.sep)
+
+
+def git(cwd, *args, timeout=GIT_TIMEOUT_S, gitdir=False):
+    """(returncode, stdout, stderr); never raises. Read-only by default: no optional locks."""
+    env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
+    cmd = ["git", f"--git-dir={cwd}" if gitdir else "-C", *([] if gitdir else [str(cwd)]), *args]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=timeout, env=env)
+        return r.returncode, r.stdout.strip(), r.stderr.strip()
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return 124, "", f"{type(exc).__name__}: {exc}"
+
+
+def ts(epoch) -> str | None:
+    return dt.datetime.fromtimestamp(epoch).strftime("%Y-%m-%d %H:%M") if epoch else None
+
+
+def parse_time(text) -> float | None:
+    if not text:
+        return None
+    for fmt in ("%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%d %H:%M:%S"):
+        try:
+            d = dt.datetime.strptime(text, fmt)
+            if fmt.endswith("Z"):
+                d = d.replace(tzinfo=dt.timezone.utc)
+            return d.timestamp()
+        except ValueError:
+            pass
+    try:
+        return dt.datetime.fromisoformat(text).timestamp()
+    except ValueError:
+        return None
+
+
+def newest_mtime(top: pathlib.Path, limit=WALK_LIMIT):
+    """(newest mtime, complete?) over at most `limit` entries, skipping .git and build output."""
+    newest, seen, stack = 0.0, 0, [str(top)]
+    try:
+        newest = os.stat(top).st_mtime
+    except OSError:
+        return None, False
+    while stack:
+        d = stack.pop()
+        try:
+            with os.scandir(d) as it:
+                for e in it:
+                    seen += 1
+                    if seen > limit:
+                        return newest, False
+                    try:
+                        st = e.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    newest = max(newest, st.st_mtime)
+                    if e.is_dir(follow_symlinks=False) and not is_link(e.path) and e.name not in NO_WALK:
+                        stack.append(e.path)
+        except OSError:
+            continue
+    return newest, True
+
+
+def tree_size(top: pathlib.Path, limit=SIZE_LIMIT):
+    total, seen, stack = 0, 0, [str(top)]
+    while stack:
+        d = stack.pop()
+        try:
+            with os.scandir(d) as it:
+                for e in it:
+                    seen += 1
+                    if seen > limit:
+                        return total, False
+                    try:
+                        if e.is_dir(follow_symlinks=False) and not is_link(e.path):
+                            stack.append(e.path)
+                        else:
+                            total += e.stat(follow_symlinks=False).st_size
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return total, True
+
+
+def is_link(path) -> bool:
+    try:
+        return os.path.islink(path) or os.path.isjunction(path)
+    except OSError:
+        return False
+
+
+def human(n) -> str:
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+    return str(n)
+
+
+def rm_tree(top: pathlib.Path) -> None:
+    """Delete a folder, clearing read-only attributes; links and junctions are removed, never
+    followed."""
+    def onexc(func, path, _exc):
+        os.chmod(path, stat.S_IWRITE)
+        func(path)
+    for link in links_inside(top):
+        unlink(link)
+        if os.path.lexists(link):
+            raise OSError(f"the link {link} could not be removed; nothing else was deleted")
+    shutil.rmtree(top, onexc=onexc)
+
+
+def unlink(path) -> None:
+    if os.path.isjunction(path) or (os.path.islink(path) and os.path.isdir(path)):
+        os.rmdir(path)
+    else:
+        os.unlink(path)
+
+
+def links_inside(top: pathlib.Path, depth=6, limit=200000) -> list[str]:
+    """Junctions and links within `depth` levels (node_modules junctions live at depth 3).
+    `git worktree remove` FOLLOWS a junction and deletes what it points at (lesson
+    2026-11-10), so every link found is unlinked, and verified gone, before a removal."""
+    out, level, seen = [], [str(top)], 0
+    for _ in range(depth):
+        nxt = []
+        for d in level:
+            try:
+                with os.scandir(d) as it:
+                    for e in it:
+                        seen += 1
+                        if is_link(e.path):
+                            out.append(e.path)
+                        elif e.is_dir(follow_symlinks=False) and e.name != ".git" and seen < limit:
+                            nxt.append(e.path)
+            except OSError:
+                continue
+        level = nxt
+    return sorted(out)
+
+
+def link_target(path) -> str | None:
+    try:
+        target = os.readlink(path)
+    except OSError:
+        return None
+    for prefix in ("\\\\?\\", "\\??\\"):
+        target = target.removeprefix(prefix)
+    return os.path.abspath(os.path.join(os.path.dirname(path), target))
+
+
+def processes() -> list[dict]:
+    """[{pid, name, exe, cmd}] of running processes, from one Windows query; [] elsewhere."""
+    if os.name != "nt":
+        return []
+    script = ("Get-CimInstance Win32_Process | ForEach-Object { @{ pid = $_.ProcessId; name = $_.Name;"
+              " exe = $_.ExecutablePath; cmd = $_.CommandLine } } | ConvertTo-Json -Compress")
+    try:
+        r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=90)
+        got = json.loads(r.stdout or "[]")
+        return got if isinstance(got, list) else [got]
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return []
+
+
+def users_of(path, procs) -> list[str]:
+    """Processes whose executable is inside `path` or whose command line names it."""
+    p = norm(path)
+    pat = re.compile(re.escape(p).replace(r"\\", r"[\\/]") + r"(?:[\\/\"' ]|$)", re.I)
+    out = []
+    for pr in procs:
+        exe = pr.get("exe") or ""
+        if (exe and under(exe, p)) or pat.search(os.path.normcase(pr.get("cmd") or "")):
+            out.append(f"{pr.get('name')} (pid {pr.get('pid')})")
+    return sorted(set(out))
+
+
+# -- the repositories -------------------------------------------------------------------
+
+class Repo:
+    """What is read once per repository: worktrees, stashes, integrated refs, owners."""
+
+    def __init__(self, path, integrated):
+        self.path = pathlib.Path(path)
+        rc, out, err = git(self.path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        if rc:
+            raise me.Refused(f"{path} is not a git repository: {err}")
+        self.common = pathlib.Path(out)
+        self.name = self.path.name
+        self.integrated = [r for r in integrated
+                           if git(self.path, "rev-parse", "--verify", "-q", r + "^{commit}")[0] == 0]
+        self.origin_url = git(self.path, "remote", "get-url", "origin")[1]
+        self.worktrees = self._worktrees()
+        self.stashes = stashes(self.path)
+        self.owners = read_owners(self.common)
+
+    def _worktrees(self) -> list[dict]:
+        out, cur = [], None
+        for line in git(self.path, "worktree", "list", "--porcelain")[1].splitlines():
+            if line.startswith("worktree "):
+                cur = {"path": line[9:], "branch": None, "head": None, "locked": None,
+                       "prunable": None}
+                out.append(cur)
+            elif cur is None:
+                continue
+            elif line.startswith("HEAD "):
+                cur["head"] = line[5:]
+            elif line.startswith("branch "):
+                cur["branch"] = line[7:].removeprefix("refs/heads/")
+            elif line.startswith("locked"):
+                cur["locked"] = line[7:] or "locked"
+            elif line.startswith("prunable"):
+                cur["prunable"] = line[9:] or "prunable"
+        if out:
+            out[0]["primary"] = True
+        return out
+
+    def has(self, sha) -> bool:
+        return bool(sha) and git(self.path, "cat-file", "-e", sha + "^{commit}")[0] == 0
+
+    def contained_in(self, sha) -> list[str]:
+        return [r for r in self.integrated
+                if git(self.path, "merge-base", "--is-ancestor", sha, r)[0] == 0]
+
+    def unpushed(self, sha) -> int | None:
+        rc, out, _ = git(self.path, "rev-list", "--count", sha, "--not", "--remotes")
+        return int(out) if rc == 0 and out.isdigit() else None
+
+
+def stashes(cwd) -> list[dict]:
+    rc, out, _ = git(cwd, "log", "-g", "--format=%gd%x09%P%x09%gs", "refs/stash")
+    rows = []
+    if rc == 0:
+        for line in out.splitlines():
+            parts = line.split("\t")
+            if len(parts) == 3:
+                m = re.match(r"(?:WIP on|On) (.+?):", parts[2])
+                rows.append({"ref": parts[0], "parent": (parts[1].split() or [""])[0],
+                             "branch": m.group(1) if m else None, "subject": parts[2]})
+    return rows
+
+
+def stashes_for(rows, branch, head) -> list[str]:
+    return [s["ref"] for s in rows if (branch and s["branch"] == branch) or (head and s["parent"] == head)]
+
+
+def read_owners(common) -> dict:
+    """{normalized path: the latest ownership record} from <common>/mentis-owners.jsonl."""
+    out = {}
+    try:
+        lines = (pathlib.Path(common) / OWNERS_FILE).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        try:
+            rec = json.loads(line)
+            out[norm(rec["path"])] = rec
+        except (ValueError, KeyError, TypeError):
+            continue
+    return out
+
+
+# -- classifying ------------------------------------------------------------------------
+
+class Context:
+    def __init__(self, repos, roots, integrated=DEFAULT_INTEGRATED, *, grace_days=2.0, procs=None,
+                 config=None, retain=5, never_served_days=7.0, now=None):
+        self.repos = [Repo(r, integrated) for r in repos]
+        self.roots = [pathlib.Path(r) for r in roots]
+        self.integrated = integrated
+        self.grace_s = grace_days * 86400
+        self.procs = processes() if procs is None else procs
+        self.cfg = config
+        self.retain = retain
+        self.never_served_s = never_served_days * 86400
+        self.now = now or time.time()
+        self.here = norm(os.getcwd())
+        self.registered = {}  # normalized path -> (repo, worktree entry)
+        for repo in self.repos:
+            for w in repo.worktrees:
+                self.registered.setdefault(norm(w["path"]), (repo, w))
+        self._linked_into = None
+        self._lock = threading.Lock()
+
+    def linked_into(self) -> dict:
+        """{normalized checkout path: [links elsewhere that point into it]}."""
+        with self._lock:
+            if self._linked_into is None:
+                found = {}
+                tops = self.checkout_paths()
+                with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+                    # node_modules junctions sit at depth 1-3; removal itself scans deeper
+                    for top, links in zip(tops, pool.map(
+                            lambda t: links_inside(pathlib.Path(t), depth=4, limit=20000), tops)):
+                        for link in links:
+                            tgt = link_target(link)
+                            if tgt and not under(tgt, top):
+                                found.setdefault(norm(tgt), []).append(link)
+                self._linked_into = found
+        return self._linked_into
+
+    def checkout_paths(self) -> list[str]:
+        """Every registered worktree and every folder directly under a root, once each, in
+        native spelling."""
+        paths = {}
+        for repo in self.repos:
+            for w in repo.worktrees:
+                paths.setdefault(norm(w["path"]), os.path.normpath(w["path"]))
+        for root in self.roots:
+            try:
+                for e in os.scandir(root):
+                    if e.is_dir(follow_symlinks=False):
+                        paths.setdefault(norm(e.path), os.path.normpath(e.path))
+            except OSError:
+                pass
+        return [paths[k] for k in sorted(paths)]
+
+    def repo_for(self, path, common, origin_url) -> Repo:
+        for repo in self.repos:
+            if norm(repo.common) == norm(common):
+                return repo
+        for repo in self.repos:
+            if origin_url and (origin_url == repo.origin_url or norm(origin_url) == norm(repo.path)):
+                return repo
+        return self.repos[0]
+
+    def owner(self, path) -> dict | None:
+        for repo in self.repos:
+            rec = repo.owners.get(norm(path))
+            if rec:
+                return rec
+        return None
+
+
+def item(kind, ident, cls=None, **facts) -> dict:
+    return {"kind": kind, "id": ident, "class": cls, "reasons": [], "facts": facts, "action": None}
+
+
+def classify_path(ctx: Context, path) -> dict:
+    path = pathlib.Path(path)
+    key = norm(path)
+    reg = ctx.registered.get(key)
+    if reg and reg[1].get("prunable"):
+        it = item("worktree", str(path), "unknown", repo=reg[0].name)
+        it["reasons"].append(f"registered but its folder is gone ({reg[1]['prunable']}); "
+                             f"`git worktree prune` in {reg[0].path} clears it")
+        return it
+    dotgit = path / ".git"
+    if not dotgit.exists():
+        return classify_plain_dir(ctx, path)
+    return classify_checkout(ctx, path, reg)
+
+
+def classify_plain_dir(ctx, path) -> dict:
+    try:
+        names = sorted(os.listdir(path))
+    except OSError as exc:
+        it = item("dir", str(path), "unknown")
+        it["reasons"].append(f"cannot be listed: {exc}")
+        return it
+    newest, complete = newest_mtime(path)
+    it = item("dir", str(path), entries=names[:12], last_file_mtime=ts(newest),
+              last_file_mtime_complete=complete)
+    if all(n in THROWAWAY for n in names):
+        it["kind"] = "leftover"
+        if newest and ctx.now - newest < ctx.grace_s:
+            it["class"] = "keep"
+            it["reasons"].append("only test temp / build output, but touched within the grace period")
+        else:
+            it["class"] = "leftover"
+            it["reasons"].append("no .git; only test temp / build output left "
+                                 f"({', '.join(names) or 'empty'}): the rest of a removed worktree")
+            it["action"] = f"delete folder {path}"
+        return it
+    it["class"] = "unknown"
+    it["reasons"].append("not a git checkout and holds more than test temp / build output")
+    return it
+
+
+def classify_checkout(ctx: Context, path: pathlib.Path, reg) -> dict:
+    rc, common, err = git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if rc:
+        it = item("checkout", str(path), "unknown")
+        it["reasons"].append(f"git cannot read it: {err[-300:]}")
+        return it
+    own_gitdir = (path / ".git").is_dir()
+    origin = git(path, "remote", "get-url", "origin")[1] if own_gitdir else ""
+    repo = reg[0] if reg else ctx.repo_for(path, common, origin)
+    if reg:
+        kind = "worktree"
+    elif own_gitdir:
+        kind = "clone"
+    elif any(norm(common) == norm(r.common) for r in ctx.repos):
+        kind = "worktree"
+    else:
+        kind = "foreign-worktree"
+    wt = reg[1] if reg else {}
+    head = git(path, "rev-parse", "HEAD")[1] or None
+    branch = git(path, "symbolic-ref", "-q", "--short", "HEAD")[1] or None
+    it = item(kind, str(path), repo=repo.name, branch=branch or "(detached)",
+              head=(head or "")[:9], common_dir=common)
+    reasons, R = it["reasons"], it["reasons"].append
+    f = it["facts"]
+
+    # what is unfinished in the tree
+    rc, out, err = git(path, "status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none")
+    if rc:
+        it["class"] = "unknown"
+        R(f"git status failed: {err[-300:]}")
+        return it
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    tracked = [ln for ln in lines if not ln.startswith("??")]
+    untracked = [ln[3:].strip().strip('"') for ln in lines if ln.startswith("??")]
+    throwaway = [u for u in untracked if set(re.split(r"[\\/]", u.rstrip("/"))) & THROWAWAY]
+    real_untracked = [u for u in untracked if u not in throwaway]
+    f.update(tracked_changes=len(tracked), untracked=len(untracked), untracked_throwaway=throwaway)
+
+    rows = stashes(common) if kind != "worktree" else repo.stashes
+    st = stashes_for(rows, branch, head)
+    f["stashes"] = st
+    contained = repo.contained_in(head) if head and repo.has(head) else []
+    f["head_known_to_repo"] = bool(head and repo.has(head))
+    f["contained_in"] = contained[0] if contained else "none"
+    f["unpushed"] = repo.unpushed(head) if f["head_known_to_repo"] else None
+    f["last_commit"] = git(path, "log", "-1", "--format=%cd", "--date=format-local:%Y-%m-%d %H:%M")[1] or None
+    newest, complete = newest_mtime(path)
+    f["last_file_mtime"], f["last_file_mtime_complete"] = ts(newest), complete
+    owner = ctx.owner(path)
+    if owner:
+        f["owner"] = owner.get("creator")
+        f["owner_created_at"] = owner.get("created_at")
+        made = parse_time(owner.get("created_at"))
+        f["owner_age_days"] = round((ctx.now - made) / 86400, 1) if made else None
+
+    in_use, keep = [], []
+    if wt.get("primary"):
+        in_use.append(f"the primary checkout of {repo.name}")
+    if ctx.here == norm(path) or under(ctx.here, path):
+        in_use.append("this tool is running in it")
+    users = users_of(path, ctx.procs)
+    if users:
+        in_use.append("used by running process(es): " + ", ".join(users[:5]))
+    links = [ln for tgt, lns in ctx.linked_into().items() if under(tgt, path) for ln in lns
+             if not under(ln, path)]
+    if links:
+        in_use.append("linked into from elsewhere: " + ", ".join(sorted(links)[:3]))
+    if tracked:
+        keep.append(f"{len(tracked)} tracked change(s)")
+    if real_untracked:
+        keep.append(f"{len(real_untracked)} untracked file(s)/folder(s) (may be evidence): "
+                    + ", ".join(real_untracked[:3]))
+    if st:
+        keep.append("stash entries reference it: " + ", ".join(st))
+    if not head:
+        keep.append("no commit checked out")
+    elif not f["head_known_to_repo"]:
+        keep.append(f"its HEAD is not in {repo.path} (commits that exist only here)")
+    elif not contained:
+        keep.append(f"commits not contained in {' or '.join(repo.integrated) or 'any integrated ref'}"
+                    + (f" ({f['unpushed']} not on any remote branch)" if f["unpushed"] else ""))
+    if branch in INTEGRATION_BRANCHES and kind != "clone":
+        keep.append(f"the {branch} worktree (an integration branch's checkout)")
+    if wt.get("locked"):
+        keep.append(f"locked: {wt['locked']}")
+    if kind == "clone":
+        for b, tip in local_branches(path):
+            if b != branch and not (repo.has(tip) and repo.contained_in(tip)):
+                keep.append(f"its branch {b} has commits not contained in an integrated ref of {repo.name}")
+                break
+        others = [w for w in Repo._worktrees(_Shim(path))[1:]]
+        if others:
+            keep.append(f"it has {len(others)} linked worktree(s) of its own, e.g. {others[0]['path']}")
+    if kind == "worktree" and not reg:
+        keep.append("a worktree of a known repo that the repo no longer lists")
+    recent = max([t for t in (newest, parse_time(owner.get("created_at")) if owner else None) if t] or [0])
+    if recent and ctx.now - recent < ctx.grace_s:
+        keep.append(f"touched within the grace period ({ts(recent)})")
+
+    if in_use:
+        it["class"] = "in-use"
+        reasons += in_use + keep
+    elif keep:
+        it["class"] = "keep"
+        reasons += keep
+    else:
+        it["class"] = "reclaimable"
+        R(f"clean; HEAD contained in {f['contained_in']}; nothing untracked but throw-away output")
+        if kind == "clone":
+            it["action"] = f"delete clone folder {path}"
+        else:
+            it["action"] = f"git worktree remove {path}" + (f"; git branch -d {branch}" if branch else "")
+    return it
+
+
+class _Shim:
+    def __init__(self, path):
+        self.path = path
+
+
+def local_branches(cwd) -> list[tuple[str, str]]:
+    out = git(cwd, "for-each-ref", "--format=%(refname:short)%09%(objectname)", "refs/heads")[1]
+    return [tuple(ln.split("\t", 1)) for ln in out.splitlines() if "\t" in ln]
+
+
+def classify_branches(ctx: Context, repo: Repo, only=None) -> list[dict]:
+    checked = {}
+    for w in repo.worktrees:
+        if w.get("branch"):
+            checked[w["branch"]] = w["path"]
+    ahead = {}
+    for ref in repo.integrated:
+        out = git(repo.path, "for-each-ref", f"--format=%(refname:short)%09%(ahead-behind:{ref})",
+                  "refs/heads")[1]
+        for ln in out.splitlines():
+            name, _, ab = ln.partition("\t")
+            if ab:
+                ahead.setdefault(name, {})[ref] = int(ab.split()[0])
+    items = []
+    for name, tip in local_branches(repo.path):
+        if only is not None and name != only:
+            continue
+        it = item("branch", f"{repo.name}:{name}", repo=repo.name, branch=name, head=tip[:9],
+                  ahead=ahead.get(name, {}))
+        a = ahead.get(name, {})
+        contained = [r for r in repo.integrated if a.get(r) == 0]
+        it["facts"]["contained_in"] = contained[0] if contained else "none"
+        st = stashes_for(repo.stashes, name, None)
+        if name in checked:
+            it["class"] = "in-use"
+            it["reasons"].append(f"checked out at {checked[name]}")
+        elif name in INTEGRATION_BRANCHES:
+            it["class"] = "keep"
+            it["reasons"].append("an integration branch")
+        elif st:
+            it["class"] = "keep"
+            it["reasons"].append("stash entries reference it: " + ", ".join(st))
+        elif not contained:
+            it["class"] = "keep"
+            it["reasons"].append("commits not contained in an integrated ref: "
+                                 + ", ".join(f"{a.get(r, '?')} ahead of {r}" for r in repo.integrated)
+                                 if repo.integrated else "the repo has no integrated ref to compare with")
+        else:
+            it["class"] = "reclaimable"
+            it["reasons"].append(f"contained in {contained[0]}")
+            it["action"] = f"git branch -d {name}  (in {repo.path})"
+        items.append(it)
+    return items
+
+
+# -- releases ---------------------------------------------------------------------------
+
+def environments(cfg) -> dict:
+    """{env name: serving doc} for every configured environment and any other state folder
+    under the root that has a serving.json (an older environment such as `candidate`)."""
+    out = {name: cfg.serving(name) for name in cfg.envs}
+    try:
+        for d in sorted(cfg.root.iterdir()):
+            if d.name not in out and (d / "serving.json").is_file():
+                out[d.name] = me.read_json(d / "serving.json", {}) or {}
+    except OSError:
+        pass
+    return out
+
+
+def release_retention(cfg, retain) -> tuple[dict, dict, dict]:
+    """(in_use {rid: [why]}, retained {rid: [why]}, served {rid: [env]})."""
+    in_use, retained, served = {}, {}, {}
+    for env, doc in environments(cfg).items():
+        cur = doc.get("current") or {}
+        order = [h.get("release") for h in doc.get("history") or [] if h.get("release")]
+        if cur.get("release"):
+            order.append(cur["release"])
+            in_use.setdefault(cur["release"], []).append(f"serving {env}")
+        if cur.get("previous"):
+            in_use.setdefault(cur["previous"], []).append(f"rollback target of {env}")
+        for rid in order:
+            served.setdefault(rid, [])
+            if env not in served[rid]:
+                served[rid].append(env)
+        last = []
+        for rid in reversed(order):
+            if rid not in last:
+                last.append(rid)
+            if len(last) == retain:
+                break
+        for rid in last:
+            retained.setdefault(rid, []).append(f"one of the last {retain} served on {env}")
+    return in_use, retained, served
+
+
+def classify_releases(ctx: Context, only=None) -> list[dict]:
+    cfg = ctx.cfg
+    if cfg is None or not cfg.releases.is_dir():
+        return []
+    in_use, retained, served = release_retention(cfg, ctx.retain)
+    items = []
+    for d in sorted(cfg.releases.iterdir()):
+        if not d.is_dir() or (only is not None and d.name != only):
+            continue
+        doc = me.read_json(d / "RELEASE.json")
+        created = parse_time((doc or {}).get("created_at"))
+        size, complete = tree_size(d)
+        it = item("release", d.name, path=str(d), created_at=(doc or {}).get("created_at"),
+                  age_days=round((ctx.now - created) / 86400, 1) if created else None,
+                  size=human(size) + ("" if complete else "+"), served_on=served.get(d.name, []))
+        R = it["reasons"].append
+        users = users_of(d, ctx.procs)
+        if not doc or doc.get("id") != d.name:
+            it["class"] = "unknown"
+            R("no RELEASE.json naming this folder")
+        elif d.name in in_use or users:
+            it["class"] = "in-use"
+            for why in in_use.get(d.name, []) + (["used by " + ", ".join(users[:3])] if users else []):
+                R(why)
+        elif d.name in retained:
+            it["class"] = "keep"
+            for why in retained[d.name]:
+                R(why)
+        elif d.name in served:
+            it["class"] = "reclaimable"
+            R(f"served on {', '.join(served[d.name])}, outside the retention set")
+        elif created and ctx.now - created > ctx.never_served_s:
+            it["class"] = "reclaimable"
+            R(f"never served; built {it['facts']['age_days']} days ago")
+        else:
+            it["class"] = "keep"
+            R("never served, but recent (may be about to be deployed)" if created
+              else "never served, and its age is unreadable")
+        if it["class"] == "reclaimable":
+            it["action"] = f"delete release folder {d}"
+        items.append(it)
+    return items
+
+
+# -- the report -------------------------------------------------------------------------
+
+def report(ctx: Context) -> dict:
+    paths = ctx.checkout_paths()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        checkouts = list(pool.map(lambda p: classify_path(ctx, p), paths))
+    branches = [b for repo in ctx.repos for b in classify_branches(ctx, repo)]
+    releases = classify_releases(ctx)
+    order = {c: i for i, c in enumerate(CLASSES)}
+    for group in (checkouts, branches, releases):
+        group.sort(key=lambda x: (order.get(x["class"], 9), norm(x["id"]) if x["kind"] != "release"
+                                  else x["id"]))
+    counts = {}
+    for name, group in (("checkouts", checkouts), ("branches", branches), ("releases", releases)):
+        counts[name] = {c: sum(1 for x in group if x["class"] == c) for c in CLASSES}
+    return {"generated_at": ts(ctx.now), "repos": [str(r.path) for r in ctx.repos],
+            "roots": [str(r) for r in ctx.roots],
+            "integrated": {r.name: r.integrated for r in ctx.repos},
+            "grace_days": ctx.grace_s / 86400, "retain": ctx.retain,
+            "process_scan": bool(ctx.procs), "counts": counts,
+            "checkouts": checkouts, "branches": branches, "releases": releases}
+
+
+def print_report(doc: dict, out=sys.stdout) -> None:
+    w = out.write
+    w(f"reclaim report  {doc['generated_at']}  (read-only: nothing was changed or fetched)\n")
+    w(f"repos: {', '.join(doc['repos'])}\nroots: {', '.join(doc['roots'])}\n")
+    w("integrated refs: " + "; ".join(f"{k}: {', '.join(v) or 'none'}" for k, v in doc["integrated"].items()))
+    w(f"\ngrace: {doc['grace_days']:g} days   release retention: last {doc['retain']} served per environment"
+      f"   process scan: {'yes' if doc['process_scan'] else 'no'}\n\n")
+    w("COUNTS          " + "  ".join(f"{c:>11}" for c in CLASSES) + "\n")
+    for name, c in doc["counts"].items():
+        w(f"  {name:<13} " + "  ".join(f"{c[k]:>11}" for k in CLASSES) + "\n")
+    for name in ("checkouts", "branches", "releases"):
+        w(f"\n== {name.upper()} ({len(doc[name])})\n")
+        for it in doc[name]:
+            f = it["facts"]
+            if it["kind"] == "release":
+                bits = [f"built {f.get('created_at')}", f"size {f.get('size')}",
+                        f"served on {', '.join(f['served_on']) or 'none'}"]
+            elif it["kind"] == "branch":
+                bits = [f"head {f['head']}", f"contained {f['contained_in']}"]
+            elif it["kind"] in ("dir", "leftover"):
+                bits = [f"entries {', '.join(f.get('entries') or []) or '(empty)'}",
+                        f"mtime {f.get('last_file_mtime')}"]
+            else:
+                bits = [it["kind"], f"repo {f.get('repo')}", f"branch {f.get('branch')}",
+                        f"head {f.get('head')}"]
+                if "contained_in" in f:
+                    bits += [f"contained {f['contained_in']}",
+                             f"dirty {f.get('tracked_changes')}/{f.get('untracked')}",
+                             f"commit {f.get('last_commit')}",
+                             f"mtime {f.get('last_file_mtime')}{'' if f.get('last_file_mtime_complete') else '+'}"]
+                if f.get("owner"):
+                    bits.append(f"owner {json.dumps(f['owner'], sort_keys=True)} since "
+                                f"{f.get('owner_created_at')}")
+            w(f"{it['class']:<12} {it['id']}\n             {'; '.join(str(b) for b in bits)}\n")
+            for r in it["reasons"]:
+                w(f"             - {r}\n")
+
+
+# -- reclaiming -------------------------------------------------------------------------
+
+def log_action(log, rec) -> None:
+    path = pathlib.Path(log)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"at": dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+                             "by": {v: os.environ[v] for v in CREATOR_VARS if os.environ.get(v)},
+                             **rec}, sort_keys=True) + "\n")
+
+
+def resolve(ctx: Context, target: str) -> dict:
+    """The item `target` names, classified now."""
+    if ctx.cfg is not None and (ctx.cfg.releases / target).is_dir() and os.sep not in target \
+            and "/" not in target:
+        got = classify_releases(ctx, only=target)
+        if got:
+            return got[0]
+    p = pathlib.Path(target)
+    if p.is_absolute() or os.path.exists(target):
+        if ctx.cfg is not None and norm(p.parent) == norm(ctx.cfg.releases):
+            got = classify_releases(ctx, only=p.name)
+            if got:
+                return got[0]
+        if norm(p) in ctx.registered or p.is_dir():
+            return classify_path(ctx, p)
+    name = target.removeprefix("branch:")
+    repo_name, _, bname = name.partition(":") if ":" in name and not re.match(r"^[A-Za-z]:", name) \
+        else ("", "", name)
+    hits = []
+    for repo in ctx.repos:
+        if repo_name and repo.name.lower() != repo_name.lower():
+            continue
+        hits += classify_branches(ctx, repo, only=bname)
+    if len(hits) == 1:
+        return hits[0]
+    it = item("unknown", target, "unknown")
+    it["reasons"].append("names no checkout, release or branch" if not hits
+                         else "names a branch in more than one repo; say <repo>:<branch>")
+    return it
+
+
+def remove_item(ctx: Context, it: dict, log) -> tuple[bool, str]:
+    kind, ident = it["kind"], it["id"]
+    try:
+        if kind == "release":
+            rm_tree(ctx.cfg.releases / ident)
+            return True, "release folder deleted"
+        if kind == "leftover":
+            rm_tree(pathlib.Path(ident))
+            return True, "leftover folder deleted"
+        if kind == "branch":
+            repo = next(r for r in ctx.repos if r.name == it["facts"]["repo"])
+            rc, out, err = git(repo.path, "branch", "-d", it["facts"]["branch"])
+            return rc == 0, (out or err)
+        path = pathlib.Path(ident)
+        for t in it["facts"].get("untracked_throwaway") or []:
+            p = path / t
+            if p.is_dir():
+                rm_tree(p)
+            elif p.exists():
+                os.chmod(p, stat.S_IWRITE)
+                p.unlink()
+        for link in links_inside(path):
+            unlink(link)
+            if os.path.lexists(link):
+                return False, f"the link {link} could not be removed; nothing else was done"
+        if kind == "clone":
+            rm_tree(path)
+            return True, "clone folder deleted"
+        common = it["facts"]["common_dir"]
+        rc, out, err = git(common, "worktree", "remove", str(path), gitdir=True)
+        if rc:
+            return False, err or out
+        msg = "worktree removed"
+        branch = it["facts"].get("branch")
+        if branch and branch != "(detached)":
+            for repo in ctx.repos:
+                if norm(repo.common) == norm(common):
+                    repo.worktrees = repo._worktrees()
+                    b = classify_branches(ctx, repo, only=branch)
+                    if b and b[0]["class"] == "reclaimable":
+                        ok, said = remove_item(ctx, b[0], log)
+                        log_action(log, {"target": b[0]["id"], "kind": "branch", "action": b[0]["action"],
+                                         "result": "done" if ok else "refused", "detail": said})
+                        msg += f"; branch {branch}: {'deleted' if ok else 'kept: ' + said}"
+                    elif b:
+                        msg += f"; branch {branch} kept ({b[0]['class']}: {'; '.join(b[0]['reasons'])})"
+        return True, msg
+    except OSError as exc:
+        return False, f"{type(exc).__name__}: {exc}"
+
+
+def cmd_reclaim(ctx: Context, targets, yes, log, out=sys.stdout) -> int:
+    rc = 0
+    for target in targets:
+        it = resolve(ctx, target)
+        if it["class"] not in ("reclaimable", "leftover"):
+            out.write(f"refused  {target}: {it['class']} - {'; '.join(it['reasons'])}\n")
+            if yes:
+                log_action(log, {"target": target, "kind": it["kind"], "class": it["class"],
+                                 "result": "refused", "detail": it["reasons"]})
+            rc = rc or 2
+            continue
+        if not yes:
+            out.write(f"would    {it['action']}   ({it['class']}: {'; '.join(it['reasons'])})\n")
+            continue
+        ok, said = remove_item(ctx, it, log)
+        log_action(log, {"target": target, "kind": it["kind"], "class": it["class"],
+                         "action": it["action"], "facts": it["facts"],
+                         "result": "done" if ok else "failed", "detail": said})
+        out.write(f"{'done' if ok else 'FAILED'}     {it['action']}: {said}\n")
+        if not ok:
+            rc = 1
+    if not yes and rc != 2:
+        out.write("(nothing was changed; add --yes to do it)\n")
+    return rc
+
+
+# -- the ownership hook -----------------------------------------------------------------
+
+HOOK = r"""#!/bin/sh
+HOOK_MARK
+# Installed by tools/reclaim.py install-hook. When git creates a worktree (the previous HEAD it
+# passes is all zeros) it appends who made it to <git-common-dir>/OWNERS_FILE. It never fails
+# the checkout. A post-checkout hook that was here before runs first, as post-checkout.chained.
+here=$(dirname "$0")
+rc=0
+if [ -f "$here/post-checkout.chained" ]; then "$here/post-checkout.chained" "$@"; rc=$?; fi
+case "$1" in *[!0]*) exit $rc ;; esac
+[ -n "$1" ] || exit $rc
+esc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr -d '\000-\037'; }
+(
+  top=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+  common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || exit 0
+  branch=$(git symbolic-ref -q --short HEAD 2>/dev/null || echo "(detached)")
+  head=$(git rev-parse HEAD 2>/dev/null)
+  creator=""
+  for v in CREATOR_VARS; do
+    eval "val=\${$v-}"
+    if [ -n "$val" ]; then
+      [ -n "$creator" ] && creator="$creator,"
+      creator="$creator\"$v\":\"$(esc "$val")\""
+    fi
+  done
+  printf '{"path":"%s","branch":"%s","head":"%s","created_at":"%s","creator":{%s}}\n' \
+    "$(esc "$top")" "$(esc "$branch")" "$head" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$creator" \
+    >> "$common/OWNERS_FILE"
+) 2>/dev/null || true
+exit $rc
+""".replace("HOOK_MARK", HOOK_MARK).replace("OWNERS_FILE", OWNERS_FILE) \
+   .replace("CREATOR_VARS", " ".join(CREATOR_VARS))
+
+
+def install_hook(repo, out=sys.stdout) -> int:
+    rc, hooks, err = git(repo, "rev-parse", "--path-format=absolute", "--git-path", "hooks")
+    if rc:
+        raise me.Refused(f"{repo} is not a git repository: {err}")
+    hooks = pathlib.Path(hooks)
+    hooks.mkdir(parents=True, exist_ok=True)
+    hook, chained = hooks / "post-checkout", hooks / "post-checkout.chained"
+    if hook.exists():
+        text = hook.read_text(encoding="utf-8", errors="replace")
+        if HOOK_MARK not in text:
+            if chained.exists():
+                raise me.Refused(f"{hook} exists and {chained} too; nothing was changed")
+            hook.rename(chained)
+            out.write(f"kept the existing hook as {chained}; it still runs first\n")
+    hook.write_text(HOOK, encoding="utf-8", newline="\n")
+    os.chmod(hook, 0o755)
+    out.write(f"installed {hook}: new worktrees are recorded in "
+              f"{git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir')[1]}/{OWNERS_FILE}\n")
+    return 0
+
+
+# -- the command line -------------------------------------------------------------------
+
+def load_config(path):
+    try:
+        return me.Config(pathlib.Path(path))
+    except (me.Refused, OSError, KeyError, TypeError) as exc:
+        print(f"note: releases not read ({exc})", file=sys.stderr)
+        return None
+
+
+def main(argv=None, out=sys.stdout) -> int:
+    ap = argparse.ArgumentParser(prog="reclaim", description=__doc__.split("\n\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    def scope(p):
+        p.add_argument("--repo", action="append", help="repeatable; default C:\\Work\\Mentis")
+        p.add_argument("--root", action="append", help="repeatable; default Mentis-wt, "
+                                                       "Mentis-workspace\\day-to-day, MARS-wt")
+        p.add_argument("--integrated", action="append",
+                       help="refs that count as integrated; default origin/main, origin/test/integration")
+        p.add_argument("--config", default=str(HERE / "env" / "environments.json"))
+        p.add_argument("--no-releases", action="store_true")
+        p.add_argument("--no-process-scan", action="store_true")
+        p.add_argument("--grace-days", type=float, default=2.0)
+        p.add_argument("--retain", type=int, default=5)
+        p.add_argument("--never-served-days", type=float, default=7.0)
+
+    r = sub.add_parser("report")
+    scope(r)
+    r.add_argument("--json", action="store_true")
+    c = sub.add_parser("reclaim")
+    scope(c)
+    c.add_argument("targets", nargs="+")
+    c.add_argument("--yes", action="store_true")
+    c.add_argument("--log", default=DEFAULT_LOG)
+    h = sub.add_parser("install-hook")
+    h.add_argument("--repo", required=True)
+    a = ap.parse_args(argv)
+    try:
+        if a.cmd == "install-hook":
+            return install_hook(a.repo, out)
+        ctx = Context(a.repo or DEFAULT_REPOS, a.root or DEFAULT_ROOTS, a.integrated or DEFAULT_INTEGRATED,
+                      grace_days=a.grace_days, procs=[] if a.no_process_scan else None,
+                      config=None if a.no_releases else load_config(a.config), retain=a.retain,
+                      never_served_days=a.never_served_days)
+        if a.cmd == "report":
+            doc = report(ctx)
+            if a.json:
+                out.write(json.dumps(doc, indent=1, sort_keys=True) + "\n")
+            else:
+                print_report(doc, out)
+            return 0
+        return cmd_reclaim(ctx, a.targets, a.yes, a.log, out)
+    except me.Refused as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

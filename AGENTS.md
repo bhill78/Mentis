@@ -241,3 +241,19 @@ nothing in Mentis or MARS creates, tracks or cleans workspaces.
 - **Never delete work.** A workspace with uncommitted changes, stashes, or commits not in
   `origin/main` is kept and reported (path, branch, what is unfinished), not removed.
   Remote branches are deleted only when the owner agrees.
+- **The classification is mechanical: `tools/reclaim.py`.** A standalone tool you run; it
+  is not part of Mentis or MARS and nothing runs it on its own.
+  `C:\Work\Mentis\.venv\Scripts\python.exe tools\reclaim.py report [--json] [--repo R]...`
+  reads (never changes) every worktree, clone, leftover folder, local branch and release
+  folder and puts each in one class: `in-use`, `keep` (uncommitted or untracked work,
+  stashes, commits not in pushed `origin/main` or `origin/test/integration`, recent),
+  `reclaimable`, `leftover` (a half-removed worktree) or `unknown`.
+  `reclaim.py reclaim <path|branch|release>... [--yes]` classifies each again and removes
+  only what is reclaimable or leftover, with `git worktree remove` and `git branch -d`
+  (never forced), unlinking node_modules junctions first; without `--yes` it only says what
+  it would do; every action goes to `C:\Work\Mentis-env\reclaim-log.jsonl`. Releases keep
+  what is serving, each rollback target and the last 5 served per environment.
+  `reclaim.py install-hook --repo R` adds a `post-checkout` hook (an existing one still
+  runs) that records each new worktree's path, branch, time and creator (from
+  `MENTIS_PARTICIPANT`, `MENTIS_EXPECTATION`, `CLAUDE_CODE_SESSION_ID`, `USERNAME`, ...) in
+  `<git-common-dir>/mentis-owners.jsonl`; the report shows owner and age from it.
