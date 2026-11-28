@@ -290,6 +290,26 @@ fn steps() -> Value {
             json!({"kind": "port", "name": 9000, "op_key": "k22"}),
             t(26.0)
         ),
+        // Windows-shaped paths, as Python keys them (case, either slash, verbatim prefixes, UNC,
+        // trailing dots and spaces, `..`), and their containment
+        step("@A", "E1", "claim_resource", json!({"kind": "worktree", "name": r"C:\Work\Mentis-workspace\M3",
+                                                  "op_key": "w1"}), t(30.0)),
+        step("@B", "E2", "claim_resource", json!({"kind": "path", "name": "c:/work/mentis-workspace/m3/crates/",
+                                                  "op_key": "w2"}), t(31.0)),
+        step("@B", "E2", "claim_resource", json!({"kind": "path", "name": r"\\?\C:\WORK\Mentis-workspace\M3. \x\..",
+                                                  "op_key": "w3"}), t(32.0)),
+        step("@B", "E2", "claim_resource", json!({"kind": "worktree", "name": r"C:\Work\Mentis-workspace\M3-other",
+                                                  "op_key": "w4"}), t(33.0)),
+        step("@B", "E2", "claim_resource", json!({"kind": "path", "name": r"\\Server\Share\Dir\",
+                                                  "op_key": "w5"}), t(34.0)),
+        step("@C", "E3", "claim_resource", json!({"kind": "path", "name": "//server/share/dir/sub",
+                                                  "op_key": "w6"}), t(35.0)),
+        step("@B", "E2", "claim_resource", json!({"kind": "path", "name": r"\\?\UNC\server\share",
+                                                  "op_key": "w7"}), t(36.0)),
+        step("@B", "E2", "claim_resource", json!({"kind": "path", "name": r"C:relative\x", "op_key": "w8"}), t(37.0)),
+        step("@B", "E2", "resources", json!({"kind": "path", "name": r"C:\"}), t(38.0)),
+        step("@A", "E1", "release_resource", json!({"kind": "worktree", "name": r"c:\work\MENTIS-WORKSPACE\m3\",
+                                                    "op_key": "w9"}), t(39.0)),
         // two hours on: the 60 s lease and the renewed 600 s lease are gone
         step("@B", "E2", "resources", json!({}), t(7200.0)),
         step(

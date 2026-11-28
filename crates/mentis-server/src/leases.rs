@@ -464,9 +464,16 @@ fn normalize(kind: &str, name: Option<&Py>) -> Result<String, Bad> {
     }
     let b = text.as_bytes();
     let drive = b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':';
-    if cfg!(windows) || drive || text.starts_with("\\\\") || text.starts_with("//") {
-        // `_windows_key`: Windows' own resolution (realpath, 8.3 names, junctions): Python's.
-        return Err(Forward("a Windows path").into());
+    let mut text = text;
+    if cfg!(windows) {
+        // `_MSYS`: Git Bash's `/c/...` is `C:\...`, on Windows only.
+        let m = text.as_bytes();
+        if m.len() >= 2 && m[0] == b'/' && m[1].is_ascii_alphabetic() && (m.len() == 2 || m[2] == b'/') {
+            text = format!("{}:{BS}{}", (m[1] as char).to_ascii_uppercase(), &text[m.len().min(3)..]);
+        }
+    }
+    if cfg!(windows) || drive || text.starts_with(UNC) || text.starts_with("//") {
+        return windows_key(kind, &text);
     }
     if !text.starts_with('/') {
         return Err(lease_error(format!(
@@ -481,6 +488,111 @@ fn normalize(kind: &str, name: Option<&Py>) -> Result<String, Bad> {
     } else {
         key.to_owned()
     })
+}
+
+const BS: char = '\\';
+const UNC: &str = "\\\\";
+
+/// `_strip_verbatim`: `\\?\C:\x` and `\\.\C:\x` are `C:\x`; `\\?\UNC\h\s` is `\\h\s`.
+fn strip_verbatim(text: &str) -> String {
+    let low = text.to_ascii_lowercase();
+    if low.starts_with("\\\\?\\unc\\") {
+        return format!("{UNC}{}", &text[8..]);
+    }
+    if low.starts_with("\\\\?\\") || low.starts_with("\\\\.\\") {
+        return text[4..].to_owned();
+    }
+    text.to_owned()
+}
+
+/// `ntpath.splitdrive`, for the two shapes `_windows_key` admits: `C:` and `\\server\share`.
+fn split_drive(p: &str) -> Option<(String, String)> {
+    let b = p.as_bytes();
+    if b.len() >= 2 && b[1] == b':' {
+        return Some((p[..2].to_owned(), p[2..].to_owned()));
+    }
+    if let Some(rest) = p.strip_prefix(UNC) {
+        let server_end = rest.find(BS)?;
+        let after = &rest[server_end + 1..];
+        let share_end = after.find(BS).unwrap_or(after.len());
+        if server_end == 0 || share_end == 0 {
+            return None;
+        }
+        let cut = 2 + server_end + 1 + share_end;
+        return Some((p[..cut].to_owned(), p[cut..].to_owned()));
+    }
+    Some((String::new(), p.to_owned()))
+}
+
+/// `ntpath.normpath`, for a path `split_drive` reads.
+fn nt_normpath(p: &str) -> Option<String> {
+    let p = p.replace('/', "\\");
+    let (drive, rest) = split_drive(&p)?;
+    let root = rest.starts_with(BS);
+    let mut parts: Vec<&str> = Vec::new();
+    for c in rest.split(BS) {
+        match c {
+            "" | "." => {}
+            ".." => {
+                if parts.last().is_some_and(|l| *l != "..") {
+                    parts.pop();
+                } else if !root {
+                    parts.push("..");
+                }
+            }
+            other => parts.push(other),
+        }
+    }
+    let out = format!("{drive}{}{}", if root { "\\" } else { "" }, parts.join("\\"));
+    Some(if out.is_empty() { ".".into() } else { out })
+}
+
+/// `_windows_key(kind, text)`, lexically, as Python computes it where `os.name != "nt"`. On a
+/// Windows server Python also resolves the existing part with `realpath`; this forwards when that
+/// would change anything but case (a junction, a `subst` drive, an 8.3 name).
+fn windows_key(kind: &str, text: &str) -> Result<String, Bad> {
+    let text = strip_verbatim(&text.replace('/', "\\"));
+    let b = text.as_bytes();
+    let drived = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\';
+    if !(drived || text.starts_with(UNC)) {
+        return Err(lease_error(format!(
+            "a {kind} is named by its absolute path, not {}",
+            repr(&text)?
+        )));
+    }
+    let normal = nt_normpath(&text).ok_or(Forward("a UNC path ntpath reads its own way"))?;
+    let (drive, rest) = split_drive(&normal).ok_or(Forward("a drive ntpath reads its own way"))?;
+    let trimmed: Vec<&str> = rest.split(BS).map(|c| c.trim_end_matches([' ', '.'])).collect();
+    let joined = format!("{drive}{}", trimmed.join("\\"));
+    #[cfg(windows)]
+    if !joined.starts_with(UNC) {
+        resolves_the_same(&joined)?;
+    }
+    let key = nt_normpath(&joined)
+        .ok_or(Forward("a path ntpath reads its own way"))?
+        .to_lowercase();
+    let key = key.trim_end_matches(BS);
+    Ok(if key.is_empty() { "\\".into() } else { key.to_owned() })
+}
+
+/// On Windows: whether `realpath` of the part of `path` that exists is `path` but for case.
+#[cfg(windows)]
+fn resolves_the_same(path: &str) -> Result<(), Bad> {
+    let mut probe = std::path::PathBuf::from(path);
+    loop {
+        if let Ok(real) = std::fs::canonicalize(&probe) {
+            let real = strip_verbatim(&real.to_string_lossy()).to_lowercase();
+            let asked = probe.to_string_lossy().to_lowercase();
+            return if real.trim_end_matches(BS) == asked.trim_end_matches(BS) {
+                Ok(())
+            } else {
+                Err(Forward("a path Windows resolves to another").into())
+            };
+        }
+        if !probe.pop() {
+            return Ok(());
+        }
+    }
 }
 
 /// `posixpath.normpath` of an absolute path that doesn't start `//`.
