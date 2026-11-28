@@ -162,6 +162,60 @@ def seed(root):
     draft = draft if isinstance(draft, str) else draft["entry"]
     workflow = corpus.create_and_establish(
         kind="workflow", body={"name": "Review", "about": "", "text": "Review it."}, attributed_to=owner)
+
+    # Discovered work for `take_up`: findings under the session's requests and others', what the
+    # owner said of them (dismissed, selected, offered and awaiting, kept deferred), one carried
+    # already, one governed by the Workflow, and the owner's grant of a request to the session.
+    def found(by, under, words, detail=None):
+        t = cv.say(c1, by, [text(words)])
+        f = cv.expect(t, of=None, kind="result", by=by, caused_by=under, detail=detail)
+        cv.record_act(actor=by, act="work-discovered", conversation=c1, turn=t, caused_by=under,
+                      about=[f])
+        return f
+
+    def resolved(finding, choice, *, withdraw=False):
+        t = cv.say(c1, coach, [text(f"what of {finding}?")])
+        decision = cv.expect(t, of=owner, kind="decision", by=coach,
+                             detail={"reconsideration": {"findings": [finding]}})
+        cv.record_act(actor=coach, act="reconsideration-offered", conversation=c1, turn=t,
+                      caused_by=decision, about=[decision, finding],
+                      detail={"decision_expectation": decision, "findings": [finding]})
+        if withdraw:
+            cv.record_act(actor=owner, act="expectation-met", conversation=c1, turn=t,
+                          caused_by=decision, detail={"withdrawn": True})
+        elif choice:
+            cv.record_act(actor=owner, act="expectation-met", conversation=c1, turn=t,
+                          caused_by=decision, detail={"selections": {finding: choice}})
+        return decision
+
+    t_free = found(session, s_req, "a finding it may pursue")
+    t_ask = found(other_session, s_other, "a finding nobody may pursue")
+    t_chosen = found(coach, plain, "a finding the owner chose")
+    chose = resolved(t_chosen, "pursue")
+    cv.record_act(actor=owner, act="work-pursued", conversation=c1, caused_by=t_chosen,
+                  detail={"decision": chose})
+    t_dismissed = found(session, s_req, "a finding the owner dismissed")
+    cv.record_act(actor=owner, act="work-dismissed", conversation=c1, caused_by=t_dismissed)
+    t_awaiting = found(session, s_req, "a finding put to the owner")
+    resolved(t_awaiting, None)
+    t_deferred = found(session, s_req, "a finding kept deferred")
+    resolved(t_deferred, "defer")
+    t_withdrawn = found(session, s_req, "a finding in a withdrawn decision")
+    resolved(t_withdrawn, None, withdraw=True)
+    t_pursued = found(session, s_req, "a finding chosen after a deferral")
+    resolved(t_pursued, "defer")
+    resolved(t_pursued, "pursue")
+    t_carried = found(session, s_req, "a finding somebody carries")
+    cv.assign(t_carried, builder, by=coach)
+    t_parked = found(session, s_parked, "a finding under stopped work")
+    t_elsewhere = found(coach, deep, "a finding of another line")
+    t_governed = found(session, s_req, "a governed finding",
+                       detail={"governed": [workflow, persona, "ent-ffffffffffff"]})
+    t_deeper = found(session, t_free, "a finding under the first")
+    cv.record_act(actor=owner, act="session-coordination-granted", conversation=c1,
+                  caused_by=plain, about=[plain, session], because="carry it",
+                  detail={"participant": session, "request": plain,
+                          "scope": "carry-and-coordinate"})
     corpus.close()
     print(json.dumps({
         "owner": owner, "coach": coach, "builder": builder, "c1": c1, "c2": c2, "c3": c3,
@@ -171,7 +225,11 @@ def seed(root):
         "contributions": contributions, "session": session, "other_session": other_session,
         "s_req": s_req, "s_other": s_other, "s_parked": s_parked, "s_retried": s_retried,
         "s_under_parked": s_under_parked, "persona": persona, "draft": draft,
-        "workflow": workflow}, default=str))
+        "workflow": workflow, "t_free": t_free, "t_ask": t_ask, "t_chosen": t_chosen,
+        "t_dismissed": t_dismissed, "t_awaiting": t_awaiting, "t_deferred": t_deferred,
+        "t_withdrawn": t_withdrawn, "t_pursued": t_pursued, "t_carried": t_carried,
+        "t_parked": t_parked, "t_elsewhere": t_elsewhere, "t_governed": t_governed,
+        "t_deeper": t_deeper}, default=str))
 
 
 def door(surface, corpus, op, args, grant):

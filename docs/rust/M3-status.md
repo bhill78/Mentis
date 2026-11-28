@@ -28,7 +28,7 @@ Branch `rust-m3-agent-door` (on `rust-m2-writer`). Frequencies are `observed` ca
 | Composition and retrieval | `brief` (11), `recall` (11) | composition, condensation, ContextCache are Python | M5 |
 | Dispatch and coordination | `delegate` (158), `await_work` (19), `attach_follow_up` (5), `arm_detached` (2), `deep_dive`, `resume_intake`, `workspace_objects` | dispatch to MARS, reassessment, evidence | M4 |
 | Sources | `sources`, `source_history`, `source_links`, `read_source`, `search_sources`, `write_source` | R5.2 unmerged; acquisition is Python | M6 |
-| Hand-started sessions | their bridge is now `mentis-mcp --session` (started by `tools/mcp_bridge.py`); `contribute` **in Rust** behind `MENTIS_RUST_WRITES=contribute` (observation, proposed-work; see below); `record_request` **in Rust** behind `MENTIS_RUST_WRITES=record_request` (see below); `record_outcome`, `take_up` still forward | the ops are Turn writers (below) | end of M3 / M5 |
+| Hand-started sessions | their bridge is now `mentis-mcp --session` (started by `tools/mcp_bridge.py`); `contribute` **in Rust** behind `MENTIS_RUST_WRITES=contribute` (observation, proposed-work; see below); `record_request` and `take_up` **in Rust** behind `MENTIS_RUST_WRITES=record_request` / `take_up` (see below); `record_outcome` still forwards | the ops are Turn writers (below) | end of M3 / M5 |
 | Grants the mirror does not hold | Quick Ask (`transient-read`) and Magnet scopes, for every op | `note_deleted_reads` and `_magnet_confined` (per-target reach) are Python | M3 end (Magnet reach), M5 (Quick Ask) |
 
 **Artifacts: what was a gap, closed (`door.rs`, `tail::answer_committed`, `mirror.py`):**
@@ -188,7 +188,29 @@ repository, branch), `manual-session-request-recorded`, and the rendering.
   16 concurrent sends of one key recorded once; 3 forwards write nothing. `door_query_plans.rs`:
   57 of 57.
 
-**Remaining, in order:** `take_up`, `request_input`, `record_outcome` (each
+**`take_up`, built** behind `MENTIS_RUST_WRITES=take_up` (`session_work.rs`), session only:
+discovered work assigned to the session (`expectation-assigned`, `taken_up`), nothing dispatched,
+answered with its generation and `workflows_of(governed_named(picked))` (a reference whose Kind's
+`form` declares an `activities` input, with its stored name).
+- *`under`, from the record:* `_session_carries` -- recorded by a session (`_session_side`), taken
+  up by one (`assigned_carrier` by `at`, the assignment's `taken_up`), or the owner's
+  `session-coordination-granted` in force (revocations read) -- refused in Python's ownership words.
+- *Authority in the job:* `parked_over` for the carried request and the picked work (Python asks
+  again inside its assignment's transaction; here one transaction holds both); `discovery`;
+  `pursuit_permitted` (`is_finding`, `owner_decided`, `follow_up_for`) with its origin checked
+  against the carried request's; `owner_selected` (the owner's `work-pursued` and the resolution
+  it names). `owner_decided` reads every `reconsideration-offered` naming the finding by the
+  reference index (`act:reconsideration-offered`, `idx_ref_index_target`), plus any offer written
+  after the index's mark (`ref_index_mark.op_seq`, by `seq`): no scan of every offer.
+- *Forwarded with nothing written:* a question of a decision form (`asked_on`), a request on no
+  Turn, a value `str()` would spell.
+- Parity in `tests/turns.rs` (111 steps): 6 served (permission, a taken-up trunk, the owner's
+  grant and choice, a deferral later chosen, a governed finding), a replay, 15 refusals (dismissed,
+  awaiting, deferred, withdrawn, carried, stopped either side, another line, not discovered, not a
+  request, no `under`, not carried); 16 concurrent sends of one key assign once; 2 forwards write
+  nothing. `door_query_plans.rs`: 60 of 60.
+
+**Remaining, in order:** `request_input`, `record_outcome` (each
 added to `turns::SESSION_SERVED` once ported; `record_outcome`'s learning hook stays forwarded,
 and anything that starts a dispatch until M4), `contribute`'s `finding`/`problem` (M5). After
 those, the claim path

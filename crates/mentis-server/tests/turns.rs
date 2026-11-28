@@ -338,6 +338,37 @@ fn steps(ids: &Value) -> Vec<Value> {
     r["under"] = json!(s("s_req"));
     step(&cli, op, r);
     step(&bare, op, json!({"conversation": c1, "text": "unkeyed request"}));
+
+    // `take_up` by a hand-started session: what the owner's permission or choice covers, under a
+    // request the session carries (recorded, taken up, or granted by the owner); refused for what
+    // the owner dismissed, deferred, is deciding or stopped, and for work of another line.
+    let op = "take_up";
+    let take = |picked: &str, under: &str, key: &str| {
+        json!({"expectation": s(picked), "under": s(under), "op_key": key})
+    };
+    step(&cli, op, take("t_free", "s_req", "u1"));
+    step(&cli, op, take("t_free", "s_req", "u1"));
+    step(&cli, op, take("t_deeper", "t_free", "u2"));
+    step(&cli, op, take("t_chosen", "plain", "u3"));
+    let mut why = take("t_pursued", "s_req", "u4");
+    why["because"] = json!("the owner chose it after all");
+    step(&cli, op, why);
+    step(&cli, op, take("t_governed", "s_req", "u5"));
+    for (i, picked) in [
+        "t_ask", "t_dismissed", "t_awaiting", "t_deferred", "t_withdrawn", "t_carried",
+        "t_parked", "t_elsewhere", "s_other", "t_free",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        step(&cli, op, take(picked, "s_req", &format!("u{}", 10 + i)));
+    }
+    step(&cli, op, take("t_free", "s_parked", "u30"));
+    step(&cli, op, take("t_free", "deep", "u31"));
+    step(&cli, op, json!({"expectation": s("t_free"), "op_key": "u32"}));
+    step(&cli, op, json!({"expectation": "opr-ffffffffffff", "under": s("s_req"), "op_key": "u33"}));
+    step(&cli, op, json!({"under": s("s_req"), "op_key": "u34"}));
+    step(&bare, op, json!({"expectation": s("t_ask"), "under": s("s_other")}));
     out
 }
 
@@ -545,7 +576,10 @@ fn the_rust_door_writes_turns_as_python_s_door_does() {
             "step {i} {} {}: {}",
             steps[i]["op"],
             steps[i]["args"]["op_key"],
-            p["body"]["error"].as_str().map_or(p["status"].to_string(), |e| e.chars().take(90).collect())
+            p["body"]["error"].as_str().map_or(
+                format!("{} {}", p["status"], p["body"].get("workflow").unwrap_or(&Value::Null)),
+                |e| e.chars().take(90).collect()
+            )
         );
         let b = &p["body"];
         let what = if b["replayed"] == json!(true) {
@@ -780,6 +814,21 @@ fn concurrent_requests_of_one_key_are_recorded_once() {
 }
 
 #[test]
+fn concurrent_take_ups_of_one_key_are_recorded_once() {
+    sixteen_at_once(
+        "concurrent-take-up",
+        |ids| {
+            (
+                session_grant(ids, "S-66666666-ffff", None),
+                json!({"expectation": ids["t_free"], "under": ids["s_req"], "op_key": "same"}),
+            )
+        },
+        "take_up",
+        "expectation-assigned",
+    );
+}
+
+#[test]
 fn what_rust_forwards_it_leaves_unwritten() {
     let (base, ids) = seeded("forward");
     let s = |k: &str| ids[k].as_str().unwrap().to_owned();
@@ -883,8 +932,17 @@ fn what_rust_forwards_it_leaves_unwritten() {
     ] {
         cases.push((cli.clone(), args));
     }
+    // `take_up`: a `because` `str()` spells, an `expectation` it spells.
+    for args in [
+        json!({"expectation": s("t_free"), "under": s("s_req"), "because": 7, "op_key": "k1"}),
+        json!({"expectation": ["a"], "under": s("s_req"), "op_key": "k2"}),
+    ] {
+        cases.push((cli.clone(), args));
+    }
     let op_of = |args: &Value| {
-        if args.get("conversation").is_some() {
+        if args.get("expectation").is_some() {
+            "take_up"
+        } else if args.get("conversation").is_some() {
             "record_request"
         } else if args.get("kind").is_some() {
             "contribute"

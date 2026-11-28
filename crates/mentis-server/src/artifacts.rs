@@ -180,6 +180,8 @@ pub(crate) struct Act {
     pub(crate) execution: Option<String>,
     pub(crate) caused_by: Option<String>,
     pub(crate) because: Option<String>,
+    /// `at`, as stored (a real; an integer read as one).
+    pub(crate) at: f64,
     pub(crate) about: Py,
     pub(crate) detail: Py,
     /// Its place in the record's append order (`_write_order`).
@@ -380,6 +382,11 @@ impl<'t, 's> Rec<'t, 's> {
                 execution: text_col(row, 6)?,
                 caused_by: text_col(row, 9)?,
                 because: text_col(row, 8)?,
+                at: match row.value(2)? {
+                    Value::Real(x) => x,
+                    Value::Integer(n) => n as f64,
+                    _ => f64::NAN,
+                },
                 about,
                 detail,
                 seq: row.value(12)?.integer().unwrap_or(-1),

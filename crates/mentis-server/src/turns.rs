@@ -31,12 +31,18 @@ use crate::artifacts::{
 use crate::leases::{Answer, Forward, plain_refusal, structured};
 
 /// The ops this module answers.
-pub const MOVED: [&str; 5] =
-    ["record_discovered_work", "respond", "request_decision", "contribute", "record_request"];
+pub const MOVED: [&str; 6] = [
+    "record_discovered_work",
+    "respond",
+    "request_decision",
+    "contribute",
+    "record_request",
+    "take_up",
+];
 
 /// The ops this module answers for a hand-started session (`manual-session`) too, with the
 /// session's annotations on every act (`_session_annotations`).
-pub const SESSION_SERVED: [&str; 2] = ["contribute", "record_request"];
+pub const SESSION_SERVED: [&str; 3] = ["contribute", "record_request", "take_up"];
 
 /// The ops whose admission the owner's later word can change (`ORGANISES`): the door doesn't
 /// refuse them from the mirror's operations; the job reads the authority in force and forwards
@@ -53,6 +59,7 @@ pub fn family(op: &str) -> Option<&'static str> {
         "request_decision" => Some("decisions"),
         "contribute" => Some("contribute"),
         "record_request" => Some("record_request"),
+        "take_up" => Some("take_up"),
         _ => None,
     }
 }
@@ -105,7 +112,7 @@ pub struct World<'a> {
     pub bundle: &'a mentis_extract::Bundle,
 }
 
-fn definition(rec: &mut Rec<'_, '_>, name: &str) -> R<Option<(i64, Py)>> {
+pub(crate) fn definition(rec: &mut Rec<'_, '_>, name: &str) -> R<Option<(i64, Py)>> {
     let mut got = None;
     let mut odd = false;
     rec.tx.query(DEFINITION, &[Param::Text(name)], &mut |row| {
@@ -1016,6 +1023,7 @@ fn run(rec: &mut Rec<'_, '_>, op: &str, grant: &Grant, args: &Py, world: &mut Wo
         "request_decision" => crate::decisions::request_decision(rec, grant, args, world),
         "contribute" => crate::contribute::contribute(rec, grant, args, world),
         "record_request" => crate::session_work::record_request(rec, grant, args, world),
+        "take_up" => crate::session_work::take_up(rec, grant, args, world),
         _ => fwd("not a Turn op this answers"),
     }
 }
