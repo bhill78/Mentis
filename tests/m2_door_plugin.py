@@ -69,6 +69,20 @@ def pytest_configure(config):
             _stop_front(root)
             return exclusive(root, *a, **kw)
         brainlock.is_open, brainlock.exclusive = is_open_now, exclusive_now
+        # A PROCESS A TEST STARTS on a Brain (a server, a crashing child) finds a
+        # front for it: one is started for each Brain directory its arguments name
+        import subprocess
+        real_init = subprocess.Popen.__init__
+
+        def popen_with_fronts(self, args, *a, **kw):
+            for arg in (args if isinstance(args, (list, tuple)) else [args]):
+                try:
+                    if os.path.isfile(os.path.join(str(arg), "corpus.db")):
+                        _address_for(str(arg))
+                except (OSError, RuntimeError):
+                    pass
+            return real_init(self, args, *a, **kw)
+        subprocess.Popen.__init__ = popen_with_fronts
 
 
 def pytest_unconfigure(config):
