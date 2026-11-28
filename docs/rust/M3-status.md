@@ -28,7 +28,7 @@ Branch `rust-m3-agent-door` (on `rust-m2-writer`). Frequencies are `observed` ca
 | Composition and retrieval | `brief` (11), `recall` (11) | composition, condensation, ContextCache are Python | M5 |
 | Dispatch and coordination | `delegate` (158), `await_work` (19), `attach_follow_up` (5), `arm_detached` (2), `deep_dive`, `resume_intake`, `workspace_objects` | dispatch to MARS, reassessment, evidence | M4 |
 | Sources | `sources`, `source_history`, `source_links`, `read_source`, `search_sources`, `write_source` | R5.2 unmerged; acquisition is Python | M6 |
-| Hand-started sessions | their bridge is now `mentis-mcp --session` (started by `tools/mcp_bridge.py`); `contribute` **in Rust** behind `MENTIS_RUST_WRITES=contribute` (observation, proposed-work; see below); `record_request`, `record_outcome`, `take_up` still forward | the ops are Turn writers (below) | end of M3 / M5 |
+| Hand-started sessions | their bridge is now `mentis-mcp --session` (started by `tools/mcp_bridge.py`); `contribute` **in Rust** behind `MENTIS_RUST_WRITES=contribute` (observation, proposed-work; see below); `record_request` **in Rust** behind `MENTIS_RUST_WRITES=record_request` (see below); `record_outcome`, `take_up` still forward | the ops are Turn writers (below) | end of M3 / M5 |
 | Grants the mirror does not hold | Quick Ask (`transient-read`) and Magnet scopes, for every op | `note_deleted_reads` and `_magnet_confined` (per-target reach) are Python | M3 end (Magnet reach), M5 (Quick Ask) |
 
 **Artifacts: what was a gap, closed (`door.rs`, `tail::answer_committed`, `mirror.py`):**
@@ -168,7 +168,27 @@ and without host and authorization, a join, evidence), a replay, 7 refusals; 16 
 one key recorded once; 3 forwards write nothing. `door_query_plans.rs` now plans the op key's look
 (`opkeys::BY_KEY`): 56 of 56.
 
-**Remaining, in order:** `take_up`, `request_input`, `record_request`, `record_outcome` (each
+**`record_request`, built** behind `MENTIS_RUST_WRITES=record_request` (`session_work.rs`), session
+only: the Turn in the named Conversation (`_named_conversation`), its lines (note, authorization
+with the session's alias, repository, branch), the expectation of the session (`manual_session`,
+`session_execution`, follow-up, Persona and Workflow that stand, runtime, note, authorization,
+repository, branch), `manual-session-request-recorded`, and the rendering.
+- *Under `parent`, authority from the record in the job:* `owner_stop.parked_over` (the newest park
+  on a level after every word of the owner's at or below it, by append order; `Act::seq`) refused
+  in `why`'s words; the parent recorded by this session or another session's Participant
+  (`_session_side`, `is_session_participant` by `idx_operational_actor`); `follow_up_for` inherited
+  and never widened. Python asks the stop twice (before and inside its write's transaction); the
+  Rust job is one transaction, so its one check is both.
+- *Refused in Python's words:* `under`, no Conversation, no text, `authorized_by`, `follow_up`
+  (`follow_up_value`'s `ValueError`), a Persona or Workflow that isn't one or doesn't stand.
+- *Forwarded with nothing written:* a Conversation in Trash or a later version of one, a value
+  `str()` would spell, a depth too large to hold.
+- Parity in `tests/turns.rs` (89 steps): 11 served (parents of its own, of another session,
+  retried after a park; the inherited permission narrowed, never widened), a replay, 18 refusals;
+  16 concurrent sends of one key recorded once; 3 forwards write nothing. `door_query_plans.rs`:
+  57 of 57.
+
+**Remaining, in order:** `take_up`, `request_input`, `record_outcome` (each
 added to `turns::SESSION_SERVED` once ported; `record_outcome`'s learning hook stays forwarded,
 and anything that starts a dispatch until M4), `contribute`'s `finding`/`problem` (M5). After
 those, the claim path

@@ -12,6 +12,7 @@ pub mod live;
 pub mod logs;
 pub mod object_worker_reads;
 pub mod route_table;
+pub mod session_work;
 pub mod turns;
 pub mod worker_reads;
 

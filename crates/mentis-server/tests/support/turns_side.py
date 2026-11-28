@@ -130,13 +130,48 @@ def seed(root):
     from mentis.operational.contribution import contributions_conversation
     contributions = contributions_conversation(cv, actor=owner, written_by=None)
     session = cv.create_participant("@cli-claude")
+
+    # A hand-started session's own requests (`record_request` under `parent`): one asked with
+    # permission two deep, one by another session's Participant, one the owner parked, one
+    # parked and then retried by the owner, and one the owner recorded (no session's).
+    other_session = cv.create_participant("@cli-codex")
+    cv.record_act(actor=other_session, act="manual-session-started", execution="S-other")
+    cv.record_act(actor=session, act="manual-session-started", execution="S-self")
+
+    def session_request(by, words, detail=None):
+        t = cv.say(c1, by, [text(words)])
+        return cv.expect(t, of=by, kind="result", by=by,
+                         detail={"manual_session": True, **(detail or {})})
+
+    s_req = session_request(session, "tidy the logs", {"follow_up": {"depth": 2}})
+    s_other = session_request(other_session, "and the other logs")
+    s_parked = session_request(session, "parked work")
+    cv.record_act(actor=owner, act="work-parked", conversation=c1, caused_by=s_parked,
+                  because="  not now  ")
+    s_retried = session_request(session, "retried work")
+    cv.record_act(actor=owner, act="work-parked", conversation=c1, caused_by=s_retried)
+    cv.record_act(actor=owner, act="work-retried", conversation=c1, caused_by=s_retried)
+    s_under_parked = cv.expect(cv.say(c1, session, [text("under parked")]), of=session,
+                               kind="result", by=session, caused_by=s_parked,
+                               detail={"manual_session": True})
+    persona = corpus.create_and_establish(
+        kind="persona", body={"name": "Recorder", "about": "", "behaviour": "Record."},
+        attributed_to=owner)
+    draft = corpus.write(kind="persona", body={"name": "Draft", "about": "", "behaviour": "x"},
+                         attributed_to=owner)
+    draft = draft if isinstance(draft, str) else draft["entry"]
+    workflow = corpus.create_and_establish(
+        kind="workflow", body={"name": "Review", "about": "", "text": "Review it."}, attributed_to=owner)
     corpus.close()
     print(json.dumps({
         "owner": owner, "coach": coach, "builder": builder, "c1": c1, "c2": c2, "c3": c3,
         "plain": plain, "deep": deep, "finding": finding, "free": free, "widened": widened,
         "narrowed": narrowed, "selfish": selfish, "binned": binned,
         "renamed_req": renamed_req, "renamed": renamed, "runs": runs,
-        "contributions": contributions, "session": session}, default=str))
+        "contributions": contributions, "session": session, "other_session": other_session,
+        "s_req": s_req, "s_other": s_other, "s_parked": s_parked, "s_retried": s_retried,
+        "s_under_parked": s_under_parked, "persona": persona, "draft": draft,
+        "workflow": workflow}, default=str))
 
 
 def door(surface, corpus, op, args, grant):

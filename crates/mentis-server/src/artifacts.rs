@@ -69,7 +69,7 @@ const RETURN_NOTE: &str = "Mentis now holds these bytes. Refer to the artifact b
 
 macro_rules! act_cols {
     () => {
-        "id, act, at, actor, conversation, turn, execution, runtime, because, caused_by, about, detail"
+        "id, act, at, actor, conversation, turn, execution, runtime, because, caused_by, about, detail, seq"
     };
 }
 
@@ -179,8 +179,11 @@ pub(crate) struct Act {
     pub(crate) turn: Option<String>,
     pub(crate) execution: Option<String>,
     pub(crate) caused_by: Option<String>,
+    pub(crate) because: Option<String>,
     pub(crate) about: Py,
     pub(crate) detail: Py,
+    /// Its place in the record's append order (`_write_order`).
+    pub(crate) seq: i64,
 }
 
 impl Act {
@@ -376,8 +379,10 @@ impl<'t, 's> Rec<'t, 's> {
                 turn: text_col(row, 5)?,
                 execution: text_col(row, 6)?,
                 caused_by: text_col(row, 9)?,
+                because: text_col(row, 8)?,
                 about,
                 detail,
+                seq: row.value(12)?.integer().unwrap_or(-1),
             });
             Ok(Flow::Continue)
         })?;

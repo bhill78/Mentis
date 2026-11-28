@@ -141,7 +141,7 @@ fn strings(value: Option<&Py>, what: &str, limit: usize) -> Result<Vec<String>, 
 }
 
 /// `cv.alias(participant)`: its current alias, or the reference itself.
-fn alias(rec: &mut Rec<'_, '_>, participant: &str) -> R<String> {
+pub(crate) fn alias(rec: &mut Rec<'_, '_>, participant: &str) -> R<String> {
     let Some(e) = rec.entry(participant)? else {
         return Ok(participant.to_owned());
     };

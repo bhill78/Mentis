@@ -31,11 +31,12 @@ use crate::artifacts::{
 use crate::leases::{Answer, Forward, plain_refusal, structured};
 
 /// The ops this module answers.
-pub const MOVED: [&str; 4] = ["record_discovered_work", "respond", "request_decision", "contribute"];
+pub const MOVED: [&str; 5] =
+    ["record_discovered_work", "respond", "request_decision", "contribute", "record_request"];
 
 /// The ops this module answers for a hand-started session (`manual-session`) too, with the
 /// session's annotations on every act (`_session_annotations`).
-pub const SESSION_SERVED: [&str; 1] = ["contribute"];
+pub const SESSION_SERVED: [&str; 2] = ["contribute", "record_request"];
 
 /// The ops whose admission the owner's later word can change (`ORGANISES`): the door doesn't
 /// refuse them from the mirror's operations; the job reads the authority in force and forwards
@@ -51,6 +52,7 @@ pub fn family(op: &str) -> Option<&'static str> {
         "respond" => Some("respond"),
         "request_decision" => Some("decisions"),
         "contribute" => Some("contribute"),
+        "record_request" => Some("record_request"),
         _ => None,
     }
 }
@@ -393,10 +395,55 @@ fn file_with_package(
 // -- follow-up permission, read from the record in the job -----------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum FollowUp {
+pub(crate) enum FollowUp {
     Ask,
     Unrestricted,
     Depth(i128),
+}
+
+impl FollowUp {
+    /// `_breadth(value)`.
+    pub(crate) fn breadth(self) -> f64 {
+        match self {
+            FollowUp::Ask => 0.0,
+            FollowUp::Unrestricted => f64::INFINITY,
+            FollowUp::Depth(d) => d as f64,
+        }
+    }
+
+    /// The value as `follow_up_value` returns it.
+    pub(crate) fn to_py(self) -> Py {
+        match self {
+            FollowUp::Ask => Py::str("ask"),
+            FollowUp::Unrestricted => Py::str("unrestricted"),
+            FollowUp::Depth(d) => pyjson::dict([("depth", Py::int(d))]),
+        }
+    }
+}
+
+/// `follow_up_value(raw)` as an argument is checked: the value, or its `ValueError`'s words. A
+/// depth too large to hold forwards.
+pub(crate) fn follow_up_checked(raw: Option<&Py>) -> R<Result<FollowUp, String>> {
+    let bad = || {
+        Ok(Err("follow_up is \"ask\", \"unrestricted\", or {\"depth\": N} with N a whole \
+                number of 1 or more"
+            .to_owned()))
+    };
+    match raw {
+        None | Some(Py::None) => Ok(Ok(FollowUp::Ask)),
+        Some(Py::Str(s)) if s == "ask" => Ok(Ok(FollowUp::Ask)),
+        Some(Py::Str(s)) if s == "unrestricted" => Ok(Ok(FollowUp::Unrestricted)),
+        Some(d @ Py::Dict(_)) => match d.get("depth") {
+            Some(Py::Int(n)) => match n.parse::<i128>() {
+                Ok(n) if n >= 1 => Ok(Ok(FollowUp::Depth(n))),
+                Ok(_) => bad(),
+                Err(_) if n.starts_with('-') => bad(),
+                Err(_) => fwd("a follow-up depth too large to hold"),
+            },
+            _ => bad(),
+        },
+        Some(_) => bad(),
+    }
 }
 
 /// `follow_up_value(raw)`, an invalid value read as `ask` (`value()`, `follow_up_of`).
@@ -429,7 +476,7 @@ fn said_follow_up(a: &Act) -> R<Option<FollowUp>> {
 }
 
 /// The expectations from `start` up its `caused_by` line, nearest first.
-fn line_up(rec: &mut Rec<'_, '_>, start: &str) -> R<Vec<Act>> {
+pub(crate) fn line_up(rec: &mut Rec<'_, '_>, start: &str) -> R<Vec<Act>> {
     let mut out: Vec<Act> = Vec::new();
     let mut cur = Some(start.to_owned());
     while let Some(id) = cur.filter(|c| !c.is_empty()) {
@@ -485,6 +532,31 @@ fn owner_words(
     Ok(eff)
 }
 
+/// `follow_up_for`'s walk down a line (nearest first, as [`line_up`] gives it).
+fn follow_up_along(rec: &mut Rec<'_, '_>, line: &[Act]) -> R<FollowUp> {
+    let owner = owner(rec)?;
+    let mut eff = FollowUp::Ask;
+    for (i, level) in line.iter().rev().enumerate() {
+        if i == 0 {
+            eff = follow_up_value(level.detail_get("follow_up")?);
+        }
+        if let Some(owner) = owner.as_deref() {
+            eff = owner_words(rec, level, owner, eff, i == 0)?;
+        }
+    }
+    Ok(eff)
+}
+
+/// `follow_up_for(cv, expectation)`: the follow-up permission in force for this work, read down
+/// its lineage from the original request, the owner's words only.
+pub(crate) fn follow_up_for(rec: &mut Rec<'_, '_>, expectation: &str) -> R<FollowUp> {
+    let line = line_up(rec, expectation)?;
+    if line.is_empty() {
+        return Ok(FollowUp::Ask);
+    }
+    follow_up_along(rec, &line)
+}
+
 /// `pursuit_permitted(cv, finding)` of a finding this job wrote. `owner_decided` reads acts that
 /// name the finding (`work-dismissed` under it, a `reconsideration-offered` listing it): nothing
 /// recorded before this job can name an id it made, so for it the owner has decided nothing.
@@ -502,16 +574,7 @@ fn pursuit_permitted(rec: &mut Rec<'_, '_>, finding: &str) -> R<bool> {
             generation += 1;
         }
     }
-    let owner = owner(rec)?;
-    let mut eff = FollowUp::Ask;
-    for (i, level) in line.iter().rev().enumerate() {
-        if i == 0 {
-            eff = follow_up_value(level.detail_get("follow_up")?);
-        }
-        if let Some(owner) = owner.as_deref() {
-            eff = owner_words(rec, level, owner, eff, i == 0)?;
-        }
-    }
+    let eff = follow_up_along(rec, &line)?;
     Ok(match eff {
         FollowUp::Unrestricted => true,
         FollowUp::Depth(d) => generation <= d,
@@ -546,7 +609,7 @@ pub(crate) fn who(grant: &Grant) -> R<Who> {
 }
 
 /// `render_check.of_turn` of the Turn just written, on the job's own transaction.
-fn rendering(rec: &mut Rec<'_, '_>, world: &World<'_>, text: &str) -> R<Py> {
+pub(crate) fn rendering(rec: &mut Rec<'_, '_>, world: &World<'_>, text: &str) -> R<Py> {
     let mut scope = InTxn {
         tx: &mut *rec.tx,
         n: 0,
@@ -952,6 +1015,7 @@ fn run(rec: &mut Rec<'_, '_>, op: &str, grant: &Grant, args: &Py, world: &mut Wo
         "respond" => respond(rec, grant, args, world),
         "request_decision" => crate::decisions::request_decision(rec, grant, args, world),
         "contribute" => crate::contribute::contribute(rec, grant, args, world),
+        "record_request" => crate::session_work::record_request(rec, grant, args, world),
         _ => fwd("not a Turn op this answers"),
     }
 }
