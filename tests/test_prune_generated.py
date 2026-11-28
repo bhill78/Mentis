@@ -82,3 +82,30 @@ def test_the_permanent_set_is_never_removed(tmp_path, monkeypatch):
     monkeypatch.setattr(pg, "PERMANENT", (str(keep),))
     (row,) = pg.plan([root], 3.0, [])
     assert row["action"] == "keep"
+
+
+def test_an_open_runs_folder_is_kept_and_unknown_runs_keep_everything(tmp_path):
+    """The sweep must not interrupt running agent work (owner, 2026-11-28)."""
+    root = tmp_path / "ws"
+    busy = _unit(root, "busy", {"f.txt": "x"})
+    idle = _unit(root, "idle", {"f.txt": "x"})
+    _old(busy, days=20)
+    _old(idle, days=20)
+    rows = {pathlib.Path(r["unit"]).name: r for r in pg.plan([root], 3.0, [], live=[str(busy / "sub")])}
+    assert rows["busy"]["action"] == "keep" and "open agent run" in rows["busy"]["why"]
+    assert rows["idle"]["action"] == "prune"
+    # a run working in the shared root itself does not hold every folder under it
+    rows = {pathlib.Path(r["unit"]).name: r for r in pg.plan([root], 3.0, [], live=[str(root)])}
+    assert rows["idle"]["action"] == "prune"
+    assert all(r["action"] == "keep" for r in pg.plan([root], 3.0, [], live=None))
+
+
+def test_nothing_is_pruned_while_a_switch_is_in_progress(tmp_path, monkeypatch, capsys):
+    lock = tmp_path / "switch.lock"
+    lock.write_text("{}")
+    monkeypatch.setattr(pg, "SWITCH_LOCKS", (str(lock),))
+    root = tmp_path / "ws"
+    u = _unit(root, "old", {"f.txt": "x"})
+    _old(u, days=20)
+    assert pg.main(["prune", "--root", str(root), "--yes"]) == 0
+    assert u.exists() and "switch is in progress" in capsys.readouterr().out

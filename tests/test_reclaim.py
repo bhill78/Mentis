@@ -428,3 +428,19 @@ def test_past_the_retention_limit_a_worktree_goes_whatever_it_holds(world):
     assert not p.exists()
     assert "abandoned" not in git(repo, "worktree", "list")
     assert "abandoned" not in git(repo, "branch", "--list", "abandoned")
+
+
+def test_the_sweep_waits_for_a_switch_and_for_another_sweep(world, monkeypatch, tmp_path):
+    repo, wt, add, ctx, log = world
+    import prune_generated as pg
+    lock = tmp_path / "switch.lock"
+    lock.write_text("{}")
+    monkeypatch.setattr(pg, "SWITCH_LOCKS", (str(lock),))
+    monkeypatch.setattr(rc, "DEFAULT_LOG", str(tmp_path / "reclaim-log.jsonl"))
+    merged = add("merged-during-switch", commit="done", push_to="main")
+    got = rc.cmd_sweep(ctx(), True, log, io.StringIO())
+    assert got.get("skipped") and merged.exists()
+    lock.unlink()
+    (tmp_path / "sweep.lock").write_text(str(os.getpid()))          # this process: alive
+    got = rc.cmd_sweep(ctx(), True, log, io.StringIO())
+    assert got.get("skipped") == "another sweep" and merged.exists()

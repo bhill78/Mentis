@@ -91,6 +91,64 @@ def processes() -> list[str] | None:
         return None
 
 
+#: The live environments: their server (for open runs) and Brain (for where each run works).
+LIVE = ((8760, r"%LOCALAPPDATA%\Mentis\Mark-IV\brain\corpus.db"),
+        (8780, r"C:\Work\Mentis-env\test\brain\corpus.db"))
+#: A switch of either environment in progress: the sweep does nothing meanwhile.
+SWITCH_LOCKS = (r"C:\Work\Mentis-env\test\switch.lock", r"C:\Work\Mentis-env\day-to-day\switch.lock")
+
+
+def live_workspaces() -> list[str] | None:
+    """The folders open agent runs work in, on DAY-TO-DAY and TEST: asked of each server's
+    `/api/working`, and each run's folder read (read-only) from its start record. A server that is
+    not running has no open runs; one that answers wrongly makes this None, and the caller then
+    removes nothing it would otherwise judge by activity alone (fail closed)."""
+    import sqlite3
+    import urllib.error
+    import urllib.request
+    out = []
+    for port, brain in LIVE:
+        try:
+            req = urllib.request.Request(f"http://127.0.0.1:{port}/api/working",
+                                         headers={"X-Mentis-Client": "1"})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                runs = [x["run"] for x in json.loads(r.read()).get("open") or []]
+        except urllib.error.URLError as e:
+            if isinstance(getattr(e, "reason", None), ConnectionRefusedError):
+                continue                         # not running: nothing of it is live
+            return None
+        except (OSError, ValueError, KeyError):
+            return None
+        if not runs:
+            continue
+        try:
+            db = sqlite3.connect("file:" + os.path.expandvars(brain) + "?mode=ro", uri=True, timeout=10)
+            for rid in runs:
+                row = db.execute("select detail from operational where id=?", (rid,)).fetchone()
+                ws = (json.loads(row[0]) or {}).get("workspace") if row and row[0] else None
+                if ws:
+                    out.append(ws)
+            db.close()
+        except (sqlite3.Error, ValueError):
+            return None
+    return out
+
+
+def switching() -> str | None:
+    """A switch lock that is held, or None."""
+    for p in SWITCH_LOCKS:
+        if os.path.exists(p):
+            return p
+    return None
+
+
+def live_inside(unit, live) -> bool:
+    """Whether `unit` is, or contains, a live run's folder. A run working in a shared root does
+    not hold every folder under it: there, activity decides."""
+    u = norm(unit)
+    return any(norm(w) == u or norm(w).startswith(u.rstrip("\\") + "\\") for w in live)
+
+
 def norm_cmd(s: str) -> str:
     return s.replace("/", "\\").lower()
 
@@ -176,9 +234,12 @@ def rm_tree(top: pathlib.Path) -> list[str]:
     return refused
 
 
-def plan(roots, days, procs, now=None, max_idle=MAX_IDLE_DAYS) -> list[dict]:
+def plan(roots, days, procs, now=None, max_idle=MAX_IDLE_DAYS, live=()) -> list[dict]:
     now = now or time.time()
     out = []
+    if live is None:                                  # whether a run uses a folder is not known
+        return [{"unit": str(r), "action": "keep", "why": "open runs could not be read",
+                 "bytes": 0, "dirs": []} for r in roots]
     for root in roots:
         root = pathlib.Path(root)
         if not root.is_dir():
@@ -205,6 +266,8 @@ def plan(roots, days, procs, now=None, max_idle=MAX_IDLE_DAYS) -> list[dict]:
                 row["why"] = "a live environment's or permanent folder"
             elif procs is None:
                 row["why"] = "the process scan failed"
+            elif live_inside(unit, live):
+                row["why"] = "an open agent run works in it"
             elif any(norm_cmd(str(unit)).rstrip("\\") + "\\" in c or c.endswith(norm_cmd(str(unit)))
                      for c in procs):
                 row["why"] = "named by a running process"
@@ -284,7 +347,12 @@ def main(argv=None) -> int:
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--log", default=DEFAULT_LOG)
     a = ap.parse_args(argv)
-    rows = plan(a.root or DEFAULT_ROOTS, a.days, processes(), max_idle=a.max_idle_days or None)
+    held = switching()
+    if held and a.cmd == "prune":
+        print(f"prune: a switch is in progress ({held}); nothing done")
+        return 0
+    rows = plan(a.root or DEFAULT_ROOTS, a.days, processes(), max_idle=a.max_idle_days or None,
+                live=live_workspaces())
     if a.cmd == "report" and a.json:
         print(json.dumps(rows, indent=1))
         return 0

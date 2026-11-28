@@ -584,6 +584,11 @@ def classify_checkout(ctx: Context, path: pathlib.Path, reg) -> dict:
                     f"(may be evidence): " + ", ".join(kept_ignored[:5]))
     if ctx.procs is None:
         in_use.append("the process scan failed, so whether a process uses it is not known")
+    live = getattr(ctx, "live", [])
+    if live is None:
+        in_use.append("open agent runs could not be read, so whether one works here is not known")
+    elif any(norm(w) == norm(path) or norm(w).startswith(norm(path).rstrip("\\") + "\\") for w in live):
+        in_use.append("an open agent run works in it")
     if real_untracked:
         keep.append(f"{len(real_untracked)} untracked file(s)/folder(s) (may be evidence): "
                     + ", ".join(real_untracked[:3]))
@@ -762,7 +767,7 @@ def classify_releases(ctx: Context, only=None) -> list[dict]:
     in_use, retained, served = release_retention(cfg, ctx.retain)
     items = []
     for d in sorted(cfg.releases.iterdir()):
-        if not d.is_dir() or (only is not None and d.name != only):
+        if not d.is_dir() or d.name.startswith(".") or (only is not None and d.name != only):
             continue
         doc = me.read_json(d / "RELEASE.json")
         created = parse_time((doc or {}).get("created_at"))
@@ -1028,6 +1033,49 @@ def cmd_sweep(ctx: Context, yes, log, out=sys.stdout) -> dict:
     logged. Branches go after the checkouts that held them. Returns what was done and the free
     space gained, measured on the disks themselves. This is what the release tool runs after
     every successful switch, so reclaiming never depends on anyone remembering it."""
+    sys.path.insert(0, str(HERE))
+    import prune_generated as _pg
+    if yes:
+        held = _pg.switching()
+        if held:
+            out.write(f"sweep: a switch is in progress ({held}); nothing done\n")
+            return {"candidates": 0, "done": 0, "not_done": 0, "free_before": 0, "free_after": 0,
+                    "recovered": 0, "skipped": held}
+        lock = pathlib.Path(DEFAULT_LOG).with_name("sweep.lock")
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.write(fd, str(os.getpid()).encode())
+            os.close(fd)
+        except FileExistsError:
+            try:
+                other = int(lock.read_text().strip() or 0)
+            except (OSError, ValueError):
+                other = 0
+            if other and _pid_alive(other):
+                out.write(f"sweep: another sweep is running (pid {other}); nothing done\n")
+                return {"candidates": 0, "done": 0, "not_done": 0, "free_before": 0,
+                        "free_after": 0, "recovered": 0, "skipped": "another sweep"}
+            lock.write_text(str(os.getpid()))
+        try:
+            return _sweep(ctx, yes, log, out, _pg)
+        finally:
+            lock.unlink(missing_ok=True)
+    return _sweep(ctx, yes, log, out, _pg)
+
+
+def _pid_alive(pid) -> bool:
+    if os.name == "nt":
+        r = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True)
+        return str(pid) in r.stdout
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _sweep(ctx, yes, log, out, _pg) -> dict:
+    ctx.live = _pg.live_workspaces() if getattr(ctx, "prune_roots", None) else []
     doc = report(ctx)
     picked = [x for group in ("checkouts", "releases", "branches") for x in doc[group]
               if x["class"] in ("reclaimable", "leftover")]
@@ -1045,9 +1093,7 @@ def cmd_sweep(ctx: Context, yes, log, out=sys.stdout) -> dict:
     roots = getattr(ctx, "prune_roots", None)      # set by the command line only, never by tests
     if roots:
         try:
-            sys.path.insert(0, str(HERE))
-            import prune_generated as _pg
-            rows = _pg.plan(roots, 3.0, _pg.processes())
+            rows = _pg.plan(roots, 3.0, _pg.processes(), live=ctx.live)
             pruned = _pg.prune(rows, yes, log, out)
         except Exception as exc:                          # noqa: BLE001
             out.write(f"prune did not run: {exc}\n")
