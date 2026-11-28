@@ -6,7 +6,14 @@ set -eu
 PY=${1:-python3}
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 W=$(mktemp -d)
-trap '"$HERE/target/release/mentis-launch" stop --run-dir "$W/run" --front >/dev/null 2>&1 || true; kill $(cat "$W/pid" 2>/dev/null) 2>/dev/null || true; rm -rf "$W"' EXIT
+stop_all() {
+  PYPID=$("$PY" -c "import json,sys; print(json.load(open(sys.argv[1]))['python']['pid'])" "$W/run/launch.json" 2>/dev/null || true)
+  "$HERE/target/release/mentis-launch" stop --run-dir "$W/run" --front >/dev/null 2>&1 || true
+  [ -n "$PYPID" ] && kill "$PYPID" 2>/dev/null || true
+  kill "$(cat "$W/pid" 2>/dev/null)" 2>/dev/null || true
+  rm -rf "$W"
+}
+trap stop_all EXIT
 cd "$HERE"
 "$PY" -c "from mentis.api import create_corpus; c = create_corpus('$W/brain'); getattr(c, 'close', lambda: None)()"
 "$PY" -m mentis.owner_auth trust-local --brain "$W/brain" > /dev/null
