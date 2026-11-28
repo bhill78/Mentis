@@ -217,3 +217,18 @@ def test_the_continuation_read_shows_what_the_work_carries(world):
     (c,) = got["candidates"]
     assert c["expectation"] == first and c["coordinate"] is True
     assert c["follow_up"] == {"depth": 2} and c["consent"]["mode"] == ASK
+
+
+def test_an_ask_mentis_reply_is_shown_what_the_work_it_follows_up_has(world, ws):
+    """Review E-2: the Ask Mentis panel on a reply reads the one open request it would join."""
+    from tests.test_run_consent import get
+    cv = world["cv"]
+    cid = a_conversation(world)
+    work = say(world, cid, "build the thing", action="ask-mentis",
+               ask_mentis={"consent": {"mode": "task", "workspaces": [ws["repo"]]},
+                           "follow_up": {"depth": 2}})["expectation"]
+    turn = cv._act(work)["turn"]
+    got = get(world, f"/api/continuation?replies_to={turn}&participant=ask-mentis")
+    (c,) = got["candidates"]
+    assert c["expectation"] == work and c["consent"]["mode"] == "task"
+    assert c["follow_up"] == {"depth": 2}

@@ -29,6 +29,7 @@ no I/O beyond the corpus reads it is given.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from . import Component, Composition, placement_delivery
@@ -40,6 +41,11 @@ FULL, CONDITIONAL, REFERENCE = "full", "conditional", "reference"
 #: paragraph, and a paragraph cut to a line is a summary -- the one thing this
 #: module never produces. Over the limit the material is delivered in full.
 CONDITION_LIMIT = 240
+
+#: A CALLER THAT SAYS NOTHING OF THE WORK'S REPOSITORY. `projects` is then not
+#: asked at all, exactly as before; `None` is a stated answer -- the request
+#: declares no repository.
+UNSTATED = object()
 
 
 @dataclass(frozen=True)
@@ -56,6 +62,8 @@ class Delivery:
     condition: str | None       # the applicability text used, verbatim
     why: str                    # why this level (stated, for the record)
     met_by: tuple = ()          # the work's words that met the condition
+    projects: tuple = ()        # the projects it is written for, when that
+                                # is why it is delivered by reference
 
 
 def recorded(delivery) -> dict:
@@ -65,10 +73,13 @@ def recorded(delivery) -> dict:
     return {"level": delivery.level, "level_why": delivery.why,
             **({"condition": delivery.condition}
                if delivery.condition else {}),
-            **({"met_by": list(delivery.met_by)} if delivery.met_by else {})}
+            **({"met_by": list(delivery.met_by)} if delivery.met_by else {}),
+            **({"projects": list(delivery.projects)}
+               if delivery.projects else {})}
 
 
-def condense(corp, composition, *, known=(), question=None) -> tuple[Delivery, ...]:
+def condense(corp, composition, *, known=(), question=None,
+             repository=UNSTATED) -> tuple[Delivery, ...]:
     """One Delivery per component, in the composition's own order.
 
     THE RULES, IN ORDER, the first that decides wins (operating model §3):
@@ -78,6 +89,13 @@ def condense(corp, composition, *, known=(), question=None) -> tuple[Delivery, .
     otherwise the placement's declared delivery decides, absent meaning FULL;
     a conditional whose condition `question` meets is FULL; a reference
     renders only in the closing index line.
+
+    `repository` is the request's declared repository (None: it declares
+    none). Given, governing material whose own `projects` field does not
+    cover the work -- the repository is not one of them, or, with none
+    declared, the work's words name none of them -- is delivered by reference
+    (its name and one line), after the Persona and before anything else
+    (`_out_of_projects`). Not given, `projects` is not asked.
     """
     known = frozenset(known or ())
     governing = set(composition.governing())
@@ -91,7 +109,7 @@ def condense(corp, composition, *, known=(), question=None) -> tuple[Delivery, .
                  "this run carries one step of it, which is delivered; the whole "
                  "Workflow is where to read the rest")
         if c.source_id in steps and not getattr(c, "activity", None) and c in governing
-        else _delivery(corp, c, c in governing, known, question)
+        else _delivery(corp, c, c in governing, known, question, repository)
         for c in composition.components)
 
 
@@ -109,7 +127,9 @@ def render(deliveries) -> str:
     composed = Composition(tuple(d.component for d in deliveries), (), ())
     blocks, referenced = [], []
     for d in deliveries:
-        if d.level == REFERENCE:
+        if d.level == REFERENCE and d.projects:
+            blocks.append(_projects_line(d))
+        elif d.level == REFERENCE:
             referenced.append(d)
         elif d.level == CONDITIONAL:
             blocks.append(_conditional_line(d))
@@ -121,7 +141,7 @@ def render(deliveries) -> str:
     return "\n\n".join(blocks)
 
 
-def _delivery(corp, c, governs, known, question) -> Delivery:
+def _delivery(corp, c, governs, known, question, repository=UNSTATED) -> Delivery:
     """The first rule that decides, in the order `condense` states them."""
     # 2. WHAT DOES NOT GOVERN IS NEVER CONDENSED: the orientation, the
     # request, invocation strings and the knowledge channel's material.
@@ -134,6 +154,17 @@ def _delivery(corp, c, governs, known, question) -> Delivery:
         return Delivery(c, FULL, None,
                         "the Persona this run operates as is always delivered "
                         "in full")
+    # 3a. WRITTEN FOR OTHER PROJECTS (C-responsibilities, correction 3): a
+    # Workflow or Discipline whose `projects` clearly do not cover the
+    # repository PATH this request declares (no folder of it is, or is named
+    # after, one of them) is not this work's procedure, however it came to be
+    # composed for it. It is still said to stand, with where to read it.
+    # Never applied where no repository path is declared: an unknown
+    # repository is not evidence of another project.
+    if repository is not UNSTATED:
+        out = _out_of_projects(corp, c, repository, question)
+        if out is not None:
+            return out
     # 4. NAMED FOR THIS WORK (however it also arrived -- `also` keeps that it
     # was named when another scope supplied it first), OR KNOWN TO IT.
     if c.scope == "invocation:named" or "invocation:named" in c.also:
@@ -187,6 +218,68 @@ def _delivery(corp, c, governs, known, question) -> Delivery:
     return Delivery(c, FULL, None,
                     f"its placement declares a delivery nothing recognises "
                     f"({level!r}), so it is delivered in full")
+
+
+def _projects_of(corp, ref) -> tuple:
+    """The `projects` a governing entry's own body names, or ()."""
+    try:
+        got = corp.read([ref]) if ref else []
+    except Exception:                                     # noqa: BLE001
+        return ()
+    body = (got[0].get("body") if got else None) or {}
+    named = body.get("projects") if isinstance(body, dict) else None
+    if not isinstance(named, (list, tuple)):
+        return ()
+    return tuple(str(p).strip() for p in named if str(p).strip())
+
+
+def _path_names_a_project(projects, repository) -> bool:
+    """Whether any folder of the repository's path is one of the projects, or
+    a checkout named after one (`Mentis-wt`, `Mentis-workspace`, `MARS-wt`,
+    `mentis-fix`): the layouts the owner's rules prescribe for work on them."""
+    import re as _re
+    names = [str(p).strip().lower() for p in projects or () if str(p).strip()]
+    parts = [x.lower() for x in _re.split(r"[\\/]+", str(repository)) if x]
+    return any(part == n or part.startswith(n + "-") or part.startswith(n + "_")
+               for part in parts for n in names)
+
+
+def _out_of_projects(corp, c, repository, question) -> Delivery | None:
+    """REFERENCE when the entry's `projects` do not cover this work, else None.
+
+    Covered: the declared repository is one of them, by full path or folder
+    name, ignoring case (`workflow_change._repository_admitted`, the same
+    test a carrier's Workflow change is held to); or, where the request
+    declares no repository, the work's words name one of them as a word."""
+    projects = _projects_of(corp, c.source_id)
+    if not projects:
+        return None
+    if isinstance(repository, dict):
+        repository = repository.get("path")        # a base ref is not a place
+    if not (isinstance(repository, str) and repository.strip()):
+        return None
+    if _path_names_a_project(projects, repository):
+        return None
+    why = (f"written for {', '.join(projects)}, and this request declares "
+           f"repository {repository!r}")
+    return Delivery(c, REFERENCE, None,
+                    why + ", so it is delivered by reference", (), projects)
+
+
+def _projects_line(d: Delivery) -> str:
+    """The line material written for other projects renders as: its name, its
+    own one-line `about` where that fits a line, the projects, and where to
+    read it. Nothing of its text."""
+    c = d.component
+    about = " ".join((c.about or "").split())
+    lead = c.title or str(c.source_id)
+    # A Kind with a `form` already titles it "name — about" (`Component.title`).
+    if about and len(about) <= CONDITION_LIMIT and about not in lead:
+        lead += f" — {about}"
+    return (f"[governs · {c.source_kind} · by reference] {lead}. Written for "
+            f"{', '.join(d.projects)}, which this work is not shown to be; if "
+            f"it is, read it in full with resolve(\"{c.source_id}\") before "
+            f"acting under it. (reference: {c.source_id})")
 
 
 def _conditional_line(d: Delivery) -> str:

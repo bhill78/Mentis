@@ -42,8 +42,15 @@ because something else needs verifying. A candidate need not be on `main`, but i
 TEST serves: `deploy test` asks Git whether the serving release's commit is an ancestor of the
 candidate's and refuses, changing nothing, when it is not, listing the commits that would be
 dropped. Removing integrated work is the owner's decision
-(`--replaces-integration "what and why" --owner-approved "..."`, recorded). `rollback test` goes
-back to a release TEST already served and is not subject to this. To verify something in
+(`--replaces-integration "what and why" --owner-approved "..."`, recorded). Since 2026-11-28 a
+TEST deploy also needs the release's commit to be on the pushed `origin/test/integration` (a
+local-only commit is refused: integrate and push first), refuses when that branch no longer
+contains what TEST serves, holds `test/switch.lock` so two switches cannot interleave, and runs
+only as the tool copy on `origin/test/integration`. `rollback test` that would drop commits that
+are on the integration branch needs `--removes "what and why"`, recorded; going back from work
+that was never integrated is recovery and needs nothing. `build` takes the front and MARS from
+the release TEST serves unless named, and records which pushed branches held the commit and who
+built it. To verify something in
 isolation, use the rehearsal environments. A release still names the exact commit of its
 code and of every binary in it, and their hashes. A TEST deploy stops for runs in flight;
 ending them needs `--interrupt-runs` **and** `--owner-approved` with the words for that.

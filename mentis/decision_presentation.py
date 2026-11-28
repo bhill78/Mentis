@@ -14,16 +14,71 @@ from urllib.parse import urlsplit
 TYPES = ("artifact_approval", "action_approval", "choice", "free_response")
 STAGES = ("design", "implementation", "integration", "deployment", "other")
 PRESENTATION_KEYS = {"version", "type", "scope", "stages", "primary",
-                     "primary_reason", "supporting", "applies_when"}
+                     "primary_reason", "supporting", "applies_when", "steps"}
+#: `presentation.steps`: what the owner must do, in order, written out.
+STEPS_MAX, STEP_MAX = 20, 600
+
+#: A refusal's code, said in words the asking agent can act on. The code stays
+#: the problem's identity; these words only travel with the refusal.
+SAYS = {
+    "self_contained_question_required":
+        "the question must be answerable from its own text: once ids, paths, "
+        "URLs and hashes are set aside it says almost nothing. Write in the "
+        "question what is being decided and the facts it rests on; put any "
+        "steps, values or commands the owner needs in presentation.steps. "
+        "References only support it",
+    "steps_array_1_to_20":
+        "presentation.steps is a list of 1 to 20 steps, each a non-blank "
+        "string of at most 600 characters, in the order the owner does them",
+}
 
 
 class InvalidDecision(ValueError):
     def __init__(self, problems):
         self.problems = problems
-        super().__init__("; ".join(f"{p['path']}: {p['code']}" for p in problems))
+        super().__init__("; ".join(
+            f"{p['path']}: {p['code']}"
+            + (f" ({SAYS[p['code']]})" if p["code"] in SAYS else "")
+            for p in problems))
 
 
-def validate_question(raw, *, because=None, path="question"):
+# -- C1: a question must stand on its own -------------------------------------
+#: What a reader cannot read in a question: record ids, addresses, paths,
+#: file names and hashes. Set aside before the question's own words are counted.
+_POINTERS = re.compile(r"""
+      https?://\S+
+    | (?<![0-9A-Za-z_-])(?:ent|opr|adm|dlv)-[0-9a-fA-F]{4,}(?![0-9A-Za-z_-])
+    | [A-Za-z]:[\\/][^\s"'`<>|]*
+    | (?:~|\.{1,2})?(?:[\w.-]*[\\/])+[\w.-]+
+    | \b[\w-]+\.(?:md|txt|json|ya?ml|toml|ps1|py|sh|csv|log|html?|pdf|png|jpe?g|docx?|xlsx?)\b
+    | \b(?=[0-9a-fA-F]*[0-9])[0-9a-fA-F]{7,64}\b
+""", re.X | re.I)
+#: Words that only point somewhere else. A question made of nothing but these
+#: (and references) asks the owner to go and find out what it asks.
+_POINTING = frozenset("""
+    see answer answered read check open review per as in on at the this that
+    these those please file doc docs document decision question post above
+    below link it its my your reply to and or of for is here there details
+    detail attached report what about re respond decide approve
+""".split())
+
+
+def self_contained(question) -> bool:
+    """Whether a question says something once its references are set aside.
+    Conservative: one ordinary word that does more than point is enough, so
+    "Merge branch X into Y now?" and "Deploy?" stand; "Answer opr-...",
+    "Approve ent-...?" and "See SETUP.md" do not. A question that points at
+    nothing cannot send the owner elsewhere: "Approve?" and "Decide?" stand."""
+    if not _POINTERS.search(question or ""):
+        return bool(str(question or "").strip())
+    words = re.findall(r"[^\W\d_]{2,}", _POINTERS.sub(" ", question or ""))
+    return any(w.casefold() not in _POINTING for w in words)
+
+
+def validate_question(raw, *, because=None, path="question", authoring=True):
+    """`authoring`: the rules that hold only where an agent writes a new ask
+    (C1, a question that stands on its own). Reads of stored asks leave it off,
+    so nothing already recorded changes its standing."""
     problems = []
 
     def bad(p, code):
@@ -74,6 +129,8 @@ def validate_question(raw, *, because=None, path="question"):
         raise InvalidDecision([{"path": path, "code": "question_object"}])
     out = {"question": text(raw.get("question"), path + ".question", 1000),
            "because": text(raw.get("because", because), path + ".because", 2000)}
+    if authoring and out["question"] and not self_contained(out["question"]):
+        bad(path + ".question", "self_contained_question_required")
     opts = raw.get("options")
     if isinstance(opts, str):
         try:
@@ -133,6 +190,12 @@ def validate_question(raw, *, because=None, path="question"):
         for k, limit in (("applies_when", 1000), ("primary_reason", 2000)):
             if k in meta:
                 text(meta[k], p + "." + k, limit)
+        if "steps" in meta:
+            steps = meta["steps"]
+            if (not isinstance(steps, list) or not 1 <= len(steps) <= STEPS_MAX
+                    or any(not isinstance(x, str) or not x.strip()
+                           or len(x.strip()) > STEP_MAX for x in steps)):
+                bad(p + ".steps", "steps_array_1_to_20")
         if typ == "free_response" and "options" in raw:
             bad(path + ".options", "omit_for_free_response")
         if typ == "choice" and opts is None:
@@ -144,6 +207,9 @@ def validate_question(raw, *, because=None, path="question"):
         for k in ("scope", "primary_reason", "applies_when"):
             if isinstance(out["presentation"].get(k), str):
                 out["presentation"][k] = out["presentation"][k].strip()
+        if isinstance(out["presentation"].get("steps"), list):
+            out["presentation"]["steps"] = [x.strip() if isinstance(x, str) else x
+                                            for x in out["presentation"]["steps"]]
         supporting = out["presentation"].get("supporting")
         refs = [out["presentation"].get("primary")]
         if isinstance(supporting, list):
@@ -211,14 +277,55 @@ def fields(detail, because=None, *, generated=False):
         state, problems = "unsupported", [{"path": "presentation.version", "code": "unsupported_version"}]
     else:
         try:
-            validate_question({**d, "because": because}, path="question")
+            validate_question({**d, "because": because}, path="question",
+                              authoring=False)
             state, problems = "complete", []
         except InvalidDecision as exc:
             state = "incomplete"
             problems = [{"path": p["path"].removeprefix("question."), "code": p["code"]}
                         for p in exc.problems]
     return {**({"presentation": copy.deepcopy(meta)} if "presentation" in d else {}),
-            "presentation_status": {"state": state, "problems": problems}}
+            "presentation_status": {"state": state, "problems": problems},
+            # C7: what the ask names that Mentis does not hold, as found when
+            # it was asked (`unheld`). Absent where nothing was found.
+            **({"unheld": list(d["unheld"])} if isinstance(d.get("unheld"), list)
+               and d["unheld"] else {})}
+
+
+#: At most this many unheld references are kept with one ask.
+UNHELD_MAX = 12
+#: A local file path or file name written in an ask's words.
+_LOCAL = re.compile(r"""
+      [A-Za-z]:[\\/][^\s"'`<>|),;]*[^\s"'`<>|),;.]
+    | (?<![\w:/.])/(?:[\w.-]+/)+[\w.-]*\w
+    | (?<![\w/\\.])(?:[\w-]+/)+[\w-]+\.\w{1,5}\b
+    | (?<![\w/\\.-])[\w-]+\.(?:md|txt|json|ya?ml|toml|ps1|py|sh|csv|log|html?|pdf|docx?|xlsx?)\b
+""", re.X | re.I)
+
+
+def unheld(question, holds) -> list[str]:
+    """C7: WHAT A NEW ASK NAMES THAT THE OWNER CANNOT OPEN FROM MENTIS, each
+    said as what it is: a local file path or file name in its words (Mentis
+    holds a file only as an artifact, by its adm- id), a commit it declares
+    (Git's, not Mentis's), or a record id this Brain does not hold
+    (`holds(id)`). Advisory: it refuses nothing."""
+    meta = question.get("presentation") if isinstance(question.get("presentation"), dict) else {}
+    out = []
+    for r in [meta.get("primary"), *(meta.get("supporting") or [])]:
+        if not isinstance(r, dict):
+            continue
+        if r.get("kind") == "commit":
+            out.append(f"{r.get('repository')} commit {str(r.get('sha'))[:12]}")
+        elif r.get("kind") == "record" and isinstance(r.get("id"), str) and not holds(r["id"]):
+            out.append(r["id"])
+    words = [question.get("question"), question.get("because"), meta.get("scope"),
+             *(meta.get("steps") or []),
+             *(o.get("consequence") for o in question.get("options") or []
+               if isinstance(o, dict))]
+    for w in words:
+        if isinstance(w, str):
+            out += [m.group(0) for m in _LOCAL.finditer(w)]
+    return [x[:200] for x in dict.fromkeys(out)][:UNHELD_MAX]
 
 
 # MCP exposes the object and documents exact constraints; validation above is
@@ -247,7 +354,13 @@ SCHEMA = {"type": "object", "description": "Version 1 author-supplied decision p
                          "primary": {"anyOf": [REFERENCE_SCHEMA, {"type": "null"}]},
                          "primary_reason": {"type": "string", "maxLength": 2000},
                          "supporting": {"type": "array", "maxItems": 24, "items": REFERENCE_SCHEMA},
-                         "applies_when": {"type": "string", "maxLength": 1000}},
+                         "applies_when": {"type": "string", "maxLength": 1000},
+                         "steps": {"type": "array", "minItems": 1, "maxItems": STEPS_MAX,
+                                   "description": "Optional. What the owner must do, in order, "
+                                                  "each step written out with the exact values, "
+                                                  "names, addresses and commands it needs -- "
+                                                  "never only a link to where they are.",
+                                   "items": {"type": "string", "minLength": 1, "maxLength": STEP_MAX}}},
           "required": ["version", "type", "scope", "stages", "primary"], "additionalProperties": False}
 
 QUESTION_SCHEMA = {"type": "object", "properties": {

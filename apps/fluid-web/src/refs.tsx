@@ -2,6 +2,7 @@ import { createContext, useContext, useMemo, useRef, useState } from 'react'
 import { said, shortId, useApi, when, type Act, type Conversation, type Id } from './api'
 import { anchored, Floating } from './bits'
 import AcquiredChip from './surfaces/sources/AcquiredChip'
+import { besideWords, useDecisionQuestion } from './decisionWords'
 
 /* ------------------------------------------------------------------------ *
  * INSPECTABLE REFERENCES.
@@ -167,7 +168,7 @@ export function Ref({
      is drawn as acquired material only once the record says it is one. */
   if (id.startsWith('adm-'))
     return <AcquiredChip id={id} said={typeof label === 'string' ? label : undefined} />
-  return (
+  const body = (
     <RefBody
       id={id}
       n={n}
@@ -182,6 +183,14 @@ export function Ref({
       setPin={setPin}
     />
   )
+  /* A DECISION NAMED BY ITS ID IS ALSO SAID AS ITS QUESTION (C4), beside it */
+  return id.startsWith('opr-') ? <>{body}<DecisionQuestion id={id} /></> : body
+}
+
+/** The question an `opr-` id asks, where the decisions read says it is one. */
+function DecisionQuestion({ id }: { id: string }) {
+  const q = useDecisionQuestion(id)
+  return q ? <span className="ref-decision-q" data-decision-question={id}> {besideWords(q)}</span> : null
 }
 
 function RefBody({

@@ -34,6 +34,10 @@ def _cfg(tmp_path, monkeypatch, serving_test=None, doc=None):
     # the deployment contract (source on the remote main, artifacts from their commits) has
     # its own tests against real repositories: tests/test_release_contract.py
     monkeypatch.setattr(me, "contract_findings", lambda c, rid: [])
+    # the integration-branch and tool checks have their own tests against a real repository:
+    # tests/test_env_integration_guard.py
+    monkeypatch.setattr(me, "off_integration", lambda c, name, rid: None)
+    monkeypatch.setattr(me, "tool_differs", lambda c, env: None)
     cfg = me.Config(path)
     prod_brain = pathlib.Path(cfg.env("prod")["brain"])
     prod_brain.mkdir(parents=True, exist_ok=True)

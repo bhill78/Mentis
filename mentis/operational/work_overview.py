@@ -1182,9 +1182,15 @@ def _in_scope(ctx, act, since, open_now, viewer, met_ids=()) -> bool:
     acts = [act, *below]
     # An explicit unresolved follow-up stays visible across date filters.
     # Do this only for these additive records, not every historic partial claim.
+    # A "stopped" flag a child's claim carries from before a return to its
+    # parent counted as continuing it is not unresolved: the parent goes on
+    # with what the child handed back (`completion._carried_parent`).
+    returning = {a["id"] for a in acts if a["act"] == "expectation-recorded"
+                 and (a.get("detail") or {}).get("returns_to")}
     if act["id"] not in met_ids and any(
             a["act"] == "detached-armed" or (a["act"] == "outcome-claimed"
-            and (a.get("detail") or {}).get("no_continuation")) for a in acts):
+            and (a.get("detail") or {}).get("no_continuation")
+            and a.get("caused_by") not in returning) for a in acts):
         return True
     if max(a.get("at") or 0 for a in acts) >= since:
         return True

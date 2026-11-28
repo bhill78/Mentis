@@ -5,10 +5,39 @@ import hashlib
 import hmac
 import re
 import secrets
+import time
 
 ARMED = "detached-armed"
 REPORTED = "detached-reported"
 RESULTS = ("succeeded", "failed", "rolled_back", "unknown")
+
+#: THE LONGEST A DETACHED HELPER IS WAITED FOR, and the deadline of one armed
+#: without asking for a shorter one. A helper that has not reported by its
+#: deadline no longer counts as something that will continue the request: that
+#: is decided when the record is read (`expired`), never by a timer, and a
+#: late report is still taken and still resumes the work. Arms recorded before
+#: deadlines existed are read with this one, counted from when they were armed.
+DEADLINE_MOST_S = 6 * 3600
+
+
+def deadline_of(arm_act) -> float:
+    """When this arm's helper stops counting as live, from its own record."""
+    detail = arm_act.get("detail") or {}
+    at = detail.get("expires_at")
+    most = (arm_act.get("at") or 0) + DEADLINE_MOST_S
+    return min(at, most) if isinstance(at, (int, float)) else most
+
+
+def live(operation, now=None) -> bool:
+    """An armed operation that may still report: unreported and in time."""
+    return not operation.get("report") and not expired(operation, now)
+
+
+def expired(operation, now=None) -> bool:
+    """Unreported past its deadline: nothing will continue the work from it."""
+    if operation.get("report"):
+        return False
+    return (now if now is not None else time.time()) > operation["deadline"]
 
 
 def report_path(path):
@@ -20,18 +49,38 @@ def operations(cv, expectation):
     """Public, read-only projection; the report secret is never projected."""
     own = cv._own_acts(expectation)
     reports = {a["detail"]["operation"]: a for a in own if a["act"] == REPORTED}
-    return [{"operation": a["id"], "what": a["detail"]["what"],
-             "result_location": a["detail"]["result_location"],
-             "pid": a["detail"].get("pid"), "arming_post": a["turn"],
-             "armed_at": a["at"], "report": reports.get(a["id"]),
-             "status": ("reported: " + reports[a["id"]]["detail"]["result"]
-                        if a["id"] in reports else
-                        f"armed {a['at']}, no report yet")}
-            for a in own if a["act"] == ARMED]
+    now = time.time()
+    out = []
+    for a in own:
+        if a["act"] != ARMED:
+            continue
+        deadline = deadline_of(a)
+        op = {"operation": a["id"], "what": a["detail"]["what"],
+              "result_location": a["detail"]["result_location"],
+              "pid": a["detail"].get("pid"), "arming_post": a["turn"],
+              "armed_at": a["at"], "deadline": deadline,
+              "report_to": a["detail"].get("report_to"),
+              "report": reports.get(a["id"])}
+        op["expired"] = expired(op, now)
+        op["status"] = (
+            "reported: " + reports[a["id"]]["detail"]["result"]
+            if a["id"] in reports else
+            f"expired: armed {a['at']}, no report by its deadline {deadline}"
+            if op["expired"] else
+            f"armed {a['at']}, no report yet (deadline {deadline})")
+        out.append(op)
+    return out
 
 
 def arm(cv, expectation, *, actor, execution, runtime, what,
-        result_location, arming_post, pid=None):
+        result_location, arming_post, pid=None, expires_in=None,
+        report_at=None):
+    """Record an armed helper, with its deadline and where it reports.
+
+    `expires_in` (seconds) may only shorten the deadline: at most, and by
+    default, `DEADLINE_MOST_S`. `report_at` is the address this server answers
+    at, which the caller takes from the server and never from the agent, so
+    the helper is handed the one place its token is good for."""
     exp = cv._act(expectation)
     if not exp or exp["act"] != "expectation-recorded":
         raise ValueError("arm_detached needs the request this run carries")
@@ -40,6 +89,15 @@ def arm(cv, expectation, *, actor, execution, runtime, what,
         raise ValueError("say what is detached and where its result will appear")
     if pid is not None and (type(pid) is not int or pid <= 0):
         raise ValueError("pid is a positive integer if known")
+    if expires_in is None:
+        expires_in = DEADLINE_MOST_S
+    if (isinstance(expires_in, bool) or not isinstance(expires_in, (int, float))
+            or not 0 < expires_in <= DEADLINE_MOST_S):
+        raise ValueError("expires_in is a number of seconds, more than 0 and "
+                         f"at most {DEADLINE_MOST_S} (6 hours)")
+    report_url = None
+    if isinstance(report_at, str) and report_at.strip():
+        report_url = report_at.strip().rstrip("/") + "/api/detached/{op}/report"
     posts = cv.corpus.read([arming_post]) if isinstance(arming_post, str) else []
     if (not posts or not cv._is(posts[0], "contribution")
             or cv.conversation_of(arming_post) != exp["conversation"]
@@ -68,11 +126,21 @@ def arm(cv, expectation, *, actor, execution, runtime, what,
             because=what.strip(), detail={"what": what.strip(),
                 "result_location": result_location.strip(), "pid": pid,
                 "arming_run": arming_run,
+                "expires_at": time.time() + expires_in,
+                **({"report_to": report_at.strip().rstrip("/")}
+                   if report_url else {}),
                 "token_hash": hashlib.sha256(token.encode()).hexdigest()})
+    deadline = deadline_of(cv._act(operation))
     return {"ok": True, "operation": operation, "expectation": expectation,
             "report_token": token, "report_path": f"/api/detached/{operation}/report",
-            "note": "Give report_token only to this helper. It can report once. "
-                    "Mentis does not start, monitor or check the helper."}
+            **({"report_url": report_url.format(op=operation)}
+               if report_url else {}),
+            "expires_at": deadline,
+            "note": "Give report_token and report_url only to this helper: "
+                    "report_url is this server's own address, so it reports "
+                    "nowhere else. It can report once. If it has not reported "
+                    "by expires_at, it no longer counts as continuing this "
+                    "request. Mentis does not start, monitor or check it."}
 
 
 def stopped_by_owner(cv, operation):

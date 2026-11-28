@@ -1098,6 +1098,12 @@ def _rm_tree(top: pathlib.Path) -> None:
     shutil.rmtree(top, onerror=on_error)
 
 
+def _on_remote_branches(cfg: Config, commit: str) -> list[str]:
+    r = _gitr(cfg.repo, "branch", "-r", "--contains", commit)
+    return (sorted(x.strip() for x in r.stdout.splitlines() if x.strip() and "->" not in x)
+            if r.returncode == 0 else [])
+
+
 def cmd_build(cfg: Config, a) -> int:
     commit = _git(cfg, "rev-parse", f"{a.commit}^{{commit}}")
     subject = _git(cfg, "log", "-1", "--format=%s", commit)
@@ -1105,10 +1111,15 @@ def cmd_build(cfg: Config, a) -> int:
     if not a.describe.strip():
         raise Refused("--describe says in plain words what this release contains; it is required")
     prior = cfg.all_releases()
+    # THE BINARIES TEST SERVES, by default -- not whichever release was built last, which may
+    # be another assignment's candidate (A-reversions T8).
+    test_name = next((n for n, e in cfg.envs.items() if e.get("role") == "test"), None)
+    base = ((cfg.serving(test_name).get("current") or {}).get("release") if test_name else None) \
+        or (prior[-1]["id"] if prior else None)
     front_from = pathlib.Path(a.front_from) if a.front_from else (
-        cfg.release_dir(prior[-1]["id"]) / "bin" if prior else None)
+        cfg.release_dir(base) / "bin" if base else None)
     mars_from = pathlib.Path(a.mars_from) if a.mars_from else (
-        cfg.release_dir(prior[-1]["id"]) / "bin" / "mars.exe" if prior else None)
+        cfg.release_dir(base) / "bin" / "mars.exe" if base else None)
     if not front_from or not mars_from:
         raise Refused("the first release names its binaries: --front-from DIR --mars-from FILE")
     for need in (front_from / "mentis-launch.exe", front_from / "mentis-server.exe", mars_from):
@@ -1224,7 +1235,12 @@ def cmd_build(cfg: Config, a) -> int:
         doc = {
             "format": 1, "id": rid, "created_at": now(), "description": a.describe.strip(),
             "source": {"repository": str(cfg.repo), "commit": commit, "subject": subject,
-                       "commit_time": int(commit_time)},
+                       "commit_time": int(commit_time),
+                       # WHERE IT CAME FROM, for whoever reads the record later: which pushed
+                       # branches held it when it was built, and who built it.
+                       "on_remote": _on_remote_branches(cfg, commit),
+                       "built_by": os.environ.get("MENTIS_BUILT_BY") or os.environ.get("USERNAME") or "",
+                       "binaries_from": base},
             "components": components,
             "runtime": {"python": cfg.python, "packages_sha256": packages_digest(cfg.python),
                         "note": "the interpreter and its installed packages are shared by every "
@@ -2242,6 +2258,156 @@ def _repoint_start_script(cfg: Config, env: dict, rid: str):
     return str(backup)
 
 
+# ---------------------------------------------------------------------------
+# WHAT KEEPS INTEGRATED WORK ON TEST (owner, 2026-11-28; evidence:
+# evidence/systemic-2026-11-28/A-reversions.md). The ancestry check below held since 11-19,
+# yet work still went missing: releases were deployed from commits that existed only in one
+# assignment's checkout (19 of 62 deploys), so the next assignment, building from the pushed
+# integration branch, could not contain them; and two deploys could pass the check at once.
+# So a TEST deploy serves only what is on the PUSHED integration branch, one switch at a time.
+
+def integration_branch(env: dict) -> str:
+    return env.get("integration_branch") or "test/integration"
+
+
+def remote_integration_head(cfg: Config, env: dict) -> str | None:
+    """The integration branch's head ON THE REMOTE, fetched so Git can compare with it."""
+    branch = integration_branch(env)
+    r = _gitr(cfg.repo, "ls-remote", "origin", f"refs/heads/{branch}", timeout=120)
+    head = r.stdout.split()[0] if r.returncode == 0 and r.stdout.split() else None
+    if head and _gitr(cfg.repo, "fetch", "--quiet", "origin", branch, timeout=600).returncode != 0:
+        return None
+    return head
+
+
+def off_integration(cfg: Config, name: str, rid: str) -> str | None:
+    """Why release `rid` may not be served by test environment `name`, or None. It must be
+    built from a commit on the pushed integration branch, and that branch must still contain
+    what `name` serves now (a rewound branch would carry the next deploy past the check)."""
+    env = cfg.env(name)
+    branch = integration_branch(env)
+    head = remote_integration_head(cfg, env)
+    if not head:
+        return f"origin/{branch} could not be read, so it cannot be shown {rid} is integrated"
+    commit = (cfg.release(rid).get("source") or {}).get("commit")
+    if _gitr(cfg.repo, "merge-base", "--is-ancestor", str(commit), head).returncode != 0:
+        return (f"{rid} is built from {str(commit)[:12]}, which is not on origin/{branch} "
+                f"(at {head[:12]}). {name} serves only integrated, pushed work: merge it into "
+                f"{branch}, push, build from that commit and deploy that. An experimental preview "
+                f"belongs in a preview environment, not in {name}")
+    serving = (cfg.serving(name).get("current") or {}).get("release")
+    if serving and serving != rid:
+        try:
+            was = (cfg.release(serving).get("source") or {}).get("commit")
+        except Refused:
+            was = None
+        if was and _gitr(cfg.repo, "merge-base", "--is-ancestor", str(was), head).returncode != 0:
+            return (f"origin/{branch} no longer contains what {name} serves ({serving}, "
+                    f"{str(was)[:12]}): the branch was rewound or work was deployed without being "
+                    f"integrated. Integrate {str(was)[:12]} into {branch} first")
+    return None
+
+
+def tool_differs(cfg: Config, env: dict) -> str | None:
+    """Why this copy of the tool may not switch a test environment, or None: it must be the
+    copy on the integration branch, so an old checkout's tool is never the one deciding
+    (A-reversions T9)."""
+    branch = integration_branch(env)
+    shown = subprocess.run(["git", "-C", str(cfg.repo), "show",
+                            f"origin/{branch}:tools/env/mentis_env.py"], capture_output=True)
+    if shown.returncode != 0:
+        return None                      # the branch predates this file: nothing to compare
+    def norm(b):
+        return b.replace(b"\r\n", b"\n")
+    if norm(pathlib.Path(__file__).read_bytes()) == norm(shown.stdout):
+        return None
+    return (f"this copy of the release tool ({__file__}) is not the one on origin/{branch}. "
+            f"Run the tool from a checkout of {branch} at its pushed head")
+
+
+class _EnvLock:
+    """ONE SWITCH OF AN ENVIRONMENT AT A TIME (A-reversions T4): an exclusive file in the
+    environment's state folder, naming who holds it. A holder that is no longer running is
+    said and replaced; a live one refuses the second switch."""
+
+    def __init__(self, cfg: Config, name: str, what: str):
+        self.path = cfg.state(name) / "switch.lock"
+        self.what = what
+
+    def __enter__(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        for attempt in (1, 2):
+            try:
+                fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            except FileExistsError:
+                held = read_json(self.path, {}) or {}
+                pid = held.get("pid")
+                if attempt == 1 and pid and not _pid_alive(int(pid)):
+                    print(f"note: replacing a switch lock left by process {pid}, no longer running: "
+                          f"{held}", file=sys.stderr)
+                    stale = self.path.with_name(f"switch.lock.stale-{os.getpid()}")
+                    try:
+                        os.rename(self.path, stale)      # one process wins this
+                        stale.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    continue
+                raise Refused(f"another switch of this environment is in progress: {held or self.path}. "
+                              f"Nothing was changed; try again when it has finished")
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump({"pid": os.getpid(), "since": now(), "what": self.what}, f)
+            return self
+        raise Refused(f"could not take {self.path}")
+
+    def __exit__(self, *exc):
+        self.path.unlink(missing_ok=True)
+        return False
+
+
+def _pid_alive(pid: int) -> bool:
+    return bool(process_facts(pid))
+
+
+def missing_features(cfg: Config, rid: str, removes=(), also=None) -> list[str]:
+    """Delivered behaviour (tools/env/features.json, the integration branch's own copy in the
+    release) that release `rid` no longer has: a later change inside the integration line can
+    remove behaviour while every commit stays in the history, which no ancestry check sees
+    (A-reversions: the puck badge, control typography, tab order). Looked for in the release's
+    own files; nothing is run."""
+    top = cfg.release_dir(rid) / "code"
+    manifest = read_json(top / "tools" / "env" / "features.json", None) or {}
+    # WHAT THE RELEASE BEING REPLACED PROMISED counts as well: a release that removes both a
+    # behaviour and its entry is still refused (review E-6).
+    if also:
+        theirs = read_json(cfg.release_dir(also) / "code" / "tools" / "env" / "features.json", None) or {}
+        names = {f.get("name") for f in manifest.get("features") or ()}
+        manifest = {**manifest, "features": [*(manifest.get("features") or ()),
+                                             *(f for f in theirs.get("features") or ()
+                                               if f.get("name") not in names)]}
+    if not manifest.get("features"):
+        return []
+    dist = top / "apps" / "fluid-web" / "dist" / "assets"
+    bundle = None
+    out = []
+    for f in manifest.get("features") or ():
+        if f.get("name") in removes:
+            continue
+        if f.get("kind") == "code":
+            path = top / f.get("path", "")
+            ok = path.is_file() and f["text"] in path.read_text("utf-8", errors="replace")
+        elif f.get("kind") == "dist":
+            if bundle is None:
+                bundle = "".join(p.read_text("utf-8", errors="replace") for p in sorted(dist.glob("*.js"))) \
+                    if dist.is_dir() else ""
+            ok = f["text"] in bundle
+        else:
+            ok = False
+        if not ok:
+            out.append(f"{f.get('name')} (since {f.get('since')}: {f.get('kind')} {f.get('path', '')} "
+                       f"lacks {f.get('text')!r})")
+    return out
+
+
 def integration_dropped(cfg: Config, name: str, rid: str) -> dict | None:
     """What deploying `rid` to test environment `name` would REMOVE from it: None when the
     candidate contains everything the release serving there was built from, else what it lacks.
@@ -2283,6 +2449,8 @@ def integration_dropped(cfg: Config, name: str, rid: str) -> dict | None:
     if not was or not now_:
         return {"serving": serving, "why": "a source commit is not recorded, so it cannot be shown "
                                            "that nothing is dropped", "commits": []}
+    if str(was) == str(now_):
+        return None
     r = _gitr(repo, "merge-base", "--is-ancestor", str(was), str(now_))
     if r.returncode == 0:
         return None
@@ -2299,6 +2467,31 @@ def cmd_deploy(cfg: Config, a) -> int:
     if env["role"] == "production":
         raise Refused("production takes releases through `promote`, which checks the gates")
     cfg.release(a.release)
+    with _EnvLock(cfg, a.environment, f"deploy {a.release}"):
+        return _deploy_locked(cfg, env, a)
+
+
+def _deploy_locked(cfg: Config, env: dict, a) -> int:
+    if env["role"] == "test":
+        # the integration check fetches the branch, so the tool check reads it fresh
+        for check in (lambda: off_integration(cfg, a.environment, a.release),
+                      lambda: tool_differs(cfg, env)):
+            why = check()
+            if why:
+                raise Refused(f"release {a.release} is not deployed to {a.environment}: {why}. "
+                              f"Nothing was changed")
+        removes_features = [x.strip() for x in (getattr(a, "removes_feature", None) or []) if x.strip()]
+        serving_now = (cfg.serving(a.environment).get("current") or {}).get("release")
+        gone = missing_features(cfg, a.release, removes_features,
+                                also=serving_now if serving_now and serving_now != a.release else None)
+        if gone:
+            raise Refused(f"release {a.release} no longer has delivered behaviour: {'; '.join(gone)}. "
+                          f"Restore it on the integration branch, or remove it explicitly with "
+                          f"--removes-feature NAME (and take it out of tools/env/features.json). "
+                          f"Nothing was changed")
+        if removes_features:
+            lifecycle_log(cfg, a.release, f"deploy {a.environment}", "REMOVES FEATURES",
+                          {"features": removes_features})
     dropped = integration_dropped(cfg, a.environment, a.release)
     replaces = (getattr(a, "replaces_integration", None) or "").strip()
     if dropped and not (replaces and (a.owner_approved or "").strip()):
@@ -2358,6 +2551,12 @@ def cmd_promote(cfg: Config, a) -> int:
 
 
 def cmd_rollback(cfg: Config, a) -> int:
+    cfg.env(a.environment)
+    with _EnvLock(cfg, a.environment, "rollback"):
+        return _rollback_locked(cfg, a)
+
+
+def _rollback_locked(cfg: Config, a) -> int:
     env = cfg.env(a.environment)
     serving = cfg.serving(a.environment)
     recorded = (serving.get("current") or {}).get("release")
@@ -2382,7 +2581,29 @@ def cmd_rollback(cfg: Config, a) -> int:
         raise Refused(f"{target} reads Brain schema {rel['migration']['schema_target']}, and the Brain "
                       f"under {current} needs a reader of at least {cur['migration']['min_reader_after']}: "
                       f"going back would not open it. Fix forward")
-    print(json.dumps(switch(cfg, a.environment, target, why=f"rolled back from {current}",
+    removes = (getattr(a, "removes", None) or "").strip()
+    if env["role"] == "test" and cur:
+        dropped = integration_dropped(cfg, a.environment, target)
+        # GOING BACK FROM WORK THAT WAS NEVER INTEGRATED is recovery, not removal: only commits
+        # on the integration branch count. Where the branch cannot be read, all of them do.
+        head = remote_integration_head(cfg, env) if dropped and dropped.get("commits") else None
+        if head:
+            kept = [c for c in dropped["commits"]
+                    if _gitr(cfg.repo, "merge-base", "--is-ancestor", c.split()[0], head).returncode == 0]
+            dropped = {**dropped, "commits": kept} if kept else None
+        if dropped and not removes:
+            raise Refused(
+                f"rolling {a.environment} back to {target} REMOVES integrated work: {dropped['why']}"
+                + (": " + "; ".join(dropped["commits"][:5]) if dropped.get("commits") else "")
+                + ". Going back on a persistent integration environment is a removal, made "
+                  "explicitly: --removes \"what is removed and why\", recorded with the release. "
+                  "To keep the work, fix forward on the integration branch instead")
+        if dropped:
+            lifecycle_log(cfg, target, f"rollback {a.environment}", "REMOVES INTEGRATED WORK",
+                          {"dropped": dropped, "said": removes, "from": current})
+    print(json.dumps(switch(cfg, a.environment, target,
+                            why=f"rolled back from {current}"
+                                + (f" (REMOVES integrated work: {removes})" if removes else ""),
                             approved=a.owner_approved, interrupt_runs=a.interrupt_runs, migrate=False,
                             wait_for_runs=getattr(a, "wait_for_runs", 0.0)),
                      indent=1))
@@ -2478,6 +2699,8 @@ def main(argv=None) -> int:
     switching(d)
     d.add_argument("release")
     d.add_argument("--migrate", action="store_true")
+    d.add_argument("--removes-feature", action="append",
+                   help="a features.json entry this release removes on purpose (repeatable); recorded")
     d.add_argument("--replaces-integration",
                    help="what integrated work this deploy removes from the test environment, and why; "
                         "needs --owner-approved with the owner's words")
@@ -2509,6 +2732,8 @@ def main(argv=None) -> int:
     r = sub.add_parser("rollback")
     switching(r)
     r.add_argument("--to")
+    r.add_argument("--removes", help="on a test environment, what integrated work going back "
+                                     "removes and why; recorded with the release")
     sa = sub.add_parser("start")
     sa.add_argument("environment")
     sa.add_argument("--owner-approved")

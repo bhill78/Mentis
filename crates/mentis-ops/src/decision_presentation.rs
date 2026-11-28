@@ -26,6 +26,10 @@ pub struct Fields {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub presentation: Option<Stored>,
     pub presentation_status: Status,
+    /// What the ask named that Mentis did not hold when it was asked (C7), as stored; absent where
+    /// nothing was found.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unheld: Option<Stored>,
 }
 
 fn value(v: &Stored) -> Result<Py, OpError> {
@@ -118,6 +122,7 @@ fn complete(d: &Py, because: Option<&str>, meta: &Py) -> bool {
         "primary_reason",
         "supporting",
         "applies_when",
+        "steps",
     ];
     if items.iter().any(|(k, _)| !keys.contains(&k.as_str())) {
         return false;
@@ -181,6 +186,15 @@ fn complete(d: &Py, because: Option<&str>, meta: &Py) -> bool {
     }
     for (key, limit) in [("applies_when", 1000), ("primary_reason", 2000)] {
         if meta.get(key).is_some() && !valid_text(meta.get(key), limit) {
+            return false;
+        }
+    }
+    // What the owner must do, in order (C2): 1 to 20 non-blank steps of at most 600 characters.
+    if let Some(steps) = meta.get("steps") {
+        let Some(steps) = steps.as_list() else {
+            return false;
+        };
+        if steps.is_empty() || steps.len() > 20 || !steps.iter().all(|s| valid_text(Some(s), 600)) {
             return false;
         }
     }
@@ -279,6 +293,10 @@ pub fn fields(detail: &Object, because: Option<&str>, generated: bool) -> Result
         presentation_status: Status {
             state: state.into(),
             problems,
+        },
+        unheld: match d.get("unheld") {
+            Some(Py::List(items)) if !items.is_empty() => detail.get("unheld").cloned(),
+            _ => None,
         },
     })
 }

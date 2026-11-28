@@ -932,8 +932,10 @@ def trunk_status(cv, expectation, *, viewer=None, runtime=None, now=None,
                        standing["reasons"] or ["not yet reconciled"]),
                    label="Claimed met · pending: "
                    + _completion.label_text(reason))
-    elif any(not d["report"] for d in waiting.get("detached", [])):
-        pending = [d for d in waiting["detached"] if not d["report"]]
+    elif any(not d["report"] and not d.get("expired")
+             for d in waiting.get("detached", [])):
+        pending = [d for d in waiting["detached"]
+                   if not d["report"] and not d.get("expired")]
         state = _f("waiting-detached", RECORDED,
                    "; ".join(d["status"] for d in pending),
                    label="; ".join(d["status"] for d in pending))
@@ -944,9 +946,14 @@ def trunk_status(cv, expectation, *, viewer=None, runtime=None, now=None,
                    handoff=failed_handoff)
     elif (standing and standing["result"] == "partly"
           and not standing.get("continuation", {}).get("recorded")):
+        lapsed = [d for d in waiting.get("detached", []) if d.get("expired")]
         state = _f("stopped-no-continuation", COMPUTED,
-                   _completion.NO_CONTINUATION,
-                   label="stopped: nothing will resume it")
+                   ("; ".join(d["status"] for d in lapsed) + ". "
+                    if lapsed else "") + _completion.NO_CONTINUATION,
+                   label=("stopped: detached helper expired without a report"
+                          if lapsed else "stopped: nothing will resume it"),
+                   **({"expired": [d["operation"] for d in lapsed]}
+                      if lapsed else {}))
     elif standing and standing["result"] == "partly":
         state = _f("claimed-partly", RECORDED,
                    "its carrier claimed it partly done; a partial claim is "

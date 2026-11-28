@@ -16,6 +16,8 @@
  *   - a role the record does not state is not claimed ("Also named");
  *   - a subject that cannot be opened is said before the decision is made. */
 
+import { stepsOf, unheldOf } from '../../experimental/decisionPresentation'
+
 export type Opens = 'post' | 'record' | 'conversation' | 'file' | null
 
 export interface Ref {
@@ -43,6 +45,9 @@ export interface Ref {
    *  block's name and the part of the post it is in */
   block?: string | null
   part?: number | null
+  /** the opening words of the post or held text file it names, as the server
+   *  read them (C3); absent where it read none */
+  excerpt?: string | null
 }
 
 export interface AboutOperation {
@@ -79,6 +84,8 @@ export interface QuestionReference {
   /** the one source that question declares, or null where it declared none */
   primary?: DeclaredRef | null
   supporting?: DeclaredRef[] | null
+  /** what that question names that Mentis did not hold when it was asked (C7) */
+  unheld?: string[] | null
 }
 
 /** One question of a form, as this page draws it. */
@@ -86,6 +93,10 @@ export interface AboutQuestion {
   id: string
   question: string | null
   subject: Ref[]
+  /** what the owner must do for it, in order, as the asker wrote it (C2) */
+  steps?: string[]
+  /** what it names that Mentis does not hold (C7) */
+  unheld?: string[]
   evidence?: Ref[]
   /** complete, legacy, incomplete, unsupported: the derived, read-only state */
   presentation_state?: string | null
@@ -122,7 +133,10 @@ export function declaredRef(d: DeclaredRef | null | undefined, relation: string)
   const label = typeof d.label === 'string' && d.label.trim() ? d.label.trim() : null
   if (d.kind === 'record' && typeof d.id === 'string') {
     const a = d.availability
-    if (a && typeof a === 'object' && typeof a.id === 'string') return { ...a, relation }
+    /* NAMED AS THE ASKER NAMED IT (C3): the asker's own label, where they
+       gave one, rather than the post's first line -- which for an agent's
+       post is usually narration. How it stands is still the resolution's. */
+    if (a && typeof a === 'object' && typeof a.id === 'string') return { ...a, label: a.state === 'ok' && label ? label : a.label, relation }
     /* the server named it and did not say how it stands: say exactly that */
     return { id: d.id, type: 'unknown', label, available: false, state: 'unreadable',
       why: 'How this stands now was not read.', opens: null, relation }
@@ -151,7 +165,18 @@ export function questionsOf(about: About | null | undefined, words?: ReadonlyMap
       ...(Array.isArray(q.supporting) ? q.supporting : []).map((s) => declaredRef(s, SUPPORTING_ROLE))]
       .filter((r): r is Ref => !!r),
     presentation_state: typeof q.presentation_status?.state === 'string' ? q.presentation_status.state : null,
+    steps: stepsOf({ presentation: q.presentation }),
+    unheld: unheldOf({ unheld: q.unheld }),
   }))
+}
+
+/** WHAT ONE QUESTION ASKS THE OWNER TO DO, AND WHAT IT NAMES THAT MENTIS DOES
+ *  NOT HOLD, for an item asking a single question (C2, C7): read from that
+ *  question's own projection. Empty where the server projected none. */
+export function singleAsks(about: About | null | undefined): { steps: string[]; unheld: string[] } {
+  const qs = about && !about.error && Array.isArray(about.question_references) ? about.question_references : []
+  if (qs.length !== 1 || !qs[0]) return { steps: [], unheld: [] }
+  return { steps: stepsOf({ presentation: qs[0].presentation }), unheld: unheldOf({ unheld: qs[0].unheld }) }
 }
 
 /** An id as Mentis writes one, wherever it stands in words. (No lookbehind:

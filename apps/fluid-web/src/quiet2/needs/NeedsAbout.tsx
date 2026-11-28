@@ -7,7 +7,9 @@
  * it, and a subject that cannot be opened is said first (`gaps`). */
 import { useState } from 'react'
 import type { RefWords } from '../../experimental/refWords'
-import { gaps, goneWords, openLabel, plain, questionsOf, refName, refsOf, segments, subjectHeading, subjectWords, whereWords, type About, type Ref } from './inspect'
+import { Excerpt } from '../../experimental/Excerpt'
+import { STEPS_HEAD, unheldWords } from '../../experimental/decisionPresentation'
+import { gaps, goneWords, openLabel, plain, questionsOf, refName, refsOf, segments, singleAsks, subjectHeading, subjectWords, whereWords, type About, type Ref } from './inspect'
 import './needs.css'
 
 /** Opens one exact reference; false where this page has no way to. */
@@ -16,6 +18,27 @@ export type OpenRefFn = (r: Ref) => boolean
 export type CanOpen = (r: Ref) => boolean
 
 const SHOWN = 4
+
+/** WHAT THE OWNER MUST DO, as the asker wrote it, and what it names that
+ *  Mentis does not hold: drawn before any reference (C2, C7). */
+function Asks({ steps, unheld, refs }: { steps: string[]; unheld: string[]; refs: Map<string, Ref> }) {
+  if (!steps.length && !unheld.length) return null
+  return <>
+    {steps.length > 0 && (
+      <div className="q2-ny-group rb-dec-steps" data-role="steps" data-steps={steps.length}>
+        <span className="q2-ny-label">{STEPS_HEAD}</span>
+        <ol>{steps.map((s, i) => <li key={i}>{plain(s, refs, 90)}</li>)}</ol>
+      </div>
+    )}
+    {unheld.map((u, i) => <p key={'u' + i} className="q2-ny-gap" role="note" data-unheld>{unheldWords(u)}</p>)}
+  </>
+}
+
+/** A reference, and what it says under it where the server read that (C3). */
+function RefItem({ r, here, open, can }: { r: Ref; here?: string | null; open: OpenRefFn; can: CanOpen }) {
+  return <li><RefLink r={r} here={here} open={open} can={can} /><span className="q2-ny-rel">{r.relation}</span>
+    {r.state === 'ok' && r.excerpt ? <Excerpt text={r.excerpt} /> : null}</li>
+}
 
 /** One reference: a link to the thing where it can be opened, and what it is
  *  in words where it cannot. Its id is on its title, never its name. */
@@ -87,17 +110,20 @@ export function NeedsAbout({ about, error, rereading, here, open, can, questionW
      of them is for. It is headed as that, never as "what you are deciding on",
      which would read as every question's own subject. */
   const several = questions.length > 0 || (asking ?? 0) > 1
+  const single = questions.length ? { steps: [], unheld: [] } : singleAsks(about)
   return (
     <div className="q2-ny-about" data-about={about.kind} data-rereading={rereading || undefined} aria-busy={rereading || undefined}>
       {rereading && <p className="q2-ny-reading" role="status">Reading these details again…</p>}
       {missing.map((g, i) => <p key={i} className="q2-ny-gap" role="note" data-gap>{g}</p>)}
+      <Asks steps={single.steps} unheld={single.unheld} refs={refs} />
       {questions.length > 0 && (
         <div className="q2-ny-questions" data-questions={questions.length}>
           {questions.map((q, i) => (
             <div key={q.id} className="q2-ny-question" data-question={q.id} data-presentation={q.presentation_state ?? undefined}>
               <span className="q2-ny-label">{`${i + 1}. ${q.question ? plain(q.question, refs) : 'This question, as the form below asks it'}`}</span>
+              <Asks steps={q.steps ?? []} unheld={q.unheld ?? []} refs={refs} />
               <ul className="q2-ny-refs">
-                {(q.subject ?? []).map((r) => <li key={r.id}><RefLink r={r} here={here} open={open} can={can} /><span className="q2-ny-rel">{r.relation}</span></li>)}
+                {(q.subject ?? []).map((r) => <RefItem key={r.id} r={r} here={here} open={open} can={can} />)}
                 {!(q.subject ?? []).length && <li className="q2-ny-said">The record names no item for this question.</li>}
               </ul>
             </div>
@@ -112,7 +138,7 @@ export function NeedsAbout({ about, error, rereading, here, open, can, questionW
         <span className="q2-ny-label">{questions.length ? 'Named across these questions'
           : several ? 'Named by this form' : subjectHeading(about)}</span>
         <ul className="q2-ny-refs">
-          {about.subject.map((r) => <li key={r.id}><RefLink r={r} here={here} open={open} can={can} /><span className="q2-ny-rel">{r.relation}</span></li>)}
+          {about.subject.map((r) => <RefItem key={r.id} r={r} here={here} open={open} can={can} />)}
           {said && !questions.length && <li className="q2-ny-said">{said}</li>}
           {several && !questions.length && about.subject.length > 0 && (
             <li className="q2-ny-said">The record does not say which of these questions each of them belongs to.</li>
@@ -162,6 +188,11 @@ export function refWordsFor(about: About | null, here: string | null | undefined
     standing: (id) => {
       const r = refs.get(id)
       return r ? { available: r.available, state: r.state, why: r.why } : null
+    },
+    /* AND WHAT IT SAYS, from the same resolution of the same id (C3) */
+    excerpt: (id) => {
+      const r = refs.get(id)
+      return r && r.state === 'ok' && r.excerpt ? r.excerpt : null
     },
   }
 }

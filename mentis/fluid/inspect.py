@@ -57,6 +57,11 @@ MENTIONS_MAX = 24
 #: At most this many of what a record rests on.
 BASIS_MAX = 8
 LABEL = 160
+#: At most this much of a referenced post's or held text file's words is drawn
+#: beside it (C3), so what an ask points to can be read without opening it.
+EXCERPT = 600
+#: At most this much of a held file is read to find its excerpt.
+EXCERPT_BYTES = 4096
 
 #: Why a reference cannot be opened, in the words shown for it.
 WHY = {
@@ -79,6 +84,19 @@ def mentions(*texts) -> list[str]:
             for m in MENTION.finditer(t):
                 out.setdefault(m.group(1))
     return list(out)
+
+
+def excerpt(text) -> str | None:
+    """The opening words of a text, at most `EXCERPT` characters, cut at a
+    line or word where it can be, and marked where it was cut."""
+    t = (text or "").strip()
+    if not t:
+        return None
+    if len(t) <= EXCERPT:
+        return t
+    cut = t[:EXCERPT]
+    at = max(cut.rfind("\n"), cut.rfind(" "))
+    return (cut[:at] if at > EXCERPT // 2 else cut).rstrip() + "…"
 
 
 def _line(text) -> str | None:
@@ -128,8 +146,10 @@ class _Resolver:
         now = presented(self.corpus, entry)
         if now.get("deleted"):
             return self._gone(ref, "deleted", type=type_, **where)
-        said = _line(flow_text((now.get("body") or {}).get("parts")))
+        words = flow_text((now.get("body") or {}).get("parts"))
+        said = _line(words)
         return {"id": ref, "type": type_, "label": label or said,
+                "excerpt": excerpt(words),
                 "by_name": self.cv.alias(entry.get("attributed_to")),
                 "available": bool(where["conversation"]), "state": "ok",
                 "why": None if where["conversation"] else
@@ -214,6 +234,7 @@ class _Resolver:
         state = a.get("state")
         held = state == "held"
         return {"id": ref, "type": "file", "label": a.get("name"),
+                "excerpt": self._text_of(a) if held else None,
                 "available": held, "state": "ok" if held else state,
                 "why": None if held else WHY.get(state, WHY["unreadable"]),
                 "opens": "file" if held else None,
@@ -221,6 +242,25 @@ class _Resolver:
                           "size": a.get("size"),
                           "claimed_media_type": a.get("claimed_media_type")}
                          if held else None)}
+
+    def _text_of(self, a) -> str | None:
+        """The opening of a held file whose bytes are text, else None."""
+        from mentis.spine import held as _held
+        try:
+            with open(_held.path(self.corpus.root, a.get("digest") or ""), "rb") as f:
+                data = f.read(EXCERPT_BYTES)
+        except (OSError, ValueError):
+            return None
+        if b"\x00" in data:
+            return None
+        try:
+            words = data.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            # a cut through the last character is not binary
+            if exc.start < len(data) - 3:
+                return None
+            words = data[:exc.start].decode("utf-8")
+        return excerpt(words)
 
     def _act(self, ref) -> dict:
         a = self.cv._act(ref)
@@ -408,7 +448,7 @@ def _about(r: _Resolver, act) -> dict:
         meta = qd.get("presentation")
         state = cv.expectation_state(q["id"])
         mapping = {"expectation": q["id"],
-                   **{k: state[k] for k in ("presentation", "presentation_status") if k in state}}
+                   **{k: state[k] for k in ("presentation", "presentation_status", "unheld") if k in state}}
         if isinstance(meta, dict):
             mapping.update(primary=declared(meta.get("primary")),
                            supporting=[declared(x) for x in meta.get("supporting", [])]

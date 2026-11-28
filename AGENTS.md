@@ -191,9 +191,13 @@ pushed, which holds everything accepted so far:
 - New accepted work is merged INTO `test/integration` and that is what is built and deployed.
   A candidate is never built from `main`, or from a feature branch alone, while TEST serves
   something that has commits the candidate lacks: that is how integrated features disappear.
-- Before any TEST deploy, compare what TEST serves with the candidate
-  (`git rev-list --count <candidate>..<serving commit>` must be 0). If it is not, the candidate
-  drops work: integrate first.
+- The release tool enforces this (2026-11-28): `deploy test` refuses a release whose commit is
+  not on the pushed `origin/test/integration`, refuses when that branch no longer contains what
+  TEST serves, refuses a candidate that drops what TEST serves, takes one switch at a time, and
+  runs only as the copy of the tool on `origin/test/integration`. `rollback test` that would drop
+  integrated commits needs `--removes "what and why"` and is recorded. So: merge into
+  `test/integration`, push, build from that commit, deploy. An experimental preview goes to a
+  preview environment, never TEST.
 - No feature leaves TEST because something else needs verifying. Verify on TEST as it is.
   Rehearsal environments (`tools/env/rehearsal_setup.py`) are only for what TEST must not undergo:
   destructive operations, migrations and clean installs.
@@ -237,3 +241,19 @@ nothing in Mentis or MARS creates, tracks or cleans workspaces.
 - **Never delete work.** A workspace with uncommitted changes, stashes, or commits not in
   `origin/main` is kept and reported (path, branch, what is unfinished), not removed.
   Remote branches are deleted only when the owner agrees.
+- **The classification is mechanical: `tools/reclaim.py`.** A standalone tool you run; it
+  is not part of Mentis or MARS and nothing runs it on its own.
+  `C:\Work\Mentis\.venv\Scripts\python.exe tools\reclaim.py report [--json] [--repo R]...`
+  reads (never changes) every worktree, clone, leftover folder, local branch and release
+  folder and puts each in one class: `in-use`, `keep` (uncommitted or untracked work,
+  stashes, commits not in pushed `origin/main` or `origin/test/integration`, recent),
+  `reclaimable`, `leftover` (a half-removed worktree) or `unknown`.
+  `reclaim.py reclaim <path|branch|release>... [--yes]` classifies each again and removes
+  only what is reclaimable or leftover, with `git worktree remove` and `git branch -d`
+  (never forced), unlinking node_modules junctions first; without `--yes` it only says what
+  it would do; every action goes to `C:\Work\Mentis-env\reclaim-log.jsonl`. Releases keep
+  what is serving, each rollback target and the last 5 served per environment.
+  `reclaim.py install-hook --repo R` adds a `post-checkout` hook (an existing one still
+  runs) that records each new worktree's path, branch, time and creator (from
+  `MENTIS_PARTICIPANT`, `MENTIS_EXPECTATION`, `CLAUDE_CODE_SESSION_ID`, `USERNAME`, ...) in
+  `<git-common-dir>/mentis-owners.jsonl`; the report shows owner and age from it.

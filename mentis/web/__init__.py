@@ -204,6 +204,8 @@ def _surface(st):
     # What a delegation judges a Participant's declared default by
     # (`dispatch.runtime_judge`); None where no agent service is attached.
     st._refs.agents = getattr(st, "agents", None)
+    # Where this server answers: a detached helper is told to report here.
+    st._refs.answers_at = getattr(st, "answers_at", None)
     return st._refs
 
 
@@ -1049,7 +1051,7 @@ def _expectation_view(st, e, entry=None) -> dict:
         # None is "none were stated", never "no alternatives exist":
         # the owner can always answer in their own words.
         "options": e.get("options"),
-        **{k: e[k] for k in ("presentation", "presentation_status") if k in e},
+        **{k: e[k] for k in ("presentation", "presentation_status", "unheld") if k in e},
         # WHAT THE ASK NAMES, where it names governed material.
         # `expectation_state` has always computed this and this view threw
         # it away, so no surface could tell an ask that concerns governed
@@ -5123,8 +5125,21 @@ def _routes(st, path, query, body, method, presented=None, *, _enqueue_dispatch=
         if not replying_to or not who or not owner:
             return {"candidates": []}
         out = []
-        for c in cv.continuation_candidates(replying_to, requester=owner,
-                                            carrier=who):
+        if who == "ask-mentis":
+            # AN ASK MENTIS REPLY is handed to the one open request it follows
+            # up, where there is exactly one (`posting.follow_up_target`).
+            from mentis.conversation import threads as _threads
+            from mentis.conversation.posting import follow_up_target
+            target = follow_up_target(
+                cv, None, _threads.in_reply_to(cv, replying_to),
+                conversation=cv.conversation_of(replying_to), author=owner)
+            found = ([{"expectation": target,
+                       "number": cv.turn_number(cv._act(target)["turn"])}]
+                     if target else [])
+        else:
+            found = cv.continuation_candidates(replying_to, requester=owner,
+                                               carrier=who)
+        for c in found:
             exp = c["expectation"]
             auth = cv.authority_in_force(exp)
             consent = of_request(cv, exp)

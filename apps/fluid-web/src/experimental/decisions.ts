@@ -111,6 +111,9 @@ export interface Ask {
      project it -- then ./decisionPresentation reads the earlier format. */
   presentation?: Presentation | null
   presentation_status?: PresentationStatus | null
+  /** what this question names that Mentis did not hold when it was asked
+   *  (C7): a path, a commit, an id this Brain lacks. Absent where none. */
+  unheld?: string[] | null
 }
 
 /** One decision form as the record holds it (`Conversations.decision_form`). */

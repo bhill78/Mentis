@@ -616,7 +616,14 @@ def post(cv, corpus, cid, body, *, agents=None, written_by, _managed=False,
                         requires=body.get("requires") or (),
                         governed=body.get("governed"),
                         permissions=intake_permissions,
-                        enqueue=lambda **kw: later.append(kw)))
+                        enqueue=lambda **kw: later.append(kw),
+                        # NOT ON A MAGNET'S CONVERSATION: its requests come
+                        # through the managed door, and stay as they are.
+                        attach=not _managed
+                        and not MC.association(cv, cid)
+                        # A DECISION ANSWER resumes through its own path
+                        # (`resume_closed_form`), never also as a follow-up.
+                        and not chose))
             if reconsidered:
                 out["reconsidered"] = reconsidered
             if withdrawn:
@@ -897,6 +904,42 @@ def form_answer_refusal(cv, chose, *, author, text) -> dict | None:
     return None
 
 
+#: How an answer in the owner's own words begins when it is itself a question.
+_ASKING = ("how", "what", "why", "which", "where", "can", "could")
+
+
+def asks_back(words) -> bool:
+    """Whether the owner's own words read as a question back to the asker:
+    they end with "?" or begin with how/what/why/which/where/can/could.
+    Advisory only (C5): it decides nothing about the answer."""
+    w = " ".join((words or "").split())
+    if not w:
+        return False
+    first = w.split(" ", 1)[0].strip(",:;.!").casefold()
+    return w.endswith("?") or first in _ASKING
+
+
+def unanswerable_as_asked(cv, form) -> list[dict]:
+    """THE QUESTIONS OF A CLOSED FORM THE OWNER COULD NOT ACT ON AS ASKED
+    (C5): each withdrawn with a reason, and each answered in their own words
+    that ask back. Read from the record when the form closes; nothing new is
+    recorded for it beyond the resumption act's own event."""
+    from mentis.conversation.versions import flow_text
+    out = []
+    for q in form.get("questions") or ():
+        w, a = q.get("withdrawn"), q.get("answer")
+        if isinstance(w, dict) and (w.get("because") or "").strip():
+            out.append({"question": q["expectation"], "why": "withdrawn",
+                        "owner_said": w["because"].strip()[:2000]})
+        elif a and a.get("words") and a.get("reply"):
+            got = cv.corpus.read([a["reply"]])
+            said = flow_text(((got[0].get("body") or {}) if got else {}).get("parts"))
+            if asks_back(said):
+                out.append({"question": q["expectation"], "why": "asked-back",
+                            "owner_said": said.strip()[:2000]})
+    return out
+
+
 def resume_closed_form(cv, exp_id, *, enqueue) -> list[str]:
     """If this question's decision form is now closed -- every question
     answered or withdrawn -- resume the work that asked it, once
@@ -933,12 +976,16 @@ def resume_closed_form(cv, exp_id, *, enqueue) -> list[str]:
         request)["state"] == "returned"
     if returned:
         target = returns_to
+    restate = unanswerable_as_asked(cv, form)
     act = cv.claim_resumption(target, event={
         "kind": "decision-form-closed", "form": fid, "expectation": exp_id,
         # WHICH DECISION CLOSED, and whose it was: the form, the question
         # whose answer closed it, and the request that asked it.
         "asked_by": request, "question": exp_id,
-        "resumes": "parent" if returned else "asker"})
+        "resumes": "parent" if returned else "asker",
+        # AND WHICH OF ITS QUESTIONS THE OWNER COULD NOT ACT ON AS ASKED (C5),
+        # so the resumed run is told to restate them in full.
+        **({"restate": restate} if restate else {})})
     if act is None:
         return []
     from mentis.web.dispatch import resume_dispatch
@@ -1023,7 +1070,8 @@ def ask_mentis_permissions(raw) -> dict:
 
 
 def ask_mentis(cv, *, conversation, turn, author, work, because=None,
-               requires=(), governed=None, permissions=None, enqueue) -> dict:
+               requires=(), governed=None, permissions=None, enqueue,
+               attach=True) -> dict:
     """Record what is owed, then assign and dispatch it -- in that order.
 
     THE ORDER IS THE DESIGN. The expectation is written FIRST and UNASSIGNED, so
@@ -1072,6 +1120,24 @@ def ask_mentis(cv, *, conversation, turn, author, work, because=None,
                  **({"in_reply_to": replied} if replied else {})} or None))
     out = {"expectation": expectation, "expectations": [expectation]}
 
+    # A REPLY TO WORK ALREADY BEING CARRIED IS HANDED TO IT HERE, when the
+    # record leaves nothing to judge (`follow_up_target`): it used to be left
+    # to the new request's carrier, which sometimes carried the owner's
+    # constraint as separate work while the work it constrained ran on.
+    # NOT WHEN THE OWNER SAID SOMETHING OF THIS REQUEST AN ATTACHED ONE DOES
+    # NOT CARRY ON: what governs it, its reach, or its coordination. Their
+    # consent and follow-up permission do carry (`consent._with_handed`).
+    if attach and governed is None and not (
+            set(permissions or ()) & {"reach", "coordinate"}):
+        target = follow_up_target(cv, expectation, replied,
+                                  conversation=conversation, author=author)
+        if target:
+            handed = attach_at_posting(cv, expectation, target,
+                                       enqueue=enqueue)
+            if handed:
+                out.update(handed)
+                return out
+
     designated = cv.intake_carrier()
     if not designated["resolved"]:
         # UNRESOLVED IS RECORDED, NOT GUESSED AT. Not the first Participant, not
@@ -1094,6 +1160,70 @@ def ask_mentis(cv, *, conversation, turn, author, work, because=None,
         cv, designated, conversation=conversation, turn=turn, author=author,
         expectation=expectation, work=work, requires=asked, enqueue=enqueue))
     return out
+
+
+def follow_up_target(cv, request, replied, *, conversation, author):
+    """The one open request this new one is unambiguously a follow-up to, or
+    None.
+
+    Read only from what posting recorded (`threads.in_reply_to`): the post it
+    replies to and the requests that post belongs to. Kept are requests
+    somebody asked for -- not work delegated under one, nor a decision or an
+    input -- that `author` asked in this Conversation, that somebody carries,
+    that are not met, withdrawn or stopped by the owner. Exactly one, or None:
+    two candidates, or none, are the carrier's to judge as before, with
+    `attach_follow_up`. And only for a new request nothing hangs off yet."""
+    requests = list((replied or {}).get("requests") or ())
+    if not requests:
+        return None
+    from mentis.operational import owner_stop as _owner_stop
+    kept = []
+    for r in requests:
+        if r == request or r in kept:
+            continue
+        a = cv._act(r)
+        if (not a or a["act"] != "expectation-recorded" or a.get("caused_by")
+                or a.get("conversation") != conversation
+                or a.get("actor") != author
+                or (a.get("detail") or {}).get("expects") in (
+                    "decision", "input")):
+            continue
+        state = cv.expectation_state(r)
+        if (state["satisfied_by"] or state["withdrawn"]
+                or not cv.assigned_carrier(r)["carrier"]
+                or _owner_stop.parked_over(cv, r)):
+            continue
+        kept.append(r)
+    if len(kept) != 1:
+        return None
+    if request is not None and (cv.follow_ups(request) or any(
+            a["act"] in ("expectation-recorded", "work-awaited")
+            for a in cv._children(request))):
+        return None
+    return kept[0]
+
+
+def attach_at_posting(cv, request, work, *, enqueue) -> dict | None:
+    """Hand `request` to `work` as its carrier would with `attach_follow_up`,
+    and resume that carrier with it -- or, while it runs, leave it to be shown
+    to that run (`follow_ups_unseen`). None, with nothing written, when
+    `attach_follow_up` refuses."""
+    got = cv.attach_follow_up(
+        request, work, by="mentis",
+        because="the owner's reply to the post of open work they asked for, "
+                "handed to that work's carrier when posted")
+    if "error" in got:
+        return None
+    resumed = cv.claim_resumption(work, event={
+        "kind": "follow-up", "request": request,
+        "attached": got["attached"]})
+    if resumed:
+        from mentis.web.dispatch import resume_dispatch
+        enqueue(**resume_dispatch(cv, work, resumed))
+    return {"assigned": False, "attached_to": work,
+            "attached": got["attached"], "met": got["met"],
+            "carrier": got["carrier"], "alias": cv.alias(got["carrier"]),
+            "resumed": resumed}
 
 
 def carry_unaddressed(cv, designated, *, conversation, turn, author,
