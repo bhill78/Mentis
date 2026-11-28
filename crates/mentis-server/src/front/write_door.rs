@@ -440,6 +440,21 @@ pub(super) async fn serve(
     let Some(begin) = asked.get("begin") else {
         return answers::send_json(400, "{\"error\": \"a malformed write\"}", false, true);
     };
+    // a transaction for another Brain is never written into this one
+    if begin.get("corpus_id").and_then(Py::as_str) != Some(door.writer.corpus_id()) {
+        let answer = dict(vec![(
+            "error",
+            dict(vec![
+                ("kind", Py::str("wrong_brain")),
+                (
+                    "message",
+                    Py::str("this front's writer serves another Brain"),
+                ),
+                ("code", Py::int(0)),
+            ]),
+        )]);
+        return json_answer(&answer, true);
+    }
     let wait = match begin.get("wait_ms") {
         Some(Py::Int(d)) => Duration::from_millis(d.parse().unwrap_or(5000)),
         Some(Py::Float(n)) if *n >= 0.0 => Duration::from_secs_f64(*n / 1000.0),

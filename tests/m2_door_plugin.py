@@ -10,7 +10,9 @@ so every Store transaction in those tests is the front writer's. Without
 
 from __future__ import annotations
 
+import json
 import os
+import tempfile
 import threading
 
 from mentis.spine import writedoor
@@ -24,15 +26,21 @@ SECRET = secrets.token_hex(16)
 _lock = threading.Lock()
 
 
+_MAP: dict[str, str] = {}
+_MAP_FILE = os.path.join(tempfile.gettempdir(), f"m2-door-fronts-{os.getpid()}.json")
+
+
 def _address_for(root) -> str:
-    key = os.path.realpath(root)
+    key = writedoor._key(root)
     with _lock:
         front = _fronts.get(key)
         if front is None or front.proc is None or front.proc.poll() is not None:
             front = _fronts[key] = Front(key, secret=SECRET).start()
-        # a process the test starts (a server, a crashing child) writes the Brain the test
-        # last wrote, through the same front
-        os.environ["MENTIS_WRITE_DOOR_AT"] = front.at
+            # a process the test starts (a server, a crashing child) finds its Brain's
+            # front in the map `MENTIS_WRITE_DOOR_AT=@<file>` names
+            _MAP[key] = front.at
+            with open(_MAP_FILE, "w", encoding="utf-8") as fh:
+                json.dump(_MAP, fh)
         return front.at
 
 
@@ -40,7 +48,7 @@ def _stop_front(root):
     """What the owner does before an import, a restore or a migration:
     stop Mentis. Here, the test's front for that Brain."""
     with _lock:
-        front = _fronts.pop(os.path.realpath(str(root)), None)
+        front = _fronts.pop(writedoor._key(root), None)
     if front is not None:
         front.stop()
 
@@ -49,6 +57,7 @@ def pytest_configure(config):
     if writedoor.enabled():
         writedoor.ADDRESS_FOR = _address_for
         os.environ["MENTIS_BOOT_SECRET"] = SECRET
+        os.environ["MENTIS_WRITE_DOOR_AT"] = "@" + _MAP_FILE
         from mentis.spine import brainlock
         is_open, exclusive = brainlock.is_open, brainlock.exclusive
 

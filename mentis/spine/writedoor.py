@@ -362,6 +362,14 @@ def _address(store=None) -> tuple[str, int]:
     at = os.environ.get(AT_ENV, "")
     if ADDRESS_FOR is not None and store is not None:
         at = ADDRESS_FOR(store.root)
+    elif at.startswith("@") and store is not None:
+        # `@<file>`: a JSON map of Brain directory to front, one front per Brain
+        # (tests/m2_door_plugin.py, for the processes a test starts)
+        try:
+            with open(at[1:], encoding="utf-8") as fh:
+                at = json.load(fh).get(_key(store.root), "")
+        except (OSError, ValueError):
+            at = ""
     host, _, port = at.rpartition("//")[2].rstrip("/").rpartition(":")
     if not host or not port.isdigit():
         raise WriteDoorUnavailable(
@@ -386,7 +394,9 @@ def begin(store, wait_ms: int = BUSY_MS) -> Lease:
 def _begin_on(store, wait_ms, sock, buffer) -> Lease:
     host, port = _address(store)
     secret = os.environ.get(SECRET_ENV, "")
-    body = json.dumps({"begin": {"wait_ms": wait_ms}}).encode("utf-8")
+    # THE BRAIN IS NAMED: a front serving another Brain refuses the transaction
+    body = json.dumps({"begin": {"wait_ms": wait_ms,
+                                 "corpus_id": store.corpus_id}}).encode("utf-8")
     head = (f"POST {PATH} HTTP/1.1\r\nHost: {host}:{port}\r\n"
             f"X-Mentis-Boot-Secret: {secret}\r\n"
             "Content-Type: application/json\r\n"
