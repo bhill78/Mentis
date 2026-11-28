@@ -2001,7 +2001,7 @@ fn run(
 /// `read_artifact` is not a keyed write in Python (`opkeys.is_write`), so it runs on its own, its
 /// key checked and dropped. A forward leaves nothing written: every reason to forward is found
 /// before the first write, and before any byte is put in `artifacts/`.
-pub fn answer(
+fn decide(
     tx: &mut Txn<'_>,
     op: &str,
     grant: &Grant,
@@ -2106,4 +2106,16 @@ pub fn answer(
             None,
         ))),
     }
+}
+
+/// One artifact op as the door answers it: the writer job (see [`decide`]). A forward is the job's
+/// error (`leases::rolled_back`), so nothing of it is committed, wherever it was found.
+pub fn answer(
+    tx: &mut Txn<'_>,
+    op: &str,
+    grant: &Grant,
+    args: &Py,
+    world: &mut World<'_>,
+) -> Result<Answer, WriteError> {
+    crate::leases::rolled_back(decide(tx, op, grant, args, world))
 }

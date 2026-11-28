@@ -325,7 +325,7 @@ fn steps() -> Value {
 
 fn rust_answer(w: &Writer, s: &Value) -> Value {
     let s = s.clone();
-    w.run(move |tx| {
+    let ran = w.run(move |tx| {
         let mut ids: Vec<String> =
             s["ids"].as_array().unwrap().iter().map(|i| i.as_str().unwrap().to_owned()).collect();
         let mut next = || ids.remove(0);
@@ -336,13 +336,13 @@ fn rust_answer(w: &Writer, s: &Value) -> Value {
             runtime: Some("claude".into()),
         };
         let args = pyjson::loads(&s["args"].to_string()).unwrap();
-        Ok(match leases::answer(tx, s["op"].as_str().unwrap(), &who, &args, &mut world)? {
-            Ok(Answer { status, body }) => json!({"status": status,
-                                                   "body": serde_json::from_str::<Value>(&body.dumps()).unwrap()}),
-            Err(f) => json!({"forwarded": f.0}),
-        })
-    })
-    .unwrap()
+        leases::answer(tx, s["op"].as_str().unwrap(), &who, &args, &mut world)
+    });
+    match ran {
+        Ok(Answer { status, body }) => json!({"status": status,
+                                               "body": serde_json::from_str::<Value>(&body.dumps()).unwrap()}),
+        Err(e) => json!({"forwarded": leases::forwarded(&e).expect("a forward, not a failure")}),
+    }
 }
 
 fn rows(root: &Path) -> Vec<String> {
@@ -413,14 +413,12 @@ fn claim(w: &Writer, who: &str, key: String, at: f64) -> u16 {
             ("name", Py::int(7000)),
             ("op_key", Py::str(&key)),
         ]);
-        Ok(
-            match leases::answer(tx, "claim_resource", &holder, &args, &mut world)? {
-                Ok(a) => a.status,
-                Err(_) => 0,
-            },
-        )
+        leases::answer(tx, "claim_resource", &holder, &args, &mut world).map(|a| a.status)
     })
-    .unwrap()
+    .unwrap_or_else(|e| {
+        assert!(leases::forwarded(&e).is_some(), "a forward, not a failure: {e:?}");
+        0
+    })
 }
 
 #[test]
@@ -490,4 +488,41 @@ fn rust_and_python_claiming_at_once_give_it_to_exactly_one() {
         claims, 20,
         "the holder's 20 claims (each renews), none of the other's"
     );
+}
+
+/// THE SHAPE EVERY DOOR WRITE JOB ENDS IN (`leases::rolled_back`, used by the lease, artifact and
+/// Turn jobs): a forward found after the job has appended is the job's error, so the writer rolls
+/// it all back and Python, answering it whole, finds nothing of it written. An answer commits.
+#[test]
+fn a_forward_found_after_a_write_commits_nothing() {
+    let root = seeded("inject");
+    let before = rows(&root);
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let append = |tx: &mut mentis_record::write::Txn<'_>, id: &str| {
+        tx.append_act(&mentis_record::write::ActRecord {
+            id: id.into(),
+            at: 1_795_000_000.0,
+            actor: "ent-injected0000".into(),
+            act: "injected".into(),
+            ..Default::default()
+        })
+    };
+    let forwarded = writer.run(move |tx| {
+        append(tx, "opr-injected-1")?;
+        leases::rolled_back(Ok(Err(leases::Forward("found after a write"))))
+    });
+    let e = forwarded.expect_err("a forward is the job's error");
+    assert_eq!(leases::forwarded(&e), Some("found after a write"));
+    assert_eq!(rows(&root), before, "the appended act was rolled back");
+    let answered = writer.run(move |tx| {
+        append(tx, "opr-injected-2")?;
+        leases::rolled_back(Ok(Ok(Answer { status: 200, body: Py::None })))
+    });
+    assert_eq!(answered.unwrap().status, 200);
+    drop(writer);
+    task.join();
+    let after = rows(&root);
+    assert_eq!(after.len(), before.len() + 1, "an answer's write is committed");
+    assert!(after.iter().any(|r| r.contains("opr-injected-2")));
+    assert!(!after.iter().any(|r| r.contains("opr-injected-1")));
 }

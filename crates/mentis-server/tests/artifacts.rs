@@ -11,7 +11,7 @@ use std::process::Command;
 use mentis_record::pyjson;
 use mentis_record::write::{Writer, WriterConfig};
 use mentis_server::artifacts::{self, Grant, World};
-use mentis_server::leases::Answer;
+use mentis_server::leases::{self, Answer};
 use serde_json::{Value, json};
 
 fn repo_root() -> PathBuf {
@@ -265,20 +265,20 @@ fn grant_of(v: &Value) -> Grant {
 fn rust_answer(w: &Writer, root: &Path, s: &Value) -> Value {
     let s = s.clone();
     let root = root.to_path_buf();
-    w.run(move |tx| {
+    let ran = w.run(move |tx| {
         let mut ids: Vec<String> =
             s["ids"].as_array().unwrap().iter().map(|i| i.as_str().unwrap().to_owned()).collect();
         let mut next = |_: &str| ids.remove(0);
         let mut world = World { now: s["at"].as_f64().unwrap(), root: &root, new_id: &mut next };
         let args = pyjson::loads(&s["args"].to_string()).unwrap();
         let g = grant_of(&s["grant"]);
-        Ok(match artifacts::answer(tx, s["op"].as_str().unwrap(), &g, &args, &mut world)? {
-            Ok(Answer { status, body }) => json!({"status": status,
-                                                   "body": serde_json::from_str::<Value>(&body.dumps()).unwrap()}),
-            Err(f) => json!({"forwarded": f.0}),
-        })
-    })
-    .unwrap()
+        artifacts::answer(tx, s["op"].as_str().unwrap(), &g, &args, &mut world)
+    });
+    match ran {
+        Ok(Answer { status, body }) => json!({"status": status,
+                                               "body": serde_json::from_str::<Value>(&body.dumps()).unwrap()}),
+        Err(e) => json!({"forwarded": leases::forwarded(&e).expect("a forward, not a failure")}),
+    }
 }
 
 /// Every row of every table, chained tables in their order.

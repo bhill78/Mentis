@@ -137,6 +137,7 @@ fn relation(rec: &mut Rec<'_, '_>, name: &str) -> R<i64> {
 }
 
 /// `seam.write(link=...)`: one link, its Relation's current version.
+#[allow(clippy::too_many_arguments, reason = "the link's own columns")]
 fn link(
     rec: &mut Rec<'_, '_>,
     world: &mut World<'_>,
@@ -667,12 +668,9 @@ fn decide(
     }
 }
 
-/// What a forwarded job's error says first: [`forwarded`] reads it back.
-const FORWARDED: &str = "forwarded to Python: ";
-
-/// One Turn op as the door answers it: the writer job. **A forward is the job's error,** so the
-/// transaction rolls back whatever the op had appended before it found the reason (a render check
-/// only Python words is found after the Turn is written); [`forwarded`] tells it from a failure.
+/// One Turn op as the door answers it: the writer job. **A forward is the job's error**
+/// (`leases::rolled_back`), so the transaction rolls back whatever the op had appended before it
+/// found the reason (a render check only Python words is found after the Turn is written).
 pub fn job(
     tx: &mut Txn<'_>,
     op: &str,
@@ -680,18 +678,7 @@ pub fn job(
     args: &Py,
     world: &mut World<'_>,
 ) -> Result<Answer, WriteError> {
-    match decide(tx, op, grant, args, world)? {
-        Ok(answer) => Ok(answer),
-        Err(Forward(why)) => Err(WriteError::Refused {
-            detail: format!("{FORWARDED}{why}"),
-        }),
-    }
+    crate::leases::rolled_back(decide(tx, op, grant, args, world))
 }
 
-/// Why a [`job`] forwarded, or `None` for any other error.
-pub fn forwarded(e: &WriteError) -> Option<&str> {
-    match e {
-        WriteError::Refused { detail } => detail.strip_prefix(FORWARDED),
-        _ => None,
-    }
-}
+pub use crate::leases::forwarded;

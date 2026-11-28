@@ -1062,7 +1062,7 @@ pub const MOVED: [&str; 3] = ["claim_resource", "release_resource", "resources"]
 /// One lease op as the door answers it, inside one writer job: the op key's look, the op, and the
 /// key's act are one transaction (`opkeys::keyed`), so a resend is answered with the first answer
 /// and nothing waits on a lock. A forward leaves nothing written.
-pub fn answer(
+fn decide(
     tx: &mut Txn<'_>,
     op: &str,
     who: &Holder,
@@ -1136,5 +1136,43 @@ pub fn answer(
             r.recovery,
             None,
         ))),
+    }
+}
+
+/// One lease op as the door answers it: the writer job (see [`decide`]). A forward is the job's
+/// error ([`rolled_back`]), so nothing of it is committed.
+pub fn answer(
+    tx: &mut Txn<'_>,
+    op: &str,
+    who: &Holder,
+    args: &Py,
+    world: &mut World<'_>,
+) -> Result<Answer, WriteError> {
+    rolled_back(decide(tx, op, who, args, world))
+}
+
+/// What a forwarded job's error says first: [`forwarded`] reads it back.
+const FORWARDED: &str = "forwarded to Python: ";
+
+/// **Every door write job ends here.** The writer commits a job that returns `Ok` and rolls back
+/// one that returns `Err`, so a forward -- found before the first append or after the last -- is
+/// returned as the job's error, and Python, which answers it whole, never finds half of it
+/// written. A door job never returns a forward as `Ok`.
+pub fn rolled_back(
+    decided: Result<Result<Answer, Forward>, WriteError>,
+) -> Result<Answer, WriteError> {
+    match decided? {
+        Ok(answer) => Ok(answer),
+        Err(Forward(why)) => Err(WriteError::Refused {
+            detail: format!("{FORWARDED}{why}"),
+        }),
+    }
+}
+
+/// Why a door job forwarded (it was rolled back), or `None` for any other error.
+pub fn forwarded(e: &WriteError) -> Option<&str> {
+    match e {
+        WriteError::Refused { detail } => detail.strip_prefix(FORWARDED),
+        _ => None,
     }
 }

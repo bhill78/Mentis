@@ -315,12 +315,7 @@ async fn lease_answer(
         })
     })
     .await;
-    match ran {
-        Ok(Ok(Ok(leases::Answer { status, body }))) => Ok((status, body.dumps())),
-        Ok(Ok(Err(leases::Forward(why)))) => Err(why),
-        Ok(Err(_)) => Err("the writer did not take it"),
-        Err(_) => Err("the lease job panicked"),
-    }
+    job_answered(ran, "lease")
 }
 
 /// An artifact op through the M2 writer, as [`lease_answer`] does a lease op. The grant's identity
@@ -371,11 +366,28 @@ async fn artifact_answer(
         })
     })
     .await;
+    job_answered(ran, "artifact")
+}
+
+/// A door write job's end, for the door: its answer, or a forward. A job that forwarded was rolled
+/// back (`leases::rolled_back`), so nothing of it is written and Python answers it whole.
+fn job_answered(
+    ran: Result<Result<leases::Answer, mentis_record::write::WriteError>, tokio::task::JoinError>,
+    what: &str,
+) -> Result<(u16, String), &'static str> {
     match ran {
-        Ok(Ok(Ok(leases::Answer { status, body }))) => Ok((status, body.dumps())),
-        Ok(Ok(Err(leases::Forward(why)))) => Err(why),
-        Ok(Err(_)) => Err("the writer did not take it"),
-        Err(_) => Err("the artifact job panicked"),
+        Ok(Ok(leases::Answer { status, body })) => Ok((status, body.dumps())),
+        Ok(Err(e)) => match leases::forwarded(&e) {
+            Some(why) => {
+                say(&format!("a {what} op forwards: {why}"));
+                Err("the write job forwarded")
+            }
+            None => Err("the writer did not take it"),
+        },
+        Err(_) => {
+            say(&format!("the {what} job panicked"));
+            Err("the write job panicked")
+        }
     }
 }
 
@@ -436,18 +448,7 @@ async fn turn_answer(
         })
     })
     .await;
-    match ran {
-        Ok(Ok(leases::Answer { status, body })) => Ok((status, body.dumps())),
-        // Rolled back: nothing of the job is written, so Python answers it whole.
-        Ok(Err(e)) => match turns::forwarded(&e) {
-            Some(why) => {
-                say(&format!("a Turn op forwards: {why}"));
-                Err("the Turn job forwarded")
-            }
-            None => Err("the writer did not take it"),
-        },
-        Err(_) => Err("the Turn job panicked"),
-    }
+    job_answered(ran, "Turn")
 }
 
 /// `_new_id(prefix)`: the prefix, `-` and 12 hex digits, from the process's OS-seeded hasher keys.

@@ -106,9 +106,10 @@ The order that follows from this: `read_artifact` and `return_artifact` (no Turn
 - *`pursuit_permitted`:* walked up the request's line by `caused_by` in the job: the owner's word
   on each level (their own continuations, follow-ups attached whose request is theirs), never an
   agent's. `owner_decided` is nothing for a finding the job just made: no earlier act can name it.
-- **A forward after a write rolls the job back** (`turns::job` returns it as the job's error).
-  `artifacts::answer` returns a forward as `Ok`, which commits; it is safe only because every
-  artifact forward is found before the first append. Any op ported later must use `job`'s shape.
+- **Every door write job rolls back on a forward** (`leases::rolled_back`, ending the lease,
+  artifact and Turn jobs): a forward is the job's error, wherever it was found, so nothing of it
+  is committed. `tests/leases.rs::a_forward_found_after_a_write_commits_nothing` injects one after
+  an append.
 
 **Remaining, in order:** `respond` (52: `ORGANISES`, so admission must read `authority_in_force`
 in the job, not the mirror's operations; `replies_to` and `addressed_to`; `prose_decisions`'
