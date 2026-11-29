@@ -620,9 +620,7 @@ fn compact_brief_with_a_durable_open_run_keeps_the_live_overlay_seam() {
         participant: Some(participant.to_owned()),
     };
     assert_eq!(
-        object_worker_reads::read_kept(
-            "brief", &args, &record, &window, &identity, &registry,
-        ),
+        object_worker_reads::read_kept("brief", &args, &record, &window, &identity, &registry,),
         Read::NotOwned,
         "live observation decides the run's CurrentWork group and ordering",
     );
