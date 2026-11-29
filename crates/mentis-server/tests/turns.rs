@@ -1139,7 +1139,8 @@ fn review_reconciliation_cost_is_independent_of_tenfold_unrelated_history() {
     };
     let (before, small) = run(&small_root);
     assert_eq!(before["status"], 200, "{before}");
-    let review_rows: Vec<&String> = rows(&small_root)["operational"]
+    let written = rows(&small_root);
+    let review_rows: Vec<&String> = written["operational"]
         .iter()
         .filter(|row| {
             row.contains("\"review-verdict\"")
