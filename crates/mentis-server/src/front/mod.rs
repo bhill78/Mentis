@@ -19,9 +19,10 @@ pub mod head;
 pub mod held;
 pub mod lanes;
 pub mod latency;
+mod oidc;
 pub mod owner;
 mod owner_http;
-mod oidc;
+pub mod perspective;
 mod probe;
 mod session_door;
 pub mod snapshot;
@@ -376,7 +377,9 @@ impl Running {
         log.abort();
         mirroring.abort();
         if let Err(error) = due.await {
-            say(&format!("the scheduled Magnet keeper ended unexpectedly: {error}"));
+            say(&format!(
+                "the scheduled Magnet keeper ended unexpectedly: {error}"
+            ));
         }
         for line in shared.latency.lines_if_changed() {
             say(&line);
@@ -416,9 +419,7 @@ fn spawn_magnet_due(shared: Arc<Shared>) -> tokio::task::JoinHandle<()> {
                             pass_cancelled.clone(),
                         )
                     },
-                    |due| {
-                        activate::scheduled_activate(&pass_shared, due, pass_cancelled.clone())
-                    },
+                    |due| activate::scheduled_activate(&pass_shared, due, pass_cancelled.clone()),
                 )
             });
             let mut ending = false;

@@ -465,12 +465,32 @@ mod tests {
                 capability: "record-only-post"
             }
         );
-        for (path, handler) in [
-            ("/api/sources/plan", "source-plan"),
-            ("/api/sources/bind", "source-bind"),
-            ("/api/sources/unbind", "source-unbind"),
+        for (method, path, handler) in [
+            ("POST", "/api/sources/plan", "source-plan"),
+            ("POST", "/api/sources/bind", "source-bind"),
+            ("POST", "/api/sources/unbind", "source-unbind"),
+            (
+                "GET",
+                "/fluid/api/magnets/ent-m/perspectives/ent-p/history",
+                "magnet-perspective-history",
+            ),
+            (
+                "POST",
+                "/fluid/api/magnets/ent-m/perspectives",
+                "magnet-perspective-create",
+            ),
+            (
+                "POST",
+                "/fluid/api/magnets/ent-m/perspectives/selected",
+                "magnet-perspective-selected",
+            ),
+            (
+                "POST",
+                "/fluid/api/magnets/ent-m/perspectives/ent-p/rename",
+                "magnet-perspective-write",
+            ),
         ] {
-            assert_eq!(t.decide("POST", path), Decision::Rust { handler }, "{path}");
+            assert_eq!(t.decide(method, path), Decision::Rust { handler }, "{path}");
         }
         assert_eq!(t.decide("GET", "/"), Decision::Rust { handler: "static" });
     }
