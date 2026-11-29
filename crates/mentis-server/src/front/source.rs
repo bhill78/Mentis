@@ -29,6 +29,13 @@ pub enum Ended {
 }
 
 enum Asked {
+    Bind {
+        collection: String,
+        root: std::path::PathBuf,
+    },
+    Unbind {
+        collection: String,
+    },
     NewPlan {
         name: String,
         root: std::path::PathBuf,
@@ -373,6 +380,26 @@ fn asked(path: &str, body: &[u8]) -> Asked {
         .and_then(Json::as_str)
         .filter(|value| !value.is_empty())
         .map(str::to_owned);
+    if path == "/api/sources/bind"
+        && only(&fields, &["collection", "root", "remote"])
+        && fields.get("remote").is_none_or(Json::is_null)
+        && let Some(collection) = collection.clone()
+        && let Some(root) = fields
+            .get("root")
+            .and_then(Json::as_str)
+            .filter(|value| !value.is_empty())
+    {
+        return Asked::Bind {
+            collection,
+            root: root.into(),
+        };
+    }
+    if path == "/api/sources/unbind"
+        && only(&fields, &["collection"])
+        && let Some(collection) = collection.clone()
+    {
+        return Asked::Unbind { collection };
+    }
     if path == "/api/sources/plan"
         && only(&fields, &["draft", "wait"])
         && fields
@@ -721,6 +748,32 @@ pub async fn post(
     let asked = asked(path, &buffer[..length]);
     let corpus = shared.context.record.corpus_id().to_owned();
     match &asked {
+        Asked::Bind { collection, .. } => {
+            if !collection_connector(shared, collection)
+                .as_deref()
+                .is_some_and(|value| matches!(value, "filesystem" | "git" | "sqlite"))
+            {
+                return handoff(shared, Some(collection), client_closes);
+            }
+        }
+        Asked::Unbind { collection } => {
+            let connector = collection_connector(shared, collection);
+            let remote = crate::source_bindings::binding(
+                shared.mirror.brain(),
+                shared.context.record.corpus_id(),
+                collection,
+            )
+            .ok()
+            .flatten()
+            .is_some_and(|value| value.get("remote").is_some_and(|value| !value.is_null()));
+            if remote
+                || !connector
+                    .as_deref()
+                    .is_some_and(|value| matches!(value, "filesystem" | "git" | "sqlite"))
+            {
+                return handoff(shared, Some(collection), client_closes);
+            }
+        }
         Asked::Unsupported(collection) => {
             return handoff(shared, collection.as_deref(), client_closes);
         }
@@ -802,6 +855,71 @@ pub async fn post(
     buffer.drain(..length);
     *still_unread = false;
     match asked {
+        Asked::Bind { collection, root } => {
+            let connector = collection_connector(shared, &collection)
+                .expect("an owned Source binding has a declared connector");
+            let kind = if connector == "sqlite" {
+                crate::source_bindings::Kind::File
+            } else {
+                crate::source_bindings::Kind::Folder
+            };
+            if connector == "git" {
+                let checked = match crate::source_bindings::checked_folder(
+                    shared.mirror.brain(),
+                    &root,
+                ) {
+                    Ok(root) => root,
+                    Err(detail) => return Ended::Answered(refusal(&detail, client_closes)),
+                };
+                let Some(root) = checked.to_str() else {
+                    return Ended::Answered(refusal(
+                        "the repository path is not Unicode",
+                        client_closes,
+                    ));
+                };
+                match crate::capability_host::source_git_check(root) {
+                    crate::capability_host::Answer::Available(value)
+                        if value.get("outcome").and_then(Json::as_str) == Some("checked") => {}
+                    crate::capability_host::Answer::Available(value) => {
+                        return Ended::Answered(refusal(
+                            value
+                                .get("why")
+                                .and_then(Json::as_str)
+                                .unwrap_or("the Git repository was refused"),
+                            client_closes,
+                        ));
+                    }
+                    crate::capability_host::Answer::Unavailable(detail) => {
+                        return Ended::Answered(refusal(
+                            &format!("the optional git capability is unavailable: {detail}"),
+                            client_closes,
+                        ));
+                    }
+                }
+            }
+            match crate::source_bindings::bind(
+                shared.mirror.brain(),
+                shared.context.record.corpus_id(),
+                &collection,
+                &connector,
+                &root,
+                kind,
+                Some("unattributed-local-request"),
+                None,
+            ) {
+                Ok(value) => answer(value, client_closes),
+                Err(detail) => Ended::Answered(refusal(&detail, client_closes)),
+            }
+        }
+        Asked::Unbind { collection } => match crate::source_bindings::unbind(
+            shared.mirror.brain(),
+            shared.context.record.corpus_id(),
+            &collection,
+            Some("unattributed-local-request"),
+        ) {
+            Ok(value) => answer(value, client_closes),
+            Err(detail) => Ended::Answered(refusal(&detail, client_closes)),
+        },
         Asked::NewPlan {
             name,
             root,

@@ -124,6 +124,20 @@ fn parse(bytes: &[u8], capability: &str) -> Answer {
                 Answer::Available(value)
             }
         }
+        Some("available") if capability == "source-git-check" => {
+            match object.get("outcome").and_then(Json::as_str) {
+                Some("refused") if object.get("why").and_then(Json::as_str).is_some() => {
+                    Answer::Available(value)
+                }
+                Some("checked")
+                    if object.get("root").and_then(Json::as_str).is_some()
+                        && object.get("requirements").is_some_and(Json::is_object) =>
+                {
+                    Answer::Available(value)
+                }
+                _ => unavailable("the optional Git check answer is malformed"),
+            }
+        }
         Some("unavailable") => unavailable(
             object
                 .get("why")
@@ -235,6 +249,17 @@ pub(crate) fn source_local_survey_with(
         "partial_confirmed": partial_confirmed,
     });
     call_with(words, request, "source-local-survey")
+}
+
+pub fn source_git_check(root: &str) -> Answer {
+    let request = serde_json::json!({
+        "version": 1, "capability": "source-git-check", "root": root,
+    });
+    let words = match command() {
+        Ok(words) => words,
+        Err(why) => return unavailable(why),
+    };
+    call_with(&words, request, "source-git-check")
 }
 
 pub(crate) fn source_web_survey_with(words: &[String], connector: &str, scope: &Json) -> Answer {

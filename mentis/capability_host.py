@@ -218,6 +218,36 @@ def _source_local_survey(request) -> dict:
         requirements=requirements)
 
 
+def _source_git_check(request) -> dict:
+    capability = "source-git-check"
+    if set(request) != {"version", "capability", "root"} \
+            or not isinstance(request.get("root"), str) \
+            or not pathlib.Path(request["root"]).is_absolute():
+        return _answer(capability=capability, state="protocol-error",
+                       why="source-git-check takes one absolute root")
+    try:
+        from mentis.sources import git
+        git._gate(str(pathlib.Path(request["root"]).resolve()))
+    except (ImportError, OSError) as exc:
+        return _unavailable(capability, f"{type(exc).__name__}: {exc}")
+    except Exception as exc:
+        from mentis.sources import Refused
+        if isinstance(exc, Refused):
+            return _answer(capability=capability, state="available",
+                           outcome="refused", why=str(exc)[:4000])
+        return _unavailable(capability, f"{type(exc).__name__}: {str(exc)[:1000]}")
+    return _answer(
+        capability=capability, state="available", outcome="checked",
+        root=str(pathlib.Path(request["root"]).resolve()),
+        requirements={
+            "runtime": "Python 3.12 optional capability host",
+            "installation": "install the matching optional Mentis capability-host package and Git",
+            "dependencies": {"python": ">=3.12", "mentis": "same release", "git": ">=2"},
+            "licenses": {"python": "PSF-2.0", "git": "GPL-2.0-only",
+                         "mentis": "same terms as the installed Mentis release"},
+        })
+
+
 def run(request) -> dict:
     """Answer one decoded request.  Every caller error is a protocol error;
     absence or mismatch of the optional library is clean unavailability."""
@@ -229,6 +259,8 @@ def run(request) -> dict:
         return _source_web_survey(request)
     if capability == "source-local-survey":
         return _source_local_survey(request)
+    if capability == "source-git-check":
+        return _source_git_check(request)
     if capability != "pdf-text":
         return _unavailable(capability, "this optional host does not provide that capability")
     if set(request) != {"version", "capability", "data_base64"}:

@@ -91,6 +91,9 @@ def test_local_git_survey_is_brainless_and_returns_exact_custody(tmp_path):
     note = next(o for o in got["survey"]["observations"] if o["object"] == "note.txt")
     assert base64.b64decode(note["data_base64"], validate=True) == b"from git\n"
     assert got["requirements"]["dependencies"]["git"]
+    checked = host.run({"version": 1, "capability": "source-git-check",
+                        "root": str(repo)})
+    assert checked["state"] == "available" and checked["outcome"] == "checked"
 
 
 def test_local_sqlite_survey_captures_rows_without_a_brain(tmp_path):

@@ -1041,6 +1041,34 @@ async fn existing_folder_plan_and_sweep_stay_native_through_the_public_routes() 
     drop(scope);
     drop(reader);
 
+    let unbound = http(
+        address,
+        "POST",
+        "/api/sources/unbind",
+        &serde_json::json!({"collection": new_collection}).to_string(),
+    )
+    .await;
+    assert_eq!(unbound["unbound"], true, "{unbound}");
+    let rebound = http(
+        address,
+        "POST",
+        "/api/sources/bind",
+        &serde_json::json!({"collection": new_collection, "root": new_folder}).to_string(),
+    )
+    .await;
+    assert!(rebound["binding"].as_str().unwrap().starts_with("bnd-"));
+    let reader = Brain::open(&root).unwrap();
+    assert_eq!(
+        source_bindings::binding(&root, reader.corpus_id(), new_collection)
+            .unwrap()
+            .unwrap()["root"],
+        std::fs::canonicalize(&new_folder)
+            .unwrap()
+            .to_string_lossy()
+            .as_ref()
+    );
+    drop(reader);
+
     let unsupported = serde_json::json!({
         "collection": collection, "within": "docs"
     })
