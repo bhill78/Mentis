@@ -26,6 +26,7 @@ use super::head::{self, Head, HeadEnd, Line, Reads, Refusal, python_reads};
 use super::lanes::Lane;
 use super::latency::unnamed_route;
 use super::owner;
+use super::owner_http;
 use super::probe;
 use super::source;
 use super::{Shared, say, secrets_match};
@@ -350,6 +351,31 @@ async fn request(
             answers::refused_host(host, true)
         };
         return (give(client, answer).await, "refused".into());
+    }
+
+    // Owner login and first-run setup belong to the Rust process, not to the Brain route table.
+    // They stay available in both compatibility and Python-free releases.
+    if owner_http::owns(&method, &path) {
+        if head.expects_continue() {
+            let _ = client.write_all(CONTINUE).await;
+        }
+        return match owner_http::answer(
+            client,
+            &head,
+            &method,
+            &path,
+            buffer,
+            still_unread,
+            shared,
+            client_closes,
+        )
+        .await
+        {
+            owner_http::Ended::Answered(answer) => {
+                (give(client, answer).await, "owner-auth:answered".into())
+            }
+            owner_http::Ended::ClientGone => (Next::End, "owner-auth:client gone".into()),
+        };
     }
 
     // The table decides on the path as sent, and a target Python would have to read for itself

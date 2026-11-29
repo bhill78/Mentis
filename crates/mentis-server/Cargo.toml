@@ -34,9 +34,11 @@ write-door-probe = []
 
 [dependencies]
 mentis-extract = { workspace = true }
+mentis-install = { workspace = true }
 mentis-mcp = { workspace = true }
 mentis-ops = { workspace = true }
 mentis-record = { workspace = true }
+getrandom = { workspace = true }
 serde = { workspace = true, features = ["rc"] }
 serde_json = { workspace = true, features = ["raw_value"] }
 sha2 = { workspace = true }

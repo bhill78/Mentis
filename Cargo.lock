@@ -304,8 +304,10 @@ dependencies = [
 name = "mentis-server"
 version = "0.1.0"
 dependencies = [
+ "getrandom",
  "libc",
  "mentis-extract",
+ "mentis-install",
  "mentis-mcp",
  "mentis-ops",
  "mentis-record",

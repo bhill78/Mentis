@@ -138,6 +138,27 @@ async fn ask(address: SocketAddr, path: &str, extra: &str) -> String {
     String::from_utf8_lossy(&got).into_owned()
 }
 
+async fn post(address: SocketAddr, path: &str, body: &str, extra: &str) -> String {
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    let request = format!(
+        "POST {path} HTTP/1.1\r\nHost: mentis.example.ts.net\r\nX-Mentis-Client: 1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut got = Vec::new();
+    let _ = stream.read_to_end(&mut got).await;
+    String::from_utf8_lossy(&got).into_owned()
+}
+
+fn cookie(answer: &str) -> String {
+    answer
+        .lines()
+        .find_map(|line| line.strip_prefix("Set-Cookie: "))
+        .and_then(|line| line.split(';').next())
+        .unwrap_or_else(|| panic!("no cookie in {answer}"))
+        .to_owned()
+}
+
 fn status(answer: &str) -> &str {
     answer.lines().next().unwrap_or("")
 }
@@ -265,4 +286,109 @@ async fn a_loopback_front_does_not_gate_reads() {
     let _ = stream.read_to_end(&mut got).await;
     assert_eq!(got, OK);
     assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn first_run_login_session_and_logout_are_entirely_rust_owned() {
+    let (python, seen) = stand_in().await;
+    let dir = scratch("rust-owner-http", "{}");
+    std::fs::remove_file(dir.join("brain.owner-auth.json")).unwrap();
+    let front = up(config(&dir, python, Some(ORIGIN))).await.unwrap();
+
+    let setup_code = std::fs::read_to_string(dir.join("brain.owner-auth.json.setup")).unwrap();
+    let setup = post(
+        front,
+        "/api/owner/setup",
+        &serde_json::json!({
+            "setup_code": setup_code.trim(),
+            "passphrase": "a sufficiently long owner passphrase"
+        })
+        .to_string(),
+        "",
+    )
+    .await;
+    assert!(status(&setup).contains("200"), "{setup}");
+    assert!(setup.contains("; Secure"), "HTTPS setup cookie: {setup}");
+    let first = cookie(&setup);
+    assert!(!dir.join("brain.owner-auth.json.setup").exists());
+
+    let session = ask(front, "/api/owner/session", &format!("Cookie: {first}\r\n")).await;
+    assert!(session.contains(r#""authenticated":true"#), "{session}");
+    assert!(session.contains(r#""provider":"local""#), "{session}");
+
+    let logout = post(
+        front,
+        "/api/owner/logout",
+        "{}",
+        &format!("Cookie: {first}\r\n"),
+    )
+    .await;
+    assert!(logout.contains(r#""ended":true"#), "{logout}");
+    let ended = ask(front, "/api/owner/session", &format!("Cookie: {first}\r\n")).await;
+    assert!(ended.contains(r#""authenticated":false"#), "{ended}");
+
+    let refused = post(
+        front,
+        "/api/owner/login",
+        r#"{"passphrase":"not the passphrase"}"#,
+        "",
+    )
+    .await;
+    assert!(status(&refused).contains("401"), "{refused}");
+    assert!(refused.contains("OwnerAuthFailed"), "{refused}");
+
+    let recovery = "abcd-efgh-jkmn-pqrs";
+    let mut hash = Sha256::new();
+    hash.update(b"mentis-recovery\0abcdefghjkmnpqrs");
+    let digest = hex(hash.finalize().as_slice());
+    let credential_path = dir.join("brain.owner-auth.json");
+    let mut credential: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&credential_path).unwrap()).unwrap();
+    credential["mfa"] = serde_json::json!({
+        "totp": {"secret": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "algorithm": "SHA1",
+                 "digits": 6, "period": 30, "enrolled": 1},
+        "recovery": [digest]
+    });
+    std::fs::write(
+        &credential_path,
+        serde_json::to_vec_pretty(&credential).unwrap(),
+    )
+    .unwrap();
+    let needs_code = post(
+        front,
+        "/api/owner/login",
+        r#"{"passphrase":"a sufficiently long owner passphrase"}"#,
+        "",
+    )
+    .await;
+    assert!(
+        needs_code.contains("OwnerSecondFactorRequired"),
+        "{needs_code}"
+    );
+
+    let login = post(
+        front,
+        "/api/owner/login",
+        &serde_json::json!({
+            "passphrase": "a sufficiently long owner passphrase",
+            "code": recovery
+        })
+        .to_string(),
+        "",
+    )
+    .await;
+    assert!(status(&login).contains("200"), "{login}");
+    let logged_in = cookie(&login);
+    let session = ask(
+        front,
+        "/api/owner/session",
+        &format!("Cookie: {logged_in}\r\n"),
+    )
+    .await;
+    assert!(session.contains(r#""authenticated":true"#), "{session}");
+
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "owner auth never reached Python"
+    );
 }

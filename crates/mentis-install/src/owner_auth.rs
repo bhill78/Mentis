@@ -27,6 +27,7 @@ pub const MOST_SESSIONS: usize = 64;
 
 const DEVICE_KINDS: &[&str] = &["cookie", "bearer"];
 const KEPT: &[&str] = &["scheduled", "bindings", "mfa", "node_pairing"];
+pub const COOKIE_PREFIX: &str = "mentis_owner_";
 
 #[derive(Clone, Debug)]
 pub struct Credential {
@@ -44,6 +45,126 @@ impl Credential {
 
     pub fn configured(&self) -> bool {
         self.read().is_ok()
+    }
+
+    pub fn trusted_local(&self) -> bool {
+        self.read().is_ok_and(|document| {
+            document.get("mode").and_then(Value::as_str) == Some("trusted-local")
+                && !document.get("passphrase").is_some_and(Value::is_object)
+        })
+    }
+
+    pub fn install_id(&self) -> Option<String> {
+        self.read()
+            .ok()?
+            .get("install")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    }
+
+    pub fn cookie_name(&self) -> String {
+        format!(
+            "{COOKIE_PREFIX}{}",
+            self.install_id().as_deref().unwrap_or("none")
+        )
+    }
+
+    pub fn mfa_state(&self) -> Value {
+        let document = self.read().ok();
+        let mfa = document.as_ref().and_then(enrolled_mfa);
+        json!({
+            "available": document.is_some() && !self.trusted_local(),
+            "enabled": mfa.is_some(),
+            "enrolled": mfa.and_then(|value| value["totp"].get("enrolled")).cloned(),
+            "recovery_left": mfa.and_then(|value| value.get("recovery"))
+                .and_then(Value::as_array).map_or(0, Vec::len),
+        })
+    }
+
+    /// The live device session matching `token`, without exposing its digest.
+    pub fn session(&self, token: &str) -> Result<Option<Value>, Refused> {
+        if token.is_empty() || token.len() > 512 {
+            return Ok(None);
+        }
+        let want = digest(token);
+        let now = unix_seconds() as f64;
+        let document = self.read()?;
+        Ok(document
+            .get("sessions")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .find(|row| {
+                is_device(row)
+                    && row.get("expires").and_then(Value::as_f64).unwrap_or(0.0) > now
+                    && constant_time_eq(
+                        want.as_bytes(),
+                        row.get("sha256")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .as_bytes(),
+                    )
+            })
+            .cloned()
+            .map(|mut row| {
+                row.as_object_mut().map(|fields| fields.remove("sha256"));
+                row
+            }))
+    }
+
+    pub fn setup_path(&self) -> PathBuf {
+        self.path.with_file_name(format!(
+            "{}.setup",
+            self.path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("owner-auth.json")
+        ))
+    }
+
+    /// Make this process's first-run code. A restart replaces the old code; the file is user-only
+    /// on Unix and is removed after successful setup.
+    pub fn setup_code(&self) -> Result<Option<String>, Refused> {
+        if self.configured() {
+            return Ok(None);
+        }
+        let path = self.setup_path();
+        let code = random_hex::<18>()?;
+        let parent = path
+            .parent()
+            .ok_or_else(|| Refused("owner setup code has no parent".into()))?;
+        fs::create_dir_all(parent)
+            .map_err(|e| Refused(format!("cannot create {}: {e}", parent.display())))?;
+        let mut options = OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options
+            .open(&path)
+            .map_err(|e| Refused(format!("cannot write {}: {e}", path.display())))?;
+        writeln!(file, "{code}")
+            .and_then(|_| file.sync_all())
+            .map_err(|e| Refused(format!("cannot write {}: {e}", path.display())))?;
+        Ok(Some(code))
+    }
+
+    pub fn setup(&self, code: &str, passphrase: &str) -> Result<(), Refused> {
+        if self.configured() {
+            return Err(Refused(
+                "this installation already has its owner credential: log in".into(),
+            ));
+        }
+        let expected = fs::read_to_string(self.setup_path())
+            .map_err(|_| Refused("that setup code is not current".into()))?;
+        if !constant_time_eq(expected.trim().as_bytes(), code.trim().as_bytes()) {
+            return Err(Refused("that setup code is not current".into()));
+        }
+        self.set_passphrase(passphrase)?;
+        let _ = fs::remove_file(self.setup_path());
+        Ok(())
     }
 
     pub fn set_passphrase(&self, passphrase: &str) -> Result<(), Refused> {
@@ -250,6 +371,34 @@ impl Credential {
                 && row.get("expires").and_then(Value::as_f64).unwrap_or(0.0) > now;
         }
         Ok(admitted)
+    }
+
+    pub fn revoke(&self, token: &str) -> Result<bool, Refused> {
+        if token.is_empty() || token.len() > 512 {
+            return Ok(false);
+        }
+        let want = digest(token);
+        let mut document = self.read()?;
+        let rows = document
+            .get_mut("sessions")
+            .and_then(Value::as_array_mut)
+            .ok_or_else(|| Refused("owner credential sessions is not a list".into()))?;
+        let before = rows.len();
+        rows.retain(|row| {
+            !is_device(row)
+                || !constant_time_eq(
+                    want.as_bytes(),
+                    row.get("sha256")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .as_bytes(),
+                )
+        });
+        if rows.len() == before {
+            return Ok(false);
+        }
+        self.write(&document)?;
+        Ok(true)
     }
 
     fn read(&self) -> Result<Value, Refused> {

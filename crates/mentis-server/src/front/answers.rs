@@ -113,12 +113,38 @@ pub fn send(
     body_unread: bool,
     client_closes: bool,
 ) -> Written {
+    send_with_headers(
+        code,
+        content_type,
+        body,
+        body_unread,
+        client_closes,
+        &[],
+    )
+}
+
+/// `_send` plus response headers supplied by an owned route (cookies, CSP, or Location).
+pub fn send_with_headers(
+    code: u16,
+    content_type: &str,
+    body: &[u8],
+    body_unread: bool,
+    client_closes: bool,
+    headers: &[(&str, &str)],
+) -> Written {
     let closing = code >= 400 || body_unread;
     let mut head = status_block(code, phrase(code), closing);
     head.push_str(&format!(
-        "Content-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\n\r\n",
+        "Content-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\n",
         body.len()
     ));
+    for (name, value) in headers {
+        head.push_str(name);
+        head.push_str(": ");
+        head.push_str(value);
+        head.push_str("\r\n");
+    }
+    head.push_str("\r\n");
     let mut bytes = head.into_bytes();
     bytes.extend_from_slice(body);
     Written {

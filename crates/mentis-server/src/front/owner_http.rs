@@ -1,0 +1,378 @@
+//! Browser owner authentication answered by the Rust core.
+//!
+//! These routes are process concerns, not Brain routes, and therefore precede the compatibility
+//! route table. They use the same credential implementation as the packaged `mentis owner` CLI.
+
+use mentis_install::owner_auth::{Credential, MIN_PASSPHRASE, SESSION_TTL_S};
+use serde_json::{Value, json};
+use tokio::net::TcpStream;
+
+use super::Shared;
+use super::answers::{self, Written};
+use super::checks;
+use super::door::read_body;
+use super::head::Head;
+
+const LOGIN_PAGE: &str = "/owner/login";
+const SETUP_PAGE: &str = "/owner/setup";
+const SESSION: &str = "/api/owner/session";
+const LOGIN: &str = "/api/owner/login";
+const LOGOUT: &str = "/api/owner/logout";
+const SETUP: &str = "/api/owner/setup";
+const BODY_MOST: u64 = 64 * 1024;
+
+pub enum Ended {
+    Answered(Written),
+    ClientGone,
+}
+
+pub fn owns(method: &str, path: &str) -> bool {
+    matches!(
+        (method, path),
+        ("GET", LOGIN_PAGE | SETUP_PAGE | SESSION) | ("POST", LOGIN | LOGOUT | SETUP)
+    )
+}
+
+fn token<'a>(head: &'a Head, credential: &Credential) -> Option<&'a str> {
+    if let Some(auth) = head.get("Authorization")
+        && auth.len() >= 7
+        && auth.is_char_boundary(7)
+        && auth[..7].eq_ignore_ascii_case("bearer ")
+    {
+        return Some(auth[7..].trim()).filter(|value| !value.is_empty());
+    }
+    let name = credential.cookie_name();
+    head.headers
+        .iter()
+        .filter(|header| header.name.eq_ignore_ascii_case("Cookie"))
+        .flat_map(|header| header.value.split(';'))
+        .find_map(|part| {
+            let (key, value) = part.trim().split_once('=')?;
+            (key == name && !value.is_empty()).then(|| value.trim().trim_matches('"'))
+        })
+}
+
+fn session_cookie(name: &str, token: &str, secure: bool) -> String {
+    format!(
+        "{name}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_TTL_S}{}",
+        if secure { "; Secure" } else { "" }
+    )
+}
+
+fn clear_cookie(name: &str, secure: bool) -> String {
+    format!(
+        "{name}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0{}",
+        if secure { "; Secure" } else { "" }
+    )
+}
+
+fn json_answer(code: u16, value: Value, client_closes: bool) -> Written {
+    answers::send_json(code, &value.to_string(), false, client_closes)
+}
+
+fn json_with_cookie(code: u16, value: Value, cookie: &str, client_closes: bool) -> Written {
+    let body = value.to_string();
+    answers::send_with_headers(
+        code,
+        "application/json",
+        body.as_bytes(),
+        false,
+        client_closes,
+        &[("Set-Cookie", cookie)],
+    )
+}
+
+fn refused(error: impl Into<String>, kind: &str, code: u16, client_closes: bool) -> Written {
+    json_answer(
+        code,
+        json!({"error": error.into(), "kind": kind}),
+        client_closes,
+    )
+}
+
+fn nonce() -> String {
+    let mut bytes = [0u8; 16];
+    if getrandom::fill(&mut bytes).is_err() {
+        return format!("mentis-{}", std::process::id());
+    }
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn page(title: &str, form: &str, script: &str, client_closes: bool) -> Written {
+    let nonce = nonce();
+    let body = format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"referrer\" content=\"no-referrer\"><title>{title}</title><style>:root{{color-scheme:light dark;font-family:system-ui,sans-serif}}body{{margin:0;min-height:100vh;display:grid;place-items:center}}main,form{{width:min(24rem,calc(100vw - 2rem));display:grid;gap:.75rem}}h1,p{{margin:0}}input,button{{font:inherit;padding:.55rem .7rem}}</style></head><body>{form}<script nonce=\"{nonce}\">{script}</script></body></html>"
+    );
+    let csp = format!(
+        "default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-{nonce}'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+    );
+    answers::send_with_headers(
+        200,
+        "text/html; charset=utf-8",
+        body.as_bytes(),
+        false,
+        client_closes,
+        &[
+            ("Content-Security-Policy", &csp),
+            ("X-Frame-Options", "DENY"),
+            ("X-Content-Type-Options", "nosniff"),
+            ("Referrer-Policy", "no-referrer"),
+        ],
+    )
+}
+
+fn login_page(configured: bool, mfa: bool, client_closes: bool) -> Written {
+    let note = if configured {
+        "Sign in to this Mentis installation."
+    } else {
+        "This installation is not set up yet. Use the setup link supplied by its installer."
+    };
+    let code = if mfa {
+        "<input id=\"c\" inputmode=\"numeric\" autocomplete=\"one-time-code\" placeholder=\"Authenticator or recovery code\" required>"
+    } else {
+        "<input id=\"c\" type=\"hidden\">"
+    };
+    let form = format!(
+        "<form id=\"f\"><h1>Sign in to Mentis</h1><p>{note}</p><input type=\"text\" autocomplete=\"username\" value=\"owner\" hidden><input id=\"p\" type=\"password\" autocomplete=\"current-password\" placeholder=\"Passphrase\" required>{code}<button>Sign in</button><p id=\"said\" role=\"status\"></p></form>"
+    );
+    page(
+        "Sign in to Mentis",
+        &form,
+        "const f=document.getElementById('f'),s=document.getElementById('said');f.addEventListener('submit',async e=>{e.preventDefault();s.textContent='Signing in…';const c=document.getElementById('c').value.trim();const r=await fetch('/api/owner/login',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-Mentis-Client':'1'},body:JSON.stringify({passphrase:document.getElementById('p').value,...(c?{code:c}:{})})});const j=await r.json().catch(()=>({}));if(r.ok){const q=new URLSearchParams(location.search).get('next');location.replace(q&&q.startsWith('/')&&!q.startsWith('//')&&!q.startsWith('/\\\\')?q:'/');return}s.textContent=j.error||('refused: '+r.status)});",
+        client_closes,
+    )
+}
+
+fn setup_page(configured: bool, client_closes: bool) -> Written {
+    if configured {
+        return page(
+            "Mentis is set up",
+            "<main><h1>Mentis is set up</h1><p>This installation already has its owner. <a href=\"/owner/login\">Log in</a>.</p></main>",
+            "",
+            client_closes,
+        );
+    }
+    let form = format!(
+        "<form id=\"f\"><h1>Welcome to Mentis</h1><p>Choose an owner passphrase (at least {MIN_PASSPHRASE} characters).</p><input id=\"s\" autocomplete=\"off\" placeholder=\"Setup code\" required><input type=\"text\" autocomplete=\"username\" value=\"owner\" hidden><input id=\"p\" type=\"password\" autocomplete=\"new-password\" minlength=\"{MIN_PASSPHRASE}\" placeholder=\"New passphrase\" required><input id=\"p2\" type=\"password\" autocomplete=\"new-password\" placeholder=\"The same again\" required><button>Set passphrase and sign in</button><p id=\"said\" role=\"status\"></p></form>"
+    );
+    page(
+        "Set up Mentis",
+        &form,
+        "const f=document.getElementById('f'),s=document.getElementById('said'),q=new URLSearchParams(location.search).get('code');if(q)document.getElementById('s').value=q;f.addEventListener('submit',async e=>{e.preventDefault();const a=document.getElementById('p').value,b=document.getElementById('p2').value;if(a!==b){s.textContent='The two passphrases differ.';return}const r=await fetch('/api/owner/setup',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-Mentis-Client':'1'},body:JSON.stringify({setup_code:document.getElementById('s').value.trim(),passphrase:a})});const j=await r.json().catch(()=>({}));if(r.ok){location.replace('/');return}s.textContent=j.error||('refused: '+r.status)});",
+        client_closes,
+    )
+}
+
+pub async fn answer(
+    client: &mut TcpStream,
+    head: &Head,
+    method: &str,
+    path: &str,
+    buffer: &mut Vec<u8>,
+    still_unread: &mut bool,
+    shared: &Shared,
+    client_closes: bool,
+) -> Ended {
+    if !checks::host_allowed(head.get("Host"), &shared.allowed_hosts) {
+        return Ended::Answered(answers::refused_host(head.get("Host"), *still_unread));
+    }
+
+    if method == "GET" {
+        let credential = shared
+            .owner_auth
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        return Ended::Answered(match path {
+            LOGIN_PAGE => login_page(
+                credential.configured(),
+                credential.mfa_state()["enabled"].as_bool().unwrap_or(false),
+                client_closes,
+            ),
+            SETUP_PAGE => setup_page(credential.configured(), client_closes),
+            SESSION => {
+                let presented = token(head, &credential);
+                let session = presented.and_then(|value| credential.session(value).ok().flatten());
+                let trusted = credential.trusted_local() && shared.owner.is_none();
+                json_answer(
+                    200,
+                    json!({
+                        "configured": credential.configured(),
+                        "authenticated": trusted || session.is_some(),
+                        "session": session,
+                        "exposed": shared.owner.is_some(),
+                        "mode": if trusted { Some("trusted-local") } else if credential.configured() { Some("authenticated") } else { None },
+                        "via": if trusted { Some("trusted-local") } else if presented.is_some() { Some("cookie-or-bearer") } else { None },
+                        "expires": session.as_ref().and_then(|row| row.get("expires")).cloned(),
+                        "login": LOGIN_PAGE,
+                    }),
+                    client_closes,
+                )
+            }
+            _ => unreachable!(),
+        });
+    }
+
+    if head.get(checks::CLIENT_HEADER) != Some("1") {
+        return Ended::Answered(answers::missing_client(*still_unread));
+    }
+    let content_type = head.get("Content-Type").unwrap_or("");
+    if !content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .eq_ignore_ascii_case("application/json")
+    {
+        return Ended::Answered(refused(
+            "a JSON route takes Content-Type: application/json",
+            "ValueError",
+            415,
+            client_closes,
+        ));
+    }
+    let length = head.content_length();
+    if length == 0 || length > BODY_MOST || !head.has_value("Content-Length") {
+        return Ended::Answered(refused(
+            "the JSON request body is missing or too large",
+            "ValueError",
+            400,
+            client_closes,
+        ));
+    }
+    if !read_body(client, buffer, length as usize).await {
+        return Ended::ClientGone;
+    }
+    let body = serde_json::from_slice::<Value>(&buffer[..length as usize]);
+    buffer.drain(..length as usize);
+    *still_unread = false;
+    let Ok(Value::Object(body)) = body else {
+        return Ended::Answered(refused(
+            "the request body is not a JSON object",
+            "ValueError",
+            400,
+            client_closes,
+        ));
+    };
+    let presented = {
+        let credential = shared
+            .owner_auth
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        token(head, &credential).map(str::to_owned)
+    };
+    let credential = shared.owner_auth.clone();
+    let path = path.to_owned();
+    let exposed = shared.owner.is_some();
+    let secure = shared.owner_cookie_secure;
+    let answer = tokio::task::spawn_blocking(move || {
+        let field = |name: &str| body.get(name).and_then(Value::as_str).unwrap_or("");
+        let credential = credential
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match path.as_str() {
+        LOGIN => {
+            if credential.trusted_local() && !exposed {
+                json_answer(
+                    200,
+                    json!({"ok": true, "mode": "trusted-local", "note": "this installation trusts its local owner: no login is needed"}),
+                    client_closes,
+                )
+            } else if !credential.configured() {
+                refused(
+                    "no owner passphrase is set for this installation: use its one-time setup link",
+                    "OwnerAuthNotConfigured",
+                    409,
+                    client_closes,
+                )
+            } else {
+                let kind = if body.get("token").and_then(Value::as_bool) == Some(true) {
+                    "bearer"
+                } else {
+                    "cookie"
+                };
+                match credential.login_with_code(
+                    field("passphrase"),
+                    body.get("code").and_then(Value::as_str),
+                    kind,
+                    field("label"),
+                ) {
+                    Ok(new) if kind == "bearer" => {
+                        json_answer(200, json!({"ok": true, "token": new}), client_closes)
+                    }
+                    Ok(new) => json_with_cookie(
+                        200,
+                        json!({"ok": true}),
+                        &session_cookie(
+                            &credential.cookie_name(),
+                            &new,
+                            secure,
+                        ),
+                        client_closes,
+                    ),
+                    Err(error) => {
+                        let second = error.0.contains("authenticator app");
+                        refused(
+                            error.0,
+                            if second {
+                                "OwnerSecondFactorRequired"
+                            } else {
+                                "OwnerAuthFailed"
+                            },
+                            401,
+                            client_closes,
+                        )
+                    }
+                }
+            }
+        }
+        LOGOUT => {
+            let ended = presented
+                .as_deref()
+                .is_some_and(|value| credential.revoke(value).unwrap_or(false));
+            json_with_cookie(
+                200,
+                json!({"ok": true, "ended": ended}),
+                &clear_cookie(&credential.cookie_name(), secure),
+                client_closes,
+            )
+        }
+        SETUP => match credential.setup(field("setup_code"), field("passphrase")) {
+            Ok(()) => match credential.issue("cookie", "first run") {
+                Ok(new) => json_with_cookie(
+                    200,
+                    json!({"ok": true}),
+                    &session_cookie(&credential.cookie_name(), &new, secure),
+                    client_closes,
+                ),
+                Err(error) => refused(error.0, "OwnerAuthFailed", 500, client_closes),
+            },
+            Err(error) => {
+                let configured = credential.configured();
+                let value = error.0.starts_with("a passphrase is at least");
+                refused(
+                    error.0,
+                    if configured {
+                        "OwnerAuthConfigured"
+                    } else if value {
+                        "ValueError"
+                    } else {
+                        "OwnerAuthFailed"
+                    },
+                    if configured { 409 } else if value { 400 } else { 401 },
+                    client_closes,
+                )
+            }
+        },
+        _ => unreachable!(),
+    }
+    })
+    .await;
+    Ended::Answered(answer.unwrap_or_else(|_| {
+        refused(
+            "the owner-authentication task did not complete",
+            "OwnerAuthFailed",
+            500,
+            client_closes,
+        )
+    }))
+}
