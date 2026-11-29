@@ -101,11 +101,70 @@ pub struct PreparedLifecycle {
     pub prompt: PromptSpec,
 }
 
+pub enum DispatchOutcome {
+    Performed(super::coordinator::CoordinatedOutcome),
+    Held {
+        hold: mentis_record::write::Appended,
+        expired: Option<super::drain::DrainSnapshot>,
+    },
+}
+
 impl PreparedLifecycle {
+    /// Admit this exact start against native drain state. A held start never opens MARS: its
+    /// record-authoritative check is consumed by the atomic durable hold and its prepared grant is
+    /// dropped inert. An accepted start keeps the admission guard through durable completion.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn dispatch(
+        self,
+        mars: &Mars,
+        control: &super::control::Control,
+        drain: &super::drain::Drain,
+        child_of: &[String],
+        resumed: bool,
+        cancellation: Cancellation,
+        end: super::coordinator::EndBuilder,
+    ) -> Result<DispatchOutcome, String> {
+        let expectation = self.start.record.caused_by.clone();
+        match drain.admit(expectation, child_of, resumed) {
+            super::drain::Admission::Accepted(admission) => Ok(DispatchOutcome::Performed(
+                self.perform(mars, control, admission, cancellation, end)
+                    .await,
+            )),
+            super::drain::Admission::Held { drain, expired } => {
+                let record = hold_record(&self.start.record, &drain)?;
+                let DurableStart {
+                    writer,
+                    check,
+                    on_refusal,
+                    ..
+                } = self.start;
+                let held = super::holds::DurableHold {
+                    writer,
+                    drain,
+                    record,
+                    check,
+                }
+                .commit();
+                let hold = match held {
+                    Ok(hold) => hold,
+                    Err(error) => {
+                        if let Some(audit) = on_refusal
+                            && let Err(audit_error) = audit(&error)
+                        {
+                            return Err(format!("{error}; {audit_error}"));
+                        }
+                        return Err(error);
+                    }
+                };
+                Ok(DispatchOutcome::Held { hold, expired })
+            }
+        }
+    }
+
     /// Open the exact selected node generation and hand the ready session to the durable
     /// coordinator. Cancellation is registered before the first-send gate. A failure while opening
     /// or registering is a durable before-start failure on the carried request.
-    pub async fn perform(
+    async fn perform(
         self,
         mars: &Mars,
         control: &super::control::Control,
@@ -146,6 +205,69 @@ impl PreparedLifecycle {
             }
         }
     }
+}
+
+fn hold_record(
+    start: &ActRecord,
+    drain: &super::drain::DrainSnapshot,
+) -> Result<ActRecord, String> {
+    let request = start
+        .caused_by
+        .as_deref()
+        .filter(|request| !request.is_empty())
+        .ok_or("a held native dispatch needs its request")?;
+    let phase = match drain.phase {
+        super::drain::Phase::Draining => "draining",
+        super::drain::Phase::Stopping => "stopping",
+    };
+    Ok(ActRecord {
+        id: fresh_operation_id(),
+        at: now(),
+        actor: "mentis".into(),
+        act: super::holds::HELD.into(),
+        conversation: start.conversation.clone(),
+        turn: start.turn.clone(),
+        caused_by: Some(request.into()),
+        about: Some(Py::List(vec![Py::str(request)])),
+        because: Some(format!(
+            "held while the server is {phase}: {}",
+            drain.reason
+        )),
+        detail: Some(pyjson::dict([
+            ("stage", Py::str("server-draining")),
+            ("participant", Py::str(&start.actor)),
+            (
+                "drain",
+                pyjson::dict([
+                    ("since", Py::Float(drain.since)),
+                    ("by", Py::str(&drain.by)),
+                    ("reason", Py::str(&drain.reason)),
+                    ("phase", Py::str(phase)),
+                ]),
+            ),
+            ("dispatch", held_dispatch(start)),
+        ])),
+        ..ActRecord::default()
+    })
+}
+
+fn held_dispatch(start: &ActRecord) -> Py {
+    let detail = start.detail.as_ref();
+    pyjson::dict([
+        ("expectation", Py::opt_str(start.caused_by.as_deref())),
+        ("participant", Py::str(&start.actor)),
+        ("conversation", Py::opt_str(start.conversation.as_deref())),
+        ("turn", Py::opt_str(start.turn.as_deref())),
+        ("runtime", Py::opt_str(start.runtime.as_deref())),
+        (
+            "workspace",
+            detail
+                .and_then(|detail| detail.get("workspace"))
+                .cloned()
+                .unwrap_or(Py::None),
+        ),
+        ("requested", requested(start)),
+    ])
 }
 
 fn before_start_outcome(
@@ -687,6 +809,37 @@ mod tests {
                 ("effort", Py::None),
                 ("requires", Py::List(vec![Py::str("call_mentis_tools")])),
             ])
+        );
+    }
+
+    #[test]
+    fn a_drain_hold_retains_the_exact_start_without_its_capability() {
+        let grants = NativeGrants::default();
+        let prepared = compose(&[offer()], &grants, request(std::env::temp_dir())).unwrap();
+        let drain = super::super::drain::DrainSnapshot {
+            id: "drain-native".into(),
+            since: 1_796_300_300.0,
+            by: "ent-owner".into(),
+            reason: "deployment".into(),
+            phase: super::super::drain::Phase::Stopping,
+            expires_at: 1_796_300_900.0,
+            lasts: Duration::from_secs(600),
+            extended: 0,
+            held_starts: 1,
+            children_admitted: 0,
+        };
+        let hold = hold_record(&prepared.start, &drain).unwrap();
+        assert_eq!(hold.act, super::super::holds::HELD);
+        assert_eq!(hold.caused_by, prepared.start.caused_by);
+        let dispatch = hold.detail.unwrap().get("dispatch").cloned().unwrap();
+        assert_eq!(dispatch.get("runtime").and_then(Py::as_str), Some("claude"));
+        assert_eq!(
+            dispatch.get("expectation").and_then(Py::as_str),
+            Some("opr-request")
+        );
+        assert!(
+            !dispatch.dumps().contains("capability"),
+            "an inert durable hold never stores its dropped door secret"
         );
     }
 }
