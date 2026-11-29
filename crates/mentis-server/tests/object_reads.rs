@@ -605,6 +605,60 @@ fn compact_brief_projects_ordinary_pending_and_met_work() {
 }
 
 #[test]
+fn compact_brief_ordinary_work_is_independent_of_tenfold_unrelated_history() {
+    let brain = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "brief-work-cost");
+    on_brain("change", &brain);
+    let made: Value = serde_json::from_str(&side(&["brief-work", brain.to_str().unwrap()])).unwrap();
+    let conversation = made["conversation"].as_str().unwrap().to_owned();
+    let participant = made["owner"].as_str().unwrap().to_owned();
+    let small_root = brain.with_file_name("brief-work-small");
+    let large_root = brain.with_file_name("brief-work-large");
+    copy_dir(&brain, &small_root);
+    copy_dir(&brain, &large_root);
+    let grown: Value = serde_json::from_str(&side(&[
+        "grow-unrelated",
+        large_root.to_str().unwrap(),
+        "2000",
+    ]))
+    .unwrap();
+
+    let run = |root: &Path| {
+        let record = Brain::open(root).unwrap();
+        let window = Window::new(root, &dist());
+        let registry = mentis_ops::working_views::Registry::new(8);
+        let args = Map::from_iter([("conversation".to_owned(), json!(&conversation))]);
+        let identity = object_worker_reads::ReadIdentity {
+            participant: Some(participant.clone()),
+        };
+        let started = Instant::now();
+        let got = object_worker_reads::read_kept(
+            "brief",
+            &args,
+            &record,
+            &window,
+            &identity,
+            &registry,
+        );
+        let took = started.elapsed();
+        let Read::Body(body) = got else {
+            panic!("ordinary-work compact brief forwarded: {got:?}")
+        };
+        (body, took)
+    };
+    let (before, small) = run(&small_root);
+    let (after, large) = run(&large_root);
+    assert_eq!(after, before, "unrelated history cannot change the brief");
+    eprintln!(
+        "ordinary-work compact brief over +{} unrelated Turns: {:?} -> {:?}",
+        grown["turns"], small, large
+    );
+    assert!(
+        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+        "tenfold unrelated-history guard: {small:?} -> {large:?}"
+    );
+}
+
+#[test]
 fn compact_brief_empty_work_is_independent_of_tenfold_unrelated_history() {
     let brain = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "brief-empty-work");
     on_brain("change", &brain);
