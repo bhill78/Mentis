@@ -6,7 +6,12 @@ set -eu
 brain=${MENTIS_M7_BRAIN:?MENTIS_M7_BRAIN must name a disposable Brain copy}
 image=${MENTIS_M7_IMAGE:-mentis-m7:test}
 name="mentis-m7-$$"
-cleanup() { docker rm -f "$name" >/dev/null 2>&1 || true; }
+work=$(mktemp -d "${TMPDIR:-/tmp}/mentis-m7-container.XXXXXX")
+mounted="$work/brain"
+cleanup() {
+    docker rm -f "$name" >/dev/null 2>&1 || true
+    case "$work" in "${TMPDIR:-/tmp}"/mentis-m7-container.*) rm -rf "$work" ;; esac
+}
 trap cleanup EXIT INT TERM
 
 docker build -t "$image" .
@@ -14,8 +19,12 @@ if docker run --rm --entrypoint /usr/bin/python3 "$image" -V >/dev/null 2>&1; th
     echo "runtime image unexpectedly contains Python" >&2
     exit 1
 fi
+cp -a "$brain" "$mounted"
+# A bind mount keeps host numeric ownership. This disposable copy is writable by the image's
+# unprivileged user; the source Brain is never opened for writing or changed.
+chmod -R a+rwX "$mounted"
 docker run -d --name "$name" -p 127.0.0.1::8760 \
-    -v "$brain:/var/lib/mentis/brain" "$image" >/dev/null
+    -v "$mounted:/var/lib/mentis/brain" "$image" >/dev/null
 
 i=0
 while [ "$i" -lt 60 ]; do
