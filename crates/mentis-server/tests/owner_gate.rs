@@ -159,6 +159,10 @@ fn cookie(answer: &str) -> String {
         .to_owned()
 }
 
+fn json_body(answer: &str) -> serde_json::Value {
+    serde_json::from_str(answer.split_once("\r\n\r\n").unwrap().1).unwrap()
+}
+
 fn status(answer: &str) -> &str {
     answer.lines().next().unwrap_or("")
 }
@@ -314,7 +318,14 @@ async fn first_run_login_session_and_logout_are_entirely_rust_owned() {
 
     let session = ask(front, "/api/owner/session", &format!("Cookie: {first}\r\n")).await;
     assert!(session.contains(r#""authenticated":true"#), "{session}");
-    assert!(session.contains(r#""provider":"local""#), "{session}");
+    assert!(session.contains(r#""via":"cookie""#), "{session}");
+    let security = ask(
+        front,
+        "/api/owner/security",
+        &format!("Cookie: {first}\r\n"),
+    )
+    .await;
+    assert!(security.contains(r#""provider":"local""#), "{security}");
 
     let logout = post(
         front,
@@ -391,4 +402,120 @@ async fn first_run_login_session_and_logout_are_entirely_rust_owned() {
         seen.lock().unwrap().is_empty(),
         "owner auth never reached Python"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn device_settings_and_passphrase_change_are_rust_owned() {
+    let (python, seen) = stand_in().await;
+    let dir = scratch("rust-owner-settings", "{}");
+    let file = dir.join("brain.owner-auth.json");
+    mentis_install::owner_auth::Credential::new(file)
+        .set_passphrase("the original owner passphrase")
+        .unwrap();
+    let front = up(config(&dir, python, Some(ORIGIN))).await.unwrap();
+
+    let login = post(
+        front,
+        "/api/owner/login",
+        r#"{"passphrase":"the original owner passphrase"}"#,
+        "",
+    )
+    .await;
+    let first = cookie(&login);
+    let bearer = post(
+        front,
+        "/api/owner/login",
+        r#"{"passphrase":"the original owner passphrase","token":true,"label":"owner tool"}"#,
+        "",
+    )
+    .await;
+    let bearer = json_body(&bearer)["token"].as_str().unwrap().to_owned();
+
+    let security = ask(
+        front,
+        "/api/owner/security",
+        &format!("Cookie: {first}\r\n"),
+    )
+    .await;
+    assert!(status(&security).contains("200"), "{security}");
+    let picture = json_body(&security);
+    assert_eq!(picture["devices"].as_array().unwrap().len(), 2, "{picture}");
+    assert_eq!(picture["providers"], serde_json::json!([]));
+    let tool = picture["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "bearer")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let revoked = post(
+        front,
+        "/api/owner/sessions/revoke",
+        &serde_json::json!({"id": tool}).to_string(),
+        &format!("Cookie: {first}\r\n"),
+    )
+    .await;
+    assert_eq!(json_body(&revoked)["was_current"], false);
+    let bearer_session = ask(
+        front,
+        "/api/owner/session",
+        &format!("Authorization: Bearer {bearer}\r\n"),
+    )
+    .await;
+    assert_eq!(json_body(&bearer_session)["authenticated"], false);
+
+    let other = post(
+        front,
+        "/api/owner/login",
+        r#"{"passphrase":"the original owner passphrase","token":true}"#,
+        "",
+    )
+    .await;
+    assert!(json_body(&other)["token"].is_string());
+    let others = post(
+        front,
+        "/api/owner/sessions/others",
+        "{}",
+        &format!("Cookie: {first}\r\n"),
+    )
+    .await;
+    assert_eq!(json_body(&others)["ended"], 1);
+
+    let changed = post(
+        front,
+        "/api/owner/passphrase",
+        r#"{"current":"the original owner passphrase","new":"the replacement owner passphrase"}"#,
+        &format!("Cookie: {first}\r\n"),
+    )
+    .await;
+    assert!(status(&changed).contains("200"), "{changed}");
+    let replacement = cookie(&changed);
+    let old = ask(front, "/api/owner/session", &format!("Cookie: {first}\r\n")).await;
+    assert_eq!(json_body(&old)["authenticated"], false);
+    let new = ask(
+        front,
+        "/api/owner/session",
+        &format!("Cookie: {replacement}\r\n"),
+    )
+    .await;
+    assert_eq!(json_body(&new)["authenticated"], true);
+    let old_proof = post(
+        front,
+        "/api/owner/login",
+        r#"{"passphrase":"the original owner passphrase"}"#,
+        "",
+    )
+    .await;
+    assert!(status(&old_proof).contains("401"), "{old_proof}");
+    let new_proof = post(
+        front,
+        "/api/owner/login",
+        r#"{"passphrase":"the replacement owner passphrase"}"#,
+        "",
+    )
+    .await;
+    assert!(status(&new_proof).contains("200"), "{new_proof}");
+    assert!(seen.lock().unwrap().is_empty());
 }

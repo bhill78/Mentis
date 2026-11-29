@@ -24,6 +24,7 @@ pub const SCRYPT_P: u32 = 1;
 pub const SCRYPT_LEN: usize = 32;
 pub const SESSION_TTL_S: u64 = 14 * 24 * 3600;
 pub const MOST_SESSIONS: usize = 64;
+pub const SESSION_ID_LEN: usize = 16;
 
 const DEVICE_KINDS: &[&str] = &["cookie", "bearer"];
 const KEPT: &[&str] = &["scheduled", "bindings", "mfa", "node_pairing"];
@@ -60,6 +61,11 @@ impl Credential {
             .get("install")
             .and_then(Value::as_str)
             .map(str::to_owned)
+    }
+
+    pub fn set_at(&self) -> Option<Value> {
+        let document = self.read().ok()?;
+        Some(iso_value(document.get("set_at")))
     }
 
     pub fn cookie_name(&self) -> String {
@@ -264,6 +270,17 @@ impl Credential {
         if !DEVICE_KINDS.contains(&kind) {
             return Err(Refused(format!("{kind:?} is not a device session kind")));
         }
+        let amr = self.prove(passphrase, code)?;
+        self.issue_with_amr(kind, label, &amr)
+    }
+
+    /// Prove the local human afresh. When MFA is enrolled, its one-use state is committed before
+    /// the caller may change any sign-in setting or issue a session.
+    pub fn prove(
+        &self,
+        passphrase: &str,
+        code: Option<&str>,
+    ) -> Result<Vec<&'static str>, Refused> {
         let mut document = self.read()?;
         let mfa = enrolled_mfa(&document);
         let has_mfa = mfa.is_some();
@@ -298,17 +315,13 @@ impl Credential {
             }
             self.write(&document)?;
             match change {
-                SecondFactor::Totp(_) => ["pwd", "otp", "mfa"],
-                SecondFactor::Recovery(_) => ["pwd", "recovery", "mfa"],
+                SecondFactor::Totp(_) => vec!["pwd", "otp", "mfa"],
+                SecondFactor::Recovery(_) => vec!["pwd", "recovery", "mfa"],
             }
         } else {
-            ["pwd", "", ""]
+            vec!["pwd"]
         };
-        if has_mfa {
-            self.issue_with_amr(kind, label, &amr)
-        } else {
-            self.issue_with_amr(kind, label, &amr[..1])
-        }
+        Ok(amr)
     }
 
     pub fn issue(&self, kind: &str, label: &str) -> Result<String, Refused> {
@@ -399,6 +412,103 @@ impl Credential {
         }
         self.write(&document)?;
         Ok(true)
+    }
+
+    /// Every live device and node credential, with no digest or token.
+    pub fn sessions(&self, current_token: Option<&str>) -> Result<Vec<Value>, Refused> {
+        let document = self.read()?;
+        let now = unix_seconds() as f64;
+        let mine = current_token.map(digest);
+        Ok(document
+            .get("sessions")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|row| row.get("expires").and_then(Value::as_f64).unwrap_or(0.0) > now)
+            .filter_map(|row| {
+                let kind = row.get("kind").and_then(Value::as_str)?;
+                let principal = if DEVICE_KINDS.contains(&kind) {
+                    "device"
+                } else if kind == "node" {
+                    "node"
+                } else {
+                    return None;
+                };
+                let digest = row.get("sha256").and_then(Value::as_str).unwrap_or("");
+                let mut public = json!({
+                    "id": digest.chars().take(SESSION_ID_LEN).collect::<String>(),
+                    "kind": kind,
+                    "principal": principal,
+                    "label": row.get("label").and_then(Value::as_str).unwrap_or(""),
+                    "device": row.get("device").and_then(Value::as_str).unwrap_or(""),
+                    "created": iso_value(row.get("created")),
+                    "last_used": iso_value(row.get("last_used").or_else(|| row.get("created"))),
+                    "expires": iso_value(row.get("expires")),
+                    "current": principal == "device" && mine.as_deref().is_some_and(|want| constant_time_eq(want.as_bytes(), digest.as_bytes())),
+                });
+                if principal == "device" {
+                    public["provider"] = row
+                        .get("provider")
+                        .and_then(Value::as_str)
+                        .unwrap_or("local")
+                        .into();
+                } else {
+                    public["node"] = row.get("node").cloned().unwrap_or(Value::Null);
+                }
+                Some(public)
+            })
+            .collect())
+    }
+
+    pub fn revoke_id(&self, id: &str) -> Result<bool, Refused> {
+        if id.len() != SESSION_ID_LEN || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Ok(false);
+        }
+        let mut document = self.read()?;
+        let rows = document
+            .get_mut("sessions")
+            .and_then(Value::as_array_mut)
+            .ok_or_else(|| Refused("owner credential sessions is not a list".into()))?;
+        let before = rows.len();
+        rows.retain(|row| {
+            let digest = row.get("sha256").and_then(Value::as_str).unwrap_or("");
+            !constant_time_eq(
+                id.to_ascii_lowercase().as_bytes(),
+                digest.get(..SESSION_ID_LEN).unwrap_or("").as_bytes(),
+            )
+        });
+        if rows.len() == before {
+            return Ok(false);
+        }
+        self.write(&document)?;
+        Ok(true)
+    }
+
+    pub fn revoke_all(&self, keep_token: Option<&str>) -> Result<usize, Refused> {
+        let keep = keep_token.map(digest);
+        let mut document = self.read()?;
+        let rows = document
+            .get_mut("sessions")
+            .and_then(Value::as_array_mut)
+            .ok_or_else(|| Refused("owner credential sessions is not a list".into()))?;
+        let before = rows.len();
+        rows.retain(|row| {
+            !is_device(row)
+                || keep.as_deref().is_some_and(|want| {
+                    constant_time_eq(
+                        want.as_bytes(),
+                        row.get("sha256")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .as_bytes(),
+                    )
+                })
+        });
+        let ended = before - rows.len();
+        if ended > 0 {
+            self.write(&document)?;
+        }
+        Ok(ended)
     }
 
     fn read(&self) -> Result<Value, Refused> {
@@ -651,6 +761,38 @@ fn unix_seconds() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+fn iso_value(value: Option<&Value>) -> Value {
+    match value {
+        Some(Value::String(text)) => Value::String(text.clone()),
+        Some(value) => value
+            .as_f64()
+            .map(iso)
+            .map(Value::String)
+            .unwrap_or(Value::Null),
+        None => Value::Null,
+    }
+}
+
+fn iso(at: f64) -> String {
+    let secs = at.max(0.0) as i64;
+    let (days, rest) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}+00:00",
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60
+    )
 }
 
 fn hex(bytes: &[u8]) -> String {

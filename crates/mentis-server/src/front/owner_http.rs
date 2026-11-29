@@ -16,9 +16,14 @@ use super::head::Head;
 const LOGIN_PAGE: &str = "/owner/login";
 const SETUP_PAGE: &str = "/owner/setup";
 const SESSION: &str = "/api/owner/session";
+const SECURITY: &str = "/api/owner/security";
+const SESSIONS: &str = "/api/owner/sessions";
 const LOGIN: &str = "/api/owner/login";
 const LOGOUT: &str = "/api/owner/logout";
 const SETUP: &str = "/api/owner/setup";
+const SESSIONS_REVOKE: &str = "/api/owner/sessions/revoke";
+const SESSIONS_OTHERS: &str = "/api/owner/sessions/others";
+const PASSPHRASE: &str = "/api/owner/passphrase";
 const BODY_MOST: u64 = 64 * 1024;
 
 pub enum Ended {
@@ -29,27 +34,41 @@ pub enum Ended {
 pub fn owns(method: &str, path: &str) -> bool {
     matches!(
         (method, path),
-        ("GET", LOGIN_PAGE | SETUP_PAGE | SESSION) | ("POST", LOGIN | LOGOUT | SETUP)
+        (
+            "GET",
+            LOGIN_PAGE | SETUP_PAGE | SESSION | SECURITY | SESSIONS
+        ) | (
+            "POST",
+            LOGIN | LOGOUT | SETUP | SESSIONS_REVOKE | SESSIONS_OTHERS | PASSPHRASE
+        )
     )
 }
 
-fn token<'a>(head: &'a Head, credential: &Credential) -> Option<&'a str> {
+fn presented<'a>(
+    head: &'a Head,
+    credential: &Credential,
+) -> (Option<&'a str>, Option<&'static str>) {
     if let Some(auth) = head.get("Authorization")
         && auth.len() >= 7
         && auth.is_char_boundary(7)
         && auth[..7].eq_ignore_ascii_case("bearer ")
     {
-        return Some(auth[7..].trim()).filter(|value| !value.is_empty());
+        return (
+            Some(auth[7..].trim()).filter(|value| !value.is_empty()),
+            Some("bearer"),
+        );
     }
     let name = credential.cookie_name();
-    head.headers
+    let token = head
+        .headers
         .iter()
         .filter(|header| header.name.eq_ignore_ascii_case("Cookie"))
         .flat_map(|header| header.value.split(';'))
         .find_map(|part| {
             let (key, value) = part.trim().split_once('=')?;
             (key == name && !value.is_empty()).then(|| value.trim().trim_matches('"'))
-        })
+        });
+    (token, token.map(|_| "cookie"))
 }
 
 fn session_cookie(name: &str, token: &str, secure: bool) -> String {
@@ -190,23 +209,76 @@ pub async fn answer(
             ),
             SETUP_PAGE => setup_page(credential.configured(), client_closes),
             SESSION => {
-                let presented = token(head, &credential);
-                let session = presented.and_then(|value| credential.session(value).ok().flatten());
+                let (presented, how) = presented(head, &credential);
+                let rows = credential.sessions(presented).unwrap_or_default();
+                let session = rows.iter().find(|row| row["current"] == true);
                 let trusted = credential.trusted_local() && shared.owner.is_none();
                 json_answer(
                     200,
                     json!({
                         "configured": credential.configured(),
                         "authenticated": trusted || session.is_some(),
-                        "session": session,
+                        "session": session.and_then(|row| row["id"].as_str()),
                         "exposed": shared.owner.is_some(),
                         "mode": if trusted { Some("trusted-local") } else if credential.configured() { Some("authenticated") } else { None },
-                        "via": if trusted { Some("trusted-local") } else if presented.is_some() { Some("cookie-or-bearer") } else { None },
-                        "expires": session.as_ref().and_then(|row| row.get("expires")).cloned(),
+                        "via": if trusted { Some("trusted-local") } else if session.is_some() { how } else { None },
+                        "expires": session.and_then(|row| row.get("expires")).cloned(),
                         "login": LOGIN_PAGE,
                     }),
                     client_closes,
                 )
+            }
+            SECURITY | SESSIONS => {
+                let (presented, _) = presented(head, &credential);
+                let trusted = credential.trusted_local() && shared.owner.is_none();
+                let admitted = presented
+                    .and_then(|value| credential.session(value).ok().flatten())
+                    .is_some();
+                if !trusted && !admitted {
+                    answers::owner_required(false)
+                } else {
+                    let rows = credential.sessions(presented).unwrap_or_default();
+                    if path == SESSIONS {
+                        json_answer(200, json!({"sessions": rows}), client_closes)
+                    } else {
+                        let current = rows
+                            .iter()
+                            .find(|row| row["current"] == true)
+                            .and_then(|row| row["id"].as_str())
+                            .map(str::to_owned);
+                        let mut nodes: Vec<Value> = rows
+                            .iter()
+                            .filter(|row| row["principal"] == "node")
+                            .cloned()
+                            .collect();
+                        let known = shared.mars.known();
+                        for row in &mut nodes {
+                            let node = row["node"].as_str().unwrap_or("");
+                            let status = known.iter().find(|(id, _)| id == node).map_or(
+                                "unknown",
+                                |(_, fact)| {
+                                    if fact.linked { "linked" } else { "not linked" }
+                                },
+                            );
+                            row["status"] = status.into();
+                        }
+                        json_answer(
+                            200,
+                            json!({
+                                "mode": if trusted { "trusted-local" } else { "authenticated" },
+                                "exposed": shared.owner.is_some(),
+                                "current": current,
+                                "devices": rows.into_iter().filter(|row| row["principal"] == "device").collect::<Vec<_>>(),
+                                "nodes": nodes,
+                                "node_links": shared.mars.node_links().is_some(),
+                                "passphrase": {"set": !trusted && credential.configured(), "set_at": credential.set_at()},
+                                "mfa": credential.mfa_state(),
+                                "providers": [],
+                            }),
+                            client_closes,
+                        )
+                    }
+                }
             }
             _ => unreachable!(),
         });
@@ -258,17 +330,25 @@ pub async fn answer(
             .owner_auth
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        token(head, &credential).map(str::to_owned)
+        presented(head, &credential).0.map(str::to_owned)
     };
     let credential = shared.owner_auth.clone();
     let path = path.to_owned();
     let exposed = shared.owner.is_some();
     let secure = shared.owner_cookie_secure;
+    let mars = shared.mars.clone();
     let answer = tokio::task::spawn_blocking(move || {
         let field = |name: &str| body.get(name).and_then(Value::as_str).unwrap_or("");
         let credential = credential
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let trusted = credential.trusted_local() && !exposed;
+        let admitted = presented
+            .as_deref()
+            .and_then(|value| credential.session(value).ok().flatten());
+        if !matches!(path.as_str(), LOGIN | LOGOUT | SETUP) && !trusted && admitted.is_none() {
+            return answers::owner_required(false);
+        }
         match path.as_str() {
         LOGIN => {
             if credential.trusted_local() && !exposed {
@@ -363,6 +443,122 @@ pub async fn answer(
                 )
             }
         },
+        SESSIONS_REVOKE => {
+            let id = field("id");
+            let rows = credential.sessions(presented.as_deref()).unwrap_or_default();
+            let node = rows
+                .iter()
+                .find(|row| row["id"].as_str() == Some(id) && row["principal"] == "node")
+                .and_then(|row| row["node"].as_str())
+                .map(str::to_owned);
+            match credential.revoke_id(id) {
+                Ok(true) => {
+                    if let Some(node) = node {
+                        let _ = mars.revoke(&node);
+                    }
+                    let current = admitted
+                        .as_ref()
+                        .and_then(|_| rows.iter().find(|row| row["current"] == true))
+                        .and_then(|row| row["id"].as_str())
+                        == Some(id);
+                    if current
+                        && admitted.as_ref().and_then(|row| row["kind"].as_str()) == Some("cookie")
+                    {
+                        json_with_cookie(
+                            200,
+                            json!({"ok": true, "ended": id, "was_current": true}),
+                            &clear_cookie(&credential.cookie_name(), secure),
+                            client_closes,
+                        )
+                    } else {
+                        json_answer(
+                            200,
+                            json!({"ok": true, "ended": id, "was_current": current}),
+                            client_closes,
+                        )
+                    }
+                }
+                Ok(false) => refused(
+                    "no live session has that id",
+                    "NotFound",
+                    404,
+                    client_closes,
+                ),
+                Err(error) => refused(error.0, "OwnerAuthFailed", 500, client_closes),
+            }
+        }
+        SESSIONS_OTHERS => {
+            if trusted || presented.is_none() {
+                refused(
+                    "this installation trusts its local owner: there is no sign-in to change here",
+                    "OwnerAuthTrustedLocal",
+                    409,
+                    client_closes,
+                )
+            } else {
+                match credential.revoke_all(presented.as_deref()) {
+                    Ok(ended) => json_answer(
+                        200,
+                        json!({"ok": true, "ended": ended}),
+                        client_closes,
+                    ),
+                    Err(error) => refused(error.0, "OwnerAuthFailed", 500, client_closes),
+                }
+            }
+        }
+        PASSPHRASE => {
+            if trusted {
+                refused(
+                    "this installation trusts its local owner: there is no sign-in to change here",
+                    "OwnerAuthTrustedLocal",
+                    409,
+                    client_closes,
+                )
+            } else {
+                let kind = admitted
+                    .as_ref()
+                    .and_then(|row| row["kind"].as_str())
+                    .unwrap_or("cookie");
+                let label = admitted
+                    .as_ref()
+                    .and_then(|row| row["label"].as_str())
+                    .unwrap_or("")
+                    .to_owned();
+                let changed = credential
+                    .prove(field("current"), body.get("code").and_then(Value::as_str))
+                    .and_then(|_| credential.set_passphrase(field("new")))
+                    .and_then(|_| credential.issue(kind, &label));
+                match changed {
+                    Ok(new) if kind == "bearer" => json_answer(
+                        200,
+                        json!({"ok": true, "token": new}),
+                        client_closes,
+                    ),
+                    Ok(new) => json_with_cookie(
+                        200,
+                        json!({"ok": true}),
+                        &session_cookie(&credential.cookie_name(), &new, secure),
+                        client_closes,
+                    ),
+                    Err(error) => {
+                        let second = error.0.contains("authenticator app");
+                        let value = error.0.starts_with("a passphrase is at least");
+                        refused(
+                            error.0,
+                            if second {
+                                "OwnerSecondFactorRequired"
+                            } else if value {
+                                "ValueError"
+                            } else {
+                                "OwnerAuthFailed"
+                            },
+                            if value { 400 } else { 401 },
+                            client_closes,
+                        )
+                    }
+                }
+            }
+        }
         _ => unreachable!(),
     }
     })
