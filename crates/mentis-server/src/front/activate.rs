@@ -1990,6 +1990,122 @@ fn read_and_serialize(
     }
 }
 
+const SCHEDULED_SCOPE_ERROR: &str = "the server's scheduled-activity authority collects a scheduled Magnet when it is due, by the author its own record names, and nothing else";
+
+fn scheduled_scope() -> (u16, Json) {
+    (
+        403,
+        serde_json::json!({"error": SCHEDULED_SCOPE_ERROR, "kind": "ScheduledActivityScope"}),
+    )
+}
+
+fn said_json((status, body): Said) -> Result<(u16, Json), String> {
+    serde_json::from_str(&body.dumps())
+        .map(|body| (status, body))
+        .map_err(|error| error.to_string())
+}
+
+/// The due runner's only activation hook. Its scope is rechecked before the read and again at the
+/// writer position; it takes the same single activation place and calls the same native record path
+/// as a manual press, but presents no owner session and opens no HTTP or worker authority.
+pub(super) fn scheduled_activate(
+    shared: &Shared,
+    due: &crate::magnet_due::Due,
+) -> Result<(u16, Json), String> {
+    let root = shared.mirror.brain();
+    if !shared.owner_write.scheduled_allowed()
+        || !crate::magnet_due::due_footing(
+            shared.context.record.as_ref(),
+            root,
+            &due.magnet,
+            &due.author,
+            &due.op,
+        )?
+    {
+        return Ok(scheduled_scope());
+    }
+    let body = serde_json::to_vec(&serde_json::json!({
+        "author": due.author, "op": due.op
+    }))
+    .expect("JSON encodes");
+    let ready = match native_ready(&shared.context, &due.magnet, &body) {
+        Some(Ok(ready)) => Arc::new(ready),
+        Some(Err(said)) => return said_json(said),
+        None => return said_json(internal_protocol_error(&due.magnet)),
+    };
+    let Ok(_place) = shared.activating.try_acquire() else {
+        return said_json(busy(&due.magnet));
+    };
+    let gone = Arc::new(AtomicBool::new(false));
+    let (bytes, sha256) = match read_and_serialize(&shared.context, &due.magnet, &ready, &gone) {
+        Ok(artifact) => artifact,
+        Err(said) => return said_json(said),
+    };
+    if !shared.owner_write.scheduled_allowed()
+        || !crate::magnet_due::due_footing(
+            shared.context.record.as_ref(),
+            root,
+            &due.magnet,
+            &due.author,
+            &due.op,
+        )?
+    {
+        return Ok(scheduled_scope());
+    }
+    let root = root.to_path_buf();
+    let target = root
+        .join("artifacts")
+        .join("sha256")
+        .join(&sha256[..2])
+        .join(&sha256);
+    if crate::artifacts::put(&target, bytes.as_bytes(), &sha256).is_err() {
+        return said_json(internal_protocol_error(&due.magnet));
+    }
+    let Some(writer) = shared.writer() else {
+        return said_json(internal_protocol_error(&due.magnet));
+    };
+    let asked = due.magnet.clone();
+    let held = ready.clone();
+    let raw = bytes;
+    let digest = sha256;
+    let conversation = due
+        .config
+        .get("conversation")
+        .and_then(Json::as_str)
+        .ok_or_else(|| "a due Magnet lost its Magnet Conversation".to_string())?
+        .to_owned();
+    let author = due.author.clone();
+    let magnet = due.magnet.clone();
+    let job_root = root.clone();
+    let recorded = writer.run(move |tx| {
+        if !crate::magnet_due::due_author_in(tx, &magnet, &conversation, &author)? {
+            return Err(WriteError::Refused {
+                detail: SCHEDULED_SCOPE_ERROR.into(),
+            });
+        }
+        native_record(tx, &job_root, &asked, &held, &raw, &digest)
+    });
+    match recorded {
+        Ok((said, conversation)) => {
+            if said.0 == 201 {
+                correct_definition_conversation(&root, &due.magnet, &conversation);
+            }
+            said_json(said)
+        }
+        Err(WriteError::Refused { ref detail }) if detail == SCHEDULED_SCOPE_ERROR => {
+            Ok(scheduled_scope())
+        }
+        Err(error) if super::door::writer_busy(&error) => said_json(busy(&due.magnet)),
+        Err(error) => {
+            say(&format!(
+                "recording due activation {}: {error:?}",
+                due.magnet
+            ));
+            said_json(internal_protocol_error(&due.magnet))
+        }
+    }
+}
+
 /// Past the door, with a body it hasn't read yet. The Magnet's place is taken only once preflight says
 /// there's something to do, so a replay never waits on it, and two preflights may both be done.
 pub(super) async fn activate(

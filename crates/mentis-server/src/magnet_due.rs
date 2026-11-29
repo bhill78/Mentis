@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use mentis_ops::magnet::MagnetDefinition;
+use mentis_record::write::{Txn, WriteError};
 use mentis_record::{Flow, Param, ReadClass, ReadScope, RecordReader};
 use serde_json::Value as Json;
 
@@ -156,6 +157,49 @@ fn author_of(
         )
         .map_err(|error| error.to_string())?;
     Ok(author)
+}
+
+pub(crate) fn due_author_in(
+    tx: &mut Txn<'_>,
+    magnet: &str,
+    conversation: &str,
+    author: &str,
+) -> Result<bool, WriteError> {
+    let mut latest = None;
+    tx.query(
+        AUTHOR,
+        &[Param::Text(conversation), Param::Text(magnet)],
+        &mut |row| {
+            latest = text(row, 0).filter(|value| !value.trim().is_empty());
+            Ok(Flow::Stop)
+        },
+    )?;
+    Ok(latest.as_deref() == Some(author))
+}
+
+/// Recheck the scheduled credential's whole scope immediately before activation: this Magnet is
+/// still scheduled, the key is this Magnet's due namespace, and its own latest collection author
+/// is the Participant presented by the pass.
+pub fn due_footing(
+    record: &dyn RecordReader,
+    root: &Path,
+    magnet: &str,
+    author: &str,
+    op: &str,
+) -> Result<bool, String> {
+    if !op.starts_with(&format!("{DUE_OP_PREFIX}{magnet}:")) {
+        return Ok(false);
+    }
+    let Some(scheduled) = scheduled(root)
+        .into_iter()
+        .find(|scheduled| scheduled.magnet == magnet)
+    else {
+        return Ok(false);
+    };
+    let mut scope = record
+        .read_scope(ReadClass::Background)
+        .map_err(|error| error.to_string())?;
+    Ok(author_of(&mut *scope, magnet, &scheduled.config)?.as_deref() == Some(author))
 }
 
 fn already_collected(scope: &mut dyn ReadScope, author: &str, op: &str) -> Result<bool, String> {
