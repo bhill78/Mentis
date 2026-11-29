@@ -235,7 +235,10 @@ class _Projection:
                 "session": bool(detail.get("session")),
                 "since": row["at"],
                 "expires": row["at"] + float(detail.get("ttl_s")
-                                             or TTL_DEFAULT)}
+                                             or TTL_DEFAULT),
+                # THE EXECUTION NODE IT IS ON: a path is meaningful only on its
+                # node. Absent is `local`, the server's own MARS.
+                "node": detail.get("node") or LOCAL_NODE}
         else:
             for gone in about:
                 self.leases.pop(gone, None)
@@ -370,9 +373,13 @@ def _ttl(ttl_s) -> int:
     return min(ttl, TTL_MAX)
 
 
+#: The execution node the server's own MARS is (`DEPLOYMENT-TOPOLOGIES.md`).
+LOCAL_NODE = "local"
+
+
 def claim(cv, *, participant, execution, runtime=None, kind, name,
           mode="exclusive", ttl_s=None, purpose=None, run=None,
-          session=False, held=None) -> dict:
+          session=False, held=None, node=None) -> dict:
     """Claim a resource for (participant, execution), or refuse with the holder.
 
     The check and the write are one transaction under the store's writer lock
@@ -387,6 +394,7 @@ def claim(cv, *, participant, execution, runtime=None, kind, name,
         raise LeaseError(f"`mode` is one of {list(MODES)}, not {mode!r}")
     ttl = _ttl(ttl_s)
     purpose = (str(purpose).strip() or None) if purpose is not None else None
+    node = node or LOCAL_NODE
     proj = _projection(cv)
     try:
         with cv._c.atomic():
@@ -395,7 +403,8 @@ def claim(cv, *, participant, execution, runtime=None, kind, name,
             renews, superseded = [], []
             for lease in sorted(proj.refresh().values(),
                                 key=lambda v: v["since"]):
-                if not overlaps(kind, key, lease["kind"], lease["key"]):
+                if (lease.get("node", LOCAL_NODE) != node
+                        or not overlaps(kind, key, lease["kind"], lease["key"])):
                     continue
                 mine = (lease["participant"] == participant
                         and lease.get("execution") == execution)
@@ -424,7 +433,8 @@ def claim(cv, *, participant, execution, runtime=None, kind, name,
                         "mode": mode, "ttl_s": ttl, "purpose": purpose,
                         "run": run,
                         **({"session": True} if session else {}),
-                        **({"renews": renews} if renews else {})})
+                        **({"renews": renews} if renews else {}),
+                        **({"node": node} if node != LOCAL_NODE else {})})
             if superseded:
                 cv.record_act(
                     actor=participant, act=RELEASED, execution=execution,
@@ -580,7 +590,9 @@ def listing(cv, *, participant=None, execution=None, kind=None, name=None,
         "yours": (v["participant"] == participant
                   and v.get("execution") == execution),
         "since": _when(v["since"]), "expires": _when(v["expires"]),
-        "expires_in_s": int(v["expires"] - now)} for v in held],
+        "expires_in_s": int(v["expires"] - now),
+        **({"node": v["node"]} if v.get("node", LOCAL_NODE) != LOCAL_NODE
+           else {})} for v in held],
         "note": "leases other agents hold; claim before using a worktree, "
                 "path, port or service exclusively"}
 

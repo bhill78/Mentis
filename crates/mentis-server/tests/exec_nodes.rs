@@ -1,0 +1,572 @@
+//! Execution nodes, increment 1 (`C:\Work\evidence\rust-first-2026-11-28\DEPLOYMENT-TOPOLOGIES.md`):
+//! a node dials the front's `POST /api/node/link` with a node token it got by pairing, and runs
+//! dispatched to it through the relay reach its MARS.
+//!
+//! The node here is the real node side (`mars::node::serve`) in this process, and its MARS is
+//! `tests/fakes/mars_node_stand_in.py` (the relay tests' scripted ACP agent, which also answers
+//! `_mars/capacity`), run by the oracle's interpreter. The relay client is a harness speaking ACP
+//! the way Python's `MarsExecution` does: remote dispatch from Python is M4's.
+
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use mentis_record::{ReadClass, ReadScope, RecordError, RecordReader};
+use mentis_server::front::{self, Config, Running, Shared};
+use mentis_server::mars::links::{self, Links};
+use mentis_server::mars::node::{self, NodeConfig, Stopped};
+use mentis_server::mars::{LOCAL, Mars};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpStream;
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::sync::watch;
+
+const SECRET: &str = "the-node-secret";
+
+struct NoRecord;
+
+impl RecordReader for NoRecord {
+    fn read_scope(&self, _class: ReadClass) -> Result<Box<dyn ReadScope>, RecordError> {
+        Err(RecordError::Sqlite {
+            detail: "not in these tests".into(),
+        })
+    }
+
+    fn corpus_id(&self) -> &str {
+        ""
+    }
+}
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
+}
+
+fn python() -> PathBuf {
+    if let Some(named) = std::env::var_os("MENTIS_PARITY_PYTHON") {
+        return PathBuf::from(named);
+    }
+    let venv = PathBuf::from(
+        std::env::var("MENTIS_R1_FIXTURES").expect("MENTIS_PARITY_PYTHON or MENTIS_R1_FIXTURES"),
+    )
+    .join("venv");
+    if cfg!(windows) {
+        venv.join("Scripts").join("python.exe")
+    } else {
+        venv.join("bin").join("python")
+    }
+}
+
+fn fake(name: &str) -> Vec<String> {
+    vec![
+        python().to_string_lossy().into_owned(),
+        repo_root()
+            .join("tests")
+            .join("fakes")
+            .join(name)
+            .to_string_lossy()
+            .into_owned(),
+    ]
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("mentis-nodes-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("dist")).unwrap();
+    std::fs::write(dir.join("dist/index.html"), "<index>").unwrap();
+    dir
+}
+
+struct Up {
+    address: SocketAddr,
+    shared: Arc<Shared>,
+    dir: PathBuf,
+    _serving: tokio::task::JoinHandle<()>,
+}
+
+impl Up {
+    fn mars(&self) -> &Arc<Mars> {
+        self.shared.mars()
+    }
+
+    fn origin(&self) -> String {
+        format!("http://{}", self.address)
+    }
+
+    fn links(&self) -> Links {
+        Links::new(self.dir.join("brain.owner-auth.json"))
+    }
+}
+
+/// A front with its local MARS the relay tests' fake, and node links on (`links`) or off.
+async fn up(name: &str, links: bool) -> Up {
+    let dir = scratch(name);
+    std::fs::write(
+        dir.join("brain.owner-auth.json"),
+        r#"{"format": 1, "install": "t", "mode": "trusted-local", "sessions": []}"#,
+    )
+    .unwrap();
+    let config = Config {
+        brain: dir.join("brain"),
+        host: "127.0.0.1".into(),
+        port: 0,
+        upstream: "127.0.0.1:9".parse().unwrap(),
+        dist: dir.join("dist"),
+        route_table: None,
+        secret: SECRET.into(),
+        drain_limit: Duration::from_secs(2),
+        mars: fake("mars_acp_agent.py"),
+        lanes: None,
+    };
+    let running: Running = match front::start_with(config, Arc::new(NoRecord)).await {
+        Ok(running) => running,
+        Err(front::Refused(why)) => panic!("{why}"),
+    };
+    if links {
+        running
+            .shared
+            .mars()
+            .enable_links(Links::new(dir.join("brain.owner-auth.json")));
+    }
+    Up {
+        address: running.address,
+        shared: running.shared.clone(),
+        dir,
+        _serving: tokio::spawn(running.serve()),
+    }
+}
+
+/// A paired node's token, through the real `node join` over HTTP.
+async fn paired(front: &Up) -> (String, String) {
+    let (id, secret) = front.links().pair("test-node").unwrap();
+    let file = front.dir.join("node-token.json");
+    let said = node::join(&links::join_code(&front.origin(), &secret), &file)
+        .await
+        .unwrap();
+    assert_eq!(said["node"], id);
+    (id, node::read_token(&file).unwrap())
+}
+
+/// The node side, serving until told or refused, with short redial waits.
+fn node_side(
+    front: &Up,
+    token: &str,
+    first: Duration,
+) -> (watch::Sender<bool>, tokio::task::JoinHandle<Stopped>) {
+    let config = NodeConfig {
+        server: front.origin(),
+        token: token.to_owned(),
+        mars: fake("mars_node_stand_in.py"),
+        workspaces: vec!["/srv/work".into()],
+        first_redial: first,
+        most_redial: first * 4,
+        attempts: Default::default(),
+        dial_timeout: Duration::from_secs(10),
+        dialled_at: Default::default(),
+    };
+    let (stop, stopped) = watch::channel(false);
+    (stop, tokio::spawn(node::serve(config, stopped)))
+}
+
+async fn eventually(what: &str, check: impl Fn() -> bool) {
+    let until = Instant::now() + Duration::from_secs(20);
+    while !check() {
+        assert!(Instant::now() < until, "never: {what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+struct Client {
+    lines: BufReader<OwnedReadHalf>,
+    write: OwnedWriteHalf,
+}
+
+impl Client {
+    async fn open(address: SocketAddr) -> Client {
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        let head = format!(
+            "POST /private/mars HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Mentis-Boot-Secret: {SECRET}\r\n\
+             Upgrade: mentis-acp\r\nConnection: Upgrade\r\nContent-Length: 0\r\n\r\n"
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        let mut got = Vec::new();
+        let mut byte = [0u8; 1];
+        while !got.ends_with(b"\r\n\r\n") {
+            assert_ne!(stream.read(&mut byte).await.unwrap(), 0);
+            got.push(byte[0]);
+        }
+        assert!(String::from_utf8_lossy(&got).contains(" 101 "));
+        let (read, write) = stream.into_split();
+        let mut client = Client {
+            lines: BufReader::new(read),
+            write,
+        };
+        let init = client
+            .ask(1, "initialize", json!({"protocolVersion": 1}))
+            .await;
+        assert!(init.get("result").is_some(), "{init}");
+        client
+    }
+
+    async fn send(&mut self, message: Value) {
+        let mut line = message.to_string();
+        line.push('\n');
+        self.write.write_all(line.as_bytes()).await.unwrap();
+    }
+
+    async fn next(&mut self) -> Option<Value> {
+        let mut line = String::new();
+        match tokio::time::timeout(Duration::from_secs(20), self.lines.read_line(&mut line)).await {
+            Ok(Ok(0)) | Ok(Err(_)) => None,
+            Ok(Ok(_)) => Some(serde_json::from_str(&line).unwrap()),
+            Err(_) => panic!("nothing came within 20 s"),
+        }
+    }
+
+    async fn until(&mut self, wanted: impl Fn(&Value) -> bool) -> Value {
+        loop {
+            let message = self.next().await.expect("the relay is still open");
+            if wanted(&message) {
+                return message;
+            }
+        }
+    }
+
+    async fn ask(&mut self, id: u64, method: &str, params: Value) -> Value {
+        self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
+            .await;
+        self.until(|m| m.get("id") == Some(&json!(id)) && m.get("method").is_none())
+            .await
+    }
+
+    /// A run on node `node`: `session/new` naming it, then a `slow` prompt (id `prompt`) that runs
+    /// until cancelled. The session's id.
+    async fn slow_run_on(&mut self, node: &str, instance: &str, prompt: u64) -> String {
+        let opened = self
+            .ask(
+                prompt - 1,
+                "session/new",
+                json!({"cwd": "/srv/work", "mcpServers": [],
+                       "_meta": {"mentis/instance": instance, "mentis/node": node}}),
+            )
+            .await;
+        let session = opened["result"]["sessionId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{opened}"))
+            .to_owned();
+        self.send(
+            json!({"jsonrpc": "2.0", "id": prompt, "method": "session/prompt",
+                         "params": {"sessionId": session,
+                                    "prompt": [{"type": "text", "text": "slow"}]}}),
+        )
+        .await;
+        let update = self
+            .until(|m| m.get("method") == Some(&json!("session/update")))
+            .await;
+        assert_eq!(update["params"]["sessionId"], json!(session));
+        assert_eq!(update["params"]["update"]["content"]["text"], "waiting");
+        session
+    }
+}
+
+/// An unauthenticated link, a wrong token and a node link where links are off are all refused
+/// before `101`, and nothing is linked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_without_a_live_node_token_is_refused() {
+    let front = up("refused", true).await;
+    let (_stop, side) = node_side(&front, "not-a-token", Duration::from_millis(20));
+    match tokio::time::timeout(Duration::from_secs(20), side)
+        .await
+        .unwrap()
+        .unwrap()
+    {
+        Stopped::Refused(status, why) => {
+            assert_eq!(status, 401);
+            assert!(why.contains("no live node token"), "{why}");
+        }
+        other => panic!("{other:?}"),
+    }
+    // No Authorization at all.
+    let mut stream = TcpStream::connect(front.address).await.unwrap();
+    stream
+        .write_all(
+            b"POST /api/node/link HTTP/1.1\r\nHost: x\r\nUpgrade: mentis-acp\r\n\
+              Connection: Upgrade\r\nContent-Length: 0\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).await.unwrap();
+    assert!(answer.starts_with("HTTP/1.1 401"), "{answer}");
+    // An owner session's token is no node token.
+    assert!(front.links().admit("owner-session-token").is_none());
+    assert!(front.mars().linked().is_empty());
+
+    // Links off (the default): the path is not taken as a link at all.
+    let off = up("off", false).await;
+    let mut stream = TcpStream::connect(off.address).await.unwrap();
+    stream
+        .write_all(
+            b"POST /api/node/link HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer x\r\n\
+              Upgrade: mentis-acp\r\nConnection: Upgrade\r\nContent-Length: 0\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let mut answer = String::new();
+    let _ = tokio::time::timeout(Duration::from_secs(10), stream.read_to_string(&mut answer)).await;
+    assert!(!answer.contains(" 101 "), "{answer}");
+    assert!(off.mars().node_links().is_none());
+}
+
+/// Pairing, a run dispatched to the node through the relay, its capacity tagged with the node, and
+/// a cancel from the server reaching the node's MARS.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_on_a_paired_node_is_relayed_and_its_cancel_reaches_the_node() {
+    let front = up("run", true).await;
+    let (id, token) = paired(&front).await;
+    assert!(front.links().redeem("0".repeat(64).as_str()).is_err());
+    let (stop, side) = node_side(&front, &token, Duration::from_millis(50));
+    let mars = front.mars().clone();
+    eventually("the node links", || mars.linked() == [id.clone()]).await;
+    eventually("its hello is held", || {
+        mars.remote(&id)
+            .and_then(|link| link.facts())
+            .is_some_and(|facts| facts["workspaces"] == json!(["/srv/work"]))
+    })
+    .await;
+
+    let mut client = Client::open(front.address).await;
+    let capacity = client
+        .ask(5, "_mars/capacity", json!({"mentis/node": id}))
+        .await;
+    assert_eq!(
+        capacity["result"]["capacity"]["mentis-test"]["node"],
+        json!(id),
+        "{capacity}"
+    );
+    let asked = mars
+        .ask_node(&id, "_mars/backends", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(asked["backends"][0]["node"], json!(id));
+
+    let session = client.slow_run_on(&id, "inst-remote", 11).await;
+    let held = mars.runs().sessions_on(&id);
+    assert_eq!(held.len(), 1);
+    assert!(held[0].open && held[0].session == session);
+    assert!(
+        mars.runs().sessions_on(LOCAL).is_empty(),
+        "nothing ran on the local MARS"
+    );
+    assert_eq!(mars.runs().running(), ["inst-remote"]);
+
+    client
+        .send(json!({"jsonrpc": "2.0", "method": "session/cancel",
+                     "params": {"sessionId": session}}))
+        .await;
+    let ended = client.until(|m| m.get("id") == Some(&json!(11))).await;
+    assert_eq!(ended["result"]["stopReason"], "cancelled", "{ended}");
+    let closed = client
+        .ask(12, "session/close", json!({"sessionId": session}))
+        .await;
+    assert!(closed.get("result").is_some(), "{closed}");
+    eventually("the run is let go", || mars.runs().running().is_empty()).await;
+
+    stop.send_replace(true);
+    assert_eq!(side.await.unwrap(), Stopped::Asked);
+    eventually("the link ends with the node", || mars.linked().is_empty()).await;
+}
+
+/// The link drops with a run in it: the run's prompt is answered `interrupted` (as Python reads
+/// one), its holder is told the node went, the front holds the session as interrupted, and the
+/// node redials; when it is back, clients are told it returned with recovery owed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dropped_link_marks_its_runs_interrupted_and_the_node_redials() {
+    let front = up("dropped", true).await;
+    let (id, token) = paired(&front).await;
+    let (stop, side) = node_side(&front, &token, Duration::from_millis(100));
+    let mars = front.mars().clone();
+    eventually("the node links", || mars.linked() == [id.clone()]).await;
+    let mut client = Client::open(front.address).await;
+    let session = client.slow_run_on(&id, "inst-cut", 21).await;
+    let first = mars.known()[0].1.links;
+
+    assert!(
+        mars.cut_node(&id),
+        "the link is cut, as a network drop would"
+    );
+    let ended = client.until(|m| m.get("id") == Some(&json!(21))).await;
+    assert_eq!(
+        ended["error"]["data"]["mars"]["kind"], "interrupted",
+        "{ended}"
+    );
+    assert_eq!(ended["error"]["data"]["mentis/node"], json!(id));
+    let gone = client
+        .until(|m| m.get("method") == Some(&json!("_mentis/node")))
+        .await;
+    assert_eq!(gone["params"]["state"], "gone");
+    assert_eq!(gone["params"]["sessions"], json!([session]));
+    let held = mars.runs().sessions_on(&id);
+    assert!(held[0].interrupted && !held[0].open);
+    assert!(mars.runs().running().is_empty());
+    // What is said to the cut-off session after is refused, never sent to the local MARS.
+    let late = client
+        .ask(22, "session/close", json!({"sessionId": session}))
+        .await;
+    assert!(
+        late["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("went away"),
+        "{late}"
+    );
+
+    let back = client
+        .until(|m| m.get("method") == Some(&json!("_mentis/node")))
+        .await;
+    assert_eq!(back["params"]["state"], "linked");
+    assert_eq!(
+        back["params"]["recover"], true,
+        "its cut-off runs are owed recovery"
+    );
+    eventually("it is linked again", || mars.linked() == [id.clone()]).await;
+    assert_eq!(mars.known()[0].1.links, first + 1);
+    // A run on it works again.
+    let again = client.slow_run_on(&id, "inst-again", 31).await;
+    assert_ne!(again, "");
+    stop.send_replace(true);
+    assert_eq!(side.await.unwrap(), Stopped::Asked);
+}
+
+/// A revoked token: the link is cut at once, the node's redial is refused, and it stops dialling.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_revoked_token_cuts_the_link_and_is_refused_on_redial() {
+    let front = up("revoked", true).await;
+    let (id, token) = paired(&front).await;
+    let (_stop, side) = node_side(&front, &token, Duration::from_millis(50));
+    let mars = front.mars().clone();
+    eventually("the node links", || mars.linked() == [id.clone()]).await;
+
+    let mut stream = TcpStream::connect(front.address).await.unwrap();
+    let head = format!(
+        "POST /private/node/revoke?node={id} HTTP/1.1\r\nHost: 127.0.0.1\r\n\
+         X-Mentis-Boot-Secret: {SECRET}\r\nContent-Length: 0\r\n\r\n"
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).await.unwrap();
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    assert!(answer.contains("\"tokens_ended\":1"), "{answer}");
+
+    match tokio::time::timeout(Duration::from_secs(20), side)
+        .await
+        .unwrap()
+        .unwrap()
+    {
+        Stopped::Refused(status, _) => assert_eq!(status, 401),
+        other => panic!("{other:?}"),
+    }
+    assert!(mars.linked().is_empty());
+    assert!(front.links().admit(&token).is_none());
+
+    // Revoked in the file alone (the console command): a link opened with it is cut on its next
+    // line.
+    let (id2, token2) = paired(&front).await;
+    let (_stop2, side2) = node_side(&front, &token2, Duration::from_millis(50));
+    eventually("the second node links", || mars.linked() == [id2.clone()]).await;
+    assert_eq!(front.links().revoke(&id2).unwrap(), 1);
+    let mut client = Client::open(front.address).await;
+    let refused = client
+        .ask(41, "_mars/capacity", json!({"mentis/node": id2}))
+        .await;
+    assert!(
+        refused.get("error").is_some() || refused.get("result").is_none(),
+        "{refused}"
+    );
+    eventually("the second link is cut", || mars.linked().is_empty()).await;
+    match tokio::time::timeout(Duration::from_secs(20), side2)
+        .await
+        .unwrap()
+        .unwrap()
+    {
+        Stopped::Refused(status, _) => assert_eq!(status, 401),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Redial: with nothing to dial, every attempt is made after the last wait doubled, up to the most.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn redial_backs_off_doubling_to_its_bound() {
+    // A port with nothing listening.
+    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = gone.local_addr().unwrap().port();
+    drop(gone);
+    let config = NodeConfig {
+        server: format!("http://127.0.0.1:{port}"),
+        token: "t".into(),
+        mars: vec!["true".into()],
+        workspaces: vec![],
+        first_redial: Duration::from_millis(100),
+        most_redial: Duration::from_millis(400),
+        attempts: Default::default(),
+        dial_timeout: Duration::from_secs(10),
+        dialled_at: Default::default(),
+    };
+    let attempts = config.attempts.clone();
+    let (stop, stopped) = watch::channel(false);
+    let side = tokio::spawn(node::serve(config, stopped));
+    // Attempts at 0, 0.1, 0.3, 0.7, 1.1, 1.5 and 1.9 s: waits of 100, 200, 400 ms, then 400 ms
+    // each. Unbounded doubling would make 5 by 2 s, and no backoff 20.
+    tokio::time::sleep(Duration::from_millis(2000)).await;
+    stop.send_replace(true);
+    assert_eq!(side.await.unwrap(), Stopped::Asked);
+    let made = attempts.load(std::sync::atomic::Ordering::Relaxed);
+    assert!((6..=7).contains(&made), "{made} attempts");
+}
+
+/// A dial that times out (a server that takes the connection and never answers, as a blocked or
+/// black-holed path does) backs off exactly as a refused one: waits of 100, 200, 400, 400 ms
+/// between the end of one attempt and the start of the next.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_timed_out_dial_backs_off_as_a_refused_one_does() {
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let holding = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((stream, _)) = silent.accept().await {
+            held.push(stream); // taken, never answered
+        }
+    });
+    let timeout = Duration::from_millis(250);
+    let config = NodeConfig {
+        server: format!("http://localhost:{port}"),
+        token: "t".into(),
+        mars: vec!["true".into()],
+        workspaces: vec![],
+        first_redial: Duration::from_millis(100),
+        most_redial: Duration::from_millis(400),
+        attempts: Default::default(),
+        dial_timeout: timeout,
+        dialled_at: Default::default(),
+    };
+    let dialled = config.dialled_at.clone();
+    let (stop, stopped) = watch::channel(false);
+    let side = tokio::spawn(node::serve(config, stopped));
+    tokio::time::sleep(Duration::from_millis(2900)).await;
+    stop.send_replace(true);
+    assert_eq!(side.await.unwrap(), Stopped::Asked);
+    holding.abort();
+    let at = dialled.lock().unwrap().clone();
+    assert!(at.len() >= 5, "{} dials", at.len());
+    let waits: Vec<u128> = at
+        .windows(2)
+        .map(|w| (w[1] - w[0]).saturating_sub(timeout).as_millis())
+        .collect();
+    for (wait, want) in waits.iter().zip([100u128, 200, 400, 400]) {
+        assert!(
+            *wait + 30 >= want && *wait <= want + 150,
+            "waits after timed-out dials {waits:?}, wanted 100, 200, 400, 400"
+        );
+    }
+}

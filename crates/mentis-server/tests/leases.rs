@@ -334,6 +334,7 @@ fn rust_answer(w: &Writer, s: &Value) -> Value {
             participant: s["participant"].as_str().unwrap().into(),
             execution: Some(s["execution"].as_str().unwrap().into()),
             runtime: Some("claude".into()),
+            node: None,
         };
         let args = pyjson::loads(&s["args"].to_string()).unwrap();
         leases::answer(tx, s["op"].as_str().unwrap(), &who, &args, &mut world)
@@ -407,6 +408,7 @@ fn claim(w: &Writer, who: &str, key: String, at: f64) -> u16 {
             participant: who.clone(),
             execution: Some(format!("X-{who}")),
             runtime: None,
+            node: None,
         };
         let args = pyjson::dict([
             ("kind", Py::str("port")),
@@ -525,4 +527,72 @@ fn a_forward_found_after_a_write_commits_nothing() {
     assert_eq!(after.len(), before.len() + 1, "an answer's write is committed");
     assert!(after.iter().any(|r| r.contains("opr-injected-2")));
     assert!(!after.iter().any(|r| r.contains("opr-injected-1")));
+}
+
+/// Execution nodes: a path is meaningful only on its node. The same port claimed on two nodes is
+/// two leases, and a claim on the node that holds it is refused as before. A local claim records no
+/// `node` (absent is `local`); a node's claim records it.
+#[test]
+fn one_port_leased_on_two_nodes_does_not_conflict() {
+    let root = seeded("nodes");
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let on = |who: &str, node: Option<&str>, key: &str, at: f64| {
+        let who = who.to_owned();
+        let node = node.map(str::to_owned);
+        let key = key.to_owned();
+        writer
+            .run(move |tx| {
+                let mut n = 0u32;
+                let mut next = || {
+                    n += 1;
+                    format!("opr-n{n:03}{}", key.len())
+                };
+                let mut world = World {
+                    now: at,
+                    new_id: &mut next,
+                };
+                let holder = Holder {
+                    participant: who.clone(),
+                    execution: Some(format!("X-{who}")),
+                    runtime: None,
+                    node,
+                };
+                let args = pyjson::dict([
+                    ("kind", Py::str("port")),
+                    ("name", Py::int(7100)),
+                    ("op_key", Py::str(&key)),
+                ]);
+                leases::answer(tx, "claim_resource", &holder, &args, &mut world).map(|a| a.status)
+            })
+            .unwrap()
+    };
+    assert_eq!(on("@L", None, "n-1", T0), 200, "local");
+    assert_eq!(
+        on("@D", Some("node-devbox"), "n-22", T0 + 1.0),
+        200,
+        "another node"
+    );
+    assert_eq!(
+        on("@E", Some("node-devbox"), "n-333", T0 + 2.0),
+        403,
+        "the same node"
+    );
+    assert_eq!(
+        on("@F", Some("local"), "n-4444", T0 + 3.0),
+        403,
+        "`local` named is local"
+    );
+    drop(writer);
+    task.join();
+    let claims: Vec<String> = rows(&root)
+        .into_iter()
+        .filter(|r| r.contains("\"resource-claimed\""))
+        .collect();
+    assert_eq!(claims.len(), 2, "{claims:?}");
+    assert!(
+        !claims[0].contains("node"),
+        "a local claim names no node: {}",
+        claims[0]
+    );
+    assert!(claims[1].contains("node-devbox"), "{}", claims[1]);
 }

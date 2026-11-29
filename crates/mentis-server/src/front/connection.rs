@@ -42,6 +42,9 @@ enum Next {
     End,
     /// `POST /private/mars` was taken: the connection is MARS's relay from here (M1).
     Relay(Arc<crate::mars::Link>),
+    /// `POST /api/node/link` was taken: the connection is execution node `.0`'s link from here,
+    /// opened with the token whose digest is `.1`.
+    NodeLink(String, String),
     /// Past `SEND_BOUND`, with `SO_LINGER` 0 set: the socket closes, and only then does this go.
     Aborted(Box<AbortedHold>),
 }
@@ -101,6 +104,22 @@ pub async fn serve(mut client: TcpStream, peer: SocketAddr, shared: Arc<Shared>)
                 let already = std::mem::take(&mut buffer);
                 let (reader, writer) = client.into_split();
                 mars.relay(link, reader, writer, already).await;
+                return;
+            }
+            Next::NodeLink(node, digest) => {
+                // A node's link lasts as long as its connection, as a relay does.
+                drop(in_flight);
+                let switched = format!(
+                    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: {}\r\nConnection: Upgrade\r\n\r\n",
+                    crate::mars::UPGRADE
+                );
+                if client.write_all(switched.as_bytes()).await.is_err() {
+                    return;
+                }
+                let already = std::mem::take(&mut buffer);
+                let (reader, writer) = client.into_split();
+                let reader = std::io::Cursor::new(already).chain(reader);
+                shared.mars.attach(&node, Some(digest), reader, writer);
                 return;
             }
             Next::Aborted(aborted) => {
@@ -223,6 +242,29 @@ async fn request(
     }
 
     let body_unread = head.body_goes_unread(&method);
+
+    // EXECUTION NODES, only where configured (`MENTIS_NODE_LINKS=1`): otherwise these paths are
+    // answered exactly as before, by what follows.
+    if let Some(links) = shared.mars.node_links() {
+        if method == "POST" && path == crate::mars::node::LINK_PATH {
+            let (answer, next) = node_link(peer, &head, &links);
+            return match next {
+                Some(next) => (next, "node-link".into()),
+                None => (give(client, answer).await, "node-link:refused".into()),
+            };
+        }
+        if method == "POST" && path == crate::mars::node::PAIR_PATH {
+            let answer = node_pair(client, peer, &head, buffer, still_unread, &links).await;
+            return (give(client, answer).await, "node-pair".into());
+        }
+        if path.starts_with("/private/node")
+            && peer.ip().to_canonical().is_loopback()
+            && secrets_match(head.get(SECRET_HEADER).unwrap_or(""), &shared.secret)
+        {
+            let answer = node_private(&method, &target, shared, &links).await;
+            return (give(client, answer).await, "private".into());
+        }
+    }
 
     if python_reads(&target) == Reads::Private {
         if method == "POST"
@@ -558,6 +600,173 @@ async fn private(
         return answers::send_json(200, "{\"stopping\": true}", true, true);
     }
     answers::no_such_surface(body_unread)
+}
+
+/// `POST /api/node/link`: the node's token, checked whatever the peer (behind `tailscale serve` every
+/// peer is loopback), from loopback or the tailnet only. Refused before `101`, or the link to take.
+fn node_link(
+    peer: SocketAddr,
+    head: &Head,
+    links: &crate::mars::links::Links,
+) -> (Written, Option<Next>) {
+    let refuse = |code: u16, why: &str| {
+        let body = format!("{{\"error\": {}}}", answers::json_string(why));
+        (answers::send_json(code, &body, head.content_length_if_framed() > 0, true), None)
+    };
+    if !crate::mars::node::loopback_or_tailnet(peer.ip()) {
+        return refuse(
+            403,
+            "a node links over loopback (an SSH tunnel) or the tailnet, not in the clear",
+        );
+    }
+    if !head
+        .get("Upgrade")
+        .is_some_and(|asked| asked.eq_ignore_ascii_case(crate::mars::UPGRADE))
+        || head.content_length_if_framed() != 0
+    {
+        return refuse(400, "a node link is an Upgrade: mentis-acp with no body");
+    }
+    let token = head
+        .get("Authorization")
+        .and_then(|auth| {
+            auth.get(..7)
+                .filter(|scheme| scheme.eq_ignore_ascii_case("bearer "))
+                .map(|_| auth[7..].trim())
+        })
+        .unwrap_or("");
+    match links.admit(token) {
+        Some(admitted) => {
+            say(&format!("node {}: link admitted from {peer}", admitted.node));
+            (
+                answers::send_json(200, "{}", false, false),
+                Some(Next::NodeLink(admitted.node, admitted.digest)),
+            )
+        }
+        None => {
+            say(&format!("node link refused from {peer}: no live node token"));
+            refuse(401, "no live node token: pair this node (mentis-server node join)")
+        }
+    }
+}
+
+/// `POST /api/node/pair` `{"code": <secret>}`: a one-time code for a node token, from loopback or
+/// the tailnet only. The token goes back once, in this answer; only its digest is kept.
+async fn node_pair(
+    client: &mut TcpStream,
+    peer: SocketAddr,
+    head: &Head,
+    buffer: &mut Vec<u8>,
+    still_unread: &mut bool,
+    links: &crate::mars::links::Links,
+) -> Written {
+    let refuse = |code: u16, why: &str| {
+        let body = format!("{{\"error\": {}}}", answers::json_string(why));
+        answers::send_json(code, &body, false, true)
+    };
+    if !crate::mars::node::loopback_or_tailnet(peer.ip()) {
+        return refuse(403, "a node pairs over loopback (an SSH tunnel) or the tailnet");
+    }
+    let length = head.content_length_if_framed();
+    if length > 4096 || head.has_value("Transfer-Encoding") {
+        return refuse(400, "a pairing is a small JSON body");
+    }
+    let length = length as usize;
+    let mut chunk = [0u8; 4096];
+    while buffer.len() < length {
+        match client.read(&mut chunk).await {
+            Ok(0) | Err(_) => return refuse(400, "the pairing's body ended early"),
+            Ok(got) => buffer.extend_from_slice(&chunk[..got]),
+        }
+    }
+    let body: Vec<u8> = buffer.drain(..length).collect();
+    *still_unread = false;
+    let code = serde_json::from_slice::<serde_json::Value>(&body)
+        .ok()
+        .and_then(|asked| asked.get("code").and_then(|c| c.as_str()).map(str::to_owned))
+        .unwrap_or_default();
+    match links.redeem(&code) {
+        Ok(paired) => {
+            say(&format!("node {}: paired ({}) from {peer}", paired.node, paired.label));
+            let body = serde_json::json!({"node": paired.node, "token": paired.token,
+                                          "label": paired.label});
+            answers::send_json(200, &body.to_string(), false, true)
+        }
+        Err(why) => {
+            say(&format!("node pairing refused from {peer}: {why}"));
+            refuse(403, &why)
+        }
+    }
+}
+
+/// The owner's console view of nodes (loopback, the boot secret): `GET /private/nodes` lists them
+/// (`?ask=capacity` asks each linked node), `POST /private/node/revoke?node=<id>` ends a node's
+/// tokens and its link at once.
+async fn node_private(
+    method: &str,
+    target: &str,
+    shared: &Shared,
+    links: &crate::mars::links::Links,
+) -> Written {
+    let query = target.split_once('?').map_or("", |(_, query)| query);
+    let param = |name: &str| {
+        query.split('&').find_map(|pair| {
+            let (key, value) = pair.split_once('=')?;
+            (key == name).then(|| value.to_owned())
+        })
+    };
+    let path = target.split('?').next().unwrap_or(target);
+    let mars = &shared.mars;
+    if method == "GET" && path == "/private/nodes" {
+        let mut nodes = Vec::new();
+        let mut ids = vec![crate::mars::LOCAL.to_owned()];
+        for (id, _) in mars.known() {
+            ids.push(id);
+        }
+        for id in ids {
+            let known = mars.known().into_iter().find(|(held, _)| *held == id).map(|(_, k)| k);
+            let linked = if id == crate::mars::LOCAL {
+                true
+            } else {
+                mars.remote(&id).is_some()
+            };
+            let mut row = serde_json::json!({
+                "node": id,
+                "linked": linked,
+                "known": known,
+                "facts": mars.remote(&id).and_then(|link| link.facts()),
+                "sessions": mars.runs().sessions_on(&id),
+            });
+            if param("ask").as_deref() == Some("capacity") && (linked && id != crate::mars::LOCAL) {
+                row["capacity"] = match mars
+                    .ask_node(&id, "_mars/capacity", serde_json::json!({}))
+                    .await
+                {
+                    Ok(answer) => answer,
+                    Err(why) => serde_json::json!({"error": why}),
+                };
+            }
+            nodes.push(row);
+        }
+        let body = serde_json::json!({"nodes": nodes, "paired": links.paired()});
+        return answers::send_json(200, &body.to_string(), false, true);
+    }
+    if method == "POST" && path == "/private/node/revoke" {
+        let Some(node) = param("node") else {
+            return answers::send_json(400, "{\"error\": \"name the node\"}", false, true);
+        };
+        return match mars.revoke(&node) {
+            Ok(ended) => {
+                say(&format!("node {node}: revoked ({ended} token(s)); its link is cut"));
+                let body = serde_json::json!({"node": node, "tokens_ended": ended});
+                answers::send_json(200, &body.to_string(), false, true)
+            }
+            Err(why) => {
+                let body = format!("{{\"error\": {}}}", answers::json_string(&why));
+                answers::send_json(500, &body, false, true)
+            }
+        };
+    }
+    answers::no_such_surface(false)
 }
 
 /// The refusals of the door a route replaced, in its order.

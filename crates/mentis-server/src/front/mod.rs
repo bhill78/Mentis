@@ -389,6 +389,14 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         config.mars,
         Arc::new(crate::mars::runs::Runs::new()),
     ));
+    if let Some(links) = crate::mars::links::Links::from_env(&config.brain) {
+        // Off unless asked (`MENTIS_NODE_LINKS=1`): execution nodes may link on this port.
+        say(&format!(
+            "node links: on, checked against {}",
+            links.credential().display()
+        ));
+        mars.enable_links(links);
+    }
     let snapshots = Snapshots::held(mars.runs().clone(), record.clone());
     let shared = Arc::new(Shared {
         table,

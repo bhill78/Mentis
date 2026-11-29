@@ -40,6 +40,10 @@ fn verify_record(brain: &std::path::Path) -> ExitCode {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|first| first == "node") {
+        // An execution node's side: pairing, joining, and the node link (`mars/node.rs`).
+        return mentis_server::mars::node::main(&args[1..]);
+    }
     if let [flag, brain] = &args[..]
         && flag == "--verify-chains"
     {

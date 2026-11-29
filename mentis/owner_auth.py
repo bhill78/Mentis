@@ -718,6 +718,9 @@ class Credential:
         found = None
         for s in d.get("sessions") or []:
             same = hmac.compare_digest(want, str(s.get("sha256", "")).encode())
+            # AN EXECUTION NODE'S CREDENTIAL (`kind: "node"`, written by the Rust server's
+            # pairing) OPENS ITS NODE LINK AND NOTHING ELSE: never an owner session. Only a device
+            # kind is one (`auth.principals`), and a node's digest is domain-separated besides.
             if (same and _principals.is_device_session(s) and float(s.get("expires", 0)) > now
                     and found is None):
                 found = s
