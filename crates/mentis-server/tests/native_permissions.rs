@@ -583,7 +583,7 @@ fn production_callback_records_grant_and_protected_path_refusal_before_answering
     let mut policy = LivePolicy::new(
         writer.clone(),
         &root,
-        run,
+        run.clone(),
         Some(&workspace),
         Duration::from_secs(2),
     )
@@ -598,7 +598,7 @@ fn production_callback_records_grant_and_protected_path_refusal_before_answering
     writer
         .append_act(ActRecord {
             id: "opr-permission-mode-changed".into(),
-            at: run().at + 2.0,
+            at: run.at + 2.0,
             actor: owner,
             act: "consent-set".into(),
             conversation: Some("ent-conversation".into()),
