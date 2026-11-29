@@ -309,7 +309,7 @@ fn version(tx: &mut Txn<'_>, name: &str) -> Result<i64, WriteError> {
     })
 }
 
-fn blob(root: &Path, digest: &str) -> Option<std::path::PathBuf> {
+pub(crate) fn blob(root: &Path, digest: &str) -> Option<std::path::PathBuf> {
     (digest.len() == 64
         && digest
             .bytes()

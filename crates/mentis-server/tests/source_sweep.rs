@@ -1,9 +1,10 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use mentis_record::write::{Writer, WriterConfig};
 use mentis_record::{Brain, BrainOpener, Flow, Param, ReadClass, RecordReader};
-use mentis_server::source_sweep;
+use mentis_server::{source_acquisition, source_filesystem, source_sweep};
 use serde_json::{Map, Value as Json};
 use sha2::{Digest, Sha256};
 
@@ -12,8 +13,10 @@ fn repo_root() -> PathBuf {
 }
 
 fn brain() -> PathBuf {
-    let root =
-        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("source-sweep-{}", std::process::id()));
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("source-sweep-{}-{serial}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let exe = std::env::var_os("MENTIS_PARITY_PYTHON").expect("MENTIS_PARITY_PYTHON");
     let made = std::process::Command::new(exe)
@@ -147,4 +150,67 @@ fn native_sweep_atomically_records_admissions_act_links_and_absence() {
         })
         .unwrap();
     assert_eq!(links, 1);
+}
+
+#[test]
+fn native_folder_survey_is_retained_recorded_and_optionally_extracted() {
+    let root = brain();
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "source-acquisition-input-{}-{}",
+        std::process::id(),
+        root.file_name().unwrap().to_string_lossy()
+    ));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("paper.pdf"), b"%PDF-1.4\nnot a complete PDF").unwrap();
+    let survey = source_filesystem::survey(
+        &folder,
+        &source_filesystem::Scope {
+            include: vec!["*".into()],
+            exclude: vec![],
+        },
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        source_filesystem::Bounds {
+            files: 10,
+            staged_bytes: 1024,
+        },
+    )
+    .unwrap();
+    source_acquisition::retain(&root, &survey).unwrap();
+
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let apply_root = root.clone();
+    let applied = writer
+        .run(move |tx| {
+            source_acquisition::apply(
+                tx,
+                &apply_root,
+                1_795_000_200.25,
+                "filesystem:col-folder",
+                "col-folder",
+                &survey,
+                &serde_json::json!({
+                    "declaration": "opr-declared", "revision": null, "within": null
+                }),
+                serde_json::json!({"binding": "bnd-folder", "plan": "plan-folder"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                "ent-owner",
+                Some("unattributed-local-request"),
+            )
+        })
+        .unwrap();
+    assert_eq!(applied.diff.admit[0].observation["object"], "paper.pdf");
+    assert_eq!(
+        applied.diff.admit[0].observation["payload_type"],
+        "application/pdf"
+    );
+    let extracted = source_acquisition::extract_admitted_pdfs(&root, &applied);
+    assert_eq!(extracted.len(), 1);
+    assert!(extracted[0].result.is_ok());
+    drop(writer);
+    task.join();
 }
