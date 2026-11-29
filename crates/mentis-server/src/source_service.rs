@@ -23,6 +23,10 @@ fn web_connector(value: &str) -> bool {
     matches!(value, "web" | "rss-atom" | "web-search")
 }
 
+fn local_connector(value: &str) -> bool {
+    matches!(value, "git" | "sqlite")
+}
+
 fn web_resolver(connector: &str) -> &'static str {
     if connector == "web" {
         "web-page/1"
@@ -269,6 +273,30 @@ fn binding(brain: &Path, corpus: &str, collection: &str) -> Result<(String, Path
         .filter(|value| !value.is_empty())
         .ok_or_else(|| "this collection's machine-local binding has no folder".to_string())?;
     Ok((token.into(), PathBuf::from(root)))
+}
+
+fn local_binding(
+    brain: &Path,
+    corpus: &str,
+    collection: &str,
+) -> Result<(String, PathBuf, Option<String>), String> {
+    let value = source_bindings::binding(brain, corpus, collection)?
+        .ok_or_else(|| "this collection is not bound on this machine".to_string())?;
+    let token = value
+        .get("binding")
+        .and_then(Json::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "this collection's machine-local binding has no token".to_string())?;
+    let root = value
+        .get("root")
+        .and_then(Json::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "this collection's machine-local binding has no path".to_string())?;
+    let remote = value
+        .get("remote")
+        .and_then(Json::as_str)
+        .map(str::to_owned);
+    Ok((token.into(), PathBuf::from(root), remote))
 }
 
 fn scope_json(
@@ -572,12 +600,13 @@ pub fn sweep_existing_web_because(
                     detail: "the Source record changed since the preview; Plan again.".into(),
                 });
             }
-            crate::source_acquisition::apply_because(
+            crate::source_acquisition::apply_connector_because(
                 tx,
                 &root,
                 now,
                 &plan_for_job.basis.source,
                 &collection_owned,
+                &connector,
                 &plan_for_job.survey,
                 &serde_json::json!({
                     "declaration": plan_for_job.basis.declaration,
@@ -596,6 +625,361 @@ pub fn sweep_existing_web_because(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .finish(corpus, plan_id);
     Ok(sweep_result(&applied))
+}
+
+/// Preview an existing Git or SQLite collection through the same isolated,
+/// Brain-less optional capability boundary. Rust owns binding selection,
+/// prior comparison, plan retention and every write.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_existing_local(
+    record: &dyn RecordReader,
+    brain: &Path,
+    plans: &Mutex<Plans>,
+    now: f64,
+    collection: &str,
+    sensitive: BTreeMap<String, String>,
+    categories: BTreeMap<String, String>,
+    progress: Option<&dyn source_filesystem::SurveyProgress>,
+) -> Result<Json, String> {
+    let progress = progress.unwrap_or(&source_filesystem::NoProgress);
+    progress.check()?;
+    let corpus = record.corpus_id();
+    let mut read = record
+        .read_scope(ReadClass::Connector)
+        .map_err(|error| error.to_string())?;
+    let declaration = source_records::declaration(&mut *read, collection)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("{collection:?} is not a declared collection"))?;
+    let connector = declaration
+        .detail
+        .get("connector")
+        .and_then(Json::as_str)
+        .filter(|value| local_connector(value))
+        .ok_or_else(|| "this optional preview handles Git and SQLite collections only".to_string())?
+        .to_owned();
+    let effective = source_records::effective_scope(&mut *read, collection)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("{collection:?} has no effective scope"))?;
+    let source = format!("{connector}:{collection}");
+    let prior = source_sweep::latest(&mut *read, &source).map_err(|error| error.to_string())?;
+    let (last_binding, swept) =
+        source_sweep::last_binding(&mut *read, collection).map_err(|error| error.to_string())?;
+    drop(read);
+    let (binding, root, remote) = local_binding(brain, corpus, collection)?;
+    let root_text = root
+        .to_str()
+        .ok_or_else(|| "the machine-local Source path is not Unicode".to_string())?;
+    let scope = serde_json::json!({
+        "include": effective.include, "exclude": effective.exclude,
+        "options": effective.options
+    });
+    let consent = serde_json::json!({
+        "sensitive": sensitive,
+        "partial_confirmed": categories.get("partial").map(String::as_str) == Some("include")
+    });
+    let (survey, at, metadata, requirements) = match crate::source_capability::survey_local(
+        &connector,
+        root_text,
+        &scope,
+        remote.as_deref(),
+        consent.get("sensitive").unwrap_or(&Json::Null),
+        consent
+            .get("partial_confirmed")
+            .and_then(Json::as_bool)
+            .unwrap_or(false),
+    ) {
+        crate::source_capability::Outcome::Survey {
+            survey,
+            at,
+            metadata,
+            requirements,
+        } => (survey, at, metadata, requirements),
+        crate::source_capability::Outcome::Refused(why) => return Err(why),
+        crate::source_capability::Outcome::Unavailable(why) => {
+            return Err(format!(
+                "the optional {connector} capability is unavailable: {why}"
+            ));
+        }
+    };
+    progress.check()?;
+    let basis = Basis {
+        corpus: corpus.into(),
+        source,
+        collection: collection.into(),
+        declaration: effective.declaration.clone(),
+        binding: binding.clone(),
+        scope_act: effective.act.clone(),
+        scope: serde_json::json!({
+            "include": effective.include, "exclude": effective.exclude,
+            "options": effective.options, "act": effective.act,
+            "declaration": effective.declaration, "revision": effective.revision,
+            "capability_at": at, "capability_metadata": metadata,
+            "capability_requirements": requirements
+        }),
+    };
+    let binding_changed = if swept {
+        last_binding.as_deref() != Some(binding.as_str())
+    } else {
+        !prior.is_empty()
+    };
+    let plan = plans
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remember(now, basis, consent, survey, &prior)?;
+    let mut answer = plan
+        .preview(binding_changed)
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    answer.insert("collection".into(), Json::String(collection.into()));
+    answer.insert(
+        "name".into(),
+        declaration.detail.get("name").cloned().unwrap_or(Json::Null),
+    );
+    answer.insert(
+        "scope".into(),
+        serde_json::json!({
+            "include": effective.include, "exclude": effective.exclude,
+            "options": effective.options, "act": effective.act,
+            "revision": effective.revision
+        }),
+    );
+    let metadata = plan
+        .basis
+        .scope
+        .get("capability_metadata")
+        .cloned()
+        .unwrap_or_else(|| Json::Object(Map::new()));
+    answer.insert("at".into(), metadata.clone());
+    for field in [
+        "capture_semantics",
+        "coverage",
+        "sensitive_columns",
+        "sensitive_decisions",
+        "partial_confirmed",
+        "can_confirm",
+    ] {
+        if let Some(value) = metadata.get(field) {
+            answer.insert(field.into(), value.clone());
+        }
+    }
+    answer.insert(
+        "partial_required".into(),
+        Json::Bool(!plan.survey.unexamined.is_empty()),
+    );
+    answer.insert(
+        "confirm".into(),
+        serde_json::json!({
+            "plan": plan.id, "acknowledge_binding_change": binding_changed
+        }),
+    );
+    if binding_changed {
+        answer.insert(
+            "binding_note".into(),
+            Json::String(format!(
+                "this collection's binding is new or changed since its last sweep. A binding certifies nothing about the {connector} Source: check these differences against what was recorded before confirming, and confirm with acknowledge_binding_change."
+            )),
+        );
+    }
+    Ok(Json::Object(answer))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn sweep_existing_local_because(
+    record: &dyn RecordReader,
+    writer: &Writer,
+    brain: &Path,
+    plans: &Mutex<Plans>,
+    now: f64,
+    collection: &str,
+    plan_id: &str,
+    actor: &str,
+    written_by: Option<&str>,
+    sensitive: BTreeMap<String, String>,
+    categories: BTreeMap<String, String>,
+    acknowledge_binding_change: bool,
+    progress: Option<&crate::source_runs::Progress>,
+    because: &str,
+) -> Result<Json, String> {
+    let corpus = record.corpus_id();
+    let mut read = record
+        .read_scope(ReadClass::Connector)
+        .map_err(|error| error.to_string())?;
+    let declaration = source_records::declaration(&mut *read, collection)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("{collection:?} is not a declared collection"))?;
+    let connector = declaration
+        .detail
+        .get("connector")
+        .and_then(Json::as_str)
+        .filter(|value| local_connector(value))
+        .ok_or_else(|| "this optional sweep handles Git and SQLite collections only".to_string())?
+        .to_owned();
+    let effective = source_records::effective_scope(&mut *read, collection)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("{collection:?} has no effective scope"))?;
+    let source = format!("{connector}:{collection}");
+    let prior = source_sweep::latest(&mut *read, &source).map_err(|error| error.to_string())?;
+    let (last_binding, swept) =
+        source_sweep::last_binding(&mut *read, collection).map_err(|error| error.to_string())?;
+    drop(read);
+    let (binding, _, _) = local_binding(brain, corpus, collection)?;
+    let consent = serde_json::json!({
+        "sensitive": sensitive,
+        "partial_confirmed": categories.get("partial").map(String::as_str) == Some("include")
+    });
+    let plan = {
+        let mut plans = plans
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let candidate = plans.candidate(now, corpus, plan_id)?;
+        if candidate.basis.source != source
+            || candidate.basis.collection != collection
+            || candidate.basis.declaration != effective.declaration
+            || candidate.basis.binding != binding
+            || candidate.basis.scope_act != effective.act
+        {
+            return Err(
+                "the binding, declaration or scope changed since the preview; Plan again.".into(),
+            );
+        }
+        plans.checked(now, corpus, plan_id, &candidate.basis, &consent, &prior)?
+    };
+    if plan
+        .basis
+        .scope
+        .get("capability_metadata")
+        .and_then(|value| value.get("can_confirm"))
+        .and_then(Json::as_bool)
+        == Some(false)
+    {
+        return Err("column decisions and partial acquisition confirmation are required before acquisition".into());
+    }
+    let binding_changed = if swept {
+        last_binding.as_deref() != Some(binding.as_str())
+    } else {
+        !prior.is_empty()
+    };
+    if binding_changed && !acknowledge_binding_change {
+        return Err("this is the first sweep under a new or changed binding. Nothing is recorded until the previewed differences are confirmed with acknowledge_binding_change.".into());
+    }
+    if let Some(progress) = progress {
+        progress.check().map_err(|failure| match failure {
+            crate::source_runs::Failure::Cancelled(detail)
+            | crate::source_runs::Failure::Refused(detail)
+            | crate::source_runs::Failure::Failed(detail) => detail,
+        })?;
+    }
+    crate::source_acquisition::retain(brain, &plan.survey)?;
+    let mut detail = Map::new();
+    detail.insert("plan".into(), Json::String(plan.id.clone()));
+    detail.insert("binding".into(), Json::String(binding.clone()));
+    detail.insert("binding_changed".into(), Json::Bool(binding_changed));
+    detail.insert(
+        "previous_binding".into(),
+        last_binding.map_or(Json::Null, Json::String),
+    );
+    detail.insert(
+        "declaration".into(),
+        Json::String(effective.declaration.clone()),
+    );
+    if connector == "git" {
+        detail.insert("resolver".into(), Json::String("git-commit/1".into()));
+    }
+    if let Some(metadata) = plan.basis.scope.get("capability_metadata") {
+        for field in [
+            "capture_semantics",
+            "coverage",
+            "sensitive_decisions",
+            "partial_confirmed",
+            "snapshot",
+        ] {
+            if let Some(value) = metadata.get(field) {
+                detail.insert(field.into(), value.clone());
+            }
+        }
+        detail.insert("at".into(), metadata.clone());
+    }
+    detail.insert(
+        "not_acquired".into(),
+        Json::Array(
+            plan.survey
+                .withheld
+                .iter()
+                .map(|(path, reason)| serde_json::json!({"path": path, "reason": reason}))
+                .collect(),
+        ),
+    );
+    detail.insert("refused".into(), Json::Array(plan.survey.refused.clone()));
+    detail.insert(
+        "unexamined".into(),
+        Json::Array(plan.survey.unexamined.clone()),
+    );
+    let root = brain.to_path_buf();
+    let corpus_owned = corpus.to_owned();
+    let collection_owned = collection.to_owned();
+    let connector_owned = connector.clone();
+    let actor = actor.to_owned();
+    let written_by = written_by.map(str::to_owned);
+    let plan_for_job = plan.clone();
+    let because = because.to_owned();
+    let binding_for_job = binding.clone();
+    let applied = writer
+        .run(move |tx| {
+            let current_binding = source_bindings::binding(
+                &root,
+                &corpus_owned,
+                &collection_owned,
+            )
+            .map_err(|detail| WriteError::Refused { detail })?
+            .and_then(|value| value.get("binding").and_then(Json::as_str).map(str::to_owned));
+            if current_binding.as_deref() != Some(binding_for_job.as_str()) {
+                return Err(WriteError::Refused {
+                    detail: "the collection binding changed during the sweep; Plan again.".into(),
+                });
+            }
+            let current_scope = source_records::current_scope_act(tx, &collection_owned)?;
+            if current_scope.as_ref().map(|(act, _)| act.as_str())
+                != Some(plan_for_job.basis.scope_act.as_str())
+            {
+                return Err(WriteError::Refused {
+                    detail: "this collection's scope was revised since the preview; Plan again."
+                        .into(),
+                });
+            }
+            let current_prior = source_sweep::latest_in_txn(tx, &plan_for_job.basis.source)?;
+            if !plan_for_job.matches_prior(&current_prior) {
+                return Err(WriteError::Refused {
+                    detail: "the Source record changed since the preview; Plan again.".into(),
+                });
+            }
+            crate::source_acquisition::apply_connector_because(
+                tx,
+                &root,
+                now,
+                &plan_for_job.basis.source,
+                &collection_owned,
+                &connector_owned,
+                &plan_for_job.survey,
+                &serde_json::json!({
+                    "declaration": plan_for_job.basis.declaration,
+                    "revision": current_scope.and_then(|(_, revision)| revision),
+                    "within": null
+                }),
+                detail,
+                &actor,
+                written_by.as_deref(),
+                &because,
+            )
+        })
+        .map_err(|error| error.to_string())?;
+    plans
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .finish(corpus, plan_id);
+    let result = sweep_result(&applied);
+    let _ = crate::source_acquisition::extract_admitted_pdfs(brain, &applied);
+    Ok(result)
 }
 
 /// Preview one already-declared and bound filesystem collection.

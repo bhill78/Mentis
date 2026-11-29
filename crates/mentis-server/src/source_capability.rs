@@ -206,6 +206,14 @@ fn verified(connector: &str, scope: &Json, root: Option<&str>, answer: Answer) -
     let Some(unexamined) = result.get("unexamined").and_then(Json::as_array).cloned() else {
         return unavailable("the optional Source survey has malformed unexamined facts");
     };
+    let metadata = result
+        .get("metadata")
+        .cloned()
+        .unwrap_or_else(|| Json::Object(Map::new()));
+    let capability_scope = crate::source_filesystem::Scope {
+        include: strings(scope.get("include")).unwrap_or_default(),
+        exclude: strings(scope.get("exclude")).unwrap_or_default(),
+    };
     let mut at = Map::new();
     at.insert(
         "read".into(),
@@ -229,12 +237,12 @@ fn verified(connector: &str, scope: &Json, root: Option<&str>, answer: Answer) -
             visible,
             refused,
             unexamined,
+            connector,
+            capability_scope,
+            &metadata,
         ),
         at: Json::Object(at),
-        metadata: result
-            .get("metadata")
-            .cloned()
-            .unwrap_or_else(|| Json::Object(Map::new())),
+        metadata,
         requirements: requirements.clone(),
     }
 }

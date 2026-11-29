@@ -564,6 +564,38 @@ pub fn apply_because(
     written_by: Option<&str>,
     because: &str,
 ) -> Result<Applied, WriteError> {
+    apply_connector_because(
+        tx,
+        root,
+        now,
+        source,
+        collection,
+        "filesystem",
+        survey,
+        scope,
+        act_detail,
+        actor,
+        written_by,
+        because,
+    )
+}
+
+/// Record a retained optional-host survey under its actual connector.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_connector_because(
+    tx: &mut Txn<'_>,
+    root: &Path,
+    now: f64,
+    source: &str,
+    collection: &str,
+    connector: &str,
+    survey: &Survey,
+    scope: &Json,
+    act_detail: Map<String, Json>,
+    actor: &str,
+    written_by: Option<&str>,
+    because: &str,
+) -> Result<Applied, WriteError> {
     let withheld = survey.withheld.keys().cloned().collect::<BTreeSet<_>>();
     source_sweep::apply_plain_because(
         tx,
@@ -571,7 +603,7 @@ pub fn apply_because(
         now,
         source,
         collection,
-        "filesystem",
+        connector,
         &survey.observations,
         |object| survey.examined(object),
         &withheld,

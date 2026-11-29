@@ -396,6 +396,93 @@ fn optional_web_survey_is_verified_retained_and_recorded_only_by_rust() {
 }
 
 #[test]
+fn optional_git_survey_uses_the_instance_binding_and_records_git_provenance() {
+    if std::env::var_os("MENTIS_CAPABILITY_HOST").is_none() {
+        return;
+    }
+    let root = brain();
+    let repository = root.parent().unwrap().join(format!(
+        "optional-git-{}-{}",
+        std::process::id(),
+        root.file_name().unwrap().to_string_lossy()
+    ));
+    let _ = std::fs::remove_dir_all(&repository);
+    std::fs::create_dir_all(&repository).unwrap();
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let options = serde_json::json!({"ref": "main", "commits": 0})
+        .as_object()
+        .unwrap()
+        .clone();
+    let (collection, _) = writer
+        .run(move |tx| {
+            source_records::append_declaration(
+                tx,
+                1_795_000_260.25,
+                "ent-owner",
+                Some("unattributed-local-request"),
+                "Optional Git",
+                "git",
+                &["*".into()],
+                &[],
+                Some(&options),
+            )
+        })
+        .unwrap();
+    let reader = Brain::open(&root).unwrap();
+    let corpus = reader.corpus_id().to_owned();
+    source_bindings::bind(
+        &root,
+        &corpus,
+        &collection,
+        "git",
+        &repository,
+        source_bindings::Kind::Folder,
+        Some("unattributed-local-request"),
+        None,
+    )
+    .unwrap();
+    let plans = Mutex::new(source_acquisition::Plans::production());
+    let planned = source_service::plan_existing_local(
+        &reader,
+        &root,
+        &plans,
+        1_795_000_261.25,
+        &collection,
+        BTreeMap::new(),
+        BTreeMap::new(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(planned["counts"]["new"], 1, "{planned}");
+    assert_eq!(planned["at"]["head"], "def");
+    let swept = source_service::sweep_existing_local_because(
+        &reader,
+        &writer,
+        &root,
+        &plans,
+        1_795_000_262.25,
+        &collection,
+        planned["plan"].as_str().unwrap(),
+        "ent-owner",
+        Some("unattributed-local-request"),
+        BTreeMap::new(),
+        BTreeMap::new(),
+        false,
+        None,
+        "a confirmed Bulk Source sweep",
+    )
+    .unwrap();
+    assert_eq!(swept["admitted_by_action"]["new"], serde_json::json!(["note.txt"]));
+    let mut scope = reader.read_scope(ReadClass::Connector).unwrap();
+    let latest = source_sweep::latest(&mut *scope, &format!("git:{collection}")).unwrap();
+    assert_eq!(latest["note.txt"].observation["connector"], "git");
+    drop(scope);
+    drop(reader);
+    drop(writer);
+    task.join();
+}
+
+#[test]
 fn a_failed_new_draft_keeps_neither_declaration_nor_active_binding() {
     let root = brain();
     let folder = root.parent().unwrap().join(format!(

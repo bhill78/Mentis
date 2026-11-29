@@ -167,6 +167,74 @@ pub(super) fn scheduled_refresh(
             "sweep": swept.get("act").or_else(|| swept.get("sweep")).cloned().unwrap_or(Json::Null)
         });
     }
+    if matches!(connector.as_str(), "git" | "sqlite") {
+        let progress = DueProgress(gone.clone());
+        let planned = match crate::source_service::plan_existing_local(
+            record,
+            brain,
+            &shared.source_plans,
+            now(),
+            collection,
+            BTreeMap::new(),
+            BTreeMap::new(),
+            Some(&progress),
+        ) {
+            Ok(planned) => planned,
+            Err(why) => return not_refreshed(collection, why),
+        };
+        let Some(confirm) = planned.get("confirm").and_then(Json::as_object) else {
+            return not_refreshed(collection, "that plan cannot be confirmed");
+        };
+        if confirm
+            .get("acknowledge_binding_change")
+            .and_then(Json::as_bool)
+            .unwrap_or(false)
+        {
+            return not_refreshed(
+                collection,
+                "its binding is new or changed, which only the owner acknowledges",
+            );
+        }
+        if planned.get("can_confirm").and_then(Json::as_bool) == Some(false) {
+            return not_refreshed(collection, "its acquisition consent is incomplete");
+        }
+        let Some(plan) = confirm.get("plan").and_then(Json::as_str) else {
+            return not_refreshed(collection, "that plan cannot be confirmed");
+        };
+        if gone.load(Ordering::Relaxed) {
+            return not_refreshed(collection, "the scheduled Magnet pass ended");
+        }
+        if !shared.owner_write.scheduled_allowed() {
+            return not_refreshed(collection, "the owner has revoked scheduled activity");
+        }
+        let Some(writer) = shared.writer() else {
+            return not_refreshed(collection, "the Source writer is unavailable");
+        };
+        let swept = match crate::source_service::sweep_existing_local_because(
+            record,
+            &writer,
+            brain,
+            &shared.source_plans,
+            now(),
+            collection,
+            plan,
+            actor,
+            Some(crate::magnet_due::DUE_WRITER),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            false,
+            None,
+            DUE_SWEEP_BECAUSE,
+        ) {
+            Ok(swept) => swept,
+            Err(why) => return not_refreshed(collection, why),
+        };
+        return serde_json::json!({
+            "collection": collection,
+            "refreshed": true,
+            "sweep": swept.get("act").or_else(|| swept.get("sweep")).cloned().unwrap_or(Json::Null)
+        });
+    }
     if connector != "filesystem" {
         return not_refreshed(
             collection,
@@ -665,9 +733,9 @@ pub async fn post(
             let connector = collection_connector(shared, collection);
             let owned = connector.as_deref() == Some("filesystem")
                 || connector.as_deref().is_some_and(|value| {
-                    matches!(value, "web" | "rss-atom" | "web-search")
-                        && sensitive.is_empty()
-                        && categories.is_empty()
+                    matches!(value, "web" | "rss-atom" | "web-search" | "git" | "sqlite")
+                        && (matches!(value, "git" | "sqlite")
+                            || sensitive.is_empty() && categories.is_empty())
                         && proposed.is_none()
                 });
             if !owned {
@@ -685,9 +753,9 @@ pub async fn post(
             let connector = collection_connector(shared, collection);
             let owned = connector.as_deref() == Some("filesystem")
                 || connector.as_deref().is_some_and(|value| {
-                    matches!(value, "web" | "rss-atom" | "web-search")
-                        && sensitive.is_empty()
-                        && categories.is_empty()
+                    matches!(value, "web" | "rss-atom" | "web-search" | "git" | "sqlite")
+                        && (matches!(value, "git" | "sqlite")
+                            || sensitive.is_empty() && categories.is_empty())
                         && revision.is_none()
                 });
             if !owned {
@@ -806,6 +874,17 @@ pub async fn post(
                             Some(&progress),
                             proposed,
                         )
+                    } else if matches!(connector.as_str(), "git" | "sqlite") {
+                        crate::source_service::plan_existing_local(
+                            record.as_ref(),
+                            &brain,
+                            &plans,
+                            now(),
+                            &collection,
+                            sensitive,
+                            categories,
+                            Some(&progress),
+                        )
                     } else {
                         crate::source_service::plan_existing_web(
                             record.as_ref(),
@@ -860,6 +939,23 @@ pub async fn post(
                             acknowledge_binding_change,
                             Some(&progress),
                             revision,
+                        )
+                    } else if matches!(connector.as_str(), "git" | "sqlite") {
+                        crate::source_service::sweep_existing_local_because(
+                            record.as_ref(),
+                            &writer,
+                            &brain,
+                            &plans,
+                            now(),
+                            &collection,
+                            &plan,
+                            &actor,
+                            Some("unattributed-local-request"),
+                            sensitive,
+                            categories,
+                            acknowledge_binding_change,
+                            Some(&progress),
+                            "a confirmed Bulk Source sweep",
                         )
                     } else {
                         crate::source_service::sweep_existing_web_because(
