@@ -461,8 +461,8 @@ mod tests {
         );
         assert_eq!(
             t.decide("POST", "/fluid/api/posts"),
-            Decision::Unavailable {
-                capability: "record-only-post"
+            Decision::Rust {
+                handler: "record-only-post"
             }
         );
         for (method, path, handler) in [
@@ -545,7 +545,9 @@ mod tests {
         }
         assert_eq!(
             t.decide("POST", "/fluid/api/posts"),
-            Decision::Python { rule: None }
+            Decision::Rust {
+                handler: "record-only-post-compat"
+            }
         );
     }
 

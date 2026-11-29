@@ -27,9 +27,12 @@ the exact remaining list until it is empty.
 
 ### Current no-Python capability report
 
-The core acceptance path (start, open Quiet, read, Record-only post) has one remaining unavailable
-capability: `record-only-post` (`POST /fluid/api/posts`). Its answer is a non-retryable 503
-`CapabilityUnavailable`; it never describes an absent or crashed Python process. The broad
+The core acceptance path (start, open Quiet, read, plain-text Record-only post and read-back) is
+Rust-owned. `POST /fluid/api/posts` owns the exact `action: "record-only"` shape with plain text,
+an optional same-Conversation reply and Python-compatible operation-key replay. Rich parts,
+addressing, choices and work actions remain the named `record-only-post-shape` capability; without
+the compatibility host they answer a non-retryable 503 `CapabilityUnavailable`, never an absent or
+crashed Python process. The broad
 `python-capability-host-api` and `python-capability-host-fluid` rules are migration safety nets for
 unknown compatibility requests, not names for accepted operations. Any further accepted operation
 that reaches one must first receive its own named rule, so this report cannot silently become vague.

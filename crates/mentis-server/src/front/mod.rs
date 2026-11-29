@@ -23,6 +23,7 @@ mod oidc;
 pub mod owner;
 mod owner_http;
 pub mod perspective;
+pub mod post;
 mod probe;
 mod session_door;
 pub mod snapshot;

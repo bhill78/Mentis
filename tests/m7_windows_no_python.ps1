@@ -2,7 +2,8 @@ param(
     [Parameter(Mandatory=$true)][string]$Mentis,
     [Parameter(Mandatory=$true)][string]$Server,
     [Parameter(Mandatory=$true)][string]$Mcp,
-    [Parameter(Mandatory=$true)][string]$FluidDist
+    [Parameter(Mandatory=$true)][string]$FluidDist,
+    [Parameter(Mandatory=$true)][string]$BrainCopy
 )
 $ErrorActionPreference = 'Stop'
 
@@ -54,6 +55,17 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "install exited $LASTEXITCODE" }
     $config = Join-Path $testRoot 'installed\config\mentis.json'
     Invoke-Mentis -Arguments @('brain','create','--config',$config)
+    # Creation is independently exercised above. Operation uses a disposable copy of a populated
+    # Brain, because a schema-only fresh Brain has no Participant or Conversation to post into.
+    $brainPath = Join-Path ((Get-Content -Raw -LiteralPath $config | ConvertFrom-Json).layout.data) 'brain'
+    $resolvedBrain = [IO.Path]::GetFullPath($brainPath)
+    $resolvedRoot = [IO.Path]::GetFullPath($testRoot).TrimEnd('\') + '\'
+    if (-not $resolvedBrain.StartsWith($resolvedRoot, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "test Brain escaped the disposable install: $resolvedBrain"
+    }
+    Remove-Item -LiteralPath $resolvedBrain -Recurse -Force
+    Copy-Item -LiteralPath $BrainCopy -Destination $resolvedBrain -Recurse
+    Invoke-Mentis -Arguments @('brain','migrate','--config',$config)
     $env:MENTIS_M7_PASSPHRASE = 'windows acceptance owner'
     Invoke-Mentis -Arguments @('owner','set','--config',$config,'--passphrase-env','MENTIS_M7_PASSPHRASE')
 
@@ -77,24 +89,19 @@ try {
     $headers = @{'X-Mentis-Client'='1';Authorization="Bearer $token"}
     $read = Invoke-WebRequest -UseBasicParsing "$base/api/conversations" -Headers $headers
     if ($read.StatusCode -ne 200) { throw "conversation read returned $($read.StatusCode)" }
-    try {
-        Invoke-WebRequest -UseBasicParsing "$base/fluid/api/posts" -Method Post -Headers $headers `
-            -ContentType 'application/json' -Body '{}' | Out-Null
-        throw 'Record-only post unexpectedly succeeded'
-    } catch [Net.WebException] {
-        $response = $_.Exception.Response
-        if ([int]$response.StatusCode -ne 503) { throw }
-        # Windows PowerShell's web cmdlet normally consumes an error response while constructing
-        # ErrorDetails. Use that preserved body first; direct .NET callers leave the stream intact.
-        $raw = $_.ErrorDetails.Message
-        if ([string]::IsNullOrWhiteSpace($raw)) {
-            $reader = [IO.StreamReader]::new($response.GetResponseStream())
-            $raw = $reader.ReadToEnd()
-        }
-        $body = $raw | ConvertFrom-Json
-        if ($body.kind -ne 'CapabilityUnavailable' -or $body.capability -ne 'record-only-post') {
-            throw "unexpected unavailable response: $($body | ConvertTo-Json -Compress)"
-        }
+    $conversation = ($read.Content | ConvertFrom-Json).conversations | Select-Object -First 1
+    $participants = Invoke-WebRequest -UseBasicParsing "$base/api/participants?limit=1" -Headers $headers
+    $author = ($participants.Content | ConvertFrom-Json).participants | Select-Object -First 1
+    if (-not $conversation.id -or -not $author.participant) { throw 'the disposable Brain has no post target' }
+    $sent = [ordered]@{conversation=$conversation.id;author=$author.participant;
+        text='M7 Windows Record-only post';action='record-only';op="m7-windows-$PID"} | ConvertTo-Json -Compress
+    $posted = Invoke-WebRequest -UseBasicParsing "$base/fluid/api/posts" -Method Post -Headers $headers `
+        -ContentType 'application/json' -Body $sent
+    if ($posted.StatusCode -ne 200) { throw "Record-only post returned $($posted.StatusCode)" }
+    $post = ($posted.Content | ConvertFrom-Json).post
+    $reread = Invoke-WebRequest -UseBasicParsing "$base/fluid/api/posts?ids=$post" -Headers $headers
+    if ($reread.StatusCode -ne 200 -or $reread.Content -notmatch 'M7 Windows Record-only post') {
+        throw 'the Rust-written Record-only post did not read back'
     }
     Invoke-Mentis -Arguments @('service','stop','--config',$config)
     $query = & schtasks.exe /Query /TN $taskName /FO LIST

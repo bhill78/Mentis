@@ -81,24 +81,41 @@ while [ "$i" -lt 60 ]; do
                 cat "$work/conversations.json" >&2
                 exit 1
             }
-
-            # Record-only posting is not on this branch until M5 integrates. In the Python-free
-            # package it must be a declared unavailable capability, never a dead-upstream error.
+            participant_status=$(curl -sS -o "$work/participants.json" -w '%{http_code}' \
+                -H 'X-Mentis-Client: 1' -H "Authorization: Bearer $token" \
+                "http://127.0.0.1:$address/api/participants?limit=1" || true)
+            [ "$participant_status" = 200 ] || {
+                echo "Rust participant read returned HTTP $participant_status, expected 200" >&2
+                cat "$work/participants.json" >&2
+                exit 1
+            }
+            author=$(sed -n 's/.*"participant":[[:space:]]*"\([^"]*\)".*/\1/p' "$work/participants.json")
+            conversation=$(sed -n 's/.*"id":[[:space:]]*"\([^"]*\)".*/\1/p' "$work/conversations.json")
+            [ -n "$author" ] && [ -n "$conversation" ] || {
+                echo "the mounted Brain has no Participant and Conversation for the post acceptance" >&2
+                exit 1
+            }
+            post_body=$(printf '{"conversation":"%s","author":"%s","text":"M7 container Record-only post","action":"record-only","op":"m7-container-%s"}' \
+                "$conversation" "$author" "$$")
             post_status=$(curl -sS -o "$work/post.json" -w '%{http_code}' \
                 -X POST -H 'Content-Type: application/json' \
-                -H 'X-Mentis-Client: 1' -H "Authorization: Bearer $token" --data '{}' \
+                -H 'X-Mentis-Client: 1' -H "Authorization: Bearer $token" --data "$post_body" \
                 "http://127.0.0.1:$address/fluid/api/posts" || true)
-            [ "$post_status" = 503 ] || {
-                echo "unavailable Record-only post returned HTTP $post_status, expected 503" >&2
+            [ "$post_status" = 200 ] || {
+                echo "Record-only post returned HTTP $post_status, expected 200" >&2
                 cat "$work/post.json" >&2
                 exit 1
             }
-            grep -q '"kind": "CapabilityUnavailable"' "$work/post.json"
-            grep -q '"capability": "record-only-post"' "$work/post.json"
-            if grep -q 'Python is not answering' "$work/post.json"; then
-                echo "optional capability was reported as a crashed Python core" >&2
+            post=$(sed -n 's/.*"post":[[:space:]]*"\([^"]*\)".*/\1/p' "$work/post.json")
+            [ -n "$post" ] || { echo "Record-only answer named no post" >&2; exit 1; }
+            posted_read=$(curl -sS -o "$work/posted.json" -w '%{http_code}' \
+                -H 'X-Mentis-Client: 1' -H "Authorization: Bearer $token" \
+                "http://127.0.0.1:$address/fluid/api/posts?ids=$post" || true)
+            [ "$posted_read" = 200 ] && grep -q 'M7 container Record-only post' "$work/posted.json" || {
+                echo "the Rust-written Record-only post did not read back" >&2
+                cat "$work/posted.json" >&2
                 exit 1
-            fi
+            }
             exit 0
             ;;
     esac
