@@ -36,7 +36,7 @@ pub mod runs;
 
 use std::collections::{HashMap, VecDeque};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use serde_json::{Value, json};
@@ -263,6 +263,27 @@ struct NativeClient {
     dropped: Arc<AtomicU64>,
 }
 
+#[derive(Debug)]
+struct NativeMessage {
+    line: String,
+    update: bool,
+}
+
+struct NativeReceiver {
+    receiver: mpsc::UnboundedReceiver<NativeMessage>,
+    queued_updates: Arc<AtomicUsize>,
+}
+
+impl NativeReceiver {
+    async fn recv(&mut self) -> Option<String> {
+        let message = self.receiver.recv().await?;
+        if message.update {
+            self.queued_updates.fetch_sub(1, Ordering::Relaxed);
+        }
+        Some(message.line)
+    }
+}
+
 impl Drop for NativeClient {
     fn drop(&mut self) {
         self.link.client_gone(self.id);
@@ -273,7 +294,7 @@ impl Drop for NativeClient {
 pub struct NativeSession {
     link: Arc<Link>,
     client: NativeClient,
-    receiver: mpsc::Receiver<String>,
+    receiver: NativeReceiver,
     outcome: NativeOutcome,
     cleanup_timeout: std::time::Duration,
     cancel: Cancellation,
@@ -733,9 +754,14 @@ impl Mars {
     /// cached result. A remote link starts the request eagerly; this also waits for that request.
     async fn initialized(&self, link: &Arc<Link>) -> Result<(), String> {
         let client = self.clients.fetch_add(1, Ordering::Relaxed) + 1;
-        let (sender, mut receiver) = mpsc::channel(NATIVE_EVENT_CHANNEL);
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let queued_updates = Arc::new(AtomicUsize::new(0));
+        let mut receiver = NativeReceiver {
+            receiver,
+            queued_updates: queued_updates.clone(),
+        };
         let dropped = Arc::new(AtomicU64::new(0));
-        if !link.add_native_client(client, sender, dropped.clone()) {
+        if !link.add_native_client(client, sender, queued_updates, dropped.clone()) {
             return Err(format!("execution node {} is not linked", link.node()));
         }
         let client = NativeClient {
@@ -1145,9 +1171,14 @@ impl Mars {
             return NativeOpen::Ended(outcome);
         }
         let client = self.clients.fetch_add(1, Ordering::Relaxed) + 1;
-        let (sender, mut receiver) = mpsc::channel(NATIVE_EVENT_CHANNEL);
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let queued_updates = Arc::new(AtomicUsize::new(0));
+        let mut receiver = NativeReceiver {
+            receiver,
+            queued_updates: queued_updates.clone(),
+        };
         let dropped = Arc::new(AtomicU64::new(0));
-        if !link.add_native_client(client, sender, dropped.clone()) {
+        if !link.add_native_client(client, sender, queued_updates, dropped.clone()) {
             outcome.error = Some(native_error(
                 NativeErrorKind::Transport,
                 "open",
@@ -1396,7 +1427,7 @@ fn refuse(
 
 async fn native_wait(
     link: &Arc<Link>,
-    receiver: &mut mpsc::Receiver<String>,
+    receiver: &mut NativeReceiver,
     client: u64,
     wanted: &Value,
     updates: &mut Vec<TimedUpdate>,
@@ -1428,7 +1459,7 @@ async fn native_wait(
 
 async fn native_wait_optional(
     link: &Arc<Link>,
-    receiver: &mut mpsc::Receiver<String>,
+    receiver: &mut NativeReceiver,
     client: u64,
     wanted: &Value,
     updates: &mut Vec<TimedUpdate>,
@@ -1625,7 +1656,8 @@ struct State {
 enum ClientSender {
     Relay(mpsc::UnboundedSender<String>),
     Native {
-        sender: mpsc::Sender<String>,
+        sender: mpsc::UnboundedSender<NativeMessage>,
+        queued_updates: Arc<AtomicUsize>,
         dropped: Arc<AtomicU64>,
     },
 }
@@ -1913,16 +1945,22 @@ impl Link {
     fn add_native_client(
         &self,
         client: u64,
-        sender: mpsc::Sender<String>,
+        sender: mpsc::UnboundedSender<NativeMessage>,
+        queued_updates: Arc<AtomicUsize>,
         dropped: Arc<AtomicU64>,
     ) -> bool {
         let mut state = self.lock();
         if state.dead {
             return false;
         }
-        state
-            .clients
-            .insert(client, ClientSender::Native { sender, dropped });
+        state.clients.insert(
+            client,
+            ClientSender::Native {
+                sender,
+                queued_updates,
+                dropped,
+            },
+        );
         true
     }
 
@@ -1948,12 +1986,26 @@ impl Link {
                 ClientSender::Relay(sender) => {
                     let _ = sender.send(line);
                 }
-                ClientSender::Native { sender, dropped } => {
-                    if matches!(
-                        sender.try_send(line),
-                        Err(mpsc::error::TrySendError::Full(_))
-                    ) {
+                ClientSender::Native {
+                    sender,
+                    queued_updates,
+                    dropped,
+                } => {
+                    let update = serde_json::from_str::<Value>(&line).is_ok_and(|message| {
+                        message.get("method") == Some(&json!("session/update"))
+                    });
+                    if update
+                        && queued_updates
+                            .try_update(Ordering::Relaxed, Ordering::Relaxed, |queued| {
+                                (queued < NATIVE_EVENT_CHANNEL).then_some(queued + 1)
+                            })
+                            .is_err()
+                    {
                         dropped.fetch_add(1, Ordering::Relaxed);
+                        return;
+                    }
+                    if sender.send(NativeMessage { line, update }).is_err() && update {
+                        queued_updates.fetch_sub(1, Ordering::Relaxed);
                     }
                 }
             }
@@ -2892,9 +2944,14 @@ mod tests {
     #[tokio::test]
     async fn native_event_bounds_report_channel_and_retention_truncation() {
         let (link, _sent) = Link::wire(LOCAL, None, Arc::new(Runs::new()));
-        let (sender, mut receiver) = mpsc::channel(NATIVE_EVENT_CHANNEL);
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let queued_updates = Arc::new(AtomicUsize::new(0));
+        let mut receiver = NativeReceiver {
+            receiver,
+            queued_updates: queued_updates.clone(),
+        };
         let dropped = Arc::new(AtomicU64::new(0));
-        assert!(link.add_native_client(91, sender, dropped.clone()));
+        assert!(link.add_native_client(91, sender, queued_updates, dropped.clone()));
         for n in 0..200 {
             Link::send_client(
                 &link.lock(),
@@ -2944,12 +3001,32 @@ mod tests {
         assert_eq!(truncated, 200 - NATIVE_EVENT_RETAINED as u64);
         assert!(acknowledged);
 
-        let (sender, _receiver) = mpsc::channel(NATIVE_EVENT_CHANNEL);
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let queued_updates = Arc::new(AtomicUsize::new(0));
+        let mut receiver = NativeReceiver {
+            receiver,
+            queued_updates: queued_updates.clone(),
+        };
         let channel_dropped = Arc::new(AtomicU64::new(0));
-        assert!(link.add_native_client(92, sender, channel_dropped.clone()));
+        assert!(link.add_native_client(92, sender, queued_updates, channel_dropped.clone()));
         for n in 0..(NATIVE_EVENT_CHANNEL + 10) {
-            Link::send_client(&link.lock(), 92, n.to_string());
+            Link::send_client(
+                &link.lock(),
+                92,
+                json!({"jsonrpc": "2.0", "method": "session/update", "params": {"n": n}})
+                    .to_string(),
+            );
         }
+        Link::send_client(
+            &link.lock(),
+            92,
+            json!({"jsonrpc": "2.0", "id": 99, "result": {"stopReason": "end_turn"}}).to_string(),
+        );
         assert_eq!(channel_dropped.load(Ordering::Relaxed), 10);
+        for _ in 0..NATIVE_EVENT_CHANNEL {
+            assert!(receiver.recv().await.is_some());
+        }
+        let terminal: Value = serde_json::from_str(&receiver.recv().await.unwrap()).unwrap();
+        assert_eq!(terminal["id"], 99);
     }
 }
