@@ -1,8 +1,9 @@
 //! The native folder acquisition seam: private survey bytes become held possession, then one
 //! atomic sweep records them, and optional derived work begins only after that commit succeeds.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Arc;
 
 use mentis_record::write::{Txn, WriteError};
 use serde_json::{Map, Value as Json};
@@ -12,6 +13,261 @@ use crate::artifacts::{self, Stop};
 use crate::source_extraction::{self, Extracted};
 use crate::source_filesystem::Survey;
 use crate::source_sweep::{self, Applied};
+
+pub const PLAN_TTL_S: f64 = 60.0 * 60.0;
+pub const PLAN_CAP: usize = 16;
+pub const PLAN_MEMORY_BYTES: usize = 64 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Limits {
+    pub ttl_s: f64,
+    pub plans: usize,
+    pub bytes: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            ttl_s: PLAN_TTL_S,
+            plans: PLAN_CAP,
+            bytes: PLAN_MEMORY_BYTES,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Basis {
+    pub corpus: String,
+    pub source: String,
+    pub collection: String,
+    pub declaration: String,
+    pub binding: String,
+    pub scope_act: String,
+    pub scope: Json,
+}
+
+#[derive(Clone, Debug)]
+pub struct Plan {
+    pub id: String,
+    pub basis: Basis,
+    pub consent: Json,
+    pub survey: Survey,
+    pub diff: source_sweep::Diff,
+    prior: String,
+    made_at: f64,
+    serial: u64,
+    bytes: usize,
+}
+
+impl Plan {
+    pub fn made_at(&self) -> f64 {
+        self.made_at
+    }
+}
+
+#[derive(Debug)]
+pub struct Plans {
+    limits: Limits,
+    serial: u64,
+    held: BTreeMap<(String, String), Arc<Plan>>,
+}
+
+fn prior_fingerprint(prior: &BTreeMap<String, source_sweep::Prior>) -> String {
+    let rows = prior
+        .iter()
+        .map(|(object, value)| (object, &value.admission))
+        .collect::<Vec<_>>();
+    hex(Sha256::digest(serde_json::to_vec(&rows).expect("JSON encodes")).as_slice())
+}
+
+fn plan_id(
+    basis: &Basis,
+    consent: &Json,
+    survey: &Survey,
+    diff: &source_sweep::Diff,
+    prior: &str,
+) -> String {
+    let admitted = diff
+        .admit
+        .iter()
+        .map(|item| {
+            serde_json::json!([
+                item.observation
+                    .get("object")
+                    .cloned()
+                    .unwrap_or(Json::Null),
+                item.action,
+                item.token
+            ])
+        })
+        .collect::<Vec<_>>();
+    let body = serde_json::json!({
+        "basis": {
+            "corpus": basis.corpus, "source": basis.source,
+            "collection": basis.collection, "declaration": basis.declaration,
+            "binding": basis.binding, "scope_act": basis.scope_act
+        },
+        "scope": basis.scope, "consent": consent,
+        "admit": admitted, "absent": diff.absent,
+        "withheld": survey.withheld, "refused": survey.refused,
+        "unexamined": survey.unexamined, "prior": prior
+    });
+    format!(
+        "plan-{}",
+        &hex(Sha256::digest(serde_json::to_vec(&body).expect("JSON encodes")).as_slice())[..24]
+    )
+}
+
+impl Plans {
+    pub fn new(limits: Limits) -> Result<Self, String> {
+        if !limits.ttl_s.is_finite()
+            || limits.ttl_s <= 0.0
+            || limits.plans == 0
+            || limits.bytes == 0
+        {
+            return Err("Source preview limits must be positive and finite".into());
+        }
+        Ok(Self {
+            limits,
+            serial: 0,
+            held: BTreeMap::new(),
+        })
+    }
+
+    pub fn production() -> Self {
+        Self::new(Limits::default()).expect("fixed Source preview limits are valid")
+    }
+
+    fn expire(&mut self, now: f64) {
+        self.held
+            .retain(|_, plan| now - plan.made_at <= self.limits.ttl_s);
+    }
+
+    fn used(&self) -> usize {
+        self.held.values().map(|plan| plan.bytes).sum()
+    }
+
+    /// Keep a private preview. A newer preview supersedes this collection's older one in the same
+    /// corpus; after expiry and supersession the oldest plan is evicted at the fixed process cap.
+    pub fn remember(
+        &mut self,
+        now: f64,
+        basis: Basis,
+        consent: Json,
+        survey: Survey,
+        prior: &BTreeMap<String, source_sweep::Prior>,
+    ) -> Result<Arc<Plan>, String> {
+        if !now.is_finite() {
+            return Err("the preview time is not finite".into());
+        }
+        self.expire(now);
+        self.held.retain(|_, plan| {
+            plan.basis.corpus != basis.corpus || plan.basis.collection != basis.collection
+        });
+        while self.held.len() >= self.limits.plans {
+            let Some(key) = self
+                .held
+                .iter()
+                .min_by_key(|(_, plan)| plan.serial)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            self.held.remove(&key);
+        }
+        let bytes = survey.bytes.values().map(Vec::len).sum::<usize>();
+        if bytes > self.limits.bytes || self.used().saturating_add(bytes) > self.limits.bytes {
+            return Err(format!(
+                "private Source previews are bounded to {} staged bytes in this process",
+                self.limits.bytes
+            ));
+        }
+        let withheld = survey.withheld.keys().cloned().collect::<BTreeSet<_>>();
+        let diff = source_sweep::compare_plain(
+            prior,
+            &survey.observations,
+            |object| survey.examined(object),
+            &withheld,
+        )?;
+        let fingerprint = prior_fingerprint(prior);
+        let id = plan_id(&basis, &consent, &survey, &diff, &fingerprint);
+        self.serial = self.serial.wrapping_add(1);
+        let plan = Arc::new(Plan {
+            id: id.clone(),
+            basis,
+            consent,
+            survey,
+            diff,
+            prior: fingerprint,
+            made_at: now,
+            serial: self.serial,
+            bytes,
+        });
+        self.held
+            .insert((plan.basis.corpus.clone(), id), plan.clone());
+        Ok(plan)
+    }
+
+    /// Recheck every non-file fact a confirmation relies on. The Arc pins the private bytes while
+    /// the caller retains and writes them; `finish` removes the plan only after commit succeeds.
+    pub fn checked(
+        &mut self,
+        now: f64,
+        corpus: &str,
+        id: &str,
+        basis: &Basis,
+        consent: &Json,
+        prior: &BTreeMap<String, source_sweep::Prior>,
+    ) -> Result<Arc<Plan>, String> {
+        let key = (corpus.to_owned(), id.to_owned());
+        if self
+            .held
+            .get(&key)
+            .is_some_and(|plan| now - plan.made_at > self.limits.ttl_s)
+        {
+            self.held.remove(&key);
+            return Err(format!(
+                "{id:?} has expired (previews expire after {}s); Plan again.",
+                self.limits.ttl_s
+            ));
+        }
+        self.expire(now);
+        let plan = self
+            .held
+            .get(&key)
+            .ok_or_else(|| {
+                format!(
+                    "{id:?} is not what would be recorded now: the preview was superseded, lost or expired; Plan again."
+                )
+            })?;
+        if &plan.basis != basis {
+            return Err(
+                "the binding, declaration or scope changed since the preview; Plan again.".into(),
+            );
+        }
+        if &plan.consent != consent {
+            return Err(
+                "sensitive decisions need a matching, fully decided preview; preview again".into(),
+            );
+        }
+        if plan.prior != prior_fingerprint(prior) {
+            return Err("the Source record changed since the preview; Plan again.".into());
+        }
+        Ok(plan.clone())
+    }
+
+    pub fn finish(&mut self, corpus: &str, id: &str) {
+        self.held.remove(&(corpus.to_owned(), id.to_owned()));
+    }
+
+    pub fn len(&self) -> usize {
+        self.held.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.held.is_empty()
+    }
+}
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -120,6 +376,38 @@ mod tests {
         root
     }
 
+    fn surveyed(name: &str, data: &[u8]) -> Survey {
+        let folder = root(name);
+        std::fs::write(folder.join("note.txt"), data).unwrap();
+        crate::source_filesystem::survey(
+            &folder,
+            &crate::source_filesystem::Scope {
+                include: vec!["*".into()],
+                exclude: vec![],
+            },
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            crate::source_filesystem::Bounds {
+                files: 10,
+                staged_bytes: 1024,
+            },
+        )
+        .unwrap()
+    }
+
+    fn basis(collection: &str) -> Basis {
+        Basis {
+            corpus: "corpus-1".into(),
+            source: format!("filesystem:{collection}"),
+            collection: collection.into(),
+            declaration: "opr-declared".into(),
+            binding: "bnd-1".into(),
+            scope_act: "opr-declared".into(),
+            scope: serde_json::json!({"include": ["*"], "exclude": []}),
+        }
+    }
+
     #[test]
     fn private_bytes_are_verified_before_the_held_store_changes() {
         let root = root("retain");
@@ -168,5 +456,177 @@ mod tests {
             },
         };
         assert!(extract_admitted_pdfs(&root("non-pdf"), &applied).is_empty());
+    }
+
+    #[test]
+    fn plans_are_bounded_superseded_and_expire() {
+        let limits = Limits {
+            ttl_s: 10.0,
+            plans: 2,
+            bytes: 1024,
+        };
+        let mut plans = Plans::new(limits).unwrap();
+        let prior = BTreeMap::new();
+        let first = plans
+            .remember(
+                1.0,
+                basis("col-1"),
+                Json::Object(Map::new()),
+                surveyed("plan-one", b"one"),
+                &prior,
+            )
+            .unwrap();
+        let second = plans
+            .remember(
+                2.0,
+                basis("col-2"),
+                Json::Object(Map::new()),
+                surveyed("plan-two", b"two"),
+                &prior,
+            )
+            .unwrap();
+        let third = plans
+            .remember(
+                3.0,
+                basis("col-3"),
+                Json::Object(Map::new()),
+                surveyed("plan-three", b"three"),
+                &prior,
+            )
+            .unwrap();
+        assert_eq!(plans.len(), 2);
+        assert!(
+            plans
+                .checked(
+                    3.0,
+                    "corpus-1",
+                    &first.id,
+                    &first.basis,
+                    &first.consent,
+                    &prior,
+                )
+                .unwrap_err()
+                .contains("superseded")
+        );
+        assert!(
+            plans
+                .checked(
+                    20.0,
+                    "corpus-1",
+                    &second.id,
+                    &second.basis,
+                    &second.consent,
+                    &prior,
+                )
+                .unwrap_err()
+                .contains("expired")
+        );
+        assert!(
+            plans
+                .checked(
+                    20.0,
+                    "corpus-1",
+                    &third.id,
+                    &third.basis,
+                    &third.consent,
+                    &prior,
+                )
+                .unwrap_err()
+                .contains("expired")
+        );
+        assert!(plans.is_empty());
+    }
+
+    #[test]
+    fn confirm_rechecks_binding_consent_and_record_fingerprint() {
+        let mut plans = Plans::production();
+        let prior = BTreeMap::new();
+        let plan = plans
+            .remember(
+                1.0,
+                basis("col-1"),
+                serde_json::json!({"sensitive": {}}),
+                surveyed("plan-check", b"one"),
+                &prior,
+            )
+            .unwrap();
+        let mut changed = plan.basis.clone();
+        changed.binding = "bnd-2".into();
+        assert!(
+            plans
+                .checked(2.0, "corpus-1", &plan.id, &changed, &plan.consent, &prior)
+                .unwrap_err()
+                .contains("binding")
+        );
+        assert!(
+            plans
+                .checked(
+                    2.0,
+                    "corpus-1",
+                    &plan.id,
+                    &plan.basis,
+                    &serde_json::json!({"sensitive": {".env": "include"}}),
+                    &prior,
+                )
+                .unwrap_err()
+                .contains("matching")
+        );
+        let moved = BTreeMap::from([(
+            "note.txt".into(),
+            source_sweep::Prior {
+                admission: "adm-later".into(),
+                observation: Map::new(),
+            },
+        )]);
+        assert!(
+            plans
+                .checked(
+                    2.0,
+                    "corpus-1",
+                    &plan.id,
+                    &plan.basis,
+                    &plan.consent,
+                    &moved,
+                )
+                .unwrap_err()
+                .contains("record changed")
+        );
+        assert!(
+            plans
+                .checked(
+                    2.0,
+                    "corpus-1",
+                    &plan.id,
+                    &plan.basis,
+                    &plan.consent,
+                    &prior,
+                )
+                .is_ok()
+        );
+        plans.finish("corpus-1", &plan.id);
+        assert!(plans.is_empty());
+    }
+
+    #[test]
+    fn aggregate_private_bytes_have_a_fixed_process_bound() {
+        let mut plans = Plans::new(Limits {
+            ttl_s: 10.0,
+            plans: 2,
+            bytes: 3,
+        })
+        .unwrap();
+        assert!(
+            plans
+                .remember(
+                    1.0,
+                    basis("col-1"),
+                    Json::Null,
+                    surveyed("plan-budget", b"four"),
+                    &BTreeMap::new(),
+                )
+                .unwrap_err()
+                .contains("3 staged bytes")
+        );
+        assert!(plans.is_empty());
     }
 }
