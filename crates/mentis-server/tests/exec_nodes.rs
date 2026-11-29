@@ -16,7 +16,7 @@ use mentis_record::{ReadClass, ReadScope, RecordError, RecordReader};
 use mentis_server::front::{self, Config, Running, Shared};
 use mentis_server::mars::links::{self, Links};
 use mentis_server::mars::node::{self, NodeConfig, Stopped};
-use mentis_server::mars::{LOCAL, Mars};
+use mentis_server::mars::{LOCAL, Mars, Placement, RunSpec};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
@@ -377,6 +377,179 @@ async fn a_run_on_a_paired_node_is_relayed_and_its_cancel_reaches_the_node() {
     stop.send_replace(true);
     assert_eq!(side.await.unwrap(), Stopped::Asked);
     eventually("the link ends with the node", || mars.linked().is_empty()).await;
+}
+
+fn native_spec(node: &str, instance: &str, prompt: &str) -> RunSpec {
+    RunSpec {
+        instance: instance.into(),
+        placement: Placement {
+            node: node.into(),
+            runtime: "mentis-test".into(),
+        },
+        cwd: "/srv/work".into(),
+        mcp_servers: Vec::new(),
+        prompt: prompt.into(),
+        meta: serde_json::Map::new(),
+        timeout: Duration::from_secs(20),
+    }
+}
+
+/// M4's first transport slice has no relay client: Rust selects the remote node/runtime and owns
+/// the ACP turn itself. Choosing remote must not start the front's local MARS.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_native_turn_runs_on_the_chosen_remote_without_starting_local_mars() {
+    let front = up("native-run", true).await;
+    let (id, token) = paired(&front).await;
+    let (stop, side) = node_side(&front, &token, Duration::from_millis(50));
+    let mars = front.mars().clone();
+    eventually("the node links", || mars.linked() == [id.clone()]).await;
+
+    let result = mars
+        .perform(native_spec(&id, "native-instance", "run"))
+        .await
+        .unwrap();
+    assert_eq!(result.placement.node, id);
+    assert_eq!(result.placement.runtime, "mentis-test");
+    assert!(result.opened["result"]["sessionId"].is_string());
+    assert_eq!(result.answer["result"]["stopReason"], "end_turn");
+    assert!(
+        result
+            .updates
+            .iter()
+            .any(|update| { update["params"]["update"]["content"]["text"] == "hello from fake" })
+    );
+    assert_eq!(
+        mars.starts(),
+        0,
+        "remote execution did not start local MARS"
+    );
+    assert!(mars.runs().sessions_on(LOCAL).is_empty());
+    eventually("the native session closes", || {
+        mars.runs()
+            .sessions_on(&id)
+            .iter()
+            .all(|session| !session.open)
+    })
+    .await;
+
+    stop.send_replace(true);
+    assert_eq!(side.await.unwrap(), Stopped::Asked);
+}
+
+/// Offers preserve the node dimension before a runtime is chosen. The local catalogue may fail,
+/// but it cannot erase the linked node's same-named runtime or capacity.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn offers_are_aggregated_by_node_and_place_a_runtime_after_its_node() {
+    let front = up("native-offers", true).await;
+    let (id, token) = paired(&front).await;
+    let (stop, side) = node_side(&front, &token, Duration::from_millis(50));
+    let mars = front.mars().clone();
+    eventually("the node links", || mars.linked() == [id.clone()]).await;
+
+    let offers = mars.offers().await;
+    assert_eq!(offers.first().unwrap().node, LOCAL);
+    let remote = offers.iter().find(|offer| offer.node == id).unwrap();
+    assert_eq!(remote.backends[0]["id"], "mentis-test");
+    assert_eq!(remote.capacity["mentis-test"]["node"], id);
+    assert_eq!(remote.place("mentis-test").unwrap().node, id);
+
+    stop.send_replace(true);
+    assert_eq!(side.await.unwrap(), Stopped::Asked);
+}
+
+/// A chosen node going away ends this turn as interrupted. Native dispatch neither retries nor
+/// starts local MARS as a fallback.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_native_turn_interrupted_on_its_node_does_not_fall_back_local() {
+    let front = up("native-cut", true).await;
+    let (id, token) = paired(&front).await;
+    let (_stop, _side) = node_side(&front, &token, Duration::from_millis(100));
+    let mars = front.mars().clone();
+    eventually("the node links", || mars.linked() == [id.clone()]).await;
+
+    let running = tokio::spawn({
+        let mars = mars.clone();
+        let spec = native_spec(&id, "native-cut-instance", "slow");
+        async move { mars.perform(spec).await.unwrap() }
+    });
+    eventually("the remote session opens", || {
+        mars.runs()
+            .sessions_on(&id)
+            .iter()
+            .any(|session| session.open)
+    })
+    .await;
+    assert!(mars.cut_node(&id));
+    let result = running.await.unwrap();
+    assert_eq!(
+        result.answer["error"]["data"]["mars"]["kind"],
+        "interrupted"
+    );
+    assert_eq!(result.answer["error"]["data"]["mentis/node"], id);
+    assert_eq!(mars.starts(), 0, "interruption did not fall back to local");
+}
+
+/// The native client owns cleanup even when its caller cancels the Rust future rather than waiting
+/// for MARS. No session or running instance is left behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cancelling_a_native_perform_future_closes_its_remote_session() {
+    let front = up("native-cancel", true).await;
+    let (id, token) = paired(&front).await;
+    let (stop, side) = node_side(&front, &token, Duration::from_millis(100));
+    let mars = front.mars().clone();
+    eventually("the node links", || mars.linked() == [id.clone()]).await;
+
+    let running = tokio::spawn({
+        let mars = mars.clone();
+        let spec = native_spec(&id, "native-cancel-instance", "slow");
+        async move { mars.perform(spec).await }
+    });
+    eventually("the remote session opens", || {
+        mars.runs()
+            .sessions_on(&id)
+            .iter()
+            .any(|session| session.open)
+    })
+    .await;
+    running.abort();
+    assert!(running.await.unwrap_err().is_cancelled());
+    eventually("the cancelled native session closes", || {
+        mars.runs()
+            .sessions_on(&id)
+            .iter()
+            .all(|session| !session.open)
+            && mars.runs().running().is_empty()
+    })
+    .await;
+    assert_eq!(mars.starts(), 0);
+
+    stop.send_replace(true);
+    assert_eq!(side.await.unwrap(), Stopped::Asked);
+}
+
+/// A turn deadline is a bounded cancellation and takes the same cleanup path.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_native_turn_deadline_cancels_and_closes_its_remote_session() {
+    let front = up("native-deadline", true).await;
+    let (id, token) = paired(&front).await;
+    let (stop, side) = node_side(&front, &token, Duration::from_millis(100));
+    let mars = front.mars().clone();
+    eventually("the node links", || mars.linked() == [id.clone()]).await;
+
+    let mut spec = native_spec(&id, "native-deadline-instance", "slow");
+    spec.timeout = Duration::from_secs(1);
+    let why = mars.perform(spec).await.unwrap_err();
+    assert!(why.contains("turn deadline"), "{why}");
+    eventually("the timed-out native session closes", || {
+        let sessions = mars.runs().sessions_on(&id);
+        !sessions.is_empty()
+            && sessions.iter().all(|session| !session.open)
+            && mars.runs().running().is_empty()
+    })
+    .await;
+
+    stop.send_replace(true);
+    assert_eq!(side.await.unwrap(), Stopped::Asked);
 }
 
 /// The link drops with a run in it: the run's prompt is answered `interrupted` (as Python reads

@@ -70,6 +70,111 @@ const NODE_ASK_PREFIX: &str = "mentis-node:";
 /// How long the front waits for a node's answer to a question of its own ([`Mars::ask_node`]).
 const OWN_ASK_S: u64 = 10;
 
+/// One execution node and one MARS backend on it. Runtime names are only unique within their node.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Placement {
+    pub node: String,
+    pub runtime: String,
+}
+
+/// What one node offered when dispatch asked it, without combining same-named runtimes across
+/// nodes. A failed catalogue or capacity question is kept beside the other answer.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct NodeOffer {
+    pub node: String,
+    pub facts: Option<Value>,
+    pub backends: Vec<Value>,
+    pub capacity: Value,
+    pub backends_error: Option<String>,
+    pub capacity_error: Option<String>,
+}
+
+impl NodeOffer {
+    /// Choose `runtime` on this already-chosen node. An unavailable backend or an exhausted
+    /// capacity reading is not a placement; missing capacity is unknown and remains eligible.
+    pub fn place(&self, runtime: &str) -> Result<Placement, String> {
+        let backend = self
+            .backends
+            .iter()
+            .find(|backend| backend.get("id").and_then(Value::as_str) == Some(runtime))
+            .ok_or_else(|| format!("execution node {} offers no runtime {runtime}", self.node))?;
+        if backend.get("available") == Some(&Value::Bool(false)) {
+            return Err(format!(
+                "runtime {runtime} is not available on execution node {}",
+                self.node
+            ));
+        }
+        if self
+            .capacity
+            .get(runtime)
+            .and_then(|reading| reading.get("state"))
+            .and_then(Value::as_str)
+            == Some("exhausted")
+        {
+            return Err(format!(
+                "runtime {runtime} is exhausted on execution node {}",
+                self.node
+            ));
+        }
+        Ok(Placement {
+            node: self.node.clone(),
+            runtime: runtime.to_owned(),
+        })
+    }
+}
+
+/// One fresh ACP turn. Coordination, grants and Brain writes belong to the M4 dispatcher above
+/// this transport; this says only what bytes MARS needs for a turn.
+#[derive(Clone, Debug)]
+pub struct RunSpec {
+    pub instance: String,
+    pub placement: Placement,
+    pub cwd: String,
+    pub mcp_servers: Vec<Value>,
+    pub prompt: String,
+    pub meta: serde_json::Map<String, Value>,
+    /// One absolute bound for opening, performing and closing this turn.
+    pub timeout: std::time::Duration,
+}
+
+/// What the selected node answered for one turn. `answer` is the complete JSON-RPC answer, so an
+/// interrupted node remains distinguishable from a backend refusal without transport invention.
+#[derive(Clone, Debug)]
+pub struct TurnResult {
+    pub placement: Placement,
+    pub session: Option<String>,
+    /// Complete `session/new`, including MARS consent, resume, tooling and timing evidence.
+    pub opened: Value,
+    pub updates: Vec<Value>,
+    pub answer: Value,
+}
+
+/// Dropping a native perform future is cancellation: its client gives back every session it owns.
+struct NativeClient {
+    link: Arc<Link>,
+    id: u64,
+}
+
+impl Drop for NativeClient {
+    fn drop(&mut self) {
+        self.link.client_gone(self.id);
+    }
+}
+
+fn run_meta(
+    mut meta: serde_json::Map<String, Value>,
+    placement: &Placement,
+    instance: String,
+) -> serde_json::Map<String, Value> {
+    meta.remove(NODE_META);
+    meta.insert(
+        "mars/backend".into(),
+        Value::String(placement.runtime.clone()),
+    );
+    meta.insert(INSTANCE_META.into(), Value::String(instance));
+    meta
+}
+
 /// The front's MARS: its command, the local process when running, and the nodes linked to it.
 pub struct Mars {
     command: Vec<String>,
@@ -400,6 +505,157 @@ impl Mars {
         }
     }
 
+    async fn offer(&self, node: &str) -> NodeOffer {
+        let facts = if node == LOCAL {
+            None
+        } else {
+            self.remote(node).and_then(|link| link.facts())
+        };
+        let backends = self.ask_node(node, "_mars/backends", json!({})).await;
+        let capacity = self.ask_node(node, "_mars/capacity", json!({})).await;
+        let backends_error = backends.as_ref().err().cloned();
+        let capacity_error = capacity.as_ref().err().cloned();
+        let backends = backends
+            .ok()
+            .and_then(|answer| answer.get("backends").and_then(Value::as_array).cloned())
+            .unwrap_or_default();
+        let capacity = capacity
+            .ok()
+            .and_then(|answer| answer.get("capacity").cloned())
+            .unwrap_or_else(|| json!({}));
+        NodeOffer {
+            node: node.to_owned(),
+            facts,
+            backends,
+            capacity,
+            backends_error,
+            capacity_error,
+        }
+    }
+
+    /// Ask the local node and every linked remote node what they offer. Answers remain separate by
+    /// node: two nodes may offer a backend with the same id and have different capacity.
+    pub async fn offers(&self) -> Vec<NodeOffer> {
+        let mut nodes = vec![LOCAL.to_owned()];
+        nodes.extend(self.linked());
+        let mut offers = Vec::with_capacity(nodes.len());
+        for node in nodes {
+            offers.push(self.offer(&node).await);
+        }
+        offers
+    }
+
+    /// Validate a runtime after its node has been chosen.
+    pub async fn place(&self, node: &str, runtime: &str) -> Result<Placement, String> {
+        self.offer(node).await.place(runtime)
+    }
+
+    /// Perform one fresh turn on exactly `spec.placement`. A remote choice never starts local MARS,
+    /// and a node going away is returned as its interrupted JSON-RPC answer, never retried elsewhere.
+    pub async fn perform(&self, spec: RunSpec) -> Result<TurnResult, String> {
+        let link = if spec.placement.node == LOCAL {
+            self.link().await?
+        } else {
+            self.remote(&spec.placement.node)
+                .ok_or_else(|| format!("execution node {} is not linked", spec.placement.node))?
+        };
+        let client = self.clients.fetch_add(1, Ordering::Relaxed) + 1;
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        if !link.add_client(client, sender) {
+            return Err(format!(
+                "execution node {} is not linked",
+                spec.placement.node
+            ));
+        }
+        let client = NativeClient {
+            link: link.clone(),
+            id: client,
+        };
+        let deadline = tokio::time::Instant::now() + spec.timeout;
+
+        let meta = run_meta(spec.meta, &spec.placement, spec.instance);
+        // `target` normally strips the node for relay clients; a native run has already selected
+        // its Link, so only the instance enters `Link::take` and is stripped there.
+        let opened_id = json!(1);
+        let Value::Object(opened) = json!({
+            "jsonrpc": "2.0", "id": opened_id, "method": "session/new",
+            "params": {"cwd": spec.cwd, "mcpServers": spec.mcp_servers, "_meta": meta}
+        }) else {
+            unreachable!("built as an object")
+        };
+        link.take(client.id, opened);
+        let mut updates = Vec::new();
+        let opened = native_answer(
+            &link,
+            &mut receiver,
+            client.id,
+            &opened_id,
+            &mut updates,
+            deadline,
+        )
+        .await?;
+        let session = opened
+            .get("result")
+            .and_then(|result| result.get("sessionId"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let Some(session_id) = session.clone() else {
+            return Ok(TurnResult {
+                placement: spec.placement,
+                session: None,
+                opened: opened.clone(),
+                updates,
+                answer: opened,
+            });
+        };
+
+        let prompt_id = json!(2);
+        let Value::Object(prompt) = json!({
+            "jsonrpc": "2.0", "id": prompt_id, "method": "session/prompt",
+            "params": {"sessionId": session_id,
+                       "prompt": [{"type": "text", "text": spec.prompt}]}
+        }) else {
+            unreachable!("built as an object")
+        };
+        link.take(client.id, prompt);
+        let answer = native_answer(
+            &link,
+            &mut receiver,
+            client.id,
+            &prompt_id,
+            &mut updates,
+            deadline,
+        )
+        .await?;
+
+        if !link.is_dead() {
+            let close_id = json!(3);
+            let Value::Object(close) = json!({
+                "jsonrpc": "2.0", "id": close_id, "method": "session/close",
+                "params": {"sessionId": session_id}
+            }) else {
+                unreachable!("built as an object")
+            };
+            link.take(client.id, close);
+            let _ = native_answer(
+                &link,
+                &mut receiver,
+                client.id,
+                &close_id,
+                &mut updates,
+                deadline,
+            )
+            .await;
+        }
+        Ok(TurnResult {
+            placement: spec.placement,
+            session,
+            opened,
+            updates,
+            answer,
+        })
+    }
+
     /// Relay one client until it or MARS ends. `already` is what the client sent after its head.
     pub async fn relay<R, W>(&self, link: Arc<Link>, reader: R, mut writer: W, already: Vec<u8>)
     where
@@ -566,6 +822,57 @@ fn refuse(
             ));
         }
         _ => say(&format!("relay: {why}; a message was dropped")),
+    }
+}
+
+/// Wait for one native client's answer, retaining session updates. Until M4's permission policy is
+/// wired, a permission request is answered as declined, never granted.
+async fn native_answer(
+    link: &Arc<Link>,
+    receiver: &mut mpsc::UnboundedReceiver<String>,
+    client: u64,
+    wanted: &Value,
+    updates: &mut Vec<Value>,
+    deadline: tokio::time::Instant,
+) -> Result<Value, String> {
+    loop {
+        let line = match tokio::time::timeout_at(deadline, receiver.recv()).await {
+            Ok(Some(line)) => line,
+            Ok(None) => {
+                return Err(format!(
+                    "execution node {} went before it answered",
+                    link.node()
+                ));
+            }
+            Err(_) => {
+                return Err(format!(
+                    "execution node {} did not answer before the turn deadline",
+                    link.node()
+                ));
+            }
+        };
+        let Ok(message) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if message.get("method") == Some(&json!("session/update")) {
+            updates.push(message);
+            continue;
+        }
+        if message.get("method") == Some(&json!("session/request_permission"))
+            && let Some(id) = message.get("id").cloned()
+        {
+            let Value::Object(answer) = json!({
+                "jsonrpc": "2.0", "id": id,
+                "result": {"outcome": {"outcome": "cancelled"}}
+            }) else {
+                unreachable!("built as an object")
+            };
+            link.take(client, answer);
+            continue;
+        }
+        if message.get("id") == Some(wanted) && message.get("method").is_none() {
+            return Ok(message);
+        }
     }
 }
 
@@ -1414,5 +1721,72 @@ mod tests {
             remote.tagged("_mars/backends", backends)["backends"][0]["node"],
             "node-a"
         );
+    }
+
+    #[test]
+    fn placement_is_node_first_and_refuses_unavailable_or_exhausted_runtime() {
+        let offer = NodeOffer {
+            node: "node-a".into(),
+            facts: None,
+            backends: vec![
+                json!({"id": "ready"}),
+                json!({"id": "off", "available": false}),
+            ],
+            capacity: json!({"ready": {"state": "available"},
+                             "tired": {"state": "exhausted"}}),
+            backends_error: None,
+            capacity_error: None,
+        };
+        assert_eq!(
+            offer.place("ready").unwrap(),
+            Placement {
+                node: "node-a".into(),
+                runtime: "ready".into()
+            }
+        );
+        assert!(offer.place("off").unwrap_err().contains("not available"));
+        assert!(
+            offer
+                .place("missing")
+                .unwrap_err()
+                .contains("offers no runtime")
+        );
+
+        let exhausted = NodeOffer {
+            backends: vec![json!({"id": "tired"})],
+            ..offer
+        };
+        assert!(exhausted.place("tired").unwrap_err().contains("exhausted"));
+    }
+
+    #[tokio::test]
+    async fn native_session_new_strips_front_metadata_and_keeps_mars_placement() {
+        let meta = run_meta(
+            serde_json::from_value(json!({"mentis/node": "wrong", "mars/backend": "wrong"}))
+                .unwrap(),
+            &Placement {
+                node: "node-a".into(),
+                runtime: "runtime-a".into(),
+            },
+            "instance-a".into(),
+        );
+        assert!(meta.get(NODE_META).is_none());
+        assert_eq!(meta["mars/backend"], "runtime-a");
+        let (link, mut sent) = Link::wire("node-a", None, Arc::new(Runs::new()));
+        let (to_client, _from_link) = mpsc::unbounded_channel();
+        assert!(link.add_client(1, to_client));
+        let Value::Object(message) = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "session/new",
+            "params": {"cwd": "/srv/work", "mcpServers": [], "_meta": {
+                "mentis/instance": "instance-a", "mars/backend": "runtime-a"
+            }}
+        }) else {
+            unreachable!()
+        };
+        link.take(1, message);
+        let line: Value = serde_json::from_str(&sent.recv().await.unwrap()).unwrap();
+        assert_eq!(line["params"]["_meta"]["mars/backend"], "runtime-a");
+        assert!(line["params"]["_meta"].get("mentis/instance").is_none());
+        assert!(line["params"]["_meta"].get("mentis/node").is_none());
     }
 }
