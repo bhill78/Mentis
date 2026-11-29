@@ -10,10 +10,13 @@ Conversation. It writes the material entry, `derived-from` or
 inside the same op-key transaction. Worker and hand-started-session grants are
 both served.
 
-`propose_material`, the compatibility alias, is also served for the same common body/grounds form
-when the Kind is not adoptable. It records the evidence exactly once and reports why no owner
-adoption request was opened. An adoptable Kind still forwards before writing until
-`request_adoption` and its posted owner question are native in the same transaction.
+`propose_material`, the compatibility alias, is also served for the same common body/grounds form.
+For a non-adoptable Kind it records the evidence exactly once and reports why no owner adoption
+request was opened. For an adoptable Kind, the material, established reason note, `proposes` link,
+owner-addressed Turn, decision expectation and `adoption-requested` act now share the same keyed
+transaction. The ordinary `request_adoption(entry=...)` door owns that same path for already-recorded
+material, including the hand-started-session fallback Conversation. Its lookup is FTS-scoped to the
+exact standing `Adoption requests` Conversation.
 
 Persona is record provenance, so this checkpoint adds `persona` to the grant
 mirror's identity. Older pushes remain readable because the Rust field defaults
@@ -21,15 +24,16 @@ to null. Authority is unchanged: identity routes and attributes the write; it
 does not decide permission.
 
 The following still forward before a write: a carried run's contextual-outcome placement, other
-richer Kind bodies, artifact byte-range citations, `regarding`, missing or inert basis
-diagnostics, and old Brains without the ladder relations. Python continues to
-word those validation boundaries.
+richer Kind bodies, artifact byte-range citations, `regarding`, missing or inert basis diagnostics,
+revision adoption (`of` plus a body), explicit or inferred replacement proposals, and old Brains
+without the ladder relations. Python continues to word those validation boundaries.
 
 Evidence on devbox:
 
 - `tests/turns.rs`: Python/Rust steps with equal status/body and every SQLite
   row; owned material forms include replay/conflict, a Persona, two grounds, and a session;
-  the session path also owns a contextual outcome and its two context links; richer/cited and
+  the session path also owns a contextual outcome and its two context links; worker and session
+  adoption cover both the ordinary door and the compatibility alias; richer/cited, revision and
   placement-sensitive forms forward and leave the database unchanged.
 - `tests/artifacts.rs`: 2 passed after teaching its all-table comparator to
   encode the FTS shadow tables' binary cells.
@@ -37,6 +41,7 @@ Evidence on devbox:
 - `front::grants::tests`: 27 passed; the two changed Python mirror shape tests
   pass with Persona absent and present.
 
-This is a write-only checkpoint. It adds no history-dependent read and therefore
-no tenfold corpus-size latency path; every validation read is a keyed entry,
-definition, expectation, or relation lookup covered by the query-plan guard.
+The adoption-home lookup is an FTS5 query followed by exact current-standing validation. Its
+tenfold guard adds 2,000 unrelated Turns, requires the same existing-request answer, and measured
+6.32 ms before versus 6.26 ms after. Every other validation read is a keyed entry, definition,
+expectation, or relation lookup covered by the query-plan guard.

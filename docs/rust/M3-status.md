@@ -197,9 +197,13 @@ now carries additive `persona` identity provenance (older pushes default it to n
 `tests/turns.rs`: 173 steps, response and every SQLite row equal; all forwarded cases leave the
 record unchanged. See `M5-record-material.md`.
 
-The compatibility alias `propose_material` also owns this common form when the Kind is not
-adoptable: it records the same evidence and returns Python's explicit `request: null` reason.
-Adoptable material forwards before writing until the owner request moves atomically with it.
+The compatibility alias `propose_material` owns this common form for both non-adoptable and
+adoptable Kinds. Non-adoptable material returns Python's explicit `request: null` and reason;
+adoptable material records the owner request atomically with the evidence. The ordinary
+`request_adoption(entry=...)` path is native too, for worker and hand-started-session grants, with
+its reason note, proposal link, owner-addressed Turn, decision expectation and act in one keyed
+transaction. Revision bodies and explicit/inferred replacement proposals still forward before
+writing. The session fallback Conversation is found through FTS5 and exact standing validation.
 
 **`challenge`, common form built** behind the same `MENTIS_RUST_WRITES=ladder_writes` family:
 worker and session grants may challenge one held target with a nonblank reason and plain held

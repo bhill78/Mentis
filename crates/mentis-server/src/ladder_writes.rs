@@ -15,7 +15,7 @@ use mentis_record::{Flow, Param};
 use crate::artifacts::{Grant, InTxn, R, Rec, Stop, fwd, json_col, text_col};
 use crate::contribute::ladder_link;
 use crate::leases::{Answer, is_py_space};
-use crate::turns::{World, act, definition, who};
+use crate::turns::{EXPECTATION, World, act, definition, links_from, owner, say, who};
 
 const EXTRACTED_FROM: &str = "extracted-from";
 const DERIVED_FROM: &str = "derived-from";
@@ -23,6 +23,8 @@ const PRODUCED: &str = "produced";
 const ESTABLISHES: &str = "establishes";
 const DISPUTES: &str = "disputes";
 const WITHDRAWS: &str = "withdraws";
+const PROPOSES: &str = "proposes";
+const DECLINES: &str = "declines";
 const NOT_ADOPTABLE: &str = "this Kind does not declare standing_apt true, so its material stays \
      evidence and is not adoptable; to adopt what it says, record a lesson from it";
 
@@ -30,6 +32,10 @@ const LINK_BY_ID: &str = "SELECT link_from, link_to, link_relation, attributed_t
      FROM entry WHERE id = ?1";
 const CHALLENGE_RESOLUTIONS: &str = "SELECT link_relation, body FROM entry \
      WHERE link_to = ?1 AND link_relation IN ('withdraws', 'supports') ORDER BY seq";
+const ADOPTION_HOME: &str = "SELECT ref FROM entry_fts \
+     WHERE entry_fts MATCH ?1 AND family = 'entry' AND kind = 'conversation' ORDER BY rowid LIMIT 2";
+
+pub(crate) const STATEMENTS: [&str; 3] = [LINK_BY_ID, CHALLENGE_RESOLUTIONS, ADOPTION_HOME];
 
 fn plain_basis(value: Option<&Py>) -> R<Vec<String>> {
     let items = match value {
@@ -79,6 +85,10 @@ fn standing(rec: &mut Rec<'_, '_>, entry: &str) -> R<Py> {
             .map(|id| Py::str(&id.0)).collect())),
         ("incoming", incoming),
     ]))
+}
+
+fn stands(rec: &mut Rec<'_, '_>, entry: &str) -> R<bool> {
+    Ok(matches!(standing(rec, entry)?.get("stands"), Some(Py::Bool(true))))
 }
 
 /// `create_and_establish(kind="note", origin="human")`, used by ladder objections. A Brain
@@ -483,14 +493,242 @@ pub(crate) fn propose_material(
         declared.get("knowing").and_then(Py::as_str),
         Some("that" | "how")
     ) && declared.get("standing_apt") == Some(&Py::Bool(true));
-    if adoptable {
-        return fwd("adoptable `propose_material` until request_adoption moves");
+    if adoptable && args.get("replaces").is_some_and(Py::truthy) {
+        return fwd("an adoptable material proposal with explicit replacements");
     }
     let mut answer = record_material(rec, grant, args, world)?;
+    if adoptable {
+        let entry = answer.body.get("entry").and_then(Py::as_str)
+            .ok_or(Stop::Forward("a recorded material answer without its entry"))?
+            .to_owned();
+        let asked = adoption(rec, grant, args, world, &entry)?;
+        if let Py::Dict(fields) = asked.body {
+            for (key, value) in fields {
+                if key != "entry" {
+                    answer.body.set(&key, value);
+                }
+            }
+        }
+        return Ok(answer);
+    }
     answer.body.set("request", Py::None);
     answer.body.set(
         "request_why_not",
         Py::str(format!("recorded as evidence; {NOT_ADOPTABLE}")),
     );
     Ok(answer)
+}
+
+/// The common adoption door: an already-recorded, adoptable entry, with no revision or explicit
+/// replacement set. Revision bodies and compatibility vocabularies remain Python's until their
+/// proposal links move as one family.
+pub(crate) fn request_adoption(
+    rec: &mut Rec<'_, '_>,
+    grant: &Grant,
+    args: &Py,
+    world: &mut World<'_>,
+) -> R<Answer> {
+    if args.get("of").is_some_and(Py::truthy)
+        || args.get("body").is_some_and(Py::truthy)
+        || args.get("replaces").is_some_and(Py::truthy)
+    {
+        return fwd("a revision or explicit replacement adoption");
+    }
+    let Some(entry) = args.get("entry").and_then(Py::as_str).filter(|s| !s.is_empty()) else {
+        return fwd("an adoption target Python diagnoses");
+    };
+    let mut answer = adoption(rec, grant, args, world, entry)?;
+    answer.body.set("evidence", Py::List(Vec::new()));
+    Ok(answer)
+}
+
+fn adoption_words(kind: &str, body: &Py, entry: &str, because: &str) -> String {
+    let mut text = body
+        .get("text")
+        .or_else(|| body.get("name"))
+        .and_then(Py::as_str)
+        .unwrap_or("")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if text.chars().count() > 500 {
+        let prefix: String = text.chars().take(500).collect();
+        text = prefix.rsplit_once(' ').map_or(prefix.clone(), |(head, _)| head.to_owned());
+        text.push('…');
+    }
+    let mut lines = vec![format!(
+        "Adoption requested: this {kind} would stand as governing material if you adopt it, and stays a proposal if you do not."
+    )];
+    if !text.is_empty() {
+        lines.extend([String::new(), text]);
+    }
+    lines.extend([
+        String::new(),
+        format!("Why it is put to you: {because}"),
+        String::new(),
+        format!("Exact reference: {entry}"),
+    ]);
+    lines.join("\n")
+}
+
+fn adoption_home(rec: &mut Rec<'_, '_>, world: &mut World<'_>, actor: &str,
+                 written_by: &Option<String>) -> R<String> {
+    let mut candidates = Vec::new();
+    rec.tx.query(ADOPTION_HOME, &[Param::Text("text:\"explicit ladder adoption requests\"")],
+        &mut |row| {
+            if let Some(id) = text_col(row, 0)? {
+                candidates.push(id);
+            }
+            Ok(Flow::Continue)
+        })?;
+    for id in candidates {
+        let exact = rec.entry(&id)?.is_some_and(|entry| {
+            entry.def_name.as_deref() == Some("conversation")
+                && entry.body.get("about").and_then(Py::as_str)
+                    == Some("explicit ladder adoption requests")
+        });
+        if exact && stands(rec, &id)? {
+            return Ok(id);
+        }
+    }
+    let Some((version, _)) = definition(rec, "conversation")? else {
+        return fwd("a Brain without the Conversation Kind");
+    };
+    if !is_relation(rec, ESTABLISHES)? {
+        return fwd("a Brain whose establishing relation is Python's");
+    }
+    let id = (world.new_id)("ent");
+    rec.tx.append_entry(&EntryRecord {
+        id: id.clone(), family: "entry".into(), def_name: Some("conversation".into()),
+        def_version: Some(version), body: pyjson::dict([
+            ("name", Py::str("Adoption requests")),
+            ("about", Py::str("explicit ladder adoption requests")),
+        ]), attributed_to: actor.into(), written_by: written_by.clone(),
+        recorded_at: world.now, origin: Some("human".into()), link_from: None, link_to: None,
+        link_relation: None, link_relation_version: None,
+    })?;
+    ladder_link(rec, world, &id, &id, ESTABLISHES,
+        pyjson::dict([("reason", Py::str("created directly"))]), actor, written_by)?;
+    Ok(id)
+}
+
+fn adoption(
+    rec: &mut Rec<'_, '_>,
+    grant: &Grant,
+    args: &Py,
+    world: &mut World<'_>,
+    entry: &str,
+) -> R<Answer> {
+    let Some(because) = args.get("because").and_then(Py::as_str) else {
+        return fwd("an adoption reason Python diagnoses");
+    };
+    let because = because.trim_matches(is_py_space);
+    if because.is_empty() {
+        return fwd("an adoption reason Python diagnoses");
+    }
+    let Some(material) = rec.entry(entry)? else {
+        return fwd("an adoption target Python diagnoses");
+    };
+    let Some(kind) = material.def_name.as_deref() else {
+        return fwd("an adoption target without a Kind");
+    };
+    let Some((_, declared)) = definition(rec, kind)? else {
+        return fwd("an adoption target whose Kind is no longer defined");
+    };
+    let adoptable = matches!(declared.get("knowing").and_then(Py::as_str), Some("that" | "how"))
+        && declared.get("standing_apt") == Some(&Py::Bool(true));
+    if !adoptable {
+        return fwd("non-adoptable material's exact validation words");
+    }
+    if stands(rec, entry)? {
+        return fwd("material that already stands");
+    }
+    if let Some(scope) = args.get("scope") {
+        if !matches!(scope, Py::None | Py::Dict(_)) {
+            return fwd("an adoption scope Python diagnoses");
+        }
+    }
+    let Some((_, proposal_definition)) = definition(rec, "proposes-to-supersede")? else {
+        return fwd("a Brain whose proposal vocabulary Python diagnoses");
+    };
+    if proposal_definition.get("proposes_role").and_then(Py::as_str) != Some("supersedes") {
+        return fwd("a Brain whose proposal vocabulary Python diagnoses");
+    }
+    if !links_from(rec, entry, "proposes-to-supersede")?.is_empty() {
+        return fwd("an adoption with inferred replacement predecessors");
+    }
+    if !is_relation(rec, PROPOSES)? || !is_relation(rec, DECLINES)? {
+        return fwd("a Brain whose adoption vocabulary Python diagnoses");
+    }
+    let w = who(grant)?;
+    let conversation = match w.here.clone() {
+        Some(conversation) => {
+            let Some(destination) = rec.entry(&conversation)? else {
+                return fwd("an adoption request Conversation Python diagnoses");
+            };
+            if destination.def_name.as_deref() != Some("conversation") {
+                return fwd("an adoption request Conversation Python diagnoses");
+            }
+            conversation
+        }
+        None => adoption_home(rec, world, &w.actor, &w.wrote)?,
+    };
+    let Some(owner) = owner(rec)? else {
+        return fwd("a record with no owner to ask");
+    };
+
+    let mut declined = Vec::new();
+    for (id, _) in rec.links_to(entry, DECLINES)? {
+        if let Some(request) = rec.entry(&id)?
+            .and_then(|link| link.body.get("request").and_then(Py::as_str).map(str::to_owned))
+        {
+            declined.push(request);
+        }
+    }
+    let open = rec.links_to(entry, PROPOSES)?.into_iter()
+        .filter(|(id, _)| !declined.iter().any(|closed| closed == id))
+        .map(|(id, _)| id)
+        .last();
+    if let Some(request) = open {
+        return Ok(Answer { status: 200, body: pyjson::dict([
+            ("entry", Py::str(entry)), ("request", Py::str(request)),
+            ("already_requested", Py::Bool(true)),
+        ]) });
+    }
+
+    let note = established_note(rec, world, because, &w.actor, &w.wrote)?;
+    let request = ladder_link(rec, world, &note, entry, PROPOSES, pyjson::dict([
+        ("scope", args.get("scope").cloned().unwrap_or(Py::None)),
+        ("replaces", Py::List(Vec::new())),
+        ("wording", Py::None),
+        ("requested_by", Py::str(&w.actor)),
+    ]), &w.actor, &w.wrote)?;
+    let words = adoption_words(kind, &material.body, entry, because);
+    let turn = say(rec, world, &conversation, &w.actor, vec![pyjson::dict([
+        ("type", Py::str("text")), ("text", Py::str(words)),
+    ])], None, &w.wrote, vec![Py::str(&owner)])?;
+    let ask = act(rec, world, &w.actor, EXPECTATION, Some(&conversation), Some(&turn), None,
+        Py::str(because), w.parent.as_deref(), vec![Py::str(&owner)], pyjson::dict([
+            ("adoption_request", Py::str(&request)),
+            ("expects", Py::str("decision")),
+            ("material", Py::List(vec![Py::str(entry)])),
+        ]))?;
+    let parent_turn = match w.parent.as_deref() {
+        Some(parent) => rec.expectation(Some(parent))?.and_then(|expectation| expectation.turn),
+        None => None,
+    };
+    let requested = act(rec, world, &w.actor, "adoption-requested", Some(&conversation),
+        parent_turn.as_deref(),
+        Some((&grant.execution, &grant.runtime)), Py::str(because), w.parent.as_deref(),
+        vec![Py::str(entry)], pyjson::dict([
+            ("request", Py::str(&request)), ("ask", Py::str(&ask)),
+            ("persona", Py::opt_str(grant.persona.as_deref())),
+            ("requested_by", Py::str(&w.actor)),
+        ]))?;
+    Ok(Answer { status: 200, body: pyjson::dict([
+        ("ok", Py::Bool(true)), ("entry", Py::str(entry)),
+        ("request", Py::str(request)), ("ask", Py::str(ask)),
+        ("act", Py::str(requested)), ("stands", Py::Bool(false)),
+        ("status", Py::str("adoption_requested")),
+    ]) })
 }

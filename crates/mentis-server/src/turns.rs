@@ -31,7 +31,7 @@ use crate::artifacts::{
 use crate::leases::{Answer, Forward, plain_refusal, structured};
 
 /// The ops this module answers.
-pub const MOVED: [&str; 13] = [
+pub const MOVED: [&str; 14] = [
     "record_discovered_work",
     "respond",
     "request_decision",
@@ -45,12 +45,13 @@ pub const MOVED: [&str; 13] = [
     "record_outcome",
     "propose_suitability",
     "propose_material",
+    "request_adoption",
 ];
 
 /// The ops this module answers for a hand-started session (`manual-session`) too, with the
 /// session's annotations on every act (`_session_annotations`).
 /// (`request_input` is not among them: `permitted` gives a session no wait of its own.)
-pub const SESSION_SERVED: [&str; 9] = [
+pub const SESSION_SERVED: [&str; 10] = [
     "contribute",
     "record_material",
     "challenge",
@@ -60,6 +61,7 @@ pub const SESSION_SERVED: [&str; 9] = [
     "record_outcome",
     "propose_suitability",
     "propose_material",
+    "request_adoption",
 ];
 
 /// The ops whose admission the owner's later word can change (`ORGANISES`): the door doesn't
@@ -80,7 +82,8 @@ pub fn family(op: &str) -> Option<&'static str> {
         | "challenge"
         | "withdraw_challenge"
         | "propose_suitability"
-        | "propose_material" => Some("ladder_writes"),
+        | "propose_material"
+        | "request_adoption" => Some("ladder_writes"),
         "record_request" => Some("record_request"),
         "take_up" => Some("take_up"),
         "request_input" => Some("request_input"),
@@ -130,6 +133,8 @@ pub const INPUT_STATEMENTS: [&str; 1] = crate::inputs::STATEMENTS;
 
 /// `record_outcome`'s own (`outcomes.rs`).
 pub const OUTCOME_STATEMENTS: [&str; 3] = crate::outcomes::STATEMENTS;
+/// Material-ladder reads that run in the writer transaction.
+pub const LADDER_STATEMENTS: [&str; 3] = crate::ladder_writes::STATEMENTS;
 
 // -- the job's world -----------------------------------------------------------------------------
 
@@ -1064,6 +1069,7 @@ fn run(rec: &mut Rec<'_, '_>, op: &str, grant: &Grant, args: &Py, world: &mut Wo
             crate::suitability_writes::propose_suitability(rec, grant, args, world)
         }
         "propose_material" => crate::ladder_writes::propose_material(rec, grant, args, world),
+        "request_adoption" => crate::ladder_writes::request_adoption(rec, grant, args, world),
         _ => fwd("not a Turn op this answers"),
     }
 }
