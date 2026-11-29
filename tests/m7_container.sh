@@ -37,11 +37,32 @@ while [ "$i" -lt 60 ]; do
     case "$logs" in
         *"answering on"*)
             address=$(docker port "$name" 8760/tcp | sed -n '1s/.*://p')
-            status=$(curl -sS -o /dev/null -w '%{http_code}' \
+            unauthenticated=$(curl -sS -o /dev/null -w '%{http_code}' \
                 -H 'X-Mentis-Client: 1' "http://127.0.0.1:$address/api/pulse" || true)
-            # A published container connection arrives through its bridge, not loopback. Until the
-            # Rust owner-auth acceptance below logs in, 401 is the correct exposed-server boundary.
-            case "$status" in 200|401) exit 0 ;; esac
+            [ "$unauthenticated" = 401 ] || {
+                echo "owner-auth boundary returned HTTP $unauthenticated, expected 401" >&2
+                exit 1
+            }
+
+            # Configure and exercise owner auth using only the Rust binary in the Python-free
+            # runtime. The running gate reloads the credential file for every request.
+            docker exec -e MENTIS_M7_PASSPHRASE='container acceptance owner' "$name" \
+                /opt/mentis/app/bin/mentis owner set \
+                --config /var/lib/mentis/config/mentis.json \
+                --passphrase-env MENTIS_M7_PASSPHRASE >/dev/null
+            token=$(docker exec -e MENTIS_M7_PASSPHRASE='container acceptance owner' "$name" \
+                /opt/mentis/app/bin/mentis owner token \
+                --config /var/lib/mentis/config/mentis.json \
+                --passphrase-env MENTIS_M7_PASSPHRASE)
+            authenticated=$(curl -sS -o "$work/pulse.json" -w '%{http_code}' \
+                -H 'X-Mentis-Client: 1' -H "Authorization: Bearer $token" \
+                "http://127.0.0.1:$address/api/pulse" || true)
+            [ "$authenticated" = 200 ] || {
+                echo "authenticated Rust pulse returned HTTP $authenticated, expected 200" >&2
+                cat "$work/pulse.json" >&2
+                exit 1
+            }
+            exit 0
             ;;
     esac
     i=$((i + 1))
