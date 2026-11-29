@@ -16,8 +16,8 @@ pub const SECRET_HEADER: &str = "X-Mentis-Boot-Secret";
 /// How the launcher hands the secret to both processes. Never a command-line argument.
 pub const SECRET_ENV: &str = "MENTIS_BOOT_SECRET";
 
-/// The one production dispatch switch. Absent means Python remains the dispatcher during the
-/// migration; `rust` makes the front the sole owner of new dispatches.
+/// The one production dispatch switch. `rust` makes the front the sole owner of new dispatches;
+/// absent disables production dispatch (Python's retained implementation is an oracle only).
 pub const DISPATCH_ENV: &str = "MENTIS_DISPATCH";
 
 /// Random bytes in a secret, before URL-safe base64. As `secrets.token_urlsafe(32)`.

@@ -1,4 +1,4 @@
-"""The dispatch reservation count (`dispatch.dispatch_soon`,
+"""The retained Python-oracle reservation count (`dispatch.dispatch_oracle_soon`,
 `fluid.commands.dispatching_now`): regression tests built from the
 independent verification probes of 74d6952 (conv-mgmt/verify-74d6952.md).
 
@@ -61,6 +61,12 @@ def test_rust_launch_owner_hands_the_durable_expectation_and_resume_identity_to_
     assert timeout == 5
 
 
+def test_production_dispatch_fails_closed_without_the_native_launch_setting(monkeypatch):
+    monkeypatch.delenv("MENTIS_DISPATCH", raising=False)
+    with pytest.raises(RuntimeError, match="Python dispatch is retired"):
+        D.dispatch_soon(SimpleNamespace(), expectation="opr-durable")
+
+
 @pytest.mark.parametrize('where', ['construct', 'start'])
 @pytest.mark.parametrize('failure_type', [RuntimeError, KeyboardInterrupt])
 def test_failure_before_launch_releases_and_reraises_identically(monkeypatch, where, failure_type):
@@ -77,7 +83,7 @@ def test_failure_before_launch_releases_and_reraises_identically(monkeypatch, wh
             raise boom
         monkeypatch.setattr(threading.Thread, 'start', broken)
     with pytest.raises(failure_type) as seen:
-        D.dispatch_soon(st, expectation='req', participant='p', conversation='c')
+        D.dispatch_oracle_soon(st, expectation='req', participant='p', conversation='c')
     assert seen.value is boom
     assert not calls
     assert count(st) == {}, 'a thread that never launched leaked its reservation'
@@ -87,7 +93,7 @@ def test_hand_on_failure_cleans_both_markers_and_preserves_error(monkeypatch):
     import mentis.web as web
     st = SimpleNamespace(requests_started=set())
     boom = RuntimeError('cannot launch')
-    monkeypatch.setattr(web, 'dispatch_soon', D.dispatch_soon)
+    monkeypatch.setattr(web, 'dispatch_soon', D.dispatch_oracle_soon)
     def broken(self):
         raise boom
     monkeypatch.setattr(threading.Thread, 'start', broken)
@@ -126,7 +132,7 @@ def test_thread_end_releases_once_and_dispatches_once(monkeypatch, ending):
         if ending == 'recording-exception':
             raise RuntimeError('recording failure')
     monkeypatch.setattr(D, '_failed_before_start', record)
-    D.dispatch_soon(st, expectation='req', participant='p', conversation='c')
+    D.dispatch_oracle_soon(st, expectation='req', participant='p', conversation='c')
     made[0].join(5)
     assert not made[0].is_alive()
     assert count(st) == {}
@@ -154,7 +160,7 @@ def test_same_and_different_expectations_retain_each_live_reservation(monkeypatc
     monkeypatch.setattr(D, 'dispatch', work)
     try:
         for i, exp in enumerate(('same', 'same', 'other')):
-            D.dispatch_soon(st, expectation=exp, participant='p', conversation='c', probe_index=i)
+            D.dispatch_oracle_soon(st, expectation=exp, participant='p', conversation='c', probe_index=i)
             assert entered[i].wait(5)
         assert count(st) == {'same': 2, 'other': 1}
         gates[0].set()
@@ -215,7 +221,7 @@ def test_snapshot_acquiring_lock_after_reservation_sees_it(monkeypatch):
     try:
         assert paused.wait(5)
         monkeypatch.setattr(threading, 'Thread', make_thread)
-        D.dispatch_soon(st, expectation='pending', participant='p', conversation='c')
+        D.dispatch_oracle_soon(st, expectation='pending', participant='p', conversation='c')
         assert entered.wait(5)
         result['count_before_reader_lock'] = count(st)
         resume.set()
@@ -261,11 +267,11 @@ def test_start_interrupted_after_os_launch_preserves_live_reservations(monkeypat
     monkeypatch.setattr(D, 'dispatch', work)
     try:
         with pytest.raises(KeyboardInterrupt) as seen:
-            D.dispatch_soon(st, expectation='shared', participant='I', conversation='c')
+            D.dispatch_oracle_soon(st, expectation='shared', participant='I', conversation='c')
         assert seen.value is boom
         observed['interrupted_thread_alive'] = made[0].is_alive()
         observed['count_with_interrupted_thread_alive'] = count(st)
-        D.dispatch_soon(st, expectation='shared', participant='S', conversation='c')
+        D.dispatch_oracle_soon(st, expectation='shared', participant='S', conversation='c')
         assert entered['S'].wait(5)
         observed['count_with_two_threads_alive'] = count(st)
         gates['I'].set()
@@ -313,7 +319,7 @@ def test_first_handoff_initialization_does_not_replace_another_count(monkeypatch
     def hand_a():
         sys.settrace(trace)
         try:
-            D.dispatch_soon(st, expectation='A', participant='A', conversation='c')
+            D.dispatch_oracle_soon(st, expectation='A', participant='A', conversation='c')
         except BaseException as exc:
             errors.append(exc)
         finally:
@@ -323,7 +329,7 @@ def test_first_handoff_initialization_does_not_replace_another_count(monkeypatch
     hand.start()
     try:
         assert paused.wait(5)
-        D.dispatch_soon(st, expectation='B', participant='B', conversation='c')
+        D.dispatch_oracle_soon(st, expectation='B', participant='B', conversation='c')
         assert entered['B'].wait(5)
         resume.set()
         hand.join(5)
@@ -360,7 +366,7 @@ def test_count_lock_is_released_before_thread_and_external_calls(monkeypatch):
     monkeypatch.setattr(threading, 'Thread', make_thread)
     monkeypatch.setattr(D, 'dispatch', work)
     monkeypatch.setattr(D, '_failed_before_start', record)
-    D.dispatch_soon(st, expectation='req', participant='p', conversation='c')
+    D.dispatch_oracle_soon(st, expectation='req', participant='p', conversation='c')
     made[0].join(5)
     assert calls == ['Thread construction', 'dispatch body', 'failure recorder']
     assert count(st) == {}

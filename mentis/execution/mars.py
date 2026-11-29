@@ -221,8 +221,8 @@ class MarsExecution:
     def __init__(self, command: list[str], *, startup_s: float = 60,
                  relay: tuple[str, str] | None = None) -> None:
         """`relay` is (url, boot secret) when a front is MARS's parent (M1): then this
-        connects to the front's relay rather than starting `command`, and the front holds
-        live run state. INTERIM UNTIL M4, when dispatch moves to the front."""
+        connects to the front's compatibility relay rather than starting `command`. Native
+        production dispatch owns live run state in the front."""
         if not command and relay is None:
             raise ValueError("MARS command must not be empty")
         if startup_s <= 0:
@@ -231,11 +231,8 @@ class MarsExecution:
         self.command = list(command)
         self.startup_s = float(startup_s)
         self.relay = relay
-        #: Whether runs reach MARS through a front's relay (the service tells it live state).
+        #: Whether compatibility runs reach MARS through a front's relay.
         self.relayed = relay is not None
-        #: The dispatcher's live state, last given (`tell_live`), and whether a send is due.
-        self._live_text: str | None = None
-        self._live_due = False
         #: () -> None, called once (off the event loop) each time the relay is reached again
         #: after a link was lost: a front that stopped took MARS and its runs with it, and the
         #: caller runs what recovery it has (`web.after_front_restart`). Set by the web layer.
@@ -369,36 +366,6 @@ class MarsExecution:
     def running(self) -> set[str]:
         with self._lock:
             return set(self._running)
-
-    def tell_live(self, text: str) -> None:
-        """THE DISPATCHER'S LIVE STATE, for the front holding MARS (`_mentis/live`): sent on the
-        relay connection, the newest only. Returns at once; never raises. Nothing without a
-        relay."""
-        if self.relay is None:
-            return
-        with self._lock:
-            self._live_text = text
-            if self._live_due or self._closed:
-                return
-            self._live_due = True
-        try:
-            loop = self._ensure_thread()
-            asyncio.run_coroutine_threadsafe(self._send_live(), loop)
-        except Exception:                                 # noqa: BLE001
-            with self._lock:
-                self._live_due = False
-
-    async def _send_live(self) -> None:
-        with self._lock:
-            self._live_due = False
-            text = self._live_text
-        if text is None:
-            return
-        try:
-            conn = await self._ensure_connection()
-            await conn.ext_notification("mentis/live", {"text": text})
-        except Exception as exc:                          # noqa: BLE001
-            log.debug("could not tell the front the live state: %s", exc)
 
     def close(self) -> None:
         with self._lock:
@@ -560,13 +527,6 @@ class MarsExecution:
                     raise
                 raise RuntimeError(f"MARS initialization failed: {exc}{detail}") from exc
             if self.relay is not None:
-                # A NEW RELAY CONNECTION starts with the front knowing nothing of this
-                # dispatcher: what it holds live is told again, before anything else is asked.
-                with self._lock:
-                    text = self._live_text
-                if text is not None:
-                    with contextlib.suppress(Exception):
-                        await conn.ext_notification("mentis/live", {"text": text})
                 # REACHED AGAIN AFTER A LOST LINK: the front (and MARS with it) was gone.
                 # Once per new link, off the loop: recovery may take a record transaction.
                 again, self._linked_once = self._linked_once, True

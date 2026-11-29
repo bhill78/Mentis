@@ -324,38 +324,51 @@ pub fn claim_after_end(
         .map_err(|error| format!("the native outcome claim was not committed: {error}"))
 }
 
-/// Re-evaluate the bounded newest native pending claims after record facts change. The claim,
-/// request, exact run and end are all reopened inside the writer transaction; a review verdict or
-/// owner answer cannot race between the decision and its durable consequence.
+/// Re-evaluate native pending claims after record facts change. Candidates are read newest-first in
+/// bounded pages, without letting a page of already-settled or unchanged claims starve older work.
+/// The claim, request, exact run and end are all reopened inside the writer transaction; a review
+/// verdict or owner answer cannot race between the decision and its durable consequence.
 pub fn reconcile_pending(writer: &Writer) -> Result<ReconciledPending, String> {
     writer
         .run(move |tx| {
             let mut candidates = Vec::new();
-            tx.query(
-                "SELECT caused_by, detail FROM operational WHERE act = 'outcome-pending' \
-                 ORDER BY seq DESC LIMIT 100",
-                &[],
-                &mut |row| {
-                    let expectation = row.value(0)?.text().map(str::to_owned);
-                    let claim = row
-                        .value(1)?
-                        .text()
-                        .and_then(pyjson::loads)
-                        .as_ref()
-                        .and_then(|detail| detail.get("claim"))
-                        .and_then(Py::as_str)
-                        .map(str::to_owned);
-                    if let (Some(expectation), Some(claim)) = (expectation, claim)
-                        && !candidates.iter().any(|(held_exp, held_claim)| {
-                            held_exp == &expectation && held_claim == &claim
-                        })
-                    {
-                        candidates.push((expectation, claim));
-                    }
-                    Ok(Flow::Continue)
-                },
-            )?;
-            debug_assert!(candidates.len() <= PENDING_PASS_LIMIT);
+            let mut before = i64::MAX;
+            loop {
+                let mut page = 0usize;
+                let mut oldest = before;
+                tx.query(
+                    "SELECT seq, caused_by, detail FROM operational \
+                     WHERE act = 'outcome-pending' AND seq < ?1 \
+                     ORDER BY seq DESC LIMIT 100",
+                    &[mentis_record::Param::Integer(before)],
+                    &mut |row| {
+                        let seq = row.value(0)?.integer().unwrap_or(0);
+                        oldest = oldest.min(seq);
+                        page += 1;
+                        let expectation = row.value(1)?.text().map(str::to_owned);
+                        let claim = row
+                            .value(2)?
+                            .text()
+                            .and_then(pyjson::loads)
+                            .as_ref()
+                            .and_then(|detail| detail.get("claim"))
+                            .and_then(Py::as_str)
+                            .map(str::to_owned);
+                        if let (Some(expectation), Some(claim)) = (expectation, claim)
+                            && !candidates.iter().any(|(held_exp, held_claim)| {
+                                held_exp == &expectation && held_claim == &claim
+                            })
+                        {
+                            candidates.push((expectation, claim));
+                        }
+                        Ok(Flow::Continue)
+                    },
+                )?;
+                if page < PENDING_PASS_LIMIT || oldest >= before {
+                    break;
+                }
+                before = oldest;
+            }
             let root = std::path::Path::new("");
             let mut rec = crate::artifacts::Rec::new(tx, root);
             let mut result = ReconciledPending::default();

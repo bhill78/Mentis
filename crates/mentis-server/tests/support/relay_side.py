@@ -55,13 +55,6 @@ def main() -> int:
     workspace = os.environ.get("RELAY_SIDE_WORKSPACE") or tempfile.mkdtemp(prefix="relay-side-")
     out = {}
     try:
-        if mode == "relay":
-            execution.tell_live(json.dumps({
-                "instances": [["inst-run", "busy"]],
-                "runs": [{"run": "opr-run", "instance": "inst-run", "opened_at": 1.0,
-                          "performing_since": 2.0, "ended_at": None, "stop": None,
-                          "outcome": None, "permissions": []}],
-                "active": []}))
         out["run"] = perform(execution, workspace, "inst-run", "run")
         out["permission"] = perform(execution, workspace, "inst-permission", "permission")
         out["refused"] = perform(execution, workspace, "inst-refused", "permission",

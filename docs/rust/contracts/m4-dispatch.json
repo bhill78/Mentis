@@ -159,7 +159,7 @@
     ]
   },
   "retirement": {
-    "interim_live_notification": "_mentis/live",
+    "retired_live_notification": "_mentis/live (sender deleted; receiver ignores stale notifications)",
     "python_modules": [
       "mentis/web/dispatch.py", "mentis/web/drain.py", "mentis/operational/current_work.py",
       "mentis/operational/completion.py", "mentis/operational/owner_stop.py",

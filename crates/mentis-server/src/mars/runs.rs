@@ -7,11 +7,10 @@
 //!   what it is doing now (`activity`, `activity_at`). These are ported from Python's
 //!   `MarsExecution.running`, `service._event_words` and `core.run_feed.RunFeed`, and are the
 //!   high-volume half: every session update lands here, never in Python's snapshot.
-//! - **What the dispatcher decided**, told by Python over the same relay connection as one
-//!   `_mentis/live` notification whenever it changes (`mentis.execution.live_changed`): the runs it
-//!   opened and their dispatch marks, its instance handles, and the live executions
-//!   (`active_executions`). **Interim until M4**, when dispatch moves here and this half is written
-//!   by Rust's own dispatcher.
+//! - **What native dispatch decided**, written here directly after its durable start: the runs it
+//!   opened and their dispatch marks, instance handles, live executions, and drain state. The old
+//!   Python `_mentis/live` snapshot parser is retained only as a named compatibility-test seam; the
+//!   relay no longer accepts that notification.
 //!
 //! Nothing here is authority or a write decision. It feeds the pulse's live half and the
 //! [`Overlay`](mentis_ops::overlay::Overlay) that Rust's reads join to the record.
@@ -542,7 +541,7 @@ fn present<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<Stored>, 
     Stored::deserialize(from).map(Some)
 }
 
-/// What `_mentis/live` carries, in the text of one `json.dumps`.
+/// Historical `_mentis/live` payload, retained only for compatibility-test projections.
 #[derive(Clone, Debug, Default, Deserialize)]
 struct Dispatch {
     /// `MentisService.live_now`: (instance, liveness).
@@ -563,7 +562,7 @@ struct Dispatch {
 
 #[derive(Debug, Default)]
 struct Inner {
-    /// The dispatcher's latest word, and which relay client said it.
+    /// A compatibility-test dispatch snapshot and its synthetic client.
     dispatch: Option<(u64, Dispatch)>,
     /// Runs whose durable start was written by Rust. Kept apart from Python's interim snapshot so
     /// losing the relay client cannot erase native state.
@@ -723,8 +722,8 @@ impl Runs {
         self.inner.lock().expect("no panic is held across this")
     }
 
-    /// `_mentis/live` from relay client `client`: the dispatcher's whole state, replacing what it
-    /// said before.
+    /// Install a historical dispatcher snapshot for compatibility projection tests. There is no
+    /// production caller: the retired relay notification is ignored.
     pub fn dispatch(&self, client: u64, text: &str) -> Result<(), String> {
         let dispatch: Dispatch =
             serde_json::from_str(text).map_err(|error| format!("not a dispatch state: {error}"))?;
@@ -1066,7 +1065,7 @@ impl Runs {
     }
 
     /// `/api/working`'s `draining` and `dispatches_held`, as the dispatcher last told them
-    /// (interim until M4, when the drain is the front's own). None when no dispatcher has said, or
+    /// (the native drain takes precedence). None when no compatibility snapshot has said, or
     /// it could not read them: a reader then forwards rather than say "not draining".
     pub fn drain(&self) -> Option<(Stored, u64)> {
         let inner = self.lock();

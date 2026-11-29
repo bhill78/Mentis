@@ -70,7 +70,7 @@ def _busy(world, runs):
                        conversation=cid)
     bob = _present(world, cid, "@Bob")
     out = _delegate(world, run["grant"], participant=bob, work="a part")
-    web.dispatch_soon(world["state"], conversation=out["conversation"],
+    web.dispatch_oracle_soon(world["state"], conversation=out["conversation"],
                       turn=out["turn"], participant=bob, work="a part",
                       expectation=out["expectation"])
     cv.await_work(run["grant"]["expectation"], second,

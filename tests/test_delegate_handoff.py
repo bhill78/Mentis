@@ -50,7 +50,7 @@ def _hand_on(world, grant, to, work, **more):
     from mentis.worker import _operate
     out = _operate(_surface(world["state"]), "delegate",
                    {"participant": to, "work": work, **more}, grant)
-    web.dispatch_soon(world["state"], conversation=out["conversation"],
+    web.dispatch_oracle_soon(world["state"], conversation=out["conversation"],
                       turn=out["turn"], participant=to, work=work,
                       expectation=out["expectation"])
     return out
@@ -183,9 +183,11 @@ def _dispatch_sent(world, expectation):
     """Run, through the real path, what was sent to be dispatched for this
     request -- by the owner's Turn, the door, or a resumption."""
     from mentis.web import dispatch as D
+    import mentis.web as web
     spec = next(s for s in world["sent"] if s.get("expectation") == expectation)
     world["sent"].remove(spec)
-    return D.dispatch(world["state"], **spec)
+    return D.dispatch(world["state"], _oracle_resume_start=web.dispatch_soon,
+                      **spec)
 
 
 def _children(cv, parent):

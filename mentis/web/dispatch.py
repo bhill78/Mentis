@@ -2013,6 +2013,9 @@ def dispatch(st, **kw) -> dict:
     no dispatch is outside both. Necessary child work of an admitted dispatch
     is admitted while draining (`_necessary_while_draining`).
     """
+    # Test-only oracle callers may make the historical web seam synchronous.
+    # Production never calls this retained Python dispatcher.
+    resume_start = kw.pop("_oracle_resume_start", None) or dispatch_oracle_soon
     from mentis.web import drain as _drain
     child_of, resumed = ((), False)
     if _drain.draining_now(st):
@@ -2026,12 +2029,12 @@ def dispatch(st, **kw) -> dict:
         # has not ended; it has not begun.
         return _hold_for_deployment(st, met, **kw)
     try:
-        return _dispatch_to_its_end(st, None, **kw)
+        return _dispatch_to_its_end(st, None, resume_start=resume_start, **kw)
     finally:
         _drain.leave(st, expectation)
 
 
-def _dispatch_to_its_end(st, draining, **kw) -> dict:
+def _dispatch_to_its_end(st, draining, *, resume_start, **kw) -> dict:
     """`dispatch`, once it has been admitted (`draining` is None).
 
     The check runs however the run ended -- a result, a failure, a refusal
@@ -2058,7 +2061,8 @@ def _dispatch_to_its_end(st, draining, **kw) -> dict:
         if began:
             try:
                 from mentis.web import compiled_runs
-                restarted = compiled_runs.restart_if_asked(st, began, dispatched=kw)
+                restarted = compiled_runs.restart_if_asked(
+                    st, began, dispatched=kw, start=resume_start)
             except Exception:                             # noqa: BLE001
                 traceback.print_exc()
         # A CLAIM OF MET THIS RUN'S ENDING WAS HOLDING (`completion`, rule
@@ -2071,7 +2075,7 @@ def _dispatch_to_its_end(st, draining, **kw) -> dict:
             if kw.get("expectation"):
                 from mentis.operational import completion as _completion
                 _completion.reconcile_held_by_quietly(st.cv, kw["expectation"])
-            resume_if_ready(st, kw.get("expectation"))
+            resume_if_ready(st, kw.get("expectation"), start=resume_start)
         # DID THIS WORK GO IN A WAY WORTH UNDERSTANDING (`operational.learning`)?
         # One read of the record, asked here because this is where a run's end
         # is already processed, and asked HOWEVER it ended -- a result, a
@@ -2087,12 +2091,17 @@ def _dispatch_to_its_end(st, draining, **kw) -> dict:
         try:
             from mentis.operational import learning as _learning
             _learning.after_run(st, kw.get("expectation"),
-                                restarted=bool(restarted), execution=began)
+                                restarted=bool(restarted), execution=began,
+                                # `dispatch` is retained only as the Python
+                                # parity oracle.  Evaluations it opens belong
+                                # to that same oracle graph, never to the
+                                # retired production entry point.
+                                start=dispatch_oracle_soon)
         except Exception:                                     # noqa: BLE001
             traceback.print_exc()
 
 
-def resume_if_ready(st, expectation) -> list[str]:
+def resume_if_ready(st, expectation, *, start=None) -> list[str]:
     """Resume whatever was waiting on this run, if it no longer waits on
     anything. Returns the `work-resumed` acts written, usually none.
 
@@ -2116,6 +2125,7 @@ def resume_if_ready(st, expectation) -> list[str]:
     """
     if not expectation:
         return []
+    start = start or dispatch_soon
     cv = st.cv
     made = []
     try:
@@ -2178,7 +2188,7 @@ def resume_if_ready(st, expectation) -> list[str]:
                 traceback.print_exc()
             continue
         made.append(act)
-        _resume(st, parent, act)
+        _resume(st, parent, act, start=start)
     # A RUN ENDING IS ALSO WHEN A TRUNK CAN BECOME FINISHED: its carrier
     # claimed it met in this run, or this was the last thing it waited on.
     # The owner is then asked, once, about what was found along the way.
@@ -2326,10 +2336,10 @@ def _not_reassigned(cv, child) -> list[str]:
     return [line] if line else []
 
 
-def _resume(st, parent, resumed_act):
+def _resume(st, parent, resumed_act, *, start=None):
     """Dispatch the SAME parent expectation, telling its carrier what ended."""
-    import mentis.web as web            # the one door every dispatch uses
-    web.dispatch_soon(st, **resume_dispatch(st.cv, parent, resumed_act))
+    start = start or dispatch_soon
+    start(st, **resume_dispatch(st.cv, parent, resumed_act))
 
 
 def started_persona(cv, expectation, carrier) -> str | None:
@@ -4480,7 +4490,15 @@ def _offer(corpus, refs) -> str:
 
 
 def dispatch_soon(st, **kw) -> None:
-    """Run a dispatch without holding the request open.
+    """Hand production dispatch to the native owner selected at launch."""
+    if os.environ.get("MENTIS_DISPATCH") != "rust":
+        raise RuntimeError(
+            "Python dispatch is retired; launch with MENTIS_DISPATCH=rust")
+    _native_dispatch_soon(st, kw.get("expectation"), kw.get("resumed_from"))
+
+
+def dispatch_oracle_soon(st, **kw) -> None:
+    """Retained Python dispatcher oracle for parity tests only.
 
     `Execution.perform` blocks until the agent's turn ends,
     and an HTTP POST cannot sit on that. The Turn is already durable before
@@ -4490,9 +4508,6 @@ def dispatch_soon(st, **kw) -> None:
 
     A thread, not a worker system. Nothing is queued, retried or scheduled.
     """
-    if os.environ.get("MENTIS_DISPATCH") == "rust":
-        _native_dispatch_soon(st, kw.get("expectation"), kw.get("resumed_from"))
-        return
     # WHEN IT WAS ASKED FOR, the first of a run's timing spans (WS-P).
     kw.setdefault("triggered_at", time.time())
     # WHAT THIS PROCESS IS DISPATCHING NOW, by request: from the hand-off until

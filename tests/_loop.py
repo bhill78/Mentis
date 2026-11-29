@@ -116,8 +116,10 @@ def runs(world, monkeypatch):
                          started_at=now, finished_at=now)
 
     script_every_backend(svc, stop)
-    monkeypatch.setattr(web, "dispatch_soon",
-                        lambda st, **kw: D.dispatch(world["state"], **kw))
+    def run(st, **kw):
+        return D.dispatch(world["state"], _oracle_resume_start=run, **kw)
+    monkeypatch.setattr(web, "dispatch_soon", run)
+    monkeypatch.setattr(web, "dispatch_oracle_soon", run)
     return grants
 
 

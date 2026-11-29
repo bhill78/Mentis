@@ -384,13 +384,21 @@ def _resumed_with_a_follow_up(world, team, resumes, between=None, child_does=Non
         assert resume["resumed_from"] == out["resumed"]
         if between:
             between(cv, work)
+        performed_before = len(ex.performed)
+        starts_before = {a["id"] for a in cv.history(caused_by=work)
+                         if a["act"] == D.STARTED}
         D.dispatch(world["state"], **resume)
-        spec = ex.performed[-1]
+        spec = ex.performed[performed_before]
+        resumed_start = next(
+            a for a in cv.history(caused_by=work)
+            if a["act"] == D.STARTED and a["id"] not in starts_before
+            and a.get("because") == resume.get("because"))
     finally:
         gate.set()
         t.join(60)
     starts = [a for a in cv.history(caused_by=work) if a["act"] == D.STARTED]
-    end = next(a for a in cv.history(caused_by=starts[-1]["id"]) if a["act"] == D.RETURNED)
+    end = max((a for a in cv.history(caused_by=resumed_start["id"])
+               if a["act"] == D.RETURNED), key=lambda act: act["at"])
     first_end = next(a for a in cv.history(caused_by=starts[0]["id"])
                      if a["act"] == D.RETURNED)
     return {"spec": spec, "end": end, "first_end": first_end, "work": work}

@@ -20,8 +20,8 @@ What changes from the order below (`crates/mentis-server/src/mars`, `MIGRATION-P
 - **A front stop now ends active runs:** MARS's stdin closes with the front. `deploy-front.ps1`'s
   standing yes for a front-only release (no run active) still holds; with runs active it asks, and the
   owner must know the runs end. (Before M1 a front restart cost a run only the calls in the gap.)
-- **Interim until M4:** Python, still the dispatcher, tells the front its dispatch marks as one
-  `_mentis/live` notification on the relay whenever they change. It goes when dispatch moves to Rust.
+- **M4:** with `MENTIS_DISPATCH=rust`, Rust owns production dispatch and publishes its live marks
+  directly. Python's `_mentis/live` sender is deleted and stale notifications are ignored.
 - **`--mars` is required of the front** (2026-11-28): a front without it refuses to start, exit 3, in
   words. MARS is started only when a relay client connects, so a front nobody relays to (a test's,
   a tool's) never runs the command it was given. Step 4 below gives `--mars` always.

@@ -41,6 +41,7 @@ def seed(root: str) -> None:
                 because="applies to this managed conversation",
             )
     request_detail = {}
+    effectiveness_lesson = None
     reviewed_request = None
     reviewer = None
     runtime_default = None
@@ -139,6 +140,20 @@ def seed(root: str) -> None:
         if len(sys.argv) < 4:
             raise ValueError("remote mode needs the execution node workspace")
         request_detail["repository"] = sys.argv[3]
+    if mode == "effectiveness":
+        effectiveness_lesson = corpus.create_and_establish(
+            kind="lesson",
+            body={"text": "Verify the native effectiveness verdict gate."},
+            attributed_to=owner,
+        )
+        request_detail.update({
+            "learning_evaluation": True,
+            "signals": [{
+                "signal": "adoption-effectiveness",
+                "lesson": effectiveness_lesson,
+                "context": turn,
+            }],
+        })
     if mode == "review":
         reviewer = corpus.create_and_establish(
             kind="persona",
@@ -433,6 +448,7 @@ def seed(root: str) -> None:
                 "runtime_resolution": runtime_resolution,
                 "quota_holds": quota_holds,
                 "quota_noise": quota_noise,
+                "effectiveness_lesson": effectiveness_lesson,
                 "context": context,
             },
             ensure_ascii=False,

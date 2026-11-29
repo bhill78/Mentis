@@ -109,7 +109,7 @@ pub const STATEMENTS: [&str; 4] = [DEFINITION, LINKS_FROM, OWNER, SEQ_OF];
 pub const INPUT_STATEMENTS: [&str; 1] = crate::inputs::STATEMENTS;
 
 /// `record_outcome`'s own (`outcomes.rs`).
-pub const OUTCOME_STATEMENTS: [&str; 3] = crate::outcomes::STATEMENTS;
+pub const OUTCOME_STATEMENTS: [&str; 4] = crate::outcomes::STATEMENTS;
 
 // -- the job's world -----------------------------------------------------------------------------
 

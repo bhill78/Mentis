@@ -179,9 +179,9 @@ fn pending_completion_plan(writer: &Writer) -> Vec<String> {
         .run(|tx| {
             let mut plan = Vec::new();
             tx.query(
-                "EXPLAIN QUERY PLAN SELECT caused_by, detail FROM operational \
-                 WHERE act = 'outcome-pending' ORDER BY seq DESC LIMIT 100",
-                &[],
+                "EXPLAIN QUERY PLAN SELECT seq, caused_by, detail FROM operational \
+                 WHERE act = 'outcome-pending' AND seq < ?1 ORDER BY seq DESC LIMIT 100",
+                &[Param::Integer(i64::MAX)],
                 &mut |row| {
                     plan.push(row.value(3)?.text().unwrap_or("").to_owned());
                     Ok(Flow::Continue)
@@ -1250,6 +1250,114 @@ fn later_independent_review_pass_reconciles_a_pending_native_claim() {
             .is_empty(),
         "the reconciliation is idempotent"
     );
+    drop(writer);
+    task.join();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn effectiveness_claim_waits_for_its_exact_verdict_then_reconciles() {
+    let (root, seeded) = seed_brain(Some("effectiveness"));
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let proposed = start(
+        &writer,
+        &root,
+        &seeded,
+        "opr-native-effectiveness-start",
+        "exe-native-effectiveness",
+    );
+    writer.append_act(proposed.clone()).unwrap();
+    let returned = writer
+        .append_act(ActRecord {
+            id: "opr-native-effectiveness-end".into(),
+            at: 1_796_300_212.0,
+            actor: proposed.actor.clone(),
+            act: "result-returned".into(),
+            conversation: proposed.conversation.clone(),
+            turn: Some("ent-native-effectiveness-reply".into()),
+            execution: proposed.execution.clone(),
+            runtime: proposed.runtime.clone(),
+            caused_by: Some(proposed.id.clone()),
+            detail: Some(pyjson::dict([
+                ("response_owner", Py::str("dispatch-completion")),
+                (
+                    "collected_text",
+                    Py::str(
+                        "Checked.\n\n```outcome\nresult: met\nsummary: evaluation complete\n```",
+                    ),
+                ),
+            ])),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    mentis_server::mars::completion::claim_after_end(&writer, &proposed, &returned)
+        .unwrap()
+        .expect("the claim is committed");
+    assert_eq!(count(&writer, "outcome-pending", None), 1);
+    assert_eq!(count(&writer, "expectation-met", None), 0);
+    let lesson = text(&seeded, "effectiveness_lesson");
+    let reason = writer
+        .run({
+            let lesson = lesson.clone();
+            move |tx| {
+                let mut detail = None;
+                tx.query(
+                    "SELECT detail FROM operational WHERE act = 'outcome-pending' ORDER BY seq DESC LIMIT 1",
+                    &[],
+                    &mut |row| {
+                        detail = row.value(0)?.text().and_then(pyjson::loads);
+                        Ok(Flow::Stop)
+                    },
+                )?;
+                let expected = format!(
+                    "effectiveness verdict not recorded: an outcome of {lesson} (result worked|failed|inconclusive)"
+                );
+                Ok(detail
+                    .and_then(|value| value.get("reasons").cloned())
+                    .and_then(|value| value.as_list().map(|items| items.to_vec()))
+                    .is_some_and(|items| items.iter().any(|item| item.as_str() == Some(&expected))))
+            }
+        })
+        .unwrap();
+    assert!(reason, "the pending reason names the exact missing verdict");
+    for index in 0..100 {
+        writer
+            .append_act(ActRecord {
+                id: format!("opr-newer-settled-pending-{index:03}"),
+                at: 1_796_300_220.0 + f64::from(index),
+                actor: "mentis".into(),
+                act: "outcome-pending".into(),
+                caused_by: Some(format!("opr-newer-settled-request-{index:03}")),
+                detail: Some(pyjson::dict([(
+                    "claim",
+                    Py::str(format!("opr-newer-settled-claim-{index:03}")),
+                )])),
+                ..ActRecord::default()
+            })
+            .unwrap();
+    }
+    drop(writer);
+    task.join();
+
+    let script =
+        repo_root().join("crates/mentis-server/tests/support/native_effectiveness_outcome_side.py");
+    let made = python()
+        .arg(script)
+        .arg(&root)
+        .arg(&lesson)
+        .arg(text(&seeded, "owner"))
+        .output()
+        .unwrap();
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let reconciled = mentis_server::mars::completion::reconcile_pending(&writer).unwrap();
+    assert_eq!(reconciled.met.len(), 1);
+    assert_eq!(count(&writer, "expectation-met", None), 1);
     drop(writer);
     task.join();
     std::fs::remove_dir_all(root).unwrap();

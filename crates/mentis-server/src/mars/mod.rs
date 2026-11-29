@@ -1,17 +1,15 @@
-//! MARS as the front's child (M1). The front starts `mars stdio`, speaks ACP with it over stdio, and
-//! relays it to Python, which still dispatches until M4: Python's `MarsExecution` connects to
-//! `POST /private/mars` on the public port (loopback, with the boot secret) and, after `101`, speaks
-//! the same newline-delimited JSON-RPC it spoke to `mars stdio` before. Every message passes through
-//! here, so the front holds live run state ([`runs::Runs`]) without asking Python for it.
+//! MARS as the front's child and native dispatch transport. The front starts `mars stdio`, speaks
+//! ACP with it directly for production runs, and retains `POST /private/mars` as a loopback,
+//! boot-secret compatibility relay. Every transport event passes through this owner, so the front
+//! holds live run state ([`runs::Runs`]) without asking Python for it.
 //!
-//! **The interim interface, and its removal point (M4):**
-//! - Python asks for a run with ACP itself: `session/new` (carrying `_meta["mentis/instance"]`,
+//! **The retained compatibility relay:**
+//! - A legacy client may ask for a run with ACP itself: `session/new` (carrying `_meta["mentis/instance"]`,
 //!   the handle the run is performed on, which the front strips before MARS sees it), then
 //!   `session/prompt`; it stops one with `session/cancel`. It receives the run's events as ACP
 //!   `session/update` and `session/request_permission`, which it answers as before.
-//! - Python tells the front what only the dispatcher knows (its runs' dispatch marks, its instance
-//!   handles, the live executions) as one `_mentis/live` notification, `{"text": <json.dumps>}`,
-//!   whenever that changes. It never reaches MARS.
+//! - `_mentis/live` is retired. Native dispatch owns run state directly; a stale private
+//!   notification is ignored and never reaches MARS.
 //!
 //! **Execution nodes** (`C:\Work\evidence\rust-first-2026-11-28\DEPLOYMENT-TOPOLOGIES.md`). MARS is
 //! one execution node behind a [`Link`]: the child `mars stdio` is node [`LOCAL`], and a remote node
@@ -50,8 +48,8 @@ pub mod node;
 pub mod outcome;
 pub mod permissions;
 pub mod policy;
-pub mod prompt;
 pub mod production;
+pub mod prompt;
 pub mod quota;
 pub mod recovery;
 pub mod reply;
@@ -83,8 +81,6 @@ const MOST_LINE: usize = 64 * 1024 * 1024;
 const STDERR_KEPT: usize = 40;
 /// Where `session/new` carries the instance a run is performed on.
 pub const INSTANCE_META: &str = "mentis/instance";
-/// Python's notification of the dispatcher's state.
-pub const LIVE_METHOD: &str = "_mentis/live";
 /// The execution node the front's own child `mars stdio` is.
 pub const LOCAL: &str = "local";
 /// Where `session/new`'s `_meta`, or a sessionless request's `params`, names the node it goes to.
@@ -2122,16 +2118,8 @@ impl Link {
             (Some(method), Some(id)) => {
                 self.forward_request(&mut state, Some(client), id, method, message, None);
             }
-            (Some(method), None) if method == LIVE_METHOD => {
-                let text = message
-                    .get("params")
-                    .and_then(|params| params.get("text"))
-                    .and_then(Value::as_str);
-                match text.map(|text| self.runs.dispatch(client, text)) {
-                    Some(Ok(())) => {}
-                    Some(Err(why)) => say(&format!("relay: {LIVE_METHOD} not taken: {why}")),
-                    None => say(&format!("relay: {LIVE_METHOD} without its text")),
-                }
+            (Some(method), None) if method == "_mentis/live" => {
+                say("relay: retired _mentis/live notification ignored");
             }
             (Some(_), None) => self.send_mars(Value::Object(message).to_string()),
             (None, Some(id)) => {

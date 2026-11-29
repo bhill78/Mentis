@@ -87,8 +87,15 @@ const LINK_BODIES_TO: &str =
     "SELECT body FROM entry WHERE link_to = ?1 AND link_relation = ?2 ORDER BY seq";
 /// Whether a Participant was ever delivered anything (`idx_delivery_participant`).
 const DELIVERED_TO: &str = "SELECT 1 FROM delivery WHERE participant = ?1 LIMIT 1";
+/// Standing outcomes linked to an effectiveness item are filtered below; this
+/// bounded lookup first finds only outcomes recorded after the evaluation was
+/// opened, exactly as `learning.verdicts_missing` does.
+const OUTCOMES_SINCE: &str = "SELECT DISTINCT source.id FROM entry AS link \
+     JOIN entry AS source ON source.id = link.link_from \
+     WHERE link.link_to = ?1 AND link.link_relation = 'outcome-of' \
+     AND source.recorded_at >= ?2 ORDER BY source.seq";
 
-pub const STATEMENTS: [&str; 3] = [DISPUTES, LINK_BODIES_TO, DELIVERED_TO];
+pub const STATEMENTS: [&str; 4] = [DISPUTES, LINK_BODIES_TO, DELIVERED_TO, OUTCOMES_SINCE];
 
 // -- Python's words ------------------------------------------------------------------------------
 
@@ -259,6 +266,50 @@ fn claims_of(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Vec<Act>> {
 /// `(a["detail"] or {}).get(key)` is truthy.
 fn says(a: &Act, key: &str) -> R<bool> {
     Ok(a.detail_get(key)?.is_some_and(Py::truthy))
+}
+
+/// `learning.verdicts_missing`: each adoption-effectiveness signal names an
+/// exact lesson, and a standing `outcome-of` that lesson must have been
+/// recorded no earlier than the evaluation request. Other learning
+/// evaluations have no verdict gate.
+fn effectiveness_verdicts_missing(rec: &mut Rec<'_, '_>, evaluation: &Act) -> R<Vec<String>> {
+    if !says(evaluation, MARK)? {
+        return Ok(Vec::new());
+    }
+    let Some(Py::List(signals)) = evaluation.detail_get("signals")? else {
+        return Ok(Vec::new());
+    };
+    let mut missing = Vec::new();
+    for signal in signals {
+        if signal.get("signal").and_then(Py::as_str) != Some("adoption-effectiveness") {
+            continue;
+        }
+        let Some(lesson) = signal.get("lesson").and_then(Py::as_str) else {
+            continue;
+        };
+        if missing.iter().any(|held| held == lesson) {
+            continue;
+        }
+        let mut outcomes = Vec::new();
+        rec.tx.query(
+            OUTCOMES_SINCE,
+            &[Param::Text(lesson), Param::Real(evaluation.at)],
+            &mut |row| {
+                if let Some(id) = text_col(row, 0)? {
+                    outcomes.push(id);
+                }
+                Ok(Flow::Continue)
+            },
+        )?;
+        let recorded = !outcomes.is_empty()
+            && standings(rec, &outcomes)?
+                .values()
+                .any(|(stands, superseded)| *stands && !*superseded);
+        if !recorded {
+            missing.push(lesson.to_owned());
+        }
+    }
+    Ok(missing)
 }
 
 /// The detail's `expects`, as text (`None` for anything else).
@@ -678,6 +729,7 @@ pub(crate) fn native_reasons(
             }
         } else if child.is("work-awaited") {
             if let Some(id) = child.about_first()?.and_then(Py::as_str)
+                && !child_met(rec, id)?
                 && matches!(
                     native_child_state(rec, id)?.0.as_str(),
                     "running" | "not-ended"
@@ -793,8 +845,12 @@ pub(crate) fn native_reasons(
     if review_quiet(rec, exp).is_err() && !review_passed {
         reasons.push("review required".into());
     }
-    if says(exp, MARK)? {
-        reasons.push("effectiveness verdict not recorded".into());
+    let missing = effectiveness_verdicts_missing(rec, exp)?;
+    if !missing.is_empty() {
+        reasons.push(format!(
+            "effectiveness verdict not recorded: an outcome of {} (result worked|failed|inconclusive)",
+            missing.join(", ")
+        ));
     }
     let mut unique = Vec::new();
     for reason in reasons {
@@ -964,6 +1020,12 @@ fn native_child_state(rec: &mut Rec<'_, '_>, expectation: &str) -> R<(String, Op
     let Some(end) = latest_end else {
         return Ok(("running".into(), None));
     };
+    if own
+        .iter()
+        .any(|act| act.is("work-reassigned") && act.seq > end.seq)
+    {
+        return Ok(("not-ended".into(), Some(end)));
+    }
     if start.seq > end.seq {
         return Ok(("running".into(), Some(end)));
     }
@@ -979,7 +1041,12 @@ fn native_child_state(rec: &mut Rec<'_, '_>, expectation: &str) -> R<(String, Op
 }
 
 fn child_met(rec: &mut Rec<'_, '_>, expectation: &str) -> R<bool> {
-    Ok(own_acts(rec, expectation)?.iter().any(|act| act.is(MET)))
+    for act in own_acts(rec, expectation)? {
+        if act.is(MET) && !act.detail_get("withdrawn")?.is_some_and(Py::truthy) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn epoch_now() -> f64 {

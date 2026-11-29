@@ -211,11 +211,9 @@ class MentisService:
         self.drain_state = None
         if corpus_path:
             self.corpus_attach(corpus_path)
-        if getattr(self.execution, "relayed", False):
-            # BEHIND A FRONT THAT HOLDS MARS (M1): every change of what this dispatcher holds
-            # live is told to it (`live_dispatch`). Interim until M4.
-            from mentis.execution import on_live_change
-            on_live_change(self._push_live)
+        # M4's front owns production dispatch and its live projection. `live_dispatch` remains a
+        # pure oracle for the retained parity tests, but no production callback publishes the
+        # retired `_mentis/live` notification.
 
     #: What a held run's dispatch marks are, for the front (`live_dispatch`). Its events --
     #: `last_event`, `activity` -- and whether MARS runs it, the front observes itself.
@@ -250,11 +248,6 @@ class MentisService:
             drain = {}
         return json.dumps({"instances": instances, "runs": runs, "active": active, **drain},
                           default=str, allow_nan=False)
-
-    def _push_live(self) -> None:
-        tell = getattr(self.execution, "tell_live", None)
-        if tell is not None:
-            tell(self.live_dispatch())
 
     # -- corpus -------------------------------------------------------------
 

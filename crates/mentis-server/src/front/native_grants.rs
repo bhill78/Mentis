@@ -1,7 +1,7 @@
 //! Live grants owned by the native dispatcher.
 //!
-//! Python's mirror remains a compatibility source while Python dispatch exists. Native runs do
-//! not enter that mirror: their opaque token is prepared before MARS opens, activated only after
+//! Python's mirror remains only for compatibility sessions and dispatcher-oracle tests. Native
+//! runs do not enter it: their opaque token is prepared before MARS opens, activated only after
 //! the durable start commits, and revoked when the run stops. A served answer holds the grant
 //! through the socket tail, so revocation and the last accepted response byte are ordered.
 
