@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 
 use crate::backup::{AUX, MANIFEST, copy_item, is_digest, stored_path};
 use crate::lock::{NotTaken, OpenLock};
+use crate::open::Maintenance;
 use crate::{CORPUS_DB, RESTORING, Value, canonical, row_hash, verify_backup};
 
 const SIDECARS: [&str; 3] = ["corpus.db-wal", "corpus.db-shm", "corpus.db-journal"];
@@ -147,7 +148,7 @@ pub fn restore_backup(
         });
     }
     fs::create_dir_all(root).map_err(failed)?;
-    let lock = OpenLock::exclusive(root).map_err(|why| match why {
+    let maintenance = Maintenance::exclusive(root).map_err(|why| match why {
         NotTaken::Exclusive => RestoreRefused::Busy {
             detail: format!(
                 "the Brain at {} is open or under maintenance",
@@ -186,14 +187,14 @@ pub fn restore_backup(
         &json!({"quarantine_id": restore_id, "backup": absolute_words(backup)}),
     )?;
 
-    let result = drive(root, backup, &quarantine, &mut intent);
+    let result = drive(root, backup, &quarantine, &mut intent, &maintenance);
     match result {
         Ok(operation) => {
             intent["complete"] = Json::Bool(true);
             intent["completed_at"] = json!(now()?);
             write_json(&quarantine.join(INTENT), &intent)?;
             fs::remove_file(root.join(RESTORING)).map_err(failed)?;
-            drop(lock);
+            drop(maintenance);
             Ok(RestoreDone {
                 restore_id,
                 brain: root.to_path_buf(),
@@ -241,7 +242,7 @@ pub fn resume_restore(
                 .to_owned(),
         });
     }
-    let lock = OpenLock::exclusive(root).map_err(|why| match why {
+    let maintenance = Maintenance::exclusive(root).map_err(|why| match why {
         NotTaken::Exclusive => RestoreRefused::Busy {
             detail: format!(
                 "the Brain at {} is open or under maintenance",
@@ -258,7 +259,7 @@ pub fn resume_restore(
         if root.join(RESTORING).exists() {
             fs::remove_file(root.join(RESTORING)).map_err(failed)?;
         }
-        drop(lock);
+        drop(maintenance);
         return Ok(RestoreDone {
             restore_id: restore_id.into(),
             brain: root.to_path_buf(),
@@ -278,12 +279,12 @@ pub fn resume_restore(
             &json!({"quarantine_id": restore_id, "backup": absolute_words(&backup)}),
         )?;
     }
-    let operation = drive(root, &backup, &quarantine, &mut intent)?;
+    let operation = drive(root, &backup, &quarantine, &mut intent, &maintenance)?;
     intent["complete"] = Json::Bool(true);
     intent["completed_at"] = json!(now()?);
     write_json(&quarantine.join(INTENT), &intent)?;
     fs::remove_file(root.join(RESTORING)).map_err(failed)?;
-    drop(lock);
+    drop(maintenance);
     Ok(RestoreDone {
         restore_id: restore_id.into(),
         brain: root.to_path_buf(),
@@ -365,6 +366,7 @@ fn drive(
     backup: &Path,
     quarantine: &Path,
     intent: &mut Json,
+    maintenance: &Maintenance,
 ) -> Result<String, RestoreRefused> {
     if intent["steps"].get("moved").and_then(Json::as_bool) != Some(true) {
         let already = strings(intent, "moved");
@@ -485,10 +487,12 @@ fn drive(
             });
         }
     }
-    let operation = record_restore(root, intent)?;
+    let conn = maintenance.existing().map_err(failed)?;
+    conn.begin_immediate_wal().map_err(failed)?;
+    let operation = record_restore(conn.connection(), intent)?;
     intent["steps"]["recorded"] = json!(operation);
-    let conn = Connection::open(root.join(CORPUS_DB)).map_err(failed)?;
     let integrity: String = conn
+        .connection()
         .query_row("PRAGMA integrity_check", [], |row| row.get(0))
         .map_err(failed)?;
     if integrity != "ok" {
@@ -496,20 +500,14 @@ fn drive(
             detail: format!("restored Brain failed integrity_check: {integrity}"),
         });
     }
-    crate::open::check_ledger(&conn).map_err(|why| RestoreRefused::Failed {
+    crate::open::check_ledger(conn.connection()).map_err(|why| RestoreRefused::Failed {
         detail: why.to_string(),
     })?;
     intent["steps"]["verified"] = Json::Bool(true);
     Ok(operation)
 }
 
-fn record_restore(root: &Path, intent: &Json) -> Result<String, RestoreRefused> {
-    let conn = Connection::open(root.join(CORPUS_DB)).map_err(failed)?;
-    conn.execute_batch(
-        "PRAGMA foreign_keys=ON; PRAGMA recursive_triggers=ON; PRAGMA journal_mode=WAL; \
-         PRAGMA synchronous=FULL; BEGIN IMMEDIATE;",
-    )
-    .map_err(failed)?;
+fn record_restore(conn: &Connection, intent: &Json) -> Result<String, RestoreRefused> {
     if let Ok(existing) = conn.query_row(
         "SELECT id FROM operational WHERE act = 'brain-restored' \
          AND json_extract(detail, '$.restore_id') = ?1 ORDER BY seq LIMIT 1",

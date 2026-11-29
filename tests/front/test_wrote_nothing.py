@@ -35,7 +35,11 @@ FILE_DOOR = re.compile(
 FILE_DOORS = {
     "mentis-record/src/write/checkpoint.rs": (1, "no file: the `extern \"C\"` WAL hook SQLite calls after each commit; the log's size is a `metadata` of the path `write/mod.rs` joins"),
     "mentis-record/examples/write_sequence.rs": (1, "the ops file its command line names, read-only, for the parity proof"),
-    "mentis-record/src/lock.rs": (2, "`.mentis.lock`, `root.join(OPEN_LOCK)`, and the writer's `.mentis.writer.lock`, `root.join(WRITER_LOCK)`, for locking only"),
+    "mentis-record/src/lock.rs": (3, "`.mentis.lock`, `root.join(OPEN_LOCK)`, through its shared and exclusive lock constructors, and the writer's `.mentis.writer.lock`, `root.join(WRITER_LOCK)`, for locking only"),
+    "mentis-install/src/lib.rs": (18, "installer configuration and package manifests, staged application payloads, release activation/rollback paths, node configuration, payload digests and atomic state files; application and configuration roots are separate from every Brain"),
+    "mentis-install/src/owner_auth.rs": (7, "the owner credential and one-time setup-code files beside the Brain, written through private temporaries and removed only after successful setup or failed replacement"),
+    "mentis-install/src/service.rs": (2, "the generated platform service unit and its atomic temporary, under the installer-selected service configuration path"),
+    "mentis-install/src/updater.rs": (6, "the updater's recovery-backup directory, update journal/history and exclusive update lock, all under installer configuration rather than inside a Brain"),
     "mentis-record/src/deletions.rs": (3, "the deletion ledger beside the Brain, `<brain dir>.erasures.jsonl`, and its erase sets in `<brain dir>.erasures/` (listed, and each read), read-only"),
     "mentis-record/src/probe.rs": (3, "`ROW_H_PROBE_DIR`'s own files, with `row-h-probe`"),
     "mentis-record/src/trace.rs": (1, "`trace-<pid>.log` in `WORKLOAD_TRACE_DIR`, with `sql-trace`"),
@@ -80,6 +84,7 @@ FILE_DOORS = {
             "`--foreground`'s POSIX signal handlers (`extern \"C\"`) and its removal of `launch.json` "
             "once both have stopped"),
     "mentis-server/src/front/owner.rs": (1, "the owner credential file, `MENTIS_OWNER_AUTH_FILE` else `<brain>.owner-auth.json` beside the Brain, read-only, never written"),
+    "mentis-server/src/front/oidc.rs": (4, "the configured OIDC provider's JWKS cache beside the owner credential: read, then atomically replaced through a create-new temporary with failed-temporary cleanup"),
     "mentis-server/src/session_grant.rs": (1, "`/dev/urandom`, for a session grant's token, read-only"),
     "mentis-server/src/mars/links.rs": (4, "the owner credential file (`MENTIS_OWNER_AUTH_FILE`, else `<brain>.owner-auth.json`): its stamp and text read, and node pairing written by a temporary beside it and a rename, the temporary removed on failure"),
     "mentis-server/src/mars/node.rs": (2, "a node's own `--token-file`: read, and written once at `node join` (mode 0600 on POSIX)"),
@@ -109,6 +114,21 @@ SQLITE_DOOR = re.compile(
     r"\bopen_with_flags\w*\b|\bopen_in_memory\w*\b|\bConnection\s*::\s*open\w*\b"
     r"|\bsqlite3_open\w*\b|\bsqlite3_deserialize\b|\bBackup\s*::\s*new\w*\b|\bfrom_handle\w*\b")
 
+#: Every sanctioned SQLite/file door that may name `corpus.db`.  The first number is the exact
+#: count of connection-opening expressions in the file; the second is the exact count of raw file
+#: doors needed by the offline operation.  A zero is deliberate.  Live database connections are
+#: opened only in `open.rs` and the writer; backup/new/migrate/restore call those typed doors while
+#: holding the lock described here.  Closed backup copies may be hashed or moved as recovery files.
+SQLITE_DOORS = {
+    "mentis-record/src/open.rs": (5, 0, "the reader, exclusive create/migrate/restore maintenance, shared recovery read, and closed-backup inspection doors; every mode has a named explicit flag constant and lock lifetime"),
+    "mentis-record/src/write/backup.rs": (1, 0, "the writer's stepped SQLite online-backup destination, a new file outside the Brain"),
+    "mentis-record/src/write/mod.rs": (2, 0, "the one writer connection and its query-only checkpoint connection, both unable to create a Brain"),
+    "mentis-record/src/backup.rs": (0, 11, "backup manifests, auxiliary trees and held payloads plus hashing a closed SQLite backup copy; the live Brain uses open.rs's shared recovery reader and the writer's stepped backup"),
+    "mentis-record/src/migration.rs": (0, 0, "migration calls open.rs's exclusive maintenance door, whose connection cannot outlive `.mentis.lock`"),
+    "mentis-record/src/new_brain.rs": (0, 1, "failed-new-Brain cleanup removes only the database and SQLite sidecars created by open.rs's exclusive create door"),
+    "mentis-record/src/restore.rs": (0, 18, "restore moves the exclusively locked live database into quarantine and places a verified closed backup copy; recording and verification use open.rs's exclusive maintenance connection"),
+}
+
 #: A connection opened properly can still get at the file by these, which are mostly in strings.
 WAYS_ROUND_THE_FLAGS = re.compile(
     r"\bATTACH\b|(?i:\battach\s+database\b)|(?i:\bvacuum\s+into\b)|immutable\s*="
@@ -121,8 +141,7 @@ DISGUISED_IMPORT = re.compile(
 NAMES_THE_DATABASE = re.compile(r'corpus\.db|CORPUS_DB|"[^"\n]*\.db\b[^"\n]*"|-wal\b|-shm\b')
 
 #: Where naming it is the point: the constant, and the one join on it.
-NAMES_THE_DATABASE_IN = {"mentis-record/src/lib.rs", "mentis-record/src/open.rs",
-                         "mentis-record/src/write/mod.rs"}
+NAMES_THE_DATABASE_IN = {"mentis-record/src/lib.rs", *SQLITE_DOORS}
 
 #: THE ONE WRITE DOOR (owner, 2026-11-28: Rust becomes the primary implementation, persistence
 #: included; M2). The writer task's connection, opened read-write and never creating the database,
@@ -328,7 +347,9 @@ def door_violations(sources: dict[str, str], manifests: dict[str, str]) -> list[
         for found in SQLITE_DOOR.finditer(code):
             sqlite_doors.append((name, code[found.start():code.find(";", found.start())]))
         for found in WAYS_ROUND_THE_FLAGS.finditer(kept):
-            if name in WRITER_FILES and found.group(0) in ("journal_mode", "wal_checkpoint"):
+            if ((name in WRITER_FILES and found.group(0) in ("journal_mode", "wal_checkpoint"))
+                    or (name == "mentis-record/src/open.rs"
+                        and found.group(0) == "journal_mode")):
                 continue
             wrong.append(f"{name}: {found.group(0)}")
         for statement in re.findall(r"\buse\s[^;]*;", code):
@@ -337,37 +358,58 @@ def door_violations(sources: dict[str, str], manifests: dict[str, str]) -> list[
         if re.search(r"\b(?:type|const|static)\s+\w+[^;]*=\s*[^;]*\bConnection\b", code):
             wrong.append(f"{name}: another name for Connection")
         doors = len(FILE_DOOR.findall(code))
-        allowed = FILE_DOORS.get(name, (0, ""))[0]
+        allowed = (SQLITE_DOORS[name][1] if name in SQLITE_DOORS
+                   else FILE_DOORS.get(name, (0, ""))[0])
         if doors > allowed:
             wrong.append(f"{name}: {doors} ways to open a file by path, and FILE_DOORS allows "
                          f"{allowed}")
         names = NAMES_THE_DATABASE.search(kept)
         if names and name not in NAMES_THE_DATABASE_IN:
             wrong.append(f"{name}: names the database: {names.group(0)}")
-        if names and doors:
+        if names and doors and name not in SQLITE_DOORS:
             wrong.append(f"{name}: names the database and opens files")
         if name.split("/")[0] != "mentis-record" and "rusqlite" in code:
             wrong.append(f"{name}: reaches for rusqlite")
 
-    # Two connections are opened, in the crate that may: the readers' with the contract's flags,
-    # and the one writer's with its own.
-    # The writer's two: its write connection, and its checkpoint connection (`query_only`).
-    # and the copy's own, a new file the stepped backup writes (`write/backup.rs`)
-    if [name for name, _ in sqlite_doors] != ["mentis-record/src/open.rs",
-                                              "mentis-record/src/write/backup.rs", WRITER, WRITER]:
-        wrong.append(f"not the reader's and the writer's ways to open a connection: {sqlite_doors}")
+    # Connection-opening expressions exist only at the registered doors, in their exact counts.
+    opened = {name: sum(found == name for found, _ in sqlite_doors) for name in SQLITE_DOORS}
+    expected = {name: registered[0] for name, registered in SQLITE_DOORS.items()}
+    unexpected = [(name, statement) for name, statement in sqlite_doors if name not in SQLITE_DOORS]
+    if opened != expected or unexpected:
+        wrong.append(f"not the registered SQLite doors: {sqlite_doors}")
     else:
-        if not re.search(r"open_with_flags\s*\(\s*[^,]+,\s*OPEN_FLAGS\s*,?\s*\)", sqlite_doors[0][1]):
-            wrong.append(f"a connection opened other than with OPEN_FLAGS: {sqlite_doors[0][1]}")
-        if not re.search(r"open_with_flags\s*\(\s*path\s*,\s*BACKUP_FLAGS\s*\)", sqlite_doors[1][1]):
-            wrong.append(f"the backup's copy opened other than with BACKUP_FLAGS: {sqlite_doors[1][1]}")
-        for door in sqlite_doors[2:]:
-            if not re.search(r"open_with_flags\s*\(\s*[^,]+,\s*WRITE_FLAGS\s*,?\s*\)", door[1]):
-                wrong.append(f"the writer opened other than with WRITE_FLAGS: {door[1]}")
+        opening = _strip(sources["mentis-record/src/open.rs"])[1]
+        for flag in ["OPEN_FLAGS", "MAINTENANCE_FLAGS", "CREATE_FLAGS",
+                     "BACKUP_READ_FLAGS", "BACKUP_WRITE_FLAGS"]:
+            if not re.search(rf"open_with_flags\s*\([^;]*,\s*{flag}\s*,?\s*\)", opening):
+                wrong.append(f"open.rs does not open with {flag}")
+        backup_opening = _strip(sources["mentis-record/src/write/backup.rs"])[1]
+        if not re.search(r"open_with_flags\s*\(\s*path\s*,\s*BACKUP_FLAGS\s*\)", backup_opening):
+            wrong.append("the writer's backup copy is not opened with BACKUP_FLAGS")
+        writer_opening = _strip(sources[WRITER])[1]
+        if len(re.findall(r"open_with_flags\s*\([^;]*,\s*WRITE_FLAGS\s*,?\s*\)",
+                          writer_opening)) != 2:
+            wrong.append("the writer's two connections are not opened with WRITE_FLAGS")
         writing = re.search(r"const WRITE_FLAGS[^;]*;", _strip(sources[WRITER])[1])
         if not writing or "SQLITE_OPEN_READ_WRITE" not in writing.group(0) or re.search(
                 r"CREATE|URI|MEMORY", writing.group(0)):
             wrong.append(f"WRITE_FLAGS: {writing and writing.group(0)}")
+
+        maintenance = re.search(r"const MAINTENANCE_FLAGS[^;]*;", opening)
+        if not maintenance or "SQLITE_OPEN_READ_WRITE" not in maintenance.group(0) or re.search(
+                r"CREATE|URI|MEMORY", maintenance.group(0)):
+            wrong.append(f"MAINTENANCE_FLAGS: {maintenance and maintenance.group(0)}")
+        creating = re.search(r"const CREATE_FLAGS[^;]*;", opening)
+        if not creating or "SQLITE_OPEN_CREATE" not in creating.group(0):
+            wrong.append(f"CREATE_FLAGS: {creating and creating.group(0)}")
+        for flag in ["BACKUP_READ_FLAGS", "BACKUP_WRITE_FLAGS"]:
+            defined = re.search(rf"const {flag}[^;]*;", opening)
+            if not defined or re.search(r"CREATE|URI|MEMORY", defined.group(0)):
+                wrong.append(f"{flag}: {defined and defined.group(0)}")
+        backup_read = re.search(r"const BACKUP_READ_FLAGS[^;]*;", opening)
+        if not backup_read or "SQLITE_OPEN_READ_ONLY" not in backup_read.group(0) or re.search(
+                r"READ_WRITE", backup_read.group(0)):
+            wrong.append(f"BACKUP_READ_FLAGS: {backup_read and backup_read.group(0)}")
 
     contract = _strip(sources["mentis-record/src/lib.rs"])[1]
     flags = re.search(r"const OPEN_FLAGS[^;]*;", contract)
