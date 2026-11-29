@@ -211,7 +211,7 @@ fn policy() -> &'static str {
 
 fn checkpoint_fields(s: &WriterStats) -> String {
     format!(
-        "\"checkpoints\": {{\"passive\": {}, \"truncated\": {}, \"truncate_held_off\": {}, \"pinned_ms_max\": {}, \"writer_passive\": {}, \"writer_ms_max\": {:.1}, \
+        "\"checkpoints\": {{\"passive\": {}, \"truncated\": {}, \"truncate_held_off\": {}, \"pinned_ms_max\": {}, \"writer_passive\": {}, \"writer_ms_max\": {:.1}, \"backpressure\": {}, \
          \"ms_total\": {:.1}, \"ms_max\": {:.1}}}",
         s.checkpoints,
         s.truncations,
@@ -219,6 +219,7 @@ fn checkpoint_fields(s: &WriterStats) -> String {
         s.pinned_ms_max,
         s.writer_checkpoints,
         s.writer_checkpoint_micros_max as f64 / 1000.0,
+        s.backpressure,
         s.checkpoint_micros_total as f64 / 1000.0,
         s.checkpoint_micros_max as f64 / 1000.0
     )

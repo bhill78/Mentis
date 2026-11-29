@@ -521,6 +521,7 @@ impl Writer {
             pinned_ms_max: get(&c.checkpoints.pinned_ms_max),
             writer_checkpoints: get(&c.checkpoints.writer_passive),
             writer_checkpoint_micros_max: get(&c.checkpoints.writer_micros_max),
+            backpressure: get(&c.checkpoints.backpressure),
             checkpoint_micros_total: get(&c.checkpoints.micros_total),
             checkpoint_micros_max: get(&c.checkpoints.micros_max),
             wal_frames: get(&c.checkpoints.log_frames),

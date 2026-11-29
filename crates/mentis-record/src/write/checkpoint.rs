@@ -45,6 +45,9 @@ pub const QUIET: Duration = Duration::from_millis(100);
 pub const BUSY_FRAMES: i64 = 1024;
 /// A log file past this many frames is a growth worth reporting as unbounded.
 pub const HARD_FRAMES: i64 = 32768;
+/// How many hard bounds of log the checkpoint thread may fall behind before the writer waits and
+/// helps it (~1 GB at the default bound): the log's bound under writes the disk can't keep up with.
+pub const BACKPRESSURE: i64 = 8;
 /// A log file this large is truncated once everything in it is copied back.
 pub const TRUNCATE_BYTES: u64 = 64 * 1024 * 1024;
 /// The longest a TRUNCATE waits for the writer and readers. It holds the next commit meanwhile.
@@ -94,6 +97,8 @@ pub(crate) struct CheckpointCounts {
     /// PASSIVEs the writer ran itself to finish the log so it restarts, and the longest.
     pub(crate) writer_passive: AtomicU64,
     pub(crate) writer_micros_max: AtomicU64,
+    /// Times the writer waited for the checkpoint thread because it had fallen too far behind.
+    pub(crate) backpressure: AtomicU64,
 }
 
 /// What the hook tells the checkpoint thread.
@@ -382,9 +387,8 @@ impl Checkpointer {
     ///
     /// - past four busy bounds, when the checkpoint thread is idle and has copied all but half a
     ///   bound, the writer copies that short remainder (a few hundred frames);
-    /// - past the hard bound, whenever the thread is idle, it copies whatever is left.
-    ///
-    /// It never waits for the thread: while the thread copies, the writer goes on.
+    /// - only past [`BACKPRESSURE`] hard bounds of uncopied log does it wait for the thread and
+    ///   copy the rest: back-pressure, when the disk can't copy back as fast as the writer writes.
     ///
     /// Either way its next commit restarts the log from the beginning.
     pub(crate) fn after_job(&self, writer: &Connection, bounds: Bounds, counts: &CheckpointCounts) {
@@ -413,17 +417,28 @@ impl Checkpointer {
                 _ => self.finish_held.set(None),
             }
         };
-        // NEVER WAITING FOR THE THREAD: while it copies (a catch-up after a long reader
-        // included) the writer goes on, and finishes the next time the thread is idle
+        // NEVER WAITING FOR THE THREAD, AND NEVER COPYING MUCH ITSELF: the writer finishes only a
+        // short remainder, when the thread is idle. While the thread copies (a catch-up after a long
+        // reader included) the writer goes on. Only if the thread has fallen a whole
+        // `BACKPRESSURE` behind (the disk can't copy back as fast as the writer writes) does
+        // the writer wait and help: back-pressure, so the log can't grow without end.
         let began = Instant::now();
-        let due = log >= bounds.hard_frames
-            || (log >= bounds.busy_frames * 4 && log - copied <= bounds.busy_frames / 2);
-        if !due {
+        let backlog = log - copied;
+        if backlog >= bounds.hard_frames * BACKPRESSURE {
+            counts.backpressure.fetch_add(1, Ordering::Relaxed);
+            finish(
+                self.shared
+                    .running
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner()),
+            );
+        } else if log >= bounds.busy_frames * 4 && backlog <= bounds.busy_frames / 2 {
+            match self.shared.running.try_lock() {
+                Ok(running) => finish(running),
+                Err(_) => return,
+            }
+        } else {
             return;
-        }
-        match self.shared.running.try_lock() {
-            Ok(running) => finish(running),
-            Err(_) => return,
         }
         let us = began.elapsed().as_micros() as u64;
         counts.writer_micros_max.fetch_max(us, Ordering::Relaxed);
