@@ -48,8 +48,9 @@ pub const QUIET: Duration = Duration::from_millis(100);
 pub const BUSY_FRAMES: i64 = 1024;
 /// A log file past this many frames is a growth worth reporting as unbounded.
 pub const HARD_FRAMES: i64 = 32768;
-/// Uncopied frames past which the writer slows down (~96 MB at 4 KiB pages): what bounds the log
-/// under writes the disk can't copy back as fast (`writer-checkpoints-3.md`).
+/// The log's file is restarted at half this many frames (~48 MB of a ~96 MB bound at 4 KiB pages);
+/// if the checkpoint thread is too far behind for that, the writer slows a little until it isn't:
+/// what bounds the log under writes the disk can't copy back as fast (`writer-checkpoints-3.md`).
 pub const BACKPRESSURE_FRAMES: i64 = 24576;
 /// The most a job is slowed by back-pressure.
 pub const THROTTLE: Duration = Duration::from_millis(20);
@@ -443,10 +444,25 @@ impl Checkpointer {
         // the writer wait and help: back-pressure, so the log can't grow without end.
         let began = Instant::now();
         let backlog = log - copied;
-        if backlog >= bounds.backpressure_frames && !self.shared.pinned.load(Ordering::Relaxed) {
-            // BACK-PRESSURE, A LITTLE AT A TIME: the writer slows, by up to THROTTLE per job as
-            // the backlog grows past the bound, until the thread's copying keeps pace. Never one
-            // long stall to copy the backlog itself.
+        let pinned = self.shared.pinned.load(Ordering::Relaxed);
+        // the log's file has grown to half the back-pressure bound: time to restart it
+        let full = log >= bounds.backpressure_frames / 2;
+        if full && backlog <= bounds.busy_frames * 2 {
+            // RESTART: the thread leaves a gap after its current copy, and the writer copies what
+            // came meanwhile (a few MB at most); its next commit starts the log from the beginning
+            match self.shared.running.try_lock() {
+                Ok(running) => finish(running),
+                Err(_) => {
+                    self.shared.want_finish.store(true, Ordering::Relaxed);
+                    return;
+                }
+            }
+        } else if full && !pinned {
+            // BACK-PRESSURE, A LITTLE AT A TIME: the file is at its size and the thread still has
+            // more than a short remainder to copy, which only happens when the disk can't copy back
+            // as fast as the writer writes. Each job slows by up to THROTTLE, more the further
+            // behind the thread is, until the thread catches up and the log restarts. Never one
+            // long stall; never while a reader pins the log (nothing could be copied).
             if counts.backpressure.fetch_add(1, Ordering::Relaxed) == 0 {
                 eprintln!(
                     "mentis-writer: back-pressure: the checkpoint is {} MB behind; jobs are slowed \
@@ -455,19 +471,9 @@ impl Checkpointer {
                 );
             }
             let over =
-                (backlog - bounds.backpressure_frames) as f64 / (bounds.backpressure_frames) as f64;
+                (backlog - bounds.busy_frames * 2) as f64 / (bounds.backpressure_frames / 2) as f64;
             std::thread::sleep(THROTTLE.mul_f64(over.clamp(0.1, 1.0)));
             return;
-        } else if log >= bounds.backpressure_frames / 2 && backlog <= bounds.busy_frames * 2 {
-            // THE LOG'S FILE IS AT ITS SIZE: restart it. The thread leaves a gap after its
-            // current copy, and the writer copies what came meanwhile (a few MB at most)
-            match self.shared.running.try_lock() {
-                Ok(running) => finish(running),
-                Err(_) => {
-                    self.shared.want_finish.store(true, Ordering::Relaxed);
-                    return;
-                }
-            }
         } else if log >= bounds.busy_frames * 4 && backlog <= bounds.busy_frames / 2 {
             match self.shared.running.try_lock() {
                 Ok(running) => finish(running),
@@ -485,7 +491,7 @@ impl Checkpointer {
     pub(crate) fn last(&mut self, writer: &Connection, counts: &CheckpointCounts) {
         if self.thread.is_some() {
             eprintln!(
-                "mentis-writer: closing; the longest a reader's snapshot held the write-ahead log                  back was {} ms; {} checkpoints, the longest {} ms",
+                "mentis-writer: closing; the longest a reader's snapshot held the write-ahead log              back was {} ms; {} checkpoints, the longest {} ms",
                 counts.pinned_ms_max.load(Ordering::Relaxed),
                 counts.passive.load(Ordering::Relaxed),
                 counts.micros_max.load(Ordering::Relaxed) / 1000
