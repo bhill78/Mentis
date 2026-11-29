@@ -41,8 +41,8 @@ def _summary_record(st, mid):
             AND NOT EXISTS (SELECT 1 FROM operational e WHERE e.turn=p.id AND e.act=?)
             AND NOT EXISTS (SELECT 1 FROM operational e WHERE e.turn=p.id AND e.act='magnet-extracted')
             AND NOT EXISTS (
-              SELECT 1 FROM operational b
-              WHERE b.act=? AND json_extract(b.detail,'$.magnet')=?
+              SELECT 1 FROM operational AS b INDEXED BY idx_operational_conversation
+              WHERE b.conversation=? AND b.act=? AND json_extract(b.detail,'$.magnet')=?
                 AND json_extract(b.detail,'$.perspective')=?
                 AND json_extract(b.detail,'$.event')='bound'
                 AND (json_extract(b.detail,'$.data.post')=p.id OR EXISTS (
@@ -64,23 +64,27 @@ def _summary_record(st, mid):
         FROM roots r JOIN lineage l ON l.root=r.id JOIN entry v ON v.id=l.id
         GROUP BY r.id ORDER BY r.seq DESC
         LIMIT ?
-        """, (cid, P.ACT, P.ACT, mid, standing, SUMMARY_TURNS + 1))
+        """, (cid, P.ACT, cid, P.ACT, mid, standing, SUMMARY_TURNS + 1))
     # Window aggregates precede LIMIT, so old edits/deletions invalidate too.
     return cid, rows
 
 
 def _summary_answers(st, mid):
+    cid = P.home(st, mid)
     return st.corpus._store._rows("""
-        SELECT seq,turn,detail FROM operational e WHERE act=?
+        SELECT seq,turn,detail FROM operational AS e INDEXED BY idx_operational_conversation
+          WHERE conversation=? AND act=?
           AND json_extract(detail,'$.magnet')=?
           AND json_extract(detail,'$.event')='answered'
           AND json_extract(detail,'$.perspective') != ?
-          AND NOT EXISTS (SELECT 1 FROM operational n WHERE n.act=e.act AND n.seq>e.seq
+          AND NOT EXISTS (SELECT 1 FROM operational AS n INDEXED BY idx_operational_conversation
+            WHERE n.conversation=e.conversation
+            AND n.act=e.act AND n.seq>e.seq
             AND json_extract(n.detail,'$.magnet')=?
             AND json_extract(n.detail,'$.perspective')=json_extract(e.detail,'$.perspective')
             AND json_extract(n.detail,'$.event')='answered')
         ORDER BY seq DESC LIMIT ?
-        """, (P.ACT, mid, P.standing(st, mid) or '', mid, SUMMARY_ANSWERS + 1))
+        """, (cid, P.ACT, mid, P.standing(st, mid) or '', mid, SUMMARY_ANSWERS + 1))
 
 
 def summary_basis(st, mid):
@@ -100,13 +104,17 @@ def _summary_basis(st, mid):
         raw = path.read_bytes()
     cid, rows = _summary_record(st, mid)
     events = st.corpus._store._rows("""SELECT coalesce(max(seq),0) AS through
-        FROM operational WHERE act=? AND json_extract(detail,'$.magnet')=?
+        FROM operational INDEXED BY idx_operational_conversation
+        WHERE conversation=? AND act=? AND json_extract(detail,'$.magnet')=?
           AND json_extract(detail,'$.perspective') != ?
           AND json_extract(detail,'$.event') IN
               ('created','question','answered','challenged','retired','resumed','rename')""",
-        (P.ACT, mid, P.standing(st, mid) or ''))[0]['through']
-    latest = st.corpus.operational(act=MAGNET_EXTRACTED, detail_is={"magnet": mid},
-                                   newest_first=True, limit=1)
+        (cid, P.ACT, mid, P.standing(st, mid) or ''))[0]['through']
+    extracted = st.corpus._store._rows("""SELECT detail FROM operational
+        INDEXED BY idx_operational_conversation
+        WHERE conversation=? AND act=? AND json_extract(detail,'$.magnet')=?
+        ORDER BY seq DESC LIMIT 1""", (cid, MAGNET_EXTRACTED, mid))
+    latest = [{"detail": json.loads(extracted[0]['detail'])}] if extracted else []
     answers = []
     for row in _summary_answers(st, mid)[:SUMMARY_ANSWERS]:
         desc = json.loads(row['detail']).get('data', {}).get('answer') or {}

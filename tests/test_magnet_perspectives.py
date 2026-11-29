@@ -1601,6 +1601,39 @@ def test_summary_freshness_detects_perspective_changes_and_ignores_bookkeeping(i
     assert P.summary_freshness(w.state, MAGNET)['status'] == 'current'
 
 
+def test_summary_freshness_is_conversation_indexed_under_tenfold_unrelated_history(inquiry):
+    """The freshness read follows this Magnet, not the Brain-wide event kind."""
+    w = inquiry
+    topic = standing(w)['perspective']
+    cmd(w, 'answer', topic)
+    relevant = w.corpus._store._conn.execute(
+        "SELECT count(*) FROM operational WHERE conversation=? AND act=?",
+        (P.home(w.state, MAGNET), P.ACT)).fetchone()[0]
+    outside = w.cv.open_conversation('Unrelated Perspective history')
+    for n in range(max(1, relevant * 10)):
+        w.cv.record_act(actor=w.by, act=P.ACT, conversation=outside,
+            detail={'magnet': f'mag-unrelated-{n}', 'perspective': f'top-{n}',
+                    'event': 'answered', 'data': {}})
+
+    seen = []
+    conn = w.corpus._store._conn
+    conn.set_trace_callback(seen.append)
+    try:
+        assert P.summary_freshness(w.state, MAGNET)['status'] == 'current'
+    finally:
+        conn.set_trace_callback(None)
+
+    scoped = [sql for sql in seen if sql.lstrip().upper().startswith('SELECT')
+              and 'operational' in sql and 'json_extract' in sql
+              and '$.magnet' in sql]
+    assert scoped, seen
+    plans = [[row[3] for row in conn.execute('EXPLAIN QUERY PLAN ' + sql)] for sql in scoped]
+    assert all(any('idx_operational_conversation' in step for step in plan)
+               for plan in plans), plans
+    assert all(not any(step.startswith('SCAN operational') or step.startswith('SCAN e')
+                       for step in plan) for plan in plans), plans
+
+
 def test_legacy_summary_is_unknown_and_explicitly_regenerates_same_magnet(inquiry):
     w = inquiry
     topic = standing(w)['perspective']
