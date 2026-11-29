@@ -218,13 +218,11 @@ def _unhold(corpus, dest: pathlib.Path, ref: str, corrupt: bool = False) -> str:
 
 
 class Relay:
-    """Bytes both ways between the front and Python, noting each request line going up. `live`, if
-    given, answers `/private/live` in Python's place; `blocked` makes every other forward fail, as a
-    Python that can't answer does."""
+    """Bytes both ways between the front and Python, noting each request line going up. `blocked`
+    makes every forward fail, as a Python that can't answer does."""
 
-    def __init__(self, port: int, upstream: int, live=None):
+    def __init__(self, port: int, upstream: int):
         self.upstream = upstream
-        self.live = live
         self.blocked = False
         self.seen: list[str] = []
         self.lock = threading.Lock()
@@ -244,9 +242,6 @@ class Relay:
             first = down.recv(1 << 16)
         except OSError:
             down.close()
-            return
-        if self.live is not None and first.startswith(b"GET /private/live "):
-            self._scripted(down, first)
             return
         if self.blocked:
             down.close()
@@ -270,20 +265,6 @@ class Relay:
         if len(line) == 3 and line[2].startswith("HTTP/") and not line[1].startswith("/private/"):
             with self.lock:
                 self.seen.append(line[1])
-
-    def _scripted(self, down: socket.socket, first: bytes) -> None:
-        """One connection of polls, each answered by what `live` says now."""
-        got = first
-        try:
-            while got:
-                answer = self.live()
-                if answer is not None:
-                    down.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
-                                 b"Content-Length: " + str(len(answer)).encode() + b"\r\n\r\n" + answer)
-                got = down.recv(1 << 16)
-        except OSError:
-            pass
-        down.close()
 
     def _pump(self, frm: socket.socket, to: socket.socket, upward: bool) -> None:
         try:

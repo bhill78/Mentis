@@ -1,10 +1,12 @@
 """R4.2's routes over HTTP: Python's exact bytes from the front, or a forward, for the shapes the review
-found wrong on real data, and what each route does as the snapshot goes stale, is lost and recovers.
+found wrong on real data, and what each route does while Python is stalled or gone and once it is back.
 
-Real Python runs in this process, so `begin_execution` is the real one and its snapshot producers are
-the real ones. `Proxy` stands between the front and Python, carries everything and counts what isn't a
-poll, so a route's own answer is told from a forward. `docs/rust/R4-R6-live-fields.md`, "Stalled-Python
-acceptance", is what these rows pay; `tools/r4_2/compare.py` is the same comparison on a real Brain.
+Real Python runs in this process, so `begin_execution` is the real one, and what its dispatcher says
+it holds live (`live_dispatch`) is told to the front on its MARS relay after each change, as a
+dispatcher behind a front tells it (M1, `tests/front/live_relay.py`). `Proxy` stands between the front
+and Python, carries everything and counts it, so a route's own answer is told from a forward.
+`docs/rust/R4-R6-live-fields.md`, "Stalled-Python acceptance", is what these rows pay;
+`tools/r4_2/compare.py` is the same comparison on a real Brain.
 """
 
 from __future__ import annotations
@@ -18,15 +20,15 @@ import time
 
 import pytest
 
-from tests.front.pair import (CLIENT, FRONT_503, SPARE_PORTS, Pair, _template, ask,
-                              conversation_named, post_json, rows)
-from tests.front.test_live_snapshot import (IDLE_S, PRIVATE_PORT, _clean_env, _front_binary, is_fresh,
-                                            is_stale, is_unavailable, until)
+from tests.front import live_relay
+from tests.front.pair import (CLIENT, SPARE_PORTS, Pair, _template, ask, conversation_named,
+                              post_json, rows, trust_local_owner)
+from tests.front.test_live_snapshot import (PAST_THE_OLD_BOUNDS_S, _clean_env, _front_binary,
+                                            is_fresh, until)
 from tools.r4_2.common import Proxy, get
 
 SECRET = "r4-2-views"
-PY_PORT, PROXY_PORT, FRONT_PORT, PAIR_PROXY_PORT = SPARE_PORTS[2:6]
-FRESH_AFTER_WRITE_S = 1.2
+PY_PORT, PROXY_PORT, FRONT_PORT = SPARE_PORTS[2:5]
 
 
 def _say(cv, where, who, words, **kw):
@@ -166,10 +168,9 @@ class World:
         self.front = subprocess.Popen(
             [_front_binary(words), str(brain), "--host", "127.0.0.1", "--port", str(FRONT_PORT),
              "--upstream", f"http://127.0.0.1:{PROXY_PORT}", "--dist",
-             words[words.index("--dist") + 1], "--mars", "no-mars-here"],
+             words[words.index("--dist") + 1], "--mars", live_relay.STAND_IN],
             env={**_clean_env(), "MENTIS_BOOT_SECRET": SECRET},
             stdout=self.log, stderr=subprocess.STDOUT)
-        self.beating = True
         self.fresh_key = itertools.count(1)
         deadline = time.monotonic() + 30
         while True:
@@ -179,24 +180,23 @@ class World:
             except OSError:
                 assert time.monotonic() < deadline, "the front didn't start"
                 time.sleep(0.05)
-        threading.Thread(target=self._pulse, daemon=True).start()
+        # THE DISPATCHER'S WORD, on each change of what it holds live, as `MentisService._push_live`
+        # gives it behind a front: this process's Python has no relay of its own.
+        from mentis.execution import on_live_change
+        self.told = live_relay.Told(FRONT_PORT, SECRET)
+        self._tell = lambda: self.told.tell(self.st.agents.live_dispatch())
+        on_live_change(self._tell)
+        self._tell()
         self.fresh()
 
-    def _pulse(self):
-        while self.front.poll() is None:
-            if self.beating:
-                try:
-                    get(FRONT_PORT, "/api/pulse", 5)
-                except OSError:
-                    pass
-            time.sleep(0.3)
-
-    def fresh(self, settle=FRESH_AFTER_WRITE_S) -> None:
-        """A poll that began after what was just written: the marker is at or past it."""
-        until(FRONT_PORT, is_fresh, 20)
-        time.sleep(settle)
+    def fresh(self) -> None:
+        """The front's live state is always fresh: what the dispatcher holds was told as it changed."""
+        until(FRONT_PORT, is_fresh, 5)
 
     def stop(self):
+        from mentis.execution import off_live_change
+        off_live_change(self._tell)
+        self.told.close()
         self.front.kill()
         self.front.wait(20)
         self.log.close()
@@ -250,17 +250,6 @@ class World:
     def durable_siblings(self) -> list:
         i = self.ids
         return ["/api/personas", f"/api/conversations/{i['home']}?fields=name,participants"]
-
-    def each_live_route_forwards(self) -> None:
-        for target in self.targets().values():
-            target = self.fresh_target(target)
-            _, forwards = self.front_says(target)
-            assert forwards == 1, target
-
-    def each_durable_sibling_answers(self) -> None:
-        for target in self.durable_siblings():
-            said, forwards = self.front_says(target)
-            assert forwards == 0 and said[0] == 200, target
 
     def exact_again(self) -> None:
         self.fresh()
@@ -440,15 +429,12 @@ def test_the_durable_second_reference_changes_nothing(world):
         got = json.loads(world.answered(f"/api/turns/{i['durable_t']}"))
         assert got["expectations"][0]["live_execution"] is True
         assert b"instance-durable" not in world.answered(f"/fluid/api/decisions?ids={i['durable_e']}")
-        # Behind the marker, the second reference still changes nothing, so no forward.
-        world.proxy.hold()
-        time.sleep(0.15)
+        # The record moved, and the second reference still changes nothing, so no forward.
         world.st.cv.record_act(actor=i["owner"], act="turn-said", conversation=i["home"],
                                turn=i["plain"], detail={"note": "moves the record"})
         said, forwards = world.front_says(f"/api/turns/{i['durable_t']}")
         assert forwards == 0 and json.loads(said[2])["expectations"][0]["live_execution"] is True
     finally:
-        world.proxy.release()
         world.st.cv.end_execution(run.reference)
     world.fresh()
 
@@ -467,121 +453,33 @@ def test_intake_s_liveness_branch(world):
         assert i["live_only_e"] not in got["resumable"]
         got = json.loads(world.answered(f"/api/turns/{i['live_only_t']}"))
         assert got["expectations"][0]["live_execution"] is True
-        # Behind the marker, this one ref changes both answers, and it can't be spoken for.
-        world.proxy.hold()
-        time.sleep(0.15)
+        # The record moved: what is held live is copied after the read's position is taken, so this
+        # one ref is still spoken for, exactly.
         world.st.cv.record_act(actor=i["owner"], act="turn-said", conversation=i["home"],
                                turn=i["plain"], detail={"note": "moves the record"})
-        _, forwards = world.front_says(f"/api/turns/{i['live_only_t']}")
-        assert forwards == 1
-        _, forwards = world.front_says("/api/intake")
-        assert forwards == 1
+        got = json.loads(world.answered(f"/api/turns/{i['live_only_t']}"))
+        assert got["expectations"][0]["live_execution"] is True
+        assert i["live_only_e"] not in json.loads(world.answered("/api/intake"))["resumable"]
     finally:
-        world.proxy.release()
         world.st.cv.end_execution(run.reference)
     world.exact_again()
 
 
-def test_the_fallback_handle_forwards_behind_the_marker(world):
+def test_the_fallback_handle_is_live_exactly_after_the_record_moves(world):
+    """What replaced forwarding behind the marker: no overlay is older than the read it is given."""
     i = world.ids
     run = world.st.cv.begin_execution(participant=i["other"], conversation=i["home"], runtime="codex")
     try:
         world.fresh()
         got = json.loads(world.answered(f"/api/turns/{i['fallback_t']}"))
         assert got["expectations"][0]["live_execution"] is True
-        world.proxy.hold()
-        time.sleep(0.15)
         world.st.cv.record_act(actor=i["owner"], act="turn-said", conversation=i["home"],
                                turn=i["plain"], detail={"note": "moves the record"})
-        _, forwards = world.front_says(f"/api/turns/{i['fallback_t']}")
-        assert forwards == 1
+        got = json.loads(world.answered(f"/api/turns/{i['fallback_t']}"))
+        assert got["expectations"][0]["live_execution"] is True
     finally:
-        world.proxy.release()
         world.st.cv.end_execution(run.reference)
     world.exact_again()
-
-
-def test_stale_forwards_and_durable_siblings_answer(world):
-    world.fresh()
-    world.proxy.hold()
-    try:
-        until(FRONT_PORT, is_stale, 6)
-        world.each_live_route_forwards()
-        world.each_durable_sibling_answers()
-    finally:
-        world.proxy.release()
-    world.exact_again()
-
-
-def test_resume_after_idle_forwards_until_a_good_poll(world):
-    world.fresh()
-    world.beating = False
-    try:
-        time.sleep(IDLE_S)
-        world.each_live_route_forwards()
-        world.each_durable_sibling_answers()
-    finally:
-        world.beating = True
-    world.exact_again()
-
-
-@pytest.mark.parametrize("change", [
-    pytest.param(lambda envelope: envelope.update(boot_id="another"), id="changed-boot"),
-    pytest.param(lambda envelope: envelope.update(generation=1), id="lower-generation"),
-    pytest.param(lambda envelope: envelope.update(schema=99), id="unknown-schema")])
-def test_a_discarded_snapshot_forwards(world, change):
-    # Python's own generation may be its lowest, so the held one is put above what comes next.
-    world.proxy.edit = lambda envelope: envelope.update(generation=1000)
-    time.sleep(FRESH_AFTER_WRITE_S)
-    world.fresh()
-    polled = world.proxy.polls
-    world.proxy.edit_once(change)
-    try:
-        until(FRONT_PORT, is_unavailable, 3)
-        assert world.proxy.polls > polled
-        world.each_live_route_forwards()
-        world.each_durable_sibling_answers()
-    finally:
-        world.proxy.edit = None
-        world.proxy.release()
-    world.exact_again()
-
-
-def _without(field):
-    return lambda envelope: envelope["fields"].pop(field, None)
-
-
-def test_a_missing_active_executions_forwards_what_reads_it(world):
-    i = world.ids
-    world.fresh()
-    world.proxy.edit = _without("active_executions")
-    try:
-        time.sleep(FRESH_AFTER_WRITE_S)
-        until(FRONT_PORT, is_fresh, 5)
-        for target in (f"/api/turns/{i['open_ask']}", f"/fluid/api/decisions?ids={i['open_ask_e']}",
-                       f"/api/conversations/{i['home']}/thread/{i['open_ask']}", "/api/intake"):
-            target = world.fresh_target(target)
-            _, forwards = world.front_says(target)
-            assert forwards == 1, target
-        # Nothing asked, so nothing to read it for.
-        world.answered(f"/api/turns/{i['plain']}")
-        world.each_durable_sibling_answers()
-    finally:
-        world.proxy.edit = None
-    world.exact_again()
-
-
-def test_run_observations_is_not_a_field_these_routes_need(world):
-    world.fresh()
-    world.proxy.edit = _without("run_observations")
-    try:
-        time.sleep(FRESH_AFTER_WRITE_S)
-        until(FRONT_PORT, is_fresh, 5)
-        for target in world.targets().values():
-            world.answered(target)
-    finally:
-        world.proxy.edit = None
-    world.fresh()
 
 
 # -- last, because a deleted Turn sends intake to Python from here on -------------------------------
@@ -605,6 +503,7 @@ def test_intake_refuses_what_python_refuses(world):
 def seeded(brain_seed, tmp_path):
     copy = tmp_path / "brain"
     shutil.copytree(brain_seed, copy)
+    trust_local_owner(copy)  # `_posted` posts as the owner
     return copy
 
 
@@ -625,67 +524,51 @@ def _front_only(port, target) -> tuple:
     return got.status, got.header("Content-Type"), got.body
 
 
-def test_past_ten_seconds_the_live_routes_forward_and_a_good_poll_restores_them(seeded):
-    proxy = Proxy(PAIR_PROXY_PORT, PRIVATE_PORT)
-    proxy.forward = True
-    try:
-        with Pair(seeded, upstream=f"http://127.0.0.1:{PAIR_PROXY_PORT}") as pair:
-            conversation, turn = _posted(pair)
-            live = [f"/api/turns/{turn}", f"/api/turns?ids={turn}",
-                    f"/api/conversations/{conversation}/thread/{turn}", "/api/intake"]
-            durable = ["/api/personas", f"/api/conversations/{conversation}?fields=name,topics"]
+def _exact(pair, targets) -> None:
+    for target in targets:
+        assert _front_only(pair.port, target) == _front_only(pair.private_port, target), target
 
-            def exact():
-                until(pair.port, is_fresh, 15)
-                time.sleep(FRESH_AFTER_WRITE_S)
+
+def test_python_suspended_the_live_routes_answer_as_before(seeded):
+    """What replaced "past ten seconds the live routes forward": what the front holds live is its
+    own, so a stalled Python takes nothing from a live route Rust answers, however long."""
+    with Pair(seeded) as pair:
+        conversation, turn = _posted(pair)
+        live = [f"/api/turns/{turn}", f"/api/turns?ids={turn}",
+                f"/api/conversations/{conversation}/thread/{turn}", "/api/intake"]
+        durable = ["/api/personas", f"/api/conversations/{conversation}?fields=name,topics"]
+        until(pair.port, is_fresh, 15)
+        _exact(pair, live + durable)
+        before = {target: _front_only(pair.port, target) for target in live + durable}
+        pair.suspend_python()
+        try:
+            deadline = time.monotonic() + PAST_THE_OLD_BOUNDS_S
+            while time.monotonic() < deadline:
                 for target in live + durable:
-                    before = proxy.forwarded
-                    said = _front_only(pair.port, target)
-                    assert proxy.forwarded == before, f"{target} forwarded"
-                    assert said == _front_only(pair.private_port, target), target
-
-            exact()
-            proxy.hold()
-            try:
-                until(pair.port, is_unavailable, 14)
-                for target in live:
-                    before = proxy.forwarded
-                    assert _front_only(pair.port, target)[0] == 200, target
-                    assert proxy.forwarded == before + 1, f"{target} answered with no snapshot"
-                for target in durable:
-                    before = proxy.forwarded
-                    said = _front_only(pair.port, target)
-                    assert proxy.forwarded == before, f"{target} forwarded, though durable"
-                    assert said == _front_only(pair.private_port, target), target
-            finally:
-                proxy.release()
-            exact()
-    finally:
-        proxy.srv.shutdown()
+                    assert _front_only(pair.port, target) == before[target], target
+                time.sleep(0.5)
+        finally:
+            pair.resume_python()
+        _exact(pair, live + durable)
 
 
-def test_python_gone_live_routes_say_so_durable_ones_answer_and_a_new_python_restores(seeded):
+def test_python_gone_the_live_routes_answer_from_what_the_front_holds_and_a_new_python_restores(seeded):
+    """What replaced "Python gone, the live routes say so": the front's live state goes on, so the
+    live routes it answers go on answering, as the durable ones do."""
     with Pair(seeded) as pair:
         conversation, turn = _posted(pair)
         live = [f"/api/turns/{turn}", f"/api/turns?ids={turn}",
                 f"/api/conversations/{conversation}/thread/{turn}", "/api/intake",
-                f"/fluid/api/decisions?post={turn}"]
+                f"/fluid/api/decisions?post={turn}&n=1"]
         durable = ["/api/personas", f"/api/conversations/{conversation}?fields=name,topics"]
         until(pair.port, is_fresh, 15)
-        time.sleep(FRESH_AFTER_WRITE_S)
-        before = {target: _front_only(pair.port, target) for target in durable}
+        before = {target: _front_only(pair.port, target) for target in live + durable}
+        assert all(said[0] == 200 for said in before.values()), before
         pair.kill_python()
-        until(pair.port, is_unavailable, 14)
-        for target in live:
-            got = ask(pair.port, "GET", target, headers=CLIENT)
-            assert got.status == 503, (target, got)
-            assert got.json == {"error": FRONT_503["Python-unreached"]}, target
-        for target in durable:
+        until(pair.port, is_fresh, 5)
+        for target in live + durable:
             assert _front_only(pair.port, target) == before[target], target
 
         pair.restart_python()
         until(pair.port, is_fresh, 15)
-        time.sleep(FRESH_AFTER_WRITE_S)
-        for target in live:
-            target = f"{target}&n=1" if "decisions" in target else target
-            assert _front_only(pair.port, target) == _front_only(pair.private_port, target), target
+        _exact(pair, live + durable)

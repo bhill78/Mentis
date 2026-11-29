@@ -1,8 +1,13 @@
-﻿"""R4.1's routes on a backup-API copy of the real Brain, against Python itself.
+"""R4.1's routes on a backup-API copy of the real Brain, against Python itself.
 
-One real Python and one real front share the copy. Between them is `routes_diff.Relay`: what it saw
-go up is whether the front forwarded, and it can answer `/private/live` in Python's place, which is
-the only way to hold a poll in flight, or to name a live row Python's copy doesn't hold.
+One real Python and one real front share the copy. Python is `mentis.web`'s own server, run by
+`tools/r4/live_python.py`, whose control port writes through Python's own writer what no route
+lets a test write: a run started after the server's start, and a Conversation. Between them is `routes_diff.Relay`: what it saw
+go up is whether the front forwarded, and `blocked` makes it a Python that isn't answering. What
+the dispatcher holds live is told to the front on its MARS relay (`tests/front/live_relay.py`), as
+Python's dispatcher tells it (M1), which is the only way to name a live row Python's copy doesn't
+hold. The front holds what it is told, so its live state is always fresh: there is no poll to go
+stale, be discarded or be in flight.
 
 The ids, names and open runs in these tests are the copy's own. Every comparison is the whole wire
 answer, key order included.
@@ -12,20 +17,20 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import socket
 import sqlite3
 import subprocess
 import sys
-import threading
 import time
 
 import pytest
 
-from mentis.conversation import closed_starts
-from tests.front.pair import CLIENT, SPARE_PORTS, Answer, _template, exchange, post_json, request, rows
+from tests.front import live_relay
+from tests.front.pair import CLIENT, SPARE_PORTS, Answer, _template, exchange, request, rows
 from tools.r1 import common
 from tools.r4 import routes_diff
 
-PY, RELAY, FRONT, WHOLE = SPARE_PORTS[0], SPARE_PORTS[1], SPARE_PORTS[2], SPARE_PORTS[3]
+PY, RELAY, FRONT, CONTROL = SPARE_PORTS[0], SPARE_PORTS[1], SPARE_PORTS[2], SPARE_PORTS[3]
 SECRET = "r41-routes"
 
 LISTS = "/api/conversations"
@@ -34,33 +39,17 @@ DURABLE = ("/fluid/api/latest?limit=3", "/fluid/api/participants?limit=3",
            "/fluid/api/needs-you/items", "/fluid/api/collections/stream?limit=3")
 
 
-class Live:
-    """What the relay answers `/private/live` with, in place of Python's route."""
-
-    def __init__(self):
-        self.reset()
-
-    def reset(self):
-        self.schema, self.boot, self.generation = 1, "boot-a", 5
-        self.fields = {"active_executions": [], "run_observations": {}}
-        self.held = threading.Event()
-        self.hold_after_one = False
-
-    def __call__(self):
-        while self.held.is_set():
-            time.sleep(0.02)
-        answer = json.dumps({"schema": self.schema, "boot_id": self.boot, "generation": self.generation,
-                             "live_hash": "aaaaaaaaaaaa", "taken_at": time.time(),
-                             "fields": {"live_now": [], "run_marks": [], **self.fields}}).encode()
-        if self.hold_after_one:
-            self.hold_after_one = False
-            self.held.set()
-        return answer
-
-
 class World:
-    def __init__(self, brain, relay, live):
-        self.brain, self.relay, self.live = brain, relay, live
+    def __init__(self, brain, relay, told):
+        self.brain, self.relay, self.told = brain, relay, told
+        self.control = socket.create_connection(("127.0.0.1", CONTROL)).makefile("rwb")
+
+    def do(self, **ask):
+        self.control.write(json.dumps(ask).encode() + b"\n")
+        self.control.flush()
+        got = json.loads(self.control.readline())
+        assert "error" not in got, got
+        return got["ok"]
 
     def fetch(self, port, target) -> Answer:
         return Answer(exchange(port, request("GET", target, headers=CLIENT), wait=60))
@@ -76,22 +65,13 @@ class World:
     def pulse(self) -> dict:
         return self.fetch(FRONT, "/api/pulse").json
 
-    def fresh(self, limit: float = 10.0) -> None:
-        deadline = time.monotonic() + limit
-        while time.monotonic() < deadline:
-            if "live" not in self.pulse():
-                return
-            time.sleep(0.05)
-        raise AssertionError(f"never fresh: {self.pulse()}")
-
-    def until(self, state: str, limit: float = 15.0) -> None:
-        deadline = time.monotonic() + limit
-        while time.monotonic() < deadline:
-            now = self.pulse().get("live", {}).get("state")
-            if now == state:
-                return
-            time.sleep(0.05)
-        raise AssertionError(f"never {state}: {self.pulse()}")
+    def tell(self, *, active=(), runs=(), instances=()) -> None:
+        """What the dispatcher holds live, told whole: `active` rows as `active_executions` gave
+        them, and `runs` as `run_observations` rows, of which the front is told the dispatched
+        members."""
+        self.told.tell({"instances": [list(i) for i in instances],
+                        "runs": [live_relay.dispatched(r) for r in runs], "active": list(active),
+                        "draining": None, "dispatches_held": 0})
 
     def answered_same(self, target) -> Answer:
         ours, forwarded = self.front(target)
@@ -107,20 +87,6 @@ class World:
         assert ours.comparable == theirs.comparable, target
         return ours
 
-    def held_after_the_record_moved(self) -> None:
-        """What is held was sampled before the record moved, and is still fresh: the next poll hangs
-        while a real write lands. A write slower than a snapshot's two seconds is tried again."""
-        for _ in range(5):
-            self.live.held.clear()
-            self.fresh()
-            time.sleep(0.6)
-            self.pulse()
-            self.live.held.set()
-            self.move_the_record()
-            if "live" not in self.pulse():
-                return
-        raise AssertionError("a write never landed inside a snapshot's two seconds")
-
     def durable_siblings_answer(self) -> None:
         for target in DURABLE:
             self.answered_same(target)
@@ -129,8 +95,7 @@ class World:
         """A real write, through Python: a Conversation, so a list changes too."""
         owner = rows(self.brain, "SELECT id FROM entry WHERE def_name='participant' AND "
                                  "json_extract(body,'$.about')='the owner' ORDER BY seq LIMIT 1")[0][0]
-        got = post_json(PY, "/fluid/api/conversations", {"author": owner, "name": "R4.1 moved"}, CLIENT)
-        assert got.status == 201, got
+        assert self.do(do="conversation", name="R4.1 moved", by=owner)
 
 
 @pytest.fixture(scope="module")
@@ -138,31 +103,33 @@ def world(tmp_path_factory):
     brain = tmp_path_factory.mktemp("r41") / "brain"
     routes_diff.copy_brain(common.master_dir(), brain)
     common.current_schema(brain)  # the master is recorded at schema 1; this code opens only its own
-    live = Live()
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("MENTIS")}
     env.update(MENTIS_BOOT_SECRET=SECRET, PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8")
     env.pop("PYTHONPATH", None)
     run = brain.parent / "run"
     run.mkdir()
-    python = subprocess.Popen([sys.executable, "-m", "mentis.web", str(brain), "--host", "127.0.0.1",
-                               "--port", str(PY), "--workspace", str(run / "ws"), "--mars",
-                               routes_diff.NO_MARS],
+    script = pathlib.Path(routes_diff.__file__).with_name("live_python.py")
+    python = subprocess.Popen([sys.executable, str(script), str(brain), "--port", str(PY), "--control",
+                               str(CONTROL), "--workspace", str(run / "ws")],
                               cwd=common.REPO, env=env, stdout=open(run / "py.log", "ab"),
                               stderr=subprocess.STDOUT)
-    relay = routes_diff.Relay(RELAY, PY, live=live)
-    front = None
+    relay = routes_diff.Relay(RELAY, PY)
+    front = told = None
     try:
         routes_diff.wait_port(PY, process=python)
         words = _template()
         binary = pathlib.Path(words[0]).with_name("mentis-server.exe")
         front = subprocess.Popen([str(binary), str(brain), "--host", "127.0.0.1", "--port", str(FRONT),
                                   "--upstream", f"http://127.0.0.1:{RELAY}", "--dist", str(run),
-                                  "--mars", routes_diff.NO_MARS],
+                                  "--mars", live_relay.STAND_IN],
                                  env=env, stdout=open(run / "front.log", "ab"), stderr=subprocess.STDOUT)
         routes_diff.wait_port(FRONT, process=front)
-        yield World(brain, relay, live)
+        told = live_relay.Told(FRONT, SECRET)
+        yield World(brain, relay, told)
     finally:
         relay.close()
+        if told is not None:
+            told.close()
         for process in (front, python):
             if process is not None:
                 subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True,
@@ -172,18 +139,11 @@ def world(tmp_path_factory):
 
 @pytest.fixture(autouse=True)
 def calm(world):
-    world.live.reset()
+    world.tell()
     world.relay.blocked = False
-    world.fresh()
     yield
-    world.live.reset()
+    world.tell()
     world.relay.blocked = False
-
-
-#: `PythonGone`, whichever way a connection to a Python that isn't answering ends.
-PYTHON_GONE = ("Python is not answering behind this front, so this request did not reach it and nothing was done.",
-               "Python stopped with this request in hand, so the result is unknown. It may still have done it: "
-               "check the record before repeating it.")
 
 
 # -- what is held on the copy --------------------------------------------------------------------
@@ -204,19 +164,22 @@ def execution(conversation, participant) -> dict:
             "runtime": "claude", "persona": None, "for_expectation": None}
 
 
-def an_open_run(world) -> dict | None:
+def an_open_run(world) -> dict:
+    """A run the record holds open and Python holds nothing of. A server's start ends every run it
+    finds open, so it is started after, through Python's own writer, by the copy's own participant
+    in the copy's busiest Conversation, on its latest Turn there."""
+    conversation, participant, _ = busiest(world)
+    turn = rows(world.brain, "SELECT link_from FROM entry WHERE link_relation='in-conversation' "
+                             "AND link_to=? ORDER BY seq DESC LIMIT 1", conversation)[0][0]
+    started = world.do(do="start", participant=participant, conversation=conversation, turn=turn,
+                       instance="instance-r41", runtime="claude")
     db = sqlite3.connect(f"file:{(world.brain / 'corpus.db').as_posix()}?mode=ro", uri=True)
     db.row_factory = sqlite3.Row
     try:
-        marks = [dict(r) for r in db.execute(
-            "SELECT seq,id,act,execution,caused_by,actor,conversation,turn,at FROM operational WHERE act IN "
-            "('execution-started','result-returned','delivery-failed','result-recovered') ORDER BY seq")]
+        return dict(db.execute("SELECT id,execution,actor,conversation,turn,at FROM operational "
+                               "WHERE id=?", (started,)).fetchone())
     finally:
         db.close()
-    done = closed_starts(marks, lambda a: a["seq"])
-    still = [m for m in marks if m["act"] == "execution-started" and m["id"] not in done
-             and m["actor"] and m["conversation"]]
-    return still[-1] if still else None
 
 
 def observation(run: dict) -> dict:
@@ -270,9 +233,7 @@ def test_a_fresh_empty_snapshot_answers_every_live_route_exactly(world):
 
 def test_a_fresh_execution_is_counted_exactly(world):
     conversation, participant, _ = busiest(world)
-    world.live.fields["active_executions"] = [execution(conversation, participant)]
-    world.fresh()
-    time.sleep(0.7)
+    world.tell(active=[execution(conversation, participant)])
     ours, forwarded = world.front(LISTS)
     assert not forwarded
     wanted = with_row(world.python(LISTS).body, conversation,
@@ -284,9 +245,7 @@ def test_a_fresh_execution_is_a_worker_exactly(world):
     conversation, participant, _ = busiest(world)
     alias = next(p["alias"] for p in world.python("/fluid/api/participants?limit=500").json["participants"]
                  if p["id"] == participant)
-    world.live.fields["active_executions"] = [execution(conversation, participant)]
-    world.fresh()
-    time.sleep(0.7)
+    world.tell(active=[execution(conversation, participant)])
     target = f"/fluid/api/conversations?ids={conversation}"
     ours, forwarded = world.front(target)
     assert not forwarded
@@ -299,99 +258,74 @@ def test_a_fresh_execution_is_a_worker_exactly(world):
 
 def test_a_held_open_run_is_a_worker_exactly(world):
     run = an_open_run(world)
-    assert run, "the copy holds no open run to observe"
-    world.live.fields["run_observations"] = {run["id"]: observation(run)}
-    world.fresh()
-    time.sleep(0.7)
-    target = f"/fluid/api/conversations?ids={run['conversation']}"
-    ours, forwarded = world.front(target)
-    assert not forwarded
-    alias = next(p["alias"] for p in world.python("/fluid/api/participants?limit=500").json["participants"]
-                 if p["id"] == run["actor"])
-    worker = {"run": run["id"], "participant": run["actor"], "alias": alias.lstrip("@"),
-              "turn": run["turn"], "since": run["at"]}
-    wanted = with_row(world.python(target).body, run["conversation"],
-                      lambda row: row.update(working=1, workers=[worker]))
-    assert ours.body == wanted
-
-
-# -- what isn't fresh forwards -------------------------------------------------------------------
+    try:
+        world.tell(runs=[observation(run)], instances=[(run["execution"], "busy")])
+        target = f"/fluid/api/conversations?ids={run['conversation']}"
+        ours, forwarded = world.front(target)
+        assert not forwarded
+        alias = next(p["alias"] for p in
+                     world.python("/fluid/api/participants?limit=500").json["participants"]
+                     if p["id"] == run["actor"])
+        worker = {"run": run["id"], "participant": run["actor"], "alias": alias.lstrip("@"),
+                  "turn": run["turn"], "since": run["at"]}
+        wanted = with_row(world.python(target).body, run["conversation"],
+                          lambda row: row.update(working=1, workers=[worker]))
+        assert ours.body == wanted
+    finally:
+        world.tell()
+        world.do(do="interrupt", run=run["id"])
 
 
 LIVE_ROUTES = (LISTS, "/fluid/api/conversations?activity=1&limit=7")
 
 
-def test_stale_forwards_and_durable_siblings_answer(world):
-    world.live.held.set()
-    world.until("stale")
-    for target in LIVE_ROUTES:
-        world.forwarded_same(target)
-    world.durable_siblings_answer()
+# -- what the front holds is its own -------------------------------------------------------------
 
 
-def test_resume_after_idle_forwards_until_its_first_good_poll(world):
-    # Polling ends 5 s after the last pulse asked, and its last good poll is then 2 s from stale.
-    world.live.held.set()
-    time.sleep(8.0)
-    assert world.pulse()["live"]["state"] == "stale"
-    for target in LIVE_ROUTES:
-        world.forwarded_same(target)
-    world.live.held.clear()
-    world.fresh()
-    world.answered_same(LISTS)
-
-
-@pytest.mark.parametrize("change", ["boot", "generation", "schema"])
-def test_a_discarded_snapshot_forwards_before_it_would_go_stale(world, change):
-    live = world.live
-    live.hold_after_one = True
-    if change == "boot":
-        live.boot = "boot-b"
-    elif change == "generation":
-        live.generation = 1
-    else:
-        live.schema = 99
-    world.until("unavailable", limit=2.0)
-    for target in LIVE_ROUTES:
-        world.forwarded_same(target)
-    world.durable_siblings_answer()
-    live.schema = 1
-    live.held.clear()
-    world.fresh()
-    world.answered_same(LISTS)
-
-
-def test_a_missing_field_forwards_what_needs_it_and_nothing_else(world):
-    conversation, _, _ = busiest(world)
-    ids = f"/fluid/api/conversations?ids={conversation}"
-    world.live.fields = {"active_executions": []}
-    time.sleep(0.8)
-    world.fresh()
-    world.answered_same(LISTS)  # the count reads no run observations
-    world.forwarded_same(ids)
-    world.forwarded_same("/fluid/api/conversations?activity=1&limit=7")
-    world.durable_siblings_answer()
-    world.live.fields = {"run_observations": {}}
-    time.sleep(0.8)
-    world.fresh()
-    world.forwarded_same(LISTS)
-    world.forwarded_same(ids)
-    world.durable_siblings_answer()
-
-
-def test_python_unavailable_past_ten_seconds_then_a_good_poll_restores_exact_answers(world):
-    world.live.held.set()
+def test_python_not_answering_the_live_routes_are_still_the_fronts_exactly(world):
+    """What replaced "unavailable past ten seconds": the front's live state is its own, so a Python
+    that isn't answering takes nothing from a live route Rust answers, nor from its durable siblings."""
+    conversation, participant, _ = busiest(world)
+    world.tell(active=[execution(conversation, participant)])
+    # The durable siblings the front answers on this copy; one it forwards is Python's anyway.
+    durable = [target for target in DURABLE if not world.front(target)[1]]
+    assert durable, "the front answers none of the durable siblings"
     world.relay.blocked = True
-    world.until("unavailable", limit=15.0)
-    for target in LIVE_ROUTES:
-        got, _ = world.front(target)
-        assert got.status == 503, got
-        assert got.json["error"] in PYTHON_GONE, got
-    for target in DURABLE:
-        assert world.fetch(FRONT, target).status == 200, target
+    held = {}
+    for target in (*LIVE_ROUTES, *durable):
+        got, forwarded = world.front(target)
+        assert got.status == 200, (target, got)
+        assert not forwarded, target
+        held[target] = got
+    assert next(r for r in held[LISTS].json["conversations"]
+                if r["id"] == conversation)["live_executions"] == 1
     world.relay.blocked = False
-    world.live.held.clear()
-    world.fresh()
+    assert held[LISTS].body == with_row(world.python(LISTS).body, conversation,
+                                        lambda row: row.update(live_executions=1))
+    for target in durable:
+        assert held[target].comparable == world.python(target).comparable, target
+
+
+def test_what_a_dispatcher_said_goes_with_its_relay_connection(world):
+    """What replaced the discarded snapshot: a dispatcher that goes (its relay connection closed)
+    takes what it said with it, and a new one's word is what is held."""
+    conversation, participant, _ = busiest(world)
+    gone = live_relay.Told(FRONT, SECRET)
+    try:
+        gone.tell({"instances": [], "runs": [], "active": [execution(conversation, participant)]})
+        ours, forwarded = world.front(LISTS)
+        assert not forwarded
+        assert next(r for r in ours.json["conversations"]
+                    if r["id"] == conversation)["live_executions"] == 1
+    finally:
+        gone.close()
+    deadline = time.monotonic() + 10
+    while True:
+        ours, forwarded = world.front(LISTS)
+        if next(r for r in ours.json["conversations"] if r["id"] == conversation)["live_executions"] == 0:
+            break
+        assert time.monotonic() < deadline, "what the closed connection said is still held"
+        time.sleep(0.05)
     for target in LIVE_ROUTES:
         world.answered_same(target)
 
@@ -399,43 +333,24 @@ def test_python_unavailable_past_ten_seconds_then_a_good_poll_restores_exact_ans
 # -- coherence -----------------------------------------------------------------------------------
 
 
-def test_an_end_landing_while_a_poll_is_in_flight_forwards(world):
-    conversation, participant, _ = busiest(world)
-    world.live.fields["active_executions"] = [execution(conversation, participant)]
-    world.fresh()
-    for target in (LISTS, f"/fluid/api/conversations?ids={conversation}"):
-        world.held_after_the_record_moved()
-        ours, forwarded = world.front(target)
-        assert forwarded, target
-        assert ours.comparable == world.python(target).comparable, target
-
-
 def test_a_moved_record_whose_overlay_changes_nothing_does_not_forward(world):
-    for target in (LISTS, "/fluid/api/conversations?activity=1&limit=7"):
-        world.held_after_the_record_moved()
+    for target in LIVE_ROUTES:
+        world.move_the_record()
         world.answered_same(target)
 
 
-def test_the_correcting_reread_after_the_end_window(world):
+def test_the_dispatchers_end_is_answered_at_once(world):
+    """What replaced the correcting reread after the end window: no poll is older than the record,
+    so the count the dispatcher tells is answered as it is told, before and after its end."""
     conversation, participant, _ = busiest(world)
-    live = world.live
-    # The execution is live and the record says so: the count is the overlay's.
-    live.fields["active_executions"] = [execution(conversation, participant)]
-    world.fresh()
-    time.sleep(0.7)
+    world.tell(active=[execution(conversation, participant)])
     ours, forwarded = world.front(LISTS)
     assert not forwarded
     assert next(r for r in ours.json["conversations"] if r["id"] == conversation)["live_executions"] == 1
-    # `end_execution`, then the durable end, with a poll still older than it: forward, and be right.
-    world.held_after_the_record_moved()
-    ours = world.forwarded_same(LISTS)
+    world.move_the_record()
+    world.tell()
+    ours = world.answered_same(LISTS)
     assert next(r for r in ours.json["conversations"] if r["id"] == conversation)["live_executions"] == 0
-    # A poll after it already has the right count.
-    live.fields["active_executions"] = []
-    live.held.clear()
-    world.fresh()
-    time.sleep(0.7)
-    world.answered_same(LISTS)
 
 
 def test_nothing_was_written_by_reading(world):
