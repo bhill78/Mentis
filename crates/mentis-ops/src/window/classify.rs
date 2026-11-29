@@ -23,6 +23,9 @@ const RESPONDS_TO: &str = "responds-to";
 const UNATTRIBUTED: &str = "unattributed-local-request";
 const FORM_ACTS: [&str; 2] = ["decision-form", "decision-form-attached"];
 const OWNER_ABOUT: &str = "the owner";
+/// `MECHANICS_ACTS`: what makes a post a Magnet's bookkeeping.
+const MAGNET_EXTRACTED: &str = "magnet-extracted";
+const PERSPECTIVE_EVENT: &str = "magnet-perspective-event";
 static NOBODY: Py = Py::None;
 
 /// `_owner`: the first row of the Kind whose `about` says so. Through the definition index, as
@@ -173,6 +176,51 @@ pub(crate) fn owner_of(scope: &mut dyn ReadScope) -> Result<Option<String>, Reco
     Ok(owner)
 }
 
+/// `_is_mechanics`: whether this act makes its post a Magnet's bookkeeping.
+fn is_mechanics(act: &Act) -> Result<bool, OpError> {
+    if act.act == MAGNET_EXTRACTED {
+        return Ok(true);
+    }
+    if act.act != PERSPECTIVE_EVENT {
+        return Ok(false);
+    }
+    if detail_field(act, "event")?.and_then(Py::as_str) != Some("answered") {
+        return Ok(true);
+    }
+    // `(detail.get("data") or {}).get("text")`, which raises of a true `data` that isn't an object.
+    let words = match detail_field(act, "data")? {
+        Some(data) if data.truthy() => {
+            if !data.is_dict() {
+                return Err(python_says("an event's data that isn't an object"));
+            }
+            data.get("text")
+        }
+        _ => None,
+    };
+    Ok(!words
+        .and_then(Py::as_str)
+        .is_some_and(|words| !crate::python::strip(words).is_empty()))
+}
+
+/// `_why_of`: what a mechanics post is, in the record's own vocabulary.
+fn why_of(mine: &[&Act]) -> Result<String, OpError> {
+    for act in mine {
+        if act.act == MAGNET_EXTRACTED {
+            return Ok("collection: one page extracted".to_owned());
+        }
+        if act.act == PERSPECTIVE_EVENT {
+            let verb = match detail_field(act, "event")? {
+                Some(verb) if verb.truthy() => verb
+                    .as_str()
+                    .ok_or_else(|| python_says("an event that isn't a word"))?,
+                _ => "event",
+            };
+            return Ok(format!("Perspective {verb}"));
+        }
+    }
+    Ok("Magnet bookkeeping".to_owned())
+}
+
 /// One level at a time, from every link the statement found: what `_walk` keeps.
 fn levels(roots: &[&str], links: &HashMap<String, Vec<String>>) -> Walk {
     let mut kids: HashMap<String, Vec<String>> = HashMap::new();
@@ -209,6 +257,8 @@ struct Walk {
 struct Kind {
     kind: &'static str,
     to: Option<String>,
+    /// A mechanics post's own words for what it is (`_why_of`).
+    why: Option<String>,
 }
 
 #[derive(Debug)]
@@ -252,9 +302,6 @@ impl Facts<'_> {
             return Ok(None);
         };
         let owner = self.owner;
-        if e.attributed_to.as_deref() == Some(owner) {
-            return Ok(None);
-        }
         let none = Vec::new();
         let mine = self.on.get(n).unwrap_or(&none);
         let written_to = addressed_to(e)?;
@@ -271,7 +318,21 @@ impl Facts<'_> {
                 }
             }
         }
-        if addressed || self.reacted.contains(n) || self.answered.contains(n) {
+        let engaged = addressed || self.reacted.contains(n) || self.answered.contains(n);
+        // BEFORE THE AUTHOR IS READ: a Magnet's bookkeeping is Mentis's words under whoever
+        // activated it, the owner included.
+        if !engaged {
+            for act in mine {
+                if is_mechanics(act)? {
+                    return Ok(Some(Kind {
+                        kind: "mechanics",
+                        to: None,
+                        why: Some(why_of(mine)?),
+                    }));
+                }
+            }
+        }
+        if e.attributed_to.as_deref() == Some(owner) || engaged {
             return Ok(None);
         }
         if self.author_of(self.parent.get(n).map(String::as_str)) == Some(owner) {
@@ -317,18 +378,24 @@ impl Facts<'_> {
                 Some(Py::Str(who)) => Some(who.clone()),
                 Some(_) => return Err(python_says("a delegation to something that isn't an id")),
             };
-            return Ok(Some(Kind { kind: "brief", to }));
+            return Ok(Some(Kind {
+                kind: "brief",
+                to,
+                why: None,
+            }));
         }
         if let Some(first) = results.into_iter().next() {
             return Ok(Some(Kind {
                 kind: "result",
                 to: first,
+                why: None,
             }));
         }
         if mine.iter().any(|act| act.act == "work-discovered") {
             return Ok(Some(Kind {
                 kind: "finding",
                 to: None,
+                why: None,
             }));
         }
         let by_run = e
@@ -344,6 +411,7 @@ impl Facts<'_> {
             return Ok(Some(Kind {
                 kind: "follow-up",
                 to: None,
+                why: None,
             }));
         }
         Ok(None)
@@ -382,6 +450,48 @@ fn hidden(
 
 /// `classify(cv, pids, owner_of(cv))`: post -> `{"kind", "why", "to", "to_name"}`, or `None`.
 pub fn classify(scope: &mut dyn ReadScope, pids: &[&str]) -> Result<HashMap<String, Py>, OpError> {
+    Ok(classify_each(scope, pids)?.0)
+}
+
+/// Whether `pid`'s answer from a walk over many posts is the one `classify([pid])` gives alone.
+///
+/// It is when the walk under `pid` reached every node a walk from `pid` alone reaches, and read the
+/// same: no node under it left unread, none eight or more levels below it (where a lone walk stops
+/// reading), and no node met twice (a cycle, or a post answering two), where `hidden`'s memo and
+/// path could have been filled from another post's walk. Anything else may differ, and says so.
+fn alike_alone(pid: &str, walk: &Walk) -> bool {
+    let mut seen: HashSet<&str> = HashSet::from([pid]);
+    let mut level: Vec<&str> = vec![pid];
+    let mut depth = 0;
+    while !level.is_empty() {
+        if depth >= MAX_DEPTH {
+            return false;
+        }
+        let mut next = Vec::new();
+        for node in level {
+            if walk.unread.contains(node) {
+                return false;
+            }
+            for child in walk.kids.get(node).map_or(&[][..], Vec::as_slice) {
+                if !seen.insert(child.as_str()) {
+                    return false;
+                }
+                next.push(child.as_str());
+            }
+        }
+        level = next;
+        depth += 1;
+    }
+    true
+}
+
+/// [`classify`] of many posts at once, and which of them it can't promise answer as
+/// `classify([pid])` would: what `_turn_view`'s `agent_work` asks, one post at a time. Statements
+/// as for [`classify`].
+pub fn classify_each(
+    scope: &mut dyn ReadScope,
+    pids: &[&str],
+) -> Result<(HashMap<String, Py>, HashSet<String>), OpError> {
     let mut wanted: Vec<&str> = Vec::with_capacity(pids.len());
     for pid in pids {
         if !pid.is_empty() && !wanted.contains(pid) {
@@ -389,10 +499,13 @@ pub fn classify(scope: &mut dyn ReadScope, pids: &[&str]) -> Result<HashMap<Stri
         }
     }
     let unknown = || {
-        wanted
-            .iter()
-            .map(|pid| ((*pid).to_owned(), Py::None))
-            .collect()
+        (
+            wanted
+                .iter()
+                .map(|pid| ((*pid).to_owned(), Py::None))
+                .collect(),
+            HashSet::new(),
+        )
     };
     if wanted.is_empty() {
         return Ok(unknown());
@@ -561,6 +674,11 @@ pub fn classify(scope: &mut dyn ReadScope, pids: &[&str]) -> Result<HashMap<Stri
                 format!("result to {to}")
             }),
             "finding" => "finding".to_owned(),
+            "mechanics" => kind
+                .why
+                .clone()
+                .filter(|why| !why.is_empty())
+                .unwrap_or_else(|| "Magnet bookkeeping".to_owned()),
             _ => "follow-up".to_owned(),
         };
         out.insert(
@@ -573,7 +691,12 @@ pub fn classify(scope: &mut dyn ReadScope, pids: &[&str]) -> Result<HashMap<Stri
             ]),
         );
     }
-    Ok(out)
+    let unlike = wanted
+        .iter()
+        .filter(|pid| !alike_alone(pid, &walk))
+        .map(|pid| (*pid).to_owned())
+        .collect();
+    Ok((out, unlike))
 }
 
 #[cfg(test)]
@@ -614,12 +737,30 @@ mod tests {
     }
 
     #[test]
+    fn a_walk_from_many_answers_for_one_only_where_it_read_what_one_alone_reads() {
+        let deep: Vec<(String, String)> = (0..9)
+            .map(|n| (format!("d{n}"), format!("d{}", n + 1)))
+            .collect();
+        let mut pairs: Vec<(&str, &str)> = deep
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        pairs.extend([("a", "b"), ("b", "c"), ("x", "y"), ("y", "x")]);
+        let walk = levels(&["a", "d0", "d2", "x"], &links(&pairs));
+        assert!(alike_alone("a", &walk));
+        assert!(alike_alone("d2", &walk), "seven levels under it");
+        assert!(!alike_alone("d0", &walk), "a lone walk stops at the eighth");
+        assert!(!alike_alone("x", &walk), "a cycle");
+    }
+
+    #[test]
     fn hidden_needs_everything_under_it_to_be_agent_work() {
         let walk = levels(&["a"], &links(&[("a", "b")]));
         let work = || {
             Some(Kind {
                 kind: "brief",
                 to: None,
+                why: None,
             })
         };
         let mut kinds: HashMap<String, Option<Kind>> = HashMap::new();
