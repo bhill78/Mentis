@@ -396,6 +396,173 @@ impl Closure {
     pub fn object(&self, reference: &str) -> Option<&Json> {
         self.objects.get(reference)
     }
+
+}
+
+fn invalid_selection(error: &str) -> WriteError {
+    refusal("invalid-selection", error, Json::Null)
+}
+
+fn invalid_range(error: &str) -> WriteError {
+    refusal("invalid-range", error, Json::Null)
+}
+
+fn integer(value: Option<&Json>) -> Option<i64> {
+    value.and_then(Json::as_i64)
+}
+
+fn post_text<'a>(row: &'a Json, part: i64) -> Result<&'a str, WriteError> {
+    let value = row.get("value").and_then(Json::as_object).ok_or_else(|| {
+        invalid_range("the captured post has no such text part")
+    })?;
+    if let Some(parts) = value.get("parts").and_then(Json::as_array) {
+        let part = usize::try_from(part).ok().and_then(|part| parts.get(part))
+            .filter(|part| part.get("type").and_then(Json::as_str) == Some("text"))
+            .ok_or_else(|| invalid_range("the captured post has no such text part"))?;
+        return part.get("text").and_then(Json::as_str)
+            .ok_or_else(|| invalid_range("the captured text part is unreadable"));
+    }
+    if part == 0 && let Some(text) = value.get("text").and_then(Json::as_str) {
+        return Ok(text);
+    }
+    Err(invalid_range("the captured post has no such text part"))
+}
+
+fn source_rows<'a>(batch: &'a Json) -> impl Iterator<Item = (&'a Json, &'a Json)> {
+    batch.get("page").and_then(|page| page.get("sources")).and_then(Json::as_array)
+        .into_iter().flatten().flat_map(|source| {
+            source.get("results").and_then(Json::as_array).into_iter().flatten()
+                .map(move |row| (source, row))
+        })
+}
+
+/// Exact retained ranges offered to a Perspective preparation.
+///
+/// This mirrors `perspectives_evidence.originals`: an omitted/empty selection means every captured
+/// text range, held-source offsets remain UTF-8 byte offsets, and duplicate interpretations of one
+/// immutable range merge their stances and citation paths without becoming independent support.
+pub fn originals(batches: &[(String, Json)], selections: &Json) -> Result<Vec<Json>, WriteError> {
+    let supplied = selections.as_array().ok_or_else(|| {
+        invalid_selection("selections is a bounded list of captured ranges")
+    })?;
+    if supplied.len() > 1000 {
+        return Err(invalid_selection("selections is a bounded list of captured ranges"));
+    }
+    let mut choices = supplied.clone();
+    if choices.is_empty() {
+        for (batch_ref, batch) in batches {
+            for (source, row) in source_rows(batch) {
+                let source_key = source.get("key").cloned().unwrap_or(Json::Null);
+                let item = row.get("id").cloned().unwrap_or(Json::Null);
+                let version = row.get("version").cloned().unwrap_or(Json::Null);
+                if row.get("kind").and_then(Json::as_str) == Some("file")
+                    && row.get("via").and_then(Json::as_str) == Some("held-source")
+                {
+                    let value = row.get("value").cloned().unwrap_or(Json::Null);
+                    choices.push(serde_json::json!({
+                        "batch": batch_ref, "source": source_key, "item": item,
+                        "version": version, "start": value.get("offset").cloned().unwrap_or(Json::Null),
+                        "end": value.get("end").cloned().unwrap_or(Json::Null), "stance": "supporting"
+                    }));
+                    continue;
+                }
+                let value = row.get("value").cloned().unwrap_or(Json::Null);
+                let parts = value.get("parts").and_then(Json::as_array).cloned().unwrap_or_else(|| {
+                    value.get("text").and_then(Json::as_str)
+                        .map(|text| vec![serde_json::json!({"type": "text", "text": text})])
+                        .unwrap_or_default()
+                });
+                for (part_number, part) in parts.iter().enumerate() {
+                    if part.get("type").and_then(Json::as_str) == Some("text")
+                        && let Some(text) = part.get("text").and_then(Json::as_str)
+                    {
+                        choices.push(serde_json::json!({
+                            "batch": batch_ref, "source": source_key, "item": item,
+                            "version": version, "part": part_number, "start": 0,
+                            "end": text.chars().count(), "stance": "supporting"
+                        }));
+                    }
+                }
+            }
+        }
+    }
+
+    let allowed = ["batch", "source", "item", "version", "part", "start", "end", "stance"];
+    let mut found: Vec<((Json, String, Option<i64>, i64, i64, &'static str), Json)> = Vec::new();
+    for selection in choices {
+        let selection = selection.as_object().filter(|value| {
+            value.keys().all(|key| allowed.contains(&key.as_str()))
+        }).ok_or_else(|| invalid_selection("a selection must name an exact captured original range"))?;
+        let batch_ref = selection.get("batch").and_then(Json::as_str).unwrap_or("");
+        let batch = batches.iter().find(|(reference, _)| reference == batch_ref)
+            .map(|(_, batch)| batch)
+            .ok_or_else(|| invalid_range("the selection names a batch outside this question"))?;
+        let source_key = selection.get("source");
+        let item = selection.get("item");
+        let version = selection.get("version");
+        let row = source_rows(batch).find_map(|(source, row)| {
+            (source.get("key") == source_key && row.get("id") == item && row.get("version") == version)
+                .then_some(row)
+        }).ok_or_else(|| invalid_range("the selected original version is not in the retained batch"))?;
+        let start = integer(selection.get("start"));
+        let end = integer(selection.get("end"));
+        let stance = selection.get("stance").and_then(Json::as_str);
+        if start.is_none_or(|value| value < 0) || end.is_none_or(|value| value < start.unwrap_or(0))
+            || !matches!(stance, Some("supporting" | "contradicting" | "context"))
+        {
+            return Err(invalid_range("the selection has an invalid range or evidence stance"));
+        }
+        let (start, end, stance) = (start.unwrap(), end.unwrap(), stance.unwrap());
+        let (digest, part, unit) = if row.get("kind").and_then(Json::as_str) == Some("file")
+            && row.get("via").and_then(Json::as_str) == Some("held-source")
+        {
+            let value = row.get("value").and_then(Json::as_object)
+                .ok_or_else(|| invalid_range("the selected bytes exceed the captured file range"))?;
+            let offset = integer(value.get("offset"));
+            let finish = integer(value.get("end"));
+            let text = value.get("text").and_then(Json::as_str).unwrap_or("");
+            if offset.is_none_or(|offset| start < offset) || finish.is_none_or(|finish| end > finish) {
+                return Err(invalid_range("the selected bytes exceed the captured file range"));
+            }
+            let offset = offset.unwrap();
+            let raw = text.as_bytes();
+            let from = usize::try_from(start - offset).unwrap_or(usize::MAX);
+            let through = usize::try_from(end - offset).unwrap_or(usize::MAX);
+            if from > raw.len() || through > raw.len() || !text.is_char_boundary(from)
+                || !text.is_char_boundary(through)
+            {
+                return Err(invalid_range("the selected file range splits a UTF-8 character"));
+            }
+            (value.get("digest").and_then(Json::as_str).unwrap_or("").to_owned(), None, "byte")
+        } else {
+            let part = integer(selection.get("part")).unwrap_or(0);
+            let words = post_text(row, part)?;
+            if usize::try_from(end).ok().is_none_or(|end| end > words.chars().count()) {
+                return Err(invalid_range("the selected text exceeds its captured original"));
+            }
+            let digest: String = Sha256::digest(words.as_bytes()).iter()
+                .map(|byte| format!("{byte:02x}")).collect();
+            (digest, Some(part), "codepoint")
+        };
+        let key = (version.cloned().unwrap_or(Json::Null), digest.clone(), part, start, end, unit);
+        let citation = serde_json::json!({"batch": batch_ref,
+            "source": selection.get("source").cloned().unwrap_or(Json::Null),
+            "item": selection.get("item").cloned().unwrap_or(Json::Null)});
+        if let Some((_, held)) = found.iter_mut().find(|(held, _)| *held == key) {
+            let stances = held.get_mut("stances").and_then(Json::as_array_mut).unwrap();
+            if !stances.iter().any(|value| value.as_str() == Some(stance)) {
+                stances.push(Json::String(stance.into()));
+            }
+            held.get_mut("citations").and_then(Json::as_array_mut).unwrap().push(citation);
+        } else {
+            found.push((key, serde_json::json!({
+                "version": version.cloned().unwrap_or(Json::Null), "digest": digest,
+                "part": part, "start": start, "end": end, "unit": unit,
+                "stances": [stance], "citations": [citation]
+            })));
+        }
+    }
+    Ok(found.into_iter().map(|(_, value)| value).collect())
 }
 
 fn attachments(value: &Json, found: &mut Vec<String>) {
@@ -455,5 +622,44 @@ mod tests {
         let mut found = Vec::new();
         attachments(&value, &mut found);
         assert_eq!(found, ["adm-abcdef", "adm-ghijkl"]);
+    }
+
+    #[test]
+    fn selections_preserve_codepoint_and_file_byte_identities() {
+        let batches = vec![("adm-batch1".into(), serde_json::json!({"page": {"sources": [{
+            "key": "source-a", "results": [
+                {"id": "post-a", "version": "v1", "value": {"parts": [
+                    {"type": "text", "text": "héllo"}]}},
+                {"id": "file-a", "version": "v2", "kind": "file", "via": "held-source",
+                 "value": {"text": "éx", "offset": 10, "end": 13, "digest": "file-digest"}}
+            ]
+        }]}}))];
+        let selected = serde_json::json!([
+            {"batch": "adm-batch1", "source": "source-a", "item": "post-a", "version": "v1",
+             "part": 0, "start": 0, "end": 5, "stance": "supporting"},
+            {"batch": "adm-batch1", "source": "source-a", "item": "post-a", "version": "v1",
+             "part": 0, "start": 0, "end": 5, "stance": "contradicting"},
+            {"batch": "adm-batch1", "source": "source-a", "item": "file-a", "version": "v2",
+             "start": 10, "end": 12, "stance": "context"}
+        ]);
+        let got = originals(&batches, &selected).unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0]["unit"], "codepoint");
+        assert_eq!(got[0]["stances"], serde_json::json!(["supporting", "contradicting"]));
+        assert_eq!(got[1]["unit"], "byte");
+        assert_eq!(got[1]["digest"], "file-digest");
+    }
+
+    #[test]
+    fn empty_selection_expands_every_captured_text_range() {
+        let batches = vec![("adm-batch1".into(), serde_json::json!({"page": {"sources": [{
+            "key": "source-a", "results": [{"id": "post-a", "version": "v1",
+                "value": {"text": "whole row"}}]
+        }]}}))];
+        let got = originals(&batches, &serde_json::json!([])).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0]["start"], 0);
+        assert_eq!(got[0]["end"], 9);
+        assert_eq!(got[0]["stances"], serde_json::json!(["supporting"]));
     }
 }
