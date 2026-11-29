@@ -45,10 +45,9 @@ impl Survey {
     pub fn examined(&self, object: &str) -> bool {
         self.scope.as_ref().is_some_and(|scope| {
             selected(scope, object)
-                && !self
-                    .blocked
-                    .iter()
-                    .any(|path| path.is_empty() || object == path || object.starts_with(&format!("{path}/")))
+                && !self.blocked.iter().any(|path| {
+                    path.is_empty() || object == path || object.starts_with(&format!("{path}/"))
+                })
         })
     }
 }
@@ -76,7 +75,13 @@ fn wildcard(pattern: &str, value: &str) -> bool {
         Some((if negated { !matched } else { matched }, end + 1))
     }
 
-    fn matches(pattern: &[char], value: &[char], pi: usize, vi: usize, memo: &mut BTreeMap<(usize, usize), bool>) -> bool {
+    fn matches(
+        pattern: &[char],
+        value: &[char],
+        pi: usize,
+        vi: usize,
+        memo: &mut BTreeMap<(usize, usize), bool>,
+    ) -> bool {
         if let Some(answer) = memo.get(&(pi, vi)) {
             return *answer;
         }
@@ -84,16 +89,20 @@ fn wildcard(pattern: &str, value: &str) -> bool {
             vi == value.len()
         } else {
             match pattern[pi] {
-                '*' => matches(pattern, value, pi + 1, vi, memo)
-                    || (vi < value.len() && matches(pattern, value, pi, vi + 1, memo)),
+                '*' => {
+                    matches(pattern, value, pi + 1, vi, memo)
+                        || (vi < value.len() && matches(pattern, value, pi, vi + 1, memo))
+                }
                 '?' => vi < value.len() && matches(pattern, value, pi + 1, vi + 1, memo),
                 '[' if vi < value.len() => class(&pattern[pi + 1..], value[vi]).map_or_else(
                     || value[vi] == '[' && matches(pattern, value, pi + 1, vi + 1, memo),
                     |(yes, used)| yes && matches(pattern, value, pi + 1 + used, vi + 1, memo),
                 ),
-                literal => vi < value.len()
-                    && literal == value[vi]
-                    && matches(pattern, value, pi + 1, vi + 1, memo),
+                literal => {
+                    vi < value.len()
+                        && literal == value[vi]
+                        && matches(pattern, value, pi + 1, vi + 1, memo)
+                }
             }
         };
         memo.insert((pi, vi), answer);
@@ -111,9 +120,9 @@ fn wildcard(pattern: &str, value: &str) -> bool {
 
 fn under(patterns: &[String], path: &str) -> bool {
     let parts: Vec<&str> = path.split('/').collect();
-    patterns.iter().any(|pattern| {
-        (1..=parts.len()).any(|end| wildcard(pattern, &parts[..end].join("/")))
-    })
+    patterns
+        .iter()
+        .any(|pattern| (1..=parts.len()).any(|end| wildcard(pattern, &parts[..end].join("/"))))
 }
 
 pub fn selected(scope: &Scope, path: &str) -> bool {
@@ -133,13 +142,25 @@ fn nfc(value: &str) -> String {
 }
 
 fn git_path(value: &str) -> bool {
-    value.split('/').any(|part| part.eq_ignore_ascii_case(".git"))
+    value
+        .split('/')
+        .any(|part| part.eq_ignore_ascii_case(".git"))
 }
 
 fn sensitive_rule(path: &str) -> Option<&'static str> {
     const RULES: [&str; 12] = [
-        ".env*", "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa*", "id_ed25519*",
-        "*credential*", "*secret*", ".npmrc", ".netrc", ".pgpass",
+        ".env*",
+        "*.pem",
+        "*.key",
+        "*.p12",
+        "*.pfx",
+        "id_rsa*",
+        "id_ed25519*",
+        "*credential*",
+        "*secret*",
+        ".npmrc",
+        ".netrc",
+        ".pgpass",
     ];
     let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
     RULES.into_iter().find(|rule| wildcard(rule, &name))
@@ -148,14 +169,30 @@ fn sensitive_rule(path: &str) -> Option<&'static str> {
 fn categories(path: &str) -> Vec<&'static str> {
     let logs = ["logs", "*/logs", "*.log"];
     let build = [
-        "dist", "*/dist", "build", "*/build", "out", "*/out", "coverage",
-        "*/coverage", "target", "*/target", ".next", "*/.next",
+        "dist",
+        "*/dist",
+        "build",
+        "*/build",
+        "out",
+        "*/out",
+        "coverage",
+        "*/coverage",
+        "target",
+        "*/target",
+        ".next",
+        "*/.next",
     ];
     let mut out = Vec::new();
-    if logs.into_iter().any(|pattern| under(&[pattern.into()], path)) {
+    if logs
+        .into_iter()
+        .any(|pattern| under(&[pattern.into()], path))
+    {
         out.push("logs");
     }
-    if build.into_iter().any(|pattern| under(&[pattern.into()], path)) {
+    if build
+        .into_iter()
+        .any(|pattern| under(&[pattern.into()], path))
+    {
         out.push("build");
     }
     out
@@ -181,7 +218,13 @@ fn encoding(data: &[u8]) -> Json {
 }
 
 fn media_type(path: &str) -> &'static str {
-    match path.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
+    match path
+        .rsplit('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
         "txt" | "md" | "markdown" | "log" => "text/plain",
         "csv" => "text/csv",
         "json" => "application/json",
@@ -212,7 +255,11 @@ fn same_file(before: &std::fs::Metadata, after: &std::fs::Metadata) -> bool {
         && before.creation_time() == after.creation_time()
 }
 
-fn read_exact(path: &Path, before: &std::fs::Metadata, root: &Path) -> Result<Option<Vec<u8>>, String> {
+fn read_exact(
+    path: &Path,
+    before: &std::fs::Metadata,
+    root: &Path,
+) -> Result<Option<Vec<u8>>, String> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -272,110 +319,172 @@ pub fn survey(
     while let Some((relative, directory)) = stack.pop() {
         let metadata = std::fs::symlink_metadata(&directory).map_err(|error| error.to_string())?;
         if metadata.file_type().is_symlink() {
-            out.unexamined.push(refused(&relative, "folder replaced by a reparse point"));
+            out.unexamined
+                .push(refused(&relative, "folder replaced by a reparse point"));
             out.blocked.push(nfc(&relative));
             continue;
         }
         if !std::fs::canonicalize(&directory).is_ok_and(|path| path.starts_with(&root)) {
-            out.unexamined.push(refused(&relative, "resolves outside the bound folder"));
+            out.unexamined
+                .push(refused(&relative, "resolves outside the bound folder"));
             out.blocked.push(nfc(&relative));
             continue;
         }
         let entries = match std::fs::read_dir(&directory) {
             Ok(entries) => entries,
             Err(error) => {
-                out.unexamined.push(refused(&relative, format!("folder could not be listed ({})", error.kind())));
+                out.unexamined.push(refused(
+                    &relative,
+                    format!("folder could not be listed ({})", error.kind()),
+                ));
                 out.blocked.push(nfc(&relative));
                 continue;
             }
         };
-        let mut entries = entries.collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())?;
+        let mut entries = entries
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| error.to_string())?;
         entries.sort_by_key(std::fs::DirEntry::file_name);
         for entry in entries {
             let name = entry.file_name().to_string_lossy().into_owned();
-            let spelled = if relative.is_empty() { name } else { format!("{relative}/{name}") };
+            let spelled = if relative.is_empty() {
+                name
+            } else {
+                format!("{relative}/{name}")
+            };
             let identity = nfc(&spelled);
             let metadata = match std::fs::symlink_metadata(entry.path()) {
                 Ok(metadata) => metadata,
                 Err(error) => {
-                    out.refused.push(refused(&identity, format!("not examined ({})", error.kind())));
+                    out.refused.push(refused(
+                        &identity,
+                        format!("not examined ({})", error.kind()),
+                    ));
                     out.blocked.push(identity);
                     continue;
                 }
             };
             if metadata.file_type().is_symlink() {
-                out.refused.push(refused(&identity, "refused: a symlink, junction or other reparse point; not followed"));
+                out.refused.push(refused(
+                    &identity,
+                    "refused: a symlink, junction or other reparse point; not followed",
+                ));
                 out.blocked.push(identity);
             } else if metadata.is_dir() {
                 if excluded_by(scope, &identity).is_some() {
                     out.excluded_folders.push(identity);
                 } else if git_path(&identity) {
-                    out.refused.push(refused(&identity, "refused: Git metadata is never acquired through the folder connector"));
+                    out.refused.push(refused(
+                        &identity,
+                        "refused: Git metadata is never acquired through the folder connector",
+                    ));
                     out.blocked.push(identity);
                 } else {
                     stack.push((spelled, entry.path()));
                 }
             } else if !metadata.is_file() {
-                out.refused.push(refused(&identity, "refused: not a regular file"));
+                out.refused
+                    .push(refused(&identity, "refused: not a regular file"));
                 out.blocked.push(identity);
             } else if !selected(scope, &identity) {
                 out.visible.push(identity);
             } else if git_path(&identity) {
-                out.refused.push(refused(&identity, "refused: Git metadata is never acquired through the folder connector"));
+                out.refused.push(refused(
+                    &identity,
+                    "refused: Git metadata is never acquired through the folder connector",
+                ));
                 out.blocked.push(identity);
             } else {
-                identities.entry(identity.clone()).or_default().insert(spelled);
+                identities
+                    .entry(identity.clone())
+                    .or_default()
+                    .insert(spelled);
                 files.push((identity, entry.path(), metadata));
                 if files.len() > bounds.files {
-                    return Err(format!("a folder preview is bounded to {} selected files", bounds.files));
+                    return Err(format!(
+                        "a folder preview is bounded to {} selected files",
+                        bounds.files
+                    ));
                 }
             }
         }
     }
-    let clashes: Vec<_> = identities.iter().filter(|(_, names)| names.len() > 1).collect();
+    let clashes: Vec<_> = identities
+        .iter()
+        .filter(|(_, names)| names.len() > 1)
+        .collect();
     if !clashes.is_empty() {
-        return Err(format!("{} source identities would come from more than one file", clashes.len()));
+        return Err(format!(
+            "{} source identities would come from more than one file",
+            clashes.len()
+        ));
     }
     files.sort_by(|a, b| a.0.cmp(&b.0));
     let mut staged = 0usize;
     for (identity, path, metadata) in files {
-        let previous = prior.get(&identity).is_some_and(|prior| prior.observation.get("state").and_then(Json::as_str) == Some("present"));
+        let previous = prior.get(&identity).is_some_and(|prior| {
+            prior.observation.get("state").and_then(Json::as_str) == Some("present")
+        });
         if let Some(rule) = sensitive_rule(&identity)
             && !previous
             && sensitive.get(&identity).map(String::as_str) != Some("include")
         {
-            out.withheld.insert(identity, format!("sensitive file ({rule}): explicit include/exclude decision required"));
+            out.withheld.insert(
+                identity,
+                format!("sensitive file ({rule}): explicit include/exclude decision required"),
+            );
             continue;
         }
         let pending: Vec<&str> = categories(&identity)
             .into_iter()
-            .filter(|category| category_decisions.get(*category).map(String::as_str) != Some("include"))
+            .filter(|category| {
+                category_decisions.get(*category).map(String::as_str) != Some("include")
+            })
             .collect();
         if !previous && !pending.is_empty() {
-            out.withheld.insert(identity, format!("evidence category ({}): explicit category include/exclude decision required", pending.join(", ")));
+            out.withheld.insert(
+                identity,
+                format!(
+                    "evidence category ({}): explicit category include/exclude decision required",
+                    pending.join(", ")
+                ),
+            );
             continue;
         }
         if metadata.len() as usize > MAX_BYTES {
-            out.withheld.insert(identity, "not acquired: over held limit".into());
+            out.withheld
+                .insert(identity, "not acquired: over held limit".into());
             continue;
         }
         let data = match read_exact(&path, &metadata, &root) {
             Ok(Some(data)) => data,
             Ok(None) => {
-                out.withheld.insert(identity, "not acquired: over held limit".into());
+                out.withheld
+                    .insert(identity, "not acquired: over held limit".into());
                 continue;
             }
             Err(reason) => {
-                out.withheld.insert(identity, format!("not acquired: {reason}"));
+                out.withheld
+                    .insert(identity, format!("not acquired: {reason}"));
                 continue;
             }
         };
         staged = staged.saturating_add(data.len());
         if staged > bounds.staged_bytes {
-            return Err(format!("a folder preview is bounded to {} staged bytes", bounds.staged_bytes));
+            return Err(format!(
+                "a folder preview is bounded to {} staged bytes",
+                bounds.staged_bytes
+            ));
         }
-        let digest: String = Sha256::digest(&data).iter().map(|byte| format!("{byte:02x}")).collect();
-        let modified = metadata.modified().ok().and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()).map(|time| time.as_nanos().min(u64::MAX as u128) as u64);
+        let digest: String = Sha256::digest(&data)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let modified = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|time| time.as_nanos().min(u64::MAX as u128) as u64);
         out.observations.push(
             serde_json::json!({
                 "object": identity, "state": "present", "retention": "held",
@@ -398,7 +507,10 @@ mod tests {
 
     #[test]
     fn star_crosses_folders_and_exclude_wins_at_ancestors() {
-        let scope = Scope { include: vec!["*.md".into()], exclude: vec!["private".into()] };
+        let scope = Scope {
+            include: vec!["*.md".into()],
+            exclude: vec!["private".into()],
+        };
         assert!(selected(&scope, "docs/a.md"));
         assert!(!selected(&scope, "private/a.md"));
         assert!(wildcard("file[0-9].?", "file7.x"));
@@ -406,7 +518,10 @@ mod tests {
 
     #[test]
     fn survey_never_enters_excluded_or_linked_folders_and_normalises_identity() {
-        let root = std::env::temp_dir().join(format!("mentis-fs-survey-{}", crate::mars::links::random_hex(6).unwrap()));
+        let root = std::env::temp_dir().join(format!(
+            "mentis-fs-survey-{}",
+            crate::mars::links::random_hex(6).unwrap()
+        ));
         std::fs::create_dir_all(root.join("private")).unwrap();
         std::fs::write(root.join("private/secret.txt"), b"never read").unwrap();
         std::fs::write(root.join("cafe\u{301}.txt"), b"yes").unwrap();
@@ -414,10 +529,19 @@ mod tests {
         std::os::unix::fs::symlink(root.join("private"), root.join("linked")).unwrap();
         let survey = survey(
             &root,
-            &Scope { include: vec!["*".into()], exclude: vec!["private".into()] },
-            &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new(),
-            Bounds { files: 10, staged_bytes: 1024 },
-        ).unwrap();
+            &Scope {
+                include: vec!["*".into()],
+                exclude: vec!["private".into()],
+            },
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            Bounds {
+                files: 10,
+                staged_bytes: 1024,
+            },
+        )
+        .unwrap();
         assert_eq!(survey.excluded_folders, ["private"]);
         assert_eq!(survey.observations[0]["object"], "caf\u{e9}.txt");
         #[cfg(unix)]
@@ -426,14 +550,27 @@ mod tests {
 
     #[test]
     fn sensitive_name_is_not_opened_without_a_decision() {
-        let root = std::env::temp_dir().join(format!("mentis-fs-sensitive-{}", crate::mars::links::random_hex(6).unwrap()));
+        let root = std::env::temp_dir().join(format!(
+            "mentis-fs-sensitive-{}",
+            crate::mars::links::random_hex(6).unwrap()
+        ));
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join(".env"), b"secret").unwrap();
         let survey = survey(
-            &root, &Scope { include: vec!["*".into()], exclude: vec![] },
-            &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new(),
-            Bounds { files: 10, staged_bytes: 0 },
-        ).unwrap();
+            &root,
+            &Scope {
+                include: vec!["*".into()],
+                exclude: vec![],
+            },
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            Bounds {
+                files: 10,
+                staged_bytes: 0,
+            },
+        )
+        .unwrap();
         assert!(survey.observations.is_empty());
         assert!(survey.bytes.is_empty());
         assert!(survey.withheld[".env"].contains("explicit"));
