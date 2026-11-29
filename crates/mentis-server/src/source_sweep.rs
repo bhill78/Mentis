@@ -137,7 +137,10 @@ pub fn last_binding(
     Ok(answer)
 }
 
-fn latest_in_txn(tx: &mut Txn<'_>, source: &str) -> Result<BTreeMap<String, Prior>, WriteError> {
+pub(crate) fn latest_in_txn(
+    tx: &mut Txn<'_>,
+    source: &str,
+) -> Result<BTreeMap<String, Prior>, WriteError> {
     let mut out = BTreeMap::new();
     tx.query(LATEST, &[Param::Text(source)], &mut |row| {
         let Some(admission) = text(row, 0)? else {

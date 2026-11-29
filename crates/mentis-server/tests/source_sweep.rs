@@ -133,9 +133,6 @@ fn native_sweep_atomically_records_admissions_act_links_and_absence() {
         .unwrap();
     assert_eq!(second.diff.absent, ["notes/a.txt"]);
     assert_eq!(second.admitted.len(), 1);
-    drop(writer);
-    task.join();
-
     let reader = Brain::open(&root).unwrap();
     let mut scope = reader.read_scope(ReadClass::Connector).unwrap();
     let latest = source_sweep::latest(&mut *scope, "filesystem:col-test").unwrap();
@@ -154,6 +151,10 @@ fn native_sweep_atomically_records_admissions_act_links_and_absence() {
         })
         .unwrap();
     assert_eq!(links, 1);
+    drop(scope);
+    drop(reader);
+    drop(writer);
+    task.join();
 }
 
 #[test]
@@ -258,9 +259,6 @@ fn existing_bound_folder_gets_a_native_indexed_preview() {
         None,
     )
     .unwrap();
-    drop(writer);
-    task.join();
-
     let reader = Brain::open(&root).unwrap();
     let plans = Mutex::new(source_acquisition::Plans::production());
     let preview = source_service::plan_existing(
@@ -280,4 +278,81 @@ fn existing_bound_folder_gets_a_native_indexed_preview() {
     assert_eq!(preview["links"]["links_to"], 1);
     assert_eq!(preview["binding_changed"], false);
     assert_eq!(plans.lock().unwrap().len(), 1);
+    let swept = source_service::sweep_existing(
+        &reader,
+        &writer,
+        &root,
+        &plans,
+        1_795_000_302.25,
+        &collection,
+        preview["plan"].as_str().unwrap(),
+        "ent-owner",
+        Some("unattributed-local-request"),
+        BTreeMap::new(),
+        BTreeMap::new(),
+        false,
+    )
+    .unwrap();
+    assert_eq!(swept["admitted"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        swept["admitted_by_action"]["new"],
+        serde_json::json!(["note.md"])
+    );
+    assert!(plans.lock().unwrap().is_empty());
+    let stale = source_service::plan_existing(
+        &reader,
+        &root,
+        &plans,
+        1_795_000_303.25,
+        &collection,
+        BTreeMap::new(),
+        BTreeMap::new(),
+    )
+    .unwrap();
+    let mut scope = reader.read_scope(ReadClass::Connector).unwrap();
+    let declared = source_records::declaration(&mut *scope, &collection)
+        .unwrap()
+        .unwrap();
+    let effective = source_records::effective_scope(&mut *scope, &collection)
+        .unwrap()
+        .unwrap();
+    drop(scope);
+    writer
+        .run(move |tx| {
+            source_records::append_revision(
+                tx,
+                1_795_000_304.25,
+                &declared,
+                &effective,
+                "ent-owner",
+                Some("unattributed-local-request"),
+                &["*".into()],
+                &["other".into()],
+                &Map::new(),
+                None,
+            )
+        })
+        .unwrap();
+    assert!(
+        source_service::sweep_existing(
+            &reader,
+            &writer,
+            &root,
+            &plans,
+            1_795_000_305.25,
+            &collection,
+            stale["plan"].as_str().unwrap(),
+            "ent-owner",
+            Some("unattributed-local-request"),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            false,
+        )
+        .unwrap_err()
+        .contains("scope changed")
+    );
+    assert_eq!(plans.lock().unwrap().len(), 1);
+    drop(reader);
+    drop(writer);
+    task.join();
 }

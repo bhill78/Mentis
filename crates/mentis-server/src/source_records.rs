@@ -168,6 +168,29 @@ pub fn effective_scope(
     Ok(Some(answer))
 }
 
+/// The act currently establishing a collection's scope, read under the writer transaction.
+pub(crate) fn current_scope_act(
+    tx: &mut Txn<'_>,
+    collection: &str,
+) -> Result<Option<(String, Option<String>)>, WriteError> {
+    let mut revision = None;
+    tx.query(REVISIONS, &[Param::Text(collection)], &mut |row| {
+        if let Some(id) = text(row, 0)? {
+            revision = Some(id);
+        }
+        Ok(Flow::Continue)
+    })?;
+    if let Some(id) = revision {
+        return Ok(Some((id.clone(), Some(id))));
+    }
+    let mut declaration = None;
+    tx.query(DECLARATION, &[Param::Text(collection)], &mut |row| {
+        declaration = text(row, 0)?;
+        Ok(Flow::Stop)
+    })?;
+    Ok(declaration.map(|id| (id, None)))
+}
+
 /// Python's shared pattern normalization: defaults, slash normalization, trim, no empty pattern.
 pub fn patterns(values: Option<&[String]>, defaults: &[&str]) -> Result<Vec<String>, String> {
     values

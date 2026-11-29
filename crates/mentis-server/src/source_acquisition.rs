@@ -64,6 +64,10 @@ impl Plan {
         self.made_at
     }
 
+    pub fn matches_prior(&self, prior: &BTreeMap<String, source_sweep::Prior>) -> bool {
+        self.prior == prior_fingerprint(prior)
+    }
+
     pub fn preview(&self, binding_changed: bool) -> Json {
         let admit = self
             .diff
@@ -340,6 +344,27 @@ impl Plans {
             return Err("the Source record changed since the preview; Plan again.".into());
         }
         Ok(plan.clone())
+    }
+
+    pub fn candidate(&mut self, now: f64, corpus: &str, id: &str) -> Result<Arc<Plan>, String> {
+        let key = (corpus.to_owned(), id.to_owned());
+        if self
+            .held
+            .get(&key)
+            .is_some_and(|plan| now - plan.made_at > self.limits.ttl_s)
+        {
+            self.held.remove(&key);
+            return Err(format!(
+                "{id:?} has expired (previews expire after {}s); Plan again.",
+                self.limits.ttl_s
+            ));
+        }
+        self.expire(now);
+        self.held.get(&key).cloned().ok_or_else(|| {
+            format!(
+                "{id:?} is not what would be recorded now: the preview was superseded, lost or expired; Plan again."
+            )
+        })
     }
 
     pub fn finish(&mut self, corpus: &str, id: &str) {
