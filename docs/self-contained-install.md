@@ -83,8 +83,11 @@ for unattended installers and test rigs; interactive first-run setup remains the
 For a configuration that owns a Brain, `mentis brain create --config ...` explicitly creates a new
 one at `data/brain`. Creation is implemented inside `mentis-record`, under the same maintenance lock
 as readers and writers. It writes the current schema ledger, the five chained migration-evidence
-acts, and the schema mirror in one transaction. It refuses an existing Brain or an interrupted
-restore and does not turn ordinary startup into an implicit creation path.
+acts, and the schema mirror in one transaction. The installed-product command then appends the
+minimal local vocabulary, the `@owner` Participant and a `Welcome` Conversation through the one
+Rust writer, so the new Brain can immediately accept a Record-only post and Find it; the full
+optional baseline and welcome tour remain separate content. It refuses an existing Brain or an
+interrupted restore and does not turn ordinary startup into an implicit creation path.
 
 An existing adopted Brain is advanced explicitly with `mentis brain migrate --config ...` (or
 `--brain ...` for an offline maintenance rig). The Rust runner holds the cross-language exclusive

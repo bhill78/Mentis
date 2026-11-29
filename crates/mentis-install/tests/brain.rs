@@ -46,10 +46,26 @@ fn installed_configuration_creates_a_brain_without_python() {
         String::from_utf8_lossy(&made.stderr)
     );
     let reader = Brain::open(&config.brain().unwrap()).unwrap();
-    assert_eq!(
-        made.stdout.strip_suffix(b"\n").unwrap(),
-        reader.corpus_id().as_bytes()
-    );
+    let answer: serde_json::Value = serde_json::from_slice(&made.stdout).unwrap();
+    assert_eq!(answer["corpus_id"], reader.corpus_id());
+    assert!(answer["owner"].as_str().unwrap().starts_with("ent-"));
+    assert!(answer["conversation"].as_str().unwrap().starts_with("ent-"));
+    let mut scope = reader
+        .read_scope(mentis_record::ReadClass::Foreground)
+        .unwrap();
+    let mut usable = None;
+    scope
+        .query(
+            "SELECT COUNT(*) FROM entry WHERE (def_name = 'participant' OR def_name = 'conversation') AND family = 'entry'",
+            &[],
+            &mut |row| {
+                usable = row.value(0)?.integer();
+                Ok(mentis_record::Flow::Stop)
+            },
+        )
+        .unwrap();
+    assert_eq!(usable, Some(2));
+    drop(scope);
     drop(reader);
 
     let backup = root.join("backup");
