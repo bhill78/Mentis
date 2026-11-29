@@ -304,6 +304,23 @@ def brief_work(brain):
         cv.say(home, owner, _text("Implement the ordinary projection")),
         of=agent, kind="result", by=owner, conversation=home,
     )
+    answer = cv.say(home, agent, _text("The first round is ready"),
+                    replies_to=cv._act(agent_work)["turn"])
+    cv.record_act(actor=agent, act="turn-said", turn=answer,
+                  caused_by=agent_work, conversation=home,
+                  detail={"answers_request": agent_work})
+    continuation_turn = cv.say(home, owner, _text("Continue with the second round"),
+                               replies_to=answer)
+    continuation = cv.expect(
+        continuation_turn, of=agent, kind="result", by=owner, conversation=home,
+    )
+    failed = cv.expect(
+        cv.say(home, owner, _text("Retry the failed ordinary work")),
+        of=agent, kind="result", by=owner, conversation=home,
+    )
+    cv.record_act(actor=agent, act="delivery-failed", caused_by=failed,
+                  conversation=home, because="no runtime",
+                  detail={"before_execution_started": True})
     completed = cv.expect(
         cv.say(home, owner, _text("Already completed work")),
         of=agent, kind="result", by=owner, conversation=home,
@@ -313,6 +330,7 @@ def brief_work(brain):
     corpus.close()
     print(json.dumps({"conversation": home, "owner": owner, "agent": agent,
                       "owner_work": owner_work, "agent_work": agent_work,
+                      "continuation": continuation, "failed": failed,
                       "completed": completed}))
 
 

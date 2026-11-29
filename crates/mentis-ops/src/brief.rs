@@ -55,6 +55,11 @@ const WORK_TURNS: &str = "SELECT id,body FROM entry WHERE family='entry' \
 const WORK_TURN_CHANGES: &str = "SELECT link_to,link_relation FROM entry \
      WHERE link_to IN (SELECT value FROM json_each(?1)) \
        AND link_relation IN ('supersedes','deletes') ORDER BY seq LIMIT 1";
+const OWNER_REPLY_TURNS: &str = "SELECT id,attributed_to FROM entry \
+     WHERE id IN (SELECT value FROM json_each(?1)) ORDER BY seq";
+const OWNER_REPLY_REQUESTS: &str = "SELECT id,turn,at,detail FROM operational \
+     WHERE turn IN (SELECT value FROM json_each(?1)) AND actor=?2 \
+       AND act='expectation-recorded' ORDER BY seq";
 
 /// The statements specific to this projection. The shared standing, alias, vocabulary and decision
 /// readers register their own statements with the door-wide plan guard.
@@ -71,7 +76,118 @@ pub const STATEMENTS: &[&str] = &[
     GOVERNING_EVIDENCE,
     WORK_TURNS,
     WORK_TURN_CHANGES,
+    OWNER_REPLY_TURNS,
+    OWNER_REPLY_REQUESTS,
 ];
+
+fn stored_ids(values: &[crate::stored::Stored]) -> Result<Vec<String>, OpError> {
+    values
+        .iter()
+        .map(|value| {
+            value.string()?.ok_or_else(|| OpError::NotOwned {
+                why: "brief CurrentWork reply is not an id".into(),
+            })
+        })
+        .collect()
+}
+
+/// `threads.owner_replied_later` for ordinary, undelegated work. Each round is bounded to 64
+/// requests and the same twelve rounds as Python; every read is by named Turn/request ids.
+fn owner_replied_later(
+    scope: &mut dyn ReadScope,
+    answers: Vec<String>,
+    owner: &str,
+) -> Result<Option<String>, OpError> {
+    let mut answer_frontier = answers;
+    let mut seen = HashSet::new();
+    let mut latest: Option<(f64, String, String)> = None;
+    for _ in 0..12 {
+        if answer_frontier.is_empty() {
+            break;
+        }
+        if answer_frontier.len() > 64 {
+            return Err(OpError::NotOwned {
+                why: "brief CurrentWork has too many continuation answers".into(),
+            });
+        }
+        let answers: Vec<&str> = answer_frontier.iter().map(String::as_str).collect();
+        let reply_links = reads::links_to(scope, reads::REPLIES_TO, &answers)?;
+        let reply_ids: Vec<&str> = reply_links.iter().map(|link| link.from.as_str()).collect();
+        if reply_ids.is_empty() {
+            break;
+        }
+        let reply_list = mentis_rules::id_list(reply_ids.iter().copied());
+        let mut owner_turns = HashSet::new();
+        scope.query(OWNER_REPLY_TURNS, &[Param::Text(&reply_list)], &mut |row| {
+            let id = text(row, 0)?.unwrap_or_default();
+            if text(row, 1)?.as_deref() == Some(owner) {
+                owner_turns.insert(id);
+            }
+            Ok(Flow::Continue)
+        })?;
+        if owner_turns.is_empty() {
+            break;
+        }
+        let turns: Vec<&str> = owner_turns.iter().map(String::as_str).collect();
+        let turn_list = mentis_rules::id_list(turns.iter().copied());
+        let mut found = Vec::new();
+        scope.query(
+            OWNER_REPLY_REQUESTS,
+            &[Param::Text(&turn_list), Param::Text(owner)],
+            &mut |row| {
+                let id = text(row, 0)?.unwrap_or_default();
+                let turn = text(row, 1)?.unwrap_or_default();
+                let at = match row.value(2)? {
+                    mentis_record::Value::Real(at) => at,
+                    mentis_record::Value::Integer(at) => at as f64,
+                    _ => 0.0,
+                };
+                let detail = text(row, 3)?.unwrap_or_default();
+                let ordinary = serde_json::from_str::<serde_json::Value>(&detail)
+                    .ok()
+                    .and_then(|value| value.as_object().cloned())
+                    .is_some_and(|detail| {
+                        detail
+                            .get("expects")
+                            .is_none_or(|value| value.as_str() == Some("result"))
+                            && !detail.contains_key("form")
+                    });
+                if ordinary && seen.insert(id.clone()) {
+                    found.push((at, turn, id));
+                }
+                Ok(Flow::Continue)
+            },
+        )?;
+        if found.is_empty() {
+            break;
+        }
+        for (at, turn, request) in &found {
+            if latest.as_ref().is_none_or(|held| *at >= held.0) {
+                latest = Some((*at, turn.clone(), request.clone()));
+            }
+        }
+        let requests: Vec<String> = found.into_iter().map(|(_, _, request)| request).collect();
+        if requests.len() > 64 {
+            return Err(OpError::NotOwned {
+                why: "brief CurrentWork has too many continuation requests".into(),
+            });
+        }
+        let states = crate::expectation_states::states(scope, &requests)?;
+        if states.len() != requests.len() {
+            return Err(OpError::NotOwned {
+                why: "brief CurrentWork continuation moved while read".into(),
+            });
+        }
+        answer_frontier = states
+            .iter()
+            .map(|state| stored_ids(&state.replies_from_expected))
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .flatten()
+            .collect();
+    }
+    Ok(latest.map(|(_, turn, request)| format!("owner replied: {turn} → {request}")))
+}
 
 /// The ordinary, record-complete subset of CurrentWork used by a compact brief.
 ///
@@ -127,12 +243,11 @@ pub fn ordinary_outstanding(
             || state.input.is_some()
             || state.withdrawn.is_some()
             || state.lapsed.is_some()
-            || (state.response_present && state.satisfied_by.is_empty())
-            || !state.replies_from_expected.is_empty()
+            || (state.response_present
+                && state.satisfied_by.is_empty()
+                && state.replies_from_expected.is_empty())
             || !state.durable_open.is_empty()
-            || !state.failures.is_empty()
             || !state.delegations.is_empty()
-            || !state.assigned.history.is_empty()
         {
             return Err(OpError::NotOwned {
                 why: "brief CurrentWork has live or rich state".into(),
@@ -145,6 +260,11 @@ pub fn ordinary_outstanding(
         .filter_map(|work| work.turn.as_deref())
         .collect();
     let asked = mentis_rules::id_list(turns.iter().copied());
+    let reply_links = reads::links_to(scope, reads::REPLIES_TO, &turns)?;
+    let mut reply_times = HashMap::new();
+    for link in &reply_links {
+        reply_times.insert(link.from.as_str(), reads::as_f64(&link.recorded_at));
+    }
     let mut changed = false;
     scope.query(WORK_TURN_CHANGES, &[Param::Text(&asked)], &mut |_row| {
         changed = true;
@@ -215,12 +335,18 @@ pub fn ordinary_outstanding(
             });
         }
         let group = usize::from(state.expected_of.as_deref() != Some(owner.as_str()));
-        out.push((
-            group,
-            work.at,
-            work.seq,
-            dict([("id", Py::str(&work.id)), ("title", Py::str(&title))]),
-        ));
+        let replies = stored_ids(&state.replies_from_expected)?;
+        let at = replies
+            .iter()
+            .filter_map(|reply| reply_times.get(reply.as_str()))
+            .fold(work.at, |held, at| held.max(*at))
+            .max(state.latest_activity.as_ref().map_or(work.at, |act| act.at));
+        let later = owner_replied_later(scope, replies, &owner)?;
+        let mut row = dict([("id", Py::str(&work.id)), ("title", Py::str(&title))]);
+        if let Some(later) = later {
+            row.set("owner_replied", Py::str(&later));
+        }
+        out.push((group, at, work.seq, row));
     }
     out.sort_by(|a, b| {
         a.0.cmp(&b.0)
