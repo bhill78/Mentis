@@ -334,10 +334,12 @@ const secondaryOf = new Map<Id, Partial<Turn>>()
 /** the revision each post's secondary read was made at, so an edit reads again */
 const secondaryAt = new Map<Id, string>()
 
-/** WHAT THE WINDOW LEAVES OUT and `/api/turns?ids=` carries: merged into a
- *  held light view as they arrive. */
-export const SECONDARY_KEYS = ['addressees', 'expectations', 'decision_forms', 'anchors', 'returned_with', 'recovered',
-  'execution', 'runtime', 'linked_into', 'chose', 'discovered_under', 'operational_acts', 'inspector'] as const
+/** WHAT THE WINDOW LEAVES OUT AND A POST DRAWS: who it addressed and what it
+ *  asks (its status, status/status.ts) and what its run returned (`adapt`).
+ *  Nothing else of a whole Turn view is drawn from a light post, so nothing
+ *  else is read for one: the secondary read (`?window=secondary`) answers
+ *  exactly these keys, and so does Python's `/api/turns?ids=&fields=`. */
+export const SECONDARY_KEYS = ['addressees', 'expectations', 'returned_with'] as const
 
 const hasSecondary = (t: unknown): boolean => {
   const x = t as { addressees?: unknown; expectations?: unknown }
@@ -394,12 +396,13 @@ function stubPost(s: FoldedStub, conversation: Id): Post {
 }
 
 /** FULL TURN VIEWS of `ids` (`/api/turns?ids=`, at most 64 a read), in the
- *  order asked as far as they are read. */
-async function readFull(ids: Id[], low = false): Promise<Turn[]> {
+ *  order asked as far as they are read; with `fields`, only those keys of
+ *  each (beside its `id`), where the server has that form. */
+async function readFull(ids: Id[], low = false, fields?: readonly string[]): Promise<Turn[]> {
   const out: Turn[] = []
   for (let i = 0; i < ids.length; i += PAGE_MOST) {
     const chunk = ids.slice(i, i + PAGE_MOST)
-    const r = await fetch('/api/turns?ids=' + chunk.map(encodeURIComponent).join(','),
+    const r = await fetch('/api/turns?ids=' + chunk.map(encodeURIComponent).join(',') + (fields ? '&fields=' + fields.join(',') : ''),
       { headers: CLIENT_HEADERS, ...(low ? { priority: 'low' as const } : {}) })
     if (!r.ok) throw new Error(`${r.status} ${r.statusText}`)
     const body = await r.json() as { turns?: { id: Id; turn?: Turn | null }[] }
@@ -493,12 +496,21 @@ export function flowOf(c: Conversation, conversation: Id): FlowPart {
 }
 
 /* -- SECONDARY, AFTER THE POSTS ARE DRAWN ---------------------------------
-   Each post drawn from a light view is read whole once (again only when it
-   is edited), at most 64 a read, one read at a time, at low priority, and
-   what it adds is laid over the post held: the post object is replaced in
-   the store, its element and everything around it (the scroll, a draft) is
-   React's to keep, and nothing is read again on that account. A failed read
-   leaves the light post standing; it is asked again when it is next drawn. */
+   Each post drawn from a light view is read for its SECONDARY_KEYS once
+   (again only when it is edited), at most 64 a read, one read at a time, at
+   low priority, and what it adds is laid over the post held: the post object
+   is replaced in the store, its element and everything around it (the
+   scroll, a draft) is React's to keep, and nothing is read again on that
+   account. A failed read leaves the light post standing; it is asked again
+   when it is next drawn.
+
+   READ WHERE THE RECORD IS (M5, docs/rust/M5-conversation-window.md):
+   `?window=secondary&ids=` on the post's conversation answers those keys in
+   Rust for the posts it can answer exactly, and names the rest `pending`.
+   The rest -- pending, left out, or all of them where the front forwards the
+   read (Python answers `fields=name`, which has no `secondary`) -- are read
+   from `/api/turns?ids=&fields=`, which a server without that form answers
+   with whole views, from which the same keys are taken. */
 const secondaryWanted = new Set<Id>()
 let secondaryTimer = 0
 let secondaryReading = false
@@ -514,7 +526,7 @@ export function wantSecondary(ids: Id[]) {
   if (secondaryWanted.size && !secondaryTimer && !secondaryReading) secondaryTimer = setTimeout(flushSecondary, 60) as unknown as number
 }
 
-/** What a whole Turn view adds to the light view held. */
+/** What a secondary answer (or a whole Turn view) adds to the light view held. */
 export function mergeSecondary(full: Turn): Post | null {
   const v = lightViews.get(full.id)
   const p = posts.get(full.id)
@@ -527,15 +539,44 @@ export function mergeSecondary(full: Turn): Post | null {
   return p.topics?.length && !next.topics?.length ? { ...next, topics: p.topics } : next
 }
 
+/** `?window=secondary`'s answer: a row of SECONDARY_KEYS per post it answers. */
+interface SecondaryAnswer { id: Id; secondary: (Partial<Turn> & { id: Id })[]; pending?: Id[] }
+const isSecondaryAnswer = (j: unknown): j is SecondaryAnswer =>
+  !!j && typeof j === 'object' && Array.isArray((j as { secondary?: unknown }).secondary)
+
+/** THE SECONDARY KEYS OF `ids` (at most 64, one conversation's): from the
+ *  conversation's secondary read where it answers, the rest from Python's
+ *  Turn read of just those keys. In no particular order. */
+export async function readSecondary(conversation: Id, ids: Id[]): Promise<Turn[]> {
+  const got = await fetch(`${convPath(conversation)}?window=secondary&ids=${ids.map(encodeURIComponent).join(',')}&fields=name`,
+    { headers: CLIENT_HEADERS, priority: 'low' as const })
+    .then((r) => r.ok ? r.json() : null).catch(() => null) as unknown
+  const out: Turn[] = []
+  const answered = new Set<Id>()
+  if (isSecondaryAnswer(got)) {
+    for (const row of got.secondary) {
+      if (!row || typeof row.id !== 'string' || !ids.includes(row.id)) continue
+      answered.add(row.id)
+      out.push(row as Turn)
+    }
+  }
+  const rest = ids.filter((id) => !answered.has(id))
+  if (rest.length) out.push(...await readFull(rest, true, SECONDARY_KEYS))
+  return out
+}
+
 async function flushSecondary() {
   secondaryTimer = 0
   if (secondaryReading) return
-  const batch = [...secondaryWanted].slice(0, PAGE_MOST)
+  /* one conversation's posts a read: the read is that conversation's */
+  const first = [...secondaryWanted][0]
+  const conversation = first ? posts.get(first)?.conversation : undefined
+  const batch = [...secondaryWanted].filter((id) => posts.get(id)?.conversation === conversation).slice(0, PAGE_MOST)
   batch.forEach((id) => secondaryWanted.delete(id))
   if (!batch.length) return
   secondaryReading = true
   try {
-    const got = await readFull(batch, true)
+    const got = conversation ? await readSecondary(conversation, batch) : await readFull(batch, true, SECONDARY_KEYS)
     const merged = got.map(mergeSecondary).filter((p): p is Post => !!p)
     if (merged.length) putPosts(merged)
   } catch { /* the light posts stand; drawn again, they are asked again */ } finally {

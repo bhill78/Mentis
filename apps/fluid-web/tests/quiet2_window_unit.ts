@@ -11,7 +11,9 @@
  *   - a root's reply page: "N more replies", exact, and the next page read;
  *   - earlier pages put ahead in order, and a reread of the newest window
  *     never dropping them (`withEarlier`, `keepingEarlier`);
- *   - the secondary read laid over a light post (`mergeSecondary`);
+ *   - the secondary read laid over a light post (`mergeSecondary`), read from the
+ *     conversation's secondary form where it answers and Python's Turn read of
+ *     just those keys for the rest (`readSecondary`);
  *   - what the requests ask for, so the legacy answer is the one asked before;
  *   - scrolling up asking for earlier posts, and the reader's place kept. */
 import assert from 'node:assert/strict'
@@ -58,6 +60,8 @@ globalThis.fetch = (async (input: RequestInfo | URL) => {
   return { ok: true, status: 200, statusText: 'OK', json: async () => body } as Response
 }) as typeof fetch
 const tick = (ms = 120) => new Promise((r) => setTimeout(r, ms))
+/** The ids a `?ids=` URL names. */
+const idsOf = (url: string) => (new URL(url, 'http://x').searchParams.get('ids') ?? '').split(',').filter(Boolean)
 
 /* -- a window answer, held -------------------------------------------------- */
 
@@ -325,7 +329,7 @@ await ok('SECONDARY READS ARE BATCHED 64 A READ, ONE AT A TIME, and a post read 
   await flowOfWindow(answer(S, { turns: ids.map((id, i) => light(id, i + 1)) }), S)
   asked.length = 0
   rules = [{ test: (u) => u.startsWith('/api/turns?ids='), body: (u) => ({
-    turns: decodeURIComponent(u.slice('/api/turns?ids='.length)).split(',').map((id) => ({ id, turn: { ...light(id, 1), addressees: [{ participant: 'ent-b', alias: 'B' }], expectations: [] } })),
+    turns: idsOf(u).map((id) => ({ id, turn: { ...light(id, 1), addressees: [{ participant: 'ent-b', alias: 'B' }], expectations: [] } })),
   }) }]
   wantSecondary(ids)
   await tick(400)
@@ -338,6 +342,50 @@ await ok('SECONDARY READS ARE BATCHED 64 A READ, ONE AT A TIME, and a post read 
   /* a later window of the same posts keeps what the secondary read said */
   await flowOfWindow(answer(S, { turns: ids.slice(0, 3).map((id, i) => light(id, i + 1)) }), S)
   assert.equal(postOf('q0')!.status?.addressees.length, 1)
+})
+
+await ok('THE SECONDARY READ IS THE CONVERSATION’S WHERE IT ANSWERS: what it names pending, or leaves out, '
+  + 'is read from Python’s Turn read of just those keys', async () => {
+  const S = 'ent-conv-sec2'
+  const ids = ['s1', 's2', 's3', 's4']
+  await flowOfWindow(answer(S, { turns: ids.map((id, i) => light(id, i + 1)) }), S)
+  asked.length = 0
+  const row = (id: string, who: string) => ({ id, addressees: [{ participant: who, alias: who }], expectations: [],
+    returned_with: [{ ref: 'adm-1', state: 'held', name: 'out.txt', url: '/api/artifacts/adm-1', claimed_media_type: 'text/plain' }] })
+  rules = [
+    { test: (u) => u.startsWith(`/api/conversations/${S}?window=secondary`),
+      body: () => ({ id: S, secondary: [row('s1', 'ent-r'), row('s3', 'ent-r'), row('elsewhere', 'ent-r')], pending: ['s2'] }) },
+    { test: (u) => u.startsWith('/api/turns?ids='), body: (u) => ({ turns: idsOf(u).map((id) => ({ id, turn: row(id, 'ent-py') })) }) },
+  ]
+  wantSecondary(ids)
+  await tick(300)
+  const conv = asked.filter((u) => u.startsWith('/api/conversations/'))
+  assert.equal(conv.length, 1)
+  assert.match(conv[0], /window=secondary&ids=s1,s2,s3,s4&fields=name$/)
+  const turns = asked.filter((u) => u.startsWith('/api/turns'))
+  assert.equal(turns.length, 1)
+  assert.deepEqual(idsOf(turns[0]), ['s2', 's4'])
+  assert.match(turns[0], /&fields=addressees,expectations,returned_with$/)
+  assert.equal(postOf('s1')!.status?.addressees[0].participant, 'ent-r')
+  assert.equal(postOf('s2')!.status?.addressees[0].participant, 'ent-py')
+  assert.equal(postOf('s4')!.status?.addressees[0].participant, 'ent-py')
+  assert.equal(postOf('s1')!.attachments?.[0]?.name, 'out.txt', 'what its run returned is drawn')
+})
+
+await ok('A SECONDARY READ THE FRONT FORWARDS (Python answers `fields=name`) is read from the Turn read whole', async () => {
+  const S = 'ent-conv-sec3'
+  const ids = ['f1', 'f2']
+  await flowOfWindow(answer(S, { turns: ids.map((id, i) => light(id, i + 1)) }), S)
+  asked.length = 0
+  rules = [
+    { test: (u) => u.startsWith(`/api/conversations/${S}?`), body: () => ({ name: 'A conversation' }) },
+    { test: (u) => u.startsWith('/api/turns?ids='), body: (u) => ({ turns: idsOf(u).map((id) => ({ id, turn: {
+      ...light(id, 1), addressees: [{ participant: 'ent-b', alias: 'B' }], expectations: [], inspector: { operational: [] } } })) }) },
+  ]
+  wantSecondary(ids)
+  await tick(300)
+  assert.deepEqual(idsOf(asked.filter((u) => u.startsWith('/api/turns'))[0]), ['f1', 'f2'])
+  assert.ok(ids.every((id) => postOf(id)!.status?.addressees.length === 1))
 })
 
 /* -- scrolling up -------------------------------------------------------------- */
