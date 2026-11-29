@@ -153,6 +153,7 @@ pub(super) fn scheduled_refresh(
             actor,
             Some(crate::magnet_due::DUE_WRITER),
             false,
+            None,
             DUE_SWEEP_BECAUSE,
         ) {
             Ok(swept) => swept,
@@ -657,10 +658,42 @@ pub async fn post(
         Asked::Unsupported(collection) => {
             return handoff(shared, collection.as_deref(), client_closes);
         }
-        Asked::Plan { collection, .. } | Asked::Sweep { collection, .. }
-            if collection_is_filesystem(shared, collection) != Some(true) =>
-        {
-            return handoff(shared, Some(collection), client_closes);
+        Asked::Plan {
+            collection,
+            sensitive,
+            categories,
+            proposed,
+        } => {
+            let connector = collection_connector(shared, collection);
+            let owned = connector.as_deref() == Some("filesystem")
+                || connector.as_deref().is_some_and(|value| {
+                    matches!(value, "web" | "rss-atom" | "web-search")
+                        && sensitive.is_empty()
+                        && categories.is_empty()
+                        && proposed.is_none()
+                });
+            if !owned {
+                return handoff(shared, Some(collection), client_closes);
+            }
+        }
+        Asked::Sweep {
+            collection,
+            sensitive,
+            categories,
+            revision,
+            ..
+        } => {
+            let connector = collection_connector(shared, collection);
+            let owned = connector.as_deref() == Some("filesystem")
+                || connector.as_deref().is_some_and(|value| {
+                    matches!(value, "web" | "rss-atom" | "web-search")
+                        && sensitive.is_empty()
+                        && categories.is_empty()
+                        && revision.is_none()
+                });
+            if !owned {
+                return handoff(shared, Some(collection), client_closes);
+            }
         }
         Asked::Sweep { actor, .. } | Asked::NewSweep { actor, .. }
             if actor_exists(shared, actor) != Some(true) =>
@@ -708,6 +741,8 @@ pub async fn post(
             sensitive,
             categories,
         } => {
+            let connector = collection_connector(shared, &collection)
+                .expect("an owned Source plan has a declared connector");
             let record = shared.context.record.clone();
             let brain = shared.mirror.brain().to_path_buf();
             let plans = shared.source_plans.clone();
@@ -759,17 +794,31 @@ pub async fn post(
                 "plan",
                 Some("unattributed-local-request"),
                 move |progress| {
-                    crate::source_service::plan_existing_with_scope(
-                        record.as_ref(),
-                        &brain,
-                        &plans,
-                        now(),
-                        &collection,
-                        sensitive,
-                        categories,
-                        Some(&progress),
-                        proposed,
-                    )
+                    if connector == "filesystem" {
+                        crate::source_service::plan_existing_with_scope(
+                            record.as_ref(),
+                            &brain,
+                            &plans,
+                            now(),
+                            &collection,
+                            sensitive,
+                            categories,
+                            Some(&progress),
+                            proposed,
+                        )
+                    } else {
+                        progress.check().map_err(|failure| match failure {
+                            crate::source_runs::Failure::Cancelled(detail)
+                            | crate::source_runs::Failure::Refused(detail)
+                            | crate::source_runs::Failure::Failed(detail) => detail,
+                        })?;
+                        crate::source_service::plan_existing_web(
+                            record.as_ref(),
+                            &plans,
+                            now(),
+                            &collection,
+                        )
+                    }
                     .map_err(|detail| failure(&progress, detail))
                 },
             ) {
@@ -786,6 +835,8 @@ pub async fn post(
             acknowledge_binding_change,
             revision,
         } => {
+            let connector = collection_connector(shared, &collection)
+                .expect("an owned Source sweep has a declared connector");
             let writer = writer.expect("a sweep acquired its writer before taking the body");
             let record = shared.context.record.clone();
             let brain = shared.mirror.brain().to_path_buf();
@@ -797,22 +848,39 @@ pub async fn post(
                 "sweep",
                 Some("unattributed-local-request"),
                 move |progress| {
-                    crate::source_service::sweep_existing_with_revision(
-                        record.as_ref(),
-                        &writer,
-                        &brain,
-                        &plans,
-                        now(),
-                        &collection,
-                        &plan,
-                        &actor,
-                        Some("unattributed-local-request"),
-                        sensitive,
-                        categories,
-                        acknowledge_binding_change,
-                        Some(&progress),
-                        revision,
-                    )
+                    if connector == "filesystem" {
+                        crate::source_service::sweep_existing_with_revision(
+                            record.as_ref(),
+                            &writer,
+                            &brain,
+                            &plans,
+                            now(),
+                            &collection,
+                            &plan,
+                            &actor,
+                            Some("unattributed-local-request"),
+                            sensitive,
+                            categories,
+                            acknowledge_binding_change,
+                            Some(&progress),
+                            revision,
+                        )
+                    } else {
+                        crate::source_service::sweep_existing_web_because(
+                            record.as_ref(),
+                            &writer,
+                            &brain,
+                            &plans,
+                            now(),
+                            &collection,
+                            &plan,
+                            &actor,
+                            Some("unattributed-local-request"),
+                            acknowledge_binding_change,
+                            Some(&progress),
+                            "a confirmed Bulk Source sweep",
+                        )
+                    }
                     .map_err(|detail| failure(&progress, detail))
                 },
             ) {

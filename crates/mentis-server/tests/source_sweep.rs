@@ -322,6 +322,7 @@ fn optional_web_survey_is_verified_retained_and_recorded_only_by_rust() {
         "ent-owner",
         Some("unattributed-local-request"),
         false,
+        None,
         "a confirmed Bulk Source sweep",
     )
     .unwrap();
@@ -656,9 +657,9 @@ async fn existing_folder_plan_and_sweep_stay_native_through_the_public_routes() 
     std::fs::write(folder.join("note.txt"), b"native source route").unwrap();
 
     let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
-    let (collection, _) = writer
+    let ((collection, _), (web_collection, _)) = writer
         .run(|tx| {
-            source_records::append_declaration(
+            let folder = source_records::append_declaration(
                 tx,
                 1_795_000_400.25,
                 "ent-owner",
@@ -668,7 +669,25 @@ async fn existing_folder_plan_and_sweep_stay_native_through_the_public_routes() 
                 &["*".into()],
                 &[],
                 None,
-            )
+            )?;
+            let options = serde_json::json!({
+                "urls": ["https://e.example/"], "depth": 0
+            })
+            .as_object()
+            .unwrap()
+            .clone();
+            let web = source_records::append_declaration(
+                tx,
+                1_795_000_401.25,
+                "ent-owner",
+                Some("unattributed-local-request"),
+                "Optional web route",
+                "web",
+                &["*".into()],
+                &[],
+                Some(&options),
+            )?;
+            Ok((folder, web))
         })
         .unwrap();
     source_bindings::bind(
@@ -765,6 +784,37 @@ async fn existing_folder_plan_and_sweep_stay_native_through_the_public_routes() 
         swept["result"]["admitted_by_action"]["new"],
         serde_json::json!(["note.txt"])
     );
+
+    if std::env::var_os("MENTIS_CAPABILITY_HOST").is_some() {
+        let initial = http(
+            address,
+            "POST",
+            "/api/sources/plan",
+            &serde_json::json!({"collection": web_collection}).to_string(),
+        )
+        .await;
+        let planned = run_to_end(address, &web_collection, initial).await;
+        assert_eq!(planned["state"], "done", "{planned}");
+        assert_eq!(planned["result"]["counts"]["new"], 1);
+        let plan = planned["result"]["plan"].as_str().unwrap();
+        let initial = http(
+            address,
+            "POST",
+            "/api/sources/sweep",
+            &serde_json::json!({
+                "collection": web_collection, "plan": plan, "by": actor,
+                "acknowledge_binding_change": false
+            })
+            .to_string(),
+        )
+        .await;
+        let swept = run_to_end(address, &web_collection, initial).await;
+        assert_eq!(swept["state"], "done", "{swept}");
+        assert_eq!(
+            swept["result"]["admitted_by_action"]["new"],
+            serde_json::json!(["example/one"])
+        );
+    }
 
     let initial = http(
         address,

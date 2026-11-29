@@ -428,6 +428,7 @@ pub fn sweep_existing_web_because(
     actor: &str,
     written_by: Option<&str>,
     acknowledge_binding_change: bool,
+    progress: Option<&crate::source_runs::Progress>,
     because: &str,
 ) -> Result<Json, String> {
     let corpus = record.corpus_id();
@@ -484,7 +485,21 @@ pub fn sweep_existing_web_because(
     if binding_changed && !acknowledge_binding_change {
         return Err("this is the first sweep under a new or changed binding. Nothing is recorded until the previewed differences are confirmed with acknowledge_binding_change.".into());
     }
+    if let Some(progress) = progress {
+        progress.check().map_err(|failure| match failure {
+            crate::source_runs::Failure::Cancelled(detail)
+            | crate::source_runs::Failure::Refused(detail)
+            | crate::source_runs::Failure::Failed(detail) => detail,
+        })?;
+    }
     crate::source_acquisition::retain(brain, &plan.survey)?;
+    if let Some(progress) = progress {
+        progress.check().map_err(|failure| match failure {
+            crate::source_runs::Failure::Cancelled(detail)
+            | crate::source_runs::Failure::Refused(detail)
+            | crate::source_runs::Failure::Failed(detail) => detail,
+        })?;
+    }
     let mut detail = Map::new();
     detail.insert("plan".into(), Json::String(plan.id.clone()));
     detail.insert("binding".into(), Json::String(PUBLIC_WEB_BINDING.into()));
