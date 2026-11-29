@@ -531,6 +531,7 @@ def soon(world, monkeypatch):
         assert len(calls) < 12, "dispatches are being started in a loop"
         return D.dispatch(world["state"], **kw)
     monkeypatch.setattr(web, "dispatch_soon", now)
+    monkeypatch.setattr(D, "dispatch_oracle_soon", now)
     return calls
 
 
