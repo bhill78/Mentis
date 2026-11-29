@@ -506,7 +506,7 @@ pub fn apply_plain_because<E>(
     examined: E,
     withheld: &BTreeSet<String>,
     scope: &Json,
-    mut act_detail: Map<String, Json>,
+    act_detail: Map<String, Json>,
     actor: &str,
     written_by: Option<&str>,
     because: &str,

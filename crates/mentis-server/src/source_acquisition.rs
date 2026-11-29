@@ -706,7 +706,7 @@ fn sqlite_change(
         .collect::<BTreeSet<_>>();
     if columns
         .iter()
-        .any(|column| old_digests.get(**column) != new_digests.get(**column))
+        .any(|column| old_digests.get(*column) != new_digests.get(*column))
     {
         return None;
     }
