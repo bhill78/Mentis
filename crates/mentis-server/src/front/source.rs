@@ -63,6 +63,90 @@ fn now() -> f64 {
         .map_or(0.0, |value| value.as_secs_f64())
 }
 
+const DUE_SWEEP_BECAUSE: &str =
+    "its Magnet's collection was due on the schedule its configuration sets";
+
+fn not_refreshed(collection: &str, why: impl Into<String>) -> Json {
+    serde_json::json!({
+        "collection": collection, "refreshed": false, "why": why.into()
+    })
+}
+
+/// The due runner's only Source hook. It supplies no consent or binding decisions and reuses the
+/// ordinary filesystem plan and confirm path exactly once. A missing/non-native connector is clean
+/// unavailability for this pass, not a second acquisition implementation.
+pub(super) fn scheduled_refresh(shared: &Shared, collection: &str, actor: &str) -> Json {
+    if !shared.owner_write.scheduled_allowed() {
+        return not_refreshed(collection, "the owner has revoked scheduled activity");
+    }
+    let record = shared.context.record.as_ref();
+    let brain = shared.mirror.brain();
+    match crate::source_bindings::binding(brain, record.corpus_id(), collection) {
+        Ok(Some(_)) => {}
+        Ok(None) => return not_refreshed(collection, "not bound on this machine"),
+        Err(why) => return not_refreshed(collection, why),
+    }
+    let planned = match crate::source_service::plan_existing(
+        record,
+        brain,
+        &shared.source_plans,
+        now(),
+        collection,
+        BTreeMap::new(),
+        BTreeMap::new(),
+        None,
+    ) {
+        Ok(planned) => planned,
+        Err(why) => return not_refreshed(collection, why),
+    };
+    let Some(confirm) = planned.get("confirm").and_then(Json::as_object) else {
+        return not_refreshed(collection, "that plan cannot be confirmed");
+    };
+    if confirm
+        .get("acknowledge_binding_change")
+        .and_then(Json::as_bool)
+        .unwrap_or(false)
+    {
+        return not_refreshed(
+            collection,
+            "its binding is new or changed, which only the owner acknowledges",
+        );
+    }
+    let Some(plan) = confirm.get("plan").and_then(Json::as_str) else {
+        return not_refreshed(collection, "that plan cannot be confirmed");
+    };
+    if !shared.owner_write.scheduled_allowed() {
+        return not_refreshed(collection, "the owner has revoked scheduled activity");
+    }
+    let Some(writer) = shared.writer() else {
+        return not_refreshed(collection, "the Source writer is unavailable");
+    };
+    let swept = match crate::source_service::sweep_existing_because(
+        record,
+        &writer,
+        brain,
+        &shared.source_plans,
+        now(),
+        collection,
+        plan,
+        actor,
+        Some(crate::magnet_due::DUE_WRITER),
+        BTreeMap::new(),
+        BTreeMap::new(),
+        false,
+        None,
+        DUE_SWEEP_BECAUSE,
+    ) {
+        Ok(swept) => swept,
+        Err(why) => return not_refreshed(collection, why),
+    };
+    serde_json::json!({
+        "collection": collection,
+        "refreshed": true,
+        "sweep": swept.get("act").or_else(|| swept.get("sweep")).cloned().unwrap_or(Json::Null)
+    })
+}
+
 fn decisions(value: Option<&Json>) -> Option<BTreeMap<String, String>> {
     match value {
         None | Some(Json::Null) => Some(BTreeMap::new()),

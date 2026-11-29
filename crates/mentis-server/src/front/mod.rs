@@ -32,7 +32,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mentis_ops::window::Window;
 use mentis_record::RecordReader;
@@ -337,6 +337,7 @@ impl Running {
         let mirror = shared.mirror.clone();
         let mirroring = tokio::spawn(async move { mirror.run().await });
         spawn_reread(shared.clone());
+        let due = spawn_magnet_due(shared.clone());
 
         let mut stopping = shared.stop_requested.subscribe();
         loop {
@@ -362,11 +363,56 @@ impl Running {
         }
         log.abort();
         mirroring.abort();
+        if let Err(error) = due.await {
+            say(&format!("the scheduled Magnet keeper ended unexpectedly: {error}"));
+        }
         for line in shared.latency.lines_if_changed() {
             say(&line);
         }
         say("stopped");
     }
+}
+
+fn spawn_magnet_due(shared: Arc<Shared>) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let attempts = Arc::new(crate::magnet_due::Attempts::default());
+        let mut stopping = shared.stop_requested.subscribe();
+        loop {
+            if *stopping.borrow() {
+                break;
+            }
+            let pass_shared = shared.clone();
+            let pass_attempts = attempts.clone();
+            let pass = tokio::task::spawn_blocking(move || {
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0.0, |value| value.as_secs_f64());
+                crate::magnet_due::one_pass(
+                    pass_shared.context.record.as_ref(),
+                    pass_shared.mirror.brain(),
+                    now,
+                    &pass_attempts,
+                    pass_shared.owner_write.scheduled_allowed(),
+                    true,
+                    |collection, actor| {
+                        source::scheduled_refresh(&pass_shared, collection, actor)
+                    },
+                    |due| activate::scheduled_activate(&pass_shared, due),
+                )
+            });
+            match pass.await {
+                Ok(Ok(_)) => {}
+                Ok(Err(why)) => say(&format!("scheduled Magnet pass failed: {why}")),
+                Err(error) => say(&format!("scheduled Magnet pass failed: {error}")),
+            }
+            tokio::select! {
+                () = turned_on(&mut stopping) => break,
+                () = tokio::time::sleep(Duration::from_secs_f64(
+                    crate::magnet_due::PASS_EVERY_S,
+                )) => {}
+            }
+        }
+    })
 }
 
 /// Open the Brain, then [`start_with`].
