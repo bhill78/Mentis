@@ -30,9 +30,9 @@ use rusqlite::Connection;
 
 /// How long after the last commit the writer counts as quiet.
 pub const QUIET: Duration = Duration::from_millis(100);
-/// Frames waiting that make a checkpoint run between jobs even while jobs keep coming (~16 MB at
-/// 4 KiB pages).
-pub const BUSY_FRAMES: i64 = 4096;
+/// Frames waiting that make a checkpoint run between jobs even while jobs keep coming (~4 MB at
+/// 4 KiB pages; 4096 was measured too, and its larger copies gave longer stalls).
+pub const BUSY_FRAMES: i64 = 1024;
 /// Frames past which the task escalates to TRUNCATE (~128 MB at 4 KiB pages).
 pub const HARD_FRAMES: i64 = 32768;
 /// The longest an escalation waits for readers, as its busy timeout: it holds every write meanwhile,

@@ -346,6 +346,36 @@ fn long_reader() {
     ));
 }
 
+/// Bursts: 200 groups as fast as one submitter can, then 300 ms with nothing, for 12 s. Where
+/// the writer's checkpoints fall in the pauses, no commit in a burst pays for one.
+fn bursts() {
+    let copy = copy("bench-bursts");
+    let (writer, task) = Writer::open(&copy.root, config()).unwrap();
+    let mut lat = Vec::new();
+    let started = Instant::now();
+    let mut k = 0u32;
+    while started.elapsed() < Duration::from_secs(12) {
+        for _ in 0..200 {
+            let asked = Instant::now();
+            writer.run(move |tx| job(tx, Size::Group, 0x88, k)).unwrap();
+            lat.push(asked.elapsed().as_micros() as u64);
+            k += 1;
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    let stats = writer.stats();
+    drop(writer);
+    task.join();
+    let slow = lat.iter().filter(|l| **l > 50_000).count();
+    emit(format!(
+        "{{\"point\": \"bursts\", \"policy\": \"{}\", \"commits\": {}, \"slow_over_50ms\": {slow}, {}, {}}}",
+        policy(),
+        lat.len(),
+        summary("latency_us", lat),
+        checkpoint_fields(&stats)
+    ));
+}
+
 fn baseline_readers() {
     let copy = copy("bench-idle");
     let stop = Arc::new(AtomicBool::new(false));
@@ -527,7 +557,11 @@ fn main() {
             }
         }
         long_reader();
+        bursts();
         return;
+    }
+    if std::env::var("M2_STRESS_ONLY").as_deref() == Ok("bursts") {
+        return bursts();
     }
     baseline_readers();
     for size in [Size::Act, Size::Group, Size::Batch] {
