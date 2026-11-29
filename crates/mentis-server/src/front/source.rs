@@ -27,6 +27,13 @@ pub enum Ended {
 }
 
 enum Asked {
+    NewPlan {
+        name: String,
+        root: std::path::PathBuf,
+        scope: crate::source_filesystem::Scope,
+        sensitive: BTreeMap<String, String>,
+        categories: BTreeMap<String, String>,
+    },
     Plan {
         collection: String,
         sensitive: BTreeMap<String, String>,
@@ -41,6 +48,11 @@ enum Asked {
         categories: BTreeMap<String, String>,
         acknowledge_binding_change: bool,
         revision: Option<crate::source_service::Revision>,
+    },
+    NewSweep {
+        draft: String,
+        plan: String,
+        actor: String,
     },
     Unsupported(Option<String>),
 }
@@ -114,6 +126,50 @@ fn asked(path: &str, body: &[u8]) -> Asked {
         .and_then(Json::as_str)
         .filter(|value| !value.is_empty())
         .map(str::to_owned);
+    if path == "/api/sources/plan"
+        && only(&fields, &["draft", "wait"])
+        && fields
+            .get("wait")
+            .is_none_or(|value| value.is_null() || value == false)
+        && let Some(draft) = fields.get("draft").and_then(Json::as_object)
+        && only(
+            draft,
+            &[
+                "connector",
+                "name",
+                "root",
+                "include",
+                "exclude",
+                "sensitive_decisions",
+                "category_decisions",
+                "decision_plan",
+                "options",
+            ],
+        )
+        && draft
+            .get("connector")
+            .is_none_or(|value| value.as_str() == Some("filesystem"))
+        && draft
+            .get("options")
+            .is_none_or(|value| value.is_null() || value.as_object().is_some_and(Map::is_empty))
+        && draft
+            .get("decision_plan")
+            .is_none_or(|value| value.is_null() || value.is_string())
+        && let Some(name) = draft.get("name").and_then(Json::as_str)
+        && let Some(root) = draft.get("root").and_then(Json::as_str)
+        && let Some(include) = patterns(draft.get("include"), &["*"])
+        && let Some(exclude) = patterns(draft.get("exclude"), &[])
+        && let Some(sensitive) = decisions(draft.get("sensitive_decisions"))
+        && let Some(categories) = decisions(draft.get("category_decisions"))
+    {
+        return Asked::NewPlan {
+            name: name.into(),
+            root: root.into(),
+            scope: crate::source_filesystem::Scope { include, exclude },
+            sensitive,
+            categories,
+        };
+    }
     if path == "/api/sources/plan"
         && only(
             &fields,
@@ -222,6 +278,31 @@ fn asked(path: &str, body: &[u8]) -> Asked {
                 .and_then(Json::as_bool)
                 .unwrap_or(false),
             revision: revision.flatten(),
+        };
+    }
+    if path == "/api/sources/sweep"
+        && only(&fields, &["draft", "plan", "by", "wait"])
+        && fields
+            .get("wait")
+            .is_none_or(|value| value.is_null() || value == false)
+        && let Some(draft) = fields
+            .get("draft")
+            .and_then(Json::as_str)
+            .filter(|value| !value.is_empty())
+        && let Some(plan) = fields
+            .get("plan")
+            .and_then(Json::as_str)
+            .filter(|value| !value.is_empty())
+        && let Some(actor) = fields
+            .get("by")
+            .and_then(Json::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    {
+        return Asked::NewSweep {
+            draft: draft.into(),
+            plan: plan.into(),
+            actor: actor.into(),
         };
     }
     Asked::Unsupported(collection)
@@ -403,7 +484,9 @@ pub async fn post(
         {
             return handoff(shared, Some(collection), client_closes);
         }
-        Asked::Sweep { actor, .. } if actor_exists(shared, actor) != Some(true) => {
+        Asked::Sweep { actor, .. } | Asked::NewSweep { actor, .. }
+            if actor_exists(shared, actor) != Some(true) =>
+        {
             return Ended::NotOwned;
         }
         _ => {}
@@ -420,8 +503,18 @@ pub async fn post(
     {
         return handoff(shared, Some(collection), client_closes);
     }
+    if let Asked::NewSweep { draft, plan, .. } = &asked
+        && shared
+            .source_plans
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .candidate(now(), &corpus, plan)
+            .is_err()
+    {
+        return handoff(shared, Some(draft), client_closes);
+    }
     let writer = match &asked {
-        Asked::Sweep { .. } => match shared.writer() {
+        Asked::Sweep { .. } | Asked::NewSweep { .. } => match shared.writer() {
             Some(writer) => Some(writer),
             None => return Ended::NotOwned,
         },
@@ -430,6 +523,48 @@ pub async fn post(
     buffer.drain(..length);
     *still_unread = false;
     match asked {
+        Asked::NewPlan {
+            name,
+            root,
+            scope,
+            sensitive,
+            categories,
+        } => {
+            let record = shared.context.record.clone();
+            let brain = shared.mirror.brain().to_path_buf();
+            let plans = shared.source_plans.clone();
+            let key = format!(
+                "new-{}",
+                match crate::mars::links::random_hex(6) {
+                    Ok(value) => value,
+                    Err(detail) => return Ended::Answered(refusal(&detail, client_closes)),
+                }
+            );
+            match shared.source_runs.start(
+                &corpus,
+                &key,
+                "preview",
+                Some("unattributed-local-request"),
+                move |progress| {
+                    crate::source_service::plan_new(
+                        record.as_ref(),
+                        &brain,
+                        &plans,
+                        now(),
+                        &name,
+                        &root,
+                        scope,
+                        sensitive,
+                        categories,
+                        Some(&progress),
+                    )
+                    .map_err(|detail| failure(&progress, detail))
+                },
+            ) {
+                Ok(view) => answer(view, client_closes),
+                Err(detail) => Ended::Answered(refusal(&detail, client_closes)),
+            }
+        }
         Asked::Plan {
             collection,
             sensitive,
@@ -507,6 +642,37 @@ pub async fn post(
                 Err(detail) => Ended::Answered(refusal(&detail, client_closes)),
             }
         }
+        Asked::NewSweep { draft, plan, actor } => {
+            let writer = writer.expect("a sweep acquired its writer before taking the body");
+            let record = shared.context.record.clone();
+            let brain = shared.mirror.brain().to_path_buf();
+            let plans = shared.source_plans.clone();
+            let key = draft.clone();
+            match shared.source_runs.start(
+                &corpus,
+                &key,
+                "sweep",
+                Some("unattributed-local-request"),
+                move |progress| {
+                    crate::source_service::acquire_new(
+                        record.as_ref(),
+                        &writer,
+                        &brain,
+                        &plans,
+                        now(),
+                        &draft,
+                        &plan,
+                        &actor,
+                        Some("unattributed-local-request"),
+                        Some(&progress),
+                    )
+                    .map_err(|detail| failure(&progress, detail))
+                },
+            ) {
+                Ok(view) => answer(view, client_closes),
+                Err(detail) => Ended::Answered(refusal(&detail, client_closes)),
+            }
+        }
         Asked::Unsupported(_) => Ended::NotOwned,
     }
 }
@@ -541,8 +707,22 @@ mod tests {
             ),
             Asked::Sweep { .. }
         ));
+        assert!(matches!(
+            asked(
+                "/api/sources/plan",
+                br#"{"draft":{"connector":"filesystem","name":"Notes","root":"C:\\Notes","include":["*"]}}"#,
+            ),
+            Asked::NewPlan { .. }
+        ));
+        assert!(matches!(
+            asked(
+                "/api/sources/sweep",
+                br#"{"draft":"draft-a","plan":"plan-a","by":"ent-p"}"#,
+            ),
+            Asked::NewSweep { .. }
+        ));
         for body in [
-            br#"{"draft":{"root":"x"}}"#.as_slice(),
+            br#"{"draft":{"connector":"git","root":"x"}}"#.as_slice(),
             br#"{"collection":"col-a","within":"docs"}"#.as_slice(),
             br#"{"collection":"col-a","wait":true}"#.as_slice(),
         ] {

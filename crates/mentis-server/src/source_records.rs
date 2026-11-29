@@ -229,13 +229,42 @@ pub fn append_declaration(
         crate::mars::links::random_hex(6)
             .map_err(|error| { WriteError::Unsure { detail: error } })?
     );
+    append_declaration_as(
+        tx,
+        now,
+        actor,
+        written_by,
+        &collection,
+        name,
+        connector,
+        include,
+        exclude,
+        options,
+    )
+}
+
+/// Append a declaration using an already-generated collection id. New-folder confirmation needs
+/// the id before its transaction so its machine-local binding can be removed on any refusal.
+#[allow(clippy::too_many_arguments)]
+pub fn append_declaration_as(
+    tx: &mut Txn<'_>,
+    now: f64,
+    actor: &str,
+    written_by: Option<&str>,
+    collection: &str,
+    name: &str,
+    connector: &str,
+    include: &[String],
+    exclude: &[String],
+    options: Option<&Map<String, Json>>,
+) -> Result<(String, String), WriteError> {
     let id = format!(
         "opr-{}",
         crate::mars::links::random_hex(6)
             .map_err(|error| { WriteError::Unsure { detail: error } })?
     );
     let mut fields = vec![
-        ("collection".into(), Py::str(&collection)),
+        ("collection".into(), Py::str(collection)),
         ("name".into(), Py::str(name)),
         ("connector".into(), Py::str(connector)),
         (
@@ -261,11 +290,11 @@ pub fn append_declaration(
         actor: actor.into(),
         act: DECLARED.into(),
         because: Some("a Bulk Source collection declared".into()),
-        about: Some(Py::List(vec![Py::str(&collection)])),
+        about: Some(Py::List(vec![Py::str(collection)])),
         detail: Some(Py::Dict(fields)),
         ..ActRecord::default()
     })?;
-    Ok((collection, id))
+    Ok((collection.into(), id))
 }
 
 #[allow(clippy::too_many_arguments)]

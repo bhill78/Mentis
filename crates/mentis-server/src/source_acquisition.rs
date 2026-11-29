@@ -237,6 +237,14 @@ impl Plans {
         self.held.values().map(|plan| plan.bytes).sum()
     }
 
+    /// A newer new-folder preview supersedes an older preview of the same canonical folder.
+    pub fn forget_draft_root(&mut self, corpus: &str, root: &str) {
+        self.held.retain(|_, plan| {
+            plan.basis.corpus != corpus
+                || plan.basis.scope.get("draft_root").and_then(Json::as_str) != Some(root)
+        });
+    }
+
     /// Keep a private preview. A newer preview supersedes this collection's older one in the same
     /// corpus; after expiry and supersession the oldest plan is evicted at the fixed process cap.
     pub fn remember(

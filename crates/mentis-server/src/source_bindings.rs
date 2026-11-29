@@ -151,6 +151,10 @@ fn checked_root(brain: &Path, root: &Path, kind: Kind) -> Result<PathBuf, String
     Ok(real)
 }
 
+pub fn checked_folder(brain: &Path, root: &Path) -> Result<PathBuf, String> {
+    checked_root(brain, root, Kind::Folder)
+}
+
 fn check_store(brain: &Path, path: &Path) -> Result<(), String> {
     let brain = std::fs::canonicalize(brain).map_err(|e| e.to_string())?;
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
@@ -204,6 +208,56 @@ pub fn bind(
     written_by: Option<&str>,
     extra: Option<&Map<String, Json>>,
 ) -> Result<Json, String> {
+    bind_with_token(
+        brain, corpus, collection, connector, root, kind, written_by, extra, None,
+    )
+}
+
+/// Publish a previewed binding token. Used only by new-folder confirmation so the sweep record and
+/// the per-instance sidecar name the same opaque binding.
+#[allow(clippy::too_many_arguments)]
+pub fn bind_prepared(
+    brain: &Path,
+    corpus: &str,
+    collection: &str,
+    connector: &str,
+    root: &Path,
+    kind: Kind,
+    written_by: Option<&str>,
+    extra: Option<&Map<String, Json>>,
+    token: &str,
+) -> Result<Json, String> {
+    if token.len() != 16
+        || !token.starts_with("bnd-")
+        || !token[4..].bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err("a prepared binding token is malformed".into());
+    }
+    bind_with_token(
+        brain,
+        corpus,
+        collection,
+        connector,
+        root,
+        kind,
+        written_by,
+        extra,
+        Some(token),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bind_with_token(
+    brain: &Path,
+    corpus: &str,
+    collection: &str,
+    connector: &str,
+    root: &Path,
+    kind: Kind,
+    written_by: Option<&str>,
+    extra: Option<&Map<String, Json>>,
+    prepared: Option<&str>,
+) -> Result<Json, String> {
     if kind == Kind::File && connector != "sqlite" {
         return Err("file bindings are for SQLite collections only".into());
     }
@@ -221,7 +275,9 @@ pub fn bind(
         .and_then(|value| value.get("binding"))
         .cloned()
         .unwrap_or(Json::Null);
-    let token = format!("bnd-{}", crate::mars::links::random_hex(6)?);
+    let token = prepared
+        .map(str::to_owned)
+        .unwrap_or(format!("bnd-{}", crate::mars::links::random_hex(6)?));
     let mut entry = Map::new();
     entry.insert(
         "root".into(),
@@ -373,6 +429,21 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("may not contain the corpus or lie inside it"));
+        assert_eq!(
+            bind_prepared(
+                &brain,
+                "corpus-a",
+                "col-a",
+                "filesystem",
+                &place,
+                Kind::Folder,
+                None,
+                None,
+                "bnd-not-hex!",
+            )
+            .unwrap_err(),
+            "a prepared binding token is malformed"
+        );
         std::fs::remove_dir_all(place).unwrap();
     }
 }

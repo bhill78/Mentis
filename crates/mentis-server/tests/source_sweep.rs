@@ -277,6 +277,100 @@ fn native_folder_survey_is_retained_recorded_and_optionally_extracted() {
 }
 
 #[test]
+fn a_failed_new_draft_keeps_neither_declaration_nor_active_binding() {
+    let root = brain();
+    let folder = root.parent().unwrap().join(format!(
+        "source-new-rollback-{}-{}",
+        std::process::id(),
+        root.file_name().unwrap().to_string_lossy()
+    ));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("missing.txt"), b"not retained").unwrap();
+    let mut survey = source_filesystem::survey(
+        &folder,
+        &source_filesystem::Scope {
+            include: vec!["*".into()],
+            exclude: vec![],
+        },
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        source_filesystem::Bounds {
+            files: 10,
+            staged_bytes: 1024,
+        },
+    )
+    .unwrap();
+    // Make custody fail inside `apply`, after the prepared binding was published: there are no
+    // staged bytes and no held blob for the observation the preview still names.
+    survey.bytes.clear();
+    let reader = Brain::open(&root).unwrap();
+    let corpus = reader.corpus_id().to_owned();
+    let draft = "draft-rollback";
+    let plans = Mutex::new(source_acquisition::Plans::production());
+    let plan = plans
+        .lock()
+        .unwrap()
+        .remember(
+            1_795_000_250.25,
+            source_acquisition::Basis {
+                corpus: corpus.clone(),
+                source: format!("filesystem:{draft}"),
+                collection: draft.into(),
+                declaration: draft.into(),
+                binding: "bnd-000000000000".into(),
+                scope_act: draft.into(),
+                scope: serde_json::json!({
+                    "draft": true, "draft_root": folder.to_string_lossy(), "name": "Rollback",
+                    "include": ["*"], "exclude": [], "act": null, "revision": null
+                }),
+            },
+            serde_json::json!({"sensitive_decisions": {}, "category_decisions": {}}),
+            survey,
+            &BTreeMap::new(),
+        )
+        .unwrap();
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let error = source_service::acquire_new(
+        &reader,
+        &writer,
+        &root,
+        &plans,
+        1_795_000_251.25,
+        draft,
+        &plan.id,
+        "ent-owner",
+        Some("unattributed-local-request"),
+        None,
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("held") || error.contains("possession"),
+        "{error}"
+    );
+    let mut scope = reader.read_scope(ReadClass::Connector).unwrap();
+    assert!(
+        source_records::declarations(&mut *scope)
+            .unwrap()
+            .is_empty()
+    );
+    let bindings: Json =
+        serde_json::from_slice(&std::fs::read(source_bindings::store_path(&root)).unwrap())
+            .unwrap();
+    assert_eq!(bindings[&corpus].as_object().unwrap().len(), 0);
+    assert_eq!(
+        plans.lock().unwrap().len(),
+        1,
+        "the refused preview remains retryable"
+    );
+    drop(scope);
+    drop(reader);
+    drop(writer);
+    task.join();
+}
+
+#[test]
 fn existing_bound_folder_gets_a_native_indexed_preview() {
     let root = brain();
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
@@ -579,6 +673,55 @@ async fn existing_folder_plan_and_sweep_stay_native_through_the_public_routes() 
         .unwrap();
     assert_eq!(effective.exclude, ["note.txt"]);
     assert_eq!(effective.revised_by.as_deref(), Some(actor.as_str()));
+    drop(scope);
+    drop(reader);
+
+    let new_folder = root.parent().unwrap().join(format!(
+        "source-front-new-{}-{}",
+        std::process::id(),
+        root.file_name().unwrap().to_string_lossy()
+    ));
+    let _ = std::fs::remove_dir_all(&new_folder);
+    std::fs::create_dir_all(&new_folder).unwrap();
+    std::fs::write(new_folder.join("new.txt"), b"new collection").unwrap();
+    let initial = http(
+        address,
+        "POST",
+        "/api/sources/plan",
+        &serde_json::json!({
+            "draft": {"connector": "filesystem", "name": "New folder",
+                      "root": new_folder, "include": ["*"], "exclude": []}
+        })
+        .to_string(),
+    )
+    .await;
+    let new_key = initial["key"].as_str().unwrap().to_owned();
+    let new_plan = run_to_end(address, &new_key, initial).await;
+    assert_eq!(new_plan["state"], "done", "{new_plan}");
+    assert!(new_plan["result"]["collection"].is_null());
+    let draft = new_plan["result"]["draft"].as_str().unwrap();
+    let plan = new_plan["result"]["plan"].as_str().unwrap();
+    let initial = http(
+        address,
+        "POST",
+        "/api/sources/sweep",
+        &serde_json::json!({"draft": draft, "plan": plan, "by": actor}).to_string(),
+    )
+    .await;
+    let acquired = run_to_end(address, draft, initial).await;
+    assert_eq!(acquired["state"], "done", "{acquired}");
+    let new_collection = acquired["result"]["collection"].as_str().unwrap();
+    let reader = Brain::open(&root).unwrap();
+    let mut scope = reader.read_scope(ReadClass::Connector).unwrap();
+    let declared = source_records::declaration(&mut *scope, new_collection)
+        .unwrap()
+        .unwrap();
+    assert_eq!(declared.detail["name"], "New folder");
+    assert!(
+        source_bindings::binding(&root, reader.corpus_id(), new_collection)
+            .unwrap()
+            .is_some()
+    );
     drop(scope);
     drop(reader);
 

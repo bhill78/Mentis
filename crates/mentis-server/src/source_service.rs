@@ -221,6 +221,361 @@ fn sweep_result(applied: &source_sweep::Applied) -> Json {
     })
 }
 
+fn repository_at(root: &Path) -> Json {
+    let mut at = root;
+    let mut levels = 0usize;
+    loop {
+        if std::fs::symlink_metadata(at.join(".git")).is_ok() {
+            return serde_json::json!({
+                "detected": true, "at": if levels == 0 { "root" } else { "enclosing" },
+                "levels_up": levels, "offer": "git",
+                "note": if levels == 0 {
+                    "this folder is a Git repository. Its committed history can be added as a separate Git collection through the Git connector; nothing is added or associated automatically"
+                } else {
+                    "this folder is inside a Git repository. Its committed history can be added as a separate Git collection through the Git connector; nothing is added or associated automatically"
+                }
+            });
+        }
+        let Some(parent) = at.parent() else {
+            return Json::Null;
+        };
+        if parent == at {
+            return Json::Null;
+        }
+        at = parent;
+        levels += 1;
+    }
+}
+
+/// Preview a new filesystem collection. This reads and retains only private process memory; it
+/// creates neither a declaration nor a machine binding.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_new(
+    record: &dyn RecordReader,
+    brain: &Path,
+    plans: &Mutex<Plans>,
+    now: f64,
+    name: &str,
+    root: &Path,
+    scope: source_filesystem::Scope,
+    sensitive: BTreeMap<String, String>,
+    categories: BTreeMap<String, String>,
+    progress: Option<&dyn source_filesystem::SurveyProgress>,
+) -> Result<Json, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("a collection needs a name".into());
+    }
+    let corpus = record.corpus_id();
+    let root = source_bindings::checked_folder(brain, root)?;
+    let survey = source_filesystem::survey_with_progress(
+        &root,
+        &scope,
+        &BTreeMap::new(),
+        &sensitive,
+        &categories,
+        source_filesystem::Bounds {
+            files: DISCOVERED_MOST,
+            staged_bytes: STAGED_BYTES_MOST,
+        },
+        progress.unwrap_or(&source_filesystem::NoProgress),
+    )?;
+    let final_scope = survey
+        .scope()
+        .cloned()
+        .ok_or_else(|| "the folder survey lost its scope".to_string())?;
+    let draft = format!(
+        "draft-{}",
+        crate::mars::links::random_hex(6).map_err(|error| error.to_string())?
+    );
+    let binding = format!(
+        "bnd-{}",
+        crate::mars::links::random_hex(6).map_err(|error| error.to_string())?
+    );
+    let root_text = root.to_string_lossy().into_owned();
+    let basis = Basis {
+        corpus: corpus.into(),
+        source: format!("filesystem:{draft}"),
+        collection: draft.clone(),
+        declaration: draft.clone(),
+        binding,
+        scope_act: draft.clone(),
+        scope: serde_json::json!({
+            "draft": true, "draft_root": root_text, "name": name,
+            "include": final_scope.include, "exclude": final_scope.exclude,
+            "act": null, "revision": null
+        }),
+    };
+    let consent = serde_json::json!({
+        "sensitive_decisions": sensitive, "category_decisions": categories
+    });
+    let plan = {
+        let mut plans = plans
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        plans.forget_draft_root(corpus, &root_text);
+        plans.remember(now, basis, consent, survey, &BTreeMap::new())?
+    };
+    let mut answer = plan.preview(false).as_object().cloned().unwrap_or_default();
+    answer.insert("draft".into(), Json::String(draft.clone()));
+    answer.insert("collection".into(), Json::Null);
+    answer.insert("name".into(), Json::String(name.into()));
+    answer.insert(
+        "scope".into(),
+        serde_json::json!({
+            "include": final_scope.include, "exclude": final_scope.exclude,
+            "act": null, "revision": null
+        }),
+    );
+    answer.insert("repository".into(), repository_at(&root));
+    answer.insert(
+        "confirm".into(),
+        serde_json::json!({
+            "draft": draft, "plan": plan.id, "acknowledge_binding_change": false
+        }),
+    );
+    Ok(Json::Object(answer))
+}
+
+fn new_detail(plan: &crate::source_acquisition::Plan, declaration: &str) -> Map<String, Json> {
+    let mut detail = Map::new();
+    detail.insert("plan".into(), Json::String(plan.id.clone()));
+    detail.insert("binding".into(), Json::String(plan.basis.binding.clone()));
+    detail.insert("binding_changed".into(), Json::Bool(false));
+    detail.insert("previous_binding".into(), Json::Null);
+    detail.insert("declaration".into(), Json::String(declaration.into()));
+    detail.insert("resolver".into(), Json::String("markdown-links/2".into()));
+    detail.insert(
+        "sensitive_included".into(),
+        Json::Array(
+            plan.survey
+                .sensitive_decisions
+                .iter()
+                .filter(|(_, choice)| choice.as_str() == "include")
+                .map(|(path, _)| Json::String(path.clone()))
+                .collect(),
+        ),
+    );
+    detail.insert(
+        "sensitive_files".into(),
+        Json::Array(plan.survey.sensitive_files.clone()),
+    );
+    detail.insert(
+        "category_decisions".into(),
+        serde_json::to_value(&plan.survey.category_decisions).expect("JSON encodes"),
+    );
+    detail.insert(
+        "category_included".into(),
+        Json::Object(
+            plan.survey
+                .categories
+                .iter()
+                .filter(|row| row.get("decision").and_then(Json::as_str) == Some("include"))
+                .filter_map(|row| {
+                    Some((
+                        row.get("category")?.as_str()?.to_owned(),
+                        row.get("admitted")
+                            .cloned()
+                            .unwrap_or_else(|| Json::Array(Vec::new())),
+                    ))
+                })
+                .collect(),
+        ),
+    );
+    if !plan.survey.category_decisions.is_empty() {
+        detail.insert("category_note".into(), Json::String("category consent is the owner choosing to acquire this kind of material; it is not evidence that the files contain no secrets, and no file was examined for secrets".into()));
+    }
+    detail.insert(
+        "categories".into(),
+        Json::Array(
+            plan.survey
+                .categories
+                .iter()
+                .map(|row| {
+                    let mut row = row.as_object().cloned().unwrap_or_default();
+                    row.remove("admitted");
+                    Json::Object(row)
+                })
+                .collect(),
+        ),
+    );
+    detail.insert("not_selected".into(), plan.survey.not_selected.clone());
+    detail.insert(
+        "not_acquired".into(),
+        Json::Array(
+            plan.survey
+                .withheld
+                .iter()
+                .map(|(path, reason)| serde_json::json!({"path": path, "reason": reason}))
+                .collect(),
+        ),
+    );
+    detail.insert("refused".into(), Json::Array(plan.survey.refused.clone()));
+    detail.insert(
+        "unexamined".into(),
+        Json::Array(plan.survey.unexamined.clone()),
+    );
+    detail.insert(
+        "visible_not_selected".into(),
+        Json::from(plan.survey.visible.len()),
+    );
+    detail
+}
+
+/// Confirm a new-folder draft. The declaration and first sweep share one Brain transaction; a
+/// machine binding made for that transaction is removed on every refusal.
+#[allow(clippy::too_many_arguments)]
+pub fn acquire_new(
+    record: &dyn RecordReader,
+    writer: &Writer,
+    brain: &Path,
+    plans: &Mutex<Plans>,
+    now: f64,
+    draft: &str,
+    plan_id: &str,
+    actor: &str,
+    written_by: Option<&str>,
+    progress: Option<&crate::source_runs::Progress>,
+) -> Result<Json, String> {
+    let corpus = record.corpus_id();
+    let plan = plans
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .candidate(now, corpus, plan_id)?;
+    if plan.basis.collection != draft
+        || plan.basis.declaration != draft
+        || plan.basis.scope.get("draft").and_then(Json::as_bool) != Some(true)
+    {
+        return Err(format!(
+            "{draft:?} is not what would be recorded now: the preview was superseded, lost or expired. Nothing was declared. preview the folder again."
+        ));
+    }
+    if !plan.survey.can_confirm() {
+        return Err("undecided sensitive files or evidence categories: give each an include/exclude decision in a new preview".into());
+    }
+    let name = plan
+        .basis
+        .scope
+        .get("name")
+        .and_then(Json::as_str)
+        .ok_or_else(|| "the draft lost its collection name".to_string())?
+        .to_owned();
+    let root = plan
+        .basis
+        .scope
+        .get("draft_root")
+        .and_then(Json::as_str)
+        .map(PathBuf::from)
+        .ok_or_else(|| "the draft lost its folder".to_string())?;
+    let root = source_bindings::checked_folder(brain, &root)?;
+    let include = plan
+        .basis
+        .scope
+        .get("include")
+        .and_then(Json::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Json::as_str)
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let exclude = plan
+        .basis
+        .scope
+        .get("exclude")
+        .and_then(Json::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Json::as_str)
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    if let Some(progress) = progress {
+        progress.check().map_err(|failure| match failure {
+            crate::source_runs::Failure::Cancelled(detail)
+            | crate::source_runs::Failure::Refused(detail)
+            | crate::source_runs::Failure::Failed(detail) => detail,
+        })?;
+    }
+    crate::source_acquisition::retain(brain, &plan.survey)?;
+    if let Some(progress) = progress {
+        progress.check().map_err(|failure| match failure {
+            crate::source_runs::Failure::Cancelled(detail)
+            | crate::source_runs::Failure::Refused(detail)
+            | crate::source_runs::Failure::Failed(detail) => detail,
+        })?;
+    }
+    let collection = format!(
+        "col-{}",
+        crate::mars::links::random_hex(6).map_err(|error| error.to_string())?
+    );
+    source_bindings::bind_prepared(
+        brain,
+        corpus,
+        &collection,
+        "filesystem",
+        &root,
+        source_bindings::Kind::Folder,
+        written_by,
+        None,
+        &plan.basis.binding,
+    )?;
+    let root_for_job = brain.to_path_buf();
+    let collection_for_job = collection.clone();
+    let actor = actor.to_owned();
+    let written_by = written_by.map(str::to_owned);
+    let cleanup_written_by = written_by.clone();
+    let plan_for_job = plan.clone();
+    let name_for_job = name.clone();
+    let applied = writer.run(move |tx| {
+        let (_, declaration) = source_records::append_declaration_as(
+            tx,
+            now,
+            &actor,
+            written_by.as_deref(),
+            &collection_for_job,
+            &name_for_job,
+            "filesystem",
+            &include,
+            &exclude,
+            None,
+        )?;
+        let detail = new_detail(&plan_for_job, &declaration);
+        let applied = crate::source_acquisition::apply(
+            tx,
+            &root_for_job,
+            now,
+            &format!("filesystem:{collection_for_job}"),
+            &collection_for_job,
+            &plan_for_job.survey,
+            &serde_json::json!({
+                "declaration": declaration, "revision": null, "within": null
+            }),
+            detail,
+            &actor,
+            written_by.as_deref(),
+        )?;
+        Ok((applied, declaration))
+    });
+    let (applied, declaration) = match applied {
+        Ok(value) => value,
+        Err(error) => {
+            let _ =
+                source_bindings::unbind(brain, corpus, &collection, cleanup_written_by.as_deref());
+            return Err(error.to_string());
+        }
+    };
+    plans
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .finish(corpus, plan_id);
+    let _ = crate::source_acquisition::extract_admitted_pdfs(brain, &applied);
+    let mut result = sweep_result(&applied);
+    result["collection"] = Json::String(collection);
+    result["declaration"] = Json::String(declaration);
+    result["binding"] = Json::String(plan.basis.binding.clone());
+    result["name"] = Json::String(name);
+    Ok(result)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn sweep_existing(
     record: &dyn RecordReader,
