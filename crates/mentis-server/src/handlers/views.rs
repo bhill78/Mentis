@@ -165,7 +165,11 @@ fn turns(context: &Context, ask: &Ask) -> Reply {
     if query.first("fields").is_some() || Query::sent_blank(&ask.query, "fields") {
         let raw = query.all("fields").join(",");
         let mut fields = Vec::new();
-        for field in raw.split(',').map(python::strip).filter(|field| !field.is_empty()) {
+        for field in raw
+            .split(',')
+            .map(python::strip)
+            .filter(|field| !field.is_empty())
+        {
             if !fields.iter().any(|seen| seen == field) {
                 fields.push(field.to_owned());
             }
@@ -174,7 +178,10 @@ fn turns(context: &Context, ask: &Ask) -> Reply {
             return refused("name the fields: ?fields=addressees,expectations,returned_with");
         }
         if let Some(unknown) = fields.iter().find(|field| {
-            !matches!(field.as_str(), "addressees" | "expectations" | "returned_with")
+            !matches!(
+                field.as_str(),
+                "addressees" | "expectations" | "returned_with"
+            )
         }) {
             let Some(shown) = python::repr(unknown) else {
                 return Reply::NotOwned;
@@ -342,7 +349,9 @@ fn conversation_fields(context: &Context, ask: &Ask) -> Reply {
         let live = context.snapshots.for_read();
         return match read(
             context,
-            &ConversationLinked,
+            &ConversationLinked {
+                window: Some(&context.window),
+            },
             &ConversationLinkedArgs {
                 conversation: conversation.to_owned(),
                 overlay: live.overlay.clone(),

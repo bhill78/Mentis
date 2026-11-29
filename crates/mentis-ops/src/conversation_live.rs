@@ -1,13 +1,17 @@
 //! The record-only pieces of the legacy full Conversation form. Each has its own read so a client
 //! pays only for the piece it asks for; none folds the Conversation's Turns or unrelated history.
 
+use std::collections::HashMap;
+
 use mentis_record::{Flow, Id, Param, ReadScope};
 
+use crate::conversation_secondary::{TurnFields, TurnFieldsArgs};
 use crate::overlay::Overlay;
 use crate::pyjson::{Py, dict, float_repr, loads};
 use crate::stored::python_says;
 use crate::views::ViewRow;
 use crate::vocabulary::{Ground, KindDefinition, Vocabulary};
+use crate::window::Window;
 use crate::window::reads::{self, CONVERSATION};
 use crate::{Budget, OpError, ReadAnswer, ReadOp, ReadRequest};
 
@@ -15,6 +19,9 @@ const SCOPED_TO: &str = "scoped-to";
 const KIND: &str = "SELECT family,def_name,link_relation FROM entry WHERE id=?1";
 const MATERIAL: &str = "SELECT id,def_name,body FROM entry \
     WHERE family='entry' AND link_relation IS NULL \
+      AND id IN (SELECT value FROM json_each(?1)) ORDER BY seq";
+const LINKED_TURNS: &str = "SELECT id,body,attributed_to,written_by,recorded_at FROM entry \
+    WHERE family='entry' AND def_name='contribution' AND link_relation IS NULL \
       AND id IN (SELECT value FROM json_each(?1)) ORDER BY seq";
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -26,19 +33,18 @@ pub struct ConversationLinkedArgs {
     pub overlay: Overlay,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-pub struct ConversationLinked;
+#[derive(Clone, Copy, Default)]
+pub struct ConversationLinked<'w> {
+    pub window: Option<&'w Window>,
+}
 
-impl ReadOp for ConversationLinked {
+impl ReadOp for ConversationLinked<'_> {
     type Args = ConversationLinkedArgs;
     type Row = ViewRow;
     const NAME: &'static str = "conversation-linked";
-    // Conversation; links and their standing; homes and their names; linker aliases; then at
-    // most 64 ordinary Turn views. The Turn view is deliberately the existing exact-byte reader:
-    // if any linked Turn is richer than it owns, the whole field stays Python's.
-    const BUDGET: Budget = Budget {
-        statements: 1 + 3 + 1 + mentis_rules::STATEMENTS + 1 + 64 * 120,
-    };
+    // Every per-Turn fact is read in a set. Cost follows the at-most-64 linked Turns, never a
+    // statement loop over them or unrelated Conversation history.
+    const BUDGET: Budget = Budget { statements: 120 };
 
     fn read(
         &self,
@@ -53,9 +59,9 @@ impl ReadOp for ConversationLinked {
             return Err(python_says("a Conversation with more than 64 linked Turns"));
         }
         let linked_total = links.len();
-        let ids: Vec<&str> = links.iter().map(|link| link.from.as_str()).collect();
-        let homes = reads::homes_of(scope, &ids)?;
-        drop(ids);
+        let ids: Vec<String> = links.iter().map(|link| link.from.clone()).collect();
+        let named: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let homes = reads::homes_of(scope, &named)?;
         if homes.len() != links.len() {
             return Err(python_says(
                 "a linked entry that is not a Turn in a Conversation",
@@ -71,22 +77,225 @@ impl ReadOp for ConversationLinked {
             .filter_map(|link| link.attributed_to.clone().map(Id))
             .collect();
         let linker_names = crate::lists::aliases_of(scope, &linker_ids)?;
+
+        struct Entry {
+            parts: Vec<Py>,
+            author: Option<String>,
+            written_by: Option<String>,
+            at: Py,
+        }
+        let asked = mentis_rules::id_list(named.iter().copied());
+        let mut entries = HashMap::new();
+        scope.query(LINKED_TURNS, &[Param::Text(&asked)], &mut |row| {
+            let id = reads::text(row, 0)?.unwrap_or_default();
+            let body = reads::text(row, 1)?.as_deref().and_then(loads);
+            let parts = match body.as_ref().and_then(|body| body.get("parts")) {
+                Some(Py::List(parts))
+                    if parts
+                        .iter()
+                        .all(|part| part.get("type").and_then(Py::as_str) == Some("text")) =>
+                {
+                    parts.clone()
+                }
+                _ => return Ok(Flow::Continue),
+            };
+            entries.insert(
+                id,
+                Entry {
+                    parts,
+                    author: reads::text(row, 2)?,
+                    written_by: reads::text(row, 3)?,
+                    at: reads::number(row, 4)?,
+                },
+            );
+            Ok(Flow::Continue)
+        })?;
+        if entries.len() != ids.len() {
+            return Err(python_says("a linked Turn body this cannot render exactly"));
+        }
+
+        // These richer shapes keep Python's complete current rendering until their shared batch
+        // readers move. None is guessed or silently omitted.
+        if !reads::links_from(scope, reads::ABOUT_TOPIC, &named)?.is_empty()
+            || !reads::links_from(scope, reads::REPLIES_TO, &named)?.is_empty()
+            || !reads::links_to(scope, "anchors-in", &named)?.is_empty()
+        {
+            return Err(python_says(
+                "a linked Turn with a filing, parent, or anchor",
+            ));
+        }
+        let replies = reads::links_to(scope, reads::REPLIES_TO, &named)?;
+        let mut replies_of: HashMap<String, Vec<String>> = HashMap::new();
+        for reply in replies {
+            replies_of.entry(reply.to).or_default().push(reply.from);
+        }
+        let linked_into = reads::links_from(scope, reads::LINKED_INTO, &named)?;
+        let linked_into = reads::in_force(scope, linked_into)?;
+        let mut linked_of: HashMap<String, Vec<String>> = HashMap::new();
+        for membership in linked_into {
+            linked_of
+                .entry(membership.from)
+                .or_default()
+                .push(membership.to);
+        }
+        let numbers = reads::numbers_of(scope, &homes)?;
+        let author_ids: Vec<Id> = entries
+            .values()
+            .filter_map(|entry| entry.author.clone().map(Id))
+            .collect();
+        let author_names = crate::lists::aliases_of(scope, &author_ids)?;
+        let acts = crate::conversation_secondary::turn_acts(scope, &ids)?;
+        if acts.values().flatten().any(|act| {
+            matches!(
+                act.act.as_deref(),
+                Some("result-recovered" | "work-discovered" | "expectation-recorded")
+            )
+        }) {
+            return Err(python_says(
+                "a linked Turn with recovery, discovered work, or an ask",
+            ));
+        }
+        let work = crate::window::classify::classify(scope, &named)?;
+        let secondary = TurnFields {
+            window: self.window,
+        }
+        .read(
+            scope,
+            &ReadRequest {
+                args: TurnFieldsArgs {
+                    ids: ids.clone(),
+                    fields: vec![
+                        "addressees".to_owned(),
+                        "expectations".to_owned(),
+                        "returned_with".to_owned(),
+                    ],
+                    overlay: request.args.overlay.clone(),
+                },
+                cursor: None,
+                limit: None,
+                deadline: request.deadline,
+            },
+        )?;
+        let mut secondary_of = HashMap::new();
+        if let Some(Py::List(rows)) = secondary.rows[0].0.get("turns") {
+            for row in rows {
+                if let (Some(id), Some(turn)) =
+                    (row.get("id").and_then(Py::as_str), row.get("turn").cloned())
+                {
+                    secondary_of.insert(id.to_owned(), turn);
+                }
+            }
+        }
+        if secondary_of.len() != ids.len()
+            || secondary_of.values().any(|turn| {
+                turn.get("expectations")
+                    .and_then(Py::as_list)
+                    .is_some_and(|items| !items.is_empty())
+            })
+        {
+            return Err(python_says(
+                "a linked Turn secondary view this cannot render exactly",
+            ));
+        }
+
         let mut shown = Vec::with_capacity(links.len());
         for link in links {
             let home = homes
                 .get(&link.from)
                 .ok_or_else(|| python_says("a linked Turn with no home"))?;
-            let mut view = crate::views::turn_view(
-                scope,
-                &link.from,
-                &request.args.overlay,
-                Some(conversation),
-            )?;
-            if let Py::Dict(items) = &mut view {
-                items.retain(|(key, _)| {
-                    !matches!(key.as_str(), "versions" | "filings" | "inspector")
-                });
-            }
+            let entry = &entries[&link.from];
+            let turn_acts = acts.get(&link.from).map_or(&[][..], Vec::as_slice);
+            let ran = turn_acts.iter().rfind(|act| {
+                act.execution.as_deref().is_some_and(|id| !id.is_empty())
+                    && !act.is("execution-started")
+                    && act.conversation.as_deref() == Some(conversation)
+            });
+            let secondary = &secondary_of[&link.from];
+            let mut view = dict([
+                ("id", Py::str(&link.from)),
+                (
+                    "number",
+                    numbers.get(&link.from).copied().map_or(Py::None, Py::int),
+                ),
+                ("parts", Py::List(entry.parts.clone())),
+                ("anchors", Py::List(vec![])),
+                (
+                    "returned_with",
+                    secondary
+                        .get("returned_with")
+                        .cloned()
+                        .unwrap_or(Py::List(vec![])),
+                ),
+                ("recovered", Py::None),
+                (
+                    "execution",
+                    Py::opt_str(ran.and_then(|act| act.execution.as_deref())),
+                ),
+                (
+                    "runtime",
+                    Py::opt_str(ran.and_then(|act| act.runtime.as_deref())),
+                ),
+                ("author", Py::opt_str(entry.author.as_deref())),
+                (
+                    "author_alias",
+                    Py::opt_str(
+                        entry
+                            .author
+                            .as_deref()
+                            .map(|id| author_names.get(id).map_or(id, String::as_str)),
+                    ),
+                ),
+                ("written_by", Py::opt_str(entry.written_by.as_deref())),
+                ("at", entry.at.clone()),
+                (
+                    "addressees",
+                    secondary
+                        .get("addressees")
+                        .cloned()
+                        .unwrap_or(Py::List(vec![])),
+                ),
+                ("topics", Py::List(vec![])),
+                (
+                    "linked_into",
+                    Py::List(
+                        linked_of
+                            .remove(&link.from)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(Py::str)
+                            .collect(),
+                    ),
+                ),
+                ("answering", Py::None),
+                (
+                    "replies",
+                    Py::List(
+                        replies_of
+                            .remove(&link.from)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(Py::str)
+                            .collect(),
+                    ),
+                ),
+                ("chose", crate::views::chose_of(turn_acts)?),
+                (
+                    "expectations",
+                    secondary
+                        .get("expectations")
+                        .cloned()
+                        .unwrap_or(Py::List(vec![])),
+                ),
+                ("decision_forms", Py::List(vec![])),
+                ("operational_acts", Py::int(turn_acts.len())),
+                ("discovered_under", Py::None),
+                (
+                    "agent_work",
+                    work.get(&link.from).cloned().unwrap_or(Py::None),
+                ),
+                ("revision", Py::None),
+                ("deleted", Py::None),
+            ]);
             let by = link.attributed_to.as_deref();
             view.set(
                 "linked",

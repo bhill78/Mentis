@@ -338,7 +338,9 @@ impl ReadOp for TurnFields<'_> {
         if asked.len() > MOST {
             return Err(python_says("more Turns than one fields read answers"));
         }
-        let secondary = ConversationSecondary { window: self.window };
+        let secondary = ConversationSecondary {
+            window: self.window,
+        };
         let mut pending = Pending::default();
         let (rows, why) = secondary.values(scope, &asked, &request.args.overlay, &mut pending)?;
         if !why.is_empty() {
@@ -453,7 +455,7 @@ fn edited_lines(
 }
 
 /// `corpus.operational(turn=)` of each, in append order. One statement.
-fn turn_acts(
+pub(crate) fn turn_acts(
     scope: &mut dyn ReadScope,
     ids: &[String],
 ) -> Result<HashMap<String, Vec<Act>>, OpError> {

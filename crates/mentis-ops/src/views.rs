@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 
 use mentis_record::{Flow, Id, Param, ReadScope, Value};
-use mentis_rules::{ended, id_list, lines_of, now_reads, standing_many};
+use mentis_rules::{id_list, lines_of, now_reads, standing_many};
 
 use crate::acts::Act;
 use crate::expectation_states::{ExpectationState, ExpectationStates, ExpectationStatesArgs};
@@ -750,7 +750,7 @@ fn forms_py(forms: &[Form]) -> Result<Py, OpError> {
     Ok(Py::List(out))
 }
 
-pub(crate) fn turn_view(
+fn turn_view(
     scope: &mut dyn ReadScope,
     turn: &str,
     overlay: &Overlay,
@@ -785,34 +785,20 @@ pub(crate) fn turn_view(
     let addressed = once(addressed);
 
     let mut home = None;
-    let mut topic_filed = false;
-    let mut linked = Vec::new();
+    let mut filed = false;
     let mut answers = false;
     scope.query(TURN_LINKS_FROM, &[Param::Text(turn)], &mut |row| {
         match reads::text(row, 2)?.as_deref() {
             Some("in-conversation") if home.is_none() => home = reads::text(row, 1)?,
-            Some("about-topic") => topic_filed = true,
-            Some("linked-into") => linked.push((
-                reads::text(row, 0)?.unwrap_or_default(),
-                reads::text(row, 1)?.unwrap_or_default(),
-            )),
+            Some("about-topic" | "linked-into") => filed = true,
             Some("replies-to") => answers = true,
             _ => {}
         }
         Ok(Flow::Continue)
     })?;
-    if topic_filed || (shown_in.is_none() && !linked.is_empty()) {
+    if filed {
         return Err(python_says("a Turn's filing or link history"));
     }
-    let ended_links = ended(
-        scope,
-        &linked.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
-    )?;
-    let linked_into: Vec<String> = linked
-        .into_iter()
-        .filter(|(id, _)| !ended_links.contains(id))
-        .map(|(_, conversation)| conversation)
-        .collect();
     if answers {
         return Err(python_says("a reply's inherited address and thread root"));
     }
@@ -948,10 +934,7 @@ pub(crate) fn turn_view(
         ("at", Py::Float(entry.at)),
         ("addressees", Py::List(addressee_rows)),
         ("topics", Py::List(vec![])),
-        (
-            "linked_into",
-            Py::List(linked_into.into_iter().map(Py::str).collect()),
-        ),
+        ("linked_into", Py::List(vec![])),
         ("answering", Py::None),
         (
             "replies",

@@ -356,7 +356,7 @@ fn linked_on(reader: &dyn RecordReader, conversation: &str) {
     use mentis_ops::conversation_live::{ConversationLinked, ConversationLinkedArgs};
     let mut scope = reader.read_scope(ReadClass::Foreground).unwrap();
     let before = scope.statements();
-    let got = ConversationLinked.read(
+    let got = ConversationLinked { window: None }.read(
         scope.as_mut(),
         &mentis_ops::ReadRequest {
             args: ConversationLinkedArgs {
@@ -494,10 +494,7 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
                            AND s.link_relation='supersedes') \
          ORDER BY l.seq DESC LIMIT 1",
     );
-    instructions_on(
-        &reader,
-        if placed.is_empty() { &largest } else { &placed },
-    );
+    instructions_on(&reader, if placed.is_empty() { &largest } else { &placed });
     let linked = pick(
         "SELECT l.link_to FROM entry l JOIN entry c ON c.id=l.link_to \
          WHERE l.link_relation='linked-into' AND c.family='entry' \

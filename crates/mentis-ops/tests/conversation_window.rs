@@ -137,15 +137,17 @@ fn instructions(brain: &dyn RecordReader, conversation: &str) -> (Value, u32) {
 fn linked(brain: &dyn RecordReader, conversation: &str) -> (Value, u32) {
     let mut scope = brain.read_scope(ReadClass::Foreground).unwrap();
     let before = scope.statements();
-    let got = ConversationLinked
-        .read(
-            scope.as_mut(),
-            &request(ConversationLinkedArgs {
-                conversation: conversation.to_owned(),
-                overlay: Overlay::default(),
-            }),
-        )
-        .unwrap();
+    let got = ConversationLinked {
+        window: WINDOW.get(),
+    }
+    .read(
+        scope.as_mut(),
+        &request(ConversationLinkedArgs {
+            conversation: conversation.to_owned(),
+            overlay: Overlay::default(),
+        }),
+    )
+    .unwrap();
     let statements = scope.statements() - before;
     assert!(statements <= ConversationLinked::BUDGET.statements);
     (
