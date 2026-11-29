@@ -44,6 +44,7 @@ pub const HANDLERS: &[&str] = &[
     "document",
     "magnet-read",
     "magnet-activate",
+    "magnet-collection",
     "stream-collection",
     "selection-collection",
     "fluid-participants",

@@ -1609,6 +1609,29 @@ async fn a_fresh_trusted_local_activation_commits_wholly_in_rust() {
     assert_eq!(body2["replayed"], false);
     assert!(stand_in.heard().is_empty());
 
+    let collection = format!(
+        "GET /fluid/api/magnets/{MAGNET}/collection HTTP/1.1\r\nHost: localhost\r\n\
+         X-Mentis-Client: 1\r\nConnection: close\r\n\r\n"
+    );
+    let retained = exchange(front, collection.as_bytes()).await;
+    assert_eq!(
+        status_of(&retained),
+        200,
+        "{}",
+        String::from_utf8_lossy(&retained)
+    );
+    let retained: Json = serde_json::from_str(&body_of(&retained)).unwrap();
+    assert_eq!(retained["magnet"], MAGNET);
+    assert_eq!(retained["activation"]["artifact"], body2["artifact"]);
+    assert_eq!(retained["activation"]["post"], body2["post"]);
+    assert_eq!(retained["page"]["magnet"], MAGNET);
+    assert!(
+        retained["references"]
+            .as_object()
+            .is_some_and(|refs| !refs.is_empty())
+    );
+    assert!(stand_in.heard().is_empty());
+
     let reader = Brain::open(&brain).unwrap();
     let mut scope = reader.read_scope(ReadClass::Connector).unwrap();
     let mut acts = Vec::new();
