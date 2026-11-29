@@ -95,11 +95,39 @@ says whether the parent is filed under the Topic. `recent`/`before`/`after`/`aro
 Turns before `first` and after `last`, as Python's `batch.older`/`newer` do. A Topic of another
 Conversation is answered as Python answers it: this Conversation's Turns filed there.
 
-Everything else a post shows -- `addressees`, `expectations`, `decision_forms`, `anchors`,
-`returned_with`, `recovered`, `execution`, `runtime`, `linked_into`, `chose`, `discovered_under`,
-`operational_acts` -- is secondary: the client reads it for the drawn posts with the existing
-`/api/turns?ids=` (64 per read) after the window is drawn. Conversation-level `owed`, `awaiting`,
-`failures`, `instructions`, `origin`, `linked` are not part of the window.
+Everything else of `_turn_view` is left out of the window. Of it a post draws only `addressees`
+and `expectations` (its status) and `returned_with` (what its run returned): the **secondary** read,
+after the window is drawn. Conversation-level `owed`, `awaiting`, `failures`, `instructions`,
+`origin`, `linked` are not part of the window.
+
+## Secondary
+
+    GET /api/conversations/<cid>?window=secondary&ids=<turn>,<turn>,...&fields=name   (at most 64)
+
+    { "id": <cid>,
+      "secondary": [{"id", "addressees", "expectations", "returned_with"}, ...],   -- order asked
+      "pending":   [<turn id>, ...],
+      "live": {...} }                     -- the overlay's state and age, as every live Rust read
+
+Each value is Python's `_turn_view` value for that Turn, key by key; `live_execution` is the
+overlay's, as on every Rust Turn read. The op is `mentis_ops::conversation_secondary`
+(`ConversationSecondary`, op name `conversation-secondary`), served by the `conversation-fields`
+handler, which reads `window=secondary` **before** `fields=`: the client sends `fields=name` beside
+it, so a read the front forwards is answered by Python's cheapest form, which has no `secondary`.
+Ids not filed in this Conversation (home or linked into it) are left out. Statements are constant in
+the number of ids (35 for 2..64 posts with every feature, `tests/conversation_secondary.rs`). Pending
+today: an edited or deleted line, an id that is no Turn or a body without lists of parts and
+addressees, an ask whose answer may continue authorised work (`continues_work` true is
+`continuation_candidates`' with its authority, not ported), an answering reply `presented` can't
+read, a later addressing or failure observation this can't read or that two observations could
+answer, and anything a batch can't read (an ask's state, a decision form, a returned artifact).
+
+Python's own form for the rest: `GET /api/turns?ids=...&fields=addressees,expectations,returned_with`
+answers `{"turns": [{"id", "turn": {"id", <fields>}}], "limit", "fields"}`: `_turn_view` only, no
+versions, filings, inspector or delivery log. The Rust `/api/turns` route forwards it. Quiet reads
+the conversation's form first and that one for whatever it doesn't answer (pending, left out, or
+all of it when forwarded); a server without `fields=` answers whole views, from which the same keys
+are taken. No field needs Python's live state that the overlay doesn't carry.
 
 ## Cost contract
 
