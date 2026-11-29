@@ -502,6 +502,7 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
     ));
     if shared.native_dispatch {
         say("dispatch: native production owner");
+        dispatch::recover_startup(&shared);
     }
     if let Some(gate) = &shared.owner {
         say(&format!(

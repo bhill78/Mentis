@@ -64,6 +64,128 @@ pub(super) async fn answer(
     let bridge = shared.native_bridge.clone();
     let via = shared.native_via.clone();
     let logged = expectation.clone();
+    spawn(
+        writer,
+        expectation,
+        mars,
+        control,
+        drain,
+        grants,
+        root,
+        workspace,
+        bridge,
+        via,
+        Vec::new(),
+        false,
+        logged,
+    );
+    answers::send_json(202, &json!({"accepted": true}).to_string(), false, true)
+}
+
+/// Native boot owns the one bounded recovery pass before it begins serving requests.
+pub(super) fn recover_startup(shared: &std::sync::Arc<Shared>) {
+    let Some(writer) = shared.writer() else {
+        say("native startup recovery could not open the Brain writer");
+        return;
+    };
+    let now = epoch();
+    match crate::mars::permissions::retire_unconsumable(&writer, now) {
+        Ok(retired) if !retired.is_empty() => say(&format!(
+            "native startup retired {} abandoned permission question(s)",
+            retired.len()
+        )),
+        Ok(_) => {}
+        Err(error) => say(&format!(
+            "native startup permission recovery failed: {error}"
+        )),
+    }
+
+    let pass = fresh("opr");
+    if pass.is_empty() {
+        say("native startup delegation recovery could not make a pass identity");
+        return;
+    }
+    let root = shared.mirror.brain().to_path_buf();
+    let mut new_id = |prefix: &str| fresh(prefix);
+    let shared_for_start = shared.clone();
+    let recovery_writer = writer.clone();
+    let mut start = move |prepared: crate::mars::recovery::PreparedRecovery| {
+        let expectation = prepared.start.expectation.clone();
+        let child_of = prepared.claim.dispatch.parent.clone().into_iter().collect();
+        spawn_from_shared(
+            &shared_for_start,
+            recovery_writer.clone(),
+            expectation,
+            child_of,
+            false,
+            format!("recovery {}", prepared.claim.appended.id),
+        );
+        Ok(())
+    };
+    match crate::mars::recovery::run_pass(&writer, &root, now, &pass, &mut new_id, &mut start) {
+        Ok(result) => {
+            if !result.recovered.is_empty()
+                || !result.not_recovered.is_empty()
+                || !result.errors.is_empty()
+            {
+                say(&format!(
+                    "native startup delegation recovery: {} started, {} closed, {} error(s)",
+                    result.recovered.len(),
+                    result.not_recovered.len(),
+                    result.errors.len()
+                ));
+            }
+            for error in result.errors {
+                say(&format!("native startup delegation recovery: {error}"));
+            }
+        }
+        Err(error) => say(&format!(
+            "native startup delegation recovery failed: {error}"
+        )),
+    }
+}
+
+fn spawn_from_shared(
+    shared: &std::sync::Arc<Shared>,
+    writer: mentis_record::write::Writer,
+    expectation: String,
+    child_of: Vec<String>,
+    resumed: bool,
+    logged: String,
+) {
+    spawn(
+        writer,
+        expectation,
+        shared.mars.clone(),
+        shared.native_control.clone(),
+        shared.native_drain.clone(),
+        shared.native_grants.clone(),
+        shared.mirror.brain().to_path_buf(),
+        shared.workspace.clone(),
+        shared.native_bridge.clone(),
+        shared.native_via.clone(),
+        child_of,
+        resumed,
+        logged,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn(
+    writer: mentis_record::write::Writer,
+    expectation: String,
+    mars: std::sync::Arc<crate::mars::Mars>,
+    control: crate::mars::control::Control,
+    drain: crate::mars::drain::Drain,
+    grants: super::native_grants::NativeGrants,
+    root: std::path::PathBuf,
+    workspace: std::path::PathBuf,
+    bridge: String,
+    via: String,
+    child_of: Vec<String>,
+    resumed: bool,
+    logged: String,
+) {
     tokio::spawn(async move {
         let result = perform(
             writer,
@@ -76,13 +198,14 @@ pub(super) async fn answer(
             workspace,
             bridge,
             via,
+            child_of,
+            resumed,
         )
         .await;
         if let Err(error) = result {
             say(&format!("native dispatch {logged} refused: {error}"));
         }
     });
-    answers::send_json(202, &json!({"accepted": true}).to_string(), false, true)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -97,6 +220,8 @@ async fn perform(
     workspace: std::path::PathBuf,
     bridge: String,
     via: String,
+    child_of: Vec<String>,
+    resumed: bool,
 ) -> Result<(), String> {
     let offers = mars.offers().await;
     let prepared = handoff::compose(
@@ -141,7 +266,14 @@ async fn perform(
         },
     )?;
     let outcome = lifecycle
-        .dispatch(&mars, &control, &drain, &[], false, Cancellation::default())
+        .dispatch(
+            &mars,
+            &control,
+            &drain,
+            &child_of,
+            resumed,
+            Cancellation::default(),
+        )
         .await?;
     match outcome {
         production::DispatchOutcome::Performed(outcome) => {
@@ -154,6 +286,18 @@ async fn perform(
         production::DispatchOutcome::Held { .. } => {}
     }
     Ok(())
+}
+
+fn fresh(prefix: &str) -> String {
+    crate::session_grant::uuid4()
+        .map(|uuid| format!("{prefix}-{}", uuid.replace('-', "")))
+        .unwrap_or_default()
+}
+
+fn epoch() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |duration| duration.as_secs_f64())
 }
 
 fn refuse(status: u16, error: &str) -> Written {
