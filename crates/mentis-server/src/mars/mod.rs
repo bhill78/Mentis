@@ -30,8 +30,8 @@
 //! Python opens starts MARS again. No loop, timer or retry is behind that. A remote node redials on
 //! its own side ([`node`]); the server never dials a node.
 
-pub mod coordinator;
 pub mod control;
+pub mod coordinator;
 pub mod drain;
 pub mod durable;
 pub mod evidence;
@@ -39,6 +39,7 @@ pub mod holds;
 pub mod links;
 pub mod node;
 pub mod policy;
+pub mod reply;
 pub mod runs;
 
 use std::collections::{HashMap, VecDeque};
