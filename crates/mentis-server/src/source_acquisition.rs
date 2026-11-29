@@ -63,6 +63,92 @@ impl Plan {
     pub fn made_at(&self) -> f64 {
         self.made_at
     }
+
+    pub fn preview(&self, binding_changed: bool) -> Json {
+        let admit = self
+            .diff
+            .admit
+            .iter()
+            .map(|item| {
+                let observation = &item.observation;
+                serde_json::json!({
+                    "path": observation.get("object").cloned().unwrap_or(Json::Null),
+                    "action": item.action,
+                    "size": observation.get("size").cloned().unwrap_or(Json::Null),
+                    "digest": observation.get("digest").cloned().unwrap_or(Json::Null),
+                    "payload_type": observation.get("payload_type").cloned().unwrap_or(Json::Null)
+                })
+            })
+            .collect::<Vec<_>>();
+        let relations = self
+            .diff
+            .admit
+            .iter()
+            .flat_map(|item| {
+                item.observation
+                    .get("relations")
+                    .and_then(Json::as_array)
+                    .into_iter()
+                    .flatten()
+            })
+            .collect::<Vec<_>>();
+        let mut largest = admit
+            .iter()
+            .map(|item| {
+                serde_json::json!({
+                    "path": item.get("path").cloned().unwrap_or(Json::Null),
+                    "size": item.get("size").cloned().unwrap_or(Json::Null)
+                })
+            })
+            .collect::<Vec<_>>();
+        largest.sort_by_key(|item| std::cmp::Reverse(item["size"].as_u64().unwrap_or(0)));
+        largest.truncate(5);
+        let not_acquired = self
+            .survey
+            .withheld
+            .iter()
+            .map(|(path, reason)| serde_json::json!({"path": path, "reason": reason}))
+            .collect::<Vec<_>>();
+        serde_json::json!({
+            "sensitive_files": self.survey.sensitive_files,
+            "sensitive_decisions": self.survey.sensitive_decisions,
+            "can_confirm": self.survey.can_confirm(),
+            "categories": self.survey.categories.iter().map(|row| {
+                let mut row = row.as_object().cloned().unwrap_or_default();
+                row.remove("admitted");
+                Json::Object(row)
+            }).collect::<Vec<_>>(),
+            "category_decisions": self.survey.category_decisions,
+            "category_note": "category consent is the owner choosing to acquire this kind of material; it is not evidence that the files contain no secrets, and no file was examined for secrets",
+            "not_selected": self.survey.not_selected,
+            "plan": self.id, "within": null,
+            "binding_changed": binding_changed,
+            "admit": admit, "absent": self.diff.absent,
+            "counts": {
+                "new": self.diff.admit.iter().filter(|item| item.action == "new").count(),
+                "changed": self.diff.admit.iter().filter(|item| item.action == "changed").count(),
+                "reappeared": self.diff.admit.iter().filter(|item| item.action == "reappeared").count(),
+                "kept": self.diff.kept.len(),
+                "widened": self.diff.admit.iter().filter(|item| item.action == "widened").count(),
+                "absent": self.diff.absent.len(), "unchanged": self.diff.unchanged.len(),
+                "not_acquired": self.survey.withheld.len(),
+                "refused": self.survey.refused.len(), "unexamined": self.survey.unexamined.len(),
+                "not_examined": self.diff.not_examined.len(),
+                "visible_not_selected": self.survey.visible.len()
+            },
+            "unchanged": self.diff.unchanged.len(), "not_acquired": not_acquired,
+            "refused": self.survey.refused, "unexamined": self.survey.unexamined,
+            "absence_withheld": self.diff.not_examined,
+            "visible_not_selected": self.survey.visible.len(),
+            "links": {
+                "links_to": relations.iter().filter(|row| row.get("rel").and_then(Json::as_str) == Some("links-to")).count(),
+                "embeds": relations.iter().filter(|row| row.get("rel").and_then(Json::as_str) == Some("embeds")).count()
+            },
+            "largest": largest,
+            "bytes_to_retain": admit.iter().filter_map(|row| row["size"].as_u64()).sum::<u64>(),
+            "bytes_new_to_store": self.survey.bytes.values().map(Vec::len).sum::<usize>()
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -550,6 +636,11 @@ mod tests {
                 &prior,
             )
             .unwrap();
+        let preview = plan.preview(false);
+        assert_eq!(preview["plan"], plan.id);
+        assert_eq!(preview["counts"]["new"], 1);
+        assert_eq!(preview["admit"][0]["path"], "note.txt");
+        assert_eq!(preview["can_confirm"], true);
         let mut changed = plan.basis.clone();
         changed.binding = "bnd-2".into();
         assert!(
