@@ -713,8 +713,12 @@ impl Mirror {
                     pace.heard(good, took);
                     // Counted from the send, not the answer, unlike `/private/live`'s: so the
                     // next position goes at most `POSITION_EVERY_MOST` after this one was sent,
-                    // and an answer within about half the lease keeps it.
-                    next = next.max(sent + pace.every());
+                    // and an answer within about half the lease keeps it. Set, not raised: the
+                    // `next` in hand may be a tick's taken while this poll was still out (the
+                    // run loop's `tick + every`), and keeping the later of the two let a poll
+                    // answered just after such a tick go out up to a whole `every` late -- 2 s
+                    // after the last send at 1.5 s, past the 3 s lease with a 1 s answer.
+                    next = sent + pace.every();
                 }
             }
         }
@@ -1231,6 +1235,12 @@ mod tests {
         positions: Arc<std::sync::atomic::AtomicUsize>,
         most_at_once: Arc<std::sync::atomic::AtomicUsize>,
         connections: Arc<std::sync::atomic::AtomicUsize>,
+        /// The most, in ms, by which this fake's own `delay` overran: a measure of how starved
+        /// the host was, independent of the mirror under test.
+        overran_ms: Arc<std::sync::atomic::AtomicUsize>,
+        /// Each position, as (asked, answered) in ms from `started`, for a failure to show.
+        timeline: Arc<std::sync::Mutex<Vec<(u128, u128)>>>,
+        started: Instant,
     }
 
     const PYTHON_BOOT: &str = "0123456789abcdef0123456789abcdef";
@@ -1243,7 +1253,12 @@ mod tests {
         let most_at_once = Arc::new(AtomicUsize::new(0));
         let connections = Arc::new(AtomicUsize::new(0));
         let now = Arc::new(AtomicUsize::new(0));
+        let overran_ms = Arc::new(AtomicUsize::new(0));
         let (counted, most, conns) = (positions.clone(), most_at_once.clone(), connections.clone());
+        let overran = overran_ms.clone();
+        let started = Instant::now();
+        let timeline = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let times = timeline.clone();
         tokio::spawn(async move {
             loop {
                 let Ok((mut stream, _)) = listener.accept().await else {
@@ -1251,6 +1266,8 @@ mod tests {
                 };
                 conns.fetch_add(1, Ordering::SeqCst);
                 let (counted, most, now) = (counted.clone(), most.clone(), now.clone());
+                let overran = overran.clone();
+                let times = times.clone();
                 tokio::spawn(async move {
                     let mut got = Vec::new();
                     let mut chunk = [0; 4096];
@@ -1268,7 +1285,14 @@ mod tests {
                             counted.fetch_add(1, Ordering::SeqCst);
                             let at_once = now.fetch_add(1, Ordering::SeqCst) + 1;
                             most.fetch_max(at_once, Ordering::SeqCst);
+                            let asked = Instant::now();
                             tokio::time::sleep(delay).await;
+                            let over = asked.elapsed().saturating_sub(delay).as_millis() as usize;
+                            overran.fetch_max(over, Ordering::SeqCst);
+                            times.lock().unwrap().push((
+                                (asked - started).as_millis(),
+                                started.elapsed().as_millis(),
+                            ));
                             now.fetch_sub(1, Ordering::SeqCst);
                             format!(
                                 r#"{{"schema":1,"boot_id":"{PYTHON_BOOT}","generation":1,"down":false,"pid":{}}}"#,
@@ -1295,6 +1319,9 @@ mod tests {
             positions,
             most_at_once,
             connections,
+            overran_ms,
+            timeline,
+            started,
         }
     }
 
@@ -1343,6 +1370,12 @@ mod tests {
         assert!(POSITION_EVERY_MOST < LEASE);
     }
 
+    /// A Python answering every position 1 s late (a third of the lease) keeps the lease: answers
+    /// earn credit from their send, and the polls back off to at most `POSITION_EVERY_MOST` (half
+    /// the lease) counted from the send, so each answer lands about 0.5 s before the last one's
+    /// credit runs out. The cadence is checked too, from Python's side: a poll answered just after
+    /// a tick of the run loop once went out a whole `every` late (2 s after the last), which this
+    /// caught only when the race fell that way, as a `lease` forward.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_steadily_slow_python_keeps_the_lease() {
         let python = slow_positions(Duration::from_millis(1000)).await;
@@ -1354,16 +1387,31 @@ mod tests {
         };
         tokio::time::sleep(Duration::from_millis(2500)).await;
         let mut forwarded = Vec::new();
+        let mut late = Duration::ZERO;
         let until = Instant::now() + Duration::from_secs(8);
         while Instant::now() < until {
             if let Serve::Forward(why) = mirror.serve(KEY) {
-                forwarded.push(why);
+                forwarded.push((why, python.started.elapsed().as_millis()));
             }
+            let asked = Instant::now();
             tokio::time::sleep(Duration::from_millis(100)).await;
+            late = late.max(asked.elapsed().saturating_sub(Duration::from_millis(100)));
         }
         running.abort();
         let _ = std::fs::remove_dir_all(&brain);
-        assert!(forwarded.is_empty(), "forwarded: {forwarded:?}");
+        let overran = Duration::from_millis(python.overran_ms.load(Ordering::SeqCst) as u64);
+        let timeline = python.timeline.lock().unwrap().clone();
+        let shown = format!(
+            "positions (asked, answered) ms: {timeline:?}; timers at most {:?} late",
+            late.max(overran)
+        );
+        assert!(forwarded.is_empty(), "forwarded (why, at ms): {forwarded:?}; {shown}");
         assert_eq!(python.most_at_once.load(Ordering::SeqCst), 1);
+        // From the first poll on (the location's own position is the first asked), each poll is
+        // asked within `POSITION_EVERY_MOST` of the one before, with room for the loopback.
+        let most = POSITION_EVERY_MOST.as_millis() + 300;
+        for pair in timeline[1..].windows(2) {
+            assert!(pair[1].0 - pair[0].0 <= most, "a poll more than {most} ms after the last; {shown}");
+        }
     }
 }
