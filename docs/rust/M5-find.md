@@ -13,6 +13,11 @@ the same trigger attaches a Turn or Topic's Conversation when its link is append
 blanks both indexes. All maintenance therefore commits or rolls back with the record write, including
 writes made by a rollback Python release.
 
+Corrective migration `0005-entry-fts-plan` also has `min_reader=2`. It removes the redundant
+`(link_relation, seq)` index added with 0004: Windows SQLite preferred that broad index over the
+existing scoped link indexes for recursive reply trees, turning a Conversation window into repeated
+whole-relation scans. The FTS tables, their content, and both transactional triggers are unchanged.
+
 The record reader declares the migration checksum but still has `LEDGER_LEAST=2`: a pre-migration
 Brain remains readable, and an older reader may open and write the additive schema safely. Rust
 serves `find` only after the current schema is present at the door.

@@ -751,8 +751,31 @@ ENTRY_FTS = Migration(
                "writer's transaction"),
     apply=_entry_fts)
 
+# 0005-entry-fts-plan. 0004 also added `(link_relation, seq)` for its backfill,
+# but the existing `(link_from, link_relation)` index already serves that lookup.
+# On Windows SQLite preferred the broader index for the recursive reply-tree read:
+# every recursion step then scanned every `replies-to` row in the Brain. Removing
+# this derived index changes no row, rule, FTS content or trigger, and older readers
+# continue to append through 0004's transactional maintenance triggers.
+_ENTRY_FTS_PLAN = ("DROP INDEX IF EXISTS idx_entry_link_relation",)
+
+
+def _entry_fts_plan(ctx: "MigrationContext") -> None:
+    for stmt in _ENTRY_FTS_PLAN:
+        ctx.execute(stmt)
+
+
+ENTRY_FTS_PLAN = Migration(
+    id="0005-entry-fts-plan", from_version=4, to_version=5,
+    kind="additive", min_reader=2, statements=_ENTRY_FTS_PLAN,
+    procedure=("remove 0004's redundant link_relation-only index so scoped "
+               "link_to/link_from indexes remain eligible for conversation reads; "
+               "the FTS tables and transactional maintenance triggers are unchanged"),
+    apply=_entry_fts_plan)
+
 #: THE ordered list. One per version, contiguous from 0. There is no other.
-MIGRATIONS: tuple[Migration, ...] = (ADOPT, ERASURE, ACT_INDEX, ENTRY_FTS)
+MIGRATIONS: tuple[Migration, ...] = (
+    ADOPT, ERASURE, ACT_INDEX, ENTRY_FTS, ENTRY_FTS_PLAN)
 
 
 def migrations() -> tuple[Migration, ...]:

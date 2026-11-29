@@ -43,7 +43,9 @@ def test_backfill_and_later_appends_are_in_the_same_index(tmp_path):
     store.append_entry(_entry("ent-000000000001", "before migration"))
     store.close()
 
-    assert M.apply(str(root))["applied"] == ["0004-entry-fts"]
+    assert M.apply(str(root))["applied"] == [
+        "0004-entry-fts", "0005-entry-fts-plan"
+    ]
     assert _matches(root, '"before migration"') == [("ent-000000000001", None)]
 
     # The link follows the Turn, as it does in one writer job. Both triggers
@@ -98,3 +100,47 @@ def test_missing_fts_or_maintenance_trigger_is_not_open(tmp_path):
     st = M.status_of(str(root))
     assert st.state == M.NEEDS_ATTENTION
     assert any("entry_fts_insert" in problem for problem in st.problems)
+
+
+def test_corrective_migration_keeps_fts_and_removes_the_bad_reader_plan(tmp_path):
+    original = tmp_path / "original"
+    M.create_brain(str(original), ms=(M.ADOPT, M.ERASURE, M.ACT_INDEX, M.ENTRY_FTS))
+    store = Store(str(original), access="write", _maintenance=True)
+    store.append_entry(_entry("ent-000000000001", "indexed before correction"))
+    store.close()
+
+    # A migrated Brain copy, rather than a Brain born at the corrected target.
+    copied = tmp_path / "copied"
+    copied.mkdir()
+    src = sqlite3.connect(f"file:{original / 'corpus.db'}?mode=ro", uri=True)
+    dst = sqlite3.connect(copied / "corpus.db")
+    try:
+        src.backup(dst)
+    finally:
+        dst.close()
+        src.close()
+    assert M.apply(str(copied))["applied"] == ["0005-entry-fts-plan"]
+    db = sqlite3.connect(f"file:{copied / 'corpus.db'}?mode=ro", uri=True)
+    try:
+        indexes = {row[0] for row in db.execute(
+            "SELECT name FROM sqlite_master WHERE type='index'")}
+        tables = {row[0] for row in db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        triggers = {row[0] for row in db.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'")}
+    finally:
+        db.close()
+    assert "idx_entry_link_relation" not in indexes
+    assert {"idx_entry_link_to", "idx_entry_link_from"} <= indexes
+    assert {"entry_fts", "entry_fts_trigram"} <= tables
+    assert {"entry_fts_insert", "entry_fts_erasure"} <= triggers
+    assert _matches(copied, '"indexed before correction"') == [
+        ("ent-000000000001", None)
+    ]
+
+    store = Store(str(copied), access="write")
+    store.append_entry(_entry("ent-000000000002", "indexed after correction"))
+    store.close()
+    assert _matches(copied, '"indexed after correction"') == [
+        ("ent-000000000002", None)
+    ]

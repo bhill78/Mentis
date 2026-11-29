@@ -212,6 +212,11 @@ fn window_on(reader: &dyn RecordReader, root: &Path, conversation: &str) {
         );
         let elapsed = started.elapsed();
         let statements = scope.statements() - before;
+        assert!(
+            elapsed < mentis_record::READ_SCOPE_LIMIT,
+            "a migrated Brain's {mode:?} Conversation window took {elapsed:?}, past the {:?} read-scope budget",
+            mentis_record::READ_SCOPE_LIMIT,
+        );
         match got {
             Ok(mut read) => {
                 let row = read.rows.pop().unwrap().0.finish(&window);
@@ -227,10 +232,9 @@ fn window_on(reader: &dyn RecordReader, root: &Path, conversation: &str) {
                 json
             }
             Err(e) => {
-                println!(
-                    "window {mode:?} on {conversation}: forwarded ({e}), {statements} statements, {elapsed:?}"
-                );
-                Value::Null
+                panic!(
+                    "a migrated Brain's {mode:?} Conversation window was not served in Rust: {e} after {statements} statements and {elapsed:?}"
+                )
             }
         }
     };
