@@ -28,7 +28,7 @@ fn package(path: &Path) {
     } else {
         "bin/mentis-server"
     };
-    let mut files = BTreeMap::new();
+    let mut files: BTreeMap<&str, String> = BTreeMap::new();
     files.insert(
         name,
         Sha256::digest(b"server")
