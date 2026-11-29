@@ -430,7 +430,7 @@ fn validate(asked: &Asked, body: &Json) -> Result<(), Invalid> {
         .filter(|value| !value.trim().is_empty() && value.len() <= 160)
         .ok_or_else(|| invalid("operation-required", "op is a nonempty operation key of at most 160 characters"))?;
     let _ = op;
-    let checked = |field: &str, empty: bool| -> Result<(), String> {
+    let checked = |field: &str, empty: bool| -> Result<(), Invalid> {
         let value = object.get(field).and_then(Json::as_str)
             .filter(|value| value.len() <= TEXT_MAX && (empty || !value.trim().is_empty()));
         value.map(|_| ()).ok_or_else(|| invalid("invalid-text",
