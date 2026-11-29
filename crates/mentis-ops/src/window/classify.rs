@@ -450,7 +450,16 @@ fn hidden(
 
 /// `classify(cv, pids, owner_of(cv))`: post -> `{"kind", "why", "to", "to_name"}`, or `None`.
 pub fn classify(scope: &mut dyn ReadScope, pids: &[&str]) -> Result<HashMap<String, Py>, OpError> {
-    Ok(classify_each(scope, pids)?.0)
+    classified(scope, pids, false)
+}
+
+/// [`classify`] of many posts at once, each answered as `classify([pid])` answers it alone: what
+/// `_turn_view`'s `agent_work` asks, one post at a time. Statements as for [`classify`].
+pub fn classify_each(
+    scope: &mut dyn ReadScope,
+    pids: &[&str],
+) -> Result<HashMap<String, Py>, OpError> {
+    classified(scope, pids, true)
 }
 
 /// Whether `pid`'s answer from a walk over many posts is the one `classify([pid])` gives alone.
@@ -485,13 +494,12 @@ fn alike_alone(pid: &str, walk: &Walk) -> bool {
     true
 }
 
-/// [`classify`] of many posts at once, and which of them it can't promise answer as
-/// `classify([pid])` would: what `_turn_view`'s `agent_work` asks, one post at a time. Statements
-/// as for [`classify`].
-pub fn classify_each(
+/// `classify(pids)`, or with `each` every post as `classify([pid])` would answer it.
+fn classified(
     scope: &mut dyn ReadScope,
     pids: &[&str],
-) -> Result<(HashMap<String, Py>, HashSet<String>), OpError> {
+    each: bool,
+) -> Result<HashMap<String, Py>, OpError> {
     let mut wanted: Vec<&str> = Vec::with_capacity(pids.len());
     for pid in pids {
         if !pid.is_empty() && !wanted.contains(pid) {
@@ -499,13 +507,10 @@ pub fn classify_each(
         }
     }
     let unknown = || {
-        (
-            wanted
-                .iter()
-                .map(|pid| ((*pid).to_owned(), Py::None))
-                .collect(),
-            HashSet::new(),
-        )
+        wanted
+            .iter()
+            .map(|pid| ((*pid).to_owned(), Py::None))
+            .collect()
     };
     if wanted.is_empty() {
         return Ok(unknown());
@@ -628,7 +633,17 @@ pub fn classify_each(
     let mut path = Vec::new();
     let shown: Vec<bool> = wanted
         .iter()
-        .map(|n| hidden(n, &mut path, &kinds, &walk, &mut memo))
+        .map(|n| {
+            if !each || alike_alone(n, &walk) {
+                hidden(n, &mut path, &kinds, &walk, &mut memo)
+            } else {
+                // The walk from all of them read everything a walk from `n` alone reads (a node
+                // `k` levels under `n` is at most `k` under the set), so `n`'s own walk is
+                // walked again here, in memory, as `classify([n])` walks it.
+                let alone = levels(&[*n], &replies);
+                hidden(n, &mut Vec::new(), &kinds, &alone, &mut HashMap::new())
+            }
+        })
         .collect();
 
     let mut targets: Vec<Id> = Vec::new();
@@ -691,12 +706,7 @@ pub fn classify_each(
             ]),
         );
     }
-    let unlike = wanted
-        .iter()
-        .filter(|pid| !alike_alone(pid, &walk))
-        .map(|pid| (*pid).to_owned())
-        .collect();
-    Ok((out, unlike))
+    Ok(out)
 }
 
 #[cfg(test)]

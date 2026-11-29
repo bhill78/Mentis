@@ -7,9 +7,11 @@
 //! are a constant and bytes follow what is shown.
 //!
 //! **Python's value for each key, or `pending`.** Each key of a light view is what `_turn_view` and
-//! `_placed` say of that Turn in this Conversation. A Turn this can't be sure of (a part Python
-//! annotates, a line `presented` can't read, an `agent_work` a walk over many posts can't promise for
-//! one) is named in `pending` and left out of `turns`, for the client to read through `/api/turns`.
+//! `_placed` say of that Turn in this Conversation, its parts annotated as `annotate_part` annotates
+//! them (anchors viewed here, artifacts described once the scope has gone: [`Unfinished::finish`]).
+//! A Turn this can't be sure of (a line `presented` can't read, a part that isn't an object, an anchor
+//! or artifact whose reading Python has to say) is named in `pending` and left out of `turns`, for the
+//! client to read through `/api/turns`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -17,8 +19,9 @@ use mentis_record::{Flow, Id, Param, ReadScope};
 use mentis_rules::{Reading, id_list, now_reads_walking_only_what_changed};
 
 use crate::pyjson::{Py, dict, loads};
-use crate::views::{ConversationFields, ConversationFieldsArgs, ViewRow, thread_root};
-use crate::window::{classify, reads};
+use crate::views::{ConversationFields, ConversationFieldsArgs, thread_root};
+use crate::window::objects::{self, Described};
+use crate::window::{Prepared, Window, classify, reads};
 use crate::{Budget, OpError, ReadAnswer, ReadOp, ReadRequest};
 
 /// The most roots a window draws, replies a root's page holds, and Turns `ids` names.
@@ -87,6 +90,8 @@ pub struct ConversationWindowArgs {
     pub size: usize,
     /// 0 ..= [`MOST`].
     pub replies: usize,
+    /// A Topic in force (`topic=`): the window pages by its Turns.
+    pub topic: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -242,12 +247,14 @@ fn scan(
 
 /// What the window shows, before anything is read of it.
 struct Plan {
-    /// Roots shown, ascending, each drawn (with its reply page) or folded (with what folded it).
+    /// Units shown, ascending, each drawn (with its reply page) or folded (with what folded it).
     roots: Vec<(usize, Shown)>,
     /// Replies a thread read shows, and what follows them.
     thread: Option<(usize, Vec<usize>, usize)>,
     /// Turns named by `ids`.
     ids: Vec<usize>,
+    /// What the window pages by (roots, or a Topic's Turns), ascending.
+    units: Vec<usize>,
 }
 
 enum Shown {
@@ -255,20 +262,43 @@ enum Shown {
     Folded(Py),
 }
 
+/// `cv.topic_contributions(topic)`'s ids: what is filed under the Topic now, in this Conversation
+/// or not. Python asks nothing else of the Topic, so neither does this.
+fn filed_under(scope: &mut dyn ReadScope, topic: &str) -> Result<HashSet<String>, OpError> {
+    let filings = reads::links_to(scope, reads::ABOUT_TOPIC, &[topic])?;
+    Ok(reads::in_force(scope, filings)?
+        .into_iter()
+        .map(|link| link.from)
+        .collect())
+}
+
 fn plan(
     scope: &mut dyn ReadScope,
     spine: &Spine,
     args: &ConversationWindowArgs,
+    focus: Option<&HashSet<String>>,
 ) -> Result<Plan, OpError> {
     let n = args.size;
-    let units = &spine.roots;
+    // `_scope_units`: threads unfocused, the Topic's Turns (each a unit, flat) with one in force.
+    let units: Vec<usize> = match focus {
+        None => spine.roots.clone(),
+        Some(wanted) => (0..spine.turns.len())
+            .filter(|i| wanted.contains(&spine.turns[*i].id))
+            .collect(),
+    };
     let mut plan = Plan {
         roots: Vec::new(),
         thread: None,
         ids: Vec::new(),
+        units: Vec::new(),
     };
-    let page =
-        |root: usize| -> Vec<usize> { spine.under(root).into_iter().take(args.replies).collect() };
+    // A focused flow draws the Topic's Turns and nothing under them.
+    let page = |root: usize| -> Vec<usize> {
+        if focus.is_some() {
+            return Vec::new();
+        }
+        spine.under(root).into_iter().take(args.replies).collect()
+    };
     let take = |scanned: Vec<(usize, Py)>, plan: &mut Plan| {
         for (i, fold) in scanned {
             let shown = if matches!(fold, Py::None) {
@@ -279,7 +309,7 @@ fn plan(
             plan.roots.push((i, shown));
         }
     };
-    // Where the roots numbered below `number` end in `units`.
+    // Where the units numbered below `number` end in `units`.
     let below = |number: u64| units.partition_point(|i| (spine.number(*i) as u64) < number);
     let above = |number: u64| units.partition_point(|i| (spine.number(*i) as u64) <= number);
     match &args.mode {
@@ -307,16 +337,27 @@ fn plan(
                     why: "around a Turn this Conversation hasn't".into(),
                 });
             };
-            let root = spine.root_of[target];
+            // Focused, the unit is the Turn, and one outside the Topic is Python's to refuse.
+            let root = match focus {
+                None => spine.root_of[target],
+                Some(_) if units.binary_search(&target).is_ok() => target,
+                Some(_) => {
+                    return Err(OpError::NotOwned {
+                        why: "around a Turn the Topic hasn't".into(),
+                    });
+                }
+            };
             let at = units.partition_point(|i| *i < root);
             let older: Vec<usize> = units[..at].iter().rev().copied().collect();
             let scanned = scan(scope, spine, &older, n / 2)?;
             take(scanned, &mut plan);
-            // The thread asked about is drawn whatever folds, with `n` and its ancestors in it.
+            // The unit asked about is drawn whatever folds; a thread with `n` and its ancestors.
             let mut replies = page(root);
-            for i in spine.ancestry(target) {
-                if i != root && !replies.contains(&i) {
-                    replies.push(i);
+            if focus.is_none() {
+                for i in spine.ancestry(target) {
+                    if i != root && !replies.contains(&i) {
+                        replies.push(i);
+                    }
                 }
             }
             replies.sort_unstable();
@@ -324,6 +365,11 @@ fn plan(
             let newer = &units[at + 1..];
             let scanned = scan(scope, spine, newer, n - n / 2 - 1)?;
             take(scanned, &mut plan);
+        }
+        Mode::Thread { .. } | Mode::Ids(_) if focus.is_some() => {
+            return Err(OpError::NotOwned {
+                why: "a thread or ids read under a Topic".into(),
+            });
         }
         Mode::Thread { root, skip } => {
             let Some(i) = spine
@@ -351,6 +397,7 @@ fn plan(
         }
     }
     plan.roots.sort_by_key(|(i, _)| *i);
+    plan.units = units;
     Ok(plan)
 }
 
@@ -362,7 +409,54 @@ struct Facts {
     topics: HashMap<String, Vec<String>>,
     names: HashMap<String, String>,
     work: HashMap<String, Py>,
-    unlike: HashSet<String>,
+    /// `anchors.annotate_part`'s keys for each anchor ref the shown parts name; `None` where Python
+    /// has to say.
+    anchors: HashMap<String, Option<Vec<(String, Py)>>>,
+    /// What stands behind the refs `_artifacts.annotate_part` describes, read ahead of hashing.
+    described: Described,
+}
+
+/// The current version's parts, if its body is an object with a list of them.
+fn parts_of(reading: &Reading) -> Option<Vec<Py>> {
+    match loads(&reading.body_json)?.get("parts") {
+        Some(Py::List(parts)) => Some(parts.clone()),
+        _ => None,
+    }
+}
+
+/// What `annotate_part` does with this part.
+enum Annotate<'p> {
+    /// Leaves it as it is.
+    AsItIs,
+    /// `anchors.annotate_part`, of this ref (`None`: not text, so refused by name).
+    Anchor(Option<&'p str>),
+    /// `_artifacts.annotate_part`: describes this ref.
+    Artifact(&'p str),
+}
+
+fn annotation(part: &Py) -> Result<Annotate<'_>, &'static str> {
+    if !part.is_dict() {
+        return Err("a part that isn't an object");
+    }
+    let kind = part.get("type").and_then(Py::as_str);
+    if kind == Some("anchor") {
+        return Ok(Annotate::Anchor(
+            part.get("ref")
+                .and_then(Py::as_str)
+                .filter(|r| !r.is_empty()),
+        ));
+    }
+    if kind == Some("text")
+        || !part.get("ref").is_some_and(Py::truthy)
+        || matches!(kind, Some("acquired" | "object"))
+    {
+        return Ok(Annotate::AsItIs);
+    }
+    // `describe` reads nothing of a ref that isn't text: `unknown`, and the part as it is.
+    Ok(match part.get("ref").and_then(Py::as_str) {
+        Some(found) => Annotate::Artifact(found),
+        None => Annotate::AsItIs,
+    })
 }
 
 fn read_shown(
@@ -438,7 +532,34 @@ fn read_shown(
     who.dedup();
     let names = crate::lists::aliases_of(scope, &who)?;
 
-    let (work, unlike) = classify::classify_each(scope, &ids)?;
+    let work = classify::classify_each(scope, &ids)?;
+
+    // What the shown parts name: anchors, viewed now; artifacts, read ahead of their hashing.
+    let mut anchor_refs: Vec<String> = Vec::new();
+    let mut artifact_refs: Vec<String> = Vec::new();
+    for reading in readings.values().filter(|r| !r.python_says) {
+        for part in parts_of(reading).unwrap_or_default() {
+            match annotation(&part) {
+                Ok(Annotate::Anchor(Some(found))) => anchor_refs.push(found.to_owned()),
+                Ok(Annotate::Artifact(found)) => artifact_refs.push(found.to_owned()),
+                _ => {}
+            }
+        }
+    }
+    for refs in [&mut anchor_refs, &mut artifact_refs] {
+        refs.sort();
+        refs.dedup();
+    }
+    let named: Vec<&str> = anchor_refs.iter().map(String::as_str).collect();
+    let anchors = crate::annotations::anchor_views(scope, &named)?
+        .into_iter()
+        .map(|(aid, view)| (aid, view.ok()))
+        .collect();
+    let described = if artifact_refs.is_empty() {
+        Described::default()
+    } else {
+        objects::read_described(scope, &artifact_refs)?
+    };
     Ok(Facts {
         readings,
         written,
@@ -446,48 +567,62 @@ fn read_shown(
         topics,
         names,
         work,
-        unlike,
+        anchors,
+        described,
     })
 }
 
-/// `annotate_part` (and the anchors' own) would leave this part as it is.
-fn part_as_it_is(part: &Py) -> bool {
-    if !part.is_dict() {
-        return false;
-    }
-    match part.get("type").and_then(Py::as_str) {
-        Some("anchor") => false,
-        Some("text") => true,
-        kind => {
-            !part.get("ref").is_some_and(Py::truthy) || matches!(kind, Some("acquired" | "object"))
-        }
-    }
-}
+/// A light view whose artifact parts are still to be described: `(part, ref)` of each.
+type Light = (Py, Vec<(usize, String)>);
 
 impl Facts {
     fn alias(&self, who: Option<&str>) -> Py {
         Py::opt_str(who.map(|id| self.names.get(id).map_or(id, String::as_str)))
     }
 
-    /// `_turn_view`'s light keys and `_placed`'s, or `None` for `pending`.
-    fn light(&self, spine: &Spine, i: usize) -> Option<Py> {
+    /// `_turn_view`'s light keys and `_placed`'s, or why it is `pending`. `in_scope`: the Topic's
+    /// Turns when one is in force (`_placed`'s `in_scope`), the Conversation's otherwise.
+    fn light(
+        &self,
+        spine: &Spine,
+        i: usize,
+        in_scope: Option<&HashSet<String>>,
+    ) -> Result<Light, &'static str> {
         let turn = &spine.turns[i];
         let id = turn.id.as_str();
-        if self.unlike.contains(id) {
-            return None;
-        }
-        let reading = self.readings.get(&Id(id.to_owned()))?;
+        let reading = self.readings.get(&Id(id.to_owned())).ok_or("no reading")?;
         if reading.python_says {
-            return None;
+            return Err("a line `presented` can't read");
         }
-        let body = loads(&reading.body_json)?;
-        let Some(Py::List(parts)) = body.get("parts") else {
-            return None;
-        };
-        if !parts.iter().all(part_as_it_is) {
-            return None;
+        let mut parts = parts_of(reading).ok_or("a body without a list of parts")?;
+        let mut described = Vec::new();
+        for (k, part) in parts.iter_mut().enumerate() {
+            match annotation(part)? {
+                Annotate::AsItIs => {}
+                Annotate::Artifact(found) => described.push((k, found.to_owned())),
+                Annotate::Anchor(found) => {
+                    let keys = match found {
+                        Some(found) => self
+                            .anchors
+                            .get(found)
+                            .cloned()
+                            .flatten()
+                            .ok_or("an anchor Python has to view")?,
+                        None => vec![
+                            ("anchor_view".to_owned(), Py::None),
+                            (
+                                "anchor_error".to_owned(),
+                                Py::str("the record holds no such anchor"),
+                            ),
+                        ],
+                    };
+                    for (key, value) in keys {
+                        part.set(&key, value);
+                    }
+                }
+            }
         }
-        let written_by = self.written.get(id)?;
+        let written_by = self.written.get(id).ok_or("no written_by")?;
         let revision = match &reading.revision {
             None => Py::None,
             Some(r) => dict([
@@ -526,10 +661,10 @@ impl Facts {
                 break;
             }
         }
-        Some(dict([
+        let view = dict([
             ("id", Py::str(id)),
             ("number", Py::int(spine.number(i))),
-            ("parts", Py::List(parts.clone())),
+            ("parts", Py::List(parts)),
             ("author", Py::opt_str(turn.author.as_deref())),
             ("author_alias", self.alias(turn.author.as_deref())),
             ("written_by", Py::opt_str(written_by.as_deref())),
@@ -569,26 +704,90 @@ impl Facts {
             ),
             (
                 "parent_in_scope",
-                parent.map_or(Py::None, |p| Py::Bool(spine.at.contains_key(p))),
+                parent.map_or(Py::None, |p| {
+                    Py::Bool(match in_scope {
+                        Some(wanted) => wanted.contains(p),
+                        None => spine.at.contains_key(p),
+                    })
+                }),
             ),
             ("thread_replies", Py::int(under.len())),
             (
                 "thread_repliers",
                 Py::List(faces.into_iter().map(Py::opt_str).collect()),
             ),
-        ]))
+        ]);
+        Ok((view, described))
+    }
+}
+
+/// The window as read, its artifact parts still to be described: what [`ConversationWindow`]
+/// answers, for [`Unfinished::finish`] once the scope has gone.
+pub struct Unfinished {
+    out: Py,
+    turns: Vec<Light>,
+    pending: Vec<String>,
+    reasons: Vec<(String, &'static str)>,
+    described: Described,
+}
+
+impl Unfinished {
+    /// The answer: each artifact part as `_artifacts.annotate_part` annotates it, its held file
+    /// hashed once per file version (`verify="cached"`). A Turn one of whose parts can't be told
+    /// this way joins `pending`.
+    pub fn finish(self, window: &Window) -> Py {
+        self.finish_explained(window).0
+    }
+
+    /// [`Unfinished::finish`], and why each `pending` Turn is pending (for measuring).
+    pub fn finish_explained(self, window: &Window) -> (Py, Vec<(String, &'static str)>) {
+        let Unfinished {
+            mut out,
+            turns,
+            mut pending,
+            mut reasons,
+            described,
+        } = self;
+        let mut shown = Vec::with_capacity(turns.len());
+        'turns: for (mut view, places) in turns {
+            if !places.is_empty() {
+                let Some(Py::List(mut parts)) = view.get("parts").cloned() else {
+                    unreachable!("a light view has its parts")
+                };
+                for (k, found) in places {
+                    match objects::annotated_artifact(window, &described, &found) {
+                        Ok(None) => {}
+                        Ok(Some(about)) => parts[k].set("artifact", about),
+                        Err(_) => {
+                            let id = view.get("id").and_then(Py::as_str).unwrap_or_default();
+                            pending.push(id.to_owned());
+                            reasons.push((id.to_owned(), "an artifact Python has to describe"));
+                            continue 'turns;
+                        }
+                    }
+                }
+                view.set("parts", Py::List(parts));
+            }
+            shown.push(view);
+        }
+        out.set("turns", Py::List(shown));
+        out.set("pending", Py::List(pending.iter().map(Py::str).collect()));
+        (out, reasons)
     }
 }
 
 impl ReadOp for ConversationWindow {
     type Args = ConversationWindowArgs;
-    type Row = ViewRow;
+    type Row = Prepared<Unfinished>;
     const NAME: &'static str = "conversation-window";
-    /// The fields form's; the spine; a fold scan each side; and the window's shared readings:
-    /// `presented`, who wrote them, their replies, their filings (and whether each is in force),
-    /// their homes and their Topics' homes, aliases, and `classify`.
+    /// The fields form's; a Topic's filings (and whether each is in force); the spine; a fold scan
+    /// each side; and the window's shared readings: `presented`, who wrote them, their replies,
+    /// their filings (and whether each is in force), their homes and their Topics' homes, aliases,
+    /// `classify`, the anchors their parts name and what stands behind their artifacts.
     const BUDGET: Budget = Budget {
         statements: 13
+            + 1
+            + mentis_rules::STATEMENTS
             + 1
             + 2 * SCAN_CHUNKS * classify::STATEMENTS
             + mentis_rules::CHANGED_STATEMENTS
@@ -599,14 +798,16 @@ impl ReadOp for ConversationWindow {
             + 1
             + 1
             + mentis_rules::STATEMENTS
-            + classify::STATEMENTS,
+            + classify::STATEMENTS
+            + crate::annotations::VIEW_STATEMENTS
+            + objects::DESCRIBE_STATEMENTS,
     };
 
     fn read(
         &self,
         scope: &mut dyn ReadScope,
         request: &ReadRequest<Self::Args>,
-    ) -> Result<ReadAnswer<ViewRow>, OpError> {
+    ) -> Result<ReadAnswer<Self::Row>, OpError> {
         let args = &request.args;
         let fields = ConversationFields.read(
             scope,
@@ -628,8 +829,12 @@ impl ReadOp for ConversationWindow {
             .next()
             .expect("the fields form answers one row")
             .0;
+        let focus = match &args.topic {
+            None => None,
+            Some(topic) => Some(filed_under(scope, topic)?),
+        };
         let spine = Spine::read(scope, &args.conversation)?;
-        let plan = plan(scope, &spine, args)?;
+        let plan = plan(scope, &spine, args, focus.as_ref())?;
 
         // What is viewed, in the order `turns` lists it.
         let mut viewed: Vec<usize> = Vec::new();
@@ -652,28 +857,37 @@ impl ReadOp for ConversationWindow {
         viewed.extend(&plan.ids);
         let shown = read_shown(scope, &spine, &viewed, &stubs)?;
 
-        let mut turns = Vec::with_capacity(viewed.len());
-        let mut pending = Vec::new();
-        let mut view = |i: usize, page: Option<(usize, usize)>| match shown.light(&spine, i) {
-            Some(mut v) => {
-                if let Some((shown, more)) = page {
-                    v.set(
-                        "reply_page",
-                        dict([("shown", Py::int(shown)), ("more", Py::int(more))]),
-                    );
+        let mut turns: Vec<Light> = Vec::with_capacity(viewed.len());
+        let mut pending: Vec<String> = Vec::new();
+        let mut reasons: Vec<(String, &'static str)> = Vec::new();
+        let mut view =
+            |i: usize, page: Option<(usize, usize)>| match shown.light(&spine, i, focus.as_ref()) {
+                Ok((mut v, places)) => {
+                    if let Some((shown, more)) = page {
+                        v.set(
+                            "reply_page",
+                            dict([("shown", Py::int(shown)), ("more", Py::int(more))]),
+                        );
+                    }
+                    turns.push((v, places));
                 }
-                turns.push(v);
-            }
-            None => pending.push(Py::str(&spine.turns[i].id)),
-        };
+                Err(why) => {
+                    pending.push(spine.turns[i].id.clone());
+                    reasons.push((spine.turns[i].id.clone(), why));
+                }
+            };
         let mut folded = Vec::new();
         let mut reached: Vec<usize> = Vec::new();
         for (i, kind) in &plan.roots {
             reached.push(*i);
             match kind {
                 Shown::Drawn(page) => {
-                    let all = spine.under(*i).len();
-                    view(*i, Some((page.len(), all - page.len())));
+                    if focus.is_some() {
+                        view(*i, None);
+                    } else {
+                        let all = spine.under(*i).len();
+                        view(*i, Some((page.len(), all - page.len())));
+                    }
                     for r in page {
                         view(*r, None);
                     }
@@ -714,32 +928,53 @@ impl ReadOp for ConversationWindow {
             _ => (None, None),
         };
         let newest = reached.iter().max().map_or(0, |i| spine.number(*i));
+        let (older, newer) = match (&focus, first, last) {
+            // Focused, counted in the Topic's Turns, as Python's batch counts them.
+            (Some(_), Some(first), Some(last)) => {
+                let lo = plan.units.partition_point(|u| *u < first);
+                let hi = plan.units.partition_point(|u| *u <= last);
+                (lo as i64, (plan.units.len() - hi) as i64)
+            }
+            (Some(_), _, _) => (0, 0),
+            (None, _, _) => (
+                first.map_or(0, |i| spine.number(i) - 1),
+                if reached.is_empty() {
+                    0
+                } else {
+                    spine.turns.len() as i64 - newest
+                },
+            ),
+        };
         let mut window = dict([
             ("mode", Py::str(args.mode.name())),
             ("size", Py::int(args.size)),
             ("replies", Py::int(args.replies)),
             ("first", first.as_ref().map_or(Py::None, number)),
             ("last", last.as_ref().map_or(Py::None, number)),
-            ("older", Py::int(first.map_or(0, |i| spine.number(i) - 1))),
-            (
-                "newer",
-                Py::int(if reached.is_empty() {
-                    0
-                } else {
-                    spine.turns.len() as i64 - newest
-                }),
-            ),
+            ("older", Py::int(older)),
+            ("newer", Py::int(newer)),
             ("turns_total", Py::int(spine.turns.len())),
         ]);
         if let Some((_, _, more)) = &plan.thread {
             window.set("more", Py::int(*more));
         }
+        if let Some(topic) = &args.topic {
+            window.set("topic", Py::str(topic));
+            window.set("unit", Py::str("turn"));
+            window.set("units_total", Py::int(plan.units.len()));
+        }
         out.set("window", window);
-        out.set("turns", Py::List(turns));
+        out.set("turns", Py::List(Vec::new()));
         out.set("folded", Py::List(folded));
-        out.set("pending", Py::List(pending));
+        out.set("pending", Py::List(Vec::new()));
         Ok(ReadAnswer {
-            rows: vec![ViewRow(out)],
+            rows: vec![Prepared(Unfinished {
+                out,
+                turns,
+                pending,
+                reasons,
+                described: shown.described,
+            })],
             as_of: scope.position(),
             more: None,
             not_searched: Vec::new(),
@@ -752,7 +987,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_part_annotate_part_leaves_alone_is_shown_here() {
+    fn only_a_part_annotate_part_leaves_alone_is_shown_as_it_is() {
         let part = |text: &str| loads(text).unwrap();
         for kept in [
             r#"{"type": "text", "text": "hi"}"#,
@@ -761,14 +996,20 @@ mod tests {
             r#"{"type": "acquired", "ref": "x"}"#,
             r#"{"type": "object", "ref": "ent-1"}"#,
         ] {
-            assert!(part_as_it_is(&part(kept)), "{kept}");
+            assert!(
+                matches!(annotation(&part(kept)), Ok(Annotate::AsItIs)),
+                "{kept}"
+            );
         }
         for annotated in [
             r#"{"type": "image", "ref": "sha256:ab"}"#,
             r#"{"type": "anchor", "anchor": "x"}"#,
             r#""text""#,
         ] {
-            assert!(!part_as_it_is(&part(annotated)), "{annotated}");
+            assert!(
+                !matches!(annotation(&part(annotated)), Ok(Annotate::AsItIs)),
+                "{annotated}"
+            );
         }
     }
 }

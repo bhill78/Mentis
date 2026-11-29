@@ -195,7 +195,10 @@ fn prepare_inputs(
 }
 
 /// What stands behind these references, read ahead of `describe`. [`DESCRIBE_STATEMENTS`].
-fn read_described(scope: &mut dyn ReadScope, refs: &[String]) -> Result<Described, OpError> {
+pub(crate) fn read_described(
+    scope: &mut dyn ReadScope,
+    refs: &[String],
+) -> Result<Described, OpError> {
     let mut described = Described::default();
     let list = id_list(refs.iter().map(String::as_str));
     let (rows, unreadable) = {
@@ -239,6 +242,21 @@ pub(crate) fn described_without_hashing(
 ) -> Result<Py, OpError> {
     let described = read_described(scope, &[reference.to_owned()])?;
     window.describe(&described, reference, Verify::Exists)
+}
+
+/// `_artifacts.annotate_part(corpus, part)` of a part whose `ref` is this, read ahead: the
+/// `artifact` it adds (`public(describe(corpus, ref, verify="cached"))`), or `None` where it leaves
+/// the part as it is. Hashes a held file once per file version, so never under a scope.
+pub(crate) fn annotated_artifact(
+    window: &Window,
+    described: &Described,
+    reference: &str,
+) -> Result<Option<Py>, OpError> {
+    let about = window.describe(described, reference, Verify::Cached)?;
+    Ok(match about.get("state").and_then(Py::as_str) {
+        Some("unknown" | "not-an-artifact") => None,
+        _ => Some(about),
+    })
 }
 
 /// Those of these whose `describe(verify="cached")` says `held`: a picture worth showing (`_avatar`).

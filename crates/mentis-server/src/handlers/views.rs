@@ -271,7 +271,9 @@ fn conversation_fields(context: &Context, ask: &Ask) -> Reply {
     let Some(raw) = query.first("fields") else {
         // Python reads `fields` first, and answers anything else with its whole read.
         return match window_asked(&query) {
-            Some((mode, size, replies)) => conversation_window(context, rest, mode, size, replies),
+            Some((mode, size, replies, topic)) => {
+                conversation_window(context, rest, mode, size, replies, topic)
+            }
             None => Reply::NotOwned,
         };
     };
@@ -331,11 +333,16 @@ fn count(raw: &str, least: usize, most: usize) -> Option<usize> {
 
 /// `?window=` as `docs/rust/M5-conversation-window.md` reads it. `None` is anything else, which goes
 /// on to Python's batch read; so is a Topic focus (`topic=`), which the window doesn't draw.
-fn window_asked(query: &Query) -> Option<(Mode, usize, usize)> {
+fn window_asked(query: &Query) -> Option<(Mode, usize, usize, Option<String>)> {
     let raw = query.first("window")?;
-    if query.first("topic").is_some() {
-        return None;
-    }
+    // A Topic focus pages the Topic's Turns; a thread or ids read under one goes on to Python.
+    let topic = match query.first("topic") {
+        None => None,
+        Some(topic) if plain_id(topic) && !matches!(raw, "thread" | "ids") => {
+            Some(topic.to_owned())
+        }
+        Some(_) => return None,
+    };
     let replies = match query.first("replies") {
         None => conversation_window::DEFAULT_REPLIES,
         Some(raw) => count(raw, 0, conversation_window::MOST)?,
@@ -354,6 +361,7 @@ fn window_asked(query: &Query) -> Option<(Mode, usize, usize)> {
                 },
                 conversation_window::DEFAULT_SIZE,
                 replies,
+                None,
             ))
         }
         "ids" => {
@@ -369,7 +377,12 @@ fn window_asked(query: &Query) -> Option<(Mode, usize, usize)> {
             if ids.len() > conversation_window::MOST {
                 return None;
             }
-            Some((Mode::Ids(ids), conversation_window::DEFAULT_SIZE, replies))
+            Some((
+                Mode::Ids(ids),
+                conversation_window::DEFAULT_SIZE,
+                replies,
+                None,
+            ))
         }
         size => {
             let size = count(size, 1, conversation_window::MOST)?;
@@ -381,7 +394,7 @@ fn window_asked(query: &Query) -> Option<(Mode, usize, usize)> {
                 (None, None, Some(n)) => Mode::Around(n? as u64),
                 _ => return None,
             };
-            Some((mode, size, replies))
+            Some((mode, size, replies, topic))
         }
     }
 }
@@ -392,15 +405,24 @@ fn conversation_window(
     mode: Mode,
     size: usize,
     replies: usize,
+    topic: Option<String>,
 ) -> Reply {
     let asked = ConversationWindowArgs {
         conversation: conversation.to_owned(),
         mode,
         size,
         replies,
+        topic,
     };
     match read(context, &ConversationWindow, &asked, None) {
-        Ok(mut read) => answer(read.rows.pop().expect("the window answers one row").0),
+        // The scope has gone: what stands behind its artifacts is hashed now, with none held.
+        Ok(mut read) => answer(
+            read.rows
+                .pop()
+                .expect("the window answers one row")
+                .0
+                .finish(&context.window),
+        ),
         // Python's read of a Conversation it hasn't is its own to answer.
         Err(OpError::NotFound { .. }) => Reply::NotOwned,
         Err(error) => failed(error),
@@ -432,12 +454,19 @@ mod tests {
     #[test]
     fn a_window_is_read_only_in_the_forms_the_contract_names() {
         let asked = |q: &str| window_asked(&Query::parse(q).unwrap());
-        assert_eq!(asked("window=20"), Some((Mode::Recent, 20, 20)));
+        assert_eq!(asked("window=20"), Some((Mode::Recent, 20, 20, None)));
         assert_eq!(
             asked("window=5&before=40&replies=0"),
-            Some((Mode::Before(40), 5, 0))
+            Some((Mode::Before(40), 5, 0, None))
         );
-        assert_eq!(asked("window=8&around=7"), Some((Mode::Around(7), 8, 20)));
+        assert_eq!(
+            asked("window=8&around=7"),
+            Some((Mode::Around(7), 8, 20, None))
+        );
+        assert_eq!(
+            asked("window=20&topic=ent-9&before=12"),
+            Some((Mode::Before(12), 20, 20, Some("ent-9".into())))
+        );
         assert_eq!(
             asked("window=thread&root=ent-1&skip=20&replies=10"),
             Some((
@@ -446,12 +475,18 @@ mod tests {
                     skip: 20
                 },
                 20,
-                10
+                10,
+                None
             ))
         );
         assert_eq!(
             asked("window=ids&ids=ent-1,ent-2,ent-1"),
-            Some((Mode::Ids(vec!["ent-1".into(), "ent-2".into()]), 20, 20))
+            Some((
+                Mode::Ids(vec!["ent-1".into(), "ent-2".into()]),
+                20,
+                20,
+                None
+            ))
         );
         for python in [
             "batch=30",
@@ -460,7 +495,9 @@ mod tests {
             "window=%C2%B2",
             "window=20&before=3&after=4",
             "window=20&replies=65",
-            "window=20&topic=ent-9",
+            "window=20&topic=a/b",
+            "window=thread&root=ent-1&topic=ent-9",
+            "window=ids&ids=ent-1&topic=ent-9",
             "window=20&before=x",
             "window=thread",
             "window=ids&ids=a/b",

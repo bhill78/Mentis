@@ -153,10 +153,11 @@ fn largest_conversation(root: &Path) -> String {
 }
 
 /// Every form of the window, on one Conversation: statements, bytes and time, printed.
-fn window_on(reader: &dyn RecordReader, conversation: &str) {
+fn window_on(reader: &dyn RecordReader, root: &Path, conversation: &str) {
     use mentis_ops::ReadOp;
     use mentis_ops::conversation_window::{ConversationWindow, ConversationWindowArgs, Mode};
-    let ask = |mode: Mode, size: usize| {
+    let window = mentis_ops::window::Window::new(root, root);
+    let ask_in = |mode: Mode, size: usize, topic: Option<String>| {
         let mut scope = reader.read_scope(ReadClass::Foreground).unwrap();
         let before = scope.statements();
         let started = std::time::Instant::now();
@@ -168,6 +169,7 @@ fn window_on(reader: &dyn RecordReader, conversation: &str) {
                     mode: mode.clone(),
                     size,
                     replies: 20,
+                    topic,
                 },
                 cursor: None,
                 limit: None,
@@ -177,8 +179,8 @@ fn window_on(reader: &dyn RecordReader, conversation: &str) {
         let elapsed = started.elapsed();
         let statements = scope.statements() - before;
         match got {
-            Ok(read) => {
-                let row = &read.rows[0].0;
+            Ok(mut read) => {
+                let row = read.rows.pop().unwrap().0.finish(&window);
                 let json: Value = serde_json::from_str(&row.dumps()).unwrap();
                 println!(
                     "window {mode:?} on {conversation} ({} Turns): {statements} statements, {} bytes, {} viewed, {} folded, {} pending, {elapsed:?}",
@@ -196,7 +198,20 @@ fn window_on(reader: &dyn RecordReader, conversation: &str) {
             }
         }
     };
+    let ask = |mode: Mode, size: usize| ask_in(mode, size, None);
     let recent = ask(Mode::Recent, 30);
+    // A Topic in force: its Turns, paged the same ways.
+    if let Some(topic) = recent["topics"]
+        .as_array()
+        .and_then(|t| t.iter().max_by_key(|t| t["turns"].as_u64()))
+        .and_then(|t| t["id"].as_str())
+    {
+        let focused = ask_in(Mode::Recent, 30, Some(topic.to_owned()));
+        if let Some(first) = focused["window"]["first"].as_u64() {
+            ask_in(Mode::Before(first), 30, Some(topic.to_owned()));
+            ask_in(Mode::Around(first), 6, Some(topic.to_owned()));
+        }
+    }
     let first = recent["window"]["first"].as_u64().unwrap_or(1);
     ask(Mode::Before(first), 30);
     ask(Mode::After(1), 30);
@@ -307,7 +322,7 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     // M5's Conversation window, each of its forms, on the copy's largest Conversation: its
     // statements are in the trace, and what it costs there is printed for the record.
     let largest = largest_conversation(&root);
-    window_on(&reader, &largest);
+    window_on(&reader, &root, &largest);
 
     let mut statements = BTreeMap::<String, u32>::new();
     for file in std::fs::read_dir(&trace).unwrap() {

@@ -677,3 +677,86 @@ impl ReadOp for Anchors {
         })
     }
 }
+
+/// The keys `anchors.annotate_part` adds to an anchor part, or `Err` where Python has to say.
+pub(crate) type AnchorKeys = Result<Vec<(String, Py)>, OpError>;
+
+/// The most statements [`anchor_views`] runs: the anchors, where they sit, those Turns' homes, the
+/// Turns and versions they name, and how those read now.
+pub(crate) const VIEW_STATEMENTS: u32 = 4 + mentis_rules::STATEMENTS;
+
+/// `anchors.annotate_part`'s `anchor_view` (or its refusal) for each of these anchor refs, read
+/// together: `Ok` the keys it adds to the part, `Err` where Python has to say. At most
+/// [`VIEW_STATEMENTS`].
+pub(crate) fn anchor_views(
+    scope: &mut dyn ReadScope,
+    aids: &[&str],
+) -> Result<HashMap<String, AnchorKeys>, OpError> {
+    let mut out = HashMap::with_capacity(aids.len());
+    if aids.is_empty() {
+        return Ok(out);
+    }
+    let mut held = entries(scope, aids)?;
+    let roots = reads::first_to(&reads::links_from(scope, ANCHORS_IN, aids)?);
+    let root_ids: Vec<&str> = roots.values().map(String::as_str).collect();
+    let homes = reads::homes_of(scope, &root_ids)?;
+    let mut more: Vec<String> = root_ids.iter().map(|id| (*id).to_owned()).collect();
+    more.extend(
+        aids.iter()
+            .filter_map(|aid| held.get(*aid))
+            .filter_map(|a| a.body.get("selector"))
+            .filter_map(|s| s.get("version"))
+            .filter_map(Py::as_str)
+            .map(str::to_owned),
+    );
+    more.retain(|id| !held.contains_key(id));
+    more.sort();
+    more.dedup();
+    let more_refs: Vec<&str> = more.iter().map(String::as_str).collect();
+    held.extend(entries(scope, &more_refs)?);
+    let mut wanted: Vec<Id> = held
+        .iter()
+        .filter(|(_, e)| e.family == "entry" && !e.is_link)
+        .map(|(id, _)| Id(id.clone()))
+        .collect();
+    wanted.sort();
+    let now = mentis_rules::now_reads(scope, &wanted)?;
+    let read = Read {
+        roots,
+        homes,
+        entries: held,
+        now,
+        reactions: HashMap::new(),
+        replies: HashMap::new(),
+        dives: HashMap::new(),
+        changes: HashMap::new(),
+        superseding: Vec::new(),
+        aliases: HashMap::new(),
+    };
+    for aid in aids {
+        // `_one(corpus, aid, ANCHOR, "anchor")`'s refusals, in its words.
+        let refused = |error: String| {
+            Ok(vec![
+                ("anchor_view".to_owned(), Py::None),
+                ("anchor_error".to_owned(), Py::Str(error)),
+            ])
+        };
+        let found = match read.entries.get(*aid) {
+            None => refused("the record holds no such anchor".to_owned()),
+            Some(e) if e.family != "entry" || e.is_link => {
+                refused("the record holds no such anchor".to_owned())
+            }
+            Some(e) => match e.kind.as_deref() {
+                Some("anchor") => view(&read, aid).map(|v| vec![("anchor_view".to_owned(), v)]),
+                Some(kind) if !kind.is_empty() => {
+                    let vowel = kind.chars().next().is_some_and(|c| "aeiou".contains(c));
+                    let n = if vowel { "n" } else { "" };
+                    refused(format!("{aid} is not a{n} {kind}"))
+                }
+                _ => Err(not_owned("a kind Python raises on")),
+            },
+        };
+        out.insert((*aid).to_owned(), found);
+    }
+    Ok(out)
+}
