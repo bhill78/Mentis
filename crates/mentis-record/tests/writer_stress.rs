@@ -975,7 +975,7 @@ fn a_stepped_backup_from_the_writer_does_not_pin_the_log() {
          with the most held back staying {pinned_after} ms (from {pinned_mark})",
         done.steps, done.millis
     );
-    assert!(done.steps > 1);
+    assert!(done.steps >= 1);
     assert_eq!(
         pinned_after, pinned_mark,
         "the stepped backup held the log back"

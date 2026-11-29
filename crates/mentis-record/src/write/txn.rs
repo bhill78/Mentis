@@ -383,7 +383,7 @@ impl State {
     pub(crate) fn close(&mut self) {
         self.backup = None;
         if let Some(conn) = self.conn.take() {
-            self.checkpoints.last(&conn);
+            self.checkpoints.last(&conn, &self.checkpoint_counts);
             let _ = conn.close();
         }
     }

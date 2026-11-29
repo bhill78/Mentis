@@ -411,7 +411,15 @@ impl Checkpointer {
 
     /// The writer is closing: the checkpoint thread stops, the hook goes, and the writer
     /// connection runs the final TRUNCATE.
-    pub(crate) fn last(&mut self, writer: &Connection) {
+    pub(crate) fn last(&mut self, writer: &Connection, counts: &CheckpointCounts) {
+        if self.thread.is_some() {
+            eprintln!(
+                "mentis-writer: closing; the longest a reader's snapshot held the write-ahead log                  back was {} ms; {} checkpoints, the longest {} ms",
+                counts.pinned_ms_max.load(Ordering::Relaxed),
+                counts.passive.load(Ordering::Relaxed),
+                counts.micros_max.load(Ordering::Relaxed) / 1000
+            );
+        }
         if let Some(thread) = self.thread.take() {
             if let Ok(mut s) = self.shared.signal.lock() {
                 s.stop = true;
