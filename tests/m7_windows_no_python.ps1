@@ -65,6 +65,11 @@ try {
     }
     Remove-Item -LiteralPath $resolvedBrain -Recurse -Force
     Copy-Item -LiteralPath $BrainCopy -Destination $resolvedBrain -Recurse
+    # The retained fixture is protected read-only. Only the disposable copy is made writable;
+    # migration and the Record-only write must never touch or loosen the source Brain.
+    Get-ChildItem -LiteralPath $resolvedBrain -File -Recurse | ForEach-Object {
+        $_.IsReadOnly = $false
+    }
     Invoke-Mentis -Arguments @('brain','migrate','--config',$config)
     $env:MENTIS_M7_PASSPHRASE = 'windows acceptance owner'
     Invoke-Mentis -Arguments @('owner','set','--config',$config,'--passphrase-env','MENTIS_M7_PASSPHRASE')
