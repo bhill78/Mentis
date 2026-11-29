@@ -15,13 +15,46 @@ use crate::mars::handoff;
 use crate::mars::production::{self, PromptAdmission, PromptRequest};
 
 pub const PATH: &str = "/private/dispatch";
+pub const DRAIN_PATH: &str = "/api/server/drain";
 const BODY_MOST: u64 = 16 * 1024;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(20);
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
 const PERMISSION_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
 
+#[derive(Clone)]
+struct ReleaseLaunch {
+    mars: std::sync::Arc<crate::mars::Mars>,
+    control: crate::mars::control::Control,
+    drain: crate::mars::drain::Drain,
+    grants: super::native_grants::NativeGrants,
+    selection: crate::mars::selection::History,
+    root: std::path::PathBuf,
+    workspace: std::path::PathBuf,
+    bridge: String,
+    via: String,
+    process: String,
+}
+
+impl ReleaseLaunch {
+    fn from_shared(shared: &Shared) -> Self {
+        Self {
+            mars: shared.mars.clone(),
+            control: shared.native_control.clone(),
+            drain: shared.native_drain.clone(),
+            grants: shared.native_grants.clone(),
+            selection: shared.native_selection.clone(),
+            root: shared.mirror.brain().to_path_buf(),
+            workspace: shared.workspace.clone(),
+            bridge: shared.native_bridge.clone(),
+            via: shared.native_via.clone(),
+            process: shared.native_process.clone(),
+        }
+    }
+}
+
 pub(super) fn control_path(path: &str) -> bool {
-    (path.starts_with("/api/work/") && path.ends_with("/stop"))
+    path == DRAIN_PATH
+        || (path.starts_with("/api/work/") && path.ends_with("/stop"))
         || (path.starts_with("/api/runs/") && path.ends_with("/stop"))
 }
 
@@ -72,6 +105,9 @@ pub(super) async fn answer_control(
     let Some(writer) = shared.writer() else {
         return refuse(503, "the native stop owner could not open the Brain writer");
     };
+    if path == DRAIN_PATH {
+        return answer_drain(&body, writer, shared).await;
+    }
     if let Some(named) = head.get("X-Mentis-Brain") {
         match brain_key(&writer, shared.mirror.brain()) {
             Ok(expected) if named == expected => {}
@@ -171,6 +207,232 @@ pub(super) async fn answer_control(
     }
 }
 
+async fn answer_drain(
+    body: &Value,
+    writer: mentis_record::write::Writer,
+    shared: &Shared,
+) -> Written {
+    let Some(fields) = body.as_object() else {
+        return refuse(400, "a native drain body is a JSON object");
+    };
+    let Some(on) = fields.get("on").and_then(Value::as_bool) else {
+        return refuse(
+            400,
+            "say {\"on\": true, \"reason\": \"...\"} to drain, or {\"on\": false} to take work again",
+        );
+    };
+    let reason = fields.get("reason").and_then(Value::as_str).unwrap_or("");
+    if on && reason.trim().is_empty() {
+        return refuse(400, "say why the server is draining (`reason`)");
+    }
+    let seconds = match fields.get("seconds") {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(number)) => match number.as_f64() {
+            Some(seconds) if seconds.is_finite() && seconds > 0.0 => {
+                Some(Duration::from_secs_f64(seconds))
+            }
+            _ => {
+                return refuse(
+                    400,
+                    "`seconds` is a positive number, at most 120 (600 with `stopping`)",
+                );
+            }
+        },
+        _ => {
+            return refuse(
+                400,
+                "`seconds` is a positive number, at most 120 (600 with `stopping`)",
+            );
+        }
+    };
+    let stopping = match fields.get("stopping") {
+        None => false,
+        Some(Value::Bool(value)) => *value,
+        _ => {
+            return refuse(
+                400,
+                "`stopping` is true or false, and only with `\"on\": true`",
+            );
+        }
+    };
+    if stopping && !on {
+        return refuse(
+            400,
+            "`stopping` is true or false, and only with `\"on\": true`",
+        );
+    }
+    let named = match fields.get("drain") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
+        _ => return refuse(400, "`drain` is the id a drain's own answer gave"),
+    };
+    let force = match fields.get("force") {
+        None => false,
+        Some(Value::Bool(value)) => *value,
+        _ => {
+            return refuse(
+                400,
+                "`force` is true or false, and only with `\"on\": false`",
+            );
+        }
+    };
+    if force && on {
+        return refuse(
+            400,
+            "`force` is true or false, and only with `\"on\": false`",
+        );
+    }
+    let reply = shared.native_drain.request(crate::mars::drain::Request {
+        on,
+        by: "the owner".into(),
+        reason: reason.trim().into(),
+        seconds,
+        stopping,
+        drain: named,
+        force,
+    });
+    let mut released = None;
+    if reply.expired.is_some() || reply.cleared.is_some() {
+        match release_held(
+            shared,
+            writer,
+            if reply.cleared.is_some() {
+                "was cleared"
+            } else {
+                "passed its bound"
+            },
+        )
+        .await
+        {
+            Ok(result) => {
+                released = Some(json!({
+                    "started": result.released.len(),
+                    "not_started": result.not_released.len(),
+                }));
+                for error in result.errors {
+                    say(&format!("native held-dispatch release: {error}"));
+                }
+            }
+            Err(error) => say(&format!("native held-dispatch release failed: {error}")),
+        }
+    }
+    let mut answer = Map::new();
+    answer.insert("ok".into(), Value::Bool(reply.ok));
+    answer.insert(
+        "draining".into(),
+        reply
+            .state
+            .draining
+            .as_ref()
+            .map(public_drain)
+            .unwrap_or(Value::Null),
+    );
+    answer.insert("held".into(), json!(reply.state.admitted));
+    answer.insert("at".into(), json!(epoch()));
+    answer.insert("bound_s".into(), json!(crate::mars::drain::BOUND.as_secs()));
+    answer.insert(
+        "stopping_bound_s".into(),
+        json!(crate::mars::drain::STOPPING_BOUND.as_secs()),
+    );
+    if let Some(drain) = reply.drain {
+        answer.insert("drain".into(), Value::String(drain));
+    }
+    if let Some(refused) = reply.refused {
+        answer.insert("refused".into(), Value::String(refused));
+    }
+    if !on {
+        answer.insert("cleared".into(), Value::Bool(reply.cleared.is_some()));
+        answer.insert(
+            "was".into(),
+            reply
+                .cleared
+                .as_ref()
+                .map(public_drain)
+                .unwrap_or(Value::Null),
+        );
+        answer.insert(
+            "released".into(),
+            released.unwrap_or_else(|| json!({"started": 0, "not_started": 0})),
+        );
+    }
+    answers::send_json(200, &Value::Object(answer).to_string(), false, true)
+}
+
+pub(super) fn public_drain(drain: &crate::mars::drain::DrainSnapshot) -> Value {
+    json!({
+        "since": drain.since,
+        "by": drain.by,
+        "reason": drain.reason,
+        "phase": match drain.phase {
+            crate::mars::drain::Phase::Draining => "draining",
+            crate::mars::drain::Phase::Stopping => "stopping",
+        },
+        "expires_at": drain.expires_at,
+        "lasts_s": drain.lasts.as_secs_f64(),
+        "extended": drain.extended,
+        "refused": drain.held_starts,
+        "refused_starts": [],
+        "holds": true,
+        "children_admitted": drain.children_admitted,
+    })
+}
+
+pub(super) async fn release_held(
+    shared: &Shared,
+    writer: mentis_record::write::Writer,
+    why: &'static str,
+) -> Result<crate::mars::holds::ReleasePass, String> {
+    release_held_with(writer, ReleaseLaunch::from_shared(shared), why).await
+}
+
+async fn release_held_with(
+    writer: mentis_record::write::Writer,
+    launch: ReleaseLaunch,
+    why: &'static str,
+) -> Result<crate::mars::holds::ReleasePass, String> {
+    let root = launch.root.clone();
+    let process = launch.process.clone();
+    let release_writer = writer.clone();
+    let pass = fresh("opr");
+    let (result, claims) = tokio::task::spawn_blocking(move || {
+        let mut claims = Vec::new();
+        let mut new_id = |prefix: &str| fresh(prefix);
+        let result = crate::mars::holds::run_pass(
+            &release_writer,
+            &root,
+            epoch(),
+            &pass,
+            &process,
+            why,
+            &mut new_id,
+            &mut |claim| {
+                claims.push(claim);
+                Ok(())
+            },
+        )?;
+        Ok::<_, String>((result, claims))
+    })
+    .await
+    .map_err(|error| format!("held-dispatch release task failed: {error}"))??;
+    for claimed in claims {
+        let resumed_from = claimed
+            .dispatch
+            .get("resumed_from")
+            .and_then(mentis_record::pyjson::Py::as_str)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
+        spawn(
+            writer.clone(),
+            claimed.expectation,
+            launch.clone(),
+            Vec::new(),
+            resumed_from,
+            format!("release {}", claimed.appended.id),
+        );
+    }
+    Ok(result)
+}
+
 pub(super) async fn answer(
     client: &mut TcpStream,
     head: &Head,
@@ -210,28 +472,11 @@ pub(super) async fn answer(
         return refuse(503, "the native dispatcher could not open the Brain writer");
     };
 
-    let mars = shared.mars.clone();
-    let control = shared.native_control.clone();
-    let drain = shared.native_drain.clone();
-    let grants = shared.native_grants.clone();
-    let selection = shared.native_selection.clone();
-    let root = shared.mirror.brain().to_path_buf();
-    let workspace = shared.workspace.clone();
-    let bridge = shared.native_bridge.clone();
-    let via = shared.native_via.clone();
     let logged = expectation.clone();
     spawn(
         writer,
         expectation,
-        mars,
-        control,
-        drain,
-        grants,
-        selection,
-        root,
-        workspace,
-        bridge,
-        via,
+        ReleaseLaunch::from_shared(shared),
         Vec::new(),
         resumed_from,
         logged,
@@ -366,15 +611,7 @@ fn spawn_from_shared(
     spawn(
         writer,
         expectation,
-        shared.mars.clone(),
-        shared.native_control.clone(),
-        shared.native_drain.clone(),
-        shared.native_grants.clone(),
-        shared.native_selection.clone(),
-        shared.mirror.brain().to_path_buf(),
-        shared.workspace.clone(),
-        shared.native_bridge.clone(),
-        shared.native_via.clone(),
+        ReleaseLaunch::from_shared(shared),
         child_of,
         resumed_from,
         logged,
@@ -385,36 +622,13 @@ fn spawn_from_shared(
 fn spawn(
     writer: mentis_record::write::Writer,
     expectation: String,
-    mars: std::sync::Arc<crate::mars::Mars>,
-    control: crate::mars::control::Control,
-    drain: crate::mars::drain::Drain,
-    grants: super::native_grants::NativeGrants,
-    selection: crate::mars::selection::History,
-    root: std::path::PathBuf,
-    workspace: std::path::PathBuf,
-    bridge: String,
-    via: String,
+    launch: ReleaseLaunch,
     child_of: Vec<String>,
     resumed_from: Option<String>,
     logged: String,
 ) {
     tokio::spawn(async move {
-        let result = perform(
-            writer,
-            expectation,
-            mars,
-            control,
-            drain,
-            grants,
-            selection,
-            root,
-            workspace,
-            bridge,
-            via,
-            child_of,
-            resumed_from,
-        )
-        .await;
+        let result = perform(writer, expectation, launch, child_of, resumed_from).await;
         if let Err(error) = result {
             say(&format!("native dispatch {logged} refused: {error}"));
         }
@@ -425,18 +639,25 @@ fn spawn(
 async fn perform(
     writer: mentis_record::write::Writer,
     expectation: String,
-    mars: std::sync::Arc<crate::mars::Mars>,
-    control: crate::mars::control::Control,
-    drain: crate::mars::drain::Drain,
-    grants: super::native_grants::NativeGrants,
-    selection: crate::mars::selection::History,
-    root: std::path::PathBuf,
-    workspace: std::path::PathBuf,
-    bridge: String,
-    via: String,
+    launch: ReleaseLaunch,
     child_of: Vec<String>,
     resumed_from: Option<String>,
 ) -> Result<(), String> {
+    if launch.drain.read().1.is_some() {
+        release_held_with(writer.clone(), launch.clone(), "passed its bound").await?;
+    }
+    let ReleaseLaunch {
+        mars,
+        control,
+        drain,
+        grants,
+        selection,
+        root,
+        workspace,
+        bridge,
+        via,
+        process,
+    } = launch;
     let resumed = resumed_from.is_some();
     let offers = mars.offers().await;
     let prepared = handoff::compose(
@@ -470,7 +691,7 @@ async fn perform(
         PromptAdmission::Ordinary
     };
     let lifecycle = dispatch.lifecycle(
-        writer,
+        writer.clone(),
         mars.runs().clone(),
         &root,
         PERMISSION_WAIT,
@@ -492,15 +713,35 @@ async fn perform(
             Cancellation::default(),
         )
         .await?;
-    match outcome {
-        production::DispatchOutcome::Performed(outcome) => {
+    let expired = match outcome {
+        production::DispatchOutcome::Performed { outcome, expired } => {
             if let Some(error) = outcome.record_error {
                 return Err(format!(
                     "the run ended but its evidence did not commit: {error}"
                 ));
             }
+            expired
         }
-        production::DispatchOutcome::Held { .. } => {}
+        production::DispatchOutcome::Held { expired, .. } => expired,
+    };
+    if expired.is_some() {
+        release_held_with(
+            writer,
+            ReleaseLaunch {
+                mars,
+                control,
+                drain,
+                grants,
+                selection,
+                root,
+                workspace,
+                bridge,
+                via,
+                process,
+            },
+            "passed its bound",
+        )
+        .await?;
     }
     Ok(())
 }

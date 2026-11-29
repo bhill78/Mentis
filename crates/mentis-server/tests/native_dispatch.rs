@@ -96,8 +96,32 @@ async fn post(address: std::net::SocketAddr, path: &str, brain: &str, body: &str
     response
 }
 
+async fn get(address: std::net::SocketAddr, path: &str) -> Vec<u8> {
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    stream
+        .write_all(
+            format!(
+                "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Mentis-Client: 1\r\nConnection: close\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await.unwrap();
+    response
+}
+
+fn response_json(response: &[u8]) -> Value {
+    let split = response
+        .windows(4)
+        .position(|bytes| bytes == b"\r\n\r\n")
+        .unwrap();
+    serde_json::from_slice(&response[split + 4..]).unwrap()
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn launch_selected_native_dispatch_completes_through_local_mars() {
+async fn launch_selected_native_dispatch_drains_releases_and_completes_through_local_mars() {
     let (root, seeded) = seed_brain();
     let request = seeded["request"].as_str().unwrap().to_owned();
     let dist = root.join("dist");
@@ -140,6 +164,21 @@ async fn launch_selected_native_dispatch_completes_through_local_mars() {
     let address = running.address;
     let serving = tokio::spawn(running.serve());
 
+    let drained = post(
+        address,
+        "/api/server/drain",
+        seeded["brain"].as_str().unwrap(),
+        r#"{"on":true,"reason":"native route verification"}"#,
+    )
+    .await;
+    assert!(String::from_utf8_lossy(&drained).starts_with("HTTP/1.1 200"));
+    let drained = response_json(&drained);
+    let drain = drained["drain"].as_str().unwrap().to_owned();
+    assert_eq!(drained["draining"]["phase"], "draining");
+    let working = get(address, "/api/working").await;
+    assert!(String::from_utf8_lossy(&working).starts_with("HTTP/1.1 200"));
+    assert_eq!(response_json(&working)["draining"]["phase"], "draining");
+
     let body = serde_json::json!({"expectation": request}).to_string();
     let mut stream = TcpStream::connect(address).await.unwrap();
     stream
@@ -157,6 +196,28 @@ async fn launch_selected_native_dispatch_completes_through_local_mars() {
     let mut response = Vec::new();
     stream.read_to_end(&mut response).await.unwrap();
     assert!(String::from_utf8_lossy(&response).starts_with("HTTP/1.1 202"));
+
+    let held_deadline = Instant::now() + Duration::from_secs(10);
+    while act_count(reader.as_ref(), "dispatch-held") == 0 {
+        assert!(
+            Instant::now() < held_deadline,
+            "the native drain did not durably hold the start"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(completed(reader.as_ref(), &request).is_none());
+    let cleared = post(
+        address,
+        "/api/server/drain",
+        seeded["brain"].as_str().unwrap(),
+        &serde_json::json!({"on": false, "drain": drain}).to_string(),
+    )
+    .await;
+    assert!(String::from_utf8_lossy(&cleared).starts_with("HTTP/1.1 200"));
+    let cleared = response_json(&cleared);
+    assert_eq!(cleared["cleared"], true);
+    assert_eq!(cleared["released"]["started"], 1);
+    assert_eq!(act_count(reader.as_ref(), "dispatch-released"), 1);
 
     let deadline = Instant::now() + Duration::from_secs(15);
     let answer = loop {

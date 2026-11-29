@@ -108,7 +108,10 @@ pub struct PreparedLifecycle {
 }
 
 pub enum DispatchOutcome {
-    Performed(super::coordinator::CoordinatedOutcome),
+    Performed {
+        outcome: super::coordinator::CoordinatedOutcome,
+        expired: Option<super::drain::DrainSnapshot>,
+    },
     Held {
         hold: mentis_record::write::Appended,
         expired: Option<super::drain::DrainSnapshot>,
@@ -131,9 +134,13 @@ impl PreparedLifecycle {
     ) -> Result<DispatchOutcome, String> {
         let expectation = self.start.record.caused_by.clone();
         match drain.admit(expectation, child_of, resumed) {
-            super::drain::Admission::Accepted(admission) => Ok(DispatchOutcome::Performed(
-                self.perform(mars, control, admission, cancellation).await,
-            )),
+            super::drain::Admission::Accepted(admission) => {
+                let expired = admission.expired.clone();
+                Ok(DispatchOutcome::Performed {
+                    outcome: self.perform(mars, control, admission, cancellation).await,
+                    expired,
+                })
+            }
             super::drain::Admission::Held { drain, expired } => {
                 let record = hold_record(&self.start.record, &drain)?;
                 let DurableStart {

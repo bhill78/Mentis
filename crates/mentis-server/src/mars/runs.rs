@@ -569,6 +569,9 @@ struct Inner {
     /// losing the relay client cannot erase native state.
     native_runs: Vec<DispatchRun>,
     native_active: Vec<(String, ActiveExecution)>,
+    /// The front-owned drain once native dispatch is selected. It takes precedence over the
+    /// interim Python snapshot and is present from boot, including when no drain stands.
+    native_drain: Option<(Stored, u64)>,
     sessions: HashMap<Key, Session>,
     /// Instances with a session asked for or open: what `MarsExecution.running` answers.
     running: HashMap<String, u32>,
@@ -731,6 +734,13 @@ impl Runs {
         inner.prune();
         inner.version += 1;
         Ok(())
+    }
+
+    /// Publish the front-owned native drain state directly, without the M1 `_mentis/live` seam.
+    pub fn native_drain(&self, draining: Option<&serde_json::Value>, held: u64) {
+        let mut inner = self.lock();
+        inner.native_drain = Some((draining.map_or_else(Stored::null, Stored::of), held));
+        inner.version += 1;
     }
 
     /// Publish a Rust-started run after its durable `execution-started` act commits. The session
@@ -1060,8 +1070,15 @@ impl Runs {
     /// it could not read them: a reader then forwards rather than say "not draining".
     pub fn drain(&self) -> Option<(Stored, u64)> {
         let inner = self.lock();
+        if let Some(native) = &inner.native_drain {
+            return Some(native.clone());
+        }
         let (_, dispatch) = inner.dispatch.as_ref()?;
         Some((dispatch.draining.clone()?, dispatch.dispatches_held?))
+    }
+
+    pub fn native_drain_state(&self) -> Option<(Stored, u64)> {
+        self.lock().native_drain.clone()
     }
 
     /// Moves whenever anything here a reader could see does.
@@ -1298,11 +1315,7 @@ mod tests {
         assert!(native.outcome.text().contains("reported_done"));
         assert!(runs.native_ended("opr-native", 24.0, None).is_err());
         assert_eq!(
-            runs.observed()
-                .1
-                .get("opr-native")
-                .unwrap()
-                .ended_at,
+            runs.observed().1.get("opr-native").unwrap().ended_at,
             Some(23.0),
             "a duplicate end cannot rewrite the first observation"
         );

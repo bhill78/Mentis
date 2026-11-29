@@ -387,6 +387,20 @@ async fn request(
         return (give(client, answer).await, "native-stop".into());
     }
 
+    // Native live reads are observers of the bounded drain. A read that finds its deadline passed
+    // owns the one durable release pass before the working/activity projection is rendered.
+    if method == "GET"
+        && shared.native_dispatch()
+        && matches!(path.as_str(), "/api/working" | "/api/activity" | "/api/server")
+        && shared.native_drain.read().1.is_some()
+    {
+        if let Some(writer) = shared.writer() {
+            if let Err(error) = super::dispatch::release_held(shared, writer, "passed its bound").await {
+                say(&format!("native held-dispatch release failed: {error}"));
+            }
+        }
+    }
+
     // The table decides on the path as sent, and a target Python would have to read for itself
     // (`//x`, an absolute URL) is Python's to read. Multipart and the like are Python's whatever
     // the table says. Only a GET is ever answered here, and `POST /api/worker` and a Magnet's activation

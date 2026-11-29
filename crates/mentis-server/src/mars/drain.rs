@@ -94,9 +94,21 @@ struct State {
     working: HashMap<String, u64>,
 }
 
-#[derive(Clone, Default)]
+type Observer = Arc<dyn Fn(StateSnapshot) + Send + Sync>;
+
+#[derive(Clone)]
 pub struct Drain {
     state: Arc<Mutex<State>>,
+    observer: Option<Observer>,
+}
+
+impl Default for Drain {
+    fn default() -> Self {
+        Self {
+            state: Arc::new(Mutex::new(State::default())),
+            observer: None,
+        }
+    }
 }
 
 pub struct Admitted {
@@ -135,6 +147,15 @@ impl Admitted {
             }
         }
         self.left = true;
+        let snapshot = StateSnapshot {
+            draining: state
+                .flag
+                .as_ref()
+                .map(|flag| snapshot(flag, Instant::now())),
+            admitted: state.admitted,
+        };
+        drop(state);
+        self.drain.changed(snapshot);
     }
 }
 
@@ -145,6 +166,24 @@ impl Drop for Admitted {
 }
 
 impl Drain {
+    pub fn with_observer(observer: impl Fn(StateSnapshot) + Send + Sync + 'static) -> Self {
+        let drain = Self {
+            state: Arc::new(Mutex::new(State::default())),
+            observer: Some(Arc::new(observer)),
+        };
+        drain.changed(StateSnapshot {
+            draining: None,
+            admitted: 0,
+        });
+        drain
+    }
+
+    fn changed(&self, state: StateSnapshot) {
+        if let Some(observer) = &self.observer {
+            observer(state);
+        }
+    }
+
     pub fn admit(
         &self,
         expectation: Option<String>,
@@ -182,7 +221,12 @@ impl Drain {
             if let Some(flag) = &mut state.flag {
                 flag.children_admitted += 1;
             }
+            let snapshot = StateSnapshot {
+                draining: state.flag.as_ref().map(|flag| snapshot(flag, mono)),
+                admitted: state.admitted,
+            };
             drop(state);
+            self.changed(snapshot);
             Admission::Accepted(Admitted {
                 drain: self.clone(),
                 expectation,
@@ -196,6 +240,12 @@ impl Drain {
                 .expect("a refused admission has a drain");
             flag.held_starts += 1;
             let drain = snapshot(flag, mono);
+            let snapshot = StateSnapshot {
+                draining: Some(drain.clone()),
+                admitted: state.admitted,
+            };
+            drop(state);
+            self.changed(snapshot);
             Admission::Held { drain, expired }
         }
     }
@@ -219,12 +269,18 @@ impl Drain {
         let mut cleared = None;
         if request.on {
             if state.flag.is_none() && request.drain.is_some() {
-                refused = Some("the named drain is no longer standing".into());
+                refused = Some(
+                    "the drain this call names is not standing (cleared, or past its bound)".into(),
+                );
             } else if state.flag.is_some() && !named {
-                refused = Some("another drain is standing, or this call did not name it".into());
+                refused = Some(if request.drain.is_some() {
+                    "another drain is standing".into()
+                } else {
+                    "a drain is already standing, and this call does not name it".into()
+                });
             } else if request.stopping && state.admitted > 0 {
                 refused = Some(format!(
-                    "{} dispatch(es) are admitted; stopping requires none",
+                    "{} dispatch(es) are held: a server is marked as stopping only when it holds nothing",
                     state.admitted
                 ));
             } else if state.flag.is_none() {
@@ -286,12 +342,17 @@ impl Drain {
             .as_ref()
             .is_some_and(|flag| flag.phase == Phase::Stopping)
         {
-            refused = Some("a stopping drain is cleared only by the call that named it".into());
+            refused = Some(
+                "the server is being stopped: its drain is cleared only by whoever is stopping it, its bound, or the process ending".into(),
+            );
         } else {
-            refused = Some("this call did not name the standing drain".into());
+            refused = Some(
+                "this call does not name the drain that is standing; the owner can end it with `force`"
+                    .into(),
+            );
         }
         let draining = state.flag.as_ref().map(|flag| snapshot(flag, mono));
-        RequestReply {
+        let reply = RequestReply {
             ok: refused.is_none(),
             refused,
             state: StateSnapshot {
@@ -301,7 +362,10 @@ impl Drain {
             drain: mine,
             cleared,
             expired,
-        }
+        };
+        drop(state);
+        self.changed(reply.state.clone());
+        reply
     }
 
     pub fn read(&self) -> (StateSnapshot, Option<DrainSnapshot>) {
@@ -314,13 +378,13 @@ impl Drain {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let expired = expire(&mut state, mono);
-        (
-            StateSnapshot {
-                draining: state.flag.as_ref().map(|flag| snapshot(flag, mono)),
-                admitted: state.admitted,
-            },
-            expired,
-        )
+        let snapshot = StateSnapshot {
+            draining: state.flag.as_ref().map(|flag| snapshot(flag, mono)),
+            admitted: state.admitted,
+        };
+        drop(state);
+        self.changed(snapshot.clone());
+        (snapshot, expired)
     }
 }
 

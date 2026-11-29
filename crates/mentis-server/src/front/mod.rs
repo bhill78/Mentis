@@ -454,6 +454,15 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
                 .into_owned()
         })
         .unwrap_or_else(|| "mentis-mcp".into());
+    let native_drain = if native_dispatch {
+        let drain_runs = mars.runs().clone();
+        crate::mars::drain::Drain::with_observer(move |state| {
+            let draining = state.draining.as_ref().map(dispatch::public_drain);
+            drain_runs.native_drain(draining.as_ref(), state.admitted);
+        })
+    } else {
+        crate::mars::drain::Drain::default()
+    };
     let shared = Arc::new(Shared {
         workspace: config.workspace,
         native_bridge,
@@ -475,7 +484,7 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         native_grants: native_grants::NativeGrants::default(),
         native_dispatch,
         native_control: crate::mars::control::Control::default(),
-        native_drain: crate::mars::drain::Drain::default(),
+        native_drain,
         native_selection: crate::mars::selection::History::default(),
         native_process: format!(
             "{}-{}",
