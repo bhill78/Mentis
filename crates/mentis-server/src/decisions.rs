@@ -779,6 +779,76 @@ fn validate_batch(args: &Py) -> R<Result<Vec<Py>, Vec<Problem>>> {
     })
 }
 
+/// Normalize an outcome claim's explicit approval descriptor without consulting the record.
+/// This is `decision_approval.normalize`: binding the normalized descriptor to an existing or
+/// newly-created Needs You form remains a separate, transactional step.
+pub(crate) fn normalize_approval(raw: &Py) -> Result<Py, String> {
+    let Py::Dict(fields) = raw else {
+        return Err("approval.mode: use_existing_or_create_not_artifact_shorthand".into());
+    };
+    let Some(mode @ ("existing" | "create")) = raw.get("mode").and_then(Py::as_str) else {
+        return Err("approval.mode: use_existing_or_create_not_artifact_shorthand".into());
+    };
+    let allowed: &[&str] = if mode == "existing" {
+        &["mode", "questions", "form"]
+    } else {
+        &["mode", "questions", "because"]
+    };
+    if let Some((key, _)) = fields
+        .iter()
+        .find(|(key, _)| !allowed.contains(&key.as_str()))
+    {
+        return Err(format!("approval.{key}: unknown_key"));
+    }
+    if mode == "create" {
+        let mut args = raw.clone();
+        if let Py::Dict(fields) = &mut args {
+            fields.retain(|(key, _)| key != "mode");
+        }
+        let questions = validate_batch(&args)
+            .map_err(|_| "approval.questions: invalid_descriptor".to_owned())?
+            .map_err(|problems| {
+                problems
+                    .into_iter()
+                    .map(|problem| format!("approval.{}: {}", problem.path, problem.code))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            })?;
+        return Ok(pyjson::dict([
+            ("mode", Py::str("create")),
+            ("questions", Py::List(questions)),
+        ]));
+    }
+    let Some(form) = raw
+        .get("form")
+        .and_then(Py::as_str)
+        .filter(|form| form.starts_with("opr-"))
+    else {
+        return Err("approval.form: form_identity_required".into());
+    };
+    let Some(Py::List(questions)) = raw.get("questions") else {
+        return Err("approval.questions: exact_unique_question_ids_required".into());
+    };
+    if !(1..=20).contains(&questions.len())
+        || questions.iter().any(|question| {
+            question
+                .as_str()
+                .is_none_or(|question| !question.starts_with("opr-"))
+        })
+        || questions
+            .iter()
+            .enumerate()
+            .any(|(at, question)| questions[..at].iter().any(|prior| prior == question))
+    {
+        return Err("approval.questions: exact_unique_question_ids_required".into());
+    }
+    Ok(pyjson::dict([
+        ("mode", Py::str("existing")),
+        ("form", Py::str(form)),
+        ("questions", Py::List(questions.clone())),
+    ]))
+}
+
 /// `unheld(question, holds)`.
 fn unheld(rec: &mut Rec<'_, '_>, q: &Py) -> R<Vec<String>> {
     let empty = Py::Dict(Vec::new());

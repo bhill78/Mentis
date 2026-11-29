@@ -47,6 +47,7 @@ pub mod managed;
 pub mod mode;
 pub mod model;
 pub mod node;
+pub mod outcome;
 pub mod permissions;
 pub mod policy;
 pub mod prompt;
