@@ -32,6 +32,12 @@ pub struct Controlled {
     generation: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CancelledRun {
+    pub run: String,
+    pub expectation: String,
+}
+
 impl Controlled {
     pub fn matches(&self, run: &str, expectation: &str) -> bool {
         if self.run != run {
@@ -88,16 +94,25 @@ impl Control {
     pub fn cancel_requests<'a>(
         &self,
         expectations: impl IntoIterator<Item = &'a str>,
-    ) -> Vec<String> {
+    ) -> Vec<CancelledRun> {
         let expectations: HashSet<&str> = expectations.into_iter().collect();
-        let selected: Vec<(String, Cancellation)> = self
+        let mut selected: Vec<(CancelledRun, Cancellation)> = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
             .filter(|(_, entry)| expectations.contains(entry.expectation.as_str()))
-            .map(|(run, entry)| (run.clone(), entry.cancellation.clone()))
+            .map(|(run, entry)| {
+                (
+                    CancelledRun {
+                        run: run.clone(),
+                        expectation: entry.expectation.clone(),
+                    },
+                    entry.cancellation.clone(),
+                )
+            })
             .collect();
+        selected.sort_by(|a, b| a.0.run.cmp(&b.0.run));
         for (_, cancellation) in &selected {
             cancellation.cancel();
         }
@@ -151,7 +166,13 @@ mod tests {
                 .unwrap()
                 .contains("already controlled")
         );
-        assert_eq!(control.cancel_requests(["work-a"]), ["run-a"]);
+        assert_eq!(
+            control.cancel_requests(["work-a"]),
+            [CancelledRun {
+                run: "run-a".into(),
+                expectation: "work-a".into(),
+            }]
+        );
         assert!(a.is_cancelled());
         assert!(!b.is_cancelled());
         drop(guard_a);

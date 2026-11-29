@@ -41,6 +41,7 @@ pub mod node;
 pub mod policy;
 pub mod reply;
 pub mod runs;
+pub mod stop;
 
 use std::collections::{HashMap, VecDeque};
 use std::process::Stdio;
