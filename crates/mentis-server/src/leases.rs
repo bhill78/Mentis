@@ -59,6 +59,18 @@ pub struct Holder {
     pub participant: String,
     pub execution: Option<String>,
     pub runtime: Option<String>,
+    /// The execution node the holder's run is on; `None` is `local`. A path is meaningful only on
+    /// its node, so leases on two nodes never overlap.
+    pub node: Option<String>,
+}
+
+/// The execution node the front's own MARS is.
+const LOCAL_NODE: &str = "local";
+
+impl Holder {
+    fn node(&self) -> &str {
+        self.node.as_deref().unwrap_or(LOCAL_NODE)
+    }
 }
 
 /// What the job needs from outside the record: the clock, and fresh act ids (`_new_id("opr")`).
@@ -147,6 +159,8 @@ struct Lease {
     session: bool,
     since: f64,
     expires: f64,
+    /// `detail.node`; absent is `local`.
+    node: String,
 }
 
 fn text_of(v: Option<&Py>) -> Option<String> {
@@ -209,6 +223,7 @@ fn leases(r: &mut dyn Reads, now: f64) -> Result<Result<Vec<Lease>, Forward>, Wr
                 session: detail.get("session").is_some_and(Py::truthy),
                 since: at,
                 expires: at + ttl,
+                node: text_of(detail.get("node")).unwrap_or_else(|| LOCAL_NODE.to_owned()),
             });
         } else if let Some(gone) = about.as_list() {
             let gone: Vec<&str> = gone.iter().filter_map(Py::as_str).collect();
@@ -736,7 +751,9 @@ fn claim(
     };
     let mut renews: Vec<String> = Vec::new();
     for lease in &view {
-        if !overlaps(&kind, &key, lease.kind.as_deref(), lease.key.as_deref()) {
+        if lease.node != who.node()
+            || !overlaps(&kind, &key, lease.kind.as_deref(), lease.key.as_deref())
+        {
             continue;
         }
         if lease.session {
@@ -789,6 +806,9 @@ fn claim(
     ]);
     if !renews.is_empty() {
         detail.set("renews", Py::List(renews.iter().map(Py::str).collect()));
+    }
+    if who.node() != LOCAL_NODE {
+        detail.set("node", Py::str(who.node()));
     }
     tx.append_act(&ActRecord {
         id: lid.clone(),
@@ -1026,7 +1046,7 @@ fn listing(
     let rows = held
         .iter()
         .map(|l| {
-            pyjson::dict([
+            let mut row = pyjson::dict([
                 ("lease", Py::str(&l.lease)),
                 ("kind", opt(&l.kind)),
                 ("name", opt(&l.key)),
@@ -1047,7 +1067,11 @@ fn listing(
                 ("since", Py::str(when(l.since))),
                 ("expires", Py::str(when(l.expires))),
                 ("expires_in_s", Py::int((l.expires - now).trunc() as i64)),
-            ])
+            ]);
+            if l.node != LOCAL_NODE {
+                row.set("node", Py::str(&l.node));
+            }
+            row
         })
         .collect();
     Ok(Ok(Answer {

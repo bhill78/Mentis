@@ -13,22 +13,33 @@
 //!   handles, the live executions) as one `_mentis/live` notification, `{"text": <json.dumps>}`,
 //!   whenever that changes. It never reaches MARS.
 //!
+//! **Execution nodes** (`C:\Work\evidence\rust-first-2026-11-28\DEPLOYMENT-TOPOLOGIES.md`). MARS is
+//! one execution node behind a [`Link`]: the child `mars stdio` is node [`LOCAL`], and a remote node
+//! is a stream the node dialled in on ([`links`], off unless configured). A relay client names the
+//! node a run goes to with `session/new`'s `_meta["mentis/node"]` (stripped, as `mentis/instance`
+//! is), and a sessionless request such as `_mars/capacity` with `params["mentis/node"]`. Everything
+//! else follows its session to its node. Nothing named is node `local`: with no node linked, every
+//! byte goes where it went before nodes. A node that goes away ends its runs `interrupted` (the
+//! client that asked is answered so, and told `_mentis/node` `gone`), as the front's own death does;
+//! when it links again, clients are told `_mentis/node` `linked` with `recover: true`, and Python
+//! runs its bounded recovery once ([`web.after_front_restart`]).
+//!
 //! **What this is not.** It restarts nothing and watches nothing. MARS is started when a relay client
 //! connects and none is running, once per connection, as Python's `_ensure_connection` made "exactly
 //! one fresh start attempt" per call. If MARS exits, every relay connection is closed; the next one
-//! Python opens starts MARS again. No loop, timer or retry is behind that.
+//! Python opens starts MARS again. No loop, timer or retry is behind that. A remote node redials on
+//! its own side ([`node`]); the server never dials a node.
 
 pub mod runs;
 
-use std::collections::HashMap;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::front::say;
 use runs::Runs;
@@ -45,14 +56,43 @@ const STDERR_KEPT: usize = 40;
 pub const INSTANCE_META: &str = "mentis/instance";
 /// Python's notification of the dispatcher's state.
 pub const LIVE_METHOD: &str = "_mentis/live";
+/// The execution node the front's own child `mars stdio` is.
+pub const LOCAL: &str = "local";
+/// Where `session/new`'s `_meta`, or a sessionless request's `params`, names the node it goes to.
+pub const NODE_META: &str = "mentis/node";
+/// A node's hello (node to server), and the server's word of a node to relay clients.
+pub const NODE_METHOD: &str = "_mentis/node";
+/// The ids the relay gives a remote node's requests to a client: two nodes' MARS number theirs
+/// alike, so a client's answer must say which node asked.
+const NODE_ASK_PREFIX: &str = "mentis-node:";
+/// How long the front waits for a node's answer to a question of its own ([`Mars::ask_node`]).
+const OWN_ASK_S: u64 = 10;
 
-/// The front's MARS: its command, and the one process when running.
+/// The front's MARS: its command, the local process when running, and the nodes linked to it.
 pub struct Mars {
     command: Vec<String>,
     runs: Arc<Runs>,
     link: tokio::sync::Mutex<Option<Arc<Link>>>,
     clients: AtomicU64,
     started: AtomicU64,
+    /// Remote execution nodes, by id, while linked.
+    nodes: Mutex<HashMap<String, Arc<Link>>>,
+    /// What is known of every node that linked since this front started.
+    known: Mutex<HashMap<String, Known>>,
+    /// Every relay client, to be told of a node's coming and going.
+    told: Mutex<HashMap<u64, mpsc::UnboundedSender<String>>>,
+}
+
+/// One node as the front has seen it.
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub struct Known {
+    pub linked: bool,
+    pub links: u64,
+    pub linked_at: Option<f64>,
+    pub gone_at: Option<f64>,
+    /// Runs cut off when it last went, still owed recovery when it returns.
+    pub owed: bool,
+    pub facts: Option<Value>,
 }
 
 impl std::fmt::Debug for Mars {
@@ -95,6 +135,22 @@ pub fn command_words(line: &str) -> Vec<String> {
     words
 }
 
+fn now() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |since| since.as_secs_f64())
+}
+
+/// Where a relay client's message goes.
+enum Target {
+    Local,
+    Remote(Arc<Link>),
+    /// Answered here, in these words: the node it named is not linked.
+    Refuse(String),
+    /// An answer to a node that has gone: nobody asked any more.
+    Drop,
+}
+
 impl Mars {
     pub fn new(command: Vec<String>, runs: Arc<Runs>) -> Self {
         Self {
@@ -103,6 +159,9 @@ impl Mars {
             link: tokio::sync::Mutex::new(None),
             clients: AtomicU64::new(0),
             started: AtomicU64::new(0),
+            nodes: Mutex::new(HashMap::new()),
+            known: Mutex::new(HashMap::new()),
+            told: Mutex::new(HashMap::new()),
         }
     }
 
@@ -129,6 +188,183 @@ impl Mars {
         Ok(link)
     }
 
+    /// Remote node `node`'s link, while linked.
+    pub fn remote(&self, node: &str) -> Option<Arc<Link>> {
+        let nodes = self.nodes.lock().expect("no panic is held across this");
+        nodes.get(node).filter(|link| !link.is_dead()).cloned()
+    }
+
+    /// Ids of the remote nodes linked now, sorted.
+    pub fn linked(&self) -> Vec<String> {
+        let nodes = self.nodes.lock().expect("no panic is held across this");
+        let mut ids: Vec<String> = nodes
+            .iter()
+            .filter(|(_, link)| !link.is_dead())
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    /// What is known of every node, `local` first.
+    pub fn known(&self) -> Vec<(String, Known)> {
+        let known = self.known.lock().expect("no panic is held across this");
+        let mut out: Vec<(String, Known)> = known
+            .iter()
+            .map(|(id, k)| (id.clone(), k.clone()))
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    /// Take a remote node's stream as its link: MARS's ACP from here on, behind the node's own
+    /// `mars stdio`. A node linking again replaces its old link, which is cut. `token` is the
+    /// digest the link was opened with, so a revocation can end it.
+    pub fn attach<R, W>(
+        self: &Arc<Self>,
+        node: &str,
+        token: Option<String>,
+        reader: R,
+        writer: W,
+    ) -> Arc<Link>
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        let me: Weak<Mars> = Arc::downgrade(self);
+        let link = Link::over(
+            node,
+            token,
+            reader,
+            writer,
+            self.runs.clone(),
+            Box::new(move |link: &Arc<Link>, cut: usize| {
+                if let Some(mars) = me.upgrade() {
+                    mars.link_ended(link, cut);
+                }
+            }),
+        );
+        let replaced = {
+            let mut nodes = self.nodes.lock().expect("no panic is held across this");
+            nodes.insert(node.to_owned(), link.clone())
+        };
+        if let Some(old) = replaced {
+            say(&format!(
+                "node {node}: linked again; its earlier link is cut"
+            ));
+            old.cut();
+        }
+        let owed = {
+            let mut known = self.known.lock().expect("no panic is held across this");
+            let entry = known.entry(node.to_owned()).or_default();
+            entry.linked = true;
+            entry.links += 1;
+            entry.linked_at = Some(now());
+            std::mem::take(&mut entry.owed)
+        };
+        say(&format!(
+            "node {node}: linked{}",
+            if owed {
+                "; its cut-off runs are owed recovery"
+            } else {
+                ""
+            }
+        ));
+        self.tell_clients(&json!({"jsonrpc": "2.0", "method": NODE_METHOD,
+            "params": {"node": node, "state": "linked", "recover": owed}}));
+        link
+    }
+
+    fn link_ended(&self, link: &Arc<Link>, cut: usize) {
+        let node = link.node.clone();
+        {
+            let mut nodes = self.nodes.lock().expect("no panic is held across this");
+            if nodes.get(&node).is_some_and(|held| Arc::ptr_eq(held, link)) {
+                nodes.remove(&node);
+            }
+        }
+        let still = self.remote(&node).is_some();
+        let mut known = self.known.lock().expect("no panic is held across this");
+        let entry = known.entry(node.clone()).or_default();
+        if !still {
+            entry.linked = false;
+        }
+        entry.gone_at = Some(now());
+        if cut > 0 {
+            entry.owed = true;
+        }
+        drop(known);
+        say(&format!(
+            "node {node}: link ended; {cut} run(s) on it interrupted"
+        ));
+    }
+
+    /// End node `node`'s link now (its token was revoked). True if one was linked.
+    pub fn cut_node(&self, node: &str) -> bool {
+        match self.remote(node) {
+            Some(link) => {
+                link.cut();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// End every link opened with a token whose digest is not among `live`.
+    pub fn cut_revoked(&self, live: &dyn Fn(&str) -> bool) {
+        let links: Vec<Arc<Link>> = {
+            let nodes = self.nodes.lock().expect("no panic is held across this");
+            nodes.values().cloned().collect()
+        };
+        for link in links {
+            if let Some(token) = &link.token
+                && !live(token)
+            {
+                say(&format!(
+                    "node {}: its token was revoked; the link is cut",
+                    link.node
+                ));
+                link.cut();
+            }
+        }
+    }
+
+    fn tell_clients(&self, message: &Value) {
+        let told = self.told.lock().expect("no panic is held across this");
+        let line = message.to_string();
+        for sender in told.values() {
+            let _ = sender.send(line.clone());
+        }
+    }
+
+    /// Ask node `node` (`local` too) a question of the front's own, such as `_mars/capacity`, and
+    /// its answer's `result` or its error in words.
+    pub async fn ask_node(&self, node: &str, method: &str, params: Value) -> Result<Value, String> {
+        let link = if node == LOCAL {
+            self.link().await?
+        } else {
+            self.remote(node)
+                .ok_or_else(|| format!("execution node {node} is not linked"))?
+        };
+        let (tell, told) = oneshot::channel();
+        link.own_request(method, params, Some(tell));
+        match tokio::time::timeout(std::time::Duration::from_secs(OWN_ASK_S), told).await {
+            Ok(Ok(answer)) => match answer.get("result") {
+                Some(result) => Ok(link.tagged(method, result.clone())),
+                None => Err(answer
+                    .get("error")
+                    .and_then(|error| error.get("message"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("no answer")
+                    .to_owned()),
+            },
+            Ok(Err(_)) => Err(format!("execution node {node} went before it answered")),
+            Err(_) => Err(format!(
+                "execution node {node} did not answer within {OWN_ASK_S} s"
+            )),
+        }
+    }
+
     /// Relay one client until it or MARS ends. `already` is what the client sent after its head.
     pub async fn relay<R, W>(&self, link: Arc<Link>, reader: R, mut writer: W, already: Vec<u8>)
     where
@@ -137,9 +373,13 @@ impl Mars {
     {
         let client = self.clients.fetch_add(1, Ordering::Relaxed) + 1;
         let (to_client, mut outbound) = mpsc::unbounded_channel::<String>();
-        if !link.add_client(client, to_client) {
+        if !link.add_client(client, to_client.clone()) {
             return;
         }
+        self.told
+            .lock()
+            .expect("no panic is held across this")
+            .insert(client, to_client.clone());
         let writing = tokio::spawn(async move {
             while let Some(line) = outbound.recv().await {
                 if writer.write_all(line.as_bytes()).await.is_err()
@@ -154,6 +394,7 @@ impl Mars {
         let mut dead = link.dead.subscribe();
         let mut lines = BufReader::new(std::io::Cursor::new(already).chain(reader));
         let mut line = Vec::new();
+        let mut touched: Vec<Arc<Link>> = Vec::new();
         loop {
             line.clear();
             let read = tokio::select! {
@@ -161,13 +402,141 @@ impl Mars {
                 _ = dead.wait_for(|dead| *dead) => break,
             };
             match read {
-                Ok(true) => link.from_client(client, &line),
+                Ok(true) => self.from_client(client, &to_client, &link, &mut touched, &line),
                 Ok(false) | Err(_) => break,
             }
         }
+        self.told
+            .lock()
+            .expect("no panic is held across this")
+            .remove(&client);
+        drop(to_client);
         link.client_gone(client);
+        for remote in touched {
+            remote.client_gone(client);
+        }
         let _ = writing.await;
     }
+
+    /// One message from relay client `client`, to the node it goes to.
+    fn from_client(
+        &self,
+        client: u64,
+        sender: &mpsc::UnboundedSender<String>,
+        local: &Arc<Link>,
+        touched: &mut Vec<Arc<Link>>,
+        line: &[u8],
+    ) {
+        let Ok(Value::Object(mut message)) = serde_json::from_slice::<Value>(line) else {
+            say("relay: a client line that is not a JSON-RPC message was dropped");
+            return;
+        };
+        match self.target(client, &mut message) {
+            Target::Local => local.take(client, message),
+            Target::Remote(link) => {
+                if !touched.iter().any(|held| Arc::ptr_eq(held, &link)) {
+                    if !link.add_client(client, sender.clone()) {
+                        let why = format!("execution node {} is not linked", link.node);
+                        refuse(sender, &message, &why);
+                        return;
+                    }
+                    touched.push(link.clone());
+                }
+                link.take(client, message);
+            }
+            Target::Refuse(why) => refuse(sender, &message, &why),
+            Target::Drop => {}
+        }
+    }
+
+    fn target(&self, client: u64, message: &mut serde_json::Map<String, Value>) -> Target {
+        let method = message
+            .get("method")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let named = match method.as_deref() {
+            Some("session/new") => message
+                .get_mut("params")
+                .and_then(|params| params.get_mut("_meta"))
+                .and_then(Value::as_object_mut)
+                .and_then(|meta| meta.remove(NODE_META)),
+            Some(asked) if asked.starts_with("_mars/") && message.contains_key("id") => message
+                .get_mut("params")
+                .and_then(Value::as_object_mut)
+                .and_then(|params| params.remove(NODE_META)),
+            _ => None,
+        };
+        if let Some(named) = named {
+            let Some(node) = named.as_str() else {
+                return Target::Refuse(format!("{NODE_META} names no node"));
+            };
+            if node == LOCAL {
+                return Target::Local;
+            }
+            return match self.remote(node) {
+                Some(link) => Target::Remote(link),
+                None => Target::Refuse(format!("execution node {node} is not linked")),
+            };
+        }
+        if self
+            .known
+            .lock()
+            .expect("no panic is held across this")
+            .is_empty()
+        {
+            // No node has ever linked: every byte goes where it went before nodes.
+            return Target::Local;
+        }
+        let nodes = self.nodes.lock().expect("no panic is held across this");
+        if let Some(session) = session_of_map(message) {
+            if let Some(link) = nodes.values().find(|link| link.holds(client, &session)) {
+                return Target::Remote(link.clone());
+            }
+            if let Some(node) = self.runs.cut_off(&session) {
+                return Target::Refuse(format!(
+                    "the execution node {node} went away with this session in it"
+                ));
+            }
+            return Target::Local;
+        }
+        if method.is_none()
+            && let Some(id) = message.get("id")
+            && id
+                .as_str()
+                .is_some_and(|id| id.starts_with(NODE_ASK_PREFIX))
+        {
+            let key = id.to_string();
+            return nodes
+                .values()
+                .find(|link| link.has_ask(&key))
+                .map_or(Target::Drop, |link| Target::Remote(link.clone()));
+        }
+        Target::Local
+    }
+}
+
+/// A request the relay answers itself: refused in `why`, as MARS refuses one it can't run.
+fn refuse(
+    sender: &mpsc::UnboundedSender<String>,
+    message: &serde_json::Map<String, Value>,
+    why: &str,
+) {
+    match message.get("id") {
+        Some(id) if message.contains_key("method") => {
+            let _ = sender.send(error_with(
+                id,
+                -32603,
+                why,
+                json!({"mars": {"kind": "backend_unavailable"}}),
+            ));
+        }
+        _ => say(&format!("relay: {why}; a message was dropped")),
+    }
+}
+
+/// Returns once the flag is set (or its sender is gone), holding nothing across an await.
+async fn until_cut(cut: &mut watch::Receiver<bool>) {
+    let _ = cut.wait_for(|cut| *cut).await;
 }
 
 /// One line, without its end. `false` at the end of the stream.
@@ -198,6 +567,8 @@ struct Pending {
     method: String,
     instance: Option<String>,
     session: Option<String>,
+    /// The front's own question, waiting for its whole answer.
+    reply: Option<oneshot::Sender<Value>>,
 }
 
 #[derive(Debug, Default)]
@@ -209,6 +580,16 @@ enum Init {
     Done(Value),
 }
 
+/// MARS's request to a client: who holds it, and the id MARS gave it.
+#[derive(Debug)]
+struct Ask {
+    client: u64,
+    session: Option<String>,
+    method: String,
+    /// MARS's own id, where the relay gave the client another (a remote node's request).
+    original: Option<Value>,
+}
+
 #[derive(Debug, Default)]
 struct State {
     next_id: u64,
@@ -216,29 +597,50 @@ struct State {
     clients: HashMap<u64, mpsc::UnboundedSender<String>>,
     /// Session -> the client that opened it.
     sessions: HashMap<String, u64>,
-    /// MARS's requests to a client, by their id's JSON: (client, session, method).
-    asks: HashMap<String, (u64, Option<String>, String)>,
+    /// MARS's requests to a client, by the id's JSON the client was given.
+    asks: HashMap<String, Ask>,
     init: Init,
     dead: bool,
+    /// A remote node's hello.
+    facts: Option<Value>,
 }
 
-/// One running `mars stdio`.
+/// What a remote link does when it ends: told the link and how many runs it cut off.
+type OnEnd = Box<dyn FnOnce(&Arc<Link>, usize) + Send>;
+
+/// One execution node's MARS: the front's child `mars stdio` ([`LOCAL`]), or a node's stream.
 pub struct Link {
+    node: String,
     to_mars: mpsc::UnboundedSender<String>,
     state: Mutex<State>,
     dead: watch::Sender<bool>,
     runs: Arc<Runs>,
+    /// A remote link's requests to clients, numbered.
+    asked: AtomicU64,
+    /// Set to end a remote link's stream.
+    cut: watch::Sender<bool>,
+    /// The digest of the node token a remote link was opened with.
+    token: Option<String>,
 }
 
 impl std::fmt::Debug for Link {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Link")
+            .field("node", &self.node)
             .field("dead", &self.is_dead())
             .finish_non_exhaustive()
     }
 }
 
 fn session_of(message: &Value) -> Option<String> {
+    message
+        .get("params")
+        .and_then(|params| params.get("sessionId"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+fn session_of_map(message: &serde_json::Map<String, Value>) -> Option<String> {
     message
         .get("params")
         .and_then(|params| params.get("sessionId"))
@@ -254,7 +656,43 @@ fn error(id: &Value, code: i64, message: &str) -> String {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}).to_string()
 }
 
+fn error_with(id: &Value, code: i64, message: &str, data: Value) -> String {
+    json!({"jsonrpc": "2.0", "id": id,
+           "error": {"code": code, "message": message, "data": data}})
+    .to_string()
+}
+
+/// The `initialize` the front sends a remote node's MARS itself: a client's is answered by the
+/// local MARS, and none reaches a node.
+fn node_initialize() -> Value {
+    json!({"protocolVersion": 1,
+           "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false},
+                                  "terminal": false},
+           "clientInfo": {"name": "mentis", "title": "Mentis", "version": "0.1.0"}})
+}
+
 impl Link {
+    fn wire(
+        node: &str,
+        token: Option<String>,
+        runs: Arc<Runs>,
+    ) -> (Arc<Link>, mpsc::UnboundedReceiver<String>) {
+        let (to_mars, lines) = mpsc::unbounded_channel::<String>();
+        let (dead, _) = watch::channel(false);
+        let (cut, _) = watch::channel(false);
+        let link = Arc::new(Link {
+            node: node.to_owned(),
+            to_mars,
+            state: Mutex::new(State::default()),
+            dead,
+            runs,
+            asked: AtomicU64::new(0),
+            cut,
+            token,
+        });
+        (link, lines)
+    }
+
     fn start(command: &[String], runs: Arc<Runs>) -> Result<Arc<Link>, String> {
         let Some((program, args)) = command.split_first() else {
             return Err("no MARS command".into());
@@ -281,14 +719,7 @@ impl Link {
         };
         let pid = child.id();
         say(&format!("MARS started: {program}, pid {pid:?}"));
-        let (to_mars, mut lines) = mpsc::unbounded_channel::<String>();
-        let (dead, _) = watch::channel(false);
-        let link = Arc::new(Link {
-            to_mars,
-            state: Mutex::new(State::default()),
-            dead,
-            runs,
-        });
+        let (link, mut lines) = Link::wire(LOCAL, None, runs);
         tokio::spawn(async move {
             while let Some(line) = lines.recv().await {
                 if stdin.write_all(line.as_bytes()).await.is_err()
@@ -335,8 +766,85 @@ impl Link {
         Ok(link)
     }
 
+    /// A remote node's stream as a link. The front initializes the node's MARS itself; the link
+    /// ends at the stream's end, or when [`Link::cut`].
+    fn over<R, W>(
+        node: &str,
+        token: Option<String>,
+        reader: R,
+        mut writer: W,
+        runs: Arc<Runs>,
+        on_end: OnEnd,
+    ) -> Arc<Link>
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        let (link, mut lines) = Link::wire(node, token, runs);
+        let mut cut = link.cut.subscribe();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    line = lines.recv() => match line {
+                        Some(line) => {
+                            if writer.write_all(line.as_bytes()).await.is_err()
+                                || writer.write_all(b"\n").await.is_err()
+                            {
+                                break;
+                            }
+                            let _ = writer.flush().await;
+                        }
+                        None => break,
+                    },
+                    () = until_cut(&mut cut) => break,
+                }
+            }
+            let _ = writer.shutdown().await;
+        });
+        {
+            let mut state = link.lock();
+            state.init = Init::Asking(Vec::new());
+        }
+        link.own_request("initialize", node_initialize(), None);
+        let reading = link.clone();
+        let mut cut = link.cut.subscribe();
+        tokio::spawn(async move {
+            let mut from = BufReader::new(reader);
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                let read = tokio::select! {
+                    read = read_line(&mut from, &mut line) => read,
+                    () = until_cut(&mut cut) => break,
+                };
+                match read {
+                    Ok(true) => reading.from_mars(&line),
+                    Ok(false) | Err(_) => break,
+                }
+            }
+            let cut = reading.gone();
+            on_end(&reading, cut);
+        });
+        link
+    }
+
+    /// The execution node this is.
+    pub fn node(&self) -> &str {
+        &self.node
+    }
+
     pub fn is_dead(&self) -> bool {
         self.lock().dead
+    }
+
+    /// End a remote link's stream: the node's MARS sees its end and cleans up after itself.
+    pub fn cut(&self) {
+        self.cut.send_replace(true);
+    }
+
+    /// What a remote node said of itself when it linked.
+    pub fn facts(&self) -> Option<Value> {
+        self.lock().facts.clone()
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -352,6 +860,18 @@ impl Link {
         true
     }
 
+    fn holds(&self, client: u64, session: &str) -> bool {
+        self.lock().sessions.get(session) == Some(&client)
+    }
+
+    fn has_ask(&self, id: &str) -> bool {
+        self.lock().asks.contains_key(id)
+    }
+
+    fn remote(&self) -> bool {
+        self.node != LOCAL
+    }
+
     fn send_mars(&self, line: String) {
         let _ = self.to_mars.send(line);
     }
@@ -362,12 +882,48 @@ impl Link {
         }
     }
 
-    /// One message from relay client `client`.
-    fn from_client(&self, client: u64, line: &[u8]) {
-        let Ok(Value::Object(message)) = serde_json::from_slice::<Value>(line) else {
-            say("relay: a client line that is not a JSON-RPC message was dropped");
+    /// A request of the front's own. `reply`, when given, is told the whole answer.
+    fn own_request(&self, method: &str, params: Value, reply: Option<oneshot::Sender<Value>>) {
+        let mut state = self.lock();
+        if state.dead {
             return;
+        }
+        let message = json!({"jsonrpc": "2.0", "id": 0, "method": method, "params": params});
+        let Value::Object(message) = message else {
+            unreachable!("built as an object")
         };
+        self.forward_request(&mut state, None, Value::Null, method.into(), message, reply);
+    }
+
+    /// A remote node's answer to `_mars/backends` or `_mars/capacity`, each record tagged with the
+    /// node it is of. The local MARS's answers are not changed: absent is `local`.
+    fn tagged(&self, method: &str, mut result: Value) -> Value {
+        if !self.remote() {
+            return result;
+        }
+        let node = Value::String(self.node.clone());
+        match method {
+            "_mars/backends" => {
+                if let Some(backends) = result.get_mut("backends").and_then(Value::as_array_mut) {
+                    for backend in backends.iter_mut().filter_map(Value::as_object_mut) {
+                        backend.insert("node".into(), node.clone());
+                    }
+                }
+            }
+            "_mars/capacity" => {
+                if let Some(capacity) = result.get_mut("capacity").and_then(Value::as_object_mut) {
+                    for reading in capacity.values_mut().filter_map(Value::as_object_mut) {
+                        reading.insert("node".into(), node.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+        result
+    }
+
+    /// One message from relay client `client`, which goes to this node.
+    fn take(&self, client: u64, mut message: serde_json::Map<String, Value>) {
         let method = message
             .get("method")
             .and_then(Value::as_str)
@@ -383,7 +939,7 @@ impl Link {
                 Init::Asking(waiting) => waiting.push((client, id)),
                 Init::None => {
                     state.init = Init::Asking(vec![(client, id.clone())]);
-                    self.forward_request(&mut state, Some(client), id, method, message);
+                    self.forward_request(&mut state, Some(client), id, method, message, None);
                 }
             },
             (Some(method), Some(id)) if method.starts_with("_mentis/") => {
@@ -391,7 +947,7 @@ impl Link {
                 Self::send_client(&state, client, line);
             }
             (Some(method), Some(id)) => {
-                self.forward_request(&mut state, Some(client), id, method, message);
+                self.forward_request(&mut state, Some(client), id, method, message, None);
             }
             (Some(method), None) if method == LIVE_METHOD => {
                 let text = message
@@ -406,11 +962,15 @@ impl Link {
             }
             (Some(_), None) => self.send_mars(Value::Object(message).to_string()),
             (None, Some(id)) => {
-                if let Some((_, session, method)) = state.asks.remove(&id.to_string())
-                    && method == "session/request_permission"
-                    && let Some(session) = session
-                {
-                    self.runs.permission_answered(&session);
+                if let Some(ask) = state.asks.remove(&id.to_string()) {
+                    if ask.method == "session/request_permission"
+                        && let Some(session) = &ask.session
+                    {
+                        self.runs.permission_answered_on(&self.node, session);
+                    }
+                    if let Some(original) = ask.original {
+                        message.insert("id".into(), original);
+                    }
                 }
                 self.send_mars(Value::Object(message).to_string());
             }
@@ -425,6 +985,7 @@ impl Link {
         id: Value,
         method: String,
         mut message: serde_json::Map<String, Value>,
+        reply: Option<oneshot::Sender<Value>>,
     ) {
         let mut instance = None;
         if method == "session/new"
@@ -444,7 +1005,7 @@ impl Link {
         if method == "session/close"
             && let Some(session) = &session
         {
-            self.runs.session_closed(session);
+            self.runs.session_closed_on(&self.node, session);
         }
         state.next_id += 1;
         let ours = state.next_id;
@@ -456,6 +1017,7 @@ impl Link {
                 method,
                 instance,
                 session,
+                reply,
             },
         );
         message.insert("id".into(), json!(ours));
@@ -475,20 +1037,43 @@ impl Link {
         let session = session_of(&Value::Object(message.clone()));
         let mut state = self.lock();
         if let Some(method) = method {
-            let owner = session.as_ref().and_then(|s| state.sessions.get(s).copied());
+            if method == NODE_METHOD && self.remote() {
+                // The node's hello: what it is, from its own side.
+                state.facts = message.get("params").cloned();
+                return;
+            }
+            let owner = session
+                .as_ref()
+                .and_then(|s| state.sessions.get(s).copied());
             if method == "session/update"
                 && let (Some(session), Some(update)) = (
                     &session,
-                    message.get("params").and_then(|params| params.get("update")),
+                    message
+                        .get("params")
+                        .and_then(|params| params.get("update")),
                 )
             {
-                self.runs.update(session, update);
+                self.runs.update_on(&self.node, session, update, now());
             }
             match (message.get("id").cloned(), owner) {
                 (Some(id), Some(owner)) if state.clients.contains_key(&owner) => {
-                    state
-                        .asks
-                        .insert(id.to_string(), (owner, session, method.clone()));
+                    let (given, original) = if self.remote() {
+                        let n = self.asked.fetch_add(1, Ordering::Relaxed) + 1;
+                        let given = json!(format!("{NODE_ASK_PREFIX}{}:{n}", self.node));
+                        message.insert("id".into(), given.clone());
+                        (given, Some(id))
+                    } else {
+                        (id, None)
+                    };
+                    state.asks.insert(
+                        given.to_string(),
+                        Ask {
+                            client: owner,
+                            session,
+                            method: method.clone(),
+                            original,
+                        },
+                    );
                     Self::send_client(&state, owner, Value::Object(message).to_string());
                 }
                 (Some(id), _) => {
@@ -510,7 +1095,7 @@ impl Link {
         let Some(ours) = message.get("id").and_then(Value::as_u64) else {
             return;
         };
-        let Some(pending) = state.pending.remove(&ours) else {
+        let Some(mut pending) = state.pending.remove(&ours) else {
             return;
         };
         let result = message.get("result").cloned();
@@ -540,7 +1125,7 @@ impl Link {
                     .map(str::to_owned);
                 match (&opened, &pending.instance) {
                     (Some(session), Some(instance)) => {
-                        self.runs.session_opened(instance, session);
+                        self.runs.session_opened_on(&self.node, instance, session);
                     }
                     (None, Some(instance)) => self.runs.session_refused(instance),
                     _ => {}
@@ -556,7 +1141,7 @@ impl Link {
             }
             "session/prompt" => {
                 if let (Some(session), Some(result)) = (&pending.session, &result) {
-                    self.runs.turn_ended(session, result);
+                    self.runs.turn_ended_on(&self.node, session, result);
                 }
             }
             "session/close" => {
@@ -564,7 +1149,15 @@ impl Link {
                     state.sessions.remove(session);
                 }
             }
+            "_mars/backends" | "_mars/capacity" if self.remote() => {
+                if let Some(result) = message.remove("result") {
+                    message.insert("result".into(), self.tagged(&pending.method, result));
+                }
+            }
             _ => {}
+        }
+        if let Some(reply) = pending.reply.take() {
+            let _ = reply.send(Value::Object(message.clone()));
         }
         if let Some(client) = pending.client {
             message.insert("id".into(), pending.id);
@@ -583,7 +1176,14 @@ impl Link {
         let Value::Object(close) = close else {
             unreachable!("built as an object")
         };
-        self.forward_request(state, None, Value::Null, "session/close".into(), close);
+        self.forward_request(
+            state,
+            None,
+            Value::Null,
+            "session/close".into(),
+            close,
+            None,
+        );
         state.sessions.remove(session);
     }
 
@@ -599,19 +1199,27 @@ impl Link {
         for session in held {
             self.end_session(&mut state, &session);
         }
-        let asked: Vec<(String, Option<String>, String)> = state
+        let asked: Vec<String> = state
             .asks
             .iter()
-            .filter(|(_, (owner, _, _))| *owner == client)
-            .map(|(id, (_, session, method))| (id.clone(), session.clone(), method.clone()))
+            .filter(|(_, ask)| ask.client == client)
+            .map(|(id, _)| id.clone())
             .collect();
-        for (id, _, method) in asked {
-            state.asks.remove(&id);
-            let id: Value = serde_json::from_str(&id).unwrap_or(Value::Null);
-            self.send_mars(if method == "session/request_permission" {
+        for id in asked {
+            let Some(ask) = state.asks.remove(&id) else {
+                continue;
+            };
+            let id = ask
+                .original
+                .unwrap_or_else(|| serde_json::from_str(&id).unwrap_or(Value::Null));
+            self.send_mars(if ask.method == "session/request_permission" {
                 answer(&id, json!({"outcome": {"outcome": "cancelled"}}))
             } else {
-                error(&id, -32603, "the Mentis client that held this session has gone")
+                error(
+                    &id,
+                    -32603,
+                    "the Mentis client that held this session has gone",
+                )
             });
         }
         for pending in state.pending.values_mut() {
@@ -626,22 +1234,55 @@ impl Link {
         self.runs.client_gone(client);
     }
 
-    /// MARS has exited: every client is let go, and what was asked of it is answered nowhere.
-    fn gone(&self) {
+    /// MARS has exited, or a node's link ended: every client is let go, and what was asked of it is
+    /// answered nowhere. A remote node's clients stay connected (their other runs go on): each
+    /// request it held is answered `interrupted`, and each client holding a session on it is told
+    /// `_mentis/node` `gone`. Returns how many runs were cut off with it.
+    fn gone(&self) -> usize {
         let mut state = self.lock();
         state.dead = true;
-        for pending in state.pending.values() {
+        let remote = self.remote();
+        let words = format!(
+            "the execution node {} went away while this run was in it: the run is over, and the \
+             work it was doing stays open",
+            self.node
+        );
+        let pending: Vec<Pending> = state.pending.drain().map(|(_, pending)| pending).collect();
+        for pending in pending {
             if let (Some(instance), "session/new") = (&pending.instance, pending.method.as_str()) {
                 self.runs.session_refused(instance);
             }
+            if remote && let Some(client) = pending.client {
+                let line = error_with(
+                    &pending.id,
+                    -32603,
+                    &words,
+                    json!({"mars": {"kind": "interrupted"}, "mentis/node": self.node}),
+                );
+                Self::send_client(&state, client, line);
+            }
         }
-        state.pending.clear();
+        if remote {
+            let mut held: HashMap<u64, Vec<String>> = HashMap::new();
+            for (session, client) in &state.sessions {
+                held.entry(*client).or_default().push(session.clone());
+            }
+            for (client, mut sessions) in held {
+                sessions.sort();
+                let line = json!({"jsonrpc": "2.0", "method": NODE_METHOD,
+                    "params": {"node": self.node, "state": "gone", "sessions": sessions}})
+                .to_string();
+                Self::send_client(&state, client, line);
+            }
+        }
         state.clients.clear();
         state.sessions.clear();
         state.asks.clear();
         drop(state);
-        self.runs.mars_gone();
+        let cut = self.runs.node_gone(&self.node);
         self.dead.send_replace(true);
+        self.cut.send_replace(true);
+        cut.len()
     }
 }
 
@@ -662,5 +1303,62 @@ mod tests {
         );
         assert_eq!(command_words(r#"a "" b"#), ["a", "", "b"]);
         assert!(command_words("   ").is_empty());
+    }
+
+    #[test]
+    fn with_no_node_linked_everything_goes_to_the_local_mars() {
+        let mars = Mars::new(vec!["mars".into()], Arc::new(Runs::new()));
+        let mut prompt = serde_json::from_value::<serde_json::Map<String, Value>>(json!({
+            "jsonrpc": "2.0", "id": 3, "method": "session/prompt",
+            "params": {"sessionId": "s-1", "prompt": []}}))
+        .unwrap();
+        assert!(matches!(mars.target(1, &mut prompt), Target::Local));
+        let mut answer = serde_json::from_value::<serde_json::Map<String, Value>>(
+            json!({"jsonrpc": "2.0", "id": "mentis-node:n:1", "result": {}}),
+        )
+        .unwrap();
+        assert!(
+            matches!(mars.target(1, &mut answer), Target::Local),
+            "no node, no drop"
+        );
+        let mut new = serde_json::from_value::<serde_json::Map<String, Value>>(json!({
+            "jsonrpc": "2.0", "id": 2, "method": "session/new",
+            "params": {"cwd": "/w", "_meta": {"mentis/instance": "i", "mentis/node": "local"}}}))
+        .unwrap();
+        assert!(matches!(mars.target(1, &mut new), Target::Local));
+        assert_eq!(
+            new["params"]["_meta"],
+            json!({"mentis/instance": "i"}),
+            "`mentis/node` is stripped as `mentis/instance` is"
+        );
+        let mut elsewhere = serde_json::from_value::<serde_json::Map<String, Value>>(json!({
+            "jsonrpc": "2.0", "id": 2, "method": "session/new",
+            "params": {"cwd": "/w", "_meta": {"mentis/node": "node-x"}}}))
+        .unwrap();
+        assert!(
+            matches!(mars.target(1, &mut elsewhere), Target::Refuse(why) if why.contains("node-x is not linked"))
+        );
+        let mut capacity = serde_json::from_value::<serde_json::Map<String, Value>>(json!({
+            "jsonrpc": "2.0", "id": 4, "method": "_mars/capacity", "params": {"mentis/node": "node-x"}}))
+        .unwrap();
+        assert!(matches!(mars.target(1, &mut capacity), Target::Refuse(_)));
+        assert_eq!(capacity["params"], json!({}));
+    }
+
+    #[test]
+    fn a_remote_node_s_capacity_is_tagged_with_it_and_the_local_one_s_is_not() {
+        let (local, _) = Link::wire(LOCAL, None, Arc::new(Runs::new()));
+        let (remote, _) = Link::wire("node-a", None, Arc::new(Runs::new()));
+        let report = json!({"capacity": {"claude": {"state": "available"}}});
+        assert_eq!(local.tagged("_mars/capacity", report.clone()), report);
+        assert_eq!(
+            remote.tagged("_mars/capacity", report)["capacity"]["claude"]["node"],
+            "node-a"
+        );
+        let backends = json!({"backends": [{"id": "claude"}]});
+        assert_eq!(
+            remote.tagged("_mars/backends", backends)["backends"][0]["node"],
+            "node-a"
+        );
     }
 }
