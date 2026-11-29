@@ -61,7 +61,7 @@ Unknown fields are refused, so a typo can't silently change nothing.
 
 Code: `front/flights.rs`. Tests: `tests/forwarded_reads.rs`.
 
-**Why.** A `rust` route forwards a case it can't answer. Until M0 that was most often because the live snapshot was stale (`contracts/live-snapshot.md`); since M0 a stale snapshot forwards nothing, and what forwards is a form Rust has not ported, input Python might read differently, or a read still out of time after `READ_PATIENCE`. That happens when Python is slow, so every client polling a view used to send Python its heaviest reads exactly when it had least to spare: on 2026-11-25, with Python overloaded, 642 of 669 `turns` reads forwarded, p95 52 s, and `conversation-fields` forwards had p95 210 s.
+**Why.** A `rust` route forwards a case it can't answer. Until M0 that was most often because the live snapshot was stale (`contracts/live-snapshot.md`); since M0 a stale snapshot forwards nothing, and since 2026-11-29 nothing forwards for being slow ("Forwards, by class", below): what forwards is a form Rust has not ported, input Python might read differently, or a record Rust can't read. Until then a read still out of time after `READ_PATIENCE` forwarded too, which happens when Python is slow as well, so every client polling a view used to send Python its heaviest reads exactly when it had least to spare: on 2026-11-25, with Python overloaded, 642 of 669 `turns` reads forwarded, p95 52 s, and `conversation-fields` forwards had p95 210 s.
 
 Only these forwards change: a `GET` that a `rust` route's handler returned as not owned. A request the table gives to Python, and every write, is forwarded as above, unchanged.
 
@@ -74,6 +74,48 @@ Only these forwards change: a `GET` that a `rust` route's handler returned as no
 - **A shared read is given up after `SHARED_READ_GIVE_UP` (120 s)** from taking its place, and every request waiting for it is answered as Python gone (the front's 503, `Python-reached` words). So a Python that never answers can't hold the places, even when its waiters can no longer be watched for leaving (a client that has sent its next request ahead).
 - **What can't be shared** (an answer not framed by `Content-Length`, a 1xx, a head over 1 MiB, or a body over 32 MiB) **goes to the request that asked for it**: the front hands it Python's connection and what has come so far, and it relays the rest as any forward does, without asking again. Only the requests that joined it ask Python for their own.
 - **Freshness is unchanged.** These reads forward for the same reasons as before, and the pulse still says stale or unavailable as it did. Sharing changes only how many requests Python gets for them.
+
+## Forwards, by class (owner, 2026-11-29)
+
+Code: `src/pressure.rs`, `front/forwards.rs`, `front/lanes.rs` (read patience). Tests: `tests/no_latency_fallback.rs`, and the unit tests beside each.
+
+**A slow Rust read never hands its work to Python.** Forwarding it shifts the queue onto Python's one interpreter and cascades: TEST's step-6 load run on a busy machine, at 16 agents, forwarded 892 requests instead of 542, Python's CPU went from 54% to 167%, agent p95 from 3.2 s to 14.3 s and UI p95 from 0.37 s to 4.2 s, and 7% of agent calls failed. So a request Rust owns goes to Python for one of two reasons only, and the types that carry the reason (`forwards::Class`, `handlers::Reply`, `worker_reads::Read`) have no third:
+
+- **compatibility** (`Reply::NotOwned`, `Read::NotOwned`, a door's case): Rust can't give Python's exact answer to this case yet;
+- **availability** (`Reply::Unavailable`, `Read::Unavailable`, a door's fence or writer reason): Rust can't read the Brain, reach the writer, or confirm the fence for it.
+
+**Under pressure, a Rust-owned read waits on Rust, then says it is busy.** A full pool, a deadline or the scope's limit passing, or SQLite's lock wait (`pressure::under_pressure`) is tried again, each attempt a whole read on a fresh scope with the 2 s scope limit never raised: at most three attempts that ran out of time, never one that wouldn't fit, all within the asking lane's **read patience** (interactive 8 s, agent 25 s inside the worker's 30 s, background 10 s, external 8 s; `--lanes read.<lane>=<seconds>`). Then it is answered `503`, `Retry-After: 2`, `{"error": "Mentis is busy: the record could not answer this read in time, so nothing was done. Ask again shortly.", "kind": "Busy"}`: Python's own busy shape, which every client already retries. Nothing partial is ever answered. A write the writer can't take before it commits (queue full, writer lock held, its wait out) is answered busy the same way, with "nothing was done"; a write is still never forwarded after Rust commits it. Lanes stay as M1 has them, and the record's pools are per class, so agents (the `Agent` pool, through the door) can't take the person's (`Foreground`).
+
+**Logged.** Every forward of a Rust-owned request is filed in the latency log as `<route>:forward:compat:<reason>` or `<route>:forward:availability:<reason>` (a handler's reason is `case` or `record`; a door's is its own words), and every busy answer as `<route>:busy:rust:<lane>`, or `:busy:rust:<reason>` at a door. `Shared::forwards()` counts both classes, and busy answers per lane. The load harness's `front_delta` groups by `:forwarded`, so it needs `:forward:` as well (`tools/load/run_load.py`, branch `load-harness`).
+
+### Every path, classified (2026-11-29)
+
+| # | Where | Reason | Class | Now | Goes in |
+|---|---|---|---|---|---|
+| C1 | every handler | a query or path segment Python decodes itself (`Query::parse`, `plain_id`, `ids_named`, an `int` Python reads) | compatibility | forwards | each route's port (M5 for the views) |
+| C2 | handlers, through ops | `OpError::NotOwned`: a form not ported (a window around a Turn or Topic it hasn't, a thread or ids read under a Topic, `find` on a Brain with a source declared), erased content Python presents, a value whose `repr` isn't plain | compatibility | forwards | M5 (conversations, find on FTS5), M6 (sources) |
+| C3 | `turn-view`, the conversation window | `NotFound`, which Python words | compatibility | forwards | M5 |
+| C4 | `static` | a path or type it can't be sure of; a file it can't read mid-build (Windows path cases) | compatibility | forwards | M7 |
+| C5 | `magnet-read`, `magnet-activate` | a definition malformed or of a later schema, an odd id | compatibility | forwards | M6 |
+| C6 | `working`, `activity` | a drain in progress, which Python words | compatibility | forwards | M4 (the drain becomes the front's) |
+| C7 | agent door | framing, body not whole, host, no grant, content type, json, op, args, corpus, transient scope, repr, `not owned` (`worker_reads`' cases), `a session's grant`, `no identity mirrored`, `no participant`, `a write with no op_key`, `arguments pyjson can't hold`, `a scope whose reach is Python's`, `a render bundle Python words` | compatibility | forwards | M3 (worker ops, family by family) |
+| C8 | agent door, the grant mirror | `not held`, `behind`, `lease`, `unknown token`: the mirror can't speak for this grant, and Python holds the authority | compatibility | forwards | M3 end (authority at the door) |
+| C9 | agent and session doors | `the write job forwarded`: the job's own refusal, rolled back, nothing written | compatibility | forwards | M3 (each write family) |
+| C10 | session door | its first refusals, body not whole, a body it doesn't read | compatibility | forwards | M3 end |
+| A1 | R4.1 routes, lists, working (`r41::failed`) | the record can't be read (a `RecordError` other than pressure) | availability | forwards | M7 (no Python to ask) |
+| A2 | `/api/references`; `worker_reads`, `object_worker_reads` | the same: `record unreadable` | availability | forwards | M3 end |
+| A3 | agent and session doors | `no writer` (the writer won't open), `the writer did not take it` (closed, SQLite), `the write job panicked` | availability | forwards | M7 |
+| A4 | agent door, the tail's fence | `claim unreadable`, `claim busy`, `serve lock unreadable`, `serve lock held exclusive`, `owner lock unreadable`, `owner lock released`, `another claim`, `watch ended` | availability | forwards | M7 (one process) |
+| A5 | `working`, `activity` | no dispatcher has said whether it is draining | availability | forwards | M4 |
+| L1 | R4.1 routes, lists, working (`r41::read`, `failed`) | pool busy, or out of time after `READ_PATIENCE` with one retry for time | latency | **removed:** the lane's patience, then busy | -- |
+| L2 | R4.2 views (`views::failed`) | busy or `ScopeExpired` after the patience | latency | **removed:** busy | -- |
+| L3 | `worker_reads` (six ops) | every op's `Busy` and `ScopeExpired` forwarded at once, with no patience | latency | **removed:** the agent lane's patience, then busy | -- |
+| L4 | `object_worker_reads` (`find`, `check_rendering`) | every failed read forwarded at once | latency | **removed:** as L3 | -- |
+| L5 | `/api/references` | any failed `resolve` or `find` forwarded | latency | **removed:** busy; a record error is A2 | -- |
+| L6 | agent door writes (leases, artifacts, Turns) | before commit, the writer's queue full, its lock held or the wait out: forwarded | resource | **removed:** busy, "nothing was done" | -- |
+| L7 | session door | the same, for a session grant | resource | **removed:** busy | -- |
+
+10 compatibility, 5 availability, 7 latency or resource (all removed). Not forwards, and unchanged: a stale overlay forwards nothing since M0 and M1 (tolerant, and marked); a lane with no place in Python's hands is busy (M1); the pulse, names, topics, the post window, magnet reads and the Fluid object reads answer a busy record `503` at once through `query::from_error` (no patience yet, never forwarded). Routes the table gives to Python (`api`, `fluid-api` and the rest) aren't fallbacks: they go when their family moves.
 
 ## Warning for P1.2: framing is Python's answer, not the library's
 
