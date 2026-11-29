@@ -717,6 +717,42 @@ fn a_conversation() -> String {
     found.unwrap()
 }
 
+fn first_participant(root: &Path) -> String {
+    const FIRST: &str = "SELECT e.id FROM entry e WHERE e.family = 'entry' \
+        AND e.def_name = 'participant' AND NOT EXISTS (SELECT 1 FROM entry l \
+        INDEXED BY idx_entry_link_from WHERE l.link_from = e.id \
+        AND l.link_relation = 'supersedes') ORDER BY e.seq LIMIT 1";
+    let reader = Brain::open(root).unwrap();
+    let mut scope = reader.read_scope(ReadClass::Connector).unwrap();
+    let mut found = None;
+    scope
+        .query(FIRST, &[], &mut |row| {
+            if let Value::Text(text) = row.value(0)? {
+                found = Some(String::from_utf8(text.to_vec()).unwrap());
+            }
+            Ok(Flow::Stop)
+        })
+        .unwrap();
+    found.unwrap()
+}
+
+fn biggest_conversation(root: &Path) -> String {
+    const BIGGEST: &str = "SELECT l.link_to FROM entry l WHERE l.link_relation = 'in-conversation' \
+         GROUP BY l.link_to ORDER BY COUNT(*) DESC LIMIT 1";
+    let reader = Brain::open(root).unwrap();
+    let mut scope = reader.read_scope(ReadClass::Connector).unwrap();
+    let mut found = None;
+    scope
+        .query(BIGGEST, &[], &mut |row| {
+            if let Value::Text(text) = row.value(0)? {
+                found = Some(String::from_utf8(text.to_vec()).unwrap());
+            }
+            Ok(Flow::Stop)
+        })
+        .unwrap();
+    found.unwrap()
+}
+
 async fn world_front(upstream: SocketAddr) -> SocketAddr {
     let reader = Brain::open(world()).unwrap();
     front_on(world(), upstream, None, Arc::new(reader)).await
@@ -1483,6 +1519,45 @@ async fn ready_then_committed() -> Python {
         })
     }))
     .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fresh_trusted_local_activation_reaches_commit_without_a_private_preflight() {
+    let brain = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "activation-native");
+    let author = first_participant(&brain);
+    let conversation = biggest_conversation(&brain);
+    let raw = definition_text(&conversation_source(&conversation));
+    let folder = brain.join("presentation").join("magnets");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(format!("{MAGNET}.json")), raw).unwrap();
+    let credential = brain.parent().unwrap().join(format!(
+        "{}.owner-auth.json",
+        brain.file_name().unwrap().to_string_lossy()
+    ));
+    std::fs::write(
+        &credential,
+        r#"{"format":1,"install":"native","mode":"trusted-local","sessions":[]}"#,
+    )
+    .unwrap();
+    let stand_in = python(scripted(|heard| {
+        assert!(heard.is_commit(), "native preflight left Python only commit: {heard:?}");
+        Says::Disconnect
+    }))
+    .await;
+    let reader = Brain::open(&brain).unwrap();
+    let front = front_on(&brain, stand_in.address, None, Arc::new(reader)).await;
+    let body = format!(r#"{{"author":"{author}","op":"native-preflight-1"}}"#);
+    let request = activation(
+        &format!("/fluid/api/magnets/{MAGNET}/activate"),
+        &body,
+        "",
+    );
+    let answer = exchange(front, &request).await;
+    assert_eq!(status_of(&answer), 503, "a lost commit answer is outcome unknown");
+    stand_in.until_it_has_heard(1).await;
+    assert_eq!(stand_in.heard().len(), 1);
+    assert!(stand_in.heard()[0].is_commit());
+    let _ = std::fs::remove_file(credential);
 }
 
 #[tokio::test(flavor = "multi_thread")]

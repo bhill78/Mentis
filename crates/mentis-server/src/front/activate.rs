@@ -517,7 +517,7 @@ fn native_ready(context: &crate::handlers::Context, asked: &str, body: &[u8]) ->
     scope
         .query(AUTHOR, &[Param::Text(&author)], &mut |row| {
             participant = text_col(row, 0).as_deref() == Some("entry")
-                && text_col(row, 1).as_deref() == Some("Participant");
+                && text_col(row, 1).as_deref() == Some("participant");
             Ok(Flow::Stop)
         })
         .ok()?;
@@ -1274,7 +1274,7 @@ mod tests {
             each: &mut dyn FnMut(&dyn Row) -> Result<Flow, RecordError>,
         ) -> Result<(), RecordError> {
             if sql == AUTHOR {
-                let row = NativeRow(vec!["entry".into(), "Participant".into()]);
+                let row = NativeRow(vec!["entry".into(), "participant".into()]);
                 let _ = each(&row)?;
             } else if sql != AUTHOR_SUPERSEDED && sql != PRIOR_KEY {
                 panic!("unscoped native preflight statement: {sql}");
