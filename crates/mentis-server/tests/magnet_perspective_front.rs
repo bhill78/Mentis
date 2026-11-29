@@ -354,9 +354,14 @@ async fn started_perspective_reconciliation_uses_recorded_delivery_and_reuses_it
     body["op"] = Json::String("reconcile-started-native-2".into());
     let (status, again) = post(address, &path, &body).await;
     assert_eq!(status, 200, "{again}");
-    assert_eq!(again["receipt"], first["receipt"]);
+    assert_eq!(again["source"], "recorded-live-grant");
+    assert_ne!(again["receipt"], first["receipt"]);
+    body["op"] = Json::String("reconcile-started-native-3".into());
+    let (status, identical) = post(address, &path, &body).await;
+    assert_eq!(status, 200, "{identical}");
+    assert_eq!(identical["receipt"], again["receipt"]);
     let python = intent_oracle(&root, mid, topic, intent);
     let receipts = python["history"]["events"].as_array().unwrap().iter()
         .filter(|event| event["event"] == "reconciled").count();
-    assert_eq!(receipts, 1, "{python}");
+    assert_eq!(receipts, 2, "{python}");
 }
