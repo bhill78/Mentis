@@ -38,3 +38,9 @@ The owner credential is `config/owner-auth.json`, never in the Brain and never i
 application bytes. `mentis owner set --config ... --passphrase-env ...` creates or changes its
 scrypt passphrase, and `mentis owner token` issues a bearer device session. The environment form is
 for unattended installers and test rigs; interactive first-run setup remains the browser flow.
+
+For a configuration that owns a Brain, `mentis brain create --config ...` explicitly creates a new
+one at `data/brain`. Creation is implemented inside `mentis-record`, under the same maintenance lock
+as readers and writers. It writes the current schema ledger, the five chained migration-evidence
+acts, and the schema mirror in one transaction. It refuses an existing Brain or an interrupted
+restore and does not turn ordinary startup into an implicit creation path.

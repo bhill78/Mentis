@@ -9,6 +9,7 @@
 mod chain;
 mod deletions;
 mod lock;
+mod new_brain;
 mod open;
 #[cfg(feature = "row-h-probe")]
 mod probe;
@@ -24,6 +25,7 @@ pub use chain::{
     is_erasure_marker, python_float, row_hash, sha256_hex,
 };
 pub use deletions::{LEDGER_SUFFIX, Signature, erase_set_dir, ledger_path};
+pub use new_brain::{CreateRefused, CreatedBrain};
 pub use open::{Brain, LEDGER, LEDGER_WATCH, READER_CAPS, READER_VERSION, Reader};
 
 use std::fmt;
@@ -55,6 +57,14 @@ pub const OPEN_PRAGMAS: &str = "PRAGMA query_only=ON; PRAGMA busy_timeout=5000;"
 pub const CORPUS_DB: &str = "corpus.db";
 pub const OPEN_LOCK: &str = ".mentis.lock";
 pub const RESTORING: &str = ".mentis.restoring";
+
+impl Brain {
+    /// Make a new Brain at the current schema through the same ledger and evidence contract as
+    /// Python's explicit `create_brain`. Opening remains read-only and never creates one.
+    pub fn create(root: &Path) -> Result<CreatedBrain, CreateRefused> {
+        new_brain::create(root)
+    }
+}
 
 /// An entry, operational act or delivery id (`ent-`, `opr-`, ... + 12 hex). Never parsed for
 /// meaning here: an id the record does not hold is simply absent from an answer.

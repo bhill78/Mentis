@@ -1,9 +1,10 @@
 use mentis_install::owner_auth::Credential;
 use mentis_install::{Configuration, Layout, Mode, Refused, install, start};
+use mentis_record::Brain;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "mentis install --package DIR --root DIR --mode MODE [--portable] [--config DIR] [--data DIR] [--host HOST] [--port PORT] [--public-origin URL] [--server URL]\nmentis start --config FILE\nmentis show --config FILE\nmentis owner set|token --config FILE --passphrase-env NAME";
+const USAGE: &str = "mentis install --package DIR --root DIR --mode MODE [--portable] [--config DIR] [--data DIR] [--host HOST] [--port PORT] [--public-origin URL] [--server URL]\nmentis start --config FILE\nmentis show --config FILE\nmentis brain create --config FILE\nmentis owner set|token --config FILE --passphrase-env NAME";
 
 fn main() -> ExitCode {
     match run(std::env::args().skip(1).collect()) {
@@ -35,9 +36,26 @@ fn run(args: Vec<String>) -> Result<u8, Refused> {
             Ok(0)
         }
         "container" => container_command(&args[1..]),
+        "brain" => brain_command(&args[1..]),
         "owner" => owner_command(&args[1..]),
         _ => Err(Refused(format!("unknown command {command:?}"))),
     }
+}
+
+fn brain_command(args: &[String]) -> Result<u8, Refused> {
+    let [action, flag, path] = args else {
+        return Err(Refused("brain needs create --config FILE".into()));
+    };
+    if action != "create" || flag != "--config" {
+        return Err(Refused("brain needs create --config FILE".into()));
+    }
+    let config = Configuration::read(Path::new(path))?;
+    let root = config
+        .brain()
+        .ok_or_else(|| Refused(format!("{:?} mode has no Brain", config.mode)))?;
+    let created = Brain::create(&root).map_err(|why| Refused(why.to_string()))?;
+    println!("{}", created.corpus_id);
+    Ok(0)
 }
 
 fn owner_command(args: &[String]) -> Result<u8, Refused> {

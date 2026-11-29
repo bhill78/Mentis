@@ -247,6 +247,7 @@ name = "mentis-install"
 version = "0.1.0"
 dependencies = [
  "getrandom",
+ "mentis-record",
  "scrypt",
  "serde",
  "serde_json",
@@ -277,6 +278,7 @@ dependencies = [
 name = "mentis-record"
 version = "0.1.0"
 dependencies = [
+ "getrandom",
  "libc",
  "rusqlite",
  "serde_json",
