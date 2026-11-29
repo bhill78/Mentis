@@ -754,6 +754,13 @@ pub fn plan_existing_local(
         .get("capability_metadata")
         .cloned()
         .unwrap_or_else(|| Json::Object(Map::new()));
+    if connector == "sqlite" {
+        let (new_rows, schema_new) = plan.relational_new_counts(brain)?;
+        if let Some(counts) = answer.get_mut("counts").and_then(Json::as_object_mut) {
+            counts.insert("new".into(), Json::from(new_rows));
+            counts.insert("schema_new".into(), Json::from(schema_new));
+        }
+    }
     answer.insert("at".into(), metadata.clone());
     for field in [
         "capture_semantics",

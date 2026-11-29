@@ -68,6 +68,46 @@ impl Plan {
         self.prior == prior_fingerprint(prior)
     }
 
+    /// Relational previews count rows rather than their schema and snapshot envelope objects.
+    pub fn relational_new_counts(&self, root: &Path) -> Result<(usize, usize), String> {
+        let mut rows = 0usize;
+        let mut schemas = 0usize;
+        for item in self.diff.admit.iter().filter(|item| item.action == "new") {
+            let observation = &item.observation;
+            match observation
+                .get("native")
+                .and_then(|native| native.get("kind"))
+                .and_then(Json::as_str)
+            {
+                Some("schema") => schemas += 1,
+                Some("row") => rows += 1,
+                Some("snapshot") => {
+                    let digest = observation
+                        .get("digest")
+                        .and_then(Json::as_str)
+                        .ok_or_else(|| "a relational snapshot has no digest".to_string())?;
+                    let data = if let Some(data) = self.survey.bytes.get(digest) {
+                        data.clone()
+                    } else if let Some((path, _)) = self.survey.spilled.get(digest) {
+                        std::fs::read(path).map_err(|error| error.to_string())?
+                    } else {
+                        std::fs::read(
+                            source_sweep::blob(root, digest)
+                                .ok_or_else(|| "a relational snapshot digest is invalid".to_string())?,
+                        )
+                        .map_err(|_| "the relational snapshot bytes are unavailable".to_string())?
+                    };
+                    rows += serde_json::from_slice::<Json>(&data)
+                        .ok()
+                        .and_then(|value| value.get("rows")?.as_array().map(Vec::len))
+                        .ok_or_else(|| "a relational snapshot payload is invalid".to_string())?;
+                }
+                _ => {}
+            }
+        }
+        Ok((rows, schemas))
+    }
+
     pub fn preview(&self, binding_changed: bool) -> Json {
         let admit = self
             .diff
@@ -1059,6 +1099,37 @@ mod tests {
         assert_eq!(sqlite_change(&root, &prior, &narrower), Some("kept"));
         assert_eq!(sqlite_change(&root, &prior, &wider), Some("widened"));
         assert_eq!(sqlite_change(&root, &prior, &exchanged), Some("widened"));
+    }
+
+    #[test]
+    fn relational_preview_counts_rows_not_schema_or_snapshot_envelopes() {
+        let brain = root("sqlite-preview-counts");
+        let snapshot = br#"{"rows":[{"id":1},{"id":2}]}"#.to_vec();
+        let snapshot_digest = hex(Sha256::digest(&snapshot).as_slice());
+        let mut survey = Survey::default();
+        survey.bytes.insert(snapshot_digest.clone(), snapshot);
+        for value in [
+            serde_json::json!({"object": "table/schema", "digest": "a", "size": 1,
+                               "native": {"kind": "schema"}}),
+            serde_json::json!({"object": "table/row/1", "digest": "b", "size": 1,
+                               "native": {"kind": "row"}}),
+            serde_json::json!({"object": "table/snapshot", "digest": snapshot_digest, "size": 29,
+                               "native": {"kind": "snapshot"}}),
+        ] {
+            survey.observations.push(value.as_object().unwrap().clone());
+        }
+        let mut sqlite_basis = basis("sqlite-counts");
+        sqlite_basis.source = "sqlite:sqlite-counts".into();
+        let plan = Plans::default()
+            .remember(
+                1.0,
+                sqlite_basis,
+                Json::Null,
+                survey,
+                &BTreeMap::new(),
+            )
+            .unwrap();
+        assert_eq!(plan.relational_new_counts(&brain).unwrap(), (3, 1));
     }
 
     #[test]
