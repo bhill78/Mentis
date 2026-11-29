@@ -8,16 +8,20 @@
 //! `InvalidDecision` says them (`path: code (words)`), and the form's own refusals in
 //! `_write_decision_form`'s words. Python's regular expressions (`_POINTERS`, `_LOCAL`) are matched
 //! by hand here, with `re`'s leftmost-first, greedy-with-backtracking semantics worked out for each
-//! alternative; that is exact for ASCII. A letter or digit outside ASCII is where `re`'s Unicode
-//! `\w`, `re.I` and `casefold` could part from this, so text that holds one forwards.
+//! alternative, and its Unicode reading of a `str`: `\w`, `\d` and `\s` by the oracle's character
+//! tables, and `re.I`'s folding of the pattern's ASCII letters (`mentis_record::pyunicode`);
+//! `casefold` by the oracle's table. URLs are read by `urlsplit` itself (`crate::pyurl`), and
+//! `questions` or `options` sent as JSON text by `json.loads` (`pyjson::loads`, where Python could
+//! not hold it otherwise). Unknown keys are listed sorted, as Python now lists them.
 //!
 //! **Forwarded, decided before anything is written** (the job rolls back regardless): `on` (the
 //! post's thread placement, `inert_refusal`), a run whose earlier form waits for its answer post
-//! (`_pending_form_of_run` folds into it), `questions` or `options` sent as JSON text, a dict with
-//! more than one unknown key (Python's set order words them), a URL `urlsplit` reads its own way,
-//! a request that isn't an expectation, and a `because` that isn't text.
+//! (`_pending_form_of_run` folds into it), JSON text `json.loads` would read but this can't hold (a
+//! lone surrogate, nesting past `pyjson`'s depth), a request that isn't an expectation, and a
+//! `because` that isn't text.
 
 use mentis_record::pyjson::{self, Py};
+use mentis_record::pyunicode;
 
 use crate::artifacts::{Grant, R, Rec, fwd, under_refused};
 use crate::leases::{Answer, is_py_space, plain_refusal};
@@ -102,15 +106,14 @@ fn invalid_words(problems: &[Problem]) -> String {
 
 // -- `re`, by hand -----------------------------------------------------------------------------------
 
-/// A letter or digit outside ASCII: where `re`'s Unicode `\w`, `re.I` and `casefold` could read
-/// it otherwise than this does. Every other character outside ASCII is no `\w` in either.
-fn uncertain(text: &str) -> bool {
-    text.chars().any(|c| !c.is_ascii() && c.is_alphanumeric())
+/// `\w` of a `str` pattern.
+fn w(c: char) -> bool {
+    pyunicode::is_word(c)
 }
 
-/// `\w`, for text [`uncertain`] passed.
-fn w(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
+/// `[A-Za-z]` of a pattern compiled with `re.I`.
+fn letter_i(c: char) -> bool {
+    pyunicode::ignorecase_ascii_letter(c)
 }
 
 fn at(cs: &[char], i: usize) -> Option<char> {
@@ -153,11 +156,17 @@ fn run(cs: &[char], i: usize, class: impl Fn(char) -> bool) -> usize {
     j
 }
 
-/// `text` at `i`, ignoring ASCII case.
+/// The pattern's ASCII `text` at `i`, as `re.I` matches it.
 fn ci(cs: &[char], i: usize, text: &str) -> bool {
-    text.chars()
-        .enumerate()
-        .all(|(k, t)| at(cs, i + k).is_some_and(|c| c.eq_ignore_ascii_case(&t)))
+    text.chars().enumerate().all(|(k, t)| {
+        at(cs, i + k).is_some_and(|c| {
+            if t.is_ascii_alphabetic() {
+                pyunicode::ignorecase_is(c, t)
+            } else {
+                c == t
+            }
+        })
+    })
 }
 
 /// `(?:ext|...)\b` after a `.` at `i`: the first alternative with a boundary after it.
@@ -203,7 +212,7 @@ fn pointer_at(cs: &[char], i: usize) -> Option<usize> {
         }
     }
     // (?<![0-9A-Za-z_-])(?:ent|opr|adm|dlv)-[0-9a-fA-F]{4,}(?![0-9A-Za-z_-])
-    let id_char = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    let id_char = |c: char| c.is_ascii_digit() || letter_i(c) || c == '_' || c == '-';
     if !before(cs, i).is_some_and(id_char)
         && ["ent", "opr", "adm", "dlv"].iter().any(|p| ci(cs, i, p))
         && at(cs, i + 3) == Some('-')
@@ -214,7 +223,7 @@ fn pointer_at(cs: &[char], i: usize) -> Option<usize> {
         }
     }
     // [A-Za-z]:[\\/][^\s"'`<>|]*
-    if at(cs, i).is_some_and(|c| c.is_ascii_alphabetic())
+    if at(cs, i).is_some_and(letter_i)
         && at(cs, i + 1) == Some(':')
         && at(cs, i + 2).is_some_and(slash)
     {
@@ -268,7 +277,7 @@ fn groups(cs: &[char], b: usize, class: impl Fn(char) -> bool + Copy) -> Vec<usi
 /// One `_LOCAL` alternative at `i`, in its order.
 fn local_at(cs: &[char], i: usize) -> Option<usize> {
     // [A-Za-z]:[\\/][^\s"'`<>|),;]*[^\s"'`<>|),;.]
-    if at(cs, i).is_some_and(|c| c.is_ascii_alphabetic())
+    if at(cs, i).is_some_and(letter_i)
         && at(cs, i + 1) == Some(':')
         && at(cs, i + 2).is_some_and(slash)
     {
@@ -328,7 +337,7 @@ fn find_all(cs: &[char], one: fn(&[char], usize) -> Option<usize>) -> Vec<(usize
     out
 }
 
-/// `self_contained(question)`, for text [`uncertain`] passed.
+/// `self_contained(question)`.
 fn self_contained(question: &str) -> bool {
     let cs: Vec<char> = question.chars().collect();
     let found = find_all(&cs, pointer_at);
@@ -344,12 +353,12 @@ fn self_contained(question: &str) -> bool {
     }
     rest.extend_from_slice(&cs[pos..]);
     // [^\W\d_]{2,}: runs of letters.
-    let letter = |c: char| w(c) && c != '_' && !c.is_ascii_digit();
+    let letter = |c: char| w(c) && c != '_' && !pyunicode::isdecimal(c);
     let mut k = 0;
     while k < rest.len() {
         let e = run(&rest, k, letter);
         if e - k >= 2 {
-            let word: String = rest[k..e].iter().collect::<String>().to_ascii_lowercase();
+            let word = pyunicode::casefold(&rest[k..e].iter().collect::<String>());
             if !POINTING.contains(&word.as_str()) {
                 return true;
             }
@@ -402,22 +411,19 @@ impl Check {
         }
     }
 
-    /// `for k in v.keys() - keys: bad(...)`; more than one is in Python's set order: forward.
+    /// `for k in sorted(v.keys() - keys, key=str): bad(...)`: by code point, as `str` sorts.
     fn unknown_keys(&mut self, v: &Py, keys: &[&str], p: &str) -> R<()> {
         let Py::Dict(items) = v else { return Ok(()) };
-        let extra: Vec<&String> = items
+        let mut extra: Vec<&String> = items
             .iter()
             .map(|(k, _)| k)
             .filter(|k| !keys.contains(&k.as_str()))
             .collect();
-        match extra.as_slice() {
-            [] => Ok(()),
-            [k] => {
-                self.bad(&format!("{p}.{k}"), "unknown_key");
-                Ok(())
-            }
-            _ => fwd("several unknown keys, in Python's set order"),
+        extra.sort();
+        for k in extra {
+            self.bad(&format!("{p}.{k}"), "unknown_key");
         }
+        Ok(())
     }
 
     /// `reference(v, p)`.
@@ -450,7 +456,7 @@ impl Check {
             Some("url") => {
                 keys.push("url");
                 let u = v.get("url").and_then(Py::as_str).unwrap_or("");
-                if !http_url(u)? {
+                if !crate::pyurl::http_url(u) {
                     self.bad(&format!("{p}.url"), "http_url");
                 }
             }
@@ -468,36 +474,31 @@ fn record_id(id: &str) -> bool {
     })
 }
 
-/// `urlsplit(u)`: scheme `http`/`https`, a hostname, no user or password. What `urlsplit` reads
-/// its own way (anything but printable ASCII, brackets, `@`, a backslash, a port) forwards.
-fn http_url(u: &str) -> R<bool> {
-    if u.chars().any(|c| !c.is_ascii_graphic()) || u.contains(['[', ']', '@', '\\']) {
-        return fwd("a URL urlsplit reads its own way");
-    }
-    let lower = u.to_ascii_lowercase();
-    let rest = if lower.starts_with("http://") {
-        &u[7..]
-    } else if lower.starts_with("https://") {
-        &u[8..]
-    } else {
-        return Ok(false);
-    };
-    let netloc = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if netloc.contains(':') {
-        return fwd("a URL urlsplit reads its own way");
-    }
-    Ok(!netloc.is_empty())
-}
-
 /// `re.fullmatch(r"approve (?:this|the) work[?.! ]*", q, re.I)`.
 fn approve_the_work(q: &str) -> bool {
-    let l = q.to_ascii_lowercase();
-    ["approve this work", "approve the work"]
-        .iter()
-        .any(|lead| {
-            l.strip_prefix(lead)
-                .is_some_and(|rest| rest.chars().all(|c| "?.! ".contains(c)))
-        })
+    let cs: Vec<char> = q.chars().collect();
+    ["approve this work", "approve the work"].iter().any(|lead| {
+        let n = lead.chars().count();
+        ci(&cs, 0, lead) && cs[n.min(cs.len())..].iter().all(|c| "?.! ".contains(*c))
+    })
+}
+
+/// `json.loads(text)` of `questions` or `options` sent as text: the value, or `None` where Python
+/// raises (`ValueError`, so the text is kept). Where `json.loads` would read what `pyjson` can't
+/// hold (a lone surrogate escape, nesting past its depth) it forwards.
+fn json_text(text: &str) -> R<Option<Py>> {
+    if let Some(v) = pyjson::loads(text) {
+        return Ok(Some(v));
+    }
+    let lower = text.to_ascii_lowercase();
+    let surrogate = lower.match_indices("\\ud").any(|(i, _)| {
+        lower[i + 3..].chars().next().is_some_and(|c| matches!(c, '8'..='9' | 'a'..='f'))
+    });
+    let nested = text.chars().filter(|c| matches!(c, '[' | '{')).count() >= 200;
+    if surrogate || nested {
+        return fwd("JSON text json.loads reads and this can't hold");
+    }
+    Ok(None)
 }
 
 fn has(v: &Py, key: &str) -> bool {
@@ -535,21 +536,22 @@ pub(crate) fn validate_question(
         because
     };
     let because = c.text(because, &format!("{path}.because"), 2000, true);
-    if authoring && let Some(q) = &question {
-        if uncertain(q) {
-            return fwd("a question whose letters re reads by Unicode");
-        }
-        if !self_contained(q) {
-            c.bad(
-                &format!("{path}.question"),
-                "self_contained_question_required",
-            );
-        }
+    if authoring
+        && let Some(q) = &question
+        && !self_contained(q)
+    {
+        c.bad(
+            &format!("{path}.question"),
+            "self_contained_question_required",
+        );
     }
-    let opts = raw.get("options").filter(|o| **o != Py::None);
-    if matches!(opts, Some(Py::Str(_))) {
-        return fwd("options sent as JSON text");
+    // `json.loads(opts)` of text, kept as text where it raises.
+    let opts: Option<Py> = match raw.get("options") {
+        Some(Py::Str(t)) => Some(json_text(t)?.unwrap_or_else(|| Py::Str(t.clone()))),
+        o => o.cloned(),
     }
+    .filter(|o| *o != Py::None);
+    let opts = opts.as_ref();
     let mut options = None;
     if let Some(o) = opts {
         match o {
@@ -568,10 +570,7 @@ pub(crate) fn validate_question(
                         true,
                     );
                     if let Some(l) = &label {
-                        if uncertain(l) {
-                            return fwd("a label casefold reads by Unicode");
-                        }
-                        let key = l.to_ascii_lowercase();
+                        let key = pyunicode::casefold(l);
                         if seen.contains(&key) {
                             c.bad(&format!("{p}.label"), "duplicate_label");
                         }
@@ -677,9 +676,6 @@ pub(crate) fn validate_question(
                 c.bad(&format!("{path}.options"), "choice_options_required");
             }
             if approval && approve_the_work(question.as_deref().unwrap_or("")) {
-                if question.as_deref().is_some_and(uncertain) {
-                    return fwd("a question whose letters re reads by Unicode");
-                }
                 c.bad(
                     &format!("{path}.question"),
                     "specific_approval_question_required",
@@ -757,7 +753,7 @@ fn validate_batch(args: &Py) -> R<Result<Vec<Py>, Vec<Problem>>> {
                 code: "use_shorthand_or_batch".into(),
             }]));
         }
-        Some(Py::Str(_)) => return fwd("questions sent as JSON text"),
+        Some(Py::Str(t)) => json_text(t)?.unwrap_or_else(|| Py::Str(t.clone())),
         Some(q) => q.clone(),
     };
     let items = match &raw {
@@ -850,9 +846,6 @@ fn unheld(rec: &mut Rec<'_, '_>, q: &Py) -> R<Vec<String>> {
     }
     for w in words {
         if let Py::Str(s) = w {
-            if uncertain(s) {
-                return fwd("words whose letters re reads by Unicode");
-            }
             out.extend(local_paths(s));
         }
     }
@@ -1221,6 +1214,31 @@ mod tests {
             "/etc/",
             "docs/a.md",
             "w.txt.",
+            // Outside ASCII: `\w`, `\d` and `\s` by Unicode, `re.I`'s folds, `casefold`.
+            "\u{e9}",
+            "\u{c9}t\u{e9}",
+            "\u{17f}",
+            "\u{212a}",
+            "\u{130}",
+            "\u{131}",
+            "\u{df}",
+            "\u{663}",
+            "\u{b2}",
+            "\u{216b}",
+            "\u{301}",
+            "\u{fb01}",
+            "\u{3a3}",
+            "\u{24b6}",
+            "\u{2003}",
+            "\u{17f}ee",
+            "\u{fb01}le",
+            ".\u{17f}h",
+            "j\u{17f}on",
+            "\u{130}:\\",
+            "\u{17f}rc/",
+            "\u{4e2d}\u{6587}",
+            "ent-\u{663}abc",
+            "htt\u{17f}://",
         ];
         let mut seed: u64 = 0x5eed_1234_abcd_0001;
         let mut next = || {
@@ -1263,6 +1281,69 @@ mod tests {
             assert_eq!(local_paths(t), locals, "_LOCAL of {t:?}");
             assert_eq!(self_contained(t), contained, "self_contained of {t:?}");
         }
+    }
+
+    /// Generated text through the oracle's `json.loads`: the same value (as `json.dumps` writes
+    /// it), or a `ValueError` where this says Python raises. What this forwards is counted.
+    #[test]
+    fn json_text_is_json_loads() {
+        let Some(exe) = std::env::var_os("MENTIS_PARITY_PYTHON") else {
+            return;
+        };
+        let pieces = [
+            "[", "]", "{", "}", "\"", "\"a\"", "\"\u{e9}\"", "\\", "\\u", "d800", "dc00", "0041",
+            "\\n", "\\x", ",", ":", " ", "\t", "\n", "\r", "\u{1}", "\u{feff}", "\u{a0}", "1", "-",
+            "0", "07", ".", "5", "e", "E", "+", "true", "false", "null", "NaN", "Infinity",
+            "-Infinity", "nul", "1e400", "[]", "{}", "\"k\":", "[1,2]",
+        ];
+        let mut seed: u64 = 0x150_0000_7e57_0001;
+        let mut next = || {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as usize
+        };
+        let texts: Vec<String> = (0..30000)
+            .map(|_| {
+                let n = 1 + next() % 8;
+                (0..n).map(|_| pieces[next() % pieces.len()]).collect()
+            })
+            .collect();
+        let script = "import json, sys\n\
+            out = []\n\
+            for t in json.loads(sys.stdin.read()):\n\
+            \x20   try:\n\
+            \x20       out.append([json.dumps(json.loads(t))])\n\
+            \x20   except ValueError:\n\
+            \x20       out.append(None)\n\
+            print(json.dumps(out))";
+        let mut child = std::process::Command::new(exe)
+            .arg("-c")
+            .arg(script)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let body = serde_json::to_string(&texts).unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), body.as_bytes()).unwrap();
+        let done = child.wait_with_output().unwrap();
+        let said: Vec<Option<(String,)>> = serde_json::from_slice(&done.stdout).unwrap();
+        assert_eq!(said.len(), texts.len());
+        let (mut parsed, mut raised, mut forwarded) = (0, 0, 0);
+        for (t, want) in texts.iter().zip(said) {
+            match json_text(t) {
+                Ok(got) => {
+                    assert_eq!(got.map(|v| v.dumps()), want.map(|w| w.0), "json.loads({t:?})");
+                    if got_is_some(t) { parsed += 1 } else { raised += 1 }
+                }
+                Err(_) => forwarded += 1,
+            }
+        }
+        assert!(parsed > 1000 && raised > 1000, "{parsed} parsed, {raised} raised, {forwarded} forwarded");
+    }
+
+    fn got_is_some(t: &str) -> bool {
+        matches!(json_text(t), Ok(Some(_)))
     }
 
     #[test]

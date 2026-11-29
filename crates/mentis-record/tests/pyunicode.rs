@@ -8,7 +8,7 @@ use mentis_record::pyunicode;
 
 /// The oracle Python's ranges of each table, and its Unicode version.
 const REBUILD: &str = r#"
-import json, unicodedata
+import json, re, unicodedata
 def ranges(pred):
     out, start = [], None
     for i in range(0x110000):
@@ -24,7 +24,14 @@ print(json.dumps({"version": unicodedata.unidata_version,
                   "NOT_PRINTABLE": ranges(lambda c: not c.isprintable()),
                   "ALNUM": ranges(lambda c: c.isalnum()),
                   "DECIMAL": ranges(lambda c: c.isdecimal()),
-                  "space": [i for i in range(0x110000) if chr(i).isspace()]}))
+                  "space": [i for i in range(0x110000) if chr(i).isspace()],
+                  "casefold": [[i, chr(i).casefold()] for i in range(0x110000)
+                               if not 0xD800 <= i <= 0xDFFF and chr(i).casefold() != chr(i)],
+                  "folded": [[l, i] for l in "abcdefghijklmnopqrstuvwxyz"
+                             for i in range(128, 0x110000) if not 0xD800 <= i <= 0xDFFF
+                             and re.fullmatch(l, chr(i), re.I)],
+                  "nfkc": [i for i in range(0x80, 0x110000) if not 0xD800 <= i <= 0xDFFF
+                           and any(d in unicodedata.normalize("NFKC", chr(i)) for d in "/?#@:")]}))
 "#;
 
 #[test]
@@ -50,4 +57,22 @@ fn the_tables_are_the_oracle_pythons() {
         .collect();
     let want: Vec<u32> = said["space"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u32).collect();
     assert_eq!(space, want, "str.isspace");
+    let (casefold, folded) = pyunicode::folds();
+    let want: Vec<(u32, String)> = said["casefold"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r[0].as_u64().unwrap() as u32, r[1].as_str().unwrap().to_owned()))
+        .collect();
+    let have: Vec<(u32, String)> = casefold.iter().map(|&(k, v)| (k, v.to_owned())).collect();
+    assert_eq!(have, want, "str.casefold");
+    let want: Vec<(char, u32)> = said["folded"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r[0].as_str().unwrap().chars().next().unwrap(), r[1].as_u64().unwrap() as u32))
+        .collect();
+    assert_eq!(folded, want.as_slice(), "re.I's letters outside ASCII");
+    let want: Vec<u32> = said["nfkc"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u32).collect();
+    assert_eq!(pyunicode::nfkc_url_delimiters(), want.as_slice(), "NFKC's URL delimiters");
 }

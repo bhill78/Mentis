@@ -13,6 +13,7 @@ pub mod live;
 pub mod logs;
 pub mod object_worker_reads;
 mod outcomes;
+mod pyurl;
 pub mod route_table;
 pub mod session_work;
 pub mod turns;

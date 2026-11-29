@@ -132,21 +132,35 @@ The order that follows from this: `read_artifact` and `return_artifact` (no Turn
 - *Checks in Python's words:* `validate_batch` and `validate_question` ported whole, so every
   problem is refused as `InvalidDecision` words it (`path: code (SAYS)`), in its order; then
   `_write_decision_form`'s own refusals (no request, no Conversation). `_POINTERS`, `_LOCAL` and
-  `self_contained` are matched by hand with `re`'s leftmost, greedy-with-backtracking semantics;
-  `the_hand_matchers_agree_with_re` checks them against Python's on 20,000 generated texts.
+  `self_contained` are matched by hand with `re`'s leftmost, greedy-with-backtracking semantics
+  and its Unicode reading of a `str`: `\w`, `\d`, `\s` by the oracle's character tables, `re.I`'s
+  folds of the pattern's ASCII letters (`İ`, `ı`, `ſ`, the Kelvin sign), and `casefold` by the
+  oracle's table (`mentis_record::pyunicode`, rebuilt from the oracle and compared whole by
+  `tests/pyunicode.rs`); `the_hand_matchers_agree_with_re` checks them against Python's on 20,000
+  generated texts, letters, marks, digits and spaces outside ASCII among them.
+- *URLs* are read by a port of the oracle's `urllib.parse.urlsplit` (`pyurl.rs`: the WHATWG strip,
+  the scheme, `_splitnetloc`, the bracket checks with `ipaddress`'s IPv4 and IPv6 parsers, the
+  NFKC check by the oracle's table of characters whose NFKC form holds a delimiter), so a port, a
+  user, brackets and text outside ASCII are served; `the_split_is_pythons` compares 30,000 generated
+  URLs. *`questions`/`options` sent as JSON text* are read by `pyjson::loads` where it agrees with
+  `json.loads` (kept as text where Python raises); `json_text_is_json_loads` compares 30,000.
+  *Several unknown keys* are refused sorted: Python's refusal now lists them sorted too (a set's
+  order was the hash seed's; `test_unknown_keys_are_refused_in_sorted_order`).
 - *Written in the job:* the `decision-form` act, one `kind="decision"` expectation of the owner per
   question (form, index, words, presentation, `unheld`, requester), `decision-requested`, and the
   answer `decision_form` draws (with `presentation_status` validated as stored, and C7's `unheld`
   and warnings, record ids read in the job).
 - *Forwarded, before anything is written:* `on` (thread placement, `inert_refusal`), a run whose
-  earlier form waits for its answer post (`_pending_form_of_run` folds), `questions`/`options` as
-  JSON text, a letter or digit outside ASCII in text a pattern or `casefold` reads, two or more
-  unknown keys in one object (Python's set order words them), a URL `urlsplit` reads its own way
-  (a port, brackets, `@`, non-printable), a request that isn't an expectation, a non-text `because`.
-- Parity in `tests/turns.rs` (47 steps now): 4 forms served (one with two questions, held and unheld
-  references, warnings), a resend replayed both ways, 12 refusals word for word; 16 concurrent asks
-  of one key make one form; 8 forwarded cases write nothing. No new statement
-  (`door_query_plans.rs` passes unchanged).
+  earlier form waits for its answer post (`_pending_form_of_run` folds), JSON text `json.loads`
+  reads and `pyjson` can't hold (a lone surrogate escape, nesting past its depth), a request that
+  isn't an expectation, a non-text `because`.
+- Parity in `tests/turns.rs` (now 14 more steps): forms served from JSON text, in French, with
+  URLs `urlsplit` takes (a port, `[::1]`, a host outside ASCII); refused word for word for a
+  duplicate label by casefold (`Straße`/`STRASSE`), a pointer word spelled `ſee`, `Approve thiſ
+  work?`, three unknown keys sorted, a user in a URL, an IPv4 address in brackets, a host whose
+  NFKC form holds `/`, JSON text that doesn't parse; 4 forwarded cases write nothing. No new
+  statement. The reference index's `\w` (`write/refs.rs`) is the oracle's too now: an id beside
+  a mark or a symbol Rust calls alphabetic is indexed as Python indexes it, no longer refused.
 
 **`_session_annotations`, built** (`turns::Annotation`, `session_annotation`): for a
 `manual-session` grant the job computes `authorization(authorized_by, under)` (its `ValueError`
@@ -282,7 +296,7 @@ not in what a resend gets (`opkeys.writing` records the answer before either, as
   `door_query_plans.rs`: 64 of 64 (the record's challenges by `idx_entry_definition`, the links
   closing one, a carrier's deliveries).
 
-**Remaining, in order:** `request_decision`'s transitional forwards, `record_request`'s, `contribute`'s `finding`/`problem` (M5). After those,
+**Remaining, in order:** `record_request`'s transitional forwards, `contribute`'s `finding`/`problem` (M5). After those,
 the claim path of `respond` and `record_outcome`'s claims short of met (completion's
 `continuation`/`reconcile` and `knowledge.considered`), and the learning hook's evaluations and
 `dispatches` (M4).

@@ -10,35 +10,10 @@ use super::WriteError;
 /// `_ID`'s prefixes: `\b(?:ent|adm|opr|dlv|exe)-[0-9a-f]{8,32}\b`.
 const PREFIXES: [&str; 5] = ["ent-", "adm-", "opr-", "dlv-", "exe-"];
 
-/// Python's `\w` for a `str` pattern: `str.isalnum()` or `_`.
-///
-/// Exact for ASCII. Past it this takes Rust's `is_alphanumeric`, which differs from Python's
-/// `isalnum` only on `Other_Alphabetic` characters (Rust: word, Python: not), mostly combining
-/// marks, and on what each side's Unicode version adds. [`unsure`] names the characters that may be
-/// one of those, and an id written directly against one is refused rather than guessed.
+/// Python's `\w` for a `str` pattern: `str.isalnum()` or `_`, by the oracle's own tables
+/// (`pyunicode`), so exact outside ASCII too.
 fn word(c: char) -> bool {
-    if c.is_ascii() {
-        c.is_ascii_alphanumeric() || c == '_'
-    } else {
-        c.is_alphanumeric()
-    }
-}
-
-/// Whether Python's `\w` and [`word`] could differ on `c`: a non-ASCII alphabetic character that
-/// isn't plainly a letter. A cased letter is `L*` (bar the listed `Other_Alphabetic` symbols that
-/// are also cased); a CJK, kana or Hangul character is `Lo`. Anything else alphabetic might be a mark.
-fn unsure(c: char) -> bool {
-    if c.is_ascii() || !c.is_alphabetic() {
-        return false;
-    }
-    let n = c as u32;
-    let cased_symbol =
-        n == 0x0345 || (0x24B6..=0x24E9).contains(&n) || (0x1F130..=0x1F189).contains(&n);
-    let cjk = (0x3040..=0x9FFF).contains(&n)
-        || (0xAC00..=0xD7AF).contains(&n)
-        || (0xF900..=0xFAFF).contains(&n)
-        || n >= 0x20000;
-    cased_symbol || !(c.is_lowercase() || c.is_uppercase() || cjk)
+    crate::pyunicode::is_word(c)
 }
 
 fn hex(c: u8) -> bool {
@@ -60,11 +35,6 @@ pub(crate) fn ids_in_text(text: &str, out: &mut BTreeSet<String>) -> Result<(), 
         let run = here[4..].iter().take_while(|b| hex(**b)).count();
         let end = at + 4 + run;
         let after = text[end..].chars().next();
-        if (8..=32).contains(&run) && (before.is_some_and(unsure) || after.is_some_and(unsure)) {
-            return Err(WriteError::Unsure {
-                detail: "an id sits against a character Python may class differently".into(),
-            });
-        }
         if before.is_none_or(|c| !word(c))
             && (8..=32).contains(&run)
             && after.is_none_or(|c| !word(c))
@@ -300,10 +270,13 @@ mod tests {
     }
 
     #[test]
-    fn only_a_character_python_may_class_differently_is_refused() {
-        let mut out = BTreeSet::new();
-        // COMBINING GREEK YPOGEGRAMMENI: Other_Alphabetic, so Rust's word and Python's not
-        assert!(ids_in_text("\u{0345}ent-0123456789ab", &mut out).is_err());
+    fn a_boundary_outside_ascii_is_pythons() {
+        // COMBINING GREEK YPOGEGRAMMENI: Other_Alphabetic, alphabetic to Rust, no `\w` to Python.
+        assert_eq!(ids("\u{0345}ent-0123456789ab"), ["ent-0123456789ab"]);
+        // CIRCLED LATIN CAPITAL A: alphabetic to Rust, a symbol to Python.
+        assert_eq!(ids("\u{24b6}ent-0123456789ab"), ["ent-0123456789ab"]);
+        // SUPERSCRIPT TWO: a digit, so `\w`.
+        assert_eq!(ids("ent-0123456789ab\u{b2}"), Vec::<String>::new());
         // letters both sides call letters, and punctuation neither does
         assert_eq!(ids("éent-0123456789ab"), Vec::<String>::new());
         assert_eq!(ids("见ent-0123456789ab"), Vec::<String>::new());

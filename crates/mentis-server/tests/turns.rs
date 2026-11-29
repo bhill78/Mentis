@@ -243,6 +243,63 @@ fn steps(ids: &Value) -> Vec<Value> {
     free["options"] = Value::Null;
     free["presentation"]["type"] = json!("free_response");
     step(&asker("E-d16"), op, free);
+    // What was transitional: `questions` and `options` sent as JSON text (read, and kept as text
+    // where `json.loads` raises), letters outside ASCII (`\w`, `re.I`'s folds, `casefold`: a
+    // duplicate label by `ß`, a pointer word spelled with `ſ`), several unknown keys (sorted),
+    // URLs `urlsplit` reads (a port, a user, brackets, an IPv4 in brackets).
+    let mut text = one_choice("d17");
+    text["questions"] = json!(serde_json::to_string(&json!([{
+        "question": "D\u{e9}ployer le cache maintenant ?",
+        "because": "le cache est p\u{e9}rim\u{e9}",
+        "options": [{"label": "Oui", "consequence": "d\u{e9}ploy\u{e9} ce soir"},
+                    {"label": "Non", "consequence": "attend lundi"}],
+        "presentation": {"version": 1, "type": "choice", "scope": "le cache",
+                         "stages": ["deployment"], "primary": null,
+                         "primary_reason": "rien \u{e0} montrer"}}])).unwrap());
+    for k in ["question", "options", "presentation"] {
+        text.as_object_mut().unwrap().remove(k);
+    }
+    step(&asker("E-d17"), op, text);
+    let mut broken = one_choice("d18");
+    broken["questions"] = json!("[{");
+    for k in ["question", "options", "presentation"] {
+        broken.as_object_mut().unwrap().remove(k);
+    }
+    step(&asker("E-d18"), op, broken);
+    let mut options_text = one_choice("d19");
+    options_text["options"] = json!("[{\"label\": \"Stra\\u00dfe\", \"consequence\": \"a\"}, \
+                                     {\"label\": \"STRASSE\", \"consequence\": \"b\"}]");
+    step(&asker("E-d19"), op, options_text);
+    let mut not_json = one_choice("d20");
+    not_json["options"] = json!("yes or no");
+    step(&asker("E-d20"), op, not_json);
+    let mut pointing = one_choice("d21");
+    pointing["question"] = json!("\u{17f}ee notes.md");
+    step(&asker("E-d21"), op, pointing);
+    let mut letters = one_choice("d22");
+    letters["question"] = json!("\u{c9}t\u{e9} \u{2014} d\u{e9}ployer le cache \u{17f}rc/x.py ?");
+    letters["presentation"]["steps"] = json!(["lire C:\\Work\\\u{e9}t\u{e9}.md", "ouvrir /etc/h\u{f4}tes"]);
+    step(&asker("E-d22"), op, letters);
+    let mut keys = one_choice("d23");
+    keys["presentation"]["zeta"] = json!(1);
+    keys["presentation"]["Alpha"] = json!(2);
+    keys["presentation"]["mid"] = json!(3);
+    step(&asker("E-d23"), op, keys);
+    for (key, url) in [
+        ("d24", "http://example.com:8080/x"),
+        ("d25", "http://user@example.com/x"),
+        ("d26", "http://[::1]:80/x"),
+        ("d27", "http://[127.0.0.1]/x"),
+        ("d28", "https://ex\u{e4}mple.com/x"),
+        ("d29", "http://ex\u{2100}ample.com/x"),
+    ] {
+        let mut port = approval(key);
+        port["presentation"]["primary"]["url"] = json!(url);
+        step(&asker(&format!("E-{key}")), op, port);
+    }
+    let mut approve = approval("d30");
+    approve["question"] = json!("Approve thi\u{17f} work?");
+    step(&asker("E-d30"), op, approve);
 
     // `contribute` by a hand-started session: its host and authorization on every act, the key's
     // included; joined to Contributions the first time; refusals in Python's words.
@@ -1063,36 +1120,20 @@ fn what_rust_forwards_it_leaves_unwritten() {
     ] {
         cases.push((g, args));
     }
-    // `request_decision`: a placement, JSON text, letters outside ASCII, a run's waiting form,
-    // keys in Python's set order, a URL with a port, a request that isn't an expectation.
+    // `request_decision`: a placement, a run's waiting form, a request that isn't an expectation,
+    // JSON text `json.loads` reads and `pyjson` can't hold (a lone surrogate).
     let asker = |exe: &str| grant(&s("coach"), exe, Some(&s("plain")), &c1);
     let f7 = &ids["runs"]["f7"];
     let waiting = grant(&s("coach"), f7["exe"].as_str().unwrap(), f7["exp"].as_str(), &c1);
     let mut on = one_choice("h1");
     on["on"] = other.clone();
-    let mut text = one_choice("h2");
-    text["questions"] = json!("[]");
-    for k in ["question", "options", "presentation"] {
-        text.as_object_mut().unwrap().remove(k);
-    }
-    let mut accented = one_choice("h3");
-    accented["question"] = json!("D\u{e9}ployer le cache maintenant?");
-    let mut two_unknown = one_choice("h5");
-    two_unknown["presentation"]["a"] = json!(1);
-    two_unknown["presentation"]["b"] = json!(2);
-    let mut port = approval("h6");
-    port["presentation"]["primary"]["url"] = json!("http://example.com:8080/x");
-    let mut options_text = one_choice("h8");
-    options_text["options"] = json!("[]");
+    let mut lone = one_choice("h2");
+    lone["options"] = json!("[{\"label\": \"\\ud800\", \"consequence\": \"x\"}]");
     for (g, args) in [
         (asker("E-h1"), on),
-        (asker("E-h2"), text),
-        (asker("E-h3"), accented),
+        (asker("E-h2"), lone),
         (waiting, one_choice("h4")),
-        (asker("E-h5"), two_unknown),
-        (asker("E-h6"), port),
         (grant(&s("coach"), "E-h7", Some(&c1), &c1), one_choice("h7")),
-        (asker("E-h8"), options_text),
     ] {
         cases.push((g, args));
     }
