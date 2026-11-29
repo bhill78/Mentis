@@ -20,7 +20,7 @@ import urllib.parse
 import pytest
 
 from tests.front.pair import (CLIENT, PY_PORT, SPARE_PORTS, Answer, Pair, ask, exchange, post_json,
-                              process_tree, request, resume, rows, suspend)
+                              process_tree, request, resume, rows, suspend, trust_local_owner)
 from tools.r1 import common, py_alone
 
 PAIR_PORT = SPARE_PORTS[0]
@@ -77,6 +77,7 @@ def world(brain_seed, tmp_path_factory):
     pair_copy = tmp_path_factory.mktemp("pair") / "brain"
     shutil.copytree(changed, py_copy)
     shutil.copytree(changed, pair_copy)
+    trust_local_owner(pair_copy)  # the two write checks post as this disposable copy's owner
     with py_alone.running(py_copy, port=PY_PORT, code=common.REPO):
         with Pair(pair_copy, port=PAIR_PORT) as pair:
             yield World(PY_PORT, pair, pair_copy)

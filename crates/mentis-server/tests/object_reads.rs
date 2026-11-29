@@ -125,7 +125,7 @@ fn every_read_is_python_s_bytes_or_forwarded() {
                 Reply::Answer { status, body, .. } => {
                     Some((status, String::from_utf8(body).expect("an answer is UTF-8")))
                 }
-                Reply::NotOwned => None,
+                Reply::NotOwned | Reply::Unavailable | Reply::Busy => None,
             };
             (route.to_owned(), shown, got)
         } else {
@@ -136,7 +136,7 @@ fn every_read_is_python_s_bytes_or_forwarded() {
                 Read::Body(body) => {
                     Some((200, String::from_utf8(body).expect("an answer is UTF-8")))
                 }
-                Read::NotOwned => None,
+                Read::NotOwned | Read::Unavailable | Read::Busy => None,
             };
             (
                 op.to_owned(),
@@ -477,7 +477,7 @@ fn a_real_brain_copy_says_the_same() {
             let query = case["query"].as_str().unwrap();
             let got = match answered(route, &context, case["path"].as_str().unwrap(), query) {
                 Reply::Answer { body, .. } => Some(String::from_utf8(body).unwrap()),
-                Reply::NotOwned => None,
+                Reply::NotOwned | Reply::Unavailable | Reply::Busy => None,
             };
             (route.to_owned(), format!("{route}?{query}"), got)
         } else if let Some(question) = case.get("record_hits").and_then(Value::as_str) {
@@ -499,7 +499,7 @@ fn a_real_brain_copy_says_the_same() {
             let args = case["args"].as_object().unwrap();
             let got = match object_worker_reads::read(op, args, &*context.record, &context.window) {
                 Read::Body(body) => Some(String::from_utf8(body).unwrap()),
-                Read::NotOwned => None,
+                Read::NotOwned | Read::Unavailable | Read::Busy => None,
             };
             (
                 op.to_owned(),

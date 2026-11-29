@@ -390,7 +390,7 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
         let e = answered.entry(op).or_default();
         match got {
             worker_reads::Read::Body(_) => e.0 += 1,
-            worker_reads::Read::NotOwned => e.1 += 1,
+            worker_reads::Read::NotOwned | worker_reads::Read::Unavailable | worker_reads::Read::Busy => e.1 += 1,
         }
     }
 

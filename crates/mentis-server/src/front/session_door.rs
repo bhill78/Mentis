@@ -114,6 +114,10 @@ pub(super) async fn answer(
                 let _ = tokio::task::spawn_blocking(move || drop_grant(upstream, &secret, &token))
                     .await;
             }
+            if super::door::writer_busy(&e) {
+                say(&format!("a session grant's writer is busy, so it is answered busy: {e}"));
+                return Door::Busy(super::door::WRITER_BUSY);
+            }
             match session_grant::forwarded(&e) {
                 Some(why) => say(&format!("a session grant forwards: {why}")),
                 None => say(&format!(

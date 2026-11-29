@@ -27,10 +27,19 @@ use crate::object_worker_reads;
 use crate::turns;
 use crate::worker_reads::{self, MOVED, Read};
 
+/// The writer couldn't take a write just now: nothing was written, and it is answered busy.
+pub const WRITER_BUSY: &str = "the writer is busy";
+/// A read the record was too busy or slow for, within the agent lane's patience: answered busy.
+pub const READ_BUSY: &str = "the record is busy";
+
 /// What was decided about one request.
 pub(super) enum Door {
     /// To Python, for this reason. Any body read is still in the buffer.
     Forward(&'static str),
+    /// Rust owns it and couldn't do it just now, for this reason ([`WRITER_BUSY`], [`READ_BUSY`]):
+    /// nothing was done, and it is answered `503` with `Retry-After`. **Never forwarded** (owner,
+    /// 2026-11-29). Any body read is still in the buffer.
+    Busy(&'static str),
     /// The whole answer has been handed to the socket.
     Answered { closes: bool },
     /// The client went while being answered.
@@ -213,30 +222,35 @@ pub(super) async fn answer(
         if allowed.contains(&op.as_str()) && artifacts::MOVED.contains(&op.as_str()) {
             match artifact_answer(&op, &args, &granted, shared).await {
                 Ok(answered) => answered,
-                Err(why) => return Door::Forward(why),
+                Err(why) => return forward_or_busy(why),
             }
         } else if turns::MOVED.contains(&op.as_str())
             && (allowed.contains(&op.as_str()) || turns::admits_in_job(&op))
         {
             match turn_answer(&op, &args, &granted, shared).await {
                 Ok(answered) => answered,
-                Err(why) => return Door::Forward(why),
+                Err(why) => return forward_or_busy(why),
             }
         } else if allowed.contains(&op.as_str()) && leases::MOVED.contains(&op.as_str()) {
             match lease_answer(&op, &args, &granted, shared).await {
                 Ok(answered) => answered,
-                Err(why) => return Door::Forward(why),
+                Err(why) => return forward_or_busy(why),
             }
         } else if allowed.contains(&op.as_str()) && object_worker_reads::MOVED.contains(&op.as_str()) {
             let record = shared.context.record.clone();
             let window = shared.context.window.clone();
+            let patience = shared.flights.lanes().read_patience(super::lanes::Lane::Agent);
             let read = tokio::task::spawn_blocking(move || {
-                object_worker_reads::read(&op, &args, &*record, &window)
+                crate::pressure::within(patience, || {
+                    object_worker_reads::read(&op, &args, &*record, &window)
+                })
             })
             .await;
             match read {
                 Ok(Read::Body(body)) => (200, String::from_utf8_lossy(&body).into_owned()),
                 Ok(Read::NotOwned) => return Door::Forward("not owned"),
+                Ok(Read::Unavailable) => return Door::Forward("record unreadable"),
+                Ok(Read::Busy) => return Door::Busy(READ_BUSY),
                 Err(panicked) => {
                     say(&format!("worker read panicked: {panicked}"));
                     return Door::Forward("not owned");
@@ -247,12 +261,16 @@ pub(super) async fn answer(
             let at = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0.0, |since| since.as_secs_f64());
-            let read =
-                tokio::task::spawn_blocking(move || worker_reads::read(&op, &args, &*record, at))
-                    .await;
+            let patience = shared.flights.lanes().read_patience(super::lanes::Lane::Agent);
+            let read = tokio::task::spawn_blocking(move || {
+                crate::pressure::within(patience, || worker_reads::read(&op, &args, &*record, at))
+            })
+            .await;
             match read {
                 Ok(Read::Body(body)) => (200, String::from_utf8_lossy(&body).into_owned()),
                 Ok(Read::NotOwned) => return Door::Forward("not owned"),
+                Ok(Read::Unavailable) => return Door::Forward("record unreadable"),
+                Ok(Read::Busy) => return Door::Busy(READ_BUSY),
                 Err(panicked) => {
                     say(&format!("worker read panicked: {panicked}"));
                     return Door::Forward("not owned");
@@ -382,6 +400,7 @@ fn job_answered(
 ) -> Result<(u16, String), &'static str> {
     match ran {
         Ok(Ok(leases::Answer { status, body })) => Ok((status, body.dumps())),
+        Ok(Err(e)) if writer_busy(&e) => Err(WRITER_BUSY),
         Ok(Err(e)) => match leases::forwarded(&e) {
             Some(why) => {
                 say(&format!("a {what} op forwards: {why}"));
@@ -393,6 +412,26 @@ fn job_answered(
             say(&format!("the {what} job panicked"));
             Err("the write job panicked")
         }
+    }
+}
+
+/// The writer couldn't take the job just now, and nothing of it was written: its queue was full,
+/// its lock stayed held, or the wait for it ran out. Busy, never forwarded: Python's write would wait
+/// on the same writer.
+pub(super) fn writer_busy(error: &mentis_record::write::WriteError) -> bool {
+    use mentis_record::write::WriteError;
+    matches!(
+        error,
+        WriteError::QueueFull | WriteError::WriterLockBusy | WriteError::Cancelled
+    )
+}
+
+/// A job's reason not to answer: busy if the writer was, else a forward.
+fn forward_or_busy(why: &'static str) -> Door {
+    if why == WRITER_BUSY {
+        Door::Busy(why)
+    } else {
+        Door::Forward(why)
     }
 }
 

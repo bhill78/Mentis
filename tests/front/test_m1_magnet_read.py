@@ -12,7 +12,8 @@ import time
 
 import pytest
 
-from tests.front.pair import CLIENT, SPARE_PORTS, Pair, ask, post_json, request, rows
+from tests.front.pair import (CLIENT, SPARE_PORTS, Pair, ask, post_json, request, rows,
+                              trust_local_owner)
 from tools.r1 import common
 
 PORT = SPARE_PORTS[0]
@@ -33,6 +34,7 @@ def _seed(conversations):
 def world(brain_seed, tmp_path_factory):
     brain = tmp_path_factory.mktemp("m1") / "brain"
     shutil.copytree(brain_seed, brain)
+    trust_local_owner(brain)  # `_make` and reconfigure post as this disposable copy's owner
     done = subprocess.run([str(common.venv_python()), str(SIDE), "change", str(brain)],
                           cwd=common.REPO, capture_output=True, text=True, encoding="utf-8",
                           env={**os.environ, "PYTHONPATH": str(common.REPO),

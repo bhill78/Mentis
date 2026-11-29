@@ -65,6 +65,7 @@ fn worker_form_and_turn_reads_preserve_question_identity_metadata_and_answers() 
                     );
                     forwarded += 1;
                 }
+                other => panic!("{other:?} {} {}", case["name"], expected["args"]),
             }
         }
     }

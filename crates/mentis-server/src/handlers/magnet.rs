@@ -19,8 +19,9 @@ use mentis_ops::window::Prepared;
 use mentis_ops::{Cursor, OpError, ReadClass, ReadRequest};
 use mentis_record::READ_SCOPE_LIMIT;
 
-use super::query::{Query, bad_request, from_error};
+use super::query::{Query, bad_request, from_read_error};
 use super::{Ask, Context, Door, Reply, Route};
+use crate::pressure;
 
 pub const ROUTE: Route = Route {
     name: "magnet-read",
@@ -120,7 +121,7 @@ fn answer(context: &Context, ask: &Ask) -> Reply {
     match read(context, magnet, mode, cursor, &ask.gone) {
         // A place in the class is the whole request's, and so is a bad cursor: 503 and 400. Anything
         // else a source says for itself.
-        Err(error) => from_error(error),
+        Err(error) => from_read_error(error),
         Ok(answer) => sent(200, &answer),
     }
 }
@@ -139,25 +140,41 @@ fn read(
         MagnetMode::Page { types, .. } => reads_objects(types.as_deref(), &magnet),
     };
     let bundle = if wants_objects {
-        context.window.bundle().map_err(|error| error.to_string())
+        match pressure::patiently(pressure::patience(), || context.window.bundle()) {
+            Ok(bundle) => Ok(bundle),
+            Err(error) if pressure::under_pressure(&error) => return Err(error),
+            Err(error) => Err(error.to_string()),
+        }
     } else {
         Err("no objects were asked for".to_owned())
-    };
-    let request = ReadRequest {
-        args: MagnetArgs {
-            magnet,
-            mode,
-            bundle,
-            gone: gone.clone(),
-        },
-        cursor,
-        limit: None,
-        deadline: Instant::now() + READ_SCOPE_LIMIT,
     };
     let op = MagnetRead {
         window: &context.window,
     };
-    let mut read = mentis_ops::run(&op, &*context.record, ReadClass::Background, &request)?;
+    let mut read = pressure::patiently_while(
+        pressure::patience(),
+        || {
+            let request = ReadRequest {
+                args: MagnetArgs {
+                    magnet: magnet.clone(),
+                    mode: mode.clone(),
+                    bundle: bundle.clone(),
+                    gone: gone.clone(),
+                },
+                cursor: cursor.clone(),
+                limit: None,
+                deadline: Instant::now() + READ_SCOPE_LIMIT,
+            };
+            mentis_ops::run(&op, &*context.record, ReadClass::Background, &request)
+        },
+        // An activation and a GET both watch their client. Once it has gone,
+        // release the request's lane immediately instead of spending its
+        // remaining patience retrying an answer nobody can receive.
+        |got| {
+            !gone.load(Ordering::Relaxed)
+                && matches!(got, Err(error) if pressure::under_pressure(error))
+        },
+    )?;
     let Prepared(plan) = read.rows.pop().expect("magnet_read answers one plan");
     let until = Instant::now() + FINISH_WITHIN;
     let stop = || Instant::now() >= until || gone.load(Ordering::Relaxed);
@@ -223,16 +240,18 @@ mod tests {
             runs: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
             needs_you: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
         };
-        answer(
-            &context,
-            &Ask {
-                gone: Arc::default(),
-                method: "GET".into(),
-                path: format!("/fluid/api/magnets/{id}/read"),
-                query: query.into(),
-                headers: Vec::new(),
-            },
-        )
+        crate::pressure::within(Duration::from_millis(25), || {
+            answer(
+                &context,
+                &Ask {
+                    gone: Arc::default(),
+                    method: "GET".into(),
+                    path: format!("/fluid/api/magnets/{id}/read"),
+                    query: query.into(),
+                    headers: Vec::new(),
+                },
+            )
+        })
     }
 
     const GOOD: &str = r#"{"id":"mag-a","schema_version":1,"selection":{},
@@ -241,7 +260,7 @@ mod tests {
     fn says(reply: Reply) -> (u16, String) {
         match reply {
             Reply::Answer { status, body, .. } => (status, String::from_utf8(body).unwrap()),
-            Reply::NotOwned => panic!("not owned"),
+            other => panic!("{other:?}"),
         }
     }
 
@@ -263,9 +282,7 @@ mod tests {
     #[test]
     fn a_full_class_is_503_for_the_whole_request() {
         let root = brain("busy", "mag-a", GOOD);
-        let (status, body) = says(asking(&root, "mag-a", "mode=summary"));
-        assert_eq!(status, 503);
-        assert!(body.contains("Busy"), "{body}");
+        assert_eq!(asking(&root, "mag-a", "mode=summary"), Reply::Busy);
     }
 
     #[test]

@@ -39,7 +39,8 @@ missing -- it answers from what is held and the route adds `live: {state: "stale
 coherent answer is still Python's bytes, with no `live`. With the front holding MARS, live state is
 never stale by age and never unavailable for Python's sake, so that mark is the only one left. A read
 that meets a full foreground pool, or runs out of its scope's time, is tried again on Rust's own
-record (`handlers::READ_PATIENCE`, 8 s; one retry for time) before it forwards. Tests: `live_seam.rs`
+record within its lane's read patience (8 s for the screen) and is then answered busy, never
+forwarded (`route-table.md`, "Forwards, by class"). Tests: `live_seam.rs`
 `r4_2_routes_answer_a_markerless_overlay_and_mark_only_what_it_changed`,
 `held_live_state_is_answered_from_and_marked_never_forwarded`,
 `a_busy_record_is_waited_on_and_answered_within_the_budget_not_forwarded`; the measurement

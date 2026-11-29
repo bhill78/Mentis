@@ -1,12 +1,9 @@
 //! `GET /fluid/api/topics` (`fluid/__init__.py:161`, `fluid/read.py:545`): the composer's `#`.
 
-use std::time::Instant;
-
 use mentis_ops::topics::{Topics, TopicsArgs, TopicsPage};
-use mentis_ops::{ReadClass, ReadRequest};
-use mentis_record::READ_SCOPE_LIMIT;
 
-use super::query::{Query, from_error, limit};
+use super::query::{Query, from_read_error, limit};
+use super::r41::read;
 use super::{Ask, Context, Door, Reply, Route};
 use crate::front::answers::json_string;
 
@@ -28,16 +25,11 @@ fn answer(context: &Context, ask: &Ask) -> Reply {
         Ok(limit) => limit,
         Err(reply) => return reply,
     };
-    let request = ReadRequest {
-        args: TopicsArgs {
-            q: query.first("q").map(str::to_owned),
-        },
-        cursor: None,
-        limit: Some(limit),
-        deadline: Instant::now() + READ_SCOPE_LIMIT,
+    let args = TopicsArgs {
+        q: query.first("q").map(str::to_owned),
     };
-    match mentis_ops::run(&Topics, &*context.record, ReadClass::Foreground, &request) {
-        Err(error) => from_error(error),
+    match read(context, &Topics, &args, Some(limit)) {
+        Err(error) => from_read_error(error),
         Ok(mut read) => {
             let page = read.rows.pop().expect("topics answers one page");
             Reply::Answer {

@@ -143,6 +143,17 @@ pub fn from_error(error: OpError) -> Reply {
     }
 }
 
+/// What a Rust-owned read says after it has spent the asking lane's patience. Pressure is the
+/// front's bounded 503 with `Retry-After`; every non-pressure error keeps the route's existing
+/// compatibility or error semantics.
+pub fn from_read_error(error: OpError) -> Reply {
+    if crate::pressure::under_pressure(&error) {
+        Reply::Busy
+    } else {
+        from_error(error)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,5 +225,19 @@ mod tests {
             r#"{"error": "limit is a number, not \"x'y\"", "kind": "BadRequest"}"#
         );
         assert_eq!(limited(Some("\u{663}")), Err(Reply::NotOwned));
+    }
+
+    #[test]
+    fn pressure_after_patience_uses_the_front_s_busy_answer() {
+        assert_eq!(
+            from_read_error(OpError::Busy { why: "full".into() }),
+            Reply::Busy
+        );
+        assert!(matches!(
+            from_read_error(OpError::NotFound {
+                what: "gone".into()
+            }),
+            Reply::Answer { status: 404, .. }
+        ));
     }
 }

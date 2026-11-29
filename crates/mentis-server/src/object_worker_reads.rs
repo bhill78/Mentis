@@ -2,7 +2,9 @@
 //! or forward,** as `worker_reads`' are. They are apart from those because they need the window's
 //! engines, and because each is only an argument check over `mentis_ops`.
 //!
-//! **Every failed read forwards,** `Busy` and `Record` included, and so does whatever Python coerces.
+//! **A read under pressure is busy, never forwarded** (owner, 2026-11-29): it is tried again within the
+//! agent lane's patience (`crate::pressure`) and then answered `503`. A record Rust can't read forwards
+//! (availability), and so does whatever Python coerces (compatibility).
 
 use mentis_ops::find::{FindAsk, find};
 use mentis_ops::pyjson::Py;
@@ -66,8 +68,13 @@ pub fn read(
     record: &dyn RecordReader,
     window: &Window,
 ) -> Read {
-    match answered(op, args, record, window) {
+    let got = crate::pressure::patiently(crate::pressure::patience(), || {
+        answered(op, args, record, window)
+    });
+    match got {
         Ok(value) => Read::Body(value.dumps().into_bytes()),
+        Err(error) if crate::pressure::under_pressure(&error) => Read::Busy,
+        Err(OpError::Record(_)) => Read::Unavailable,
         Err(_) => Read::NotOwned,
     }
 }

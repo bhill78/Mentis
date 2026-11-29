@@ -2,8 +2,9 @@
 //! `/fluid/api/document`, each only mapping a request onto `mentis_ops`, in the order Python asks its
 //! questions.
 //!
-//! **`/api/references` forwards on any failed read,** as the agent door does, because the two share one
-//! answer. The Fluid routes say what R2's say (`query::from_error`).
+//! **`/api/references` answers as the agent door does,** because the two share one answer: a read under
+//! pressure is busy after the lane's patience (never forwarded), a record Rust can't read and a case
+//! it doesn't own forward. The Fluid routes say what R2's say (`query::from_error`).
 
 use mentis_ops::find::{FindAsk, find};
 use mentis_ops::object_reads::{Document, RefsAsk, document, object_refs};
@@ -12,11 +13,13 @@ use mentis_ops::pyjson::Py;
 use mentis_ops::python::{self, PythonInt};
 use mentis_ops::window::Unresolved;
 use mentis_ops::window::reads::{PAGE, PAGE_MAX};
+use mentis_ops::OpError;
 use mentis_record::ReadClass;
 use serde_json::{Map, Value};
 
 use super::query::{Query, bad_request, from_error, limit};
 use super::{Ask, Context, Door, Reply, Route};
+use crate::pressure;
 use crate::worker_reads::{self, Read};
 
 pub const REFERENCES: Route = Route {
@@ -67,6 +70,8 @@ fn references(context: &Context, ask: &Ask) -> Reply {
                 body,
             },
             Read::NotOwned => Reply::NotOwned,
+            Read::Unavailable => Reply::Unavailable,
+            Read::Busy => Reply::Busy,
         };
     }
     let most = match query.first("limit") {
@@ -82,8 +87,12 @@ fn references(context: &Context, ask: &Ask) -> Reply {
         limit: most,
         here: query.first("conversation").map(str::to_owned),
     };
-    match find(&*context.record, ReadClass::Foreground, &asked) {
+    match pressure::patiently(pressure::patience(), || {
+        find(&*context.record, ReadClass::Foreground, &asked)
+    }) {
         Ok(value) => sent(200, &value),
+        Err(error) if pressure::under_pressure(&error) => Reply::Busy,
+        Err(OpError::Record(_)) => Reply::Unavailable,
         Err(_) => Reply::NotOwned,
     }
 }
