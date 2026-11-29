@@ -31,6 +31,7 @@
 //! its own side ([`node`]); the server never dials a node.
 
 pub mod coordinator;
+pub mod drain;
 pub mod durable;
 pub mod links;
 pub mod node;

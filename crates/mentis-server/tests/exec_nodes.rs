@@ -20,6 +20,7 @@ use mentis_record::write::{ActRecord, Writer, WriterConfig};
 use mentis_record::{ReadClass, ReadScope, RecordError, RecordReader};
 use mentis_server::front::{self, Config, Running, Shared};
 use mentis_server::mars::coordinator;
+use mentis_server::mars::drain::{Admission, Drain};
 use mentis_server::mars::durable::DurableStart;
 use mentis_server::mars::links::{self, Links};
 use mentis_server::mars::node::{self, NodeConfig, Stopped};
@@ -626,7 +627,13 @@ async fn one_coordinator_owns_remote_transport_start_end_and_live_order() {
     };
     let start_record = coordinated_start(&id);
     let policy = NativeStartPolicy::from_start(&root, &start_record).unwrap();
+    let drain = Drain::default();
+    let admission = match drain.admit(Some("opr-work".into()), &[], false) {
+        Admission::Accepted(admission) => admission,
+        Admission::Held { .. } => unreachable!("a new drain admits work"),
+    };
     let coordinated = coordinator::perform(
+        admission,
         session,
         DurableStart {
             writer: writer.clone(),
@@ -662,6 +669,7 @@ async fn one_coordinator_owns_remote_transport_start_end_and_live_order() {
     assert!(coordinated.start.is_some(), "{coordinated:#?}");
     assert!(coordinated.end.is_some(), "{coordinated:#?}");
     assert!(coordinated.record_error.is_none(), "{coordinated:#?}");
+    assert_eq!(drain.read().0.admitted, 0, "the coordinator released drain ownership");
     let observed = mars.runs().observed();
     let ended = observed.1.get("opr-coordinated-start").unwrap();
     assert_eq!(ended.ended_at, Some(1_796_000_201.0));

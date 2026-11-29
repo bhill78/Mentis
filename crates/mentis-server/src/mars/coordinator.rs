@@ -8,6 +8,7 @@
 
 use mentis_record::write::{ActRecord, Appended};
 
+use super::drain::Admitted;
 use super::durable::{DurableEnd, DurableStart};
 use super::{NativeOutcome, NativeSession, PromptSpec};
 
@@ -28,8 +29,11 @@ pub struct CoordinatedOutcome {
     pub record_error: Option<String>,
 }
 
-/// Perform one already-open native session under one durable owner.
+/// Perform one already-open native session under one durable owner. The accepted drain guard is
+/// held from before the durable start through the end append and live projection, then released on
+/// every return path.
 pub async fn perform(
+    _admission: Admitted,
     session: NativeSession,
     start: DurableStart,
     prompt: PromptSpec,
