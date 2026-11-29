@@ -10,13 +10,17 @@
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use mentis_record::{ReadClass, ReadScope, RecordError, RecordReader};
 use mentis_server::front::{self, Config, Running, Shared};
 use mentis_server::mars::links::{self, Links};
 use mentis_server::mars::node::{self, NodeConfig, Stopped};
-use mentis_server::mars::{LOCAL, Mars, Placement, RunSpec};
+use mentis_server::mars::{
+    Cancellation, DeliveryState, LOCAL, Mars, NativeErrorKind, NativeOpen, NativeOutcome,
+    PermissionDecision, Placement, PromptSpec, RunSpec,
+};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
@@ -379,19 +383,42 @@ async fn a_run_on_a_paired_node_is_relayed_and_its_cancel_reaches_the_node() {
     eventually("the link ends with the node", || mars.linked().is_empty()).await;
 }
 
-fn native_spec(node: &str, instance: &str, prompt: &str) -> RunSpec {
+fn native_spec(placement: Placement, instance: &str) -> RunSpec {
     RunSpec {
         instance: instance.into(),
-        placement: Placement {
-            node: node.into(),
-            runtime: "mentis-test".into(),
-        },
+        placement,
         cwd: "/srv/work".into(),
         mcp_servers: Vec::new(),
-        prompt: prompt.into(),
         meta: serde_json::Map::new(),
-        timeout: Duration::from_secs(20),
+        open_timeout: Duration::from_secs(20),
+        cleanup_timeout: Duration::from_secs(2),
     }
+}
+
+fn prompt_spec(prompt: &str, timeout: Option<Duration>) -> PromptSpec {
+    PromptSpec {
+        prompt: prompt.into(),
+        reservation: Some(json!({"test": "reservation"})),
+        turn_timeout: timeout,
+        permission: Box::new(|_| PermissionDecision {
+            result: json!({"outcome": {"outcome": "cancelled"}}),
+            reason: "the execution-node test refuses permissions".into(),
+        }),
+        on_update: Box::new(|_| {}),
+    }
+}
+
+async fn native_turn(
+    mars: &Mars,
+    spec: RunSpec,
+    prompt: &str,
+    timeout: Option<Duration>,
+    cancel: Cancellation,
+) -> NativeOutcome {
+    let NativeOpen::Ready(session) = mars.open(spec, cancel).await else {
+        panic!("native session did not open")
+    };
+    session.prompt(prompt_spec(prompt, timeout)).finish().await
 }
 
 /// M4's first transport slice has no relay client: Rust selects the remote node/runtime and owns
@@ -404,20 +431,26 @@ async fn a_native_turn_runs_on_the_chosen_remote_without_starting_local_mars() {
     let mars = front.mars().clone();
     eventually("the node links", || mars.linked() == [id.clone()]).await;
 
-    let result = mars
-        .perform(native_spec(&id, "native-instance", "run"))
-        .await
-        .unwrap();
+    let placement = mars.place(&id, "mentis-test").await.unwrap();
+    let result = native_turn(
+        &mars,
+        native_spec(placement, "native-instance"),
+        "run",
+        Some(Duration::from_secs(20)),
+        Cancellation::default(),
+    )
+    .await;
     assert_eq!(result.placement.node, id);
     assert_eq!(result.placement.runtime, "mentis-test");
-    assert!(result.opened["result"]["sessionId"].is_string());
-    assert_eq!(result.answer["result"]["stopReason"], "end_turn");
-    assert!(
-        result
-            .updates
-            .iter()
-            .any(|update| { update["params"]["update"]["content"]["text"] == "hello from fake" })
+    assert!(result.opened.as_ref().unwrap()["result"]["sessionId"].is_string());
+    assert_eq!(
+        result.answer.as_ref().unwrap()["result"]["stopReason"],
+        "end_turn"
     );
+    assert_eq!(result.delivery.state, DeliveryState::Supplied);
+    assert!(result.updates.iter().any(|update| {
+        update.message["params"]["update"]["content"]["text"] == "hello from fake"
+    }));
     assert_eq!(
         mars.starts(),
         0,
@@ -431,6 +464,60 @@ async fn a_native_turn_runs_on_the_chosen_remote_without_starting_local_mars() {
             .all(|session| !session.open)
     })
     .await;
+
+    stop.send_replace(true);
+    assert_eq!(side.await.unwrap(), Stopped::Asked);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn native_permissions_and_updates_are_explicit_and_retained() {
+    let front = up("native-callbacks", true).await;
+    let (id, token) = paired(&front).await;
+    let (stop, side) = node_side(&front, &token, Duration::from_millis(50));
+    let mars = front.mars().clone();
+    eventually("the node links", || mars.linked() == [id.clone()]).await;
+    let placement = mars.place(&id, "mentis-test").await.unwrap();
+    let NativeOpen::Ready(session) = mars
+        .open(
+            native_spec(placement, "native-permission-instance"),
+            Cancellation::default(),
+        )
+        .await
+    else {
+        panic!("native session did not open")
+    };
+    let permissions = Arc::new(AtomicUsize::new(0));
+    let updates = Arc::new(AtomicUsize::new(0));
+    let permission_count = permissions.clone();
+    let update_count = updates.clone();
+    let outcome = session
+        .prompt(PromptSpec {
+            prompt: "permission".into(),
+            reservation: Some(json!({"opkey": "permission-test"})),
+            turn_timeout: Some(Duration::from_secs(20)),
+            permission: Box::new(move |_| {
+                permission_count.fetch_add(1, Ordering::SeqCst);
+                PermissionDecision {
+                    result: json!({"outcome": {"outcome": "cancelled"}}),
+                    reason: "test policy denied this permission".into(),
+                }
+            }),
+            on_update: Box::new(move |_| {
+                update_count.fetch_add(1, Ordering::SeqCst);
+            }),
+        })
+        .finish()
+        .await;
+    assert_eq!(permissions.load(Ordering::SeqCst), 1);
+    assert!(updates.load(Ordering::SeqCst) >= 2);
+    assert!(outcome.updates.iter().any(|update| {
+        update.message["method"] == "_mentis/native_permission"
+            && update.message["params"]["reason"] == "test policy denied this permission"
+    }));
+    assert_eq!(
+        outcome.delivery.reservation.unwrap()["opkey"],
+        "permission-test"
+    );
 
     stop.send_replace(true);
     assert_eq!(side.await.unwrap(), Stopped::Asked);
@@ -469,8 +556,9 @@ async fn a_native_turn_interrupted_on_its_node_does_not_fall_back_local() {
 
     let running = tokio::spawn({
         let mars = mars.clone();
-        let spec = native_spec(&id, "native-cut-instance", "slow");
-        async move { mars.perform(spec).await.unwrap() }
+        let placement = mars.place(&id, "mentis-test").await.unwrap();
+        let spec = native_spec(placement, "native-cut-instance");
+        async move { native_turn(&mars, spec, "slow", None, Cancellation::default()).await }
     });
     eventually("the remote session opens", || {
         mars.runs()
@@ -482,27 +570,33 @@ async fn a_native_turn_interrupted_on_its_node_does_not_fall_back_local() {
     assert!(mars.cut_node(&id));
     let result = running.await.unwrap();
     assert_eq!(
-        result.answer["error"]["data"]["mars"]["kind"],
+        result.answer.as_ref().unwrap()["error"]["data"]["mars"]["kind"],
         "interrupted"
     );
-    assert_eq!(result.answer["error"]["data"]["mentis/node"], id);
+    assert_eq!(
+        result.answer.as_ref().unwrap()["error"]["data"]["mentis/node"],
+        id
+    );
     assert_eq!(mars.starts(), 0, "interruption did not fall back to local");
 }
 
-/// The native client owns cleanup even when its caller cancels the Rust future rather than waiting
-/// for MARS. No session or running instance is left behind.
+/// Cancellation is an explicit transport outcome during a prompt; callers do not need to abort a
+/// task and lose the evidence accumulated before cancellation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn cancelling_a_native_perform_future_closes_its_remote_session() {
+async fn a_cancellation_handle_returns_evidence_and_closes_its_remote_session() {
     let front = up("native-cancel", true).await;
     let (id, token) = paired(&front).await;
     let (stop, side) = node_side(&front, &token, Duration::from_millis(100));
     let mars = front.mars().clone();
     eventually("the node links", || mars.linked() == [id.clone()]).await;
 
+    let cancel = Cancellation::default();
     let running = tokio::spawn({
         let mars = mars.clone();
-        let spec = native_spec(&id, "native-cancel-instance", "slow");
-        async move { mars.perform(spec).await }
+        let placement = mars.place(&id, "mentis-test").await.unwrap();
+        let spec = native_spec(placement, "native-cancel-instance");
+        let cancel = cancel.clone();
+        async move { native_turn(&mars, spec, "slow", None, cancel).await }
     });
     eventually("the remote session opens", || {
         mars.runs()
@@ -511,8 +605,10 @@ async fn cancelling_a_native_perform_future_closes_its_remote_session() {
             .any(|session| session.open)
     })
     .await;
-    running.abort();
-    assert!(running.await.unwrap_err().is_cancelled());
+    cancel.cancel();
+    let outcome = running.await.unwrap();
+    assert_eq!(outcome.error.unwrap().kind, NativeErrorKind::Cancelled);
+    assert_eq!(outcome.delivery.state, DeliveryState::Unconfirmed);
     eventually("the cancelled native session closes", || {
         mars.runs()
             .sessions_on(&id)
@@ -536,10 +632,17 @@ async fn a_native_turn_deadline_cancels_and_closes_its_remote_session() {
     let mars = front.mars().clone();
     eventually("the node links", || mars.linked() == [id.clone()]).await;
 
-    let mut spec = native_spec(&id, "native-deadline-instance", "slow");
-    spec.timeout = Duration::from_secs(1);
-    let why = mars.perform(spec).await.unwrap_err();
-    assert!(why.contains("turn deadline"), "{why}");
+    let placement = mars.place(&id, "mentis-test").await.unwrap();
+    let outcome = native_turn(
+        &mars,
+        native_spec(placement, "native-deadline-instance"),
+        "slow",
+        Some(Duration::from_secs(1)),
+        Cancellation::default(),
+    )
+    .await;
+    assert_eq!(outcome.error.unwrap().kind, NativeErrorKind::Timeout);
+    assert_eq!(outcome.delivery.state, DeliveryState::Unconfirmed);
     eventually("the timed-out native session closes", || {
         let sessions = mars.runs().sessions_on(&id);
         !sessions.is_empty()
@@ -562,6 +665,7 @@ async fn a_dropped_link_marks_its_runs_interrupted_and_the_node_redials() {
     let (stop, side) = node_side(&front, &token, Duration::from_millis(100));
     let mars = front.mars().clone();
     eventually("the node links", || mars.linked() == [id.clone()]).await;
+    let old_placement = mars.place(&id, "mentis-test").await.unwrap();
     let mut client = Client::open(front.address).await;
     let session = client.slow_run_on(&id, "inst-cut", 21).await;
     let first = mars.known()[0].1.links;
@@ -606,6 +710,16 @@ async fn a_dropped_link_marks_its_runs_interrupted_and_the_node_redials() {
     );
     eventually("it is linked again", || mars.linked() == [id.clone()]).await;
     assert_eq!(mars.known()[0].1.links, first + 1);
+    let NativeOpen::Ended(stale) = mars
+        .open(
+            native_spec(old_placement, "stale-after-redial"),
+            Cancellation::default(),
+        )
+        .await
+    else {
+        panic!("an offer from the cut link executed on its replacement")
+    };
+    assert_eq!(stale.error.unwrap().kind, NativeErrorKind::StalePlacement);
     // A run on it works again.
     let again = client.slow_run_on(&id, "inst-again", 31).await;
     assert_ne!(again, "");

@@ -69,12 +69,15 @@ pub const NODE_METHOD: &str = "_mentis/node";
 const NODE_ASK_PREFIX: &str = "mentis-node:";
 /// How long the front waits for a node's answer to a question of its own ([`Mars::ask_node`]).
 const OWN_ASK_S: u64 = 10;
+static NEXT_LINK_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// One execution node and one MARS backend on it. Runtime names are only unique within their node.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Placement {
     pub node: String,
     pub runtime: String,
+    /// Identity of the exact node link whose offer was selected. A reconnect is a new generation.
+    pub generation: u64,
 }
 
 /// What one node offered when dispatch asked it, without combining same-named runtimes across
@@ -82,6 +85,7 @@ pub struct Placement {
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct NodeOffer {
     pub node: String,
+    pub generation: u64,
     pub facts: Option<Value>,
     pub backends: Vec<Value>,
     pub capacity: Value,
@@ -91,8 +95,8 @@ pub struct NodeOffer {
 
 impl NodeOffer {
     /// Choose `runtime` on this already-chosen node. Only a backend explicitly advertised as
-    /// available is eligible. An exhausted capacity reading is not a placement; missing capacity
-    /// is unknown and remains eligible.
+    /// available is eligible. Capacity is selection evidence, not authority to reject an explicit
+    /// node/runtime placement; MARS owns the definitive admission decision.
     pub fn place(&self, runtime: &str) -> Result<Placement, String> {
         let backend = self
             .backends
@@ -105,52 +109,136 @@ impl NodeOffer {
                 self.node
             ));
         }
-        if self
-            .capacity
-            .get(runtime)
-            .and_then(|reading| reading.get("state"))
-            .and_then(Value::as_str)
-            == Some("exhausted")
-        {
-            return Err(format!(
-                "runtime {runtime} is exhausted on execution node {}",
-                self.node
-            ));
-        }
         Ok(Placement {
             node: self.node.clone(),
             runtime: runtime.to_owned(),
+            generation: self.generation,
         })
     }
 }
 
-/// One fresh ACP turn. Coordination, grants and Brain writes belong to the M4 dispatcher above
-/// this transport; this says only what bytes MARS needs for a turn.
+/// Opening one fresh ACP session. Coordination, grants and Brain writes belong above this
+/// transport; prompt delivery is deliberately a separate operation.
 #[derive(Clone, Debug)]
 pub struct RunSpec {
     pub instance: String,
     pub placement: Placement,
     pub cwd: String,
     pub mcp_servers: Vec<Value>,
-    pub prompt: String,
     pub meta: serde_json::Map<String, Value>,
-    /// One absolute bound for opening, performing and closing this turn.
-    pub timeout: std::time::Duration,
+    pub open_timeout: std::time::Duration,
+    pub cleanup_timeout: std::time::Duration,
 }
 
-/// What the selected node answered for one turn. `answer` is the complete JSON-RPC answer, so an
-/// interrupted node remains distinguishable from a backend refusal without transport invention.
-#[derive(Clone, Debug)]
-pub struct TurnResult {
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NativeErrorKind {
+    Cancelled,
+    Timeout,
+    StalePlacement,
+    Transport,
+    Protocol,
+    Permission,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct NativeError {
+    pub kind: NativeErrorKind,
+    pub phase: &'static str,
+    pub message: String,
+    pub raw: Option<Value>,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct TimedUpdate {
+    pub at: f64,
+    pub message: Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryState {
+    Prepared,
+    Refused,
+    Sent,
+    Supplied,
+    Failed,
+    Unconfirmed,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct DeliveryEvidence {
+    pub state: DeliveryState,
+    pub reservation: Option<Value>,
+    pub detail: Option<String>,
+}
+
+/// Evidence retained whether opening, delivery, execution, or cleanup succeeds or fails.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct NativeOutcome {
+    pub instance: String,
     pub placement: Placement,
     pub session: Option<String>,
-    /// Complete `session/new`, including MARS consent, resume, tooling and timing evidence.
-    pub opened: Value,
-    pub updates: Vec<Value>,
-    pub answer: Value,
+    pub opened: Option<Value>,
+    pub updates: Vec<TimedUpdate>,
+    pub answer: Option<Value>,
+    pub delivery: DeliveryEvidence,
+    pub error: Option<NativeError>,
+    pub cleanup_error: Option<NativeError>,
 }
 
-/// Dropping a native perform future is cancellation: its client gives back every session it owns.
+pub enum NativeOpen {
+    Ready(NativeSession),
+    Ended(NativeOutcome),
+}
+
+#[derive(Clone, Default)]
+pub struct Cancellation {
+    state: Arc<CancellationState>,
+}
+
+#[derive(Default)]
+struct CancellationState {
+    cancelled: std::sync::atomic::AtomicBool,
+    notify: tokio::sync::Notify,
+}
+
+impl Cancellation {
+    pub fn cancel(&self) {
+        if !self.state.cancelled.swap(true, Ordering::SeqCst) {
+            self.state.notify.notify_waiters();
+        }
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.state.cancelled.load(Ordering::SeqCst)
+    }
+
+    async fn cancelled(&self) {
+        loop {
+            let notified = self.state.notify.notified();
+            if self.is_cancelled() {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
+pub struct PermissionDecision {
+    pub result: Value,
+    pub reason: String,
+}
+
+pub struct PromptSpec {
+    pub prompt: String,
+    pub reservation: Option<Value>,
+    pub turn_timeout: Option<std::time::Duration>,
+    pub permission: Box<dyn FnMut(&Value) -> PermissionDecision + Send>,
+    pub on_update: Box<dyn FnMut(&TimedUpdate) + Send>,
+}
+
+/// Dropping native session ownership is cancellation: its client gives back every session it owns.
 struct NativeClient {
     link: Arc<Link>,
     id: u64,
@@ -159,6 +247,177 @@ struct NativeClient {
 impl Drop for NativeClient {
     fn drop(&mut self) {
         self.link.client_gone(self.id);
+    }
+}
+
+/// An opened session held at the durable gate. Dropping it cancels/closes through `NativeClient`.
+pub struct NativeSession {
+    link: Arc<Link>,
+    client: NativeClient,
+    receiver: mpsc::UnboundedReceiver<String>,
+    outcome: NativeOutcome,
+    cleanup_timeout: std::time::Duration,
+    cancel: Cancellation,
+}
+
+impl NativeSession {
+    pub fn evidence(&self) -> &NativeOutcome {
+        &self.outcome
+    }
+
+    /// Refuse delivery after the caller's durable gate. No prompt is sent.
+    pub async fn refuse(
+        mut self,
+        reason: impl Into<String>,
+        reservation: Option<Value>,
+    ) -> NativeOutcome {
+        self.outcome.delivery = DeliveryEvidence {
+            state: DeliveryState::Refused,
+            reservation,
+            detail: Some(reason.into()),
+        };
+        self.cleanup().await;
+        self.outcome
+    }
+
+    /// Atomically records the supplied reservation and sends the prompt before returning. The
+    /// caller can therefore await its durable gate, call this, and have no await between gate and
+    /// `Link::take`.
+    pub fn prompt(mut self, mut spec: PromptSpec) -> NativeTurn {
+        self.outcome.delivery.reservation = spec.reservation.take();
+        if self.cancel.is_cancelled() {
+            self.outcome.error = Some(native_error(
+                NativeErrorKind::Cancelled,
+                "delivery",
+                "delivery was cancelled before the prompt was sent",
+                None,
+            ));
+            return NativeTurn {
+                session: self,
+                spec,
+                sent: false,
+            };
+        }
+        let id = json!(2);
+        let Value::Object(prompt) = json!({
+            "jsonrpc": "2.0", "id": id, "method": "session/prompt",
+            "params": {"sessionId": self.outcome.session, "prompt": [{"type": "text", "text": spec.prompt}]}
+        }) else {
+            unreachable!("built as an object")
+        };
+        self.outcome.delivery.state = DeliveryState::Sent;
+        self.link.take(self.client.id, prompt);
+        NativeTurn {
+            session: self,
+            spec,
+            sent: true,
+        }
+    }
+
+    async fn cleanup(&mut self) {
+        let Some(session) = self.outcome.session.clone() else {
+            return;
+        };
+        if self.link.is_dead() {
+            return;
+        }
+        let id = json!(3);
+        let Value::Object(close) = json!({
+            "jsonrpc": "2.0", "id": id, "method": "session/close",
+            "params": {"sessionId": session}
+        }) else {
+            unreachable!("built as an object")
+        };
+        self.link.take(self.client.id, close);
+        let deadline = tokio::time::Instant::now() + self.cleanup_timeout;
+        if let Err(mut error) = native_wait(
+            &self.link,
+            &mut self.receiver,
+            self.client.id,
+            &id,
+            &mut self.outcome.updates,
+            deadline,
+            None,
+            None,
+        )
+        .await
+        {
+            error.phase = "cleanup";
+            self.outcome.cleanup_error = Some(error);
+        }
+    }
+}
+
+pub struct NativeTurn {
+    session: NativeSession,
+    spec: PromptSpec,
+    sent: bool,
+}
+
+impl NativeTurn {
+    pub async fn finish(mut self) -> NativeOutcome {
+        if !self.sent {
+            self.session.outcome.delivery.state = DeliveryState::Refused;
+            self.session.cleanup().await;
+            return self.session.outcome;
+        }
+        let deadline = self
+            .spec
+            .turn_timeout
+            .map(|timeout| tokio::time::Instant::now() + timeout);
+        let wait = native_wait_optional(
+            &self.session.link,
+            &mut self.session.receiver,
+            self.session.client.id,
+            &json!(2),
+            &mut self.session.outcome.updates,
+            deadline,
+            Some(&self.session.cancel),
+            Some((&mut self.spec.permission, &mut self.spec.on_update)),
+        )
+        .await;
+        match wait {
+            Ok(answer) if answer.get("error").is_none() => {
+                self.session.outcome.delivery.state = DeliveryState::Supplied;
+                self.session.outcome.answer = Some(answer);
+            }
+            Ok(answer) => {
+                self.session.outcome.delivery.state = DeliveryState::Failed;
+                self.session.outcome.error = Some(native_error(
+                    NativeErrorKind::Protocol,
+                    "prompt",
+                    "MARS refused the prompt",
+                    Some(answer.clone()),
+                ));
+                self.session.outcome.answer = Some(answer);
+            }
+            Err(error) => {
+                self.session.outcome.delivery.state = if error.kind == NativeErrorKind::Cancelled
+                    || error.kind == NativeErrorKind::Timeout
+                {
+                    DeliveryState::Unconfirmed
+                } else {
+                    DeliveryState::Failed
+                };
+                self.session.outcome.error = Some(error);
+            }
+        }
+        self.session.cleanup().await;
+        self.session.outcome
+    }
+}
+
+fn native_error(
+    kind: NativeErrorKind,
+    phase: &'static str,
+    message: impl Into<String>,
+    raw: Option<Value>,
+) -> NativeError {
+    NativeError {
+        kind,
+        phase,
+        message: message.into(),
+        raw,
     }
 }
 
@@ -320,15 +579,18 @@ impl Mars {
             unreachable!("built as an object")
         };
         link.take(client.id, initialize);
-        let answer = native_answer(
+        let answer = native_wait(
             link,
             &mut receiver,
             client.id,
             &id,
             &mut Vec::new(),
             tokio::time::Instant::now() + std::time::Duration::from_secs(OWN_ASK_S),
+            None,
+            None,
         )
-        .await?;
+        .await
+        .map_err(|error| error.message)?;
         if answer.get("result").is_some() {
             return Ok(());
         }
@@ -355,9 +617,7 @@ impl Mars {
 
     /// Revoke node `node`'s tokens and end its link at once. How many tokens were ended.
     pub fn revoke(&self, node: &str) -> Result<usize, String> {
-        let links = self
-            .node_links()
-            .ok_or("node links are not configured")?;
+        let links = self.node_links().ok_or("node links are not configured")?;
         let ended = links.revoke(node)?;
         self.cut_node(node);
         Ok(ended)
@@ -528,6 +788,15 @@ impl Mars {
             self.remote(node)
                 .ok_or_else(|| format!("execution node {node} is not linked"))?
         };
+        self.ask_link(&link, method, params).await
+    }
+
+    async fn ask_link(
+        &self,
+        link: &Arc<Link>,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, String> {
         self.initialized(&link).await?;
         let (tell, told) = oneshot::channel();
         link.own_request(method, params, Some(tell));
@@ -541,21 +810,33 @@ impl Mars {
                     .unwrap_or("no answer")
                     .to_owned()),
             },
-            Ok(Err(_)) => Err(format!("execution node {node} went before it answered")),
+            Ok(Err(_)) => Err(format!(
+                "execution node {} went before it answered",
+                link.node()
+            )),
             Err(_) => Err(format!(
-                "execution node {node} did not answer within {OWN_ASK_S} s"
+                "execution node {} did not answer within {OWN_ASK_S} s",
+                link.node()
             )),
         }
     }
 
     async fn offer(&self, node: &str) -> NodeOffer {
-        let facts = if node == LOCAL {
-            None
+        let link = if node == LOCAL {
+            self.link().await.ok()
         } else {
-            self.remote(node).and_then(|link| link.facts())
+            self.remote(node)
         };
-        let backends = self.ask_node(node, "_mars/backends", json!({})).await;
-        let capacity = self.ask_node(node, "_mars/capacity", json!({})).await;
+        let facts = link.as_ref().and_then(|link| link.facts());
+        let generation = link.as_ref().map_or(0, |link| link.generation());
+        let backends = match &link {
+            Some(link) => self.ask_link(link, "_mars/backends", json!({})).await,
+            None => Err(format!("execution node {node} is not linked")),
+        };
+        let capacity = match &link {
+            Some(link) if !link.is_dead() => self.ask_link(link, "_mars/capacity", json!({})).await,
+            _ => Err(format!("execution node {node} is not linked")),
+        };
         let backends_error = backends.as_ref().err().cloned();
         let capacity_error = capacity.as_ref().err().cloned();
         let backends = backends
@@ -568,6 +849,7 @@ impl Mars {
             .unwrap_or_else(|| json!({}));
         NodeOffer {
             node: node.to_owned(),
+            generation,
             facts,
             backends,
             capacity,
@@ -593,31 +875,103 @@ impl Mars {
         self.offer(node).await.place(runtime)
     }
 
-    /// Perform one fresh turn on exactly `spec.placement`. A remote choice never starts local MARS,
-    /// and a node going away is returned as its interrupted JSON-RPC answer, never retried elsewhere.
-    pub async fn perform(&self, spec: RunSpec) -> Result<TurnResult, String> {
-        let link = if spec.placement.node == LOCAL {
-            self.link().await?
-        } else {
-            self.remote(&spec.placement.node)
-                .ok_or_else(|| format!("execution node {} is not linked", spec.placement.node))?
+    /// Open on exactly the selected link generation. Success stops at the durable delivery gate.
+    pub async fn open(&self, spec: RunSpec, cancel: Cancellation) -> NativeOpen {
+        let mut outcome = NativeOutcome {
+            instance: spec.instance.clone(),
+            placement: spec.placement.clone(),
+            session: None,
+            opened: None,
+            updates: Vec::new(),
+            answer: None,
+            delivery: DeliveryEvidence {
+                state: DeliveryState::Failed,
+                reservation: None,
+                detail: None,
+            },
+            error: None,
+            cleanup_error: None,
         };
-        self.initialized(&link).await?;
+        if cancel.is_cancelled() {
+            outcome.error = Some(native_error(
+                NativeErrorKind::Cancelled,
+                "open",
+                "open was cancelled before it started",
+                None,
+            ));
+            return NativeOpen::Ended(outcome);
+        }
+        let link = if spec.placement.node == LOCAL {
+            match self.link().await {
+                Ok(link) => link,
+                Err(message) => {
+                    outcome.error = Some(native_error(
+                        NativeErrorKind::Transport,
+                        "open",
+                        message,
+                        None,
+                    ));
+                    return NativeOpen::Ended(outcome);
+                }
+            }
+        } else {
+            match self.remote(&spec.placement.node) {
+                Some(link) => link,
+                None => {
+                    outcome.error = Some(native_error(
+                        NativeErrorKind::StalePlacement,
+                        "open",
+                        format!("execution node {} is not linked", spec.placement.node),
+                        None,
+                    ));
+                    return NativeOpen::Ended(outcome);
+                }
+            }
+        };
+        if link.generation() != spec.placement.generation {
+            outcome.error = Some(native_error(
+                NativeErrorKind::StalePlacement,
+                "open",
+                format!(
+                    "execution node {} link generation changed from {} to {}",
+                    spec.placement.node,
+                    spec.placement.generation,
+                    link.generation()
+                ),
+                None,
+            ));
+            return NativeOpen::Ended(outcome);
+        }
+        let deadline = tokio::time::Instant::now() + spec.open_timeout;
+        let initialized = tokio::select! {
+            _ = cancel.cancelled() => Err(native_error(NativeErrorKind::Cancelled, "initialize", "open was cancelled during initialization", None)),
+            result = tokio::time::timeout_at(deadline, self.initialized(&link)) => match result {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(message)) => Err(native_error(NativeErrorKind::Transport, "initialize", message, None)),
+                Err(_) => Err(native_error(NativeErrorKind::Timeout, "initialize", "MARS did not initialize before the open deadline", None)),
+            }
+        };
+        if let Err(error) = initialized {
+            outcome.error = Some(error);
+            return NativeOpen::Ended(outcome);
+        }
         let client = self.clients.fetch_add(1, Ordering::Relaxed) + 1;
         let (sender, mut receiver) = mpsc::unbounded_channel();
         if !link.add_client(client, sender) {
-            return Err(format!(
-                "execution node {} is not linked",
-                spec.placement.node
+            outcome.error = Some(native_error(
+                NativeErrorKind::Transport,
+                "open",
+                format!("execution node {} is not linked", spec.placement.node),
+                None,
             ));
+            return NativeOpen::Ended(outcome);
         }
         let client = NativeClient {
             link: link.clone(),
             id: client,
         };
-        let deadline = tokio::time::Instant::now() + spec.timeout;
 
-        let meta = run_meta(spec.meta, &spec.placement, spec.instance);
+        let meta = run_meta(spec.meta, &spec.placement, spec.instance.clone());
         // `target` normally strips the node for relay clients; a native run has already selected
         // its Link, so only the instance enters `Link::take` and is stripped there.
         let opened_id = json!(1);
@@ -628,75 +982,48 @@ impl Mars {
             unreachable!("built as an object")
         };
         link.take(client.id, opened);
-        let mut updates = Vec::new();
-        let opened = native_answer(
+        let opened = native_wait(
             &link,
             &mut receiver,
             client.id,
             &opened_id,
-            &mut updates,
+            &mut outcome.updates,
             deadline,
+            Some(&cancel),
+            None,
         )
-        .await?;
+        .await;
+        let opened = match opened {
+            Ok(opened) => opened,
+            Err(error) => {
+                outcome.error = Some(error);
+                return NativeOpen::Ended(outcome);
+            }
+        };
+        outcome.opened = Some(opened.clone());
         let session = opened
             .get("result")
             .and_then(|result| result.get("sessionId"))
             .and_then(Value::as_str)
             .map(str::to_owned);
-        let Some(session_id) = session.clone() else {
-            return Ok(TurnResult {
-                placement: spec.placement,
-                session: None,
-                opened: opened.clone(),
-                updates,
-                answer: opened,
-            });
+        outcome.session = session;
+        if outcome.session.is_none() {
+            outcome.error = Some(native_error(
+                NativeErrorKind::Protocol,
+                "open",
+                "MARS did not open a session",
+                Some(opened),
+            ));
+            return NativeOpen::Ended(outcome);
         };
-
-        let prompt_id = json!(2);
-        let Value::Object(prompt) = json!({
-            "jsonrpc": "2.0", "id": prompt_id, "method": "session/prompt",
-            "params": {"sessionId": session_id,
-                       "prompt": [{"type": "text", "text": spec.prompt}]}
-        }) else {
-            unreachable!("built as an object")
-        };
-        link.take(client.id, prompt);
-        let answer = native_answer(
-            &link,
-            &mut receiver,
-            client.id,
-            &prompt_id,
-            &mut updates,
-            deadline,
-        )
-        .await?;
-
-        if !link.is_dead() {
-            let close_id = json!(3);
-            let Value::Object(close) = json!({
-                "jsonrpc": "2.0", "id": close_id, "method": "session/close",
-                "params": {"sessionId": session_id}
-            }) else {
-                unreachable!("built as an object")
-            };
-            link.take(client.id, close);
-            let _ = native_answer(
-                &link,
-                &mut receiver,
-                client.id,
-                &close_id,
-                &mut updates,
-                deadline,
-            )
-            .await;
-        }
-        Ok(TurnResult {
-            placement: spec.placement,
-            session,
-            opened,
-            updates,
-            answer,
+        outcome.delivery.state = DeliveryState::Prepared;
+        NativeOpen::Ready(NativeSession {
+            link,
+            client,
+            receiver,
+            outcome,
+            cleanup_timeout: spec.cleanup_timeout,
+            cancel,
         })
     }
 
@@ -869,29 +1196,89 @@ fn refuse(
     }
 }
 
-/// Wait for one native client's answer, retaining session updates. Until M4's permission policy is
-/// wired, a permission request is answered as declined, never granted.
-async fn native_answer(
+async fn native_wait(
     link: &Arc<Link>,
     receiver: &mut mpsc::UnboundedReceiver<String>,
     client: u64,
     wanted: &Value,
-    updates: &mut Vec<Value>,
+    updates: &mut Vec<TimedUpdate>,
     deadline: tokio::time::Instant,
-) -> Result<Value, String> {
+    cancel: Option<&Cancellation>,
+    callbacks: Option<(
+        &mut Box<dyn FnMut(&Value) -> PermissionDecision + Send>,
+        &mut Box<dyn FnMut(&TimedUpdate) + Send>,
+    )>,
+) -> Result<Value, NativeError> {
+    native_wait_optional(
+        link,
+        receiver,
+        client,
+        wanted,
+        updates,
+        Some(deadline),
+        cancel,
+        callbacks,
+    )
+    .await
+}
+
+async fn native_wait_optional(
+    link: &Arc<Link>,
+    receiver: &mut mpsc::UnboundedReceiver<String>,
+    client: u64,
+    wanted: &Value,
+    updates: &mut Vec<TimedUpdate>,
+    deadline: Option<tokio::time::Instant>,
+    cancel: Option<&Cancellation>,
+    mut callbacks: Option<(
+        &mut Box<dyn FnMut(&Value) -> PermissionDecision + Send>,
+        &mut Box<dyn FnMut(&TimedUpdate) + Send>,
+    )>,
+) -> Result<Value, NativeError> {
     loop {
-        let line = match tokio::time::timeout_at(deadline, receiver.recv()).await {
+        if cancel.is_some_and(Cancellation::is_cancelled) {
+            return Err(native_error(
+                NativeErrorKind::Cancelled,
+                "prompt",
+                "turn was cancelled",
+                None,
+            ));
+        }
+        let received = async {
+            match deadline {
+                Some(deadline) => tokio::time::timeout_at(deadline, receiver.recv())
+                    .await
+                    .map_err(|_| ()),
+                None => Ok(receiver.recv().await),
+            }
+        };
+        let line = if let Some(cancel) = cancel {
+            tokio::select! {
+                _ = cancel.cancelled() => return Err(native_error(NativeErrorKind::Cancelled, "prompt", "turn was cancelled", None)),
+                line = received => line,
+            }
+        } else {
+            received.await
+        };
+        let line = match line {
             Ok(Some(line)) => line,
             Ok(None) => {
-                return Err(format!(
-                    "execution node {} went before it answered",
-                    link.node()
+                return Err(native_error(
+                    NativeErrorKind::Transport,
+                    "prompt",
+                    format!("execution node {} went before it answered", link.node()),
+                    None,
                 ));
             }
-            Err(_) => {
-                return Err(format!(
-                    "execution node {} did not answer before the turn deadline",
-                    link.node()
+            Err(()) => {
+                return Err(native_error(
+                    NativeErrorKind::Timeout,
+                    "prompt",
+                    format!(
+                        "execution node {} did not answer before the deadline",
+                        link.node()
+                    ),
+                    None,
                 ));
             }
         };
@@ -899,19 +1286,49 @@ async fn native_answer(
             continue;
         };
         if message.get("method") == Some(&json!("session/update")) {
-            updates.push(message);
+            let update = TimedUpdate { at: now(), message };
+            if let Some((_, on_update)) = callbacks.as_mut() {
+                on_update(&update);
+            }
+            updates.push(update);
             continue;
         }
         if message.get("method") == Some(&json!("session/request_permission"))
             && let Some(id) = message.get("id").cloned()
         {
+            let Some((permission, _)) = callbacks.as_mut() else {
+                let Value::Object(answer) = json!({"jsonrpc": "2.0", "id": id,
+                    "result": {"outcome": {"outcome": "cancelled"}}})
+                else {
+                    unreachable!()
+                };
+                link.take(client, answer);
+                return Err(native_error(
+                    NativeErrorKind::Permission,
+                    "permission",
+                    "permission request had no explicit handler and was refused",
+                    Some(message),
+                ));
+            };
+            let decision = permission(&message);
             let Value::Object(answer) = json!({
                 "jsonrpc": "2.0", "id": id,
-                "result": {"outcome": {"outcome": "cancelled"}}
+                "result": decision.result
             }) else {
                 unreachable!("built as an object")
             };
             link.take(client, answer);
+            let evidence = TimedUpdate {
+                at: now(),
+                message: json!({
+                "method": "_mentis/native_permission", "params": {
+                    "reason": decision.reason, "request": message
+                }}),
+            };
+            if let Some((_, on_update)) = callbacks.as_mut() {
+                on_update(&evidence);
+            }
+            updates.push(evidence);
             continue;
         }
         if message.get("id") == Some(wanted) && message.get("method").is_none() {
@@ -999,6 +1416,7 @@ type Still = Box<dyn Fn() -> bool + Send + Sync>;
 /// One execution node's MARS: the front's child `mars stdio` ([`LOCAL`]), or a node's stream.
 pub struct Link {
     node: String,
+    generation: u64,
     to_mars: mpsc::UnboundedSender<String>,
     state: Mutex<State>,
     dead: watch::Sender<bool>,
@@ -1070,6 +1488,7 @@ impl Link {
         let (cut, _) = watch::channel(false);
         let link = Arc::new(Link {
             node: node.to_owned(),
+            generation: NEXT_LINK_GENERATION.fetch_add(1, Ordering::Relaxed) + 1,
             to_mars,
             state: Mutex::new(State::default()),
             dead,
@@ -1236,6 +1655,10 @@ impl Link {
     /// The execution node this is.
     pub fn node(&self) -> &str {
         &self.node
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     pub fn is_dead(&self) -> bool {
@@ -1768,9 +2191,10 @@ mod tests {
     }
 
     #[test]
-    fn placement_is_node_first_and_refuses_unavailable_or_exhausted_runtime() {
+    fn placement_is_node_first_and_only_catalogue_availability_is_authoritative() {
         let offer = NodeOffer {
             node: "node-a".into(),
+            generation: 7,
             facts: None,
             backends: vec![
                 json!({"id": "ready", "available": true}),
@@ -1786,7 +2210,8 @@ mod tests {
             offer.place("ready").unwrap(),
             Placement {
                 node: "node-a".into(),
-                runtime: "ready".into()
+                runtime: "ready".into(),
+                generation: 7,
             }
         );
         assert!(offer.place("off").unwrap_err().contains("not available"));
@@ -1807,13 +2232,17 @@ mod tests {
             backends: vec![json!({"id": "tired", "available": true})],
             ..offer
         };
-        assert!(exhausted.place("tired").unwrap_err().contains("exhausted"));
+        assert_eq!(exhausted.place("tired").unwrap().runtime, "tired");
     }
 
     #[tokio::test]
     async fn native_local_operations_initialize_before_any_other_request() {
         async fn request(sent: &mut mpsc::UnboundedReceiver<String>, method: &str) -> Value {
-            let message: Value = serde_json::from_str(&sent.recv().await.unwrap()).unwrap();
+            let line = tokio::time::timeout(std::time::Duration::from_secs(2), sent.recv())
+                .await
+                .unwrap_or_else(|_| panic!("timed out waiting for {method}"))
+                .unwrap();
+            let message: Value = serde_json::from_str(&line).unwrap();
             assert_eq!(message["method"], method);
             message
         }
@@ -1849,19 +2278,24 @@ mod tests {
 
         let performing = {
             let mars = mars.clone();
+            let generation = link.generation();
             tokio::spawn(async move {
-                mars.perform(RunSpec {
-                    instance: "instance-a".into(),
-                    placement: Placement {
-                        node: LOCAL.into(),
-                        runtime: "runtime-a".into(),
+                mars.open(
+                    RunSpec {
+                        instance: "instance-a".into(),
+                        placement: Placement {
+                            node: LOCAL.into(),
+                            runtime: "runtime-a".into(),
+                            generation,
+                        },
+                        cwd: "/work".into(),
+                        mcp_servers: vec![],
+                        meta: serde_json::Map::new(),
+                        open_timeout: std::time::Duration::from_secs(2),
+                        cleanup_timeout: std::time::Duration::from_secs(2),
                     },
-                    cwd: "/work".into(),
-                    mcp_servers: vec![],
-                    prompt: "hello".into(),
-                    meta: serde_json::Map::new(),
-                    timeout: std::time::Duration::from_secs(2),
-                })
+                    Cancellation::default(),
+                )
                 .await
             })
         };
@@ -1871,12 +2305,201 @@ mod tests {
             &opened,
             json!({"sessionId": "session-a", "mars": {"resume": true}}),
         );
+        let NativeOpen::Ready(session) = performing.await.unwrap() else {
+            panic!("session did not open")
+        };
+        let turn = session.prompt(PromptSpec {
+            prompt: "hello".into(),
+            reservation: Some(json!({"id": "r"})),
+            turn_timeout: Some(std::time::Duration::from_secs(2)),
+            permission: Box::new(|_| PermissionDecision {
+                result: json!({"outcome": {"outcome": "cancelled"}}),
+                reason: "unit test".into(),
+            }),
+            on_update: Box::new(|_| {}),
+        });
         let prompted = request(&mut sent, "session/prompt").await;
         respond(&link, &prompted, json!({"stopReason": "end_turn"}));
+        let finishing = tokio::spawn(turn.finish());
         let closed = request(&mut sent, "session/close").await;
         respond(&link, &closed, json!({}));
-        let turn = performing.await.unwrap().unwrap();
-        assert_eq!(turn.opened["result"]["mars"]["resume"], true);
+        let outcome = finishing.await.unwrap();
+        assert_eq!(outcome.opened.unwrap()["result"]["mars"]["resume"], true);
+
+        let cancel = Cancellation::default();
+        let opening = {
+            let mars = mars.clone();
+            let cancel = cancel.clone();
+            let generation = link.generation();
+            tokio::spawn(async move {
+                mars.open(
+                    RunSpec {
+                        instance: "instance-b".into(),
+                        placement: Placement {
+                            node: LOCAL.into(),
+                            runtime: "runtime-a".into(),
+                            generation,
+                        },
+                        cwd: "/work".into(),
+                        mcp_servers: vec![],
+                        meta: serde_json::Map::new(),
+                        open_timeout: std::time::Duration::from_secs(2),
+                        cleanup_timeout: std::time::Duration::from_secs(2),
+                    },
+                    cancel,
+                )
+                .await
+            })
+        };
+        let opened = request(&mut sent, "session/new").await;
+        respond(&link, &opened, json!({"sessionId": "session-b"}));
+        let NativeOpen::Ready(session) = opening.await.unwrap() else {
+            panic!("session did not open")
+        };
+        cancel.cancel();
+        let finishing = tokio::spawn(async move {
+            session
+                .prompt(PromptSpec {
+                    prompt: "must not be sent".into(),
+                    reservation: None,
+                    turn_timeout: None,
+                    permission: Box::new(|_| unreachable!()),
+                    on_update: Box::new(|_| {}),
+                })
+                .finish()
+                .await
+        });
+        let close = request(&mut sent, "session/close").await;
+        respond(&link, &close, json!({}));
+        let cancelled = finishing.await.unwrap();
+        assert_eq!(cancelled.error.unwrap().kind, NativeErrorKind::Cancelled);
+        assert_eq!(cancelled.delivery.state, DeliveryState::Refused);
+
+        let refusing = {
+            let mars = mars.clone();
+            let generation = link.generation();
+            tokio::spawn(async move {
+                mars.open(
+                    RunSpec {
+                        instance: "instance-c".into(),
+                        placement: Placement {
+                            node: LOCAL.into(),
+                            runtime: "runtime-a".into(),
+                            generation,
+                        },
+                        cwd: "/work".into(),
+                        mcp_servers: vec![],
+                        meta: serde_json::Map::new(),
+                        open_timeout: std::time::Duration::from_secs(2),
+                        cleanup_timeout: std::time::Duration::from_secs(2),
+                    },
+                    Cancellation::default(),
+                )
+                .await
+            })
+        };
+        let opened = request(&mut sent, "session/new").await;
+        respond(&link, &opened, json!({"sessionId": "session-c"}));
+        let NativeOpen::Ready(session) = refusing.await.unwrap() else {
+            panic!("session did not open")
+        };
+        let refusing =
+            tokio::spawn(session.refuse("durable gate refused", Some(json!({"opkey": "refused"}))));
+        let close = request(&mut sent, "session/close").await;
+        respond(&link, &close, json!({}));
+        let refused = refusing.await.unwrap();
+        assert_eq!(refused.delivery.state, DeliveryState::Refused);
+        assert_eq!(
+            refused.delivery.detail.as_deref(),
+            Some("durable gate refused")
+        );
+        assert_eq!(refused.delivery.reservation.unwrap()["opkey"], "refused");
+
+        let stale = mars
+            .open(
+                RunSpec {
+                    instance: "stale".into(),
+                    placement: Placement {
+                        node: LOCAL.into(),
+                        runtime: "runtime-a".into(),
+                        generation: link.generation() + 1,
+                    },
+                    cwd: "/work".into(),
+                    mcp_servers: vec![],
+                    meta: serde_json::Map::new(),
+                    open_timeout: std::time::Duration::from_secs(2),
+                    cleanup_timeout: std::time::Duration::from_secs(2),
+                },
+                Cancellation::default(),
+            )
+            .await;
+        let NativeOpen::Ended(stale) = stale else {
+            panic!("stale placement opened")
+        };
+        assert_eq!(stale.error.unwrap().kind, NativeErrorKind::StalePlacement);
+        assert!(
+            sent.try_recv().is_err(),
+            "stale placement sent no ACP traffic"
+        );
+
+        let before = Cancellation::default();
+        before.cancel();
+        let NativeOpen::Ended(before) = mars
+            .open(
+                RunSpec {
+                    instance: "cancelled-before".into(),
+                    placement: Placement {
+                        node: LOCAL.into(),
+                        runtime: "runtime-a".into(),
+                        generation: link.generation(),
+                    },
+                    cwd: "/work".into(),
+                    mcp_servers: vec![],
+                    meta: serde_json::Map::new(),
+                    open_timeout: std::time::Duration::from_secs(2),
+                    cleanup_timeout: std::time::Duration::from_secs(2),
+                },
+                before,
+            )
+            .await
+        else {
+            panic!("cancelled open started")
+        };
+        assert_eq!(before.error.unwrap().kind, NativeErrorKind::Cancelled);
+        assert!(sent.try_recv().is_err());
+
+        let during = Cancellation::default();
+        let opening = {
+            let mars = mars.clone();
+            let during = during.clone();
+            let generation = link.generation();
+            tokio::spawn(async move {
+                mars.open(
+                    RunSpec {
+                        instance: "cancelled-during".into(),
+                        placement: Placement {
+                            node: LOCAL.into(),
+                            runtime: "runtime-a".into(),
+                            generation,
+                        },
+                        cwd: "/work".into(),
+                        mcp_servers: vec![],
+                        meta: serde_json::Map::new(),
+                        open_timeout: std::time::Duration::from_secs(2),
+                        cleanup_timeout: std::time::Duration::from_secs(2),
+                    },
+                    during,
+                )
+                .await
+            })
+        };
+        let pending = request(&mut sent, "session/new").await;
+        during.cancel();
+        let NativeOpen::Ended(during) = opening.await.unwrap() else {
+            panic!("cancelled open became ready")
+        };
+        assert_eq!(during.error.unwrap().kind, NativeErrorKind::Cancelled);
+        respond(&link, &pending, json!({"sessionId": "late-session"}));
     }
 
     #[tokio::test]
@@ -1887,6 +2510,7 @@ mod tests {
             &Placement {
                 node: "node-a".into(),
                 runtime: "runtime-a".into(),
+                generation: 1,
             },
             "instance-a".into(),
         );
