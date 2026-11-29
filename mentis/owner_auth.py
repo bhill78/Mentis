@@ -333,6 +333,11 @@ class Credential:
         found = None
         for s in d.get("sessions") or []:
             same = hmac.compare_digest(want, str(s.get("sha256", "")).encode())
+            # AN EXECUTION NODE'S CREDENTIAL (`kind: "node"`, written by the Rust server's
+            # pairing) OPENS ITS NODE LINK AND NOTHING ELSE: never an owner session. Its digest
+            # is also domain-separated, so it cannot match a bearer token here anyway.
+            if s.get("kind") == "node":
+                continue
             if same and float(s.get("expires", 0)) > now and found is None:
                 found = s
         return found

@@ -30,6 +30,8 @@
 //! Python opens starts MARS again. No loop, timer or retry is behind that. A remote node redials on
 //! its own side ([`node`]); the server never dials a node.
 
+pub mod links;
+pub mod node;
 pub mod runs;
 
 use std::collections::{HashMap, VecDeque};
@@ -81,6 +83,8 @@ pub struct Mars {
     known: Mutex<HashMap<String, Known>>,
     /// Every relay client, to be told of a node's coming and going.
     told: Mutex<HashMap<u64, mpsc::UnboundedSender<String>>>,
+    /// The node link and pairing, when configured (off by default).
+    links: Mutex<Option<Arc<links::Links>>>,
 }
 
 /// One node as the front has seen it.
@@ -162,6 +166,7 @@ impl Mars {
             nodes: Mutex::new(HashMap::new()),
             known: Mutex::new(HashMap::new()),
             told: Mutex::new(HashMap::new()),
+            links: Mutex::new(None),
         }
     }
 
@@ -186,6 +191,29 @@ impl Mars {
         self.started.fetch_add(1, Ordering::Relaxed);
         *held = Some(link.clone());
         Ok(link)
+    }
+
+    /// The node link and pairing, when configured.
+    pub fn node_links(&self) -> Option<Arc<links::Links>> {
+        self.links
+            .lock()
+            .expect("no panic is held across this")
+            .clone()
+    }
+
+    /// Accept node links and pairing, checked against `links`.
+    pub fn enable_links(&self, links: links::Links) {
+        *self.links.lock().expect("no panic is held across this") = Some(Arc::new(links));
+    }
+
+    /// Revoke node `node`'s tokens and end its link at once. How many tokens were ended.
+    pub fn revoke(&self, node: &str) -> Result<usize, String> {
+        let links = self
+            .node_links()
+            .ok_or("node links are not configured")?;
+        let ended = links.revoke(node)?;
+        self.cut_node(node);
+        Ok(ended)
     }
 
     /// Remote node `node`'s link, while linked.
@@ -232,9 +260,16 @@ impl Mars {
         W: AsyncWrite + Unpin + Send + 'static,
     {
         let me: Weak<Mars> = Arc::downgrade(self);
+        let still: Option<Still> = match (self.node_links(), token.clone()) {
+            (Some(links), Some(digest)) => {
+                Some(Box::new(move || links.live_node(&digest).is_some()))
+            }
+            _ => None,
+        };
         let link = Link::over(
             node,
             token,
+            still,
             reader,
             writer,
             self.runs.clone(),
@@ -607,6 +642,8 @@ struct State {
 
 /// What a remote link does when it ends: told the link and how many runs it cut off.
 type OnEnd = Box<dyn FnOnce(&Arc<Link>, usize) + Send>;
+/// Whether a remote link's token is still live (cheap: the credential is read only when it changed).
+type Still = Box<dyn Fn() -> bool + Send + Sync>;
 
 /// One execution node's MARS: the front's child `mars stdio` ([`LOCAL`]), or a node's stream.
 pub struct Link {
@@ -768,9 +805,11 @@ impl Link {
 
     /// A remote node's stream as a link. The front initializes the node's MARS itself; the link
     /// ends at the stream's end, or when [`Link::cut`].
+    #[allow(clippy::too_many_arguments)]
     fn over<R, W>(
         node: &str,
         token: Option<String>,
+        still: Option<Still>,
         reader: R,
         mut writer: W,
         runs: Arc<Runs>,
@@ -781,12 +820,20 @@ impl Link {
         W: AsyncWrite + Unpin + Send + 'static,
     {
         let (link, mut lines) = Link::wire(node, token, runs);
+        let still = still.map(Arc::new);
+        let still_out = still.clone();
+        let revoked = link.clone();
         let mut cut = link.cut.subscribe();
         tokio::spawn(async move {
             loop {
                 tokio::select! {
                     line = lines.recv() => match line {
                         Some(line) => {
+                            if still_out.as_ref().is_some_and(|still| !still()) {
+                                say(&format!("node {}: its token was revoked; the link is cut", revoked.node));
+                                revoked.cut();
+                                break;
+                            }
                             if writer.write_all(line.as_bytes()).await.is_err()
                                 || writer.write_all(b"\n").await.is_err()
                             {
@@ -818,6 +865,13 @@ impl Link {
                     () = until_cut(&mut cut) => break,
                 };
                 match read {
+                    Ok(true) if still.as_ref().is_some_and(|still| !still()) => {
+                        say(&format!(
+                            "node {}: its token was revoked; the link is cut",
+                            reading.node
+                        ));
+                        break;
+                    }
                     Ok(true) => reading.from_mars(&line),
                     Ok(false) | Err(_) => break,
                 }
