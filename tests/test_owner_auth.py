@@ -292,7 +292,7 @@ def test_console_sets_and_issues_without_echo(tmp_path, monkeypatch, capsys):
                          "B3_FIXTURE_PASS"])
 
 
-def test_the_release_route_table_is_the_binary_default_plus_the_owner_pages():
+def test_the_release_route_table_is_the_binary_default_plus_the_login_page():
     """The unchanged front (magnet-1c0c13a) serves `GET *` itself; the release passes it this table
     so the owner's pages (`/owner/login`, and the auth providers' first-run setup and OIDC pages,
     `owner_routes.GET_PAGES`) reach Python. Nothing else may differ from the binary's own default."""

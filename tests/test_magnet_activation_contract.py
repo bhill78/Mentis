@@ -389,7 +389,7 @@ def test_python_alone_has_no_private_activation_paths(door):
         assert got["status"] == want["status"] and got["body"].decode() == want["body"]
 
 
-def test_without_the_secret_a_private_activation_step_is_refused(door):
+def test_without_the_secret_the_private_port_says_what_it_says_today(door):
     """Was `..._the_private_port_says_what_it_says_today`, asked of `GET /private/live`, which M1
     retired (the front holds MARS and live run state; there is no snapshot poller). The private
     activation step is still a private route, and without the secret it is refused the same way."""

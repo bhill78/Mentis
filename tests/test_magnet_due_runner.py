@@ -496,7 +496,7 @@ def test_the_keepers_interval_is_the_named_bound_and_a_failing_pass_keeps_its_in
 
 # -- the real door, with no credential at all -----------------------------------------------------
 
-def test_the_public_door_still_asks_an_owner_session_of_the_unattended_request(world):
+def test_the_unattended_request_presents_no_credential_and_is_refused_where_the_owner_logs_in(world):
     """THE OWNER'S AUTHENTICATION IS NOT WEAKENED FOR THE SCHEDULE. Python alone, with the suite's
     passphrase installation: the unattended request carries the server's own scheduled-activity
     credential and no cookie, owner session, boot secret or worker grant. That credential opens
