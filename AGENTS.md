@@ -160,6 +160,12 @@ The destination is a fully Rust-owned backend, with the Brain unchanged and MARS
   integrity, authority, transaction and provenance guarantee in this file holds unchanged
   whichever language performs the write. The sequence is
   `C:\Work\evidence\rust-first-2026-11-28\MIGRATION-PLAN.md` (M0-M7).
+- **Python boundary (owner, 2026-11-29).** Rust-first means the Mentis core runs without Python, not an all-Rust
+  codebase. Never trade away functionality, parsing quality, retrieval accuracy or mature libraries to remove
+  Python. Specialized capabilities that benefit from Python's ecosystem (Sources, document extraction, scientific
+  processing, ML, local AI, future renderers) stay available through isolated, replaceable capability interfaces that
+  declare their dependencies, licensing and installation needs and degrade clearly when absent. Agents remain free to
+  use Python in their work.
 - **Self-contained installation (owner, 2026-11-28; a standing product requirement).** Mentis
   installs and runs without the user installing Python, Rust, Node.js, Git or other development
   tooling: the installation bundles what the core needs. One core application serves standalone
