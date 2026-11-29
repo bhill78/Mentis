@@ -40,6 +40,8 @@ def seed(root: str) -> None:
                 because="applies to this managed conversation",
             )
     request_detail = {}
+    reviewed_request = None
+    reviewer = None
     if governed and mode == "governed":
         request_detail["governed"] = [governed]
     if mode == "execution-mode":
@@ -48,6 +50,58 @@ def seed(root: str) -> None:
             "ack": "unrestricted-host/v1",
             "selected_by": owner,
         }
+    if mode == "review":
+        reviewer = corpus.create_and_establish(
+            kind="persona",
+            body={"name": "Independent Reviewer", "about": "", "behaviour": "Review independently."},
+            attributed_to=owner,
+        )
+        authored_turn = cv.say(
+            conversation,
+            owner,
+            [text("Implement the reviewed work.")],
+            addressed_to=[agent],
+            written_by=owner,
+        )
+        reviewed_request = cv.expect(authored_turn, of=agent, kind="result", by=owner)
+        cv.record_act(
+            actor=agent,
+            act="execution-started",
+            conversation=conversation,
+            turn=authored_turn,
+            execution="exe-reviewed-author",
+            runtime="codex",
+            caused_by=reviewed_request,
+            detail={"persona": None},
+        )
+        delegated_turn = cv.say(
+            conversation,
+            agent,
+            [text("Implement the delegated part.")],
+            addressed_to=[agent],
+            written_by=agent,
+        )
+        delegated_request = cv.expect(
+            delegated_turn,
+            of=agent,
+            kind="result",
+            by=agent,
+            caused_by=reviewed_request,
+        )
+        cv.record_act(
+            actor=agent,
+            act="execution-started",
+            conversation=conversation,
+            turn=delegated_turn,
+            execution="exe-reviewed-delegated-author",
+            runtime="claude",
+            caused_by=delegated_request,
+            detail={"persona": None},
+        )
+        request_detail.update({
+            "persona": reviewer,
+            "repository": {"review_of": reviewed_request},
+        })
     request = cv.expect(
         turn,
         of=agent,
@@ -55,6 +109,11 @@ def seed(root: str) -> None:
         by=owner,
         detail=request_detail or None,
     )
+    review_signal = None
+    if mode == "review":
+        from mentis.web.dispatch import review_signal as oracle_review_signal
+
+        review_signal = oracle_review_signal(cv, request, reviewer)
     magnet = "mag-a1c7e2f09b3d4e68"
     fixture = Path(__file__).parents[4] / "tests" / "fixtures" / "magnet-conformance" / "activation" / "artifacts" / "complete.bin"
     fixture_envelope = json.loads(fixture.read_bytes())
@@ -259,6 +318,9 @@ def seed(root: str) -> None:
                 "request": request,
                 "route": route,
                 "governed": governed,
+                "reviewed_request": reviewed_request,
+                "reviewer": reviewer,
+                "review_signal": review_signal,
                 "context": context,
             },
             ensure_ascii=False,

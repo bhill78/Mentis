@@ -33,6 +33,8 @@ pub struct Authored {
     pub by_owner: bool,
     pub work: String,
     pub persona: Option<String>,
+    pub review: bool,
+    pub avoid_runtime: Option<String>,
     pub runtime: Option<String>,
     pub runtime_source: Option<String>,
     pub runtime_binding: Option<String>,
@@ -166,6 +168,7 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
     }
     let (runtime, runtime_source, runtime_binding) =
         runtime_binding(&children, constraints.as_ref(), expectation)?;
+    let (review, avoid_runtime) = review_signal(&mut rec, persona.as_deref(), repository.as_ref())?;
     let authority = authority_for_start(&mut rec, expectation).map_err(policy_read)?;
     let managed = managed_context(&mut rec, &turn)?;
     let execution_mode = execution_mode(&mut rec, expectation, owner.as_deref())?;
@@ -178,6 +181,8 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         &participant,
         &work,
         persona.as_deref(),
+        review,
+        avoid_runtime.as_deref(),
         runtime.as_deref(),
         runtime_source.as_deref(),
         runtime_binding.as_deref(),
@@ -201,6 +206,8 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         by_owner,
         work,
         persona,
+        review,
+        avoid_runtime,
         runtime,
         runtime_source,
         runtime_binding,
@@ -241,6 +248,102 @@ fn latest_persona(children: &[Act]) -> Option<String> {
         .and_then(|act| act.detail_get("persona").ok().flatten())
         .and_then(text)
         .map(str::to_owned)
+}
+
+/// Python's `review_signal_of`: review is declared by the established Persona name or by a
+/// `repository.review_of`. The runtime to avoid is the latest non-review run that authored the
+/// reviewed request, preferring its delegated descendants when it coordinated other work.
+fn review_signal(
+    rec: &mut Rec<'_, '_>,
+    persona: Option<&str>,
+    repository: Option<&Py>,
+) -> Result<(bool, Option<String>), WriteError> {
+    let worn = persona_name(rec, persona)?
+        .to_lowercase()
+        .contains("review");
+    let author = repository
+        .filter(|value| matches!(value, Py::Dict(_)))
+        .and_then(|value| value.get("review_of"))
+        .and_then(Py::as_str)
+        .filter(|value| !value.is_empty());
+    if !worn && author.is_none() {
+        return Ok((false, None));
+    }
+    let Some(author) = author else {
+        return Ok((true, None));
+    };
+    let mut seen = vec![author.to_owned()];
+    let mut frontier = vec![author.to_owned()];
+    let mut descendants = Vec::new();
+    while !frontier.is_empty() {
+        let mut next = Vec::new();
+        for request in frontier {
+            for child in rec.children(&request).map_err(policy_read)? {
+                if child.act == "expectation-recorded" && !seen.contains(&child.id) {
+                    seen.push(child.id.clone());
+                    descendants.push(child.id.clone());
+                    next.push(child.id);
+                }
+            }
+        }
+        frontier = next;
+    }
+    let mut delegated = Vec::new();
+    for request in descendants {
+        delegated.extend(authoring_runs(rec, &request)?);
+    }
+    let runs = if delegated.is_empty() {
+        authoring_runs(rec, author)?
+    } else {
+        delegated
+    };
+    // Python's `max(..., key=at)` keeps the first run when clocks tie.
+    let mut latest: Option<Act> = None;
+    for run in runs {
+        if latest.as_ref().is_none_or(|held| run.at > held.at) {
+            latest = Some(run);
+        }
+    }
+    let runtime = latest.and_then(|run| run.runtime);
+    Ok((true, runtime))
+}
+
+fn authoring_runs(rec: &mut Rec<'_, '_>, request: &str) -> Result<Vec<Act>, WriteError> {
+    let mut runs = Vec::new();
+    for act in rec.children(request).map_err(policy_read)? {
+        if !act.is("execution-started") || act.runtime.as_deref().is_none_or(str::is_empty) {
+            continue;
+        }
+        let persona = act
+            .detail_get("persona")
+            .map_err(policy_read)?
+            .and_then(Py::as_str);
+        if persona_name(rec, persona)?
+            .to_lowercase()
+            .contains("review")
+        {
+            continue;
+        }
+        runs.push(act);
+    }
+    Ok(runs)
+}
+
+fn persona_name(rec: &mut Rec<'_, '_>, persona: Option<&str>) -> Result<String, WriteError> {
+    let Some(persona) = persona else {
+        return Ok(String::new());
+    };
+    Ok(rec
+        .entry(persona)
+        .map_err(policy_read)?
+        .and_then(|entry| {
+            entry
+                .body
+                .get("name")
+                .and_then(Py::as_str)
+                .map(str::to_owned)
+        })
+        .unwrap_or_default())
 }
 
 fn runtime_binding(
@@ -396,6 +499,8 @@ fn projection(
     participant: &str,
     work: &str,
     persona: Option<&str>,
+    review: bool,
+    avoid_runtime: Option<&str>,
     runtime: Option<&str>,
     runtime_source: Option<&str>,
     runtime_binding: Option<&str>,
@@ -421,6 +526,8 @@ fn projection(
             Py::str(hex(Sha256::digest(work.as_bytes()).as_slice())),
         ),
         ("persona", Py::opt_str(persona)),
+        ("review", Py::Bool(review)),
+        ("avoid_runtime", Py::opt_str(avoid_runtime)),
         ("runtime", Py::opt_str(runtime)),
         ("runtime_source", Py::opt_str(runtime_source)),
         ("runtime_binding", Py::opt_str(runtime_binding)),

@@ -236,6 +236,90 @@ fn native_handoff_derives_the_owner_selected_execution_mode() {
 }
 
 #[test]
+fn native_handoff_separates_review_from_the_recorded_author_runtime() {
+    let (root, seeded) = seed_brain(Some("review"));
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let authored = admission::read(&writer, &root, text(&seeded, "request")).unwrap();
+    assert!(authored.review);
+    assert_eq!(authored.persona, Some(text(&seeded, "reviewer")));
+    // The reviewed root ran on codex, but its delegated child authored the work on claude.
+    assert_eq!(seeded["review_signal"][0], Value::Bool(authored.review));
+    assert_eq!(
+        seeded["review_signal"][1].as_str(),
+        authored.avoid_runtime.as_deref()
+    );
+    assert_eq!(authored.avoid_runtime.as_deref(), Some("claude"));
+
+    let grants = NativeGrants::default();
+    let offer = NodeOffer {
+        node: LOCAL.into(),
+        generation: 20,
+        facts: None,
+        backends: vec![
+            json!({"id": "codex", "available": true}),
+            json!({"id": "claude", "available": true}),
+        ],
+        capacity: json!({
+            "codex": {"state": "available"},
+            "claude": {"state": "available"}
+        }),
+        backends_error: None,
+        capacity_error: None,
+    };
+    let prepared = handoff::compose(
+        &writer,
+        text(&seeded, "request"),
+        handoff::Environment {
+            root: &root,
+            workspace: &root,
+            offers: &[offer],
+            history: None,
+            grants: &grants,
+            bridge: "mentis-mcp",
+            via: "http://127.0.0.1:8760",
+            project: None,
+            meta: Map::new(),
+            open_timeout: Duration::from_secs(20),
+            cleanup_timeout: Duration::from_secs(2),
+        },
+    )
+    .unwrap();
+    let lifecycle = prepared
+        .dispatch
+        .lifecycle(
+            writer.clone(),
+            Arc::new(Runs::new()),
+            &root,
+            Duration::from_secs(30),
+            production::PromptRequest {
+                prompt: prepared.prompt.full,
+                turn_timeout: None,
+                admission: production::PromptAdmission::Managed {
+                    prepared_payloads: prepared.prompt.prepared_payloads,
+                    reservation_id: None,
+                },
+                on_update: Box::new(|_| {}),
+            },
+        )
+        .unwrap();
+    assert_eq!(lifecycle.start.placement.runtime, "codex");
+    assert!(
+        lifecycle
+            .start
+            .record
+            .detail
+            .as_ref()
+            .and_then(|detail| detail.get("selection_because"))
+            .and_then(Py::as_str)
+            .is_some_and(|because| because.contains("review separation avoided runtime claude"))
+    );
+    drop(lifecycle);
+    drop(writer);
+    task.join();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn production_handoff_composes_selection_and_start_only_from_the_request() {
     let (root, seeded) = seed_brain(None);
     let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();

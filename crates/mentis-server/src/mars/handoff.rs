@@ -102,6 +102,7 @@ pub fn compose(
         },
         selection: selection::Request {
             runtime: authored.runtime.clone(),
+            avoid_runtime: authored.avoid_runtime.clone(),
             requires: authored.requires.clone(),
             model: authored.model.clone(),
             effort: authored.effort.clone(),

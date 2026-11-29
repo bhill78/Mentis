@@ -107,6 +107,8 @@ mod tests {
             by_owner: true,
             work: "Do the exact work.".into(),
             persona: None,
+            review: false,
+            avoid_runtime: None,
             runtime: None,
             runtime_source: Some("auto".into()),
             runtime_binding: None,

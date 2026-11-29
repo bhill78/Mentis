@@ -178,6 +178,7 @@ pub(crate) struct Act {
     pub(crate) conversation: Option<String>,
     pub(crate) turn: Option<String>,
     pub(crate) execution: Option<String>,
+    pub(crate) runtime: Option<String>,
     pub(crate) caused_by: Option<String>,
     pub(crate) because: Option<String>,
     /// `at`, as stored (a real; an integer read as one).
@@ -441,6 +442,7 @@ impl<'t, 's> Rec<'t, 's> {
                 conversation: text_col(row, 4)?,
                 turn: text_col(row, 5)?,
                 execution: text_col(row, 6)?,
+                runtime: text_col(row, 7)?,
                 caused_by: text_col(row, 9)?,
                 because: text_col(row, 8)?,
                 at: match row.value(2)? {
