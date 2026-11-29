@@ -2,19 +2,26 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use mentis_record::Flow;
 use mentis_record::pyjson::Py;
 use mentis_record::write::{ActRecord, Writer, WriterConfig};
-use mentis_server::mars::permissions::{NativeAudit, OperationEvidence, RunIdentity};
+use mentis_server::mars::permissions::{
+    NativeAudit, OperationEvidence, RunIdentity, retire_unconsumable,
+};
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
 }
 
 fn brain() -> PathBuf {
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("native-permissions-{}", std::process::id()));
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "native-permissions-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
     let _ = std::fs::remove_dir_all(&root);
     let python = std::env::var_os("MENTIS_PARITY_PYTHON")
         .expect("MENTIS_PARITY_PYTHON names the corpus-creating oracle");
@@ -149,6 +156,118 @@ fn callback_answer_returns_only_after_its_redacted_audit_commits() {
     );
 
     drop(audit);
+    drop(writer);
+    drop(task);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+fn permission_question(writer: &Writer, suffix: &str, answered: bool) -> (String, String) {
+    let form = format!("opr-form-{suffix}");
+    let expectation = format!("opr-question-{suffix}");
+    writer
+        .append_act(ActRecord {
+            id: form.clone(),
+            at: 1_796_100_010.0,
+            actor: "ent-agent".into(),
+            act: "decision-form".into(),
+            conversation: Some("ent-conversation".into()),
+            execution: Some("exe-native".into()),
+            runtime: Some("claude".into()),
+            caused_by: Some("opr-request".into()),
+            detail: Some(mentis_record::pyjson::dict([
+                ("questions", Py::int(1)),
+                ("permission", Py::Bool(true)),
+                ("run", Py::str("opr-native-run")),
+            ])),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    writer
+        .append_act(ActRecord {
+            id: expectation.clone(),
+            at: 1_796_100_011.0,
+            actor: "ent-agent".into(),
+            act: "expectation-recorded".into(),
+            conversation: Some("ent-conversation".into()),
+            caused_by: Some("opr-request".into()),
+            about: Some(Py::List(vec![Py::str("ent-owner")])),
+            detail: Some(mentis_record::pyjson::dict([
+                ("expects", Py::str("decision")),
+                ("form", Py::str(&form)),
+                ("index", Py::int(0)),
+                ("question", Py::str("Allow it?")),
+            ])),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    if answered {
+        writer
+            .append_act(ActRecord {
+                id: format!("opr-answer-{suffix}"),
+                at: 1_796_100_012.0,
+                actor: "ent-owner".into(),
+                act: "decision-answered".into(),
+                conversation: Some("ent-conversation".into()),
+                turn: Some("ent-owner-reply".into()),
+                caused_by: Some(expectation.clone()),
+                detail: Some(mentis_record::pyjson::dict([
+                    ("reply", Py::str("ent-owner-reply")),
+                    ("option", Py::int(0)),
+                    ("label", Py::str("Allow once")),
+                ])),
+                ..ActRecord::default()
+            })
+            .unwrap();
+    }
+    (form, expectation)
+}
+
+#[test]
+fn restart_retires_only_permission_questions_still_open_at_the_write_lock() {
+    let root = brain();
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let (open_form, open_question) = permission_question(&writer, "open", false);
+    let (_, answered_question) = permission_question(&writer, "answered", true);
+
+    let retired = retire_unconsumable(&writer, 1_796_100_020.0).unwrap();
+    assert_eq!(retired.len(), 1);
+    assert!(
+        retire_unconsumable(&writer, 1_796_100_021.0)
+            .unwrap()
+            .is_empty()
+    );
+
+    let lapsed = writer
+        .run(move |tx| {
+            let mut rows = Vec::new();
+            tx.query(
+                "SELECT caused_by, detail FROM operational WHERE act = 'expectation-met' ORDER BY seq",
+                &[],
+                &mut |row| {
+                    rows.push((
+                        row.value(0)?.text().map(str::to_owned),
+                        row.value(1)?.text().and_then(mentis_record::pyjson::loads),
+                    ));
+                    Ok(Flow::Continue)
+                },
+            )?;
+            Ok(rows)
+        })
+        .unwrap();
+    assert_eq!(lapsed.len(), 1);
+    assert_eq!(lapsed[0].0.as_deref(), Some(open_question.as_str()));
+    let detail = lapsed[0].1.as_ref().unwrap();
+    let lapse = detail.get("lapsed").unwrap();
+    assert_eq!(
+        lapse.get("reason").and_then(Py::as_str),
+        Some("server-restarted")
+    );
+    assert_eq!(
+        lapse.get("form").and_then(Py::as_str),
+        Some(open_form.as_str())
+    );
+    assert_ne!(lapsed[0].0.as_deref(), Some(answered_question.as_str()));
+
     drop(writer);
     drop(task);
     let _ = std::fs::remove_dir_all(root);

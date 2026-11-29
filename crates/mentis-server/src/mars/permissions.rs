@@ -119,6 +119,102 @@ pub struct NativeAudit {
     writer: Writer,
 }
 
+/// At server start, close permission questions whose asking callback died with the previous
+/// process. The read of "still open" and every lapse append share one writer transaction, so an
+/// owner answer that committed first stands and an answer cannot land between the check and lapse.
+pub fn retire_unconsumable(writer: &Writer, at: f64) -> Result<Vec<Appended>, String> {
+    if !at.is_finite() {
+        return Err("permission recovery needs a finite clock".into());
+    }
+    writer
+        .run(move |tx| {
+            let mut open = Vec::new();
+            tx.query(
+                "WITH RECURSIVE permission_questions(expectation, conversation, turn, execution, form, run) AS ( \
+                     SELECT e.id, e.conversation, e.turn, f.execution, f.id, json_extract(f.detail, '$.run') \
+                     FROM operational f JOIN operational e ON e.caused_by = f.caused_by \
+                     WHERE f.act = 'decision-form' AND json_extract(f.detail, '$.permission') = 1 \
+                       AND e.act = 'expectation-recorded' AND json_extract(e.detail, '$.form') = f.id \
+                   ), descendants(root, id) AS ( \
+                     SELECT expectation, expectation FROM permission_questions \
+                     UNION ALL \
+                     SELECT d.root, o.id FROM descendants d JOIN operational o ON o.caused_by = d.id \
+                   ) \
+                   SELECT q.expectation, q.conversation, q.turn, q.execution, q.form, q.run \
+                   FROM permission_questions q \
+                   WHERE NOT EXISTS ( \
+                     SELECT 1 FROM descendants d JOIN operational o ON o.id = d.id \
+                     WHERE d.root = q.expectation AND d.id <> q.expectation \
+                       AND o.act IN ('expectation-met', 'decision-answered') \
+                   ) ORDER BY (SELECT seq FROM operational WHERE id = q.expectation)",
+                &[],
+                &mut |row| {
+                    let expectation = row.value(0)?.text().map(str::to_owned);
+                    let conversation = row.value(1)?.text().map(str::to_owned);
+                    let turn = row.value(2)?.text().map(str::to_owned);
+                    let execution = row.value(3)?.text().map(str::to_owned);
+                    let form = row.value(4)?.text().map(str::to_owned);
+                    let run = row.value(5)?.text().map(str::to_owned);
+                    if let (Some(expectation), Some(form)) = (expectation, form) {
+                        open.push((
+                            expectation,
+                            conversation,
+                            turn,
+                            execution,
+                            form,
+                            run,
+                        ));
+                    }
+                    Ok(Flow::Continue)
+                },
+            )?;
+            let mut retired = Vec::with_capacity(open.len());
+            for (expectation, conversation, turn, execution, form, run) in open {
+                let id = permission_id()?;
+                retired.push(tx.append_act(&ActRecord {
+                    id,
+                    at,
+                    actor: "mentis".into(),
+                    act: "expectation-met".into(),
+                    conversation,
+                    turn,
+                    execution,
+                    because: Some(
+                        "no longer asked: the server whose run asked it stopped, and no run waits \
+                         for it any more; nothing was allowed by this question"
+                            .into(),
+                    ),
+                    caused_by: Some(expectation),
+                    detail: Some(pyjson::dict([(
+                        "lapsed",
+                        pyjson::dict([
+                            ("reason", Py::str("server-restarted")),
+                            ("run", run.as_deref().map_or(Py::None, Py::str)),
+                            ("form", Py::str(form)),
+                        ]),
+                    )])),
+                    ..ActRecord::default()
+                })?);
+            }
+            Ok(retired)
+        })
+        .map_err(|error| format!("abandoned permission questions were not retired: {error}"))
+}
+
+fn permission_id() -> Result<String, WriteError> {
+    let uuid = crate::session_grant::uuid4().map_err(|error| WriteError::Refused {
+        detail: format!("no randomness for a permission act id: {error}"),
+    })?;
+    Ok(format!(
+        "opr-{}",
+        uuid.bytes()
+            .filter(|byte| *byte != b'-')
+            .take(12)
+            .map(char::from)
+            .collect::<String>()
+    ))
+}
+
 impl NativeAudit {
     pub fn new(writer: Writer) -> Self {
         Self { writer }
