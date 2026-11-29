@@ -10,7 +10,7 @@ cleanup() {
     systemctl --user disable --now "$unit.service" >/dev/null 2>&1 || true
     case "$unit_path" in "$HOME/.config/systemd/user/mentis-m7-test-"*.service) rm -f -- "$unit_path" ;; esac
     systemctl --user daemon-reload >/dev/null 2>&1 || true
-    case "$work" in "${TMPDIR:-/tmp}/mentis-m7-service."*) rm -rf -- "$work" ;; esac
+    case "$work" in "${TMPDIR:-/tmp}/mentis-m7-service."*) chmod -R u+w "$work" 2>/dev/null || true; rm -rf -- "$work" ;; esac
 }
 trap cleanup EXIT INT TERM
 
@@ -19,6 +19,7 @@ mkdir -p "$work/package"
 # storage driver. The unprivileged runtime user can read it, so stream the package bytes out.
 docker run --rm --entrypoint /bin/tar "$image" -C /opt/mentis/app -cf - . \
     | tar -C "$work/package" -xf -
+chmod -R u+w "$work/package"
 
 files='{}'
 while IFS= read -r -d '' relative; do
