@@ -33,6 +33,7 @@
 pub mod coordinator;
 pub mod drain;
 pub mod durable;
+pub mod holds;
 pub mod links;
 pub mod node;
 pub mod policy;

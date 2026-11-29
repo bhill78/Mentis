@@ -1,0 +1,248 @@
+//! Transaction evidence for native drain holds and release claims.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use mentis_record::pyjson::{Py, dict};
+use mentis_record::write::{ActRecord, WriteError, Writer, WriterConfig};
+use mentis_server::mars::drain::{DrainSnapshot, Phase};
+use mentis_server::mars::holds::{DurableHold, ReleaseClaim};
+use std::time::Duration;
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
+}
+
+fn brain() -> PathBuf {
+    let root =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("native-holds-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let python = std::env::var_os("MENTIS_PARITY_PYTHON")
+        .expect("MENTIS_PARITY_PYTHON names the corpus-creating oracle");
+    let made = Command::new(python)
+        .current_dir(repo_root())
+        .env("PYTHONPATH", repo_root())
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .arg("-c")
+        .arg("import sys\nfrom mentis.api import create_corpus\ncreate_corpus(sys.argv[1]).close()")
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    root
+}
+
+fn hold(id: &str, at: f64) -> ActRecord {
+    ActRecord {
+        id: id.into(),
+        at,
+        actor: "mentis".into(),
+        act: "dispatch-held".into(),
+        conversation: Some("ent-conversation".into()),
+        turn: Some("ent-turn".into()),
+        caused_by: Some("opr-work".into()),
+        about: Some(Py::List(vec![Py::str("opr-work")])),
+        because: Some("held for deployment".into()),
+        detail: Some(dict([
+            ("stage", Py::str("server-draining")),
+            ("participant", Py::str("ent-participant")),
+            (
+                "drain",
+                dict([
+                    ("since", Py::Float(at)),
+                    ("by", Py::str("ent-owner")),
+                    ("reason", Py::str("deploy")),
+                    ("phase", Py::str("draining")),
+                ]),
+            ),
+            (
+                "dispatch",
+                dict([
+                    ("expectation", Py::str("opr-work")),
+                    ("participant", Py::str("ent-participant")),
+                    ("runtime", Py::str("codex")),
+                ]),
+            ),
+        ])),
+        ..ActRecord::default()
+    }
+}
+
+fn claim(id: &str, hold: &str, process: &str, attempt: i64, at: f64) -> ActRecord {
+    ActRecord {
+        id: id.into(),
+        at,
+        actor: "mentis".into(),
+        act: "dispatch-released".into(),
+        conversation: Some("ent-conversation".into()),
+        turn: Some("ent-turn".into()),
+        caused_by: Some("opr-work".into()),
+        about: Some(Py::List(vec![Py::str("opr-work"), Py::str(hold)])),
+        because: Some("released after deployment".into()),
+        detail: Some(dict([
+            ("hold", Py::str(hold)),
+            ("attempt", Py::int(attempt)),
+            ("pass", Py::str(format!("pass-{attempt}"))),
+            ("process", Py::str(process)),
+            ("why", Py::str("server started")),
+        ])),
+        ..ActRecord::default()
+    }
+}
+
+fn drain() -> DrainSnapshot {
+    DrainSnapshot {
+        id: "drain-a".into(),
+        since: 1_796_001_001.0,
+        by: "ent-owner".into(),
+        reason: "deploy".into(),
+        phase: Phase::Draining,
+        expires_at: 1_796_001_121.0,
+        lasts: Duration::from_secs(120),
+        extended: 0,
+        held_starts: 1,
+        children_admitted: 0,
+    }
+}
+
+#[test]
+fn holds_and_release_claims_share_the_writer_authority_boundary() {
+    let root = brain();
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    writer
+        .append_act(ActRecord {
+            id: "opr-work".into(),
+            at: 1_796_001_000.0,
+            actor: "ent-owner".into(),
+            act: "expectation-recorded".into(),
+            conversation: Some("ent-conversation".into()),
+            turn: Some("ent-turn".into()),
+            ..ActRecord::default()
+        })
+        .unwrap();
+
+    let refused_hold = DurableHold {
+        writer: writer.clone(),
+        drain: drain(),
+        record: hold("opr-hold", 1_796_001_001.0),
+        check: Box::new(|_| {
+            Err(WriteError::Refused {
+                detail: "policy moved".into(),
+            })
+        }),
+    }
+    .commit()
+    .unwrap_err();
+    assert!(refused_hold.contains("policy moved"), "{refused_hold}");
+    DurableHold {
+        writer: writer.clone(),
+        drain: drain(),
+        record: hold("opr-hold", 1_796_001_001.0),
+        check: Box::new(|_| Ok(())),
+    }
+    .commit()
+    .unwrap();
+    let refused_release = ReleaseClaim {
+        writer: writer.clone(),
+        hold: "opr-hold".into(),
+        record: claim("opr-release-1", "opr-hold", "process-a", 1, 1_796_001_002.0),
+        process: "process-a".into(),
+        check: Box::new(|_| {
+            Err(WriteError::Refused {
+                detail: "owner moved".into(),
+            })
+        }),
+    }
+    .commit()
+    .unwrap_err();
+    assert!(refused_release.contains("owner moved"), "{refused_release}");
+    let first = ReleaseClaim {
+        writer: writer.clone(),
+        hold: "opr-hold".into(),
+        record: claim("opr-release-1", "opr-hold", "process-a", 1, 1_796_001_002.0),
+        process: "process-a".into(),
+        check: Box::new(|_| Ok(())),
+    }
+    .commit()
+    .unwrap();
+    assert_eq!(first.expectation, "opr-work");
+    assert_eq!(first.attempt, 1);
+    assert_eq!(
+        first.dispatch.get("runtime").and_then(Py::as_str),
+        Some("codex")
+    );
+
+    let duplicate = ReleaseClaim {
+        writer: writer.clone(),
+        hold: "opr-hold".into(),
+        record: claim(
+            "opr-release-again",
+            "opr-hold",
+            "process-a",
+            2,
+            1_796_001_003.0,
+        ),
+        process: "process-a".into(),
+        check: Box::new(|_| Ok(())),
+    }
+    .commit()
+    .unwrap_err();
+    assert!(duplicate.contains("already claimed"), "{duplicate}");
+
+    let second = ReleaseClaim {
+        writer: writer.clone(),
+        hold: "opr-hold".into(),
+        record: claim("opr-release-2", "opr-hold", "process-b", 2, 1_796_001_004.0),
+        process: "process-b".into(),
+        check: Box::new(|_| Ok(())),
+    }
+    .commit()
+    .unwrap();
+    assert_eq!(second.attempt, 2);
+    let exhausted = ReleaseClaim {
+        writer: writer.clone(),
+        hold: "opr-hold".into(),
+        record: claim("opr-release-3", "opr-hold", "process-c", 3, 1_796_001_005.0),
+        process: "process-c".into(),
+        check: Box::new(|_| Ok(())),
+    }
+    .commit()
+    .unwrap_err();
+    assert!(exhausted.contains("exhausted"), "{exhausted}");
+
+    writer
+        .append_act(ActRecord {
+            id: "opr-start-after-hold".into(),
+            at: 1_796_001_006.0,
+            actor: "ent-participant".into(),
+            act: "execution-started".into(),
+            conversation: Some("ent-conversation".into()),
+            turn: Some("ent-turn".into()),
+            caused_by: Some("opr-work".into()),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    let after_start = ReleaseClaim {
+        writer: writer.clone(),
+        hold: "opr-hold".into(),
+        record: claim(
+            "opr-release-late",
+            "opr-hold",
+            "process-d",
+            3,
+            1_796_001_007.0,
+        ),
+        process: "process-d".into(),
+        check: Box::new(|_| Ok(())),
+    }
+    .commit()
+    .unwrap_err();
+    assert!(after_start.contains("already started"), "{after_start}");
+
+    drop(writer);
+    task.join();
+}
