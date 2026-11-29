@@ -1,10 +1,11 @@
 //! The first record-owned slices of worker `recall`.
 //!
-//! A question with no indexed overlap has complete empty knowledge tiers. Simple current governing
-//! material placed on its Conversation or the whole Brain is composed too. Proving the knowledge
-//! negative through FTS, and reading placement through indexed scoped links, is independent of
-//! unrelated history. Anything richer forwards whole until the corresponding composition source
-//! is native; a partial composition must never look like an empty one.
+//! A question with no indexed propositional overlap has complete empty knowledge tiers. Standing
+//! Workflow and Discipline applicability is selected from bounded FTS candidates, and simple
+//! current governing material placed on its Conversation or the whole Brain is composed too.
+//! Proving the knowledge negative through FTS, and reading placement through indexed scoped links,
+//! is independent of unrelated history. Anything richer forwards whole until the corresponding
+//! composition source is native; a partial composition must never look like an empty one.
 
 use std::collections::{HashMap, HashSet};
 
@@ -27,7 +28,7 @@ const CONTRIBUTIONS: &str = "SELECT COUNT(*) FROM entry l JOIN entry e ON e.id =
 
 const WHOLE_BRAIN: &str = "SELECT id FROM entry WHERE def_name = 'whole-brain' \
      AND family = 'entry' AND link_relation IS NULL ORDER BY seq";
-const MATERIAL: &str = "SELECT id,def_name,body FROM entry WHERE family = 'entry' \
+const MATERIAL: &str = "SELECT id,def_name,body,seq FROM entry WHERE family = 'entry' \
      AND link_relation IS NULL AND id IN (SELECT value FROM json_each(?1)) ORDER BY seq";
 /// Evidence makes the governing trailer non-empty. It is a complete-composition forward until the
 /// trailer reader moves; `scoped-to` itself is the placement already being composed.
@@ -35,10 +36,11 @@ const OTHER_OUTGOING: &str = "SELECT 1 FROM entry WHERE link_from IN \
      (SELECT value FROM json_each(?1)) AND link_relation IS NOT NULL \
      AND link_relation IN ('derived-from','extracted-from','outcome-of','in-context') LIMIT 1";
 
-/// Trigram FTS proves that none of the question's content tokens occurs as a substring anywhere in
-/// an indexed body. Composition itself narrows those hits by Kind/field/standing; forwarding on a
-/// broader hit is conservative. A negative proves both knowledge and applicability are empty.
-const OVERLAP: &str = "SELECT ref FROM entry_fts_trigram WHERE entry_fts_trigram MATCH ?1 LIMIT 1";
+/// Trigram FTS supplies a bounded superset of knowledge and guidance candidates. Composition then
+/// narrows them by current Kind, selected field and standing; 65 says the bounded reader must leave
+/// the whole answer to Python.
+const OVERLAP: &str = "SELECT ref FROM entry_fts_trigram WHERE entry_fts_trigram MATCH ?1 \
+     AND family = 'entry' LIMIT 65";
 
 const FUNCTION_WORDS: &[&str] = &[
     "the", "and", "for", "are", "but", "not", "nor", "yet", "you", "your", "yours", "our", "ours",
@@ -86,6 +88,7 @@ fn answer(
     args: &RecallArgs,
     governing: Vec<Py>,
     omitted_governing: usize,
+    guidance: Vec<Py>,
     withheld: Vec<Py>,
 ) -> Py {
     let tiers = dict([
@@ -105,7 +108,7 @@ fn answer(
         ("limit_per_tier", Py::int(args.limit)),
         ("tiers", tiers),
         ("omitted", omitted),
-        ("guidance", Py::List(Vec::new())),
+        ("guidance", Py::List(guidance)),
         ("withheld", Py::List(withheld)),
         (
             "cache",
@@ -118,6 +121,7 @@ struct Material {
     id: String,
     kind: String,
     body: Py,
+    seq: i64,
 }
 
 fn material(
@@ -131,17 +135,125 @@ fn material(
             text(row, 0)?.unwrap_or_default(),
             text(row, 1)?.unwrap_or_default(),
             text(row, 2)?.unwrap_or_default(),
+            match row.value(3)? {
+                Value::Integer(seq) => seq,
+                _ => {
+                    return Err(mentis_record::RecordError::Sqlite {
+                        detail: "material sequence is not an integer".into(),
+                    });
+                }
+            },
         ));
         Ok(Flow::Continue)
     })?;
     let mut out = HashMap::new();
-    for (id, kind, body) in raw {
+    for (id, kind, body, seq) in raw {
         let body = loads(&body)
             .filter(Py::is_dict)
             .ok_or_else(|| OpError::NotOwned {
                 why: "procedural material Python has to read".into(),
             })?;
-        out.insert(id.clone(), Material { id, kind, body });
+        out.insert(
+            id.clone(),
+            Material {
+                id,
+                kind,
+                body,
+                seq,
+            },
+        );
+    }
+    Ok(out)
+}
+
+/// Classify the bounded FTS candidates. Any propositional hit keeps the whole composition on the
+/// Python side for now. Workflow and Discipline applicability is already complete here, however:
+/// its only selection facts are current standing and substring overlap with `about`.
+fn relevant(
+    scope: &mut dyn ReadScope,
+    wanted: &[String],
+    ids: &[String],
+) -> Result<Vec<Py>, OpError> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    if ids.len() >= 65 {
+        return Err(OpError::NotOwned {
+            why: "more than 64 indexed recall candidates".into(),
+        });
+    }
+    let entries = material(scope, ids)?;
+    let vocabulary = Vocabulary::read(scope)?.kinds()?;
+    let mut guides = Vec::new();
+    for entry in entries.values() {
+        let Some(definition) = vocabulary.get(&entry.kind) else {
+            continue;
+        };
+        if definition.knowing.string()?.as_deref() == Some("that") {
+            let mut words = String::new();
+            for field in ["text", "limits"] {
+                if let Some(value) = entry.body.get(field).and_then(Py::as_str) {
+                    words.push_str(value);
+                    words.push(' ');
+                }
+            }
+            let lowered = words.to_ascii_lowercase();
+            if wanted.iter().any(|token| lowered.contains(token)) {
+                return Err(OpError::NotOwned {
+                    why: "indexed propositional material may answer the question".into(),
+                });
+            }
+        }
+        if !matches!(entry.kind.as_str(), "workflow" | "discipline") {
+            continue;
+        }
+        let Some(about) = entry.body.get("about").and_then(Py::as_str) else {
+            continue;
+        };
+        let lowered = about.to_ascii_lowercase();
+        let met_by: Vec<&str> = wanted
+            .iter()
+            .filter(|token| lowered.contains(token.as_str()))
+            .map(String::as_str)
+            .collect();
+        let need = if wanted.len() > 2 { 2 } else { 1 };
+        if met_by.len() >= need {
+            guides.push((entry, met_by));
+        }
+    }
+    if guides.is_empty() {
+        return Ok(Vec::new());
+    }
+    let named: Vec<Id> = guides
+        .iter()
+        .map(|(entry, _)| Id(entry.id.clone()))
+        .collect();
+    let standing = standing_many(scope, &named, None)?;
+    guides.sort_by_key(|(entry, _)| (if entry.kind == "workflow" { 0 } else { 1 }, entry.seq));
+    let mut out = Vec::new();
+    for (entry, met_by) in guides {
+        if !standing
+            .get(&Id(entry.id.clone()))
+            .is_some_and(|state| state.stands)
+        {
+            continue;
+        }
+        out.push(dict([
+            ("id", Py::str(&entry.id)),
+            ("kind", Py::str(&entry.kind)),
+            (
+                "name",
+                Py::str(entry.body.get("name").and_then(Py::as_str).unwrap_or("")),
+            ),
+            (
+                "about",
+                Py::str(entry.body.get("about").and_then(Py::as_str).unwrap_or("")),
+            ),
+            (
+                "met_by",
+                Py::List(met_by.into_iter().map(Py::str).collect()),
+            ),
+        ]));
     }
     Ok(out)
 }
@@ -298,7 +410,7 @@ impl ReadOp for Recall {
     type Row = Prepared<Py>;
 
     const NAME: &'static str = "recall";
-    const BUDGET: Budget = Budget { statements: 20 };
+    const BUDGET: Budget = Budget { statements: 25 };
 
     fn read(
         &self,
@@ -343,25 +455,19 @@ impl ReadOp for Recall {
         )?;
 
         let content = tokens(&args.work);
+        let mut candidates = Vec::new();
         if !content.is_empty() {
             let query = content
                 .iter()
                 .map(|t| quoted(t))
                 .collect::<Vec<_>>()
                 .join(" OR ");
-            let mut overlap = false;
             scope.query(OVERLAP, &[Param::Text(&query)], &mut |row| {
-                // Reading the value keeps erasure detection honest even though only existence matters.
-                let _ = text(row, 0)?;
-                overlap = true;
-                Ok(Flow::Stop)
+                candidates.push(text(row, 0)?.unwrap_or_default());
+                Ok(Flow::Continue)
             })?;
-            if overlap {
-                return Err(OpError::NotOwned {
-                    why: "indexed material may contribute to composition".into(),
-                });
-            }
         }
+        let guidance = relevant(scope, &content, &candidates)?;
 
         let (governing, omitted, mut withheld) =
             governing(scope, &args.conversation, args.limit, args.full)?;
@@ -379,7 +485,9 @@ impl ReadOp for Recall {
             ]));
         }
         Ok(ReadAnswer {
-            rows: vec![Prepared(answer(args, governing, omitted, withheld))],
+            rows: vec![Prepared(answer(
+                args, governing, omitted, guidance, withheld,
+            ))],
             as_of: scope.position(),
             more: None,
             not_searched: Vec::new(),

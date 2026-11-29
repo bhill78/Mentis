@@ -65,6 +65,11 @@ def change(brain):
               because="the owed route must preserve this state", conversation=owed_home)
     cv.instruct_conversation(known, "Keep this fixture's reads bounded.",
                              about="Rust parity", attributed_to=owner)
+    guidance = corpus.create_and_establish(
+        kind="workflow",
+        body={"name": "Quasar guidance", "about": "quasarguidance",
+              "text": "Follow the complete workflow when it applies."},
+        attributed_to=owner)
 
     # -- what a search and a find read ---------------------------------------------------------------
     for words in ("KELVIN and kelvin in one", "Kelvin with the sign", "ſo long, İstanbul ı",
@@ -155,7 +160,7 @@ def change(brain):
     (pathlib.Path(brain) / "r5-1-world.json").write_text(json.dumps({
         "plain": plain, "latin": latin, "cuts": cuts, "junk": junk, "exact": exact,
         "missing": missing, "corrupt": corrupt, "purged": purged, "known": known, "second": second,
-        "owed_home": owed_home,
+        "owed_home": owed_home, "guidance": guidance,
         "source": source, "attached": attached, "whole": whole, "holder": holder,
         "edited_holder": edited_holder, "deleted_holder": deleted_holder, "many": many,
         "plain_post": plain_post, "later": later, "deleted": deleted}), encoding="utf-8")
@@ -449,7 +454,8 @@ def wire(brain):
           {"work": "quasarnomatchtoken", "conversation": w["owed_home"]},
           {"work": "quasarnomatchtoken", "conversation": w["owed_home"], "limit": 2},
           {"work": "quasarnomatchtoken", "conversation": w["owed_home"], "full": True},
-          {"work": "quasarnomatchtoken", "conversation": w["known"]})
+          {"work": "quasarnomatchtoken", "conversation": w["known"]},
+          {"work": "quasarguidance", "conversation": w["owed_home"]})
     asked("recall", "composition forwarded", {"work": "a durable record"},
           {"work": "a durable record", "limit": 2}, {"work": 3},
           {"work": "a durable record", "limit": "2"})
