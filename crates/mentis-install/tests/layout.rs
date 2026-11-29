@@ -150,3 +150,23 @@ fn a_package_cannot_escape_its_application_tree() {
     );
     clean(&top);
 }
+
+#[test]
+fn node_start_configuration_is_the_pairing_files_contract() {
+    let root = absolute("node-contract");
+    let layout = Layout::new(root, None, None, false).unwrap();
+    let config = Configuration::new(
+        Mode::ExecutionNode,
+        layout,
+        None,
+        8760,
+        None,
+        Some("https://brain.example".into()),
+    )
+    .unwrap();
+    assert_eq!(
+        config.node_file().unwrap(),
+        config.layout.configuration.join("node.json")
+    );
+    assert!(config.brain().is_none());
+}

@@ -318,9 +318,29 @@ pub fn start(config: &Configuration) -> Result<ExitStatus, Refused> {
                 node.display()
             )));
         }
+        let document: serde_json::Value = serde_json::from_slice(
+            &fs::read(&node).map_err(|e| refused_io("read node configuration", e))?,
+        )
+        .map_err(|e| {
+            Refused(format!(
+                "node configuration {} is not valid: {e}",
+                node.display()
+            ))
+        })?;
+        let origin = document
+            .get("server")
+            .and_then(serde_json::Value::as_str)
+            .or(config.server_origin.as_deref())
+            .ok_or_else(|| {
+                Refused(format!(
+                    "node configuration {} has no server",
+                    node.display()
+                ))
+            })?;
         return Command::new(server)
-            .args(["node", "link", "--config"])
+            .args(["node", "--server", origin, "--token-file"])
             .arg(node)
+            .args(["--mars", unavailable_mars_command()])
             .status()
             .map_err(|e| refused_io("start execution node", e));
     }

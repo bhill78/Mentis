@@ -33,8 +33,46 @@ fn run(args: Vec<String>) -> Result<u8, Refused> {
             );
             Ok(0)
         }
+        "container" => container_command(&args[1..]),
         _ => Err(Refused(format!("unknown command {command:?}"))),
     }
+}
+
+fn container_command(args: &[String]) -> Result<u8, Refused> {
+    if !args.is_empty() {
+        return Err(Refused(
+            "container takes its settings from MENTIS_* environment variables".into(),
+        ));
+    }
+    let application_root = PathBuf::from(
+        std::env::var_os("MENTIS_APPLICATION_ROOT").unwrap_or_else(|| "/opt/mentis".into()),
+    );
+    let state = PathBuf::from(
+        std::env::var_os("MENTIS_STATE_ROOT").unwrap_or_else(|| "/var/lib/mentis".into()),
+    );
+    let mode = Mode::parse(&std::env::var("MENTIS_MODE").unwrap_or_else(|_| "standalone".into()))?;
+    if mode.has_node() {
+        return Err(Refused(
+            "the Brain container is standalone or central-server; run an execution node on its host"
+                .into(),
+        ));
+    }
+    let port = std::env::var("MENTIS_PORT")
+        .unwrap_or_else(|_| "8760".into())
+        .parse()
+        .map_err(|_| Refused("MENTIS_PORT needs a number from 1 through 65535".into()))?;
+    let host = std::env::var("MENTIS_HOST").ok();
+    let public_origin = std::env::var("MENTIS_PUBLIC_ORIGIN").ok();
+    let layout = Layout::new(
+        application_root,
+        Some(state.join("config")),
+        Some(state),
+        false,
+    )?;
+    let config = Configuration::new(mode, layout, host, port, public_origin, None)?;
+    config.write()?;
+    let status = start(&config)?;
+    Ok(status.code().unwrap_or(1) as u8)
 }
 
 fn install_command(args: &[String]) -> Result<u8, Refused> {

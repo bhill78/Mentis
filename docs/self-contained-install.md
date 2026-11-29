@@ -24,3 +24,12 @@ macOS uses the same paths and package contract but remains unverified until hard
 During the migration, Rust-owned capabilities run without Python and remaining compatibility routes
 answer unavailable when no optional capability host is installed. The no-Python acceptance test keeps
 the exact remaining list until it is empty.
+
+## Container
+
+The root `Dockerfile` is the release image. Its build stages contain Cargo and Node; its final stage
+contains neither of those nor Python. It runs as the unprivileged `mentis` user and declares
+`/var/lib/mentis` as its volume. Mount a Brain at `/var/lib/mentis/brain`; configuration created by
+the common launcher is kept at `/var/lib/mentis/config`. `MENTIS_MODE=central-server`,
+`MENTIS_PUBLIC_ORIGIN`, `MENTIS_HOST`, and `MENTIS_PORT` select server exposure. The development
+pytest image remains `Dockerfile.dev` and is what `compose.yaml` builds.

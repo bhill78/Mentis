@@ -1,0 +1,36 @@
+#!/bin/sh
+# Linux M7 acceptance slice: build the runtime image, prove Python is absent, and start it with a
+# Brain supplied only through the mounted volume. Run under `~/bin/heavy` on devbox.
+set -eu
+
+brain=${MENTIS_M7_BRAIN:?MENTIS_M7_BRAIN must name a disposable Brain copy}
+image=${MENTIS_M7_IMAGE:-mentis-m7:test}
+name="mentis-m7-$$"
+cleanup() { docker rm -f "$name" >/dev/null 2>&1 || true; }
+trap cleanup EXIT INT TERM
+
+docker build -t "$image" .
+if docker run --rm --entrypoint /usr/bin/python3 "$image" -V >/dev/null 2>&1; then
+    echo "runtime image unexpectedly contains Python" >&2
+    exit 1
+fi
+docker run -d --name "$name" -p 127.0.0.1::8760 \
+    -v "$brain:/var/lib/mentis/brain" "$image" >/dev/null
+
+i=0
+while [ "$i" -lt 60 ]; do
+    state=$(docker inspect -f '{{.State.Status}}' "$name")
+    [ "$state" = running ] || {
+        docker logs "$name" >&2
+        exit 1
+    }
+    logs=$(docker logs "$name" 2>&1 || true)
+    case "$logs" in
+        *"listening"*) exit 0 ;;
+    esac
+    i=$((i + 1))
+    sleep 1
+done
+docker logs "$name" >&2
+echo "Mentis did not start within 60 seconds" >&2
+exit 1
