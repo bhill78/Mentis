@@ -10,6 +10,7 @@ use mentis_ops::overlay::ActiveExecution;
 use mentis_record::pyjson::Py;
 use mentis_record::write::{ActRecord, WriteError, Writer, WriterConfig};
 use mentis_record::{Flow, Param};
+use mentis_server::mars::authority;
 use mentis_server::mars::durable::DurableStart;
 use mentis_server::mars::policy::NativeStartPolicy;
 use mentis_server::mars::runs::Runs;
@@ -88,7 +89,7 @@ fn active(instance: &str, expectation: &str) -> ActiveExecution {
     }
 }
 
-fn start(run: &str, instance: &str, expectation: &str) -> ActRecord {
+fn start(writer: &Writer, root: &Path, run: &str, instance: &str, expectation: &str) -> ActRecord {
     start::record(
         StartIdentity {
             id: run.into(),
@@ -102,10 +103,7 @@ fn start(run: &str, instance: &str, expectation: &str) -> ActRecord {
             because: "this work was dispatched here".into(),
         },
         StartDecision {
-            authority: Py::Dict(vec![
-                ("scope".into(), Py::str("worker")),
-                ("organising".into(), Py::List(Vec::new())),
-            ]),
+            authority: authority::read(writer, root, expectation).unwrap(),
             reused: false,
             continuity: Vec::new(),
             requested_runtime: None,
@@ -185,7 +183,7 @@ fn durable_gate_orders_transaction_transport_and_live_projection() {
     let run = "opr-native-start";
     let instance = "exe-native";
     expectation(&writer, "opr-work", "ent-request-turn");
-    let start_record = start(run, instance, "opr-work");
+    let start_record = start(&writer, &root, run, instance, "opr-work");
     let policy = NativeStartPolicy::from_start(&root, &start_record).unwrap();
 
     let durable = DurableStart {
@@ -277,7 +275,13 @@ fn durable_gate_orders_transaction_transport_and_live_projection() {
             ..ActRecord::default()
         })
         .unwrap();
-    let refused_start = start("opr-refused-start", "exe-refused", "opr-work");
+    let refused_start = start(
+        &writer,
+        &root,
+        "opr-refused-start",
+        "exe-refused",
+        "opr-work",
+    );
     let refused_policy = NativeStartPolicy::from_start(&root, &refused_start).unwrap();
     let refused = DurableStart {
         writer: writer.clone(),
@@ -313,12 +317,25 @@ fn durable_gate_orders_transaction_transport_and_live_projection() {
             ..ActRecord::default()
         })
         .unwrap();
-    let withdrawn = start("opr-withdrawn-start", "exe-withdrawn", "opr-withdrawn");
+    let withdrawn = start(
+        &writer,
+        &root,
+        "opr-withdrawn-start",
+        "exe-withdrawn",
+        "opr-withdrawn",
+    );
     let policy = NativeStartPolicy::from_start(&root, &withdrawn).unwrap();
     let error = writer.run(move |tx| policy.admit(tx)).unwrap_err();
     assert!(error.to_string().contains("withdrawn"), "{error}");
 
     expectation(&writer, "opr-authority", "ent-request-turn");
+    let changed = start(
+        &writer,
+        &root,
+        "opr-authority-start",
+        "exe-authority",
+        "opr-authority",
+    );
     writer
         .append_act(ActRecord {
             id: "opr-authority-grant".into(),
@@ -333,7 +350,6 @@ fn durable_gate_orders_transaction_transport_and_live_projection() {
             ..ActRecord::default()
         })
         .unwrap();
-    let changed = start("opr-authority-start", "exe-authority", "opr-authority");
     let policy = NativeStartPolicy::from_start(&root, &changed).unwrap();
     let error = writer.run(move |tx| policy.admit(tx)).unwrap_err();
     assert!(error.to_string().contains("authority changed"), "{error}");
@@ -351,7 +367,13 @@ fn durable_gate_orders_transaction_transport_and_live_projection() {
             ..ActRecord::default()
         })
         .unwrap();
-    let routed = start("opr-routed-start", "exe-routed", "opr-routed");
+    let routed = start(
+        &writer,
+        &root,
+        "opr-routed-start",
+        "exe-routed",
+        "opr-routed",
+    );
     let policy = NativeStartPolicy::from_start(&root, &routed).unwrap();
     let error = writer.run(move |tx| policy.admit(tx)).unwrap_err();
     assert!(error.to_string().contains("managed-context"), "{error}");

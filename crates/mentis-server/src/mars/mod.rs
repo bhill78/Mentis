@@ -30,6 +30,7 @@
 //! Python opens starts MARS again. No loop, timer or retry is behind that. A remote node redials on
 //! its own side ([`node`]); the server never dials a node.
 
+pub mod authority;
 pub mod control;
 pub mod coordinator;
 pub mod drain;
