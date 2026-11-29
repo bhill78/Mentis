@@ -22,17 +22,24 @@ def _target() -> Path:
     return Path(os.environ.get("CARGO_TARGET_DIR") or REPO / "target")
 
 
+#: The builds this process has brought up to date: once each, so a test never starts a front
+#: built from older source (an exe left from another commit answers the door it knew, not this one).
+_BUILT: set[Path] = set()
+
+
 def front_exe(probe: bool = False) -> Path:
     """The release build of `mentis-server`; with `probe`, the
-    `write-door-probe` build, kept in its own target directory."""
+    `write-door-probe` build, kept in its own target directory. Built from this checkout the first
+    time each is asked for (Cargo does nothing when it is current), not only when missing."""
     target = _target() / "probe" if probe else _target()
     exe = target / "release" / ("mentis-server.exe" if os.name == "nt" else "mentis-server")
-    if not exe.is_file():
+    if target not in _BUILT:
         cmd = ["cargo", "build", "--release", "-p", "mentis-server", "--bin", "mentis-server",
                "--target-dir", str(target)]
         if probe:
             cmd += ["--features", "write-door-probe"]
         subprocess.run(cmd, cwd=REPO, check=True)
+        _BUILT.add(target)
     return exe
 
 
