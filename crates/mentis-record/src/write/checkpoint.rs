@@ -136,6 +136,8 @@ pub(crate) struct Checkpointer {
     policy: Policy,
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
+    /// After a finish a reader kept from completing: not before this log size, or this time.
+    finish_held: std::cell::Cell<Option<(i64, Instant)>>,
 }
 
 /// One `PRAGMA wal_checkpoint(...)`'s answer: (busy, log frames, frames checkpointed).
@@ -177,7 +179,12 @@ impl Worker {
             self.backfilled = 0;
             self.shared.backfilled.store(0, Ordering::Relaxed);
         }
-        if log > self.last_log || self.seen.is_empty() {
+        // one entry per 10 ms at most: 4,096 of them date a hold of up to 40 s
+        let due = self
+            .seen
+            .back()
+            .is_none_or(|(at, _)| at.elapsed() >= Duration::from_millis(10));
+        if (log > self.last_log && due) || self.seen.is_empty() {
             self.seen.push_back((Instant::now(), log));
             if self.seen.len() > 4096 {
                 self.seen.pop_front();
@@ -365,6 +372,7 @@ impl Checkpointer {
             policy,
             shared,
             thread,
+            finish_held: std::cell::Cell::new(None),
         })
     }
 
@@ -385,9 +393,25 @@ impl Checkpointer {
         }
         let log = self.shared.signal.lock().map(|s| s.log).unwrap_or(0);
         let copied = self.shared.backfilled.load(Ordering::Relaxed).min(log);
+        if let Some((at_log, when)) = self.finish_held.get()
+            && log < at_log
+            && when.elapsed() < Duration::from_secs(1)
+        {
+            return; // a reader still holds the log: finishing can't complete yet
+        }
         let finish = |_running: std::sync::MutexGuard<'_, ()>| {
             counts.writer_passive.fetch_add(1, Ordering::Relaxed);
-            let _ = writer.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()));
+            let got: Option<(i64, i64, i64)> = writer
+                .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })
+                .ok();
+            match got {
+                Some((_, l, d)) if d < l => self
+                    .finish_held
+                    .set(Some((log + bounds.hard_frames / 2, Instant::now()))),
+                _ => self.finish_held.set(None),
+            }
         };
         let began = Instant::now();
         if log >= bounds.hard_frames {
