@@ -130,6 +130,7 @@ fn steps(ids: &Value) -> Vec<Value> {
         n += 1;
         out.push(json!({"grant": g, "op": op, "args": args, "at": T0 + n as f64,
                         "ids": (0..20).map(|i| format!("id-{n:04}-{i}")).collect::<Vec<_>>()}));
+        n
     };
     let op = "record_discovered_work";
     // Filed under the request's Topics now (not the one ended), kept for the owner to decide.
@@ -549,11 +550,14 @@ fn steps(ids: &Value) -> Vec<Value> {
                           "because": "  measurements disagree  ",
                           "evidence": [ids["runs"]["r1"]["turn"], s("persona"),
                                        ids["runs"]["r1"]["turn"]], "op_key": "g1"});
-    step(&material, op, disputed.clone());
+    let challenge_step = step(&material, op, disputed.clone());
     step(&material, op, disputed);
     step(&material, op, json!({"target": c1, "because": "different", "op_key": "g1"}));
     step(&bare, op, json!({"target": c1, "because": "session objection",
                            "op_key": "g2"}));
+    let op = "withdraw_challenge";
+    step(&material, op, json!({"dispute": format!("id-{challenge_step:04}-2"),
+                               "because": "  the new run agrees  ", "op_key": "g3"}));
     out
 }
 
@@ -1203,6 +1207,14 @@ fn what_rust_forwards_it_leaves_unwritten() {
     ] {
         cases.push((plain.clone(), args));
     }
+    for args in [
+        json!({"dispute": "", "because": "x", "op_key": "ig5"}),
+        json!({"dispute": s("workflow"), "because": "x", "op_key": "ig6"}),
+        json!({"dispute": s("doubt"), "because": "x", "op_key": "ig7"}),
+        json!({"dispute": s("doubt"), "because": " ", "op_key": "ig8"}),
+    ] {
+        cases.push((plain.clone(), args));
+    }
     // `challenge`: contextual links and diagnostics not owned here forward before the objection
     // note or keyed act is written.
     for args in [
@@ -1260,7 +1272,9 @@ fn what_rust_forwards_it_leaves_unwritten() {
         cases.push((cli.clone(), args));
     }
     let op_of = |args: &Value| {
-        if args.get("target").is_some()
+        if args.get("dispute").is_some() {
+            "withdraw_challenge"
+        } else if args.get("target").is_some()
                 || args.get("op_key").and_then(Value::as_str).is_some_and(|key| key.starts_with("ig")) {
             "challenge"
         } else if args.get("body").is_some() && args.get("kind").is_some() {

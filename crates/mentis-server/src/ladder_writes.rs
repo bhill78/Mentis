@@ -10,8 +10,9 @@ use mentis_ops::rules;
 use mentis_record::Id;
 use mentis_record::pyjson::{self, Py};
 use mentis_record::write::EntryRecord;
+use mentis_record::{Flow, Param};
 
-use crate::artifacts::{Grant, InTxn, R, Rec, Stop, fwd};
+use crate::artifacts::{Grant, InTxn, R, Rec, Stop, fwd, json_col, text_col};
 use crate::contribute::ladder_link;
 use crate::leases::{Answer, is_py_space};
 use crate::turns::{World, act, definition, who};
@@ -21,6 +22,12 @@ const DERIVED_FROM: &str = "derived-from";
 const PRODUCED: &str = "produced";
 const ESTABLISHES: &str = "establishes";
 const DISPUTES: &str = "disputes";
+const WITHDRAWS: &str = "withdraws";
+
+const LINK_BY_ID: &str = "SELECT link_from, link_to, link_relation, attributed_to \
+     FROM entry WHERE id = ?1";
+const CHALLENGE_RESOLUTIONS: &str = "SELECT link_relation, body FROM entry \
+     WHERE link_to = ?1 AND link_relation IN ('withdraws', 'supports') ORDER BY seq";
 
 fn plain_basis(value: Option<&Py>) -> R<Vec<String>> {
     let items = match value {
@@ -165,6 +172,89 @@ pub(crate) fn challenge(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py,
         ("objection", Py::str(&note)), ("act", Py::str(challenged)),
         ("evidence", Py::List(evidence.iter().map(Py::str).collect())),
         ("revokes", Py::str("nothing")), ("standing", standing(rec, target)?),
+    ]) })
+}
+
+/// `ladder_writes.withdraw`: only the challenger may close their still-open objection. The
+/// dispute and withdrawal remain readable; no standing is changed.
+pub(crate) fn withdraw(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py,
+                       world: &mut World<'_>) -> R<Answer> {
+    let Some(dispute) = args.get("dispute").and_then(Py::as_str).filter(|d| !d.is_empty()) else {
+        return fwd("a challenge withdrawal Python diagnoses");
+    };
+    if !rec.usable_basis(dispute)? {
+        return fwd("a challenge withdrawal Python diagnoses");
+    }
+    let mut link: Option<(String, String, String)> = None;
+    let mut odd = false;
+    rec.tx.query(LINK_BY_ID, &[Param::Text(dispute)], &mut |row| {
+        match (text_col(row, 0)?, text_col(row, 1)?, text_col(row, 2)?, text_col(row, 3)?) {
+            (Some(from), Some(to), Some(relation), Some(actor)) => {
+                link = Some((from, to, actor));
+                if relation != DISPUTES { odd = true; }
+            }
+            _ => odd = true,
+        }
+        Ok(Flow::Stop)
+    })?;
+    let Some((_, target, challenger)) = link else {
+        return fwd("a challenge withdrawal Python diagnoses");
+    };
+    if odd {
+        return fwd("a challenge withdrawal Python diagnoses");
+    }
+    let w = who(grant)?;
+    if challenger != w.actor {
+        return fwd("a challenge made by another participant");
+    }
+    let Some(because) = args.get("because").and_then(Py::as_str) else {
+        return fwd("a withdrawal reason Python diagnoses");
+    };
+    let because = because.trim_matches(is_py_space);
+    if because.is_empty() {
+        return fwd("a withdrawal reason Python diagnoses");
+    }
+    let mut resolved = false;
+    rec.tx.query(CHALLENGE_RESOLUTIONS, &[Param::Text(&target)], &mut |row| {
+        let relation = text_col(row, 0)?;
+        let body = json_col(row, 1)?;
+        if let (Some(relation), Some(body)) = (relation, body) {
+            let names = match relation.as_str() {
+                WITHDRAWS => body.get("dispute"),
+                "supports" => body.get("sets_aside"),
+                _ => None,
+            };
+            if names.and_then(Py::as_str) == Some(dispute) {
+                resolved = true;
+                return Ok(Flow::Stop);
+            }
+        }
+        Ok(Flow::Continue)
+    })?;
+    if resolved {
+        return fwd("a challenge already withdrawn or set aside");
+    }
+    if !is_relation(rec, WITHDRAWS)? {
+        return fwd("a Brain whose ladder vocabulary Python diagnoses");
+    }
+    let note = established_note(rec, world, because, &w.actor, &w.wrote)?;
+    let withdrawn = ladder_link(rec, world, &note, &target, WITHDRAWS,
+        pyjson::dict([("dispute", Py::str(dispute))]), &w.actor, &w.wrote)?;
+    let turn = match w.parent.as_deref() {
+        Some(parent) => rec.expectation(Some(parent))?.and_then(|expectation| expectation.turn),
+        None => None,
+    };
+    let act_id = act(rec, world, &w.actor, "challenge-withdrawn", w.here.as_deref(),
+        turn.as_deref(), Some((&grant.execution, &grant.runtime)), Py::str(because),
+        w.parent.as_deref(), vec![Py::str(&target)], pyjson::dict([
+            ("dispute", Py::str(dispute)), ("link", Py::str(&withdrawn)),
+            ("note", Py::str(&note)), ("persona", Py::opt_str(grant.persona.as_deref())),
+        ]))?;
+    rec.forget();
+    Ok(Answer { status: 200, body: pyjson::dict([
+        ("entry", Py::str(&target)), ("withdrawn", Py::str(&withdrawn)),
+        ("dispute", Py::str(dispute)), ("note", Py::str(&note)),
+        ("act", Py::str(act_id)), ("standing", standing(rec, &target)?),
     ]) })
 }
 

@@ -9,12 +9,19 @@ link with its reason and deduplicated evidence, appends `material-disputed`, and
 standing after the new link. A challenge changes no standing and revokes nothing. Session host and
 authorization provenance continue through the existing act annotation.
 
+`withdraw_challenge` owns the corresponding common close: the dispute must still be open and must
+be attributed to the caller. It creates and establishes the withdrawal note, adds the `withdraws`
+link naming the dispute, records `challenge-withdrawn`, and returns the target's standing in the
+same keyed transaction. A withdrawal by somebody else or of a challenge already withdrawn or set
+aside forwards before a write so Python keeps its exact refusal.
+
 Rust deliberately forwards before writing when the challenge carries `regarding`, a target or
 evidence reference is missing/inert, the values need Python's diagnostics, or the Brain renamed or
-lacks the expected ladder/substrate vocabulary. Challenge withdrawal remains Python-owned until its
-open-resolution and authorship checks move together.
+lacks the expected ladder/substrate vocabulary.
 
-The only new read after writing is `standing_many` for the challenged entry. Its recursive reach
+The post-write read is `standing_many` for the challenged entry. Withdrawal adds point lookup of the
+dispute and an indexed scan of `withdraws`/`supports` links to that target. Their cost is independent
+of unrelated history. The standing recursive reach
 starts from that one id and follows indexed incoming links; its cost is independent of unrelated
 history. The door-wide SQL-plan test proves the virtual statements select approved indexes.
 
@@ -22,6 +29,7 @@ Devbox evidence:
 
 - `cargo test -p mentis-server --test turns`: 10 passed. The Python/Rust oracle compares response
   bodies and every SQLite row, including FTS shadow rows; it covers worker/session challenges,
-  evidence deduplication, keyed replay/conflict, and forwards that leave the record unchanged.
+  evidence deduplication, keyed replay/conflict, withdrawal, and forwards that leave the record
+  unchanged.
 - `cargo test -p mentis-server -F mentis-record/sql-trace --test door_query_plans
   every_statement_the_rust_door_runs_is_scoped_by_an_index -- --exact`: passed.
