@@ -785,7 +785,7 @@ impl LivePolicy {
                 None,
             ),
             Verdict::Deny => self.recorded(request, &operation, "refused", "deny", None),
-            Verdict::Ask => self.ask_owner(request, &operation),
+            Verdict::Ask => self.ask_owner(request, &operation, &consent),
         }
     }
 
@@ -832,7 +832,12 @@ impl LivePolicy {
             .map_err(|error| format!("current durable consent is unavailable: {error}"))
     }
 
-    fn ask_owner(&self, request: &Value, operation: &OperationEvidence) -> PermissionDecision {
+    fn ask_owner(
+        &self,
+        request: &Value,
+        operation: &OperationEvidence,
+        consent: &Consent,
+    ) -> PermissionDecision {
         if option(request, "allow_once").is_none() {
             return self.recorded(request, operation, "refused", "unanswered", None);
         }
@@ -848,6 +853,31 @@ impl LivePolicy {
                 consequence: "Public web searches and pages proceed for the rest of this task; shell network commands, uploads and logins are still asked.".into(),
             });
             offers.push("research".into());
+        } else {
+            let tool = operation.within
+                && operation.category != "mentis"
+                && (operation.category == "other"
+                    || consent
+                        .categories
+                        .iter()
+                        .any(|category| category == &operation.category));
+            if tool {
+                options.push(OwnerOption {
+                    label: format!("Allow {} for this run", operation.tool_label),
+                    consequence: format!(
+                        "Every {} operation inside the approved workspaces proceeds until this run ends; anything outside is still asked.",
+                        operation.tool_label
+                    ),
+                });
+                offers.push("tool".into());
+            }
+            if operation.within {
+                options.push(OwnerOption {
+                    label: "Allow within this task".into(),
+                    consequence: "Routine work inside the approved workspaces proceeds for the rest of this task, including delegated work; anything else is still asked.".into(),
+                });
+                offers.push("task".into());
+            }
         }
         options.push(OwnerOption {
             label: "Deny".into(),
@@ -858,7 +888,7 @@ impl LivePolicy {
             alias: "the agent".into(),
             question: format!("The agent asks to {}?", lower_first(&operation.summary)),
             options,
-            offers,
+            offers: offers.clone(),
         };
         let now = epoch();
         let opened = match open_owner_question(
@@ -891,7 +921,44 @@ impl LivePolicy {
             Ok(OwnerQuestionState::Answered { label })
                 if research && label.eq_ignore_ascii_case("Allow web research for this task") =>
             {
-                match self.persist_research(&opened.form) {
+                match self.persist_choice(&opened.form, "research", operation, consent) {
+                    Ok(()) => {
+                        self.recorded(request, operation, "allowed", "owner", Some(&opened.form))
+                    }
+                    Err(error) => self.recorded(
+                        request,
+                        operation,
+                        "refused",
+                        &format!("owner-choice-uncommitted: {error}"),
+                        Some(&opened.form),
+                    ),
+                }
+            }
+            Ok(OwnerQuestionState::Answered { label })
+                if offers.iter().any(|offer| offer == "tool")
+                    && label.eq_ignore_ascii_case(&format!(
+                        "Allow {} for this run",
+                        operation.tool_label
+                    )) =>
+            {
+                match self.persist_choice(&opened.form, "tool", operation, consent) {
+                    Ok(()) => {
+                        self.recorded(request, operation, "allowed", "owner", Some(&opened.form))
+                    }
+                    Err(error) => self.recorded(
+                        request,
+                        operation,
+                        "refused",
+                        &format!("owner-choice-uncommitted: {error}"),
+                        Some(&opened.form),
+                    ),
+                }
+            }
+            Ok(OwnerQuestionState::Answered { label })
+                if offers.iter().any(|offer| offer == "task")
+                    && label.eq_ignore_ascii_case("Allow within this task") =>
+            {
+                match self.persist_choice(&opened.form, "task", operation, consent) {
                     Ok(()) => {
                         self.recorded(request, operation, "allowed", "owner", Some(&opened.form))
                     }
@@ -908,9 +975,23 @@ impl LivePolicy {
         }
     }
 
-    fn persist_research(&self, form: &str) -> Result<(), String> {
+    fn persist_choice(
+        &self,
+        form: &str,
+        choice: &str,
+        operation: &OperationEvidence,
+        consent: &Consent,
+    ) -> Result<(), String> {
         let run = self.run.clone();
         let form = form.to_owned();
+        let choice = choice.to_owned();
+        let tool = operation.tool.clone();
+        let workspaces = consent.workspaces.clone();
+        let categories = if consent.mode == TASK {
+            consent.categories.clone()
+        } else {
+            Consent::ask().categories
+        };
         self.writer
             .run(move |tx| {
                 let mut owner = None;
@@ -949,6 +1030,53 @@ impl LivePolicy {
                 let request = request.ok_or_else(|| WriteError::Refused {
                     detail: "the research choice does not name the exact committed run".into(),
                 })?;
+                let (caused_by, detail, because) = match choice.as_str() {
+                    "research" => (
+                        request,
+                        pyjson::dict([
+                            ("scope", Py::str("task")),
+                            ("run", Py::str(&run.run)),
+                            ("research", Py::Bool(true)),
+                        ]),
+                        format!("allowed web research for this task, answering {form}"),
+                    ),
+                    "tool" => (
+                        run.run.clone(),
+                        pyjson::dict([
+                            ("scope", Py::str("run")),
+                            ("allow_tools", Py::List(vec![Py::str(&tool)])),
+                            ("revoke_tools", Py::List(Vec::new())),
+                        ]),
+                        format!("allowed {tool} for this run, answering {form}"),
+                    ),
+                    "task" => (
+                        request,
+                        pyjson::dict([
+                            ("scope", Py::str("task")),
+                            ("run", Py::str(&run.run)),
+                            (
+                                "consent",
+                                pyjson::dict([
+                                    ("mode", Py::str("task")),
+                                    (
+                                        "workspaces",
+                                        Py::List(workspaces.iter().map(Py::str).collect()),
+                                    ),
+                                    (
+                                        "categories",
+                                        Py::List(categories.iter().map(Py::str).collect()),
+                                    ),
+                                ]),
+                            ),
+                        ]),
+                        format!("allowed routine work within this task, answering {form}"),
+                    ),
+                    _ => {
+                        return Err(WriteError::Refused {
+                            detail: "the owner chose an unknown permission scope".into(),
+                        });
+                    }
+                };
                 tx.append_act(&ActRecord {
                     id: permission_id()?,
                     at: epoch(),
@@ -958,20 +1086,14 @@ impl LivePolicy {
                     turn: Some(run.turn),
                     execution: Some(run.execution),
                     runtime: Some(run.runtime),
-                    caused_by: Some(request),
-                    because: Some(format!(
-                        "allowed web research for this task, answering {form}"
-                    )),
-                    detail: Some(pyjson::dict([
-                        ("scope", Py::str("task")),
-                        ("run", Py::str(run.run)),
-                        ("research", Py::Bool(true)),
-                    ])),
+                    caused_by: Some(caused_by),
+                    because: Some(because),
+                    detail: Some(detail),
                     ..ActRecord::default()
                 })?;
                 Ok(())
             })
-            .map_err(|error| format!("web research consent was not committed: {error}"))
+            .map_err(|error| format!("the owner permission choice was not committed: {error}"))
     }
 
     fn recorded(

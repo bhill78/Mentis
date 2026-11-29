@@ -104,6 +104,21 @@ fn research_request() -> Value {
     })
 }
 
+fn private_fetch_request() -> Value {
+    json!({
+        "tool_call": {
+            "kind": "fetch",
+            "title": "Read a private service",
+            "raw_input": {"url": "http://127.0.0.1:8080/status"},
+            "_meta": {"mars/tool": {"name": "WebFetch"}}
+        },
+        "options": [
+            {"optionId": "allow-fetch", "kind": "allow_once"},
+            {"optionId": "reject-fetch", "kind": "reject_once"}
+        ]
+    })
+}
+
 fn establish_owner(root: &Path) -> String {
     let made = Command::new(
         std::env::var_os("MENTIS_PARITY_PYTHON")
@@ -866,6 +881,92 @@ fn owner_web_research_choice_is_durable_and_answers_the_next_request() {
     );
 
     drop(policy);
+    drop(writer);
+    drop(task);
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(workspace);
+}
+
+#[test]
+fn owner_routine_task_choice_is_committed_before_the_runtime_answer() {
+    let root = brain();
+    let workspace = root.with_file_name("native-permission-task-workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let owner = establish_owner(&root);
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let run = run();
+    committed_run(&writer, &run, &owner, &workspace, None);
+    let policy = LivePolicy::new(
+        writer.clone(),
+        &root,
+        run.clone(),
+        Some(&workspace),
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    let asking = thread::spawn(move || {
+        let mut policy = policy;
+        policy.handle(&private_fetch_request())
+    });
+    let question = (0..100)
+        .find_map(|_| {
+            let found = writer
+                .run(|tx| {
+                    let mut found = None;
+                    tx.query(
+                        "SELECT e.id FROM operational e JOIN operational f ON f.id = json_extract(e.detail, '$.form') WHERE e.act = 'expectation-recorded' AND json_extract(f.detail, '$.permission') = 1 ORDER BY e.seq DESC LIMIT 1",
+                        &[],
+                        &mut |row| {
+                            found = row.value(0)?.text().map(str::to_owned);
+                            Ok(Flow::Stop)
+                        },
+                    )?;
+                    Ok(found)
+                })
+                .unwrap();
+            if found.is_none() {
+                thread::sleep(Duration::from_millis(20));
+            }
+            found
+        })
+        .expect("private fetch opened its owner question");
+    writer
+        .append_act(ActRecord {
+            id: "opr-task-owner-answer".into(),
+            at: run.at + 2.0,
+            actor: owner,
+            act: "decision-answered".into(),
+            conversation: Some(run.conversation.clone()),
+            turn: Some("ent-owner-task-turn".into()),
+            caused_by: Some(question),
+            detail: Some(mentis_record::pyjson::dict([(
+                "label",
+                Py::str("Allow within this task"),
+            )])),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    let answer = asking.join().unwrap();
+    assert_eq!(answer.result["outcome"]["optionId"], "allow-fetch");
+    let durable = writer
+        .run(|tx| {
+            let mut durable = false;
+            tx.query(
+                "SELECT 1 FROM operational WHERE act = 'consent-set' AND caused_by = 'opr-request' AND json_extract(detail, '$.scope') = 'task' AND json_extract(detail, '$.consent.mode') = 'task' LIMIT 1",
+                &[],
+                &mut |_| {
+                    durable = true;
+                    Ok(Flow::Stop)
+                },
+            )?;
+            Ok(durable)
+        })
+        .unwrap();
+    assert!(
+        durable,
+        "the task choice committed before allow was returned"
+    );
+
     drop(writer);
     drop(task);
     let _ = std::fs::remove_dir_all(root);
