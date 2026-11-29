@@ -69,10 +69,6 @@ fn json_py(value: &Json) -> Result<Py, String> {
         .ok_or_else(|| "the Perspective request is not canonical JSON".into())
 }
 
-fn py_json(value: &Py) -> Result<Json, String> {
-    serde_json::from_str(&value.dumps()).map_err(|error| error.to_string())
-}
-
 fn text_col(row: &dyn mentis_record::Row, at: usize) -> Option<String> {
     row.value(at).ok()?.text().map(str::to_owned)
 }

@@ -13,14 +13,15 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("perspective-front-{}", std::process::id()))
 }
 
-fn seed(root: &Path) -> Json {
+fn seed_mode(root: &Path, mode: Option<&str>) -> Json {
     let _ = std::fs::remove_dir_all(root);
     let exe = std::env::var_os("MENTIS_PARITY_PYTHON").expect("MENTIS_PARITY_PYTHON");
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let made = std::process::Command::new(exe)
-        .arg(repo.join("crates/mentis-server/tests/support/perspective_read_seed.py"))
-        .arg(root)
-        .current_dir(&repo)
+    let mut command = std::process::Command::new(exe);
+    command.arg(repo.join("crates/mentis-server/tests/support/perspective_read_seed.py"))
+        .arg(root);
+    if let Some(mode) = mode { command.arg(mode); }
+    let made = command.current_dir(&repo)
         .env("PYTHONPATH", &repo)
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .output()
@@ -28,6 +29,8 @@ fn seed(root: &Path) -> Json {
     assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
     serde_json::from_slice(&made.stdout).unwrap()
 }
+
+fn seed(root: &Path) -> Json { seed_mode(root, None) }
 
 async fn front(root: &Path) -> SocketAddr {
     std::fs::create_dir_all(root.join("dist")).unwrap();
@@ -46,6 +49,20 @@ async fn front(root: &Path) -> SocketAddr {
         .await.unwrap().unwrap();
     drop(mirror);
     address
+}
+
+async fn post(address: SocketAddr, path: &str, body: &Json) -> (u16, Json) {
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    let body = body.to_string();
+    let request = format!("POST {path} HTTP/1.1\r\nHost: {}\r\nX-Mentis-Client: 1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", address, body.len(), body);
+    stream.write_all(request.as_bytes()).await.unwrap();
+    stream.shutdown().await.unwrap();
+    let mut answer = Vec::new();
+    stream.read_to_end(&mut answer).await.unwrap();
+    let (head, body) = answer.split_at(answer.windows(4).position(|part| part == b"\r\n\r\n").unwrap() + 4);
+    let status = std::str::from_utf8(head).unwrap().lines().next().unwrap()
+        .split_whitespace().nth(1).unwrap().parse().unwrap();
+    (status, serde_json::from_slice(body).unwrap())
 }
 
 async fn get(address: SocketAddr, path: &str) -> (u16, Json) {
@@ -94,4 +111,44 @@ async fn perspective_listing_detail_history_and_summary_freshness_stay_in_rust()
     assert_eq!(history, fixture["expected"]["history"]);
     assert_eq!(history["events"].as_array().unwrap().len(), 2);
     assert!(history["next"].is_string(), "{history}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn perspective_lifecycle_writes_and_replays_stay_in_rust() {
+    let root = root().with_file_name(format!("perspective-write-{}", std::process::id()));
+    let fixture = seed_mode(&root, Some("empty"));
+    let credential = root.parent().unwrap().join(format!("{}.owner-auth.json", root.file_name().unwrap().to_string_lossy()));
+    std::fs::write(credential, r#"{"format":1,"install":"native","mode":"trusted-local","sessions":[]}"#).unwrap();
+    let address = front(&root).await;
+    let mid = fixture["magnet"].as_str().unwrap();
+    let brain = fixture["brain"].as_str().unwrap();
+    let create = serde_json::json!({"brain": brain, "op": "create-1", "name": "Inquiry", "question": "What changed?"});
+    let path = format!("/fluid/api/magnets/{mid}/perspectives");
+    let (status, created) = post(address, &path, &create).await;
+    assert_eq!(status, 200, "{created}");
+    let topic = created["perspective"].as_str().unwrap();
+    let (status, replayed) = post(address, &path, &create).await;
+    assert_eq!(status, 200, "{replayed}");
+    assert_eq!(replayed["perspective"], topic);
+    assert_eq!(replayed["replayed"], true);
+
+    let (status, renamed) = post(address,
+        &format!("{path}/{topic}/rename"),
+        &serde_json::json!({"brain": brain, "op": "rename-1", "name": "Changes"})).await;
+    assert_eq!(status, 200, "{renamed}");
+    let (status, selected) = post(address,
+        &format!("{path}/selected"),
+        &serde_json::json!({"brain": brain, "op": "select-1", "perspective": topic})).await;
+    assert_eq!(status, 200, "{selected}");
+    let (status, retired) = post(address,
+        &format!("{path}/{topic}/retire"),
+        &serde_json::json!({"brain": brain, "op": "retire-1", "reason": "done"})).await;
+    assert_eq!(status, 200, "{retired}");
+
+    let (status, detail) = get(address, &format!("{path}/{topic}")).await;
+    assert_eq!(status, 200, "{detail}");
+    assert_eq!(detail["name"], "Changes");
+    assert_eq!(detail["retired"], true);
+    assert!(detail["selected"].is_null());
+    assert_eq!(detail["current_question"]["text"], "What changed?");
 }

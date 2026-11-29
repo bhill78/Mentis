@@ -24,6 +24,9 @@ definition["conversation"] = state.corpus.entries_of_kind("conversation")[0]["id
 path.write_text(json.dumps(definition), encoding="utf-8")
 brain = brain_key(state.corpus)
 by = _owner(state.cv)
+if len(sys.argv) > 2 and sys.argv[2] == "empty":
+    print(json.dumps({"brain": brain, "magnet": mid}, sort_keys=True))
+    raise SystemExit(0)
 
 
 def command(verb, topic, op, **body):
