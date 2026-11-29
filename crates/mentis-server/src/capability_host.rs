@@ -96,7 +96,7 @@ pub fn pdf_text(data: &[u8]) -> Answer {
     pdf_text_with(&words, data)
 }
 
-fn pdf_text_with(words: &[String], data: &[u8]) -> Answer {
+pub(crate) fn pdf_text_with(words: &[String], data: &[u8]) -> Answer {
     if words.is_empty() {
         return unavailable("the optional capability host command is empty");
     }

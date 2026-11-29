@@ -365,4 +365,41 @@ mod tests {
         );
         assert!(!root.join("derived").exists());
     }
+
+    #[test]
+    fn optional_python_host_output_is_published_in_the_derived_store() {
+        let Some(python) = std::env::var_os("MENTIS_PARITY_PYTHON") else {
+            return;
+        };
+        let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let words = vec![
+            python.to_string_lossy().into_owned(),
+            "-c".into(),
+            format!(
+                "import runpy,sys;sys.path.insert(0,{:?});runpy.run_module('mentis.capability_host',run_name='__main__')",
+                project.to_string_lossy()
+            ),
+        ];
+        let root = root("host-round-trip");
+        let data = b"%PDF-1.4\nnot a complete PDF";
+        let digest = sha256(data);
+        let stored = extract_pdf_with(&root, &digest, data, |data| {
+            capability_host::pdf_text_with(&words, data)
+        })
+        .unwrap();
+        let Extracted::Stored {
+            extractor_id,
+            status,
+            ..
+        } = stored
+        else {
+            panic!("the parity host is available")
+        };
+        assert!(status.starts_with("failed:"));
+        assert_eq!(
+            std::fs::read_to_string(key_dir(&root, &digest, &extractor_id).join("text")).unwrap(),
+            ""
+        );
+        assert!(load(&root, &digest, &extractor_id).unwrap().is_some());
+    }
 }
