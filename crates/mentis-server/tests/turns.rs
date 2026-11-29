@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use mentis_ops::window::Window;
 use mentis_record::pyjson;
@@ -52,6 +53,23 @@ fn side(args: &[&str]) -> String {
         String::from_utf8_lossy(&done.stderr)
     );
     String::from_utf8(done.stdout).unwrap()
+}
+
+fn grow_unrelated(root: &Path, count: usize) -> Value {
+    let script = repo_root().join("crates/mentis-server/tests/support/object_reads_side.py");
+    let done = python()
+        .arg(script)
+        .arg("grow-unrelated")
+        .arg(root)
+        .arg(count.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        done.status.success(),
+        "Python: {}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    serde_json::from_slice(&done.stdout).unwrap()
 }
 
 fn scratch(name: &str) -> PathBuf {
@@ -357,6 +375,33 @@ fn steps(ids: &Value) -> Vec<Value> {
                            "body": {"text": "tried the cache", "result": "partial",
                                     "attempted": true},
                            "outcome_of": s("workflow"), "in_context": c1, "op_key": "m4"}));
+
+    // `propose_suitability`: validation, held evidence and caller provenance are decided in the
+    // same keyed writer transaction. A proposal never establishes suitability.
+    let op = "propose_suitability";
+    step(&plain, op, json!({
+        "pattern": "gpt-6.*", "runtimes": ["codex", "remote"],
+        "reasoning_max": "deep", "open": true, "insufficient": false,
+        "basis": "observed on the migration", "evidence": [s("plain"), c1.clone()],
+        "supersedes": "legacy-tier:gpt-6-luna", "proposed_by": "owner",
+        "establish": true, "op_key": "su1"
+    }));
+    step(&bare, op, json!({
+        "pattern": "claude-*", "reasoning_max": "substantial",
+        "basis": "session review", "op_key": "su2"
+    }));
+    for (key, args) in [
+        ("su3", json!({"pattern": " ", "reasoning_max": "deep", "basis": "x"})),
+        ("su4", json!({"pattern": "x", "reasoning_max": "extreme", "basis": "x"})),
+        ("su5", json!({"pattern": "x", "reasoning_max": "light", "basis": "x",
+                        "open": "yes"})),
+        ("su6", json!({"pattern": "x", "reasoning_max": "light", "basis": "x",
+                        "evidence": ["opr-no-such"]})),
+    ] {
+        let mut args = args;
+        args["op_key"] = json!(key);
+        step(&plain, op, args);
+    }
 
     // `record_request` by a hand-started session: a request of its own, with everything it may
     // say; under one it recorded (the owner's permission inherited, never widened), under another
@@ -879,6 +924,49 @@ fn the_rust_door_writes_turns_as_python_s_door_does() {
         assert_eq!(got["body"]["replayed"], json!(true), "{got}");
     }
     same_rows(&a, &b);
+}
+
+#[test]
+fn suitability_evidence_cost_is_independent_of_tenfold_unrelated_history() {
+    let (base, ids) = seeded("suitability-tenfold");
+    let s = |key: &str| ids[key].as_str().unwrap().to_owned();
+    let step = json!({
+        "grant": grant(&s("coach"), "E-suitability", Some(&s("plain")), &s("c1")),
+        "op": "propose_suitability",
+        "args": {"pattern": "gpt-*", "reasoning_max": "deep", "basis": "measured",
+                 "evidence": ["opr-no-such"], "op_key": "suitability-cost"},
+        "at": T0,
+        "ids": (0..8).map(|n| format!("cost-{n}")).collect::<Vec<_>>()
+    });
+    let run = |root: &Path| {
+        let w = window(root);
+        let (writer, task) = Writer::open(root, WriterConfig::default()).unwrap();
+        let mut best = Duration::MAX;
+        let mut answer = None;
+        for _ in 0..5 {
+            let started = Instant::now();
+            let got = rust_answer(&writer, &w, &step);
+            best = best.min(started.elapsed());
+            answer = Some(got);
+        }
+        drop(writer);
+        task.join();
+        (answer.unwrap(), best)
+    };
+
+    let (before, small) = run(&base);
+    let grown = grow_unrelated(&base, 2_000);
+    assert_eq!(grown["turns"], 2_000);
+    let (after, large) = run(&base);
+    assert_eq!(after, before, "unrelated history cannot change the refusal");
+    eprintln!(
+        "suitability evidence over +{} unrelated Turns: {:?} -> {:?}",
+        grown["turns"], small, large
+    );
+    assert!(
+        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+        "tenfold unrelated-history guard: {small:?} -> {large:?}"
+    );
 }
 
 #[test]

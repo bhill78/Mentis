@@ -22,6 +22,7 @@ mod pyurl;
 pub mod route_table;
 pub mod session_grant;
 pub mod session_work;
+pub mod suitability_writes;
 pub mod turns;
 pub mod worker_reads;
 pub mod zone;

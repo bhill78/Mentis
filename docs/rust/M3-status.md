@@ -24,7 +24,7 @@ Branch `rust-m3-agent-door` (on `rust-m2-writer`). Frequencies are `observed` ca
 |---|---|---|---|
 | Leases | `claim_resource` (618), `release_resource` (233), `resources` (105) | **in Rust** behind `MENTIS_RUST_WRITES=leases` (`leases.rs`, parity in `tests/leases.rs`); forwarded for a session's lease in view, a path Windows resolves elsewhere, or words it can't spell | Python handler removed once TEST runs it |
 | Artifacts | `read_artifact` (352), `return_artifact` (321) | **in Rust** behind `MENTIS_RUST_WRITES=artifacts` (`artifacts.rs`, parity in `tests/artifacts.rs`); forwarded for a Magnet, session or Quick Ask grant, an acquired admission, an asking Turn with an object reference, a request that waits on other work, a mirror push without `delivered`, an attachment no longer on its first Turn, a decision-form question, base64 Python reads its own way, a corrupt held blob | Python handler removed once TEST runs it |
-| Conversation writes | `record_discovered_work` (285: **in Rust** behind `MENTIS_RUST_WRITES=discovered_work`; forwarded for `regarding`, a Conversation in Trash or a later version of one, a Topic of the request in another Conversation, a session or Magnet grant, a value `str()` would spell, a check only Python words), `record_material` (95: **common text-bodied form in Rust** behind `MENTIS_RUST_WRITES=ladder_writes`; see below), `challenge` and `withdraw_challenge` (**common held-target forms in Rust** behind the same family; see below), `respond` (52: **in Rust** behind `MENTIS_RUST_WRITES=respond` for a reply claiming nothing; see below), `record_verdict` (43), `summon_participant` (21), `request_decision` (15: **in Rust** behind `MENTIS_RUST_WRITES=decisions` for a form on no post yet; see below), `answer`, `request_input` (**in Rust** behind `MENTIS_RUST_WRITES=request_input`; see below), `timer`, `anchor`, `react`, `propose_*`, `request_adoption`, `change_workflow`, `open_topic`, `open_conversation` | post-time render check, Conversation write guard and memos are Python; blockers below | end of M3 (simple acts), M5 (posting, governance) |
+| Conversation writes | `record_discovered_work` (285: **in Rust** behind `MENTIS_RUST_WRITES=discovered_work`; forwarded for `regarding`, a Conversation in Trash or a later version of one, a Topic of the request in another Conversation, a session or Magnet grant, a value `str()` would spell, a check only Python words), `record_material` (95: **common text-bodied form in Rust** behind `MENTIS_RUST_WRITES=ladder_writes`; see below), `challenge`, `withdraw_challenge` and `propose_suitability` (**in Rust** behind the same family; see below), `respond` (52: **in Rust** behind `MENTIS_RUST_WRITES=respond` for a reply claiming nothing; see below), `record_verdict` (43), `summon_participant` (21), `request_decision` (15: **in Rust** behind `MENTIS_RUST_WRITES=decisions` for a form on no post yet; see below), `answer`, `request_input` (**in Rust** behind `MENTIS_RUST_WRITES=request_input`; see below), `timer`, `anchor`, `react`, the remaining `propose_*`, `request_adoption`, `change_workflow`, `open_topic`, `open_conversation` | post-time render check, Conversation write guard and memos are Python; blockers below | end of M3 (simple acts), M5 (posting, governance) |
 | Work reads | `orient` (222), `work_overview` (55) | read CurrentWork and live run state, which Python holds | M4 (projections maintained on write) |
 | Composition and retrieval | `brief` (11), `recall` (11) | composition, condensation, ContextCache are Python | M5 |
 | Dispatch and coordination | `delegate` (158), `await_work` (19), `attach_follow_up` (5), `arm_detached` (2), `deep_dive`, `resume_intake`, `workspace_objects` | dispatch to MARS, reassessment, evidence | M4 |
@@ -210,6 +210,15 @@ history is never read. Parity in `tests/turns.rs` includes worker/session challe
 deduplication, replay/conflict, withdrawal and forward rollback.
 See `M5-challenge.md`.
 
+**`propose_suitability`, built** behind `MENTIS_RUST_WRITES=ladder_writes`
+(`suitability_writes.rs`): worker, organising and hand-started-session grants validate the complete
+suitability statement, check each evidence id by indexed act/entry point lookup, override any claimed
+`proposed_by` with the grant Participant, and append `suitability-proposed` in the keyed transaction.
+It never establishes or changes suitability. Parity in `tests/turns.rs` compares worker/session
+proposals and validation refusals row-for-row with Python. The tenfold guard adds 2,000 unrelated
+Turns and bounds the unchanged evidence lookup; the door-wide plan guard remains index-only. See
+`M5-suitability.md`.
+
 **`record_request`, built** behind `MENTIS_RUST_WRITES=record_request` (`session_work.rs`), session
 only: the Turn in the named Conversation (`_named_conversation`), its lines (note, authorization
 with the session's alias, repository, branch), the expectation of the session (`manual_session`,
@@ -368,8 +377,8 @@ not in what a resend gets (`opkeys.writing` records the answer before either, as
   (48-83 ms); Rust, 0.16-0.28 s (6-7 ms), with one slow request in some rounds (1.4-2.5 s, every
   configuration had one).
 
-**Remaining, in order:** the rest of M5's ladder/governance write doors (the richer/contextual
-`record_material` forms, adoption and proposals), then the claim path of `respond` and `record_outcome`'s claims
+**Remaining, in order:** the rest of M5's ladder/governance write doors (the richer
+`record_material` forms, adoption and remaining proposals), then the claim path of `respond` and `record_outcome`'s claims
 short of met (completion's
 `continuation`/`reconcile` and `knowledge.considered`), and the learning hook's evaluations and
 `dispatches` (M4).
