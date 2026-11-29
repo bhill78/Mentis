@@ -456,7 +456,18 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     let largest = largest_conversation(&root);
     window_on(&reader, &root, &largest);
     secondary_on(&reader, &window, &largest);
-    instructions_on(&reader, &largest);
+    let placed = pick(
+        "SELECT l.link_to FROM entry l JOIN entry c ON c.id=l.link_to \
+         WHERE l.link_relation='scoped-to' AND c.family='entry' \
+           AND c.def_name='conversation' AND c.link_relation IS NULL \
+           AND NOT EXISTS (SELECT 1 FROM entry s WHERE s.link_to=l.id \
+                           AND s.link_relation='supersedes') \
+         ORDER BY l.seq DESC LIMIT 1",
+    );
+    instructions_on(
+        &reader,
+        if placed.is_empty() { &largest } else { &placed },
+    );
 
     let mut statements = BTreeMap::<String, u32>::new();
     for file in std::fs::read_dir(&trace).unwrap() {
