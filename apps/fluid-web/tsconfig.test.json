@@ -33,6 +33,7 @@
     "tests/quiet_nav_unit.ts",
     "tests/quiet2_refresh_unit.ts",
     "tests/quiet2_window_unit.ts",
+    "tests/quiet2_work_here_unit.ts",
     "tests/space_session_unit.ts",
     "tests/quiet_space_nav_unit.ts",
     "tests/quiet_address_unit.ts",

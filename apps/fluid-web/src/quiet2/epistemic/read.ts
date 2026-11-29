@@ -22,8 +22,9 @@
  * Adopted show for it, page by page until each list's `total`. The
  * conversation is the post's HOME (`homeOf`), not the one it is being read
  * in: a post linked into another conversation was worked on from its own.
- * Read when the first post of that conversation asks, shared by every post
- * (and every drawing of a post) after.
+ * Read when the first post of that conversation asks -- once the
+ * conversation is drawn and the page idle (`../idle.ts`), never in the frame
+ * the posts draw in -- and shared by every post (and drawing of a post) after.
  *
  * READ AGAIN ONLY WHEN MATERIAL MOVED THERE. The pulse already says where the
  * record moved (`/api/pulse?since=`, mentis/web/moved.py): `governed` when a
@@ -51,6 +52,7 @@ import { CLIENT_HEADERS } from '../../api'
 import type { LadderItem, LadderItemDetail, LadderItemsResponse } from '../../fluid/governance/ladderTypes'
 import { hearPulse, type Where } from '../../fluid/identity/activity'
 import { store, type Id } from '../../fluid/store'
+import { afterDrawn } from '../idle'
 
 /** How a record is this post's, in the record's own terms. */
 export type Relation = 'recorded' | 'extracted-from' | 'derived-from' | 'outcome-of'
@@ -67,6 +69,8 @@ interface Conv {
   out: Promise<void> | null
   began: number
   timer: number
+  /** the first read, waiting for the conversation to be drawn (its cancel) */
+  waiting: (() => void) | null
   listeners: Set<() => void>
   unfollow: (() => void) | null
 }
@@ -110,7 +114,7 @@ function index(items: LadderItem[]): Map<Id, Held[]> {
 
 function conv(id: Id): Conv {
   let c = convs.get(id)
-  if (!c) convs.set(id, (c = { read: null, error: null, out: null, began: 0, timer: 0, listeners: new Set(), unfollow: null }))
+  if (!c) convs.set(id, (c = { read: null, error: null, out: null, began: 0, timer: 0, waiting: null, listeners: new Set(), unfollow: null }))
   return c
 }
 
@@ -159,12 +163,15 @@ function subscribe(id: Id, fn: () => void) {
   const c = conv(id)
   c.listeners.add(fn)
   if (!c.unfollow) c.unfollow = hearPulse((m, where) => { if (m === 'durable' && movesRecords(where, id)) soon(id) })
-  /* first asked, or the last read failed: read now */
-  if (!c.read && !c.out) readNow(id)
+  /* first asked, or the last read failed: read once the conversation is
+     drawn and the page idle (`afterDrawn`) -- these reads took seconds on
+     TEST and set when a large conversation became interactive */
+  if (!c.read && !c.out && !c.waiting) c.waiting = afterDrawn(() => { c.waiting = null; if (c.listeners.size) readNow(id) })
   return () => {
     c.listeners.delete(fn)
     if (!c.listeners.size) {
       c.unfollow?.(); c.unfollow = null
+      if (c.waiting) { c.waiting(); c.waiting = null }
       if (c.timer) { clearTimeout(c.timer); c.timer = 0 }
     }
   }

@@ -24,7 +24,7 @@ import '../fluid/frame/frame.css'
 import '../fluid/frame/bar.css'
 import '../fluid/conversation/conversation.css'
 import './quiet2.css'
-import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import InstructionsPanel from './brain/author/InstructionsPanel'
 import AuthorModal, { type AuthorRequest } from './brain/author/AuthorModal'
 import { Layer } from '../fluid/frame/layer'
@@ -95,7 +95,8 @@ import { servingBrainKey } from './results/serving'
 import type { MayMove, Navigation } from './results/opener'
 import { destinationOfResult, destinationOfTarget, lookupOf } from './results/fromWork'
 import type { ResultChoice, ResultsHost, SourceChoice } from './results/host'
-import { useWorkOverview, workDetailPath } from '../work/api'
+import { workDetailPath } from '../work/api'
+import { useConversationOverview } from './workHere'
 import type { ResultPage as WorkResultPage } from '../work/contract'
 import { LONG_REEL, heldIn, postOf, readStubs, readThread, threadRootOf, usePosts, useRealFlow } from './real'
 import { anchorIn, restoreAnchor, wantsEarlier, type ScrollAnchor } from './earlier'
@@ -1349,10 +1350,12 @@ function Quiet2Page() {
    *  bounded overview read (`/api/work?conversation=`), whose items carry the
    *  server's own `result_summary` and its exact `origin` / `update_turns`
    *  mapping; `runs: false` because nothing here shows live run words. */
-  /* SECONDARY: asked only once the conversation's posts are drawn, so it
-     never stands between the reader and them (M5) */
-  const workHere = useWorkOverview({ viewer: null, conversation: isReal ? realId : null, on: isReal && !!realId && !!real.read, runs: false })
-  const resultsOf = lookupOf(workHere.data)
+  /* SECONDARY: asked only once the conversation's posts are drawn and the
+     page is idle (`afterDrawn`), so it never stands between the reader and
+     them; ONE READ shared with the posts' status marks (`workHere.ts`), read
+     again only when the pulse says this conversation moved. */
+  const workHere = useConversationOverview(isReal ? realId : null, isReal && !!realId && !!real.read)
+  const resultsOf = useMemo(() => lookupOf(workHere), [workHere])
   /** READING MORE: the same work detail read, with the server's own cursors.
    *  A moved or foreign cursor comes back as the server's 409 refresh
    *  condition, which the chooser shows as a reload offer.
