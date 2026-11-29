@@ -168,7 +168,8 @@ expected = {
 }
 print(json.dumps({"brain": brain, "magnet": mid,
                   "standing": standing_id, "ordinary": ordinary_id, "intent": intent,
-                  "question": ordinary["question"]["ref"], "batch": batch["ref"],
+                  "question": ordinary["question"]["ref"],
+                  "standing_question": standing["question"]["ref"], "batch": batch["ref"],
                   "bind_intent": bind_intent, "bind_request": bind_request,
                   "started": started, "declared": declared, "reply": reply,
                   "expected": expected}, sort_keys=True))

@@ -47,7 +47,7 @@ const STANDING: &str = "SELECT json_extract(detail,'$.perspective') FROM operati
 pub(super) const PRIOR_KEY: &str = "SELECT id,detail FROM operational INDEXED BY idx_operational_actor \
     WHERE actor=?1 AND act='operation-keyed' AND json_extract(detail,'$.op')=?2 ORDER BY seq";
 
-pub const STATEMENTS: [&str; 31] = [
+pub const STATEMENTS: [&str; 34] = [
     OWNER, DEFINITION, NODE_KIND, TOPIC_HOME, LAST_EVENT, LAST_TOPIC_EVENT, LAST_MAGNET_EVENT,
     STANDING, PRIOR_KEY, super::perspective_grounded::INTENT_EVENT,
     super::perspective_grounded::INTENT_BINDING,
@@ -66,6 +66,9 @@ pub const STATEMENTS: [&str; 31] = [
     super::perspective_grounded::ANSWER_HOME,
     super::perspective_grounded::ANSWER_ACTS,
     super::perspective_grounded::RUN_ENDS,
+    super::perspective_grounded::SUMMARY_CURRENT_POST,
+    super::perspective_grounded::SUMMARY_CUTOFF,
+    super::perspective_grounded::SUMMARY_QUESTION,
 ];
 
 pub enum Ended {
@@ -599,20 +602,6 @@ pub async fn post(
         buffer.drain(..length); *still_unread = false;
         return response(422, serde_json::json!({"refused": true, "code": "conversation-required", "error": "Open the Magnet's own Conversation before creating a Perspective"}), client_closes);
     };
-    if matches!(asked, Asked::Prepare) {
-        let Ok(mut scope) = shared.context.record.read_scope(ReadClass::Foreground) else {
-            return Ended::NotOwned;
-        };
-        let mut standing = None;
-        if scope.query(super::perspective_grounded::STANDING,
-            &[Param::Text(&conversation), Param::Text(&mid)], &mut |row| {
-                standing = text_col(row, 0); Ok(Flow::Stop)
-            }).is_err()
-        {
-            return Ended::NotOwned;
-        }
-        if standing.as_deref() == topic_id.as_deref() { return Ended::NotOwned; }
-    }
     if matches!(asked, Asked::Finalize) {
         let Ok(mut scope) = shared.context.record.read_scope(ReadClass::Foreground) else {
             return Ended::NotOwned;

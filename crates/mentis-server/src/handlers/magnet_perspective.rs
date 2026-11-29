@@ -81,7 +81,7 @@ const STANDING: &str = "SELECT json_extract(detail, '$.perspective') FROM operat
     INDEXED BY idx_operational_conversation WHERE conversation = ?1 AND act = 'magnet-perspective-event' \
     AND json_extract(detail, '$.magnet') = ?2 AND json_extract(detail, '$.event') = 'created' \
     AND json_extract(detail, '$.data.standing') IS 1 ORDER BY seq LIMIT 1";
-const SUMMARY_RECORD: &str = "WITH RECURSIVE roots AS (\
+pub(crate) const SUMMARY_RECORD: &str = "WITH RECURSIVE roots AS (\
       SELECT DISTINCT p.id, p.seq FROM entry h JOIN entry p ON p.id=h.link_from \
       WHERE h.link_to=?1 AND h.link_relation='in-conversation' AND p.def_name='contribution' \
         AND NOT EXISTS (SELECT 1 FROM operational e WHERE e.turn=p.id AND e.act='magnet-perspective-event') \
@@ -101,14 +101,14 @@ const SUMMARY_RECORD: &str = "WITH RECURSIVE roots AS (\
     ) SELECT r.id,r.seq,max(l.seq),count(*) OVER (),max(max(l.seq)) OVER (), \
       max(length(CAST(v.body AS BLOB))) FROM roots r JOIN lineage l ON l.root=r.id \
       JOIN entry v ON v.id=l.id GROUP BY r.id ORDER BY r.seq DESC LIMIT 49";
-const SUMMARY_EVENTS: &str = "SELECT coalesce(max(seq),0) FROM operational \
+pub(crate) const SUMMARY_EVENTS: &str = "SELECT coalesce(max(seq),0) FROM operational \
     INDEXED BY idx_operational_conversation WHERE conversation=?1 AND act='magnet-perspective-event' \
     AND json_extract(detail,'$.magnet')=?2 AND json_extract(detail,'$.perspective') != ?3 \
     AND json_extract(detail,'$.event') IN ('created','question','answered','challenged','retired','resumed','rename')";
-const LATEST_EXTRACTED: &str = "SELECT detail FROM operational INDEXED BY idx_operational_conversation \
+pub(crate) const LATEST_EXTRACTED: &str = "SELECT detail FROM operational INDEXED BY idx_operational_conversation \
     WHERE conversation=?1 AND act='magnet-extracted' AND json_extract(detail,'$.magnet')=?2 \
     ORDER BY seq DESC LIMIT 1";
-const SUMMARY_ANSWERS: &str = "SELECT seq,turn,detail FROM operational e \
+pub(crate) const SUMMARY_ANSWERS: &str = "SELECT seq,turn,detail FROM operational e \
     INDEXED BY idx_operational_conversation WHERE conversation=?1 AND act='magnet-perspective-event' \
     AND json_extract(detail,'$.magnet')=?2 AND json_extract(detail,'$.event')='answered' \
     AND json_extract(detail,'$.perspective') != ?3 AND NOT EXISTS (SELECT 1 FROM operational n \

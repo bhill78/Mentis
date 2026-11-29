@@ -395,6 +395,31 @@ async fn ordinary_preparation_requalifies_and_freezes_a_prior_answer() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn standing_summary_preparation_freezes_its_scoped_context_in_rust() {
+    let root = root().with_file_name(format!("perspective-summary-prepare-{}",
+        std::process::id()));
+    let fixture = seed(&root);
+    let address = front(&root).await;
+    let mid = fixture["magnet"].as_str().unwrap();
+    let topic = fixture["standing"].as_str().unwrap();
+    let path = format!("/fluid/api/magnets/{mid}/perspectives/{topic}/prepare");
+    let body = serde_json::json!({"brain": fixture["brain"], "op": "summary-prepare-native-1",
+        "question": fixture["standing_question"], "batches": [fixture["batch"].clone()],
+        "selections": []});
+    let (status, prepared) = post(address, &path, &body).await;
+    assert_eq!(status, 200, "{prepared}");
+    assert!(prepared["requestInstructions"].as_str().unwrap().contains("Magnet as a whole"));
+    assert!(prepared["summary_context"]["ref"].as_str().unwrap().starts_with("adm-"));
+    assert_eq!(prepared["summary_basis"]["conversation"],
+        fixture["expected"]["standing"]["freshness"]["current"]["conversation"]);
+    let references = prepared["artifacts"].as_array().unwrap().iter()
+        .filter_map(|artifact| artifact["ref"].as_str()).collect::<Vec<_>>();
+    assert!(references.contains(&prepared["summary_context"]["ref"].as_str().unwrap()));
+    let python = intent_oracle(&root, mid, topic, prepared["intent"].as_str().unwrap());
+    assert_eq!(python["intent"]["prepared"], prepared);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn started_perspective_reconciliation_uses_recorded_delivery_and_reuses_its_receipt() {
     let root = root().with_file_name(format!("perspective-reconcile-{}", std::process::id()));
     let fixture = seed_mode(&root, Some("started"));

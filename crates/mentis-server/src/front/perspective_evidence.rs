@@ -149,6 +149,32 @@ pub fn recorded_descriptor(tx: &mut Txn<'_>, reference: &str) -> Result<Json, Wr
     descriptor(tx, reference).map(|value| value.json())
 }
 
+/// Verify and read one native package without following its dependency edges. Summary context
+/// quotes prior interpretations as untrusted text; their historical graphs confer no new reach.
+pub fn native_leaf(
+    tx: &mut Txn<'_>, root: &Path, brain: &str, mid: &str, reference: &str,
+    expected: Option<&Json>, remaining: usize, kind: &str,
+) -> Result<(Json, Json, usize), WriteError> {
+    let held = descriptor(tx, reference)?;
+    if !expected_matches(expected, &held) {
+        return Err(refusal("dependency-mismatch", "the recorded answer descriptor disagrees", Json::Null));
+    }
+    let raw = bytes(root, &held, remaining)?;
+    let object: Json = serde_json::from_slice(&raw).unwrap_or(Json::Null);
+    if held.door != "magnet-perspective"
+        || held.source != format!("magnet-perspective:{mid}")
+        || object.get("format").and_then(Json::as_str) != Some("mentis.magnet-perspective")
+        || object.get("version").and_then(Json::as_i64) != Some(1)
+        || object.get("brain").and_then(Json::as_str) != Some(brain)
+        || object.get("magnet").and_then(Json::as_str) != Some(mid)
+        || object.get("kind").and_then(Json::as_str) != Some(kind)
+    {
+        return Err(refusal("wrong-package",
+            "this is not the expected immutable Perspective package", Json::Null));
+    }
+    Ok((held.json(), object, raw.len()))
+}
+
 fn bytes(root: &Path, descriptor: &Descriptor, remaining: usize) -> Result<Vec<u8>, WriteError> {
     if descriptor.size > remaining {
         return Err(refusal(
