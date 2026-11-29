@@ -102,15 +102,19 @@ def _rows(st, mid, topic=None, *, event=None, after=0, through=None, limit=101,
           newest=False, post=None):
     # SQL bounds rows before JSON decoding. No arbitrary history is loaded into
     # Python and no mutable Topic label participates in identity or pagination.
-    where = ["act = ?", "json_extract(detail, '$.magnet') = ?", "seq > ?"]
-    args = [ACT, mid, after]
+    # Every Perspective event is written in the Magnet's own Conversation.
+    # Lead with that indexed scope: `act` is Brain-wide, and filtering its
+    # rows by JSON made this read grow with every other Magnet in the Brain.
+    where = ["conversation = ?", "act = ?", "json_extract(detail, '$.magnet') = ?", "seq > ?"]
+    args = [home(st, mid), ACT, mid, after]
     for clause, value in (("json_extract(detail, '$.perspective') = ?", topic),
                           ("json_extract(detail, '$.event') = ?", event),
                           ("seq <= ?", through), ("turn = ?", post)):
         if value is not None:
             where.append(clause)
             args.append(value)
-    sql = ("SELECT seq, turn, detail FROM operational WHERE " + " AND ".join(where)
+    sql = ("SELECT seq, turn, detail FROM operational "
+           "INDEXED BY idx_operational_conversation WHERE " + " AND ".join(where)
            + (" ORDER BY seq DESC" if newest else " ORDER BY seq") + " LIMIT ?")
     rows = st.corpus._store._rows(sql, (*args, limit))
     return [{"seq": r["seq"], "post": r["turn"], **json.loads(r["detail"])} for r in rows]
@@ -168,9 +172,10 @@ def state(st, mid, topic, *, detail=False):
 
 def _count(st, mid, topic):
     return st.corpus._store._rows(
-        "SELECT count(*) AS n FROM operational WHERE act=? AND "
+        "SELECT count(*) AS n FROM operational INDEXED BY idx_operational_conversation "
+        "WHERE conversation=? AND act=? AND "
         "json_extract(detail,'$.magnet')=? AND json_extract(detail,'$.perspective')=?",
-        (ACT, mid, topic))[0]["n"]
+        (home(st, mid), ACT, mid, topic))[0]["n"]
 
 
 def hold(st, mid, value, by, *, name="record"):
