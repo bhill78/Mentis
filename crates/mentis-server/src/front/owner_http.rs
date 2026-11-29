@@ -29,6 +29,10 @@ const MFA_CONFIRM: &str = "/api/owner/mfa/confirm";
 const MFA_DISABLE: &str = "/api/owner/mfa/disable";
 const MFA_RECOVERY: &str = "/api/owner/mfa/recovery";
 const NODE_PAIR: &str = "/api/owner/nodes/pair";
+const PROVIDERS_SAVE: &str = "/api/owner/providers/save";
+const PROVIDERS_REMOVE: &str = "/api/owner/providers/remove";
+const BINDINGS_REMOVE: &str = "/api/owner/bindings/remove";
+const OIDC_LINK: &str = "/api/owner/oidc/link";
 const BODY_MOST: u64 = 64 * 1024;
 
 pub enum Ended {
@@ -41,7 +45,13 @@ pub fn owns(method: &str, path: &str) -> bool {
         (method, path),
         (
             "GET",
-            LOGIN_PAGE | SETUP_PAGE | SESSION | SECURITY | SESSIONS
+            LOGIN_PAGE
+                | SETUP_PAGE
+                | SESSION
+                | SECURITY
+                | SESSIONS
+                | super::oidc::START_PATH
+                | super::oidc::CALLBACK_PATH
         ) | (
             "POST",
             LOGIN
@@ -55,6 +65,10 @@ pub fn owns(method: &str, path: &str) -> bool {
                 | MFA_DISABLE
                 | MFA_RECOVERY
                 | NODE_PAIR
+                | PROVIDERS_SAVE
+                | PROVIDERS_REMOVE
+                | BINDINGS_REMOVE
+                | OIDC_LINK
         )
     )
 }
@@ -96,6 +110,23 @@ fn session_cookie(name: &str, token: &str, secure: bool) -> String {
 fn clear_cookie(name: &str, secure: bool) -> String {
     format!(
         "{name}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0{}",
+        if secure { "; Secure" } else { "" }
+    )
+}
+
+fn oidc_cookie(name: &str, value: &str, secure: bool) -> String {
+    format!(
+        "{name}={value}; HttpOnly; SameSite=Lax; Path={}; Max-Age={}{}",
+        super::oidc::CALLBACK_PATH,
+        super::oidc::PENDING_TTL_S,
+        if secure { "; Secure" } else { "" }
+    )
+}
+
+fn clear_oidc_cookie(name: &str, secure: bool) -> String {
+    format!(
+        "{name}=; HttpOnly; SameSite=Lax; Path={}; Max-Age=0{}",
+        super::oidc::CALLBACK_PATH,
         if secure { "; Secure" } else { "" }
     )
 }
@@ -180,7 +211,104 @@ fn page(title: &str, form: &str, script: &str, client_closes: bool) -> Written {
     )
 }
 
-fn login_page(configured: bool, mfa: bool, client_closes: bool) -> Written {
+fn escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+fn decoded(value: &str) -> Option<String> {
+    let mut out = Vec::with_capacity(value.len());
+    let bytes = value.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'+' => out.push(b' '),
+            b'%' if at + 2 < bytes.len() => {
+                let pair = std::str::from_utf8(&bytes[at + 1..at + 3]).ok()?;
+                out.push(u8::from_str_radix(pair, 16).ok()?);
+                at += 2;
+            }
+            byte if byte.is_ascii() => out.push(byte),
+            _ => return None,
+        }
+        at += 1;
+    }
+    String::from_utf8(out).ok()
+}
+
+fn query(head: &Head) -> std::collections::HashMap<String, String> {
+    let target = match &head.line {
+        super::head::Line::Plain { target, .. } | super::head::Line::Bare { target } => target,
+        _ => return std::collections::HashMap::new(),
+    };
+    target
+        .split_once('?')
+        .map(|(_, query)| query)
+        .unwrap_or("")
+        .split('&')
+        .filter_map(|part| {
+            let (name, value) = part.split_once('=').unwrap_or((part, ""));
+            Some((decoded(name)?, decoded(value)?))
+        })
+        .collect()
+}
+
+fn safe_next(value: Option<&String>) -> String {
+    value
+        .filter(|value| {
+            value.starts_with('/') && !value.starts_with("//") && !value.starts_with("/\\")
+        })
+        .cloned()
+        .unwrap_or_else(|| "/".into())
+}
+
+fn browser_cookie(head: &Head, name: &str) -> String {
+    head.headers
+        .iter()
+        .filter(|header| header.name.eq_ignore_ascii_case("Cookie"))
+        .flat_map(|header| header.value.split(';'))
+        .find_map(|part| {
+            let (key, value) = part.trim().split_once('=')?;
+            (key == name).then(|| value.to_owned())
+        })
+        .unwrap_or_default()
+}
+
+fn message_page(code: u16, title: &str, text: &str, client_closes: bool) -> Written {
+    let body = format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"referrer\" content=\"no-referrer\"><title>{}</title></head><body><main><h1>{}</h1><p>{}</p><p><a href=\"/owner/login\">Sign in</a></p></main></body></html>",
+        escape(title),
+        escape(title),
+        escape(text)
+    );
+    answers::send_with_headers(
+        code,
+        "text/html; charset=utf-8",
+        body.as_bytes(),
+        false,
+        client_closes,
+        &[
+            (
+                "Content-Security-Policy",
+                "default-src 'none'; style-src 'none'; frame-ancestors 'none'",
+            ),
+            ("X-Frame-Options", "DENY"),
+            ("X-Content-Type-Options", "nosniff"),
+            ("Referrer-Policy", "no-referrer"),
+        ],
+    )
+}
+
+fn login_page(
+    configured: bool,
+    mfa: bool,
+    providers: &[super::oidc::Provider],
+    client_closes: bool,
+) -> Written {
     let note = if configured {
         "Sign in to this Mentis installation."
     } else {
@@ -191,8 +319,19 @@ fn login_page(configured: bool, mfa: bool, client_closes: bool) -> Written {
     } else {
         "<input id=\"c\" type=\"hidden\">"
     };
+    let methods = providers
+        .iter()
+        .map(|provider| {
+            format!(
+                "<a href=\"/owner/oidc/start?provider={}\">Sign in with {}</a>",
+                provider.name,
+                escape(&provider.label)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("");
     let form = format!(
-        "<form id=\"f\"><h1>Sign in to Mentis</h1><p>{note}</p><input type=\"text\" autocomplete=\"username\" value=\"owner\" hidden><input id=\"p\" type=\"password\" autocomplete=\"current-password\" placeholder=\"Passphrase\" required>{code}<button>Sign in</button><p id=\"said\" role=\"status\"></p></form>"
+        "<main><form id=\"f\"><h1>Sign in to Mentis</h1><p>{note}</p><input type=\"text\" autocomplete=\"username\" value=\"owner\" hidden><input id=\"p\" type=\"password\" autocomplete=\"current-password\" placeholder=\"Passphrase\" required>{code}<button>Sign in</button><p id=\"said\" role=\"status\"></p></form>{methods}</main>"
     );
     page(
         "Sign in to Mentis",
@@ -222,6 +361,220 @@ fn setup_page(configured: bool, client_closes: bool) -> Written {
     )
 }
 
+async fn oidc_get(head: &Head, path: &str, shared: &Shared, client_closes: bool) -> Written {
+    let fields = query(head);
+    let (configured, trusted, install, cookie_name) = {
+        let credential = shared
+            .owner_auth
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (
+            credential.configured(),
+            credential.trusted_local() && shared.owner.is_none(),
+            credential.install_id().unwrap_or_else(|| "none".into()),
+            credential.cookie_name(),
+        )
+    };
+    if path == super::oidc::START_PATH {
+        if trusted {
+            return message_page(
+                200,
+                "No sign-in needed",
+                "This installation trusts its local owner.",
+                client_closes,
+            );
+        }
+        if !configured {
+            return message_page(
+                409,
+                "Set up first",
+                "Set the owner's passphrase before configuring another sign-in.",
+                client_closes,
+            );
+        }
+        let Some(provider) = super::oidc::load(&shared.owner_providers)
+            .into_iter()
+            .find(|provider| Some(&provider.name) == fields.get("provider"))
+        else {
+            return message_page(
+                404,
+                "Unknown sign-in",
+                "That provider is not configured here.",
+                client_closes,
+            );
+        };
+        let origin = shared.owner_public_origin.clone().unwrap_or_else(|| {
+            format!(
+                "{}://{}",
+                if shared.owner_cookie_secure {
+                    "https"
+                } else {
+                    "http"
+                },
+                head.get("Host").unwrap_or("127.0.0.1")
+            )
+        });
+        let redirect_uri = provider
+            .redirect_uri
+            .clone()
+            .unwrap_or_else(|| format!("{origin}{}", super::oidc::CALLBACK_PATH));
+        let next = safe_next(fields.get("next"));
+        let begun = tokio::task::spawn_blocking(move || {
+            super::oidc::begin(&provider, &redirect_uri, &next, false, now())
+        })
+        .await;
+        let (url, state, pending) = match begun {
+            Ok(Ok(begun)) => begun,
+            Ok(Err(error)) => {
+                return message_page(502, "Sign-in unavailable", &error, client_closes);
+            }
+            Err(_) => {
+                return message_page(
+                    500,
+                    "Sign-in unavailable",
+                    "The identity-provider task did not complete.",
+                    client_closes,
+                );
+            }
+        };
+        let browser = pending.browser.clone();
+        let mut flights = shared
+            .owner_oidc
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let at = now();
+        flights.retain(|_, pending| pending.expires > at);
+        while flights.len() >= super::oidc::MOST_PENDING {
+            let Some(oldest) = flights
+                .iter()
+                .min_by_key(|(_, pending)| pending.expires)
+                .map(|(state, _)| state.clone())
+            else {
+                break;
+            };
+            flights.remove(&oldest);
+        }
+        flights.insert(state, pending);
+        let cookie = oidc_cookie(
+            &format!("mentis_oidc_{install}"),
+            &browser,
+            shared.owner_cookie_secure,
+        );
+        return answers::send_with_headers(
+            302,
+            "application/json",
+            json!({"redirect": url}).to_string().as_bytes(),
+            false,
+            client_closes,
+            &[("Location", &url), ("Set-Cookie", &cookie)],
+        );
+    }
+
+    let Some(state) = fields.get("state") else {
+        return message_page(
+            400,
+            "Sign-in expired",
+            "Start the sign-in again.",
+            client_closes,
+        );
+    };
+    let pending = shared
+        .owner_oidc
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(state);
+    let Some(pending) = pending.filter(|pending| pending.expires > now()) else {
+        return message_page(
+            400,
+            "Sign-in expired",
+            "Start the sign-in again.",
+            client_closes,
+        );
+    };
+    if let Some(error) = fields
+        .get("error_description")
+        .or_else(|| fields.get("error"))
+    {
+        return message_page(401, "Sign-in refused", error, client_closes);
+    }
+    let Some(provider) = super::oidc::load(&shared.owner_providers)
+        .into_iter()
+        .find(|provider| provider.name == pending.provider)
+    else {
+        return message_page(
+            401,
+            "Sign-in failed",
+            "That provider is no longer configured.",
+            client_closes,
+        );
+    };
+    let browser_name = format!("mentis_oidc_{install}");
+    let browser = browser_cookie(head, &browser_name);
+    let code = fields.get("code").cloned().unwrap_or_default();
+    let finished = tokio::task::spawn_blocking({
+        let pending = pending.clone();
+        let provider = provider.clone();
+        move || super::oidc::finish(&provider, &pending, &code, &browser)
+    })
+    .await;
+    let subject = match finished {
+        Ok(Ok(subject)) => subject,
+        Ok(Err(error)) => return message_page(401, "Sign-in failed", &error, client_closes),
+        Err(_) => {
+            return message_page(
+                500,
+                "Sign-in failed",
+                "The identity-provider task did not complete.",
+                client_closes,
+            );
+        }
+    };
+    let credential = shared
+        .owner_auth
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if pending.link
+        && let Err(error) =
+            credential.bind_external(&subject.provider, &subject.subject, &subject.label)
+    {
+        return message_page(400, "Sign-in could not be linked", &error.0, client_closes);
+    }
+    let token = match credential.session_for_external(
+        &subject.provider,
+        &subject.subject,
+        &subject.amr,
+        "cookie",
+        &provider.label,
+    ) {
+        Ok(token) => token,
+        Err(error) => return message_page(403, "Not linked", &error.0, client_closes),
+    };
+    let session = session_cookie(&cookie_name, &token, shared.owner_cookie_secure);
+    let clear = clear_oidc_cookie(&browser_name, shared.owner_cookie_secure);
+    let nonce = nonce();
+    let target = escape(&pending.next);
+    let script_target = serde_json::to_string(&pending.next)
+        .unwrap_or_else(|_| "\"/\"".into())
+        .replace('<', "\\u003c");
+    let body = format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Signed in</title></head><body><main><h1>Signed in</h1><p><a href=\"{target}\">Continue</a></p></main><script nonce=\"{nonce}\">location.replace({script_target});</script></body></html>"
+    );
+    let csp = format!("default-src 'none'; script-src 'nonce-{nonce}'; frame-ancestors 'none'");
+    answers::send_with_headers(
+        200,
+        "text/html; charset=utf-8",
+        body.as_bytes(),
+        false,
+        client_closes,
+        &[
+            ("Content-Security-Policy", &csp),
+            ("Referrer-Policy", "no-referrer"),
+            ("Set-Cookie", &session),
+            ("Set-Cookie", &clear),
+        ],
+    )
+}
+
 pub async fn answer(
     client: &mut TcpStream,
     head: &Head,
@@ -236,6 +589,10 @@ pub async fn answer(
         return Ended::Answered(answers::refused_host(head.get("Host"), *still_unread));
     }
 
+    if method == "GET" && matches!(path, super::oidc::START_PATH | super::oidc::CALLBACK_PATH) {
+        return Ended::Answered(oidc_get(head, path, shared, client_closes).await);
+    }
+
     if method == "GET" {
         let credential = shared
             .owner_auth
@@ -245,6 +602,7 @@ pub async fn answer(
             LOGIN_PAGE => login_page(
                 credential.configured(),
                 credential.mfa_state()["enabled"].as_bool().unwrap_or(false),
+                &super::oidc::load(&shared.owner_providers),
                 client_closes,
             ),
             SETUP_PAGE => setup_page(credential.configured(), client_closes),
@@ -302,6 +660,20 @@ pub async fn answer(
                             );
                             row["status"] = status.into();
                         }
+                        let bindings = credential.bindings().unwrap_or_default();
+                        let mut providers = super::oidc::settings(&shared.owner_providers);
+                        for provider in &mut providers {
+                            let id = provider["id"].as_str().unwrap_or("");
+                            provider["bound"] = bindings
+                                .iter()
+                                .filter(|row| {
+                                    row.get("implicit").and_then(Value::as_bool) != Some(true)
+                                        && row["provider"].as_str() == Some(id)
+                                })
+                                .cloned()
+                                .collect::<Vec<_>>()
+                                .into();
+                        }
                         json_answer(
                             200,
                             json!({
@@ -313,7 +685,7 @@ pub async fn answer(
                                 "node_links": shared.mars.node_links().is_some(),
                                 "passphrase": {"set": !trusted && credential.configured(), "set_at": credential.set_at()},
                                 "mfa": credential.mfa_state(),
-                                "providers": [],
+                                "providers": providers,
                             }),
                             client_closes,
                         )
@@ -383,12 +755,115 @@ pub async fn answer(
             head.get("Host").unwrap_or("127.0.0.1")
         )
     });
+    if path == OIDC_LINK {
+        let provider_name = body
+            .get("provider")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .strip_prefix("oidc:")
+            .unwrap_or_else(|| body.get("provider").and_then(Value::as_str).unwrap_or(""));
+        let Some(provider) = super::oidc::load(&shared.owner_providers)
+            .into_iter()
+            .find(|provider| provider.name == provider_name)
+        else {
+            return Ended::Answered(refused(
+                "no such sign-in provider is configured",
+                "NotFound",
+                404,
+                client_closes,
+            ));
+        };
+        let (install, admitted) = {
+            let credential = shared
+                .owner_auth
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let admitted = presented
+                .as_deref()
+                .and_then(|token| credential.session(token).ok().flatten())
+                .is_some();
+            if !admitted {
+                return Ended::Answered(answers::owner_required(false));
+            }
+            if credential.trusted_local() && shared.owner.is_none() {
+                return Ended::Answered(refused(
+                    "this installation trusts its local owner: there is no sign-in to change here",
+                    "OwnerAuthTrustedLocal",
+                    409,
+                    client_closes,
+                ));
+            }
+            if let Err(error) = credential.prove(
+                body.get("passphrase").and_then(Value::as_str).unwrap_or(""),
+                body.get("code").and_then(Value::as_str),
+            ) {
+                return Ended::Answered(refused(error.0, "OwnerAuthFailed", 401, client_closes));
+            }
+            (
+                credential.install_id().unwrap_or_else(|| "none".into()),
+                admitted,
+            )
+        };
+        debug_assert!(admitted);
+        let redirect_uri = provider
+            .redirect_uri
+            .clone()
+            .unwrap_or_else(|| format!("{owner_origin}{}", super::oidc::CALLBACK_PATH));
+        let begun = tokio::task::spawn_blocking(move || {
+            super::oidc::begin(&provider, &redirect_uri, "/", true, now())
+        })
+        .await;
+        let (url, state, pending) = match begun {
+            Ok(Ok(begun)) => begun,
+            Ok(Err(error)) => {
+                return Ended::Answered(refused(error, "OwnerAuthFailed", 502, client_closes));
+            }
+            Err(_) => {
+                return Ended::Answered(refused(
+                    "the identity-provider task did not complete",
+                    "OwnerAuthFailed",
+                    500,
+                    client_closes,
+                ));
+            }
+        };
+        let browser = pending.browser.clone();
+        let mut flights = shared
+            .owner_oidc
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let at = now();
+        flights.retain(|_, pending| pending.expires > at);
+        while flights.len() >= super::oidc::MOST_PENDING {
+            let Some(oldest) = flights
+                .iter()
+                .min_by_key(|(_, pending)| pending.expires)
+                .map(|(state, _)| state.clone())
+            else {
+                break;
+            };
+            flights.remove(&oldest);
+        }
+        flights.insert(state, pending);
+        let cookie = oidc_cookie(
+            &format!("mentis_oidc_{install}"),
+            &browser,
+            shared.owner_cookie_secure,
+        );
+        return Ended::Answered(json_with_cookie(
+            200,
+            json!({"ok": true, "redirect": url}),
+            &cookie,
+            client_closes,
+        ));
+    }
     let credential = shared.owner_auth.clone();
     let path = path.to_owned();
     let exposed = shared.owner.is_some();
     let secure = shared.owner_cookie_secure;
     let mars = shared.mars.clone();
     let enrollments = shared.owner_mfa.clone();
+    let providers = shared.owner_providers.clone();
     let answer = tokio::task::spawn_blocking(move || {
         let field = |name: &str| body.get(name).and_then(Value::as_str).unwrap_or("");
         let credential = credential
@@ -744,6 +1219,52 @@ pub async fn answer(
                 Err(error) => refused(error, "NodePairingFailed", 500, client_closes),
             }
         }
+        PROVIDERS_SAVE => {
+            if trusted {
+                return refused(
+                    "this installation trusts its local owner: there is no sign-in to change here",
+                    "OwnerAuthTrustedLocal",
+                    409,
+                    client_closes,
+                );
+            }
+            if let Err(error) = credential.prove(
+                field("passphrase"),
+                body.get("code").and_then(Value::as_str),
+            ) {
+                return refused(error.0, "OwnerAuthFailed", 401, client_closes);
+            }
+            match super::oidc::save(
+                &providers,
+                super::oidc::Save {
+                    name: field("name"),
+                    label: field("label"),
+                    issuer: field("issuer"),
+                    client_id: field("client_id"),
+                    client_secret: body.get("client_secret").and_then(Value::as_str),
+                    redirect_uri: body.get("redirect_uri").and_then(Value::as_str),
+                },
+            ) {
+                Ok(provider) => json_answer(
+                    200,
+                    json!({"ok": true, "provider": provider}),
+                    client_closes,
+                ),
+                Err(error) => refused(error, "ValueError", 400, client_closes),
+            }
+        }
+        PROVIDERS_REMOVE => match super::oidc::remove(&providers, field("name")) {
+            Ok(gone) => json_answer(200, json!({"ok": gone}), client_closes),
+            Err(error) => refused(error, "OwnerAuthFailed", 500, client_closes),
+        },
+        BINDINGS_REMOVE => match credential.unbind_external(field("provider"), field("subject")) {
+            Ok(gone) => json_answer(
+                if gone { 200 } else { 404 },
+                json!({"ok": gone}),
+                client_closes,
+            ),
+            Err(error) => refused(error.0, "OwnerAuthFailed", 500, client_closes),
+        },
         _ => unreachable!(),
     }
     })

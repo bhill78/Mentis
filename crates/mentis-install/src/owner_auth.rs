@@ -330,6 +330,17 @@ impl Credential {
     }
 
     fn issue_with_amr(&self, kind: &str, label: &str, amr: &[&str]) -> Result<String, Refused> {
+        self.issue_subject(kind, label, "local", "owner", amr)
+    }
+
+    fn issue_subject(
+        &self,
+        kind: &str,
+        label: &str,
+        provider: &str,
+        subject: &str,
+        amr: &[&str],
+    ) -> Result<String, Refused> {
         if !DEVICE_KINDS.contains(&kind) {
             return Err(Refused(format!("{kind:?} is not a device session kind")));
         }
@@ -351,7 +362,9 @@ impl Credential {
             "sha256": digest, "kind": kind, "label": label.chars().take(80).collect::<String>(),
             "device": "", "created": now, "last_used": now,
             "expires": (now + SESSION_TTL_S) as f64, "identity": "owner",
-            "provider": "local", "subject": "owner", "amr": amr
+            "provider": provider.chars().take(80).collect::<String>(),
+            "subject": subject.chars().take(255).collect::<String>(),
+            "amr": amr.iter().take(6).map(|value| value.chars().take(20).collect::<String>()).collect::<Vec<_>>()
         }));
         let first = devices.len().saturating_sub(MOST_SESSIONS);
         *rows = others.into_iter().chain(devices.drain(first..)).collect();
@@ -510,6 +523,111 @@ impl Credential {
             self.write(&document)?;
         }
         Ok(ended)
+    }
+
+    /// The implicit local binding followed by every configured external owner binding.
+    pub fn bindings(&self) -> Result<Vec<Value>, Refused> {
+        let document = self.read()?;
+        let mut rows = vec![json!({
+            "provider": "local", "subject": "owner", "identity": "owner",
+            "label": "the owner's passphrase", "implicit": true
+        })];
+        rows.extend(
+            document
+                .get("bindings")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|row| row.is_object())
+                .cloned(),
+        );
+        Ok(rows)
+    }
+
+    /// Bind one OIDC subject after the caller has obtained fresh local-human proof.
+    pub fn bind_external(&self, provider: &str, subject: &str, label: &str) -> Result<(), Refused> {
+        if !provider.starts_with("oidc:") || provider.len() <= 5 {
+            return Err(Refused(format!(
+                "{provider:?} is not a provider a subject can be bound for"
+            )));
+        }
+        let subject = subject.trim();
+        if subject.is_empty() || subject.chars().count() > 255 {
+            return Err(Refused("a subject is 1 to 255 characters".into()));
+        }
+        let mut document = self.read()?;
+        let rows = document
+            .as_object_mut()
+            .ok_or_else(|| Refused("owner credential is not an object".into()))?
+            .entry("bindings")
+            .or_insert_with(|| Value::Array(Vec::new()))
+            .as_array_mut()
+            .ok_or_else(|| Refused("owner credential bindings is not a list".into()))?;
+        rows.retain(|row| {
+            row.get("provider").and_then(Value::as_str) != Some(provider)
+                || row.get("subject").and_then(Value::as_str) != Some(subject)
+        });
+        if rows.len() >= 32 {
+            return Err(Refused("at most 32 bindings".into()));
+        }
+        rows.push(json!({
+            "provider": provider, "subject": subject, "identity": "owner",
+            "label": label.chars().take(80).collect::<String>(),
+            "created": iso(unix_seconds() as f64)
+        }));
+        self.write(&document)
+    }
+
+    /// Remove a binding and every device session it admitted.
+    pub fn unbind_external(&self, provider: &str, subject: &str) -> Result<bool, Refused> {
+        let mut document = self.read()?;
+        let Some(rows) = document.get_mut("bindings").and_then(Value::as_array_mut) else {
+            return Ok(false);
+        };
+        let before = rows.len();
+        rows.retain(|row| {
+            row.get("provider").and_then(Value::as_str) != Some(provider)
+                || row.get("subject").and_then(Value::as_str) != Some(subject)
+        });
+        if rows.len() == before {
+            return Ok(false);
+        }
+        if let Some(sessions) = document.get_mut("sessions").and_then(Value::as_array_mut) {
+            sessions.retain(|row| {
+                !is_device(row)
+                    || row.get("provider").and_then(Value::as_str) != Some(provider)
+                    || row.get("subject").and_then(Value::as_str) != Some(subject)
+            });
+        }
+        self.write(&document)?;
+        Ok(true)
+    }
+
+    /// Issue a device session only when this exact external subject is bound to the owner.
+    pub fn session_for_external(
+        &self,
+        provider: &str,
+        subject: &str,
+        amr: &[String],
+        kind: &str,
+        label: &str,
+    ) -> Result<String, Refused> {
+        let document = self.read()?;
+        let bound = document
+            .get("bindings")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .any(|row| {
+                row.get("provider").and_then(Value::as_str) == Some(provider)
+                    && row.get("subject").and_then(Value::as_str) == Some(subject)
+                    && row.get("identity").and_then(Value::as_str) == Some("owner")
+            });
+        if !bound {
+            return Err(Refused("that sign-in is not linked to this Mentis".into()));
+        }
+        let amr: Vec<&str> = amr.iter().map(String::as_str).collect();
+        self.issue_subject(kind, label, provider, subject, &amr)
     }
 
     pub fn mfa_begin(
@@ -999,6 +1117,49 @@ mod tests {
             .mfa_disable("a sufficiently long enrollment passphrase", &rotated[0])
             .unwrap();
         assert!(!credential.mfa_state()["enabled"].as_bool().unwrap());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_external_session_requires_its_binding_and_unbinding_ends_it() {
+        let dir = std::env::temp_dir().join(format!(
+            "mentis-owner-external-binding-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let credential = Credential::new(dir.join("owner.json"));
+        credential
+            .set_passphrase("a sufficiently long binding passphrase")
+            .unwrap();
+        assert!(
+            credential
+                .session_for_external(
+                    "oidc:corp",
+                    "user-42",
+                    &["oidc".into(), "mfa".into()],
+                    "cookie",
+                    "Corp",
+                )
+                .is_err()
+        );
+        credential
+            .bind_external("oidc:corp", "user-42", "owner@example.test")
+            .unwrap();
+        let token = credential
+            .session_for_external(
+                "oidc:corp",
+                "user-42",
+                &["oidc".into(), "mfa".into()],
+                "cookie",
+                "Corp",
+            )
+            .unwrap();
+        assert!(credential.admits(&token).unwrap());
+        assert_eq!(credential.bindings().unwrap().len(), 2);
+        assert!(credential.unbind_external("oidc:corp", "user-42").unwrap());
+        assert!(!credential.admits(&token).unwrap());
+        assert!(!credential.unbind_external("oidc:corp", "user-42").unwrap());
         let _ = fs::remove_dir_all(dir);
     }
 }

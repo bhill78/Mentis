@@ -69,6 +69,56 @@ async fn stand_in() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
     (address, seen)
 }
 
+async fn oidc_discovery() -> String {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let served_origin = origin.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let origin = served_origin.clone();
+            tokio::spawn(async move {
+                let mut request = Vec::new();
+                let mut chunk = [0u8; 4096];
+                while !request.windows(4).any(|part| part == b"\r\n\r\n") {
+                    let Ok(got) = stream.read(&mut chunk).await else {
+                        return;
+                    };
+                    if got == 0 {
+                        return;
+                    }
+                    request.extend_from_slice(&chunk[..got]);
+                }
+                let discovery = String::from_utf8_lossy(&request)
+                    .starts_with("GET /.well-known/openid-configuration ");
+                let body = if discovery {
+                    serde_json::json!({
+                        "issuer": origin,
+                        "authorization_endpoint": format!("{origin}/authorize"),
+                        "token_endpoint": format!("{origin}/token"),
+                        "jwks_uri": format!("{origin}/jwks"),
+                        "response_types_supported": ["code"],
+                        "subject_types_supported": ["public"],
+                        "id_token_signing_alg_values_supported": ["RS256"],
+                        "code_challenge_methods_supported": ["S256"]
+                    })
+                } else {
+                    serde_json::json!({"keys": []})
+                }
+                .to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+            });
+        }
+    });
+    origin
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -562,6 +612,85 @@ async fn device_settings_and_passphrase_change_are_rust_owned() {
     )
     .await;
     assert!(status(&new_proof).contains("200"), "{new_proof}");
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn oidc_provider_settings_are_rust_owned_and_never_return_the_secret() {
+    let (python, seen) = stand_in().await;
+    let dir = scratch("rust-owner-providers", "{}");
+    let file = dir.join("brain.owner-auth.json");
+    mentis_install::owner_auth::Credential::new(file)
+        .set_passphrase("the provider settings passphrase")
+        .unwrap();
+    let issuer = oidc_discovery().await;
+    let front = up(config(&dir, python, Some(ORIGIN))).await.unwrap();
+    let login = post(
+        front,
+        "/api/owner/login",
+        r#"{"passphrase":"the provider settings passphrase"}"#,
+        "",
+    )
+    .await;
+    let owner = cookie(&login);
+
+    let without_proof = post(
+        front,
+        "/api/owner/providers/save",
+        r#"{"name":"corp","issuer":"http://127.0.0.1:9","client_id":"mentis","client_secret":"super-private-value"}"#,
+        &format!("Cookie: {owner}\r\n"),
+    )
+    .await;
+    assert!(status(&without_proof).contains("401"), "{without_proof}");
+    let insecure = post(
+        front,
+        "/api/owner/providers/save",
+        r#"{"name":"corp","issuer":"http://example.com","client_id":"mentis","client_secret":"super-private-value","passphrase":"the provider settings passphrase"}"#,
+        &format!("Cookie: {owner}\r\n"),
+    )
+    .await;
+    assert!(status(&insecure).contains("400"), "{insecure}");
+    let saved = post(
+        front,
+        "/api/owner/providers/save",
+        &serde_json::json!({"name":"corp","label":"Corporate sign-in","issuer":issuer,
+            "client_id":"mentis","client_secret":"super-private-value",
+            "passphrase":"the provider settings passphrase"})
+        .to_string(),
+        &format!("Cookie: {owner}\r\n"),
+    )
+    .await;
+    assert!(status(&saved).contains("200"), "{saved}");
+    assert!(!saved.contains("super-private-value"), "{saved}");
+
+    let security = ask(
+        front,
+        "/api/owner/security",
+        &format!("Cookie: {owner}\r\n"),
+    )
+    .await;
+    let picture = json_body(&security);
+    assert_eq!(picture["providers"][0]["id"], "oidc:corp");
+    assert_eq!(picture["providers"][0]["has_secret"], true);
+    assert_eq!(picture["providers"][0]["bound"], serde_json::json!([]));
+    assert!(!security.contains("super-private-value"), "{security}");
+    let page = ask(front, "/owner/login", "").await;
+    assert!(page.contains("Sign in with Corporate sign-in"), "{page}");
+    let begun = ask(front, "/owner/oidc/start?provider=corp&next=/quiet2", "").await;
+    assert!(status(&begun).contains("302"), "{begun}");
+    assert!(begun.contains("code_challenge_method=S256"), "{begun}");
+    assert!(begun.contains("Set-Cookie: mentis_oidc_"), "{begun}");
+    let expired = ask(front, "/owner/oidc/callback?state=not-held", "").await;
+    assert!(status(&expired).contains("400"), "{expired}");
+
+    let removed = post(
+        front,
+        "/api/owner/providers/remove",
+        r#"{"name":"corp"}"#,
+        &format!("Cookie: {owner}\r\n"),
+    )
+    .await;
+    assert_eq!(json_body(&removed)["ok"], true);
     assert!(seen.lock().unwrap().is_empty());
 }
 
