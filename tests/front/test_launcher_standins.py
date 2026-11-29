@@ -186,13 +186,16 @@ def test_python_refusing_stops_the_order_with_its_reason(rig):
     assert not (rig.run_dir / "launch.json").exists()
 
 
-def test_a_front_refusing_starts_no_python(rig):
-    """M1: the front starts first, so a front that refuses leaves nothing to stop."""
+def test_a_front_refusing_stops_the_python_this_invocation_started(rig):
+    # The front starts first and isn't waited for before Python (door off), so its refusal is
+    # heard while both start, and the Python started beside it is stopped.
     rig.behaviour({"front": "refuse"})
     done = rig.launch(*rig.args())
     assert done.returncode == 3
     assert "front stand-in refuses, in words" in done.stderr
-    assert rig.events("python") == []
+    python = rig.events("python")[0]
+    wait_free(PRIVATE)
+    assert not alive(python["pid"])
     assert not (rig.run_dir / "launch.json").exists()
 
 

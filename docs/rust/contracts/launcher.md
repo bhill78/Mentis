@@ -14,7 +14,7 @@ What changes from the order below (`crates/mentis-server/src/mars`, `MIGRATION-P
   Python first asks for MARS; with `MENTIS_WRITE_DOOR=rust` its write door is waited for too, since
   Python's start writes through it. Then Python, with `MENTIS_MARS_RELAY` and, door on,
   `MENTIS_WRITE_DOOR_AT`; then Python is waited for (240 s) and `GET /api/server` through the front
-  (30 s). A failure of either stops both; a front that refuses starts no Python.
+  (30 s). A failure of either stops both; with the door on, a front that refuses starts no Python.
 - **MARS is started once per relay connection when none is running**, never by a timer. If it exits,
   every relay closes and Python's next call opens a new connection, which starts it once.
 - **A front stop now ends active runs:** MARS's stdin closes with the front. `deploy-front.ps1`'s
