@@ -180,6 +180,10 @@ impl Configuration {
             .then(|| self.layout.configuration.join("node.json"))
     }
 
+    pub fn owner_credential(&self) -> PathBuf {
+        self.layout.configuration.join("owner-auth.json")
+    }
+
     pub fn write(&self) -> Result<(), Refused> {
         fs::create_dir_all(&self.layout.configuration)
             .map_err(|e| refused_io("create configuration directory", e))?;
@@ -372,7 +376,8 @@ pub fn start(config: &Configuration) -> Result<ExitStatus, Refused> {
         .arg("--route-table")
         .arg(route_table)
         .args(["--mars", unavailable_mars_command()])
-        .env("MENTIS_BOOT_SECRET", boot_secret());
+        .env("MENTIS_BOOT_SECRET", boot_secret())
+        .env("MENTIS_OWNER_AUTH_FILE", config.owner_credential());
     if let Some(origin) = &config.public_origin {
         command.env("MENTIS_PUBLIC_ORIGIN", origin);
     }

@@ -33,3 +33,8 @@ contains neither of those nor Python. It runs as the unprivileged `mentis` user 
 the common launcher is kept at `/var/lib/mentis/config`. `MENTIS_MODE=central-server`,
 `MENTIS_PUBLIC_ORIGIN`, `MENTIS_HOST`, and `MENTIS_PORT` select server exposure. The development
 pytest image remains `Dockerfile.dev` and is what `compose.yaml` builds.
+
+The owner credential is `config/owner-auth.json`, never in the Brain and never in immutable
+application bytes. `mentis owner set --config ... --passphrase-env ...` creates or changes its
+scrypt passphrase, and `mentis owner token` issues a bearer device session. The environment form is
+for unattended installers and test rigs; interactive first-run setup remains the browser flow.

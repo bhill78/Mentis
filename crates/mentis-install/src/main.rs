@@ -1,8 +1,9 @@
+use mentis_install::owner_auth::Credential;
 use mentis_install::{Configuration, Layout, Mode, Refused, install, start};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "mentis install --package DIR --root DIR --mode MODE [--portable] [--config DIR] [--data DIR] [--host HOST] [--port PORT] [--public-origin URL] [--server URL]\nmentis start --config FILE\nmentis show --config FILE";
+const USAGE: &str = "mentis install --package DIR --root DIR --mode MODE [--portable] [--config DIR] [--data DIR] [--host HOST] [--port PORT] [--public-origin URL] [--server URL]\nmentis start --config FILE\nmentis show --config FILE\nmentis owner set|token --config FILE --passphrase-env NAME";
 
 fn main() -> ExitCode {
     match run(std::env::args().skip(1).collect()) {
@@ -34,8 +35,44 @@ fn run(args: Vec<String>) -> Result<u8, Refused> {
             Ok(0)
         }
         "container" => container_command(&args[1..]),
+        "owner" => owner_command(&args[1..]),
         _ => Err(Refused(format!("unknown command {command:?}"))),
     }
+}
+
+fn owner_command(args: &[String]) -> Result<u8, Refused> {
+    let Some(action) = args.first().map(String::as_str) else {
+        return Err(Refused("owner needs set or token".into()));
+    };
+    let mut config = None;
+    let mut passphrase_env = None;
+    let mut at = 1;
+    while at < args.len() {
+        let flag = args[at].as_str();
+        let value = args
+            .get(at + 1)
+            .ok_or_else(|| Refused(format!("{flag} needs a value")))?;
+        match flag {
+            "--config" => config = Some(PathBuf::from(value)),
+            "--passphrase-env" => passphrase_env = Some(value.clone()),
+            _ => return Err(Refused(format!("unknown owner option {flag:?}"))),
+        }
+        at += 2;
+    }
+    let config = Configuration::read(&required(config, "--config")?)?;
+    let variable = required(passphrase_env, "--passphrase-env")?;
+    let passphrase = std::env::var(&variable)
+        .map_err(|_| Refused(format!("environment variable {variable} is not set")))?;
+    let credential = Credential::new(config.owner_credential());
+    match action {
+        "set" => {
+            credential.set_passphrase(&passphrase)?;
+            println!("{}", credential.path().display());
+        }
+        "token" => println!("{}", credential.login(&passphrase, "bearer", "mentis CLI")?),
+        other => return Err(Refused(format!("unknown owner action {other:?}"))),
+    }
+    Ok(0)
 }
 
 fn container_command(args: &[String]) -> Result<u8, Refused> {

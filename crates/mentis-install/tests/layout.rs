@@ -128,6 +128,10 @@ fn install_never_folds_configuration_or_brain_data_into_application_bytes() {
     assert!(config.layout.data.is_dir());
     assert!(!config.layout.application.join("config").exists());
     assert!(!config.layout.application.join("data").exists());
+    assert_eq!(
+        config.owner_credential(),
+        top.join("settings/owner-auth.json")
+    );
     clean(&top);
 }
 
