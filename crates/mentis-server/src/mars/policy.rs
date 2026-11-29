@@ -36,11 +36,13 @@ const AUTHORITY: [&str; 7] = [
 #[derive(Debug)]
 pub struct NativeStartPolicy {
     root: PathBuf,
+    start: ActRecord,
     expectation: String,
     conversation: String,
     turn: String,
     authority: Vec<String>,
     managed: bool,
+    consent: Option<Py>,
 }
 
 /// Record-authoritative closure policy for a held dispatch. It is intentionally narrower than a
@@ -86,12 +88,19 @@ impl NativeStartPolicy {
         }
         Ok(NativeStartPolicy {
             root: root.as_ref().to_path_buf(),
+            start: start.clone(),
             expectation: expectation.into(),
             conversation: conversation.into(),
             turn: turn.into(),
             authority: organising,
             managed: false,
+            consent: None,
         })
+    }
+
+    pub fn with_consent(mut self, consent: Py) -> Self {
+        self.consent = Some(consent);
+        self
     }
 
     /// Compose this ordinary policy with the managed-context verifier. Only that verifier may opt
@@ -123,11 +132,12 @@ impl NativeStartPolicy {
 
         // `message_context.accepted` owns this family. Until its full frozen snapshot and audit
         // append are native, treating a routed request as ordinary would bypass its send fence.
-        if !self.managed && rec
-            .on_turn(&self.turn)
-            .map_err(policy_read)?
-            .iter()
-            .any(|act| act.is(ROUTED))
+        if !self.managed
+            && rec
+                .on_turn(&self.turn)
+                .map_err(policy_read)?
+                .iter()
+                .any(|act| act.is(ROUTED))
         {
             return Err(refused(
                 "Fluid-routed work needs the native managed-context reservation port",
@@ -181,6 +191,20 @@ impl NativeStartPolicy {
             return Err(refused(
                 "the request's authority changed before the native start",
             ));
+        }
+        if let Some(expected) = self.consent {
+            let proposed = mentis_ops::acts::Act::proposed(&self.start);
+            let mut scope = crate::artifacts::InTxn { tx: rec.tx, n: 0 };
+            let asked = mentis_ops::asked::asked_with(&mut scope, &proposed).map_err(|error| {
+                refused(format!(
+                    "native start consent could not be projected: {error}"
+                ))
+            })?;
+            if asked.get("consent") != Some(&expected) {
+                return Err(refused(
+                    "the request's consent changed before the native start",
+                ));
+            }
         }
         Ok(())
     }

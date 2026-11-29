@@ -282,6 +282,12 @@ fn production_composition_owns_the_managed_gate_permission_and_delivery_hooks() 
         )
         .unwrap();
     assert_eq!(lifecycle.run.placement.node, LOCAL);
+    assert!(lifecycle.run.meta["mars/consent"].is_object());
+    assert!(
+        lifecycle.run.meta["mars/consent"]
+            .get("runtime_rules")
+            .is_none()
+    );
     assert_eq!(lifecycle.start.record.id, "opr-native-production-managed");
     assert!(lifecycle.start.after_start.is_some());
     assert!(lifecycle.start.on_refusal.is_some());
@@ -290,7 +296,28 @@ fn production_composition_owns_the_managed_gate_permission_and_delivery_hooks() 
         "opr-native-production-reservation"
     );
     assert!(lifecycle.prompt.gate.is_none());
-    drop(lifecycle);
+    writer
+        .append_act(ActRecord {
+            id: "opr-native-production-consent-change".into(),
+            at: 1_796_300_201.0,
+            actor: text(&seeded, "owner"),
+            act: "consent-set".into(),
+            conversation: Some(text(&seeded, "conversation")),
+            turn: Some(text(&seeded, "turn")),
+            caused_by: Some(text(&seeded, "request")),
+            detail: Some(pyjson::dict([
+                ("scope", Py::str("task")),
+                ("consent", pyjson::dict([("mode", Py::str("deny"))])),
+            ])),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    let (mut prompt, receipt) = lifecycle.start.prepare(lifecycle.prompt).unwrap();
+    let error = prompt.gate.take().unwrap()().unwrap_err();
+    assert!(error.contains("consent changed"), "{error}");
+    assert!(receipt.started().is_none());
+    drop(receipt);
+    drop(prompt);
     drop(writer);
     task.join();
     std::fs::remove_dir_all(root).unwrap();

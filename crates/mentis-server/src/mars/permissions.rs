@@ -1197,6 +1197,63 @@ impl Consent {
     }
 }
 
+/// Project consent for the exact proposed start before MARS opens. The start transaction rechecks
+/// the request and live callbacks project again after commit; this snapshot only compiles the
+/// runtime's initial fail-closed rules and is never authority for the durable start.
+pub fn initial_consent(writer: &Writer, start: &ActRecord) -> Result<(Consent, Py), String> {
+    let start = mentis_ops::acts::Act::proposed(start);
+    writer
+        .run(move |tx| {
+            let mut scope = crate::artifacts::InTxn { tx, n: 0 };
+            let asked = mentis_ops::asked::asked_with(&mut scope, &start).map_err(|error| {
+                WriteError::Refused {
+                    detail: format!("initial consent could not be projected: {error}"),
+                }
+            })?;
+            let projection = asked
+                .get("consent")
+                .cloned()
+                .ok_or_else(|| WriteError::Refused {
+                    detail: "the proposed run has no consent projection".into(),
+                })?;
+            let consent = Consent::from_projection(Some(&projection))
+                .map_err(|detail| WriteError::Refused { detail })?;
+            Ok((consent, projection))
+        })
+        .map_err(|error| format!("initial durable consent is unavailable: {error}"))
+}
+
+pub fn mars_consent(consent: &Consent, workspace: &Path, runtime: &str) -> Value {
+    let here = consent_path_key(workspace);
+    let workspaces = consent
+        .workspaces
+        .iter()
+        .filter(|path| consent_path_key(Path::new(path)) != here)
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut value = json!({
+        "mode": if consent.mode == ALL { TASK } else { consent.mode.as_str() },
+        "workspaces": workspaces,
+    });
+    if runtime == "claude" {
+        value.as_object_mut().expect("built as an object").insert(
+            "runtime_rules".into(),
+            compile_runtime_rules(consent).as_json(),
+        );
+    }
+    value
+}
+
+fn consent_path_key(path: &Path) -> String {
+    let value = path.to_string_lossy().replace('\\', "/");
+    let value = value.trim_end_matches('/');
+    if cfg!(windows) {
+        value.to_lowercase()
+    } else {
+        value.to_owned()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuntimeRules {
     pub allow: Vec<String>,
@@ -2017,6 +2074,25 @@ mod tests {
         assert!(all.allow.contains(&"Bash".into()));
         assert!(all.deny.is_empty());
         assert!(all.refuse.is_empty());
+    }
+
+    #[test]
+    fn mars_consent_is_native_owned_and_only_compiled_for_the_proven_runtime() {
+        let mut consent = Consent::ask();
+        consent.mode = ALL.into();
+        consent.workspaces = vec!["C:\\Work\\Repo".into(), "C:\\other".into()];
+        let compiled = mars_consent(&consent, Path::new("C:\\Work\\Repo"), "claude");
+        assert_eq!(compiled["mode"], TASK);
+        assert_eq!(compiled["workspaces"], json!(["C:\\other"]));
+        assert!(
+            compiled["runtime_rules"]["allow"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool == "Bash")
+        );
+        let callback_only = mars_consent(&consent, Path::new("C:\\Work\\Repo"), "codex");
+        assert!(callback_only.get("runtime_rules").is_none());
     }
 
     #[test]

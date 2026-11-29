@@ -20,7 +20,7 @@ use crate::front::native_grants::{self, NativeGrants};
 use super::durable::DurableStart;
 use super::managed;
 use super::mode;
-use super::permissions::{LivePolicy, RunIdentity};
+use super::permissions::{self, LivePolicy, RunIdentity};
 use super::policy::NativeStartPolicy;
 use super::runs::Runs;
 use super::selection;
@@ -141,7 +141,7 @@ impl PreparedDispatch {
     /// Bind the already-decided pre-open facts to the one durable lifecycle. This consumes the
     /// dispatch so its grant, placement, admission hooks and RunSpec cannot be split across runs.
     pub fn lifecycle(
-        self,
+        mut self,
         writer: Writer,
         runs: Arc<Runs>,
         root: impl AsRef<std::path::Path>,
@@ -150,7 +150,17 @@ impl PreparedDispatch {
     ) -> Result<PreparedLifecycle, String> {
         let root = root.as_ref().to_path_buf();
         let permission = self.permissions(writer.clone(), &root, permission_wait)?;
-        let policy = NativeStartPolicy::from_start(&root, &self.start)?;
+        let (consent, consent_projection) = permissions::initial_consent(&writer, &self.start)?;
+        self.run.meta.insert(
+            "mars/consent".into(),
+            permissions::mars_consent(
+                &consent,
+                std::path::Path::new(&self.workspace),
+                &self.placement.runtime,
+            ),
+        );
+        let policy =
+            NativeStartPolicy::from_start(&root, &self.start)?.with_consent(consent_projection);
         let active = active_from(&self.start)?;
 
         let (check, after_start, on_refusal, reservation, on_delivery) =
@@ -233,8 +243,13 @@ pub fn compose(
     grants: &NativeGrants,
     mut request: Request,
 ) -> Result<PreparedDispatch, String> {
-    if request.meta.contains_key("mars/options") || request.meta.contains_key("mars/mcp") {
-        return Err("native production composition owns mars/options and mars/mcp".into());
+    if request.meta.contains_key("mars/options")
+        || request.meta.contains_key("mars/mcp")
+        || request.meta.contains_key("mars/consent")
+    {
+        return Err(
+            "native production composition owns mars/options, mars/mcp and mars/consent".into(),
+        );
     }
     let selected = selection::select(offers, &request.selection)?;
     let offer = offers
