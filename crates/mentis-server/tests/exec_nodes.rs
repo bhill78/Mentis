@@ -118,6 +118,7 @@ async fn up(name: &str, links: bool) -> Up {
         drain_limit: Duration::from_secs(2),
         mars: fake("mars_acp_agent.py"),
         lanes: None,
+        public_origin: None,
     };
     let running: Running = match front::start_with(config, Arc::new(NoRecord)).await {
         Ok(running) => running,
