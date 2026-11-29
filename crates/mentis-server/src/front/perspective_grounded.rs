@@ -235,7 +235,10 @@ pub fn prepare(
         .ok_or_else(|| refusal("wrong-question", "the question belongs to a different Perspective", Json::Null))?;
     let originals = perspective_evidence::originals(&captured,
         body.get("selections").unwrap_or(&Json::Null))?;
-    let declared = perspective_evidence::references(body.get("declared_context"), "declared_context")?;
+    let declared = match body.get("declared_context") {
+        Some(value) => perspective_evidence::references(Some(value), "declared_context")?,
+        None => Vec::new(),
+    };
     for reference in &declared { closure.add(tx, reference, None, None)?; }
     let continuation = body.get("continuation").and_then(Json::as_bool).unwrap_or(false);
 
