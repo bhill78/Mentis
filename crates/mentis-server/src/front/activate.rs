@@ -78,7 +78,7 @@ const AUTHOR_SUPERSEDED: &str = "SELECT 1 FROM entry INDEXED BY idx_entry_link_f
     WHERE link_from = ?1 AND link_relation = 'supersedes' LIMIT 1";
 /// `anchors.prior_outcome`'s ordinary scope: this actor's acts through `idx_operational_actor`.
 /// A matching key stays Python's until the native commit owns replay and collision wording too.
-const PRIOR_KEY: &str = "SELECT detail FROM operational INDEXED BY idx_operational_actor \
+const PRIOR_KEY: &str = "SELECT id, detail FROM operational INDEXED BY idx_operational_actor \
     WHERE actor = ?1 AND act = 'operation-keyed' ORDER BY seq";
 
 /// How a request this door took ended.
@@ -365,17 +365,29 @@ fn text_col(row: &dyn mentis_record::Row, at: usize) -> Option<String> {
     }
 }
 
-/// The deliberately narrow first native preflight slice. It accepts the ordinary one-time
-/// Conversation-source definition the UI writes, including the optional activation fields whose
-/// meaning M1 already implements. Anything outside this fully checked shape goes through Python's
-/// preflight unchanged; accepting less is safe, accepting a definition Rust has not checked is not.
+/// The deliberately bounded native preflight slice. It accepts every executable shape in the M1
+/// activation conformance record, including a scheduled collection activated by hand, an already
+/// named Magnet Conversation, and unavailable web sources beside a readable Conversation. Anything
+/// outside this fully checked shape goes through Python's preflight unchanged; accepting less is
+/// safe, accepting a definition Rust has not checked is not.
 fn native_definition(asked: &str, raw: &str) -> Option<(Py, Py, Py, MagnetDefinition)> {
     let value: Json = serde_json::from_str(raw).ok()?;
     let object = value.as_object()?;
     const TOP: &[&str] = &[
-        "id", "sources", "selection", "collection", "synthesis", "notifications",
-        "presentation", "activation", "processing", "schema_version", "ai", "outputs",
+        "id",
+        "sources",
+        "selection",
+        "collection",
+        "synthesis",
+        "notifications",
+        "presentation",
+        "activation",
+        "processing",
+        "schema_version",
+        "ai",
+        "outputs",
         "destinations",
+        "conversation",
     ];
     if object.keys().any(|key| !TOP.contains(&key.as_str()))
         || object.get("id")?.as_str()? != asked
@@ -386,18 +398,47 @@ fn native_definition(asked: &str, raw: &str) -> Option<(Py, Py, Py, MagnetDefini
         return None;
     }
     let sources = object.get("sources")?.as_array()?;
-    if sources.is_empty()
-        || sources.iter().any(|source| {
-            source.as_object().is_none_or(|source| {
-                source.len() != 2
-                    || source.get("kind").and_then(Json::as_str) != Some("conversation")
-                    || source
-                        .get("conversation")
-                        .and_then(Json::as_str)
-                        .is_none_or(str::is_empty)
+    let conversation_source = |source: &serde_json::Map<String, Json>| {
+        source.len() == 2
+            && source.get("kind").and_then(Json::as_str) == Some("conversation")
+            && source
+                .get("conversation")
+                .and_then(Json::as_str)
+                .is_some_and(|id| id.starts_with("ent-") && id.len() <= 64)
+    };
+    let web_source = |source: &serde_json::Map<String, Json>| {
+        source.get("kind").and_then(Json::as_str) == Some("web")
+            && source
+                .keys()
+                .all(|key| matches!(key.as_str(), "kind" | "url" | "domain"))
+            && source.get("url").is_some_and(|url| {
+                url.as_str().is_some_and(|url| {
+                    url.len() <= 2_000
+                        && (url.starts_with("http://") || url.starts_with("https://"))
+                })
             })
+            && source
+                .get("domain")
+                .is_none_or(|domain| domain.as_str().is_some_and(|domain| domain.len() <= 253))
+    };
+    if sources.is_empty()
+        || !sources
+            .iter()
+            .any(|source| source.as_object().is_some_and(conversation_source))
+        || sources.iter().any(|source| {
+            source
+                .as_object()
+                .is_none_or(|source| !conversation_source(source) && !web_source(source))
         })
     {
+        return None;
+    }
+    if object.get("conversation").is_some_and(|conversation| {
+        !conversation.is_null()
+            && conversation
+                .as_str()
+                .is_none_or(|id| !id.starts_with("ent-") || id.len() > 64)
+    }) {
         return None;
     }
     let selection = object.get("selection")?.as_object()?;
@@ -411,11 +452,31 @@ fn native_definition(asked: &str, raw: &str) -> Option<(Py, Py, Py, MagnetDefini
         return None;
     }
     let exactly = |name: &str, field: &str, word: &str| {
-        object.get(name).and_then(Json::as_object).is_some_and(|value| {
-            value.len() == 1 && value.get(field).and_then(Json::as_str) == Some(word)
-        })
+        object
+            .get(name)
+            .and_then(Json::as_object)
+            .is_some_and(|value| {
+                value.len() == 1 && value.get(field).and_then(Json::as_str) == Some(word)
+            })
     };
-    if !exactly("collection", "mode", "one-time")
+    let collection = object.get("collection")?.as_object()?;
+    let collection_ok = match collection.get("mode").and_then(Json::as_str) {
+        Some("one-time") => collection.len() == 1,
+        Some("scheduled") => {
+            collection.len() == 2
+                && collection
+                    .get("schedule")
+                    .and_then(Json::as_str)
+                    .is_some_and(|schedule| {
+                        !schedule.is_empty()
+                            && schedule.len() <= 120
+                            && (schedule.starts_with('P')
+                                || schedule.split_whitespace().count() == 5)
+                    })
+        }
+        _ => false,
+    };
+    if !collection_ok
         || !exactly("synthesis", "mode", "manual")
         || !exactly("presentation", "renderer", "disc")
         || !exactly("activation", "mode", "manual")
@@ -462,9 +523,9 @@ fn native_definition(asked: &str, raw: &str) -> Option<(Py, Py, Py, MagnetDefini
         return None;
     }
     if object.get("outputs").is_some_and(|outputs| {
-        outputs.as_array().is_none_or(|outputs| {
-            outputs.as_slice() != [Json::String("records".into())]
-        })
+        outputs
+            .as_array()
+            .is_none_or(|outputs| outputs.as_slice() != [Json::String("records".into())])
     }) {
         return None;
     }
@@ -496,15 +557,59 @@ fn native_definition(asked: &str, raw: &str) -> Option<(Py, Py, Py, MagnetDefini
     Some((checked, name, options, magnet))
 }
 
+fn native_prior(
+    asked: &str,
+    op: &str,
+    first: &str,
+    detail: &str,
+    position: mentis_record::Position,
+) -> Option<Said> {
+    let detail = pyjson::loads(detail)?;
+    let digest = detail.get("digest")?.as_str()?;
+    let request = dict([
+        ("magnet", Py::str(asked)),
+        ("route", Py::str(IDENTITY_ROUTE)),
+    ]);
+    let expected = sha256_hex(request.dumps().as_bytes());
+    if digest != expected {
+        return Some((
+            422,
+            dict([
+                (
+                    "error",
+                    Py::str(
+                        "this operation key was already used for a different request; nothing \
+                         was written. A new occurrence uses a new key",
+                    ),
+                ),
+                ("op", Py::str(op)),
+                ("first", Py::str(first)),
+                ("refused", Py::Bool(true)),
+            ]),
+        ));
+    }
+    let mut result = detail.get("result")?.clone();
+    result.set("replayed", Py::Bool(true));
+    result.set("cursor", mentis_ops::window::reads::change_cursor(position));
+    is_result(&result).then_some((200, result))
+}
+
 /// A fresh, ordinary manual activation that Rust can prove is ready. Replays, collisions, malformed
 /// requests and definitions outside [`native_definition`] deliberately return `None` and keep the
 /// existing private preflight as their oracle. Every record read is index-led and one bounded scope.
-fn native_ready(context: &crate::handlers::Context, asked: &str, body: &[u8]) -> Option<Ready> {
+fn native_ready(
+    context: &crate::handlers::Context,
+    asked: &str,
+    body: &[u8],
+) -> Option<Result<Ready, Said>> {
     let body = pyjson::loads(std::str::from_utf8(body).ok()?)?;
     let Py::Dict(fields) = &body else {
         return None;
     };
-    if fields.iter().any(|(name, _)| name != "author" && name != "op") {
+    if fields
+        .iter()
+        .any(|(name, _)| name != "author" && name != "op")
+    {
         return None;
     }
     let author = body.get("author")?.as_str()?.trim().to_owned();
@@ -534,20 +639,29 @@ fn native_ready(context: &crate::handlers::Context, asked: &str, body: &[u8]) ->
     if superseded {
         return None;
     }
-    let mut prior = false;
+    let mut prior = None;
     scope
         .query(PRIOR_KEY, &[Param::Text(&author)], &mut |row| {
-            let same = text_col(row, 0)
+            let detail = text_col(row, 1);
+            let same = detail
+                .as_deref()
                 .and_then(|detail| pyjson::loads(&detail))
                 .and_then(|detail| detail.get("op").and_then(Py::as_str).map(str::to_owned))
                 .as_deref()
                 == Some(op.as_str());
-            prior |= same;
+            if same {
+                prior = text_col(row, 0).zip(detail);
+            }
             Ok(if same { Flow::Stop } else { Flow::Continue })
         })
         .ok()?;
-    if prior {
-        return None;
+    // This prefix is shared with the Magnet-Conversation route. Python deliberately ignores that
+    // route's different request digest; keep the whole special case there until Rust owns both.
+    if let Some((first, detail)) = prior {
+        if op.starts_with("magnet-conversation:") {
+            return None;
+        }
+        return native_prior(asked, &op, &first, &detail, scope.position()).map(Err);
     }
     let path = context
         .window
@@ -561,7 +675,7 @@ fn native_ready(context: &crate::handlers::Context, asked: &str, body: &[u8]) ->
     }
     let raw = std::fs::read_to_string(path).ok()?;
     let (value, name, options, magnet) = native_definition(asked, &raw)?;
-    Some(Ready {
+    Some(Ok(Ready {
         author,
         op,
         sha256: sha256_hex(raw.as_bytes()),
@@ -570,7 +684,7 @@ fn native_ready(context: &crate::handlers::Context, asked: &str, body: &[u8]) ->
         name,
         options,
         magnet,
-    })
+    }))
 }
 
 fn int_is(value: Option<&Py>, want: &str) -> bool {
@@ -1122,12 +1236,13 @@ pub(super) async fn activate(
             .await
             .ok()
             .flatten()
-            .map(Arc::new)
+            .map(|ready| ready.map(Arc::new))
     } else {
         None
     };
     let ready = match ready {
-        Some(ready) => ready,
+        Some(Ok(ready)) => ready,
+        Some(Err(said)) => return answered(said),
         None => {
             let exchange = preflight(upstream, secret, magnet, &public_body, &credentials).await;
             match preflight_decides(magnet, &exchange) {
@@ -1224,25 +1339,87 @@ mod tests {
         let fixture: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         let magnet = fixture["magnet"].as_str().unwrap();
-        let native = [
-            "plain",
-            "no-schema-version",
-            "operation-named",
-            "options-empty",
-            "options-m1-page",
-            "ai-none",
-            "outputs-records",
-            "destination-own",
-        ];
         for row in fixture["executable"].as_array().unwrap() {
             let id = row["id"].as_str().unwrap();
             let raw = row["definition"].to_string();
             let got = native_definition(magnet, &raw);
-            assert_eq!(got.is_some(), native.contains(&id), "{id}");
+            assert_eq!(got.is_some(), row["answer"] == "ready", "{id}");
             if let Some((checked, _, _, _)) = got {
                 assert!(checked.get("schema_version").is_none(), "{id}");
             }
         }
+    }
+
+    #[test]
+    fn native_prior_answers_the_frozen_replay_or_the_exact_collision() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/magnet-conformance/activation/results.json");
+        let fixture = pyjson::loads(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let magnet = fixture
+            .get("identity")
+            .unwrap()
+            .get("magnet")
+            .unwrap()
+            .as_str()
+            .unwrap();
+        let digest = fixture.get("identity_digest").unwrap().as_str().unwrap();
+        let stored = fixture
+            .get("complete")
+            .unwrap()
+            .get("stored")
+            .unwrap()
+            .clone();
+        let detail = dict([
+            ("op", Py::str("activate-0001")),
+            ("digest", Py::str(digest)),
+            ("result", stored.clone()),
+        ])
+        .dumps();
+        let replay = native_prior(
+            magnet,
+            "activate-0001",
+            "ent-keyed",
+            &detail,
+            Position {
+                entry: 1,
+                operational: 2,
+                delivery: 9,
+            },
+        )
+        .unwrap();
+        assert_eq!(replay.0, 200);
+        assert_eq!(
+            replay.1.dumps(),
+            fixture
+                .get("complete")
+                .unwrap()
+                .get("replay")
+                .unwrap()
+                .get("bytes")
+                .unwrap()
+                .as_str()
+                .unwrap()
+        );
+
+        let collision_detail = dict([
+            ("op", Py::str("activate-0001")),
+            ("digest", Py::str("another-request")),
+            ("result", stored),
+        ])
+        .dumps();
+        let collision = native_prior(
+            magnet,
+            "activate-0001",
+            "ent-first",
+            &collision_detail,
+            Position::default(),
+        )
+        .unwrap();
+        assert_eq!(collision.0, 422);
+        assert_eq!(
+            collision.1.dumps(),
+            "{\"error\": \"this operation key was already used for a different request; nothing was written. A new occurrence uses a new key\", \"op\": \"activate-0001\", \"first\": \"ent-first\", \"refused\": true}"
+        );
     }
 
     struct NativeRow(Vec<String>);
@@ -1302,20 +1479,26 @@ mod tests {
 
     #[test]
     fn fresh_native_preflight_reads_three_scoped_statements_and_the_exact_definition() {
-        let root = std::env::temp_dir().join(format!(
-            "mentis-native-preflight-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("mentis-native-preflight-{}", std::process::id()));
         let folder = root.join("presentation").join("magnets");
         std::fs::create_dir_all(&folder).unwrap();
-        let fixture: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(
-            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../tests/fixtures/magnet-conformance/activation/definitions.json"),
-        ).unwrap()).unwrap();
+        let fixture: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(
+                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../tests/fixtures/magnet-conformance/activation/definitions.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
         let magnet = fixture["magnet"].as_str().unwrap();
         let raw = fixture["executable"]
-            .as_array().unwrap()
-            .iter().find(|row| row["id"] == "plain").unwrap()["definition"].to_string();
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == "plain")
+            .unwrap()["definition"]
+            .to_string();
         std::fs::write(folder.join(format!("{magnet}.json")), &raw).unwrap();
         let record: Arc<dyn RecordReader> = Arc::new(NativeRecord);
         let context = crate::handlers::Context {
@@ -1334,7 +1517,9 @@ mod tests {
             &context,
             magnet,
             br#"{"author":" ent-author ","op":"activate-native"}"#,
-        ).unwrap();
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(ready.author, "ent-author");
         assert_eq!(ready.op, "activate-native");
         assert_eq!(ready.raw, raw);
