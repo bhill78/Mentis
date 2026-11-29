@@ -169,7 +169,9 @@ async fn launch_selected_native_dispatch_completes_through_local_mars() {
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
-    assert_eq!(answer, "native stand-in answer");
+    assert!(answer.starts_with("native stand-in answer\n\n```outcome"));
+    assert_eq!(act_count(reader.as_ref(), "outcome-claimed"), 1);
+    assert_eq!(act_count(reader.as_ref(), "expectation-met"), 1);
 
     let refused = post(
         address,

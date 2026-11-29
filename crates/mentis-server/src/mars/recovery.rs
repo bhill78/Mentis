@@ -862,13 +862,21 @@ fn follow_ups_unseen(
     parent: &crate::artifacts::Act,
     execution: &str,
 ) -> Result<bool, Stop> {
+    Ok(!unseen_follow_ups(rec, parent, execution)?.is_empty())
+}
+
+pub(crate) fn unseen_follow_ups(
+    rec: &mut Rec<'_, '_>,
+    parent: &crate::artifacts::Act,
+    execution: &str,
+) -> Result<Vec<String>, Stop> {
     let attached: Vec<_> = rec
         .children(&parent.id)?
         .into_iter()
         .filter(|act| act.is("follow-up-attached"))
         .collect();
     if attached.is_empty() {
-        return Ok(false);
+        return Ok(Vec::new());
     }
     let own = own_acts(rec, &parent.id)?;
     let began = own
@@ -877,7 +885,7 @@ fn follow_ups_unseen(
         .map(|act| act.seq)
         .max();
     let Some(began) = began else {
-        return Ok(false);
+        return Ok(Vec::new());
     };
     let mut given = Vec::new();
     for mark in own
@@ -903,7 +911,11 @@ fn follow_ups_unseen(
             }
         }
     }
-    Ok(attached.iter().any(|act| !given.contains(&act.id)))
+    Ok(attached
+        .iter()
+        .filter(|act| !given.contains(&act.id))
+        .map(|act| act.id.clone())
+        .collect())
 }
 
 fn policy_read(stop: Stop) -> WriteError {

@@ -7,7 +7,8 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use mentis_record::Flow;
-use mentis_record::write::{ActRecord, Writer};
+use mentis_record::pyjson::{self, Py};
+use mentis_record::write::{ActRecord, Appended, Writer};
 
 use super::coordinator::EndBuilder;
 use super::evidence::{Boundary, EndIdentity};
@@ -55,7 +56,15 @@ pub fn end_builder(
             );
         }
         let text = collected_text(outcome);
-        if text.trim().is_empty() {
+        let inspected = super::outcome::inspect(&text);
+        let mut reply_text = inspected.text.clone();
+        if let Some(claim) = inspected.claim.as_ref() {
+            if !reply_text.trim().is_empty() {
+                reply_text.push_str("\n\n");
+            }
+            reply_text.push_str(&claim.rendered(&start.actor));
+        }
+        if reply_text.trim().is_empty() {
             return identity.failed(boundary, outcome, continuity.as_ref());
         }
         let reply = NativeReply {
@@ -68,18 +77,408 @@ pub fn end_builder(
                 said: fresh("opr"),
             },
             at: boundary.at,
-            text,
+            text: reply_text,
             written_by: wrote_it(&start, outcome),
         }
         .commit()?;
-        identity.returned(
+        let mut returned = identity.returned(
             boundary,
             reply.turn,
             "dispatch-completion",
             outcome,
             continuity.as_ref(),
-        )
+        )?;
+        if let Some(unclaimed) = inspected.unclaimed {
+            returned
+                .detail
+                .as_mut()
+                .expect("returned evidence has detail")
+                .set(
+                    "outcome_unclaimed",
+                    pyjson::dict([
+                        ("kind", Py::str(unclaimed.kind)),
+                        ("why", Py::str(unclaimed.why)),
+                    ]),
+                );
+        }
+        Ok(returned)
     }))
+}
+
+/// Commit the fallback answer's claim and immediate reconciliation after the exact run end. The
+/// claim is never inferred from the end: only the checked terminal outcome block creates it.
+pub fn claim_after_end(
+    writer: &Writer,
+    start: &ActRecord,
+    end: &Appended,
+) -> Result<Option<Appended>, String> {
+    let run = start.id.clone();
+    let end_id = end.id.clone();
+    let actor = start.actor.clone();
+    let conversation = start.conversation.clone().unwrap_or_default();
+    let execution = start.execution.clone().unwrap_or_default();
+    let runtime = start.runtime.clone().unwrap_or_default();
+    let expectation = start.caused_by.clone().unwrap_or_default();
+    writer
+        .run(move |tx| {
+            let mut raw = None;
+            tx.query(
+                "SELECT detail FROM operational WHERE id = ?1 AND act = 'result-returned' \
+                 AND caused_by = ?2 AND execution = ?3 LIMIT 1",
+                &[
+                    mentis_record::Param::Text(&end_id),
+                    mentis_record::Param::Text(&run),
+                    mentis_record::Param::Text(&execution),
+                ],
+                &mut |row| {
+                    let detail = row.value(0)?.text().and_then(mentis_record::pyjson::loads);
+                    if detail
+                        .as_ref()
+                        .and_then(|detail| detail.get("response_owner"))
+                        .and_then(Py::as_str)
+                        == Some("dispatch-completion")
+                    {
+                        raw = detail
+                            .as_ref()
+                            .and_then(|detail| detail.get("collected_text"))
+                            .and_then(Py::as_str)
+                            .map(str::to_owned);
+                    }
+                    Ok(Flow::Stop)
+                },
+            )?;
+            let Some(claim) = raw
+                .as_deref()
+                .and_then(|text| super::outcome::inspect(text).claim)
+            else {
+                return Ok(None);
+            };
+            let root = std::path::Path::new("");
+            let mut rec = crate::artifacts::Rec::new(tx, root);
+            let Some(exp) = rec.expectation(Some(&expectation)).map_err(write_stop)? else {
+                return Err(mentis_record::write::WriteError::Refused {
+                    detail: "the native claim's request is absent".into(),
+                });
+            };
+            let Some(end) = rec.act(Some(&end_id)).map_err(write_stop)? else {
+                return Err(mentis_record::write::WriteError::Refused {
+                    detail: "the native claim's run end is absent".into(),
+                });
+            };
+            if crate::outcomes::own_acts(&mut rec, &expectation)
+                .map_err(write_stop)?
+                .iter()
+                .any(|act| {
+                    act.is("outcome-claimed")
+                        && act.execution.as_deref() == Some(&execution)
+                        && act
+                            .detail_get("reply_turn")
+                            .ok()
+                            .flatten()
+                            .and_then(Py::as_str)
+                            == end.turn.as_deref()
+                })
+            {
+                return Ok(None);
+            }
+            let turn = end.turn.clone().unwrap_or_default();
+            let now = now();
+            let mut detail = claim.detail();
+            let mut new_id = fresh;
+            if let Some(approval) = claim.approval.as_ref() {
+                match crate::decisions::bind_outcome_approval(
+                    &mut rec,
+                    approval,
+                    &expectation,
+                    &actor,
+                    &execution,
+                    &runtime,
+                    &conversation,
+                    &turn,
+                    now,
+                    &mut new_id,
+                ) {
+                    Ok(bound) => {
+                        detail.set("approval", bound.get("form").cloned().unwrap_or(Py::None));
+                        detail.set(
+                            "approval_questions",
+                            bound
+                                .get("questions")
+                                .cloned()
+                                .unwrap_or(Py::List(Vec::new())),
+                        );
+                        if let Some(digest) = bound.get("digest") {
+                            detail.set("approval_digest", digest.clone());
+                        }
+                    }
+                    Err(crate::artifacts::Stop::Forward(why)) => detail.set(
+                        "outcome_unclaimed",
+                        pyjson::dict([
+                            ("kind", Py::str("bad-approval")),
+                            ("why", Py::str(why)),
+                        ]),
+                    ),
+                    Err(crate::artifacts::Stop::Write(error)) => return Err(error),
+                }
+                rec.forget();
+            }
+            if claim.result == "partly" {
+                let continuation = continuation(&mut rec, &exp, claim.owner_wait.as_deref())
+                    .map_err(write_stop)?;
+                let recorded = continuation.get("recorded").is_some_and(Py::truthy);
+                detail.set("continuation", continuation);
+                detail.set("no_continuation", Py::Bool(!recorded));
+            }
+            detail.set("claimed_by", Py::str(&execution));
+            detail.set("runtime", Py::str(&runtime));
+            detail.set("participant", Py::str(&actor));
+            detail.set("via", Py::str("reply"));
+            detail.set("reply_turn", Py::str(&turn));
+            let claim_id = fresh("opr");
+            let appended = rec.tx.append_act(&ActRecord {
+                id: claim_id.clone(),
+                at: now,
+                actor: actor.clone(),
+                act: "outcome-claimed".into(),
+                conversation: Some(conversation.clone()),
+                turn: Some(turn.clone()),
+                execution: Some(execution.clone()),
+                runtime: Some(runtime.clone()),
+                caused_by: Some(expectation.clone()),
+                about: Some(Py::List(vec![Py::str(&expectation)])),
+                because: Some(if claim.summary.is_empty() {
+                    format!("claimed {}", claim.result)
+                } else {
+                    claim.summary.chars().take(400).collect()
+                }),
+                detail: Some(detail),
+            })?;
+            rec.forget();
+            if claim.result == "met" {
+                let already_met = crate::outcomes::own_acts(&mut rec, &expectation)
+                    .map_err(write_stop)?
+                    .iter()
+                    .any(|act| act.is("expectation-met"));
+                let claim_act = rec
+                    .act(Some(&claim_id))
+                    .map_err(write_stop)?
+                    .expect("the claim was just appended");
+                let (reasons, notes) =
+                    crate::outcomes::native_reasons(&mut rec, &exp, &claim_act, &end)
+                        .map_err(write_stop)?;
+                if reasons.is_empty() && !already_met {
+                    rec.tx.append_act(&ActRecord {
+                        id: fresh("opr"),
+                        at: now,
+                        actor,
+                        act: "expectation-met".into(),
+                        conversation: Some(conversation),
+                        turn: Some(turn.clone()),
+                        execution: Some(execution.clone()),
+                        runtime: Some(runtime),
+                        caused_by: Some(expectation),
+                        about: Some(Py::List(vec![Py::str(&turn)])),
+                        because: Some(if claim.summary.is_empty() {
+                            "claimed met and reconciled".into()
+                        } else {
+                            claim.summary.chars().take(400).collect()
+                        }),
+                        detail: Some(pyjson::dict([
+                            ("claimed_by", Py::str(&execution)),
+                            ("reconciled_from", Py::str(&claim_id)),
+                            ("reconciled_by", Py::str("mentis")),
+                            ("via", Py::str("reply")),
+                            ("notes", Py::List(notes.iter().map(Py::str).collect())),
+                        ])),
+                    })?;
+                } else {
+                    rec.tx.append_act(&ActRecord {
+                        id: fresh("opr"),
+                        at: now,
+                        actor: "mentis".into(),
+                        act: crate::outcomes::PENDING.into(),
+                        conversation: Some(conversation),
+                        turn: Some(turn),
+                        caused_by: Some(expectation.clone()),
+                        about: Some(Py::List(vec![Py::str(expectation), Py::str(&claim_id)])),
+                        because: Some(format!("claimed met; pending: {}", reasons[0])),
+                        detail: Some(pyjson::dict([
+                            ("claim", Py::str(claim_id)),
+                            ("reasons", Py::List(reasons.iter().map(Py::str).collect())),
+                            ("notes", Py::List(notes.iter().map(Py::str).collect())),
+                        ])),
+                        ..ActRecord::default()
+                    })?;
+                }
+            }
+            Ok(Some(appended))
+        })
+        .map_err(|error| format!("the native outcome claim was not committed: {error}"))
+}
+
+fn write_stop(stop: crate::artifacts::Stop) -> mentis_record::write::WriteError {
+    match stop {
+        crate::artifacts::Stop::Write(error) => error,
+        crate::artifacts::Stop::Forward(detail) => mentis_record::write::WriteError::Refused {
+            detail: format!("native completion could not read {detail}"),
+        },
+    }
+}
+
+fn continuation(
+    rec: &mut crate::artifacts::Rec<'_, '_>,
+    exp: &crate::artifacts::Act,
+    owner_wait: Option<&str>,
+) -> crate::artifacts::R<Py> {
+    let mut sources = Vec::new();
+    let own = crate::outcomes::own_acts(rec, &exp.id)?;
+    let resumed_at = own
+        .iter()
+        .filter(|act| act.is("work-resumed"))
+        .map(|act| act.seq)
+        .max()
+        .unwrap_or(-1);
+    let mut handed_reports = Vec::new();
+    for resumed in own.iter().filter(|act| act.is("work-resumed")) {
+        if let Some(Py::List(reports)) = resumed.detail_get("detached_reports")? {
+            for report in reports {
+                if let Some(id) = report
+                    .get("report")
+                    .and_then(|report| report.get("id"))
+                    .and_then(Py::as_str)
+                {
+                    handed_reports.push(id.to_owned());
+                }
+            }
+        }
+    }
+    for child in rec.children(&exp.id)? {
+        if child.is("expectation-recorded") {
+            let kind = child.detail_get("expects")?.and_then(Py::as_str);
+            if matches!(kind, Some("decision" | "input")) && !completion_answered(rec, &child.id)? {
+                sources.push(pyjson::dict([
+                    ("kind", Py::str(kind.unwrap())),
+                    ("ref", Py::str(&child.id)),
+                ]));
+            } else if child.detail_get("returns_to")?.is_some_and(Py::truthy) {
+                let (state, ended_at) = completion_child_state(rec, &child.id)?;
+                if matches!(state.as_str(), "running" | "not-ended")
+                    || (state == "returned"
+                        && child
+                            .detail_get("resume_on_return")?
+                            .is_some_and(Py::truthy)
+                        && ended_at > resumed_at)
+                {
+                    sources.push(pyjson::dict([
+                        ("kind", Py::str("child")),
+                        ("ref", Py::str(&child.id)),
+                    ]));
+                }
+            }
+        } else if child.is("work-awaited")
+            && let Some(work) = child.about_first()?.and_then(Py::as_str)
+            && matches!(
+                completion_child_state(rec, work)?.0.as_str(),
+                "running" | "not-ended"
+            )
+        {
+            sources.push(pyjson::dict([
+                ("kind", Py::str("work")),
+                ("ref", Py::str(work)),
+            ]));
+        } else if child.is("detached-armed") {
+            let operation = child
+                .detail_get("operation")?
+                .and_then(Py::as_str)
+                .unwrap_or(&child.id);
+            let report = own
+                .iter()
+                .rev()
+                .find(|act| {
+                    act.is("detached-reported")
+                        && act
+                            .detail_get("operation")
+                            .ok()
+                            .flatten()
+                            .and_then(Py::as_str)
+                            == Some(operation)
+                })
+                .map(|act| act.id.clone());
+            if report
+                .as_ref()
+                .is_none_or(|report| !handed_reports.contains(report))
+            {
+                sources.push(pyjson::dict([
+                    ("kind", Py::str("detached")),
+                    ("ref", Py::str(operation)),
+                ]));
+            }
+        }
+    }
+    if let Some(action) = owner_wait.filter(|action| !action.is_empty()) {
+        sources.push(pyjson::dict([
+            ("kind", Py::str("owner-wait")),
+            ("action", Py::str(action)),
+            ("automatic", Py::Bool(false)),
+        ]));
+    }
+    Ok(pyjson::dict([
+        ("recorded", Py::Bool(!sources.is_empty())),
+        ("sources", Py::List(sources)),
+    ]))
+}
+
+fn completion_answered(
+    rec: &mut crate::artifacts::Rec<'_, '_>,
+    expectation: &str,
+) -> crate::artifacts::R<bool> {
+    Ok(crate::outcomes::own_acts(rec, expectation)?
+        .iter()
+        .any(|act| {
+            matches!(
+                act.act.as_str(),
+                "decision-answered"
+                    | "input-provided"
+                    | "expectation-met"
+                    | "expectation-withdrawn"
+            )
+        }))
+}
+
+fn completion_child_state(
+    rec: &mut crate::artifacts::Rec<'_, '_>,
+    expectation: &str,
+) -> crate::artifacts::R<(String, i64)> {
+    let own = crate::outcomes::own_acts(rec, expectation)?;
+    let latest_start = own
+        .iter()
+        .filter(|act| act.is("execution-started"))
+        .map(|act| act.seq)
+        .max();
+    let latest_end = own
+        .iter()
+        .filter(|act| {
+            matches!(
+                act.act.as_str(),
+                "result-returned" | "result-recovered" | "delivery-failed"
+            )
+        })
+        .max_by_key(|act| act.seq);
+    Ok(match (latest_start, latest_end) {
+        (Some(start), Some(end)) if end.seq >= start => (
+            if end.is("result-returned") {
+                "returned"
+            } else if end.is("result-recovered") {
+                "recovered"
+            } else {
+                "failed"
+            }
+            .into(),
+            end.seq,
+        ),
+        (Some(_), _) => ("running".into(), -1),
+        (None, _) => ("not-ended".into(), -1),
+    })
 }
 
 fn answer_for(writer: &Writer, start: &ActRecord) -> Result<Option<Answered>, String> {

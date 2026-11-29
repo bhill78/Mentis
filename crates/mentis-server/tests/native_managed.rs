@@ -961,6 +961,141 @@ fn production_completion_posts_one_fallback_answer_and_owns_the_end() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn native_completion_binds_an_approval_and_keeps_the_met_claim_pending() {
+    let (root, seeded) = seed_brain(None);
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let proposed = start(
+        &writer,
+        &root,
+        &seeded,
+        "opr-native-approval-start",
+        "exe-native-approval",
+    );
+    writer.append_act(proposed.clone()).unwrap();
+    let approval = json!({
+        "mode": "create",
+        "questions": [{
+            "question": "Build candidate abc123?",
+            "because": "The owner must choose whether this candidate is built.",
+            "options": [
+                {"label": "Build", "consequence": "Implement this candidate; do not deploy it."},
+                {"label": "Wait", "consequence": "Defer implementation until the owner requests it."}
+            ],
+            "presentation": {
+                "version": 1,
+                "type": "action_approval",
+                "scope": "Implementation of candidate abc123 only; no integration or deployment.",
+                "stages": ["implementation"],
+                "primary": null,
+                "primary_reason": "This synthetic candidate has no separate artifact."
+            }
+        }]
+    });
+    let text = format!(
+        "Candidate ready.\n\n```outcome\nresult: met\nsummary: candidate prepared\napproval: {}\n```",
+        approval
+    );
+    let returned = writer
+        .append_act(ActRecord {
+            id: "opr-native-approval-end".into(),
+            at: 1_796_300_211.0,
+            actor: proposed.actor.clone(),
+            act: "result-returned".into(),
+            conversation: proposed.conversation.clone(),
+            turn: Some("ent-native-approval-reply".into()),
+            execution: proposed.execution.clone(),
+            runtime: proposed.runtime.clone(),
+            caused_by: Some(proposed.id.clone()),
+            detail: Some(pyjson::dict([
+                ("response_owner", Py::str("dispatch-completion")),
+                ("collected_text", Py::str(text)),
+            ])),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    mentis_server::mars::completion::claim_after_end(&writer, &proposed, &returned)
+        .unwrap()
+        .expect("the claim is committed");
+    assert_eq!(count(&writer, "outcome-claimed", None), 1);
+    assert_eq!(count(&writer, "decision-form", None), 1);
+    assert_eq!(count(&writer, "decision-requested", None), 1);
+    assert_eq!(count(&writer, "outcome-pending", None), 1);
+    assert_eq!(count(&writer, "expectation-met", None), 0);
+    drop(writer);
+    task.join();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn native_partial_claim_records_only_a_durable_continuation_source() {
+    let (root, seeded) = seed_brain(None);
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let proposed = start(
+        &writer,
+        &root,
+        &seeded,
+        "opr-native-partial-start",
+        "exe-native-partial",
+    );
+    writer.append_act(proposed.clone()).unwrap();
+    let returned = writer
+        .append_act(ActRecord {
+            id: "opr-native-partial-end".into(),
+            at: 1_796_300_212.0,
+            actor: proposed.actor.clone(),
+            act: "result-returned".into(),
+            conversation: proposed.conversation.clone(),
+            turn: Some("ent-native-partial-reply".into()),
+            execution: proposed.execution.clone(),
+            runtime: proposed.runtime.clone(),
+            caused_by: Some(proposed.id.clone()),
+            detail: Some(pyjson::dict([
+                ("response_owner", Py::str("dispatch-completion")),
+                (
+                    "collected_text",
+                    Py::str(
+                        "Waiting.\n\n```outcome\nresult: partly\nsummary: owner must publish the release\nowner_wait: publish the approved release\n```",
+                    ),
+                ),
+            ])),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    mentis_server::mars::completion::claim_after_end(&writer, &proposed, &returned)
+        .unwrap()
+        .expect("the claim is committed");
+    let detail = writer
+        .run(|tx| {
+            let mut detail = None;
+            tx.query(
+                "SELECT detail FROM operational WHERE act = 'outcome-claimed' ORDER BY seq DESC LIMIT 1",
+                &[],
+                &mut |row| {
+                    detail = row.value(0)?.text().and_then(pyjson::loads);
+                    Ok(Flow::Stop)
+                },
+            )?;
+            Ok(detail.unwrap())
+        })
+        .unwrap();
+    assert_eq!(detail.get("no_continuation"), Some(&Py::Bool(false)));
+    assert_eq!(
+        detail
+            .get("continuation")
+            .and_then(|value| value.get("sources"))
+            .and_then(Py::as_list)
+            .and_then(|sources| sources.first())
+            .and_then(|source| source.get("kind"))
+            .and_then(Py::as_str),
+        Some("owner-wait")
+    );
+    assert_eq!(count(&writer, "expectation-met", None), 0);
+    drop(writer);
+    task.join();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 fn perspective_plan(writer: &Writer, sql: &'static str, parameters: usize) -> Vec<String> {
     writer
         .run(move |tx| {

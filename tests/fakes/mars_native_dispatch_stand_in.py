@@ -56,7 +56,15 @@ class NativeDispatchAgent(ScriptedAgent):
             raise acp.RequestError.invalid_params({"prompt": text})
         await self.conn.session_update(
             session_id=session_id,
-            update=update_agent_message_text("native stand-in answer"),
+            update=update_agent_message_text(
+                "native stand-in answer\n\n"
+                "```outcome\n"
+                "result: met\n"
+                "summary: native production dispatch completed\n"
+                "evidence:\n"
+                "- local ACP stand-in answered\n"
+                "```"
+            ),
         )
         return PromptResponse(stop_reason="end_turn")
 

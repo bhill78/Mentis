@@ -41,6 +41,7 @@ use crate::turns::{EXPECTATION, FollowUp, World, act, follow_up_for, say, who};
 
 const OUTCOME_RECORDED: &str = "manual-session-outcome-recorded";
 const CLAIMED: &str = "outcome-claimed";
+pub(crate) const PENDING: &str = "outcome-pending";
 const MET: &str = "expectation-met";
 const DISCOVERED: &str = "work-discovered";
 const ASSIGNED: &str = "expectation-assigned";
@@ -511,6 +512,161 @@ fn review_quiet(rec: &mut Rec<'_, '_>, exp: &Act) -> R<()> {
         }
     }
     Ok(())
+}
+
+/// The record facts that can keep a dispatched run's claim of met pending. Unlike the narrow
+/// hand-session port above, this path has the exact committed run end available and therefore may
+/// judge that run instead of forwarding merely because a run exists.
+pub(crate) fn native_reasons(
+    rec: &mut Rec<'_, '_>,
+    exp: &Act,
+    claim: &Act,
+    end: &Act,
+) -> R<(Vec<String>, Vec<String>)> {
+    let mut reasons = Vec::new();
+    let notes = Vec::new();
+    if let Some(bad) = claim.detail_get("outcome_unclaimed")? {
+        let why = bad.get("why").and_then(Py::as_str).unwrap_or("the approval was refused");
+        reasons.push(format!("approval refused: {why}"));
+    }
+    let own = own_acts(rec, &exp.id)?;
+    if own.iter().any(|act| {
+        act.is(STARTED) && act.seq > claim.seq
+    }) {
+        reasons.push("a later run started after the claim; it must make its own claim".into());
+    }
+    if end.is(FAILED) {
+        reasons.push("its run failed after the claim".into());
+    }
+    if let Some(execution) = claim.execution.as_deref() {
+        let unseen = crate::mars::recovery::unseen_follow_ups(rec, exp, execution)?;
+        if !unseen.is_empty() {
+            reasons.push(format!(
+                "an owner follow-up arrived after this run began: {}",
+                unseen.join(", ")
+            ));
+        }
+    }
+    if let Some(Py::List(denied)) = end
+        .detail_get("runtime_evidence")?
+        .and_then(|evidence| evidence.get("denied"))
+    {
+        let mut named = Vec::new();
+        for denial in denied.iter().take(10) {
+            let Some(action) = denial.get("action").and_then(Py::as_str) else {
+                continue;
+            };
+            let mut words = action.chars().take(40).collect::<String>();
+            if let Some(command) = denial
+                .get("command")
+                .and_then(Py::as_str)
+                .filter(|command| !strip(command).is_empty())
+            {
+                words.push_str(&format!(" `{}`", one_line(command, 120)));
+            }
+            if !named.contains(&words) {
+                named.push(words);
+            }
+        }
+        if !named.is_empty() {
+            reasons.push(format!(
+                "the runtime refused during its run: {}; an independent review must pass first",
+                named.join(", ")
+            ));
+        }
+    }
+    for child in rec.children(&exp.id)? {
+        if child.is(EXPECTATION) {
+            let kind = expects(&child)?;
+            if matches!(kind.as_deref(), Some("decision" | "input")) {
+                let permission = match child.detail_get("form")?.and_then(Py::as_str) {
+                    Some(form) => rec
+                        .act(Some(form))?
+                        .is_some_and(|form| {
+                            form.detail_get("permission")
+                                .ok()
+                                .flatten()
+                                .is_some_and(Py::truthy)
+                        }),
+                    None => false,
+                };
+                if !permission && !expectation_answered(rec, &child.id)? {
+                    reasons.push(format!(
+                        "{} {} {}",
+                        kind.as_deref().unwrap_or("question"),
+                        child.id,
+                        if kind.as_deref() == Some("input") { "is awaited" } else { "is open" }
+                    ));
+                }
+            } else if says(&child, "returns_to")? && child_unended(rec, &child.id)? {
+                reasons.push(format!("child {} has not ended", child.id));
+            }
+        } else if child.is("work-awaited") {
+            if let Some(id) = child.about_first()?.and_then(Py::as_str)
+                && child_unended(rec, id)?
+            {
+                reasons.push(format!("awaited work {id} has not ended"));
+            }
+        }
+    }
+    let mut running = Vec::new();
+    for delegated in rec.children(&exp.id)?.into_iter().filter(|act| act.is(DELEGATED)) {
+        if let Some(child) = delegated.about_first()?.and_then(Py::as_str)
+            && child_unended(rec, child)?
+            && !running.iter().any(|held| held == child)
+        {
+            running.push(child.to_owned());
+        }
+    }
+    if !running.is_empty() {
+        reasons.push(format!("delegated work still running: {}", running.join(", ")));
+    }
+    if own.iter().any(|act| act.is("detached-armed"))
+        && !own.iter().any(|act| act.is("detached-reported"))
+    {
+        reasons.push("a detached operation has no report yet".into());
+    }
+    if review_quiet(rec, exp).is_err() {
+        reasons.push("review required".into());
+    }
+    if says(exp, MARK)? {
+        reasons.push("effectiveness verdict not recorded".into());
+    }
+    let mut unique = Vec::new();
+    for reason in reasons {
+        if !unique.contains(&reason) {
+            unique.push(reason);
+        }
+    }
+    Ok((unique, notes))
+}
+
+fn expectation_answered(rec: &mut Rec<'_, '_>, expectation: &str) -> R<bool> {
+    Ok(own_acts(rec, expectation)?.iter().any(|act| {
+        matches!(
+            act.act.as_str(),
+            "decision-answered" | "input-provided" | "expectation-met" | "expectation-withdrawn"
+        )
+    }))
+}
+
+fn child_unended(rec: &mut Rec<'_, '_>, expectation: &str) -> R<bool> {
+    let own = own_acts(rec, expectation)?;
+    let latest_start = own
+        .iter()
+        .filter(|act| act.is(STARTED))
+        .map(|act| act.seq)
+        .max();
+    let latest_end = own
+        .iter()
+        .filter(|act| matches!(act.act.as_str(), "result-returned" | "result-recovered" | FAILED))
+        .map(|act| act.seq)
+        .max();
+    Ok(match (latest_start, latest_end) {
+        (None, _) => true,
+        (Some(_), None) => true,
+        (Some(start), Some(end)) => start > end,
+    })
 }
 
 // -- reconciliation and the trunk ------------------------------------------------------------------
