@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mentis_ops::overlay::ActiveExecution;
 use mentis_record::pyjson::{self, Py};
@@ -18,6 +18,7 @@ use crate::front::grants::Grant;
 use crate::front::native_grants::{self, NativeGrants};
 
 use super::durable::DurableStart;
+use super::failure::{self, BeforeStartFailure, FailureIdentity};
 use super::managed;
 use super::mode;
 use super::permissions::{self, LivePolicy, RunIdentity};
@@ -26,7 +27,10 @@ use super::runs::Runs;
 use super::selection;
 use super::start::{self, StartContext, StartDecision, StartIdentity};
 use super::workspace;
-use super::{NodeOffer, Placement, PromptSpec, RunSpec, TimedUpdate};
+use super::{
+    Cancellation, Mars, NativeOpen, NativeOutcome, NodeOffer, Placement, PromptSpec, RunSpec,
+    TimedUpdate,
+};
 
 pub enum GrantContext {
     Ordinary,
@@ -95,6 +99,91 @@ pub struct PreparedLifecycle {
     pub run: RunSpec,
     pub start: DurableStart,
     pub prompt: PromptSpec,
+}
+
+impl PreparedLifecycle {
+    /// Open the exact selected node generation and hand the ready session to the durable
+    /// coordinator. Cancellation is registered before the first-send gate. A failure while opening
+    /// or registering is a durable before-start failure on the carried request.
+    pub async fn perform(
+        self,
+        mars: &Mars,
+        control: &super::control::Control,
+        admission: super::drain::Admitted,
+        cancellation: Cancellation,
+        end: super::coordinator::EndBuilder,
+    ) -> super::coordinator::CoordinatedOutcome {
+        let start = self.start.record.clone();
+        let writer = self.start.writer.clone();
+        let run = start.id.clone();
+        let request = start.caused_by.clone().unwrap_or_default();
+        match mars.open(self.run, cancellation.clone()).await {
+            NativeOpen::Ready(session) => {
+                let controlled = match control.register(&run, &request, cancellation) {
+                    Ok(controlled) => controlled,
+                    Err(error) => {
+                        let outcome = session.refuse(error.clone(), None).await;
+                        return before_start_outcome(writer, &start, outcome, error);
+                    }
+                };
+                super::coordinator::perform(
+                    controlled,
+                    admission,
+                    session,
+                    self.start,
+                    self.prompt,
+                    end,
+                )
+                .await
+            }
+            NativeOpen::Ended(outcome) => {
+                let error = outcome
+                    .error
+                    .as_ref()
+                    .map(|error| format!("{:?}: {}", error.kind, error.message))
+                    .unwrap_or_else(|| "MARS ended while opening without an error".into());
+                before_start_outcome(writer, &start, outcome, error)
+            }
+        }
+    }
+}
+
+fn before_start_outcome(
+    writer: Writer,
+    start: &ActRecord,
+    outcome: NativeOutcome,
+    error: String,
+) -> super::coordinator::CoordinatedOutcome {
+    let audit = failure::record(
+        FailureIdentity {
+            id: fresh_operation_id(),
+            at: now(),
+            participant: start.actor.clone(),
+            conversation: start.conversation.clone().unwrap_or_default(),
+            turn: start.turn.clone().unwrap_or_default(),
+            request: start.caused_by.clone().unwrap_or_default(),
+        },
+        "selection-or-summon",
+        &error,
+        requested(start),
+        None,
+        outcome
+            .error
+            .as_ref()
+            .and_then(|failure| failure.raw.as_ref())
+            .map_or_else(String::new, Value::to_string),
+    )
+    .and_then(|record| {
+        BeforeStartFailure::new(writer, start.caused_by.clone().unwrap_or_default(), record)
+            .commit()
+            .map(|_| ())
+    });
+    super::coordinator::CoordinatedOutcome {
+        outcome,
+        start: None,
+        end: None,
+        record_error: audit.err(),
+    }
 }
 
 impl PreparedDispatch {
@@ -415,6 +504,52 @@ fn active_from(start: &ActRecord) -> Result<ActiveExecution, String> {
     })
 }
 
+fn requested(start: &ActRecord) -> Py {
+    let detail = start.detail.as_ref();
+    pyjson::dict([
+        (
+            "runtime",
+            detail
+                .and_then(|detail| detail.get("requested_runtime"))
+                .cloned()
+                .unwrap_or(Py::None),
+        ),
+        (
+            "model",
+            detail
+                .and_then(|detail| detail.get("requested_model"))
+                .cloned()
+                .unwrap_or(Py::None),
+        ),
+        (
+            "effort",
+            detail
+                .and_then(|detail| detail.get("requested_effort"))
+                .cloned()
+                .unwrap_or(Py::None),
+        ),
+        (
+            "requires",
+            detail
+                .and_then(|detail| detail.get("requires"))
+                .cloned()
+                .unwrap_or_else(|| Py::List(Vec::new())),
+        ),
+    ])
+}
+
+fn fresh_operation_id() -> String {
+    let uuid =
+        crate::session_grant::uuid4().unwrap_or_else(|_| format!("{:032x}", now().to_bits()));
+    format!("opr-{}", uuid.replace('-', ""))
+}
+
+fn now() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |since| since.as_secs_f64())
+}
+
 fn to_py(value: &impl serde::Serialize) -> Result<Py, String> {
     let text = serde_json::to_string(value)
         .map_err(|error| format!("native production evidence is not JSON: {error}"))?;
@@ -535,5 +670,23 @@ mod tests {
         );
         drop(prepared);
         std::fs::remove_dir_all(workspace).unwrap();
+    }
+
+    #[test]
+    fn before_start_evidence_keeps_the_authored_constraints() {
+        let workspace = std::env::temp_dir();
+        let grants = NativeGrants::default();
+        let mut request = request(workspace);
+        request.context.requires = vec!["call_mentis_tools".into()];
+        let prepared = compose(&[offer()], &grants, request).unwrap();
+        assert_eq!(
+            requested(&prepared.start),
+            pyjson::dict([
+                ("runtime", Py::str("claude")),
+                ("model", Py::None),
+                ("effort", Py::None),
+                ("requires", Py::List(vec![Py::str("call_mentis_tools")])),
+            ])
+        );
     }
 }
