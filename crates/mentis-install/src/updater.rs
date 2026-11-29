@@ -7,7 +7,9 @@ use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use mentis_record::{BackupKind, create_backup, migrate, verify_backup};
+use mentis_record::{
+    BackupKind, Brain, BrainOpener, RecordReader, create_backup, migrate, verify_backup,
+};
 
 use crate::service::{self, Action};
 use crate::{Configuration, Package, Refused, rollback, update};
@@ -90,10 +92,15 @@ pub fn managed_update_with(
         let manifest = Package::read(&package)?;
         manifest.verify(&package)?;
         let id = format!("update-{}-{}", seconds()?, std::process::id());
-        let backup = config
-            .layout
-            .root
+        let corpus_id = Brain::open(&brain)
+            .map_err(|why| Refused(format!("cannot read the Brain before update: {why}")))?
+            .corpus_id()
+            .to_owned();
+        let backup = brain
+            .parent()
+            .ok_or_else(|| Refused("the Brain has no data parent".into()))?
             .join("backups")
+            .join(corpus_id)
             .join(format!("{id}-before-{}", safe(&manifest.version)));
         let made = Journal {
             format: 1,

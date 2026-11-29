@@ -3,13 +3,13 @@ use mentis_install::service::{self, Action};
 use mentis_install::updater::managed_update;
 use mentis_install::{Configuration, Layout, Mode, Refused, install, rollback, start, update};
 use mentis_record::{
-    BackupKind, Brain, create_backup, discard_quarantine, migrate, plan_restore, restore_backup,
-    resume_restore, verify_backup,
+    BackupKind, Brain, create_backup, discard_quarantine, list_backups, migrate, plan_restore,
+    prune_backups, release_backup, restore_backup, resume_restore, verify_backup,
 };
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "mentis install --package DIR --root DIR --mode MODE [--portable] [--config DIR] [--data DIR] [--host HOST] [--port PORT] [--public-origin URL] [--server URL]\nmentis update --package DIR --config FILE\nmentis rollback --config FILE\nmentis start --config FILE\nmentis service install|start|stop --config FILE [--name NAME]\nmentis show --config FILE\nmentis brain create --config FILE\nmentis brain migrate (--config FILE|--brain DIR)\nmentis backup create --config FILE --dest DIR [--portable]\nmentis backup verify --backup DIR [--config FILE]\nmentis backup restore-plan --backup DIR (--config FILE|--brain DIR)\nmentis backup restore --backup DIR (--config FILE|--brain DIR) --confirm DIGEST\nmentis backup resume (--config FILE|--brain DIR) --id ID [--reverse]\nmentis backup discard-quarantine (--config FILE|--brain DIR) --id ID --confirm ID\nmentis owner set|token --config FILE --passphrase-env NAME [--code-env NAME]";
+const USAGE: &str = "mentis install --package DIR --root DIR --mode MODE [--portable] [--config DIR] [--data DIR] [--host HOST] [--port PORT] [--public-origin URL] [--server URL]\nmentis update --package DIR --config FILE\nmentis rollback --config FILE\nmentis start --config FILE\nmentis service install|start|stop --config FILE [--name NAME]\nmentis show --config FILE\nmentis brain create --config FILE\nmentis brain migrate (--config FILE|--brain DIR)\nmentis backup create --config FILE --dest DIR [--portable]\nmentis backup verify --backup DIR [--config FILE]\nmentis backup restore-plan --backup DIR (--config FILE|--brain DIR)\nmentis backup restore --backup DIR (--config FILE|--brain DIR) --confirm DIGEST\nmentis backup resume (--config FILE|--brain DIR) --id ID [--reverse]\nmentis backup discard-quarantine (--config FILE|--brain DIR) --id ID --confirm ID\nmentis backup list (--config FILE|--brain DIR)\nmentis backup prune (--config FILE|--brain DIR) [--confirm] [--allow-no-backups]\nmentis backup release (--config FILE|--brain DIR) --id ID --confirm ID\nmentis owner set|token --config FILE --passphrase-env NAME [--code-env NAME]";
 
 fn main() -> ExitCode {
     match run(std::env::args().skip(1).collect()) {
@@ -101,12 +101,18 @@ fn backup_command(args: &[String]) -> Result<u8, Refused> {
     let mut restore_id = None;
     let mut portable = false;
     let mut reverse = false;
+    let mut confirm_prune = false;
+    let mut allow_no_backups = false;
     let mut at = 1;
     while at < args.len() {
         let flag = args[at].as_str();
-        if matches!(flag, "--portable" | "--reverse") {
+        if matches!(flag, "--portable" | "--reverse" | "--allow-no-backups")
+            || (flag == "--confirm" && action == "prune")
+        {
             portable |= flag == "--portable";
             reverse |= flag == "--reverse";
+            confirm_prune |= flag == "--confirm";
+            allow_no_backups |= flag == "--allow-no-backups";
             at += 1;
             continue;
         }
@@ -268,6 +274,69 @@ fn backup_command(args: &[String]) -> Result<u8, Refused> {
                     "restore_id": done.restore_id, "discarded": done.quarantine
                 })
             );
+        }
+        "list" => {
+            if portable
+                || reverse
+                || dest.is_some()
+                || backup.is_some()
+                || confirm.is_some()
+                || restore_id.is_some()
+                || confirm_prune
+                || allow_no_backups
+            {
+                return Err(Refused(
+                    "backup list takes exactly --config FILE or --brain DIR".into(),
+                ));
+            }
+            let target = restore_target(config, brain)?;
+            let listing = list_backups(&target).map_err(|why| Refused(why.to_string()))?;
+            println!("{}", serde_json::to_string(&listing).unwrap());
+        }
+        "prune" => {
+            if portable
+                || reverse
+                || dest.is_some()
+                || backup.is_some()
+                || confirm.is_some()
+                || restore_id.is_some()
+                || (allow_no_backups && !confirm_prune)
+            {
+                return Err(Refused(
+                    "backup prune takes --config FILE or --brain DIR, optional --confirm, and optional --allow-no-backups with confirmation".into(),
+                ));
+            }
+            let target = restore_target(config, brain)?;
+            let pruned = prune_backups(&target, confirm_prune, allow_no_backups, None)
+                .map_err(|why| Refused(why.to_string()))?;
+            let mut answer = serde_json::to_value(&pruned).unwrap();
+            if pruned.dry_run {
+                answer["would_remove"] = answer["removed"].take();
+                answer.as_object_mut().unwrap().remove("removed");
+            }
+            println!("{answer}");
+        }
+        "release" => {
+            if portable
+                || reverse
+                || dest.is_some()
+                || backup.is_some()
+                || confirm_prune
+                || allow_no_backups
+            {
+                return Err(Refused(
+                    "backup release takes --config FILE or --brain DIR, --id ID, and --confirm ID"
+                        .into(),
+                ));
+            }
+            let target = restore_target(config, brain)?;
+            let released = release_backup(
+                &target,
+                &required(restore_id, "--id")?,
+                &required(confirm, "--confirm")?,
+            )
+            .map_err(|why| Refused(why.to_string()))?;
+            println!("{}", serde_json::to_string(&released).unwrap());
         }
         other => return Err(Refused(format!("unknown backup action {other:?}"))),
     }

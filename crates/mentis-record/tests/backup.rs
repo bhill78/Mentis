@@ -3,7 +3,10 @@ mod support;
 use std::fs;
 use std::process::Command;
 
-use mentis_record::{BackupKind, Brain, create_backup, verify_backup};
+use mentis_record::{
+    BackupKind, Brain, create_backup, list_backups, prune_backups, release_backup, verify_backup,
+};
+use serde_json::Value as Json;
 use sha2::{Digest, Sha256};
 
 use support::scratch_dir;
@@ -114,4 +117,60 @@ fn python_accepts_both_rust_backup_kinds() {
             String::from_utf8_lossy(&checked.stderr)
         );
     }
+}
+
+#[test]
+fn retention_lists_releases_and_prunes_only_unprotected_backups() {
+    let root = scratch_dir("rust-backup-retention");
+    let created = Brain::create(&root).unwrap();
+    let backups = root
+        .parent()
+        .unwrap()
+        .join("backups")
+        .join(&created.corpus_id);
+    let now = 2_000_000_000.0;
+    let mut ids = Vec::new();
+    for n in 0..7 {
+        let path = backups.join(format!("backup-{n}"));
+        let made = create_backup(&root, &path, BackupKind::LocalRecovery).unwrap();
+        ids.push(made.id);
+        let manifest = path.join("BACKUP.json");
+        let mut document: Json = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+        document["created_at"] = Json::from(now - 40.0 * 86_400.0 + n as f64);
+        fs::write(&manifest, serde_json::to_vec_pretty(&document).unwrap()).unwrap();
+    }
+
+    let listed = list_backups(&root).unwrap();
+    assert_eq!(listed.backups.len(), 7);
+    assert!(listed.backups.iter().all(|backup| backup.intact));
+    assert_eq!(listed.backups[0].name, "backup-0");
+
+    assert!(release_backup(&root, &ids[0], "wrong").is_err());
+    let released = release_backup(&root, &ids[0], &ids[0]).unwrap();
+    assert_eq!(released.path, backups.join("backup-0"));
+    assert!(
+        list_backups(&root).unwrap().backups[0].released,
+        "the owner release marker is visible"
+    );
+
+    let dry = prune_backups(&root, false, false, Some(now)).unwrap();
+    assert!(dry.dry_run);
+    assert_eq!(
+        dry.removed,
+        [backups.join("backup-0"), backups.join("backup-1")]
+    );
+    assert!(dry.removed.iter().all(|path| path.is_dir()));
+    assert_eq!(dry.keep.len(), 5);
+    assert!(dry.keep.iter().all(|backup| {
+        backup
+            .protected_by
+            .iter()
+            .any(|why| why.contains("newest 5"))
+    }));
+
+    let done = prune_backups(&root, true, false, Some(now)).unwrap();
+    assert!(!done.dry_run);
+    assert_eq!(done.removed, dry.removed);
+    assert!(done.removed.iter().all(|path| !path.exists()));
+    assert_eq!(list_backups(&root).unwrap().backups.len(), 5);
 }

@@ -100,6 +100,13 @@ fn managed_update_stops_backs_up_activates_starts_and_checks_health() {
     let outcome = managed_update_with(&two, &config, &mock).unwrap();
     assert_eq!(outcome.version, "2");
     assert!(outcome.backup.join("BACKUP.json").is_file());
+    assert!(
+        outcome
+            .backup
+            .starts_with(config.layout.data.join("backups")),
+        "update recovery points belong beside Brain data: {}",
+        outcome.backup.display()
+    );
     assert_eq!(*mock.events.borrow(), ["stop", "start", "health"]);
     assert!(
         !config
