@@ -87,7 +87,9 @@ impl Config {
         let mut dist = None;
         let mut route_table = None;
         let mut mars = None;
-        let mut lanes = std::env::var("MENTIS_LANES").ok().filter(|spec| !spec.trim().is_empty());
+        let mut lanes = std::env::var("MENTIS_LANES")
+            .ok()
+            .filter(|spec| !spec.trim().is_empty());
         let mut args = args.iter();
         while let Some(arg) = args.next() {
             let mut value = || {
@@ -190,7 +192,13 @@ pub struct Shared {
     secret: String,
     allowed_hosts: AllowedHosts,
     /// Present only on an exposed front: every API read then needs an owner session.
-    owner: Option<OwnerGate>,
+    owner: Option<Arc<OwnerGate>>,
+    /// The owner-write gate exists in loopback mode too, where an explicit trusted-local
+    /// installation is authority. It is separate from `owner`, which gates reads only when exposed.
+    owner_write: Arc<OwnerGate>,
+    /// Python's `brain_key`, fixed for this open Brain. An error means a bound write must be
+    /// refused as unconfirmed; `Ok(None)` is a Brain with no durable corpus id.
+    brain_key: Result<Option<String>, String>,
     latency: Latency,
     /// Every forward of a request Rust owns, by class, and every busy answer instead (`forwards.rs`).
     forwards: forwards::Forwards,
@@ -210,7 +218,14 @@ pub struct Shared {
     rust_writes: Vec<String>,
     /// A writer of this front's own, opened on the first write it answers when there is no
     /// write door; with the door on, the door's writer is the only one (one writer per Brain).
-    writer: std::sync::Mutex<Option<Arc<(mentis_record::write::Writer, mentis_record::write::WriterTask)>>>,
+    writer: std::sync::Mutex<
+        Option<
+            Arc<(
+                mentis_record::write::Writer,
+                mentis_record::write::WriterTask,
+            )>,
+        >,
+    >,
 }
 
 impl Shared {
@@ -226,12 +241,17 @@ impl Shared {
         if let Some(door) = &self.write_door {
             return Some(door.writer().clone());
         }
-        let mut held = self.writer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut held = self
+            .writer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if held.is_none() {
             match mentis_record::write::Writer::open(self.mirror.brain(), Default::default()) {
                 Ok(pair) => *held = Some(Arc::new(pair)),
                 Err(refused) => {
-                    say(&format!("the Rust writer did not open, so writes forward: {refused:?}"));
+                    say(&format!(
+                        "the Rust writer did not open, so writes forward: {refused:?}"
+                    ));
                     return None;
                 }
             }
@@ -357,10 +377,16 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
     let table = LiveRouteTable::start(config.route_table.as_deref(), HANDLERS)
         .map_err(|why| Refused(why.to_string()))?;
     // A FRONT REACHED OVER A NETWORK NEVER TRUSTS ITS "LOCAL" OWNER, and gates every API read.
-    let owner = owner::exposure(&config.host, config.public_origin.as_deref()).map(|why| {
-        let named = std::env::var(owner::CREDENTIAL_ENV).ok();
-        OwnerGate::new(owner::credential_path(&config.brain, named.as_deref()), why)
-    });
+    let exposure = owner::exposure(&config.host, config.public_origin.as_deref());
+    let named = std::env::var(owner::CREDENTIAL_ENV).ok();
+    let credential = owner::credential_path(&config.brain, named.as_deref());
+    let owner_write = Arc::new(OwnerGate::new(
+        credential,
+        exposure.clone().unwrap_or_else(|| "loopback only".into()),
+        exposure.is_some(),
+    ));
+    let owner = exposure.map(|_| Arc::clone(&owner_write));
+    let brain_key = brain::key(&config.brain, record.as_ref());
     if let Some(gate) = &owner
         && gate.trusted_local()
     {
@@ -430,6 +456,8 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         secret: config.secret,
         allowed_hosts,
         owner,
+        owner_write,
+        brain_key,
         latency: Latency::default(),
         forwards: forwards::Forwards::default(),
         activating: Semaphore::new(1),

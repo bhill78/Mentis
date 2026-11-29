@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use mentis_ops::magnet::MagnetDefinition;
 use mentis_ops::pyjson::{self, Py, dict};
 use mentis_record::{
-    Brain, BrainOpener, Flow, ReadClass, ReadScope, RecordError, RecordReader, Value,
+    Brain, BrainOpener, Flow, Param, ReadClass, ReadScope, RecordError, RecordReader, Value,
 };
 use mentis_server::front::activate::{
     self, ARTIFACT_MOST, Exchange, PageSays, Preflight, Ready, Said,
@@ -717,6 +717,42 @@ fn a_conversation() -> String {
     found.unwrap()
 }
 
+fn first_participant(root: &Path) -> String {
+    const FIRST: &str = "SELECT e.id FROM entry e WHERE e.family = 'entry' \
+        AND e.def_name = 'participant' AND NOT EXISTS (SELECT 1 FROM entry l \
+        INDEXED BY idx_entry_link_from WHERE l.link_from = e.id \
+        AND l.link_relation = 'supersedes') ORDER BY e.seq LIMIT 1";
+    let reader = Brain::open(root).unwrap();
+    let mut scope = reader.read_scope(ReadClass::Connector).unwrap();
+    let mut found = None;
+    scope
+        .query(FIRST, &[], &mut |row| {
+            if let Value::Text(text) = row.value(0)? {
+                found = Some(String::from_utf8(text.to_vec()).unwrap());
+            }
+            Ok(Flow::Stop)
+        })
+        .unwrap();
+    found.unwrap()
+}
+
+fn biggest_conversation(root: &Path) -> String {
+    const BIGGEST: &str = "SELECT l.link_to FROM entry l WHERE l.link_relation = 'in-conversation' \
+         GROUP BY l.link_to ORDER BY COUNT(*) DESC LIMIT 1";
+    let reader = Brain::open(root).unwrap();
+    let mut scope = reader.read_scope(ReadClass::Connector).unwrap();
+    let mut found = None;
+    scope
+        .query(BIGGEST, &[], &mut |row| {
+            if let Value::Text(text) = row.value(0)? {
+                found = Some(String::from_utf8(text.to_vec()).unwrap());
+            }
+            Ok(Flow::Stop)
+        })
+        .unwrap();
+    found.unwrap()
+}
+
 async fn world_front(upstream: SocketAddr) -> SocketAddr {
     let reader = Brain::open(world()).unwrap();
     front_on(world(), upstream, None, Arc::new(reader)).await
@@ -797,6 +833,13 @@ fn activation(path: &str, body: &str, extra: &str) -> Vec<u8> {
 
 fn activating() -> Vec<u8> {
     activation(&format!("/fluid/api/magnets/{MAGNET}/activate"), BODY, "")
+}
+
+fn getting(path: &str) -> Vec<u8> {
+    format!(
+        "GET {path} HTTP/1.1\r\nHost: localhost\r\nX-Mentis-Client: 1\r\nConnection: close\r\n\r\n"
+    )
+    .into_bytes()
 }
 
 async fn exchange(address: SocketAddr, request: &[u8]) -> Vec<u8> {
@@ -1442,12 +1485,14 @@ struct Holding {
 
 impl RecordReader for Holding {
     fn read_scope(&self, class: ReadClass) -> Result<Box<dyn ReadScope>, RecordError> {
-        self.entered.add_permits(1);
-        let _ = self
-            .release
-            .lock()
-            .unwrap()
-            .recv_timeout(Duration::from_secs(20));
+        if class == ReadClass::Background {
+            self.entered.add_permits(1);
+            let _ = self
+                .release
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(20));
+        }
         self.inner.read_scope(class)
     }
     fn corpus_id(&self) -> &str {
@@ -1483,6 +1528,249 @@ async fn ready_then_committed() -> Python {
         })
     }))
     .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fresh_trusted_local_activation_commits_wholly_in_rust() {
+    let brain = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "activation-native");
+    let author = first_participant(&brain);
+    let conversation = biggest_conversation(&brain);
+    let raw = definition_text(&conversation_source(&conversation));
+    let folder = brain.join("presentation").join("magnets");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(format!("{MAGNET}.json")), raw).unwrap();
+    let credential = brain.parent().unwrap().join(format!(
+        "{}.owner-auth.json",
+        brain.file_name().unwrap().to_string_lossy()
+    ));
+    std::fs::write(
+        &credential,
+        r#"{"format":1,"install":"native","mode":"trusted-local","sessions":[]}"#,
+    )
+    .unwrap();
+    let stand_in = python(scripted(|heard| {
+        panic!("native activation reached Python: {heard:?}")
+    }))
+    .await;
+    let reader = Brain::open(&brain).unwrap();
+    let binding = mentis_server::front::brain::key(&brain, &reader)
+        .unwrap()
+        .unwrap();
+    let front = front_on(&brain, stand_in.address, None, Arc::new(reader)).await;
+    let body = format!(r#"{{"author":"{author}","op":"native-preflight-1"}}"#);
+    let wrong = activation(
+        &format!("/fluid/api/magnets/{MAGNET}/activate"),
+        &body,
+        "X-Mentis-Brain: another-instance\r\n",
+    );
+    let refused = exchange(front, &wrong).await;
+    assert_eq!(status_of(&refused), 409);
+    assert_eq!(
+        serde_json::from_str::<Json>(&body_of(&refused)).unwrap()["kind"],
+        "BrainChanged"
+    );
+    assert!(stand_in.heard().is_empty());
+
+    let bound = format!("X-Mentis-Brain: {binding}\r\n");
+    let request = activation(
+        &format!("/fluid/api/magnets/{MAGNET}/activate"),
+        &body,
+        &bound,
+    );
+    let answer = exchange(front, &request).await;
+    assert_eq!(
+        status_of(&answer),
+        201,
+        "{}",
+        String::from_utf8_lossy(&answer)
+    );
+    let body: Json = serde_json::from_str(&body_of(&answer)).unwrap();
+    assert_eq!(body["magnet"], MAGNET);
+    assert_eq!(body["replayed"], false);
+    assert_eq!(body["conversation_created"], true);
+    assert!(
+        body["artifact"]["ref"]
+            .as_str()
+            .unwrap()
+            .starts_with("adm-")
+    );
+    assert!(stand_in.heard().is_empty());
+
+    let conversation = body["conversation"].as_str().unwrap().to_owned();
+    let body2 = format!(r#"{{"author":"{author}","op":"native-preflight-2"}}"#);
+    let request2 = activation(
+        &format!("/fluid/api/magnets/{MAGNET}/activate"),
+        &body2,
+        &bound,
+    );
+    let answer2 = exchange(front, &request2).await;
+    assert_eq!(
+        status_of(&answer2),
+        201,
+        "{}",
+        String::from_utf8_lossy(&answer2)
+    );
+    let body2: Json = serde_json::from_str(&body_of(&answer2)).unwrap();
+    assert_eq!(body2["conversation"], conversation);
+    assert_eq!(body2["conversation_created"], false);
+    assert_eq!(body2["replayed"], false);
+    assert!(stand_in.heard().is_empty());
+
+    let collection = format!("/fluid/api/magnets/{MAGNET}/collection");
+    let retained = exchange(front, &getting(&collection)).await;
+    assert_eq!(
+        status_of(&retained),
+        200,
+        "{}",
+        String::from_utf8_lossy(&retained)
+    );
+    let retained: Json = serde_json::from_str(&body_of(&retained)).unwrap();
+    assert_eq!(retained["magnet"], MAGNET);
+    assert_eq!(retained["activation"]["artifact"], body2["artifact"]);
+    assert_eq!(retained["activation"]["post"], body2["post"]);
+    assert_eq!(retained["page"]["magnet"], MAGNET);
+    assert!(
+        retained["references"]
+            .as_object()
+            .is_some_and(|refs| !refs.is_empty())
+    );
+    assert!(stand_in.heard().is_empty());
+
+    let first_ref = body["artifact"]["ref"].as_str().unwrap();
+    let first_digest = body["artifact"]["digest"].as_str().unwrap();
+    let selected = exchange(
+        front,
+        &getting(&format!(
+            "{collection}?batch={first_ref}&digest={first_digest}"
+        )),
+    )
+    .await;
+    assert_eq!(status_of(&selected), 200);
+    let selected: Json = serde_json::from_str(&body_of(&selected)).unwrap();
+    assert_eq!(selected["activation"]["artifact"], body["artifact"]);
+    assert_eq!(selected["activation"]["post"], body["post"]);
+    for bad in [
+        format!("{collection}?batch={first_ref}"),
+        format!("{collection}?digest={first_digest}"),
+        format!("{collection}?batch={first_ref}&digest={}", "0".repeat(64)),
+    ] {
+        let answer = exchange(front, &getting(&bad)).await;
+        assert!(matches!(status_of(&answer), 400 | 422), "{bad}");
+    }
+
+    let history = exchange(front, &getting(&format!("{collection}/history?limit=1"))).await;
+    assert_eq!(status_of(&history), 200);
+    let history: Json = serde_json::from_str(&body_of(&history)).unwrap();
+    assert_eq!(history["batches"][0]["artifact"], body2["artifact"]);
+    let cursor = history["next"].as_str().unwrap();
+    let earlier = exchange(
+        front,
+        &getting(&format!("{collection}/history?limit=1&cursor={cursor}")),
+    )
+    .await;
+    assert_eq!(status_of(&earlier), 200);
+    let earlier: Json = serde_json::from_str(&body_of(&earlier)).unwrap();
+    assert_eq!(earlier["batches"][0]["artifact"], body["artifact"]);
+    assert!(earlier["next"].is_null());
+    assert_eq!(
+        status_of(&exchange(front, &getting(&format!("{collection}/history?limit=0"))).await),
+        400
+    );
+    assert_eq!(
+        status_of(
+            &exchange(
+                front,
+                &getting(&format!("{collection}/history?cursor=broken"))
+            )
+            .await
+        ),
+        400
+    );
+
+    let new = exchange(
+        front,
+        &getting(&format!("{collection}/new?since={first_ref}")),
+    )
+    .await;
+    assert_eq!(status_of(&new), 200);
+    let new: Json = serde_json::from_str(&body_of(&new)).unwrap();
+    assert_eq!(new["batch"], body2["artifact"]["ref"]);
+    assert_eq!(
+        new["new_count"].as_u64().unwrap(),
+        new["new"].as_array().unwrap().len() as u64
+    );
+    assert_eq!(
+        status_of(&exchange(front, &getting(&format!("{collection}/new"))).await),
+        400
+    );
+    assert_eq!(
+        status_of(
+            &exchange(
+                front,
+                &getting(&format!("{collection}/new?since=adm-000000000000")),
+            )
+            .await
+        ),
+        404
+    );
+    assert!(stand_in.heard().is_empty());
+
+    let reader = Brain::open(&brain).unwrap();
+    let mut scope = reader.read_scope(ReadClass::Connector).unwrap();
+    let mut acts = Vec::new();
+    scope
+        .query(
+            "SELECT act FROM operational INDEXED BY idx_operational_actor WHERE actor = ?1 ORDER BY seq",
+            &[Param::Text(&author)],
+            &mut |row| {
+                if let Value::Text(text) = row.value(0)? {
+                    acts.push(String::from_utf8(text.to_vec()).unwrap());
+                }
+                Ok(Flow::Continue)
+            },
+        )
+        .unwrap();
+    for act in [
+        "own-conversation-claimed",
+        "turn-said",
+        "magnet-extracted",
+        "operation-keyed",
+    ] {
+        assert!(acts.iter().any(|got| got == act), "{act}: {acts:?}");
+    }
+    assert_eq!(
+        acts.iter()
+            .filter(|act| act.as_str() == "own-conversation-claimed")
+            .count(),
+        1,
+        "{acts:?}"
+    );
+    assert_eq!(
+        acts.iter()
+            .filter(|act| act.as_str() == "turn-said")
+            .count(),
+        2,
+        "{acts:?}"
+    );
+    let before = scope.position();
+    drop(scope);
+
+    let replay = exchange(front, &request).await;
+    assert_eq!(status_of(&replay), 200);
+    assert_eq!(
+        serde_json::from_str::<Json>(&body_of(&replay)).unwrap()["replayed"],
+        true
+    );
+    assert_eq!(
+        Brain::open(&brain)
+            .unwrap()
+            .read_scope(ReadClass::Connector)
+            .unwrap()
+            .position(),
+        before
+    );
+    assert!(stand_in.heard().is_empty());
+    let _ = std::fs::remove_file(credential);
 }
 
 #[tokio::test(flavor = "multi_thread")]

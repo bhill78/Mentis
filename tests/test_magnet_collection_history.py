@@ -79,6 +79,38 @@ def test_history_snapshot_pagination_and_explicit_old_batch(world):
         C.read(world.state, MAGNET, batch="adm-000000000000", digest=artifact["digest"])
 
 
+def test_collection_history_is_conversation_indexed_under_tenfold_unrelated_history(world):
+    kept = commit(world, "indexed-history")
+    cid = C._config(world.state, MAGNET).get("conversation")
+    relevant = world.corpus._store._conn.execute(
+        "SELECT count(*) FROM operational WHERE conversation=? AND act=?",
+        (cid, X.MAGNET_EXTRACTED)).fetchone()[0]
+    outside = world.cv.open_conversation("Unrelated collection history")
+    for n in range(max(1, relevant * 10)):
+        world.cv.record_act(actor=world.who, act=X.MAGNET_EXTRACTED, conversation=outside,
+            detail={"magnet": f"mag-unrelated-{n}", "artifact": {}})
+
+    seen = []
+    conn = world.corpus._store._conn
+    conn.set_trace_callback(seen.append)
+    try:
+        got = C.history(world.state, MAGNET)
+    finally:
+        conn.set_trace_callback(None)
+    assert got["batches"] == [C.read(world.state, MAGNET)["activation"]]
+    assert got["batches"][0]["artifact"] == kept["artifact"]
+
+    scoped = [sql for sql in seen if sql.lstrip().upper().startswith("SELECT")
+              and "FROM operational INDEXED BY idx_operational_conversation" in sql
+              and "magnet-extracted" in sql]
+    assert scoped, seen
+    plans = [[row[3] for row in conn.execute("EXPLAIN QUERY PLAN " + sql)] for sql in scoped]
+    assert all(any("idx_operational_conversation" in step for step in plan)
+               for plan in plans), plans
+    assert all(not any(step.startswith("SCAN operational") for step in plan)
+               for plan in plans), plans
+
+
 @pytest.mark.parametrize("kwargs", [{"limit":0}, {"limit":21}, {"limit":True},
     {"cursor":"mc1.mag-other.10.5"}, {"cursor":"broken"}, {"cursor":"mc1."+MAGNET+".10.12"}])
 def test_history_bad_parameters_refuse(world, kwargs):

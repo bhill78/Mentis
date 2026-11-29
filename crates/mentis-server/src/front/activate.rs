@@ -2,29 +2,32 @@
 //! `docs/magnets/M1-contract.md`, "Manual activation", whose fixtures are
 //! `tests/fixtures/magnet-conformance/activation/`.
 //!
-//! **Rust owns the door, the read and the artifact's bytes, and never writes the Brain.** Everything the
-//! body means, the definition, every semantic refusal and every record write are Python's, over the two
-//! `/private/magnets/<id>/activate/*` paths. Each is one connection, as `forward.rs` says why, and nothing
-//! here retries or queues: the next request simply tries again.
+//! **Rust owns the door, the read, the artifact's bytes and the ordinary manual commit.** Shapes not yet
+//! admitted by the native preflight and scheduled activity retain Python's private protocol while they
+//! move. Nothing here retries or queues: the next request simply tries again.
 //!
-//! **The owner's authentication is Python's too.** Activating writes the record, so it needs the live owner
-//! session every other owner write needs. The boot secret proves only that the sender could read it, which
-//! any process of this Windows user can, so both private steps carry the public request's owner credential
-//! ([`credentials`]) and Python refuses either without one: 401 `OwnerAuthRequired`, nothing read or
-//! written. Nothing here checks a session: one check, in one place.
+//! **The owner's authentication stays at the public door.** Activating writes the record, so it needs the
+//! live owner session every other owner write needs. Rust checks that session immediately before a native
+//! commit. Both private fallback steps carry the public request's owner credential ([`credentials`]), and
+//! Python checks it immediately before its commit too: 401 `OwnerAuthRequired`, nothing read or written.
 //!
 //! **What may have happened decides the answer.** Before the first byte of a commit nothing can have been
 //! written, so anything going wrong says so plainly. From that byte on, a whole and well-formed answer is
 //! the only thing that says what happened, and anything else is `OutcomeUnknown`.
 
+use std::io::Write;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use mentis_ops::magnet::{MagnetDefinition, NotADefinition};
+use mentis_ops::magnet::{MagnetDefinition, NotADefinition, is_information_type};
 use mentis_ops::pyjson::{self, Py, dict};
 use mentis_ops::{OpError, RecordError};
+use mentis_record::write::{ActRecord, EntryRecord, Txn, WriteError};
+use mentis_record::{Flow, Param, Position, ReadClass, Value};
+use serde_json::Value as Json;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -68,6 +71,40 @@ const ARTIFACT_HEADER: &str = "X-Mentis-Artifact-SHA256";
 /// The most `Cookie` lines a private request carries on: well inside `http.server`'s 100 headers with the
 /// head's own five. Past it the owner's cookie may not reach Python, which then refuses: never wider.
 const COOKIE_LINES_MOST: usize = 64;
+
+/// A Participant by its durable id. The primary key answers the entry; the second statement uses
+/// `idx_entry_link_from`, so a renamed Participant's superseding link is found without a history scan.
+const AUTHOR: &str = "SELECT family, def_name FROM entry WHERE id = ?1";
+const AUTHOR_SUPERSEDED: &str = "SELECT 1 FROM entry INDEXED BY idx_entry_link_from \
+    WHERE link_from = ?1 AND link_relation = 'supersedes' LIMIT 1";
+/// `anchors.prior_outcome`'s ordinary scope: this actor's acts through `idx_operational_actor`.
+/// A matching key stays Python's until the native commit owns replay and collision wording too.
+const PRIOR_KEY: &str = "SELECT id, detail FROM operational INDEXED BY idx_operational_actor \
+    WHERE actor = ?1 AND act = 'operation-keyed' ORDER BY seq";
+const CLAIMED: &str = "SELECT conversation FROM operational INDEXED BY idx_operational_act \
+    WHERE act = 'own-conversation-claimed' AND json_extract(detail, '$.magnet') = ?1 ORDER BY seq LIMIT 1";
+const KEY_ACROSS_ACTORS: &str = "SELECT id, detail FROM operational INDEXED BY idx_operational_act \
+    WHERE act = 'operation-keyed' AND json_extract(detail, '$.op') = ?1 ORDER BY seq";
+const ENTRY_KIND: &str = "SELECT family, def_name, body FROM entry WHERE id = ?1";
+const DEFINITION_VERSION: &str = "SELECT def_version FROM entry WHERE family = 'definition' \
+    AND def_name = ?1 ORDER BY def_version DESC, seq LIMIT 1";
+const TOP_ENTRY: &str = "SELECT COALESCE(MAX(seq), 0) FROM entry";
+const TOP_OPERATIONAL: &str = "SELECT COALESCE(MAX(seq), 0) FROM operational";
+const TOP_DELIVERY: &str = "SELECT COALESCE(MAX(seq), 0) FROM delivery";
+
+/// Every statement the native commit adds. The plan guard runs these as written, including the two
+/// JSON predicates whose candidate rows must come from `idx_operational_act`, never the Brain.
+pub const NATIVE_COMMIT_STATEMENTS: [&str; 9] = [
+    PRIOR_KEY,
+    CLAIMED,
+    KEY_ACROSS_ACTORS,
+    ENTRY_KIND,
+    DEFINITION_VERSION,
+    TOP_ENTRY,
+    TOP_OPERATIONAL,
+    TOP_DELIVERY,
+    AUTHOR_SUPERSEDED,
+];
 
 /// How a request this door took ended.
 pub(super) enum Ended {
@@ -186,6 +223,56 @@ pub fn no_readable_source(magnet: &str) -> Said {
         422,
         refusal(magnet, None, "no-readable-source", words, false),
     )
+}
+
+fn deleted(magnet: &str) -> Said {
+    let words = "this Magnet was deleted during its activation, so nothing was recorded";
+    (
+        422,
+        refusal(
+            magnet,
+            None,
+            "magnet-deleted-during-activation",
+            words,
+            false,
+        ),
+    )
+}
+
+fn owner_required() -> Said {
+    (
+        401,
+        dict([
+            (
+                "error",
+                Py::str(
+                    "this is an owner operation: log in as the owner (a local process or shell is not the owner)",
+                ),
+            ),
+            ("kind", Py::str("OwnerAuthRequired")),
+            ("login", Py::str("/owner/login")),
+            ("configured", Py::Bool(true)),
+        ]),
+    )
+}
+
+fn brain_refusal(shared: &Shared, head: &Head) -> Option<Said> {
+    let named = head.get("X-Mentis-Brain")?;
+    let (kind, words) = match &shared.brain_key {
+        Err(_) => (
+            "BrainUnconfirmed",
+            "Nothing was recorded: the server could not confirm which Brain it serves. Try again in a moment.",
+        ),
+        Ok(Some(here)) if named.trim() == here => return None,
+        Ok(_) => (
+            "BrainChanged",
+            "Nothing was recorded: this page was opened on another Brain than the one this server serves now. Reload the page to see this Brain's own requests; what you typed is still on the page.",
+        ),
+    };
+    Some((
+        409,
+        dict([("error", Py::str(words)), ("kind", Py::str(kind))]),
+    ))
 }
 
 pub fn artifact_too_large(magnet: &str) -> Said {
@@ -344,6 +431,1057 @@ fn identity_of(magnet: &str) -> Py {
         ("route", Py::str(IDENTITY_ROUTE)),
         ("magnet", Py::str(magnet)),
     ])
+}
+
+/// `anchors.digest` for the Magnet Conversation route's deliberately shared operation key. Python
+/// sorts object keys before hashing, so `magnet` precedes `route` in these bytes. Only the route row
+/// for the id carried by the key is beside an activation; every other digest is still a collision.
+fn magnet_conversation_digest(op: &str) -> Option<String> {
+    let magnet = op.strip_prefix("magnet-conversation:")?;
+    let request = dict([
+        ("magnet", Py::str(magnet)),
+        ("route", Py::str("fluid-magnet-conversation")),
+    ]);
+    Some(sha256_hex(request.dumps().as_bytes()))
+}
+
+fn keyed_digest(detail: &str) -> Option<String> {
+    pyjson::loads(detail)?
+        .get("digest")?
+        .as_str()
+        .map(str::to_owned)
+}
+
+fn is_magnet_conversation_beside(op: &str, detail: &str) -> bool {
+    let Some(beside) = magnet_conversation_digest(op) else {
+        return false;
+    };
+    keyed_digest(detail).as_deref() == Some(beside.as_str())
+}
+
+fn text_col(row: &dyn mentis_record::Row, at: usize) -> Option<String> {
+    match row.value(at).ok()? {
+        Value::Text(bytes) => std::str::from_utf8(bytes).ok().map(str::to_owned),
+        _ => None,
+    }
+}
+
+/// The deliberately bounded native preflight slice. It accepts every executable shape in the M1
+/// activation conformance record, including a scheduled collection activated by hand, an already
+/// named Magnet Conversation, and unavailable web sources beside a readable Conversation. Anything
+/// outside this fully checked shape goes through Python's preflight unchanged; accepting less is
+/// safe, accepting a definition Rust has not checked is not.
+fn native_definition(asked: &str, raw: &str) -> Option<(Py, Py, Py, MagnetDefinition)> {
+    let value: Json = serde_json::from_str(raw).ok()?;
+    let object = value.as_object()?;
+    const TOP: &[&str] = &[
+        "id",
+        "sources",
+        "selection",
+        "collection",
+        "synthesis",
+        "notifications",
+        "presentation",
+        "activation",
+        "processing",
+        "schema_version",
+        "ai",
+        "outputs",
+        "destinations",
+        "conversation",
+    ];
+    if object.keys().any(|key| !TOP.contains(&key.as_str()))
+        || object.get("id")?.as_str()? != asked
+        || object
+            .get("schema_version")
+            .is_some_and(|version| version.as_u64() != Some(1))
+    {
+        return None;
+    }
+    let sources = object.get("sources")?.as_array()?;
+    let conversation_source = |source: &serde_json::Map<String, Json>| {
+        source.len() == 2
+            && source.get("kind").and_then(Json::as_str) == Some("conversation")
+            && source
+                .get("conversation")
+                .and_then(Json::as_str)
+                .is_some_and(|id| id.starts_with("ent-") && id.len() <= 64)
+    };
+    let web_source = |source: &serde_json::Map<String, Json>| {
+        source.get("kind").and_then(Json::as_str) == Some("web")
+            && source
+                .keys()
+                .all(|key| matches!(key.as_str(), "kind" | "url" | "domain"))
+            && source.get("url").is_some_and(|url| {
+                url.as_str().is_some_and(|url| {
+                    url.len() <= 2_000
+                        && (url.starts_with("http://") || url.starts_with("https://"))
+                })
+            })
+            && source
+                .get("domain")
+                .is_none_or(|domain| domain.as_str().is_some_and(|domain| domain.len() <= 253))
+    };
+    if sources.is_empty()
+        || !sources
+            .iter()
+            .any(|source| source.as_object().is_some_and(conversation_source))
+        || sources.iter().any(|source| {
+            source
+                .as_object()
+                .is_none_or(|source| !conversation_source(source) && !web_source(source))
+        })
+    {
+        return None;
+    }
+    if object.get("conversation").is_some_and(|conversation| {
+        !conversation.is_null()
+            && conversation
+                .as_str()
+                .is_none_or(|id| !id.starts_with("ent-") || id.len() > 64)
+    }) {
+        return None;
+    }
+    let selection = object.get("selection")?.as_object()?;
+    if selection.len() != 1
+        || selection
+            .get("informationTypes")?
+            .as_array()?
+            .iter()
+            .any(|kind| kind.as_str().is_none_or(|kind| !is_information_type(kind)))
+    {
+        return None;
+    }
+    let exactly = |name: &str, field: &str, word: &str| {
+        object
+            .get(name)
+            .and_then(Json::as_object)
+            .is_some_and(|value| {
+                value.len() == 1 && value.get(field).and_then(Json::as_str) == Some(word)
+            })
+    };
+    let collection = object.get("collection")?.as_object()?;
+    let collection_ok = match collection.get("mode").and_then(Json::as_str) {
+        Some("one-time") => collection.len() == 1,
+        Some("scheduled") => {
+            collection.len() == 2
+                && collection
+                    .get("schedule")
+                    .and_then(Json::as_str)
+                    .is_some_and(|schedule| {
+                        !schedule.is_empty()
+                            && schedule.len() <= 120
+                            && (schedule.starts_with('P')
+                                || schedule.split_whitespace().count() == 5)
+                    })
+        }
+        _ => false,
+    };
+    if !collection_ok
+        || !exactly("synthesis", "mode", "manual")
+        || !exactly("presentation", "renderer", "disc")
+        || !exactly("activation", "mode", "manual")
+    {
+        return None;
+    }
+    let notifications = object.get("notifications")?.as_object()?;
+    if notifications.len() != 3
+        || ["newItems", "changes", "failures"]
+            .iter()
+            .any(|name| notifications.get(*name).and_then(Json::as_bool) != Some(false))
+    {
+        return None;
+    }
+    let operations = object
+        .get("processing")?
+        .as_object()
+        .filter(|processing| processing.len() == 1)?
+        .get("operations")?
+        .as_array()?;
+    let [operation] = operations.as_slice() else {
+        return None;
+    };
+    let operation = operation.as_object()?;
+    if operation.len() > 3
+        || operation.get("op").and_then(Json::as_str) != Some("extract")
+        || operation
+            .get("name")
+            .is_some_and(|name| name.as_str().is_none())
+    {
+        return None;
+    }
+    let options = operation.get("options");
+    if options.is_some_and(|options| {
+        options.as_object().is_none_or(|options| {
+            !(options.is_empty()
+                || (options.len() == 1
+                    && options.get("mode").and_then(Json::as_str) == Some("m1-page")))
+        })
+    }) {
+        return None;
+    }
+    if object.get("ai").is_some() && !exactly("ai", "mode", "none") {
+        return None;
+    }
+    if object.get("outputs").is_some_and(|outputs| {
+        outputs
+            .as_array()
+            .is_none_or(|outputs| outputs.as_slice() != [Json::String("records".into())])
+    }) {
+        return None;
+    }
+    if object.get("destinations").is_some_and(|destinations| {
+        destinations.as_array().is_none_or(|destinations| {
+            destinations.len() != 1
+                || destinations[0].as_object().is_none_or(|destination| {
+                    destination.len() != 1
+                        || destination.get("kind").and_then(Json::as_str)
+                            != Some("magnet-conversation")
+                })
+        })
+    }) {
+        return None;
+    }
+    let magnet = MagnetDefinition::parse(asked, raw).ok()?;
+    let mut checked = pyjson::loads(raw)?;
+    let Py::Dict(fields) = &mut checked else {
+        return None;
+    };
+    fields.retain(|(name, _)| name != "schema_version");
+    let name = operation
+        .get("name")
+        .and_then(Json::as_str)
+        .map_or(Py::None, Py::str);
+    let options = options
+        .and_then(|options| pyjson::loads(&options.to_string()))
+        .unwrap_or_else(|| Py::Dict(Vec::new()));
+    Some((checked, name, options, magnet))
+}
+
+fn native_prior(
+    asked: &str,
+    op: &str,
+    first: &str,
+    detail: &str,
+    position: mentis_record::Position,
+) -> Option<Said> {
+    let detail = pyjson::loads(detail)?;
+    let digest = detail.get("digest")?.as_str()?;
+    let request = dict([
+        ("magnet", Py::str(asked)),
+        ("route", Py::str(IDENTITY_ROUTE)),
+    ]);
+    let expected = sha256_hex(request.dumps().as_bytes());
+    if digest != expected {
+        return Some((
+            422,
+            dict([
+                (
+                    "error",
+                    Py::str(
+                        "this operation key was already used for a different request; nothing \
+                         was written. A new occurrence uses a new key",
+                    ),
+                ),
+                ("op", Py::str(op)),
+                ("first", Py::str(first)),
+                ("refused", Py::Bool(true)),
+            ]),
+        ));
+    }
+    let mut result = detail.get("result")?.clone();
+    result.set("replayed", Py::Bool(true));
+    result.set("cursor", mentis_ops::window::reads::change_cursor(position));
+    is_result(&result).then_some((200, result))
+}
+
+/// A fresh, ordinary manual activation that Rust can prove is ready. Replays, collisions, malformed
+/// requests and definitions outside [`native_definition`] deliberately return `None` and keep the
+/// existing private preflight as their oracle. Every record read is index-led and one bounded scope.
+fn native_ready(
+    context: &crate::handlers::Context,
+    asked: &str,
+    body: &[u8],
+) -> Option<Result<Ready, Said>> {
+    let body = pyjson::loads(std::str::from_utf8(body).ok()?)?;
+    let Py::Dict(fields) = &body else {
+        return None;
+    };
+    if fields
+        .iter()
+        .any(|(name, _)| name != "author" && name != "op")
+    {
+        return None;
+    }
+    let author = body.get("author")?.as_str()?.trim().to_owned();
+    let op = body.get("op")?.as_str()?.to_owned();
+    if author.is_empty() || op.trim().is_empty() || op.chars().count() > 200 {
+        return None;
+    }
+    let mut scope = context.record.read_scope(ReadClass::Background).ok()?;
+    let mut participant = false;
+    scope
+        .query(AUTHOR, &[Param::Text(&author)], &mut |row| {
+            participant = text_col(row, 0).as_deref() == Some("entry")
+                && text_col(row, 1).as_deref() == Some("participant");
+            Ok(Flow::Stop)
+        })
+        .ok()?;
+    if !participant {
+        return None;
+    }
+    let mut superseded = false;
+    scope
+        .query(AUTHOR_SUPERSEDED, &[Param::Text(&author)], &mut |_row| {
+            superseded = true;
+            Ok(Flow::Stop)
+        })
+        .ok()?;
+    if superseded {
+        return None;
+    }
+    let mut prior = None;
+    scope
+        .query(PRIOR_KEY, &[Param::Text(&author)], &mut |row| {
+            let detail = text_col(row, 1);
+            let same = detail
+                .as_deref()
+                .and_then(|detail| pyjson::loads(&detail))
+                .and_then(|detail| detail.get("op").and_then(Py::as_str).map(str::to_owned))
+                .as_deref()
+                == Some(op.as_str());
+            if same {
+                let is_beside = detail
+                    .as_deref()
+                    .is_some_and(|detail| is_magnet_conversation_beside(&op, detail));
+                if !is_beside {
+                    prior = text_col(row, 0).zip(detail);
+                }
+            }
+            Ok(if prior.is_some() {
+                Flow::Stop
+            } else {
+                Flow::Continue
+            })
+        })
+        .ok()?;
+    if let Some((first, detail)) = prior {
+        return native_prior(asked, &op, &first, &detail, scope.position()).map(Err);
+    }
+    let path = context
+        .window
+        .root()
+        .join("presentation")
+        .join("magnets")
+        .join(format!("{asked}.json"));
+    let meta = std::fs::metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() > DEFINITION_MOST as u64 {
+        return None;
+    }
+    let raw = std::fs::read_to_string(path).ok()?;
+    let (value, name, options, magnet) = native_definition(asked, &raw)?;
+    Some(Ok(Ready {
+        author,
+        op,
+        sha256: sha256_hex(raw.as_bytes()),
+        raw,
+        value,
+        name,
+        options,
+        magnet,
+    }))
+}
+
+fn tx_text(
+    tx: &mut Txn<'_>,
+    sql: &'static str,
+    params: &[Param<'_>],
+) -> Result<Option<String>, WriteError> {
+    let mut got = None;
+    tx.query(sql, params, &mut |row| {
+        got = text_col(row, 0);
+        Ok(Flow::Stop)
+    })?;
+    Ok(got)
+}
+
+fn tx_i64(tx: &mut Txn<'_>, sql: &'static str, params: &[Param<'_>]) -> Result<i64, WriteError> {
+    let mut got = 0;
+    tx.query(sql, params, &mut |row| {
+        got = row.value(0)?.integer().unwrap_or(0);
+        Ok(Flow::Stop)
+    })?;
+    Ok(got)
+}
+
+fn definition_version(tx: &mut Txn<'_>, name: &str) -> Result<i64, WriteError> {
+    let version = tx_i64(tx, DEFINITION_VERSION, &[Param::Text(name)])?;
+    if version > 0 {
+        Ok(version)
+    } else {
+        Err(WriteError::Unsure {
+            detail: format!("no current definition for {name}"),
+        })
+    }
+}
+
+fn position_in(tx: &mut Txn<'_>) -> Result<Position, WriteError> {
+    Ok(Position {
+        entry: tx_i64(tx, TOP_ENTRY, &[])?.try_into().unwrap_or(0),
+        operational: tx_i64(tx, TOP_OPERATIONAL, &[])?.try_into().unwrap_or(0),
+        delivery: tx_i64(tx, TOP_DELIVERY, &[])?.try_into().unwrap_or(0),
+    })
+}
+
+fn entry_is_conversation(tx: &mut Txn<'_>, id: &str) -> Result<bool, WriteError> {
+    let mut yes = false;
+    tx.query(ENTRY_KIND, &[Param::Text(id)], &mut |row| {
+        yes = text_col(row, 0).as_deref() == Some("entry")
+            && text_col(row, 1).as_deref() == Some("conversation");
+        Ok(Flow::Stop)
+    })?;
+    Ok(yes)
+}
+
+fn conversation_name(tx: &mut Txn<'_>, id: &str) -> Result<Option<String>, WriteError> {
+    let mut name = None;
+    tx.query(ENTRY_KIND, &[Param::Text(id)], &mut |row| {
+        if text_col(row, 0).as_deref() == Some("entry")
+            && text_col(row, 1).as_deref() == Some("conversation")
+        {
+            name = text_col(row, 2)
+                .as_deref()
+                .and_then(pyjson::loads)
+                .and_then(|body| body.get("name").and_then(Py::as_str).map(str::to_owned));
+        }
+        Ok(Flow::Stop)
+    })?;
+    Ok(name)
+}
+
+fn append_link(
+    tx: &mut Txn<'_>,
+    now: f64,
+    id: String,
+    from: &str,
+    to: &str,
+    relation: &str,
+    version: i64,
+    reason: &str,
+    actor: &str,
+) -> Result<(), WriteError> {
+    tx.append_entry(&EntryRecord {
+        id,
+        family: "entry".into(),
+        def_name: Some(relation.into()),
+        def_version: Some(version),
+        body: dict([("reason", Py::str(reason))]),
+        attributed_to: actor.into(),
+        written_by: Some("unattributed-local-request".into()),
+        recorded_at: now,
+        origin: None,
+        link_from: Some(from.into()),
+        link_to: Some(to.into()),
+        link_relation: Some(relation.into()),
+        link_relation_version: Some(version),
+    })?;
+    Ok(())
+}
+
+fn append_act(
+    tx: &mut Txn<'_>,
+    now: f64,
+    id: String,
+    actor: &str,
+    act: &str,
+    conversation: Option<&str>,
+    turn: Option<&str>,
+    because: Option<&str>,
+    about: Vec<Py>,
+    detail: Py,
+) -> Result<(), WriteError> {
+    tx.append_act(&ActRecord {
+        id,
+        at: now,
+        actor: actor.into(),
+        act: act.into(),
+        conversation: conversation.map(str::to_owned),
+        turn: turn.map(str::to_owned),
+        execution: None,
+        runtime: None,
+        because: because.map(str::to_owned),
+        caused_by: None,
+        about: Some(Py::List(about)),
+        detail: Some(detail),
+    })?;
+    Ok(())
+}
+
+fn activation_summary(page: &Py) -> Option<(String, Py)> {
+    let sources = page.get("sources")?.as_list()?;
+    let kept = page.get("kept")?.as_list()?.to_vec();
+    let mut counts = [
+        ("ok", 0usize),
+        ("partial", 0),
+        ("busy", 0),
+        ("unavailable", 0),
+    ];
+    let mut results = 0usize;
+    for source in sources {
+        let status = source.get("status")?.as_str()?;
+        let row = counts.iter_mut().find(|(name, _)| *name == status)?;
+        row.1 += 1;
+        results += source.get("results")?.as_list()?.len();
+    }
+    let state = if kept.is_empty() && counts[0].1 == sources.len() {
+        "complete"
+    } else {
+        "partial"
+    };
+    Some((
+        state.into(),
+        dict([
+            ("cursor", page.get("cursor")?.clone()),
+            ("sources", Py::int(sources.len())),
+            ("results", Py::int(results)),
+            ("statuses", dict(counts.map(|(name, n)| (name, Py::int(n))))),
+            ("kept", Py::List(kept)),
+        ]),
+    ))
+}
+
+fn activation_digest(magnet: &str) -> String {
+    sha256_hex(
+        dict([
+            ("magnet", Py::str(magnet)),
+            ("route", Py::str(IDENTITY_ROUTE)),
+        ])
+        .dumps()
+        .as_bytes(),
+    )
+}
+
+fn native_prior_in(
+    tx: &mut Txn<'_>,
+    ready: &Ready,
+    magnet: &str,
+) -> Result<Option<Said>, WriteError> {
+    let mut prior = None;
+    tx.query(PRIOR_KEY, &[Param::Text(&ready.author)], &mut |row| {
+        let id = text_col(row, 0);
+        let detail = text_col(row, 1);
+        let same = detail
+            .as_deref()
+            .and_then(pyjson::loads)
+            .and_then(|d| d.get("op").and_then(Py::as_str).map(str::to_owned))
+            .as_deref()
+            == Some(ready.op.as_str());
+        if same
+            && !detail
+                .as_deref()
+                .is_some_and(|d| is_magnet_conversation_beside(&ready.op, d))
+        {
+            prior = id.zip(detail);
+            return Ok(Flow::Stop);
+        }
+        Ok(Flow::Continue)
+    })?;
+    let Some((first, detail)) = prior else {
+        return Ok(None);
+    };
+    Ok(native_prior(
+        magnet,
+        &ready.op,
+        &first,
+        &detail,
+        position_in(tx)?,
+    ))
+}
+
+fn claimed_conversation(tx: &mut Txn<'_>, magnet: &str) -> Result<Option<String>, WriteError> {
+    tx_text(tx, CLAIMED, &[Param::Text(magnet)])
+}
+
+fn stable_conversation(tx: &mut Txn<'_>, magnet: &str) -> Result<Option<String>, WriteError> {
+    let op = format!("magnet-conversation:{magnet}");
+    let digest = magnet_conversation_digest(&op).expect("stable key");
+    let mut found = None;
+    tx.query(KEY_ACROSS_ACTORS, &[Param::Text(&op)], &mut |row| {
+        let Some(detail) = text_col(row, 1).and_then(|d| pyjson::loads(&d)) else {
+            return Ok(Flow::Continue);
+        };
+        if detail.get("digest").and_then(Py::as_str) == Some(digest.as_str()) {
+            found = detail
+                .get("result")
+                .and_then(|r| r.get("conversation"))
+                .and_then(Py::as_str)
+                .map(str::to_owned);
+            return Ok(Flow::Stop);
+        }
+        Ok(Flow::Continue)
+    })?;
+    Ok(found)
+}
+
+fn native_record(
+    tx: &mut Txn<'_>,
+    root: &std::path::Path,
+    magnet: &str,
+    ready: &Ready,
+    bytes: &str,
+    digest: &str,
+) -> Result<(Said, String), WriteError> {
+    if let Some(said) = native_prior_in(tx, ready, magnet)? {
+        let conversation = said
+            .1
+            .get("conversation")
+            .and_then(Py::as_str)
+            .unwrap_or("")
+            .to_owned();
+        return Ok((said, conversation));
+    }
+    let path = root
+        .join("presentation")
+        .join("magnets")
+        .join(format!("{magnet}.json"));
+    if !path.is_file() {
+        return Ok((deleted(magnet), String::new()));
+    }
+    let artifact = pyjson::loads(bytes).ok_or_else(|| WriteError::Unsure {
+        detail: "the native Magnet artifact no longer parses".into(),
+    })?;
+    let page = artifact.get("page").ok_or_else(|| WriteError::Unsure {
+        detail: "the native Magnet artifact has no page".into(),
+    })?;
+    let (state, summary) = activation_summary(page).ok_or_else(|| WriteError::Unsure {
+        detail: "the native Magnet page cannot be summarized".into(),
+    })?;
+
+    // Resolve every schema dependency before the first append. A refusal below this point is a
+    // writer error and therefore rolls the whole transaction back.
+    let conversation_v = definition_version(tx, "conversation")?;
+    let establishes_v = definition_version(tx, "establishes")?;
+    let participates_v = definition_version(tx, "participates-in")?;
+    // Admission is the spine boundary's fixed built-in shape, pinned at version 1; it is not a
+    // Kind definition row (`Corpus.admit`).
+    let admission_v = 1;
+    let contribution_v = definition_version(tx, "contribution")?;
+    let in_conversation_v = definition_version(tx, "in-conversation")?;
+    let produced_v = definition_version(tx, "produced")?;
+
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64());
+    let next = |prefix: &str| super::door::new_id(prefix);
+    let mut created = false;
+    let mut needs_claim = false;
+    let mut conversation = claimed_conversation(tx, magnet)?;
+    if conversation.is_none() {
+        conversation = stable_conversation(tx, magnet)?;
+        if let Some(id) = conversation.as_deref()
+            && !entry_is_conversation(tx, id)?
+        {
+            conversation = None;
+        }
+        needs_claim = conversation.is_some();
+    }
+    if conversation.is_none() {
+        let named = ready
+            .value
+            .get("conversation")
+            .and_then(Py::as_str)
+            .map(str::to_owned);
+        if let Some(named) = named {
+            if entry_is_conversation(tx, &named)? {
+                conversation = Some(named);
+                needs_claim = true;
+            }
+        }
+    }
+    if conversation.is_none() {
+        let source_name = ready
+            .value
+            .get("sources")
+            .and_then(Py::as_list)
+            .and_then(|sources| {
+                let [source] = sources else {
+                    return None;
+                };
+                (source.get("kind").and_then(Py::as_str) == Some("conversation"))
+                    .then(|| source.get("conversation").and_then(Py::as_str))
+                    .flatten()
+            })
+            .map(str::to_owned);
+        let mut name = match source_name {
+            Some(source) => {
+                conversation_name(tx, &source)?.map(|name| format!("{} (Magnet)", name.trim()))
+            }
+            None => None,
+        };
+        if name.as_deref().is_none_or(str::is_empty) {
+            name = ready
+                .name
+                .as_str()
+                .filter(|name| !name.trim().is_empty())
+                .map(|name| format!("{} (Magnet)", name.trim()));
+        }
+        let name = name.unwrap_or_else(|| format!("Magnet {magnet}"));
+        let cid = next("ent");
+        tx.append_entry(&EntryRecord {
+            id: cid.clone(),
+            family: "entry".into(),
+            def_name: Some("conversation".into()),
+            def_version: Some(conversation_v),
+            body: dict([("name", Py::str(&name)), ("about", Py::str(""))]),
+            attributed_to: ready.author.clone(),
+            written_by: Some("unattributed-local-request".into()),
+            recorded_at: now,
+            origin: Some("human".into()),
+            link_from: None,
+            link_to: None,
+            link_relation: None,
+            link_relation_version: None,
+        })?;
+        append_link(
+            tx,
+            now,
+            next("ent"),
+            &cid,
+            &cid,
+            "establishes",
+            establishes_v,
+            "created directly",
+            &ready.author,
+        )?;
+        append_link(
+            tx,
+            now,
+            next("ent"),
+            &ready.author,
+            &cid,
+            "participates-in",
+            participates_v,
+            "takes part",
+            &ready.author,
+        )?;
+        let stable_op = format!("magnet-conversation:{magnet}");
+        let stable_result = dict([
+            ("conversation", Py::str(&cid)),
+            ("name", Py::str(&name)),
+            ("provisional", Py::Bool(false)),
+        ]);
+        append_act(
+            tx,
+            now,
+            next("opr"),
+            &ready.author,
+            "operation-keyed",
+            None,
+            None,
+            None,
+            vec![Py::str(&cid)],
+            dict([
+                ("op", Py::str(&stable_op)),
+                (
+                    "digest",
+                    Py::Str(magnet_conversation_digest(&stable_op).expect("stable key")),
+                ),
+                ("result", stable_result),
+            ]),
+        )?;
+        conversation = Some(cid);
+        created = true;
+        needs_claim = true;
+    }
+    let conversation = conversation.expect("resolved");
+    if needs_claim {
+        append_act(
+            tx,
+            now,
+            next("opr"),
+            &ready.author,
+            "own-conversation-claimed",
+            Some(&conversation),
+            None,
+            None,
+            Vec::new(),
+            dict([("magnet", Py::str(magnet))]),
+        )?;
+    }
+
+    let adm = next("adm");
+    tx.append_entry(&EntryRecord {
+        id: adm.clone(),
+        family: "admission".into(),
+        def_name: Some("admission".into()),
+        def_version: Some(admission_v),
+        body: dict([
+            ("source", Py::str(format!("magnet:{magnet}"))),
+            ("locator", Py::str(format!("sha256:{digest}"))),
+            ("observed_at", Py::None),
+            ("admitted_at", Py::Float(now)),
+            ("payload", Py::None),
+            ("payload_type", Py::str("application/json")),
+            (
+                "envelope",
+                dict([
+                    ("size", Py::int(bytes.len())),
+                    ("door", Py::str("magnet-extract")),
+                    ("claimed_name", Py::str(format!("{magnet}-extract.json"))),
+                    ("claimed_media_type", Py::str("application/json")),
+                ]),
+            ),
+            ("content", Py::str("held")),
+            ("batch", Py::None),
+        ]),
+        attributed_to: ready.author.clone(),
+        written_by: Some("unattributed-local-request".into()),
+        recorded_at: now,
+        origin: None,
+        link_from: None,
+        link_to: None,
+        link_relation: None,
+        link_relation_version: None,
+    })?;
+    let results = summary
+        .get("results")
+        .cloned()
+        .unwrap_or_else(|| Py::int(0));
+    let sources = summary
+        .get("sources")
+        .cloned()
+        .unwrap_or_else(|| Py::int(0));
+    let result_n = results.dumps();
+    let source_n = sources.dumps();
+    let words = format!(
+        "Extracted one page from this Magnet ({state}): {result_n} result{} from {source_n} source{}.",
+        if result_n == "1" { "" } else { "s" },
+        if source_n == "1" { "" } else { "s" }
+    );
+    let post = next("ent");
+    tx.append_entry(&EntryRecord {
+        id: post.clone(),
+        family: "entry".into(),
+        def_name: Some("contribution".into()),
+        def_version: Some(contribution_v),
+        body: dict([
+            (
+                "parts",
+                Py::List(vec![
+                    dict([("type", Py::str("text")), ("text", Py::str(words))]),
+                    dict([
+                        ("type", Py::str("file")),
+                        ("ref", Py::str(&adm)),
+                        ("media_type", Py::str("application/json")),
+                        ("alt", Py::str(format!("{magnet}-extract.json"))),
+                    ]),
+                ]),
+            ),
+            ("addressed_to", Py::List(Vec::new())),
+        ]),
+        attributed_to: ready.author.clone(),
+        written_by: Some("unattributed-local-request".into()),
+        recorded_at: now,
+        origin: None,
+        link_from: None,
+        link_to: None,
+        link_relation: None,
+        link_relation_version: None,
+    })?;
+    append_link(
+        tx,
+        now,
+        next("ent"),
+        &post,
+        &conversation,
+        "in-conversation",
+        in_conversation_v,
+        "said here",
+        &ready.author,
+    )?;
+    append_act(
+        tx,
+        now,
+        next("opr"),
+        &ready.author,
+        "turn-said",
+        Some(&conversation),
+        Some(&post),
+        None,
+        Vec::new(),
+        dict([("action", Py::str("record-only"))]),
+    )?;
+
+    let operation = dict([
+        ("index", Py::int(0)),
+        ("op", Py::str("extract")),
+        ("mode", Py::str("m1-page")),
+        ("name", ready.name.clone()),
+    ]);
+    let artifact_result = dict([
+        ("ref", Py::str(&adm)),
+        ("digest", Py::str(digest)),
+        ("size", Py::int(bytes.len())),
+        ("media_type", Py::str("application/json")),
+    ]);
+    let made = next("opr");
+    append_act(
+        tx,
+        now,
+        made.clone(),
+        &ready.author,
+        "magnet-extracted",
+        Some(&conversation),
+        Some(&post),
+        Some(if ready.op.starts_with("magnet-due:") {
+            "its Magnet's collection was due on the schedule its configuration sets"
+        } else {
+            "its Magnet was activated by hand"
+        }),
+        vec![Py::str(&adm)],
+        dict([
+            ("magnet", Py::str(magnet)),
+            ("mode", Py::str("m1-page")),
+            (
+                "operation",
+                dict([("index", Py::int(0)), ("name", ready.name.clone())]),
+            ),
+            ("definition_sha256", Py::str(&ready.sha256)),
+            (
+                "page",
+                dict([
+                    ("cursor", summary.get("cursor").cloned().unwrap_or(Py::None)),
+                    ("state", Py::str(&state)),
+                    ("results", results.clone()),
+                    (
+                        "statuses",
+                        summary.get("statuses").cloned().unwrap_or(Py::None),
+                    ),
+                ]),
+            ),
+            (
+                "artifact",
+                dict([
+                    ("ref", Py::str(&adm)),
+                    ("digest", Py::str(digest)),
+                    ("size", Py::int(bytes.len())),
+                ]),
+            ),
+        ]),
+    )?;
+    append_link(
+        tx,
+        now,
+        next("ent"),
+        &made,
+        &adm,
+        "produced",
+        produced_v,
+        "made here from what was read",
+        &ready.author,
+    )?;
+    let result = dict([
+        ("magnet", Py::str(magnet)),
+        ("operation", operation),
+        ("state", Py::str(&state)),
+        ("conversation", Py::str(&conversation)),
+        ("conversation_created", Py::Bool(created)),
+        ("post", Py::str(&post)),
+        ("artifact", artifact_result),
+        ("page", summary),
+    ]);
+    append_act(
+        tx,
+        now,
+        next("opr"),
+        &ready.author,
+        "operation-keyed",
+        Some(&conversation),
+        None,
+        None,
+        vec![Py::str(&conversation), Py::str(&post)],
+        dict([
+            ("op", Py::str(&ready.op)),
+            ("digest", Py::Str(activation_digest(magnet))),
+            ("result", result.clone()),
+        ]),
+    )?;
+    let mut body = result;
+    body.set("replayed", Py::Bool(false));
+    body.set(
+        "cursor",
+        mentis_ops::window::reads::change_cursor(position_in(tx)?),
+    );
+    Ok(((201, body), conversation))
+}
+
+#[cfg(unix)]
+fn replace_file(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    std::fs::rename(from, to)
+}
+
+#[cfg(windows)]
+fn replace_file(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    };
+
+    let from: Vec<u16> = from.as_os_str().encode_wide().chain(Some(0)).collect();
+    let to: Vec<u16> = to.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: both arguments are live, NUL-terminated UTF-16 paths for the duration of the call.
+    if unsafe {
+        MoveFileExW(
+            from.as_ptr(),
+            to.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    } == 0
+    {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+fn correct_definition_conversation(root: &std::path::Path, magnet: &str, conversation: &str) {
+    if conversation.is_empty() {
+        return;
+    }
+    let path = root
+        .join("presentation")
+        .join("magnets")
+        .join(format!("{magnet}.json"));
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let Ok(mut value) = serde_json::from_str::<Json>(&raw) else {
+        return;
+    };
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    if object.get("conversation").and_then(Json::as_str) == Some(conversation) {
+        return;
+    }
+    object.insert("conversation".into(), Json::String(conversation.into()));
+    object.entry("schema_version").or_insert(Json::from(1));
+    let Ok(body) = serde_json::to_string_pretty(&value) else {
+        return;
+    };
+    let tmp = path.with_extension(format!("incoming-{}.json", super::door::new_id("mag")));
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .and_then(|mut file| {
+            file.write_all(body.as_bytes())?;
+            file.sync_all()
+        });
+    if written.is_ok() && replace_file(&tmp, &path).is_ok() {
+        return;
+    }
+    let _ = std::fs::remove_file(tmp);
 }
 
 fn int_is(value: Option<&Py>, want: &str) -> bool {
@@ -880,10 +2018,36 @@ pub(super) async fn activate(
     };
     let (upstream, secret) = (shared.upstream, shared.secret.as_str());
     let credentials = credentials(head);
-    let exchange = preflight(upstream, secret, magnet, &public_body, &credentials).await;
-    let ready = match preflight_decides(magnet, &exchange) {
-        Preflight::Says(said) => return answered(said),
-        Preflight::Ready(ready) => Arc::new(*ready),
+    if let Some(said) = brain_refusal(shared, head) {
+        return answered(said);
+    }
+    // Scheduled activity remains on Python's deliberately scoped credential until the Rust due
+    // runner owns that authority. Fresh manual activations of the fully checked native shape need
+    // no private round trip; commit still rechecks the owner session and every artifact fact.
+    let native =
+        shared.owner_write.admits_write(head) && head.get("X-Mentis-Lane") != Some("background");
+    let ready = if native {
+        let context = shared.context.clone();
+        let asked = magnet.to_owned();
+        let body = public_body.clone();
+        tokio::task::spawn_blocking(move || native_ready(&context, &asked, &body))
+            .await
+            .ok()
+            .flatten()
+            .map(|ready| ready.map(Arc::new))
+    } else {
+        None
+    };
+    let (ready, native_commit) = match ready {
+        Some(Ok(ready)) => (ready, true),
+        Some(Err(said)) => return answered(said),
+        None => {
+            let exchange = preflight(upstream, secret, magnet, &public_body, &credentials).await;
+            match preflight_decides(magnet, &exchange) {
+                Preflight::Says(said) => return answered(said),
+                Preflight::Ready(ready) => (Arc::new(*ready), false),
+            }
+        }
     };
     let Ok(_place) = shared.activating.try_acquire() else {
         return answered(busy(magnet));
@@ -922,6 +2086,51 @@ pub(super) async fn activate(
     if has_left(client, buffer).await {
         return Ended::ClientGone;
     }
+    if native_commit {
+        if !shared.owner_write.admits_write(head) {
+            return answered(owner_required());
+        }
+        let root = shared.mirror.brain().to_path_buf();
+        let target = root
+            .join("artifacts")
+            .join("sha256")
+            .join(&sha256[..2])
+            .join(&sha256);
+        if crate::artifacts::put(&target, bytes.as_bytes(), &sha256).is_err() {
+            return answered(internal_protocol_error(magnet));
+        }
+        let Some(writer) = shared.writer() else {
+            return answered(internal_protocol_error(magnet));
+        };
+        let asked = magnet.to_owned();
+        let held = ready.clone();
+        let raw = bytes.clone();
+        let digest = sha256.clone();
+        let job_root = root.clone();
+        let ran = tokio::task::spawn_blocking(move || {
+            writer.run(move |tx| native_record(tx, &job_root, &asked, &held, &raw, &digest))
+        })
+        .await;
+        return match ran {
+            Ok(Ok((said, conversation))) => {
+                if said.0 == 201 {
+                    correct_definition_conversation(&root, magnet, &conversation);
+                }
+                answered(said)
+            }
+            Ok(Err(error)) if super::door::writer_busy(&error) => answered(busy(magnet)),
+            Ok(Err(error)) => {
+                say(&format!("recording activation {magnet}: {error:?}"));
+                answered(internal_protocol_error(magnet))
+            }
+            Err(panicked) => {
+                say(&format!(
+                    "recording activation {magnet} panicked: {panicked}"
+                ));
+                answered(internal_protocol_error(magnet))
+            }
+        };
+    }
     let path = format!("/private/magnets/{magnet}/activate/commit");
     let extra = format!("{ARTIFACT_HEADER}: {sha256}\r\n{credentials}");
     let commit_head = private_head(upstream, secret, &path, &extra, bytes.len());
@@ -934,6 +2143,9 @@ pub(super) async fn activate(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use mentis_record::{Position, ReadScope, RecordReader, Row};
     use tokio::net::TcpListener;
 
     use super::*;
@@ -961,6 +2173,230 @@ mod tests {
 
     fn parsed(text: &[u8]) -> Head {
         super::super::head::parse(text.to_vec())
+    }
+
+    #[test]
+    fn native_definition_accepts_only_the_fully_checked_first_slice() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/magnet-conformance/activation/definitions.json");
+        let fixture: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let magnet = fixture["magnet"].as_str().unwrap();
+        for row in fixture["executable"].as_array().unwrap() {
+            let id = row["id"].as_str().unwrap();
+            let raw = row["definition"].to_string();
+            let got = native_definition(magnet, &raw);
+            assert_eq!(got.is_some(), row["answer"] == "ready", "{id}");
+            if let Some((checked, _, _, _)) = got {
+                assert!(checked.get("schema_version").is_none(), "{id}");
+            }
+        }
+    }
+
+    #[test]
+    fn native_prior_answers_the_frozen_replay_or_the_exact_collision() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/magnet-conformance/activation/results.json");
+        let fixture = pyjson::loads(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let magnet = fixture
+            .get("identity")
+            .unwrap()
+            .get("magnet")
+            .unwrap()
+            .as_str()
+            .unwrap();
+        let digest = fixture.get("identity_digest").unwrap().as_str().unwrap();
+        let stored = fixture
+            .get("complete")
+            .unwrap()
+            .get("stored")
+            .unwrap()
+            .clone();
+        let detail = dict([
+            ("op", Py::str("activate-0001")),
+            ("digest", Py::str(digest)),
+            ("result", stored.clone()),
+        ])
+        .dumps();
+        let replay = native_prior(
+            magnet,
+            "activate-0001",
+            "ent-keyed",
+            &detail,
+            Position {
+                entry: 1,
+                operational: 2,
+                delivery: 9,
+            },
+        )
+        .unwrap();
+        assert_eq!(replay.0, 200);
+        assert_eq!(
+            replay.1.dumps(),
+            fixture
+                .get("complete")
+                .unwrap()
+                .get("replay")
+                .unwrap()
+                .get("bytes")
+                .unwrap()
+                .as_str()
+                .unwrap()
+        );
+
+        let collision_detail = dict([
+            ("op", Py::str("activate-0001")),
+            ("digest", Py::str("another-request")),
+            ("result", stored),
+        ])
+        .dumps();
+        let collision = native_prior(
+            magnet,
+            "activate-0001",
+            "ent-first",
+            &collision_detail,
+            Position::default(),
+        )
+        .unwrap();
+        assert_eq!(collision.0, 422);
+        assert_eq!(
+            collision.1.dumps(),
+            "{\"error\": \"this operation key was already used for a different request; nothing was written. A new occurrence uses a new key\", \"op\": \"activate-0001\", \"first\": \"ent-first\", \"refused\": true}"
+        );
+    }
+
+    #[test]
+    fn the_magnet_conversation_key_skips_only_its_route_request_digest() {
+        let op = "magnet-conversation:mag-shared";
+        let expected =
+            sha256_hex(br#"{"magnet": "mag-shared", "route": "fluid-magnet-conversation"}"#);
+        assert_eq!(
+            magnet_conversation_digest(op).as_deref(),
+            Some(expected.as_str())
+        );
+        assert_ne!(
+            magnet_conversation_digest("magnet-conversation:mag-other"),
+            Some(expected)
+        );
+        assert_eq!(magnet_conversation_digest("ordinary-activation"), None);
+        let detail = dict([
+            ("op", Py::str(op)),
+            ("digest", Py::str(magnet_conversation_digest(op).unwrap())),
+            ("result", Py::Dict(Vec::new())),
+        ])
+        .dumps();
+        assert!(is_magnet_conversation_beside(op, &detail));
+        assert!(!is_magnet_conversation_beside(
+            "ordinary-activation",
+            &detail
+        ));
+        assert!(!is_magnet_conversation_beside(op, "{}"));
+    }
+
+    struct NativeRow(Vec<String>);
+
+    impl Row for NativeRow {
+        fn column_count(&self) -> usize {
+            self.0.len()
+        }
+
+        fn value(&self, column: usize) -> Result<Value<'_>, RecordError> {
+            self.0
+                .get(column)
+                .map(|value| Value::Text(value.as_bytes()))
+                .ok_or(RecordError::NoSuchColumn { column })
+        }
+    }
+
+    struct NativeScope;
+
+    impl ReadScope for NativeScope {
+        fn position(&self) -> Position {
+            Position::default()
+        }
+
+        fn query(
+            &mut self,
+            sql: &'static str,
+            _params: &[Param<'_>],
+            each: &mut dyn FnMut(&dyn Row) -> Result<Flow, RecordError>,
+        ) -> Result<(), RecordError> {
+            if sql == AUTHOR {
+                let row = NativeRow(vec!["entry".into(), "participant".into()]);
+                let _ = each(&row)?;
+            } else if sql != AUTHOR_SUPERSEDED && sql != PRIOR_KEY {
+                panic!("unscoped native preflight statement: {sql}");
+            }
+            Ok(())
+        }
+
+        fn statements(&self) -> u32 {
+            3
+        }
+    }
+
+    struct NativeRecord;
+
+    impl RecordReader for NativeRecord {
+        fn read_scope(&self, class: ReadClass) -> Result<Box<dyn ReadScope>, RecordError> {
+            assert_eq!(class, ReadClass::Background);
+            Ok(Box::new(NativeScope))
+        }
+
+        fn corpus_id(&self) -> &str {
+            "native-preflight"
+        }
+    }
+
+    #[test]
+    fn fresh_native_preflight_reads_three_scoped_statements_and_the_exact_definition() {
+        let root =
+            std::env::temp_dir().join(format!("mentis-native-preflight-{}", std::process::id()));
+        let folder = root.join("presentation").join("magnets");
+        std::fs::create_dir_all(&folder).unwrap();
+        let fixture: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(
+                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../tests/fixtures/magnet-conformance/activation/definitions.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let magnet = fixture["magnet"].as_str().unwrap();
+        let raw = fixture["executable"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == "plain")
+            .unwrap()["definition"]
+            .to_string();
+        std::fs::write(folder.join(format!("{magnet}.json")), &raw).unwrap();
+        let record: Arc<dyn RecordReader> = Arc::new(NativeRecord);
+        let context = crate::handlers::Context {
+            dist: root.join("dist"),
+            record,
+            snapshots: Arc::new(
+                super::super::snapshot::Snapshots::held_without_record_for_server_test(Arc::new(
+                    crate::mars::runs::Runs::new(),
+                )),
+            ),
+            window: Arc::new(mentis_ops::window::Window::new(&root, &root.join("dist"))),
+            runs: Arc::new(mentis_ops::working_views::Registry::new(1)),
+            needs_you: Arc::new(mentis_ops::working_views::Registry::new(1)),
+        };
+        let ready = native_ready(
+            &context,
+            magnet,
+            br#"{"author":" ent-author ","op":"activate-native"}"#,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(ready.author, "ent-author");
+        assert_eq!(ready.op, "activate-native");
+        assert_eq!(ready.raw, raw);
+        assert_eq!(ready.sha256, sha256_hex(raw.as_bytes()));
+        assert!(ready.value.get("schema_version").is_none());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

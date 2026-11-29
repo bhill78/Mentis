@@ -82,7 +82,7 @@ import threading
 import time
 import urllib.parse
 
-from . import definitions
+from . import definitions, read as definition
 from . import activation as X
 
 # -- the bound ------------------------------------------------------------------------------------
@@ -240,7 +240,9 @@ def author_of(st, mid: str) -> str | None:
     """THE PARTICIPANT THIS MAGNET'S OWN RECORD ALREADY NAMES as the author of its collections,
     or None. Read, never chosen: the actor of the latest recorded `magnet-extracted` act of this
     Magnet. A Magnet nobody has collected has no author here and is not collected unattended."""
-    acts = st.corpus.operational(act=X.MAGNET_EXTRACTED, detail_is={"magnet": mid},
+    config = definition(st.corpus.root, mid) or {}
+    acts = st.corpus.operational(conversation=config.get("conversation"),
+                                 act=X.MAGNET_EXTRACTED, detail_is={"magnet": mid},
                                  newest_first=True, limit=1)
     who = acts[0].get("actor") if acts else None
     return who if isinstance(who, str) and who.strip() else None
