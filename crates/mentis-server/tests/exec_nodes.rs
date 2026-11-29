@@ -23,6 +23,7 @@ use mentis_server::mars::coordinator;
 use mentis_server::mars::control::Control;
 use mentis_server::mars::drain::{Admission, Drain};
 use mentis_server::mars::durable::DurableStart;
+use mentis_server::mars::evidence::{Boundary, EndIdentity};
 use mentis_server::mars::links::{self, Links};
 use mentis_server::mars::node::{self, NodeConfig, Stopped};
 use mentis_server::mars::policy::NativeStartPolicy;
@@ -479,41 +480,18 @@ fn coordinated_start(node: &str) -> ActRecord {
 }
 
 fn coordinated_end(outcome: &NativeOutcome) -> ActRecord {
-    let mut fields = detail(&[
-        "requested_model",
-        "requested_effort",
-        "reasoning_items",
-        "tool_calls",
-        "tool_calls_observable",
-        "timing",
-        "observed_model",
-        "observed_model_how",
-        "observed_model_why_not",
-        "observed_effort",
-        "observed_effort_why_not",
-        "session_ref",
-        "observed_provider",
-        "observed_provider_how",
-        "reply_turn",
-        "response_owner",
-        "collected_text",
-    ]);
-    if let Some((_, session)) = fields.iter_mut().find(|(key, _)| key == "session_ref") {
-        *session = outcome.session.clone().map_or(Py::None, Py::str);
-    }
-    ActRecord {
-        id: "opr-coordinated-end".into(),
-        at: 1_796_000_201.0,
-        actor: "ent-participant".into(),
-        act: "result-returned".into(),
-        conversation: Some("ent-conversation".into()),
-        turn: Some("ent-reply-turn".into()),
-        execution: Some("coordinated-instance".into()),
-        runtime: Some("mentis-test".into()),
-        caused_by: Some("opr-coordinated-start".into()),
-        detail: Some(Py::Dict(fields)),
-        ..ActRecord::default()
-    }
+    EndIdentity::from_start(&coordinated_start("node"))
+        .unwrap()
+        .returned(
+            Boundary {
+                id: "opr-coordinated-end".into(),
+                at: 1_796_000_201.0,
+            },
+            "ent-reply-turn",
+            "dispatch-completion",
+            outcome,
+        )
+        .unwrap()
 }
 
 fn prompt_spec(prompt: &str, timeout: Option<Duration>) -> PromptSpec {
