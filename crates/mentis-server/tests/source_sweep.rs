@@ -277,6 +277,76 @@ fn native_folder_survey_is_retained_recorded_and_optionally_extracted() {
 }
 
 #[test]
+fn optional_web_survey_is_verified_retained_and_recorded_only_by_rust() {
+    if std::env::var_os("MENTIS_CAPABILITY_HOST").is_none() {
+        return;
+    }
+    let root = brain();
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let (collection, _) = writer
+        .run(|tx| {
+            source_records::append_declaration(
+                tx,
+                1_795_000_250.25,
+                "ent-owner",
+                Some("unattributed-local-request"),
+                "Optional web",
+                "web",
+                &["*".into()],
+                &[],
+                Some(&serde_json::json!({
+                    "urls": ["https://e.example/"], "depth": 0
+                })),
+            )
+        })
+        .unwrap();
+    let reader = Brain::open(&root).unwrap();
+    let plans = Mutex::new(source_acquisition::Plans::production());
+    let planned =
+        source_service::plan_existing_web(&reader, &plans, 1_795_000_251.25, &collection).unwrap();
+    assert_eq!(planned["counts"]["new"], 1, "{planned}");
+    assert_eq!(planned["at"]["pages"], 1);
+    let plan = planned["plan"].as_str().unwrap();
+    let swept = source_service::sweep_existing_web_because(
+        &reader,
+        &writer,
+        &root,
+        &plans,
+        1_795_000_252.25,
+        &collection,
+        plan,
+        "ent-owner",
+        Some("unattributed-local-request"),
+        false,
+        "a confirmed Bulk Source sweep",
+    )
+    .unwrap();
+    assert_eq!(
+        swept["admitted_by_action"]["new"],
+        serde_json::json!(["example/one"])
+    );
+    let mut scope = reader.read_scope(ReadClass::Connector).unwrap();
+    let latest = source_sweep::latest(&mut *scope, &format!("web:{collection}")).unwrap();
+    let digest = latest["example/one"].observation["digest"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        std::fs::read(
+            root.join("artifacts")
+                .join("sha256")
+                .join(&digest[..2])
+                .join(digest)
+        )
+        .unwrap(),
+        b"optional web source\n"
+    );
+    drop(scope);
+    drop(reader);
+    drop(writer);
+    task.join();
+}
+
+#[test]
 fn a_failed_new_draft_keeps_neither_declaration_nor_active_binding() {
     let root = brain();
     let folder = root.parent().unwrap().join(format!(
