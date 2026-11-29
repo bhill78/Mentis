@@ -134,6 +134,9 @@ def running_pair(brain: pathlib.Path, *, port: int = PORT, probed: bool = False)
     """PAIR on `brain`, both answering, until the block ends, with no process left after. `probed`
     puts the test build of the front in it: see the top of this file."""
     run = run_dir(brain)
+    # Its writes are the owner's posts: the copy trusts its local owner, so they are admitted.
+    from tests.front.pair import trust_local_owner
+    trust_local_owner(brain)
     filled = {"{brain}": str(brain), "{port}": str(port), "{ws}": str(run / "ws"),
               "{mars}": NO_MARS, "{run}": str(run)}
     command = [filled.get(word, word) for word in template()]
