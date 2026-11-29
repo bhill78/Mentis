@@ -23,9 +23,109 @@ const MATERIAL: &str = "SELECT id,def_name,body FROM entry \
 const LINKED_TURNS: &str = "SELECT id,body,attributed_to,written_by,recorded_at FROM entry \
     WHERE family='entry' AND def_name='contribution' AND link_relation IS NULL \
       AND id IN (SELECT value FROM json_each(?1)) ORDER BY seq";
+const CONVERSATION_TURNS: &str = "SELECT DISTINCT e.id FROM entry l JOIN entry e ON e.id=l.link_from \
+    WHERE l.link_relation='in-conversation' AND l.link_to=?1 AND e.family='entry' \
+      AND e.def_name='contribution' AND e.link_relation IS NULL ORDER BY e.recorded_at,e.seq";
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ConversationInstructions;
+
+#[derive(Clone, Copy, Debug)]
+pub enum ResponseField {
+    Awaiting,
+    Failures,
+}
+
+#[derive(Clone, Debug)]
+pub struct ConversationResponsesArgs {
+    pub conversation: String,
+    pub field: ResponseField,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ConversationResponses;
+
+impl ReadOp for ConversationResponses {
+    type Args = ConversationResponsesArgs;
+    type Row = ViewRow;
+    const NAME: &'static str = "conversation-responses";
+    const BUDGET: Budget = Budget { statements: 50 };
+
+    fn read(
+        &self,
+        scope: &mut dyn ReadScope,
+        request: &ReadRequest<Self::Args>,
+    ) -> Result<ReadAnswer<Self::Row>, OpError> {
+        let conversation = request.args.conversation.as_str();
+        require_conversation(scope, conversation)?;
+        let mut ids = Vec::new();
+        scope.query(
+            CONVERSATION_TURNS,
+            &[Param::Text(conversation)],
+            &mut |row| {
+                ids.push(reads::text(row, 0)?.unwrap_or_default());
+                Ok(Flow::Continue)
+            },
+        )?;
+        let mut statuses = crate::conversation_secondary::original_addressee_status(scope, &ids)?;
+        let mut rows = Vec::new();
+        for id in ids {
+            let Some(Py::List(people)) = statuses.remove(&id) else {
+                continue;
+            };
+            for person in people {
+                let responded = person.get("responded").is_some_and(Py::truthy);
+                let failed = person.get("failed").is_some_and(Py::truthy);
+                let who = person
+                    .get("participant")
+                    .and_then(Py::as_str)
+                    .unwrap_or_default();
+                let alias = person.get("alias").and_then(Py::as_str).unwrap_or(who);
+                let delivered = person.get("delivered").is_some_and(Py::truthy);
+                match request.args.field {
+                    ResponseField::Awaiting if !responded && !failed => rows.push(dict([
+                        ("what", Py::str("awaiting response")),
+                        ("conversation", Py::str(conversation)),
+                        ("contribution", Py::str(&id)),
+                        ("participant", Py::str(who)),
+                        (
+                            "detail",
+                            Py::str(format!(
+                                "{alias} was addressed and has not replied; delivered={}",
+                                if delivered { "True" } else { "False" }
+                            )),
+                        ),
+                        ("delivered", Py::Bool(delivered)),
+                    ])),
+                    ResponseField::Failures if failed => rows.push(dict([
+                        ("what", Py::str("delivery failed")),
+                        ("conversation", Py::str(conversation)),
+                        ("contribution", Py::str(&id)),
+                        ("participant", Py::str(who)),
+                        (
+                            "detail",
+                            Py::str(format!("delivery to {alias} was observed to fail")),
+                        ),
+                    ])),
+                    _ => {}
+                }
+            }
+        }
+        let field = match request.args.field {
+            ResponseField::Awaiting => "awaiting",
+            ResponseField::Failures => "failures",
+        };
+        Ok(ReadAnswer {
+            rows: vec![ViewRow(dict([
+                ("conversation", Py::str(conversation)),
+                (field, Py::List(rows)),
+            ]))],
+            as_of: scope.position(),
+            more: None,
+            not_searched: vec![],
+        })
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct ConversationLinkedArgs {

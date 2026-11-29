@@ -119,6 +119,9 @@ def newest(c, extra=0):
     """The same content, newest in every Conversation; `extra` more folded roots among the newest."""
     topic = cv.open_topic(c, "Plans", attributed_to=owner)
     r1 = cv.say(c, owner, text("root one"), addressed_to=[nadia])
+    cv.say(c, owner, text("awaiting Vera"), addressed_to=[vera])
+    failed = cv.say(c, owner, text("could not reach Nadia"), addressed_to=[nadia])
+    cv.observe(failed, "delivery-failed", detail=f"{nadia}: no runtime")
     a = cv.say(c, nadia, text("reply to one"), replies_to=r1)
     b = cv.say(c, vera, text("reply to the reply"), replies_to=a)
     deep = cv.say(c, owner, text("deeper"), replies_to=b)
@@ -237,6 +240,7 @@ c = conversation("Window", H)
 c_ids = newest(c, EXTRA)
 out = {"a": a, "b": b, "c": c, "extra": EXTRA, "ids": {a: a_ids, b: b_ids, c: c_ids}, "views": {}, "roots": {}, "under": {},
        "fields": {}, "batch": {}, "topic": {}, "instructions": {}, "linked": {},
+       "awaiting": {}, "failures": {},
        "origin": {a: anchors.origin(cv, a),
                   a_ids["child"]: anchors.origin(cv, a_ids["child"]),
                   b_ids["child"]: anchors.origin(cv, b_ids["child"])}}
@@ -251,6 +255,8 @@ for cid, since in ((a, 0), (b, 10 * H), (c, H)):
     out["instructions"][cid] = full["instructions"]
     out["linked"][cid] = {"conversation": cid, "linked": full["linked"],
                            "linked_total": full["linked_total"]}
+    out["awaiting"][cid] = {"conversation": cid, "awaiting": full["awaiting"]}
+    out["failures"][cid] = {"conversation": cid, "failures": full["failures"]}
     out["batch"][cid] = {k: full["batch"][k] for k in ("first", "last", "older", "units_total")}
     out["batch"][cid]["turns_total"] = full["turns_total"]
     topic = out["ids"][cid]["topic"]

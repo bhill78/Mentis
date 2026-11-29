@@ -2,7 +2,8 @@
 
 use mentis_ops::annotations::ConversationOrigin;
 use mentis_ops::conversation_live::{
-    ConversationInstructions, ConversationLinked, ConversationLinkedArgs,
+    ConversationInstructions, ConversationLinked, ConversationLinkedArgs, ConversationResponses,
+    ConversationResponsesArgs, ResponseField,
 };
 use mentis_ops::conversation_secondary::{self, ConversationSecondary, ConversationSecondaryArgs};
 use mentis_ops::conversation_secondary::{TurnFields, TurnFieldsArgs};
@@ -362,6 +363,29 @@ fn conversation_fields(context: &Context, ask: &Ask) -> Reply {
             Err(OpError::NotFound { .. }) => Reply::NotOwned,
             Err(error) => failed(error),
         };
+    }
+    for (suffix, field) in [
+        ("/awaiting", ResponseField::Awaiting),
+        ("/failures", ResponseField::Failures),
+    ] {
+        if let Some(conversation) = rest.strip_suffix(suffix) {
+            if !plain_id(conversation) {
+                return Reply::NotOwned;
+            }
+            return match read(
+                context,
+                &ConversationResponses,
+                &ConversationResponsesArgs {
+                    conversation: conversation.to_owned(),
+                    field,
+                },
+                None,
+            ) {
+                Ok(mut result) => answer(result.rows.pop().unwrap().0),
+                Err(OpError::NotFound { .. }) => Reply::NotOwned,
+                Err(error) => failed(error),
+            };
+        }
     }
     if !plain_id(rest) {
         return Reply::NotOwned;

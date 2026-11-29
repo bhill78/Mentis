@@ -692,6 +692,40 @@ fn addressees(
     Ok(out)
 }
 
+/// The original addressees' `_status_of` rows for each Turn, set-based across all ids. Later-only
+/// addressees are deliberately omitted: `awaiting_response` and `failures_in` iterate the Turn
+/// body's original `addressed_to` list.
+pub(crate) fn original_addressee_status(
+    scope: &mut dyn ReadScope,
+    ids: &[String],
+) -> Result<HashMap<String, Py>, OpError> {
+    let mut pending = Pending::default();
+    let mut turns = read_turns(scope, ids, &mut pending)?;
+    edited_lines(scope, ids, &mut pending)?;
+    turns.retain(|id, _| !pending.has(id));
+    let live: Vec<String> = ids
+        .iter()
+        .filter(|id| turns.contains_key(*id))
+        .cloned()
+        .collect();
+    let acts = turn_acts(scope, &live)?;
+    let mut values = addressees(scope, &live, &turns, &acts, &mut pending)?;
+    if !pending.0.is_empty() {
+        return Err(python_says("an addressee status this cannot read exactly"));
+    }
+    for id in &live {
+        let original = &turns[id].addressed_to;
+        if let Some(Py::List(rows)) = values.get_mut(id) {
+            rows.retain(|row| {
+                row.get("participant")
+                    .and_then(Py::as_str)
+                    .is_some_and(|who| original.iter().any(|id| id == who))
+            });
+        }
+    }
+    Ok(values)
+}
+
 /// `_turn_view`'s `expectations`: each ask recorded on the Turn, then each question of the decision
 /// forms on it, once, as `_expectation_view` shows it on this Turn.
 fn expectations(
