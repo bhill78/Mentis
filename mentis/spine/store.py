@@ -1656,7 +1656,13 @@ class Store:
                     raise ValueError("an operational sequence bound is a nonnegative SQLite integer")
                 where.append(f"seq {operator} ?")
                 args.append(bound)
-        sql = "SELECT * FROM operational"
+        # An act kind is Brain-wide. When the caller has both the Conversation
+        # and the kind, make the Conversation index the structural scope before
+        # any JSON detail predicate; SQLite otherwise prefers idx_operational_act
+        # on large Brains and walks that kind everywhere.
+        sql = ("SELECT * FROM operational INDEXED BY idx_operational_conversation"
+               if conversation is not None and act is not None
+               else "SELECT * FROM operational")
         if where:
             sql += " WHERE " + " AND ".join(where)
         sql += " ORDER BY seq DESC" if newest_first else " ORDER BY seq"

@@ -162,7 +162,9 @@ def member(st, mid, selected) -> dict:
     if not isinstance(version, str) or not re.fullmatch(r"adm-[0-9a-f]{12}", version):
         refuse("invalid-reference", "a collected record is selected at its recorded "
                "batch identity")
-    acts = st.corpus.operational(act=X.MAGNET_EXTRACTED, detail_is={"magnet": mid},
+    cid = _config(st, mid).get("conversation")
+    acts = st.corpus.operational(conversation=cid, act=X.MAGNET_EXTRACTED,
+                                 detail_is={"magnet": mid},
                                  about=version, newest_first=True, limit=1)
     if not acts or acts[0]["detail"].get("artifact", {}).get("ref") != version:
         stale()
@@ -275,7 +277,9 @@ def _batch_page(st, mid, version):
     """The recorded batch `member` has just verified, read again to hydrate out
     of it. `(activation, page)`, or `(None, None)` where it cannot be served --
     never a substitute, as everywhere else in this module."""
-    acts = st.corpus.operational(act=X.MAGNET_EXTRACTED, detail_is={"magnet": mid},
+    cid = _config(st, mid).get("conversation")
+    acts = st.corpus.operational(conversation=cid, act=X.MAGNET_EXTRACTED,
+                                 detail_is={"magnet": mid},
                                  about=version, newest_first=True, limit=1)
     if not acts or acts[0]["detail"].get("artifact", {}).get("ref") != version:
         return None, None
@@ -328,16 +332,17 @@ def hydrated(st, mid, selected) -> dict:
 
 def read(st, mid, *, batch=None, digest=None):
     config = _config(st, mid)
+    cid = config.get("conversation")
     if (batch is None) != (digest is None) or (batch is not None and (
             not isinstance(batch, str) or not re.fullmatch(r"adm-[0-9a-f]{12}", batch)
             or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest))):
         raise fluid.BadRequest("historical collection needs batch=<adm-ref> and digest=<SHA-256>")
     filters = {"magnet": mid}
     if batch is None:
-        acts = st.corpus.operational(act=X.MAGNET_EXTRACTED, detail_is=filters,
+        acts = st.corpus.operational(conversation=cid, act=X.MAGNET_EXTRACTED, detail_is=filters,
                                      newest_first=True, limit=1)
     else:
-        acts = st.corpus.operational(act=X.MAGNET_EXTRACTED, detail_is=filters,
+        acts = st.corpus.operational(conversation=cid, act=X.MAGNET_EXTRACTED, detail_is=filters,
                                      about=batch, newest_first=True, limit=1)
         if not acts or acts[0]["detail"].get("artifact", {}).get("ref") != batch:
             raise fluid.NotFound(batch)
@@ -359,11 +364,12 @@ def new_since(st, mid, *, since):
     verifies, is refused -- never treated as empty, which would overstate
     what is new.
     """
-    _config(st, mid)
+    config = _config(st, mid)
+    cid = config.get("conversation")
     if not isinstance(since, str) or not re.fullmatch(r"adm-[0-9a-f]{12}", since):
         raise fluid.BadRequest("since=<adm-ref> names the collection batch last shown")
     filters = {"magnet": mid}
-    acts = st.corpus.operational(act=X.MAGNET_EXTRACTED, detail_is=filters,
+    acts = st.corpus.operational(conversation=cid, act=X.MAGNET_EXTRACTED, detail_is=filters,
                                  newest_first=True, limit=1)
     if not acts:
         raise fluid.NotFound(since)
@@ -373,7 +379,8 @@ def new_since(st, mid, *, since):
     if since == latest_ref:
         earlier_digests = {v["digest"] for v in current.values()}
     else:
-        earlier_acts = st.corpus.operational(act=X.MAGNET_EXTRACTED, detail_is=filters,
+        earlier_acts = st.corpus.operational(conversation=cid, act=X.MAGNET_EXTRACTED,
+                                             detail_is=filters,
                                              about=since, newest_first=True, limit=1)
         if (not earlier_acts
                 or earlier_acts[0]["detail"].get("artifact", {}).get("ref") != since):
@@ -385,7 +392,8 @@ def new_since(st, mid, *, since):
 
 
 def history(st, mid, *, limit=20, cursor=None):
-    _config(st, mid)
+    config = _config(st, mid)
+    cid = config.get("conversation")
     if isinstance(limit, str) and re.fullmatch(r"[0-9]{1,2}", limit):
         limit = int(limit)
     if type(limit) is not int or not 1 <= limit <= 20:
@@ -400,7 +408,8 @@ def history(st, mid, *, limit=20, cursor=None):
         upper, before = int(match[2]), int(match[3])
         if not 0 < before <= upper + 1 <= 2**63 - 1:
             raise fluid.BadRequest("that collection history cursor is out of range")
-    rows = st.corpus.operational(act=X.MAGNET_EXTRACTED, detail_is={"magnet": mid},
+    rows = st.corpus.operational(conversation=cid, act=X.MAGNET_EXTRACTED,
+        detail_is={"magnet": mid},
         newest_first=True, through_seq=upper, before_seq=before, limit=limit + 1)
     batches = [_retained(st, mid, act)[0] for act in rows[:limit]]
     boundary = st.corpus.operational_order([rows[limit-1]["id"]]) if len(rows) > limit else {}

@@ -226,14 +226,18 @@ pub struct OwnerGate {
     file: PathBuf,
     /// Why this front is exposed, for its log and its refusals.
     pub why: String,
+    /// An exposed front never treats trusted-local as owner authority. A loopback-only front does,
+    /// exactly as `Credential.check_request` does for Python's owner-write doors.
+    exposed: bool,
     cache: Mutex<Option<(Stamp, Option<Parsed>)>>,
 }
 
 impl OwnerGate {
-    pub fn new(file: PathBuf, why: String) -> Self {
+    pub fn new(file: PathBuf, why: String, exposed: bool) -> Self {
         Self {
             file,
             why,
+            exposed,
             cache: Mutex::new(None),
         }
     }
@@ -288,6 +292,17 @@ impl OwnerGate {
             found |= same(want.as_bytes(), digest.as_bytes()) && *expires > now;
         }
         found
+    }
+
+    /// Whether a state-changing owner request carries the installation's owner authority. Unlike
+    /// [`Self::admits`], this is also asked by a loopback-only front: there, and only there, the
+    /// installation's explicit trusted-local mode is authority in its own right. The server's
+    /// scheduled-activity credential is deliberately not an owner session and is never admitted here.
+    pub fn admits_write(&self, head: &Head) -> bool {
+        if !self.exposed && self.current().is_some_and(|parsed| parsed.trusted_local) {
+            return true;
+        }
+        self.admits(head)
     }
 }
 
@@ -393,7 +408,7 @@ mod tests {
             "admit",
             &credential(&[("live-token", LATER), ("old-token", 1.0)]),
         );
-        let gate = OwnerGate::new(path, "test".into());
+        let gate = OwnerGate::new(path, "test".into(), true);
         assert!(gate.admits(&head_with("Cookie: x=1; mentis_owner_abc=live-token\r\n")));
         assert!(gate.admits(&head_with(
             "Cookie: x=1\r\nCookie: mentis_owner_abc=live-token\r\n"
@@ -411,7 +426,7 @@ mod tests {
     #[test]
     fn a_change_to_the_file_is_seen_and_a_revoked_session_is_refused() {
         let path = file("change", &credential(&[("a", LATER), ("b", LATER)]));
-        let gate = OwnerGate::new(path.clone(), "test".into());
+        let gate = OwnerGate::new(path.clone(), "test".into(), true);
         let a = head_with("Cookie: mentis_owner_abc=a\r\n");
         let b = head_with("Cookie: mentis_owner_abc=b\r\n");
         assert!(gate.admits(&a) && gate.admits(&b));
@@ -433,7 +448,7 @@ mod tests {
         let body = serde_json::json!({"format": 1, "install": "abc", "sessions": rows,
                                       "passphrase": {"scheme": "scrypt"}})
         .to_string();
-        let gate = OwnerGate::new(file("kinds", &body), "test".into());
+        let gate = OwnerGate::new(file("kinds", &body), "test".into(), true);
         for token in ["node-tok", "agent-tok", "bare-tok"] {
             assert!(!gate.admits(&head_with(&format!("Authorization: Bearer {token}\r\n"))));
         }
@@ -446,11 +461,15 @@ mod tests {
             "trusted",
             r#"{"format": 1, "install": "abc", "mode": "trusted-local", "sessions": []}"#,
         );
-        let gate = OwnerGate::new(path.clone(), "test".into());
+        let gate = OwnerGate::new(path.clone(), "test".into(), true);
         assert!(gate.trusted_local());
         assert!(!gate.admits(&head_with("")));
+        assert!(!gate.admits_write(&head_with("")));
+        let local = OwnerGate::new(path.clone(), "loopback only".into(), false);
+        assert!(local.admits_write(&head_with("")));
         std::fs::write(&path, r#"{"format": 1, "mode": "TRUSTED-LOCAL"}"#).unwrap();
         assert!(!gate.trusted_local());
+        assert!(!local.admits_write(&head_with("")));
     }
 
     #[test]
