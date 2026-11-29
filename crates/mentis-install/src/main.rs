@@ -1,0 +1,107 @@
+use mentis_install::{Configuration, Layout, Mode, Refused, install, start};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+const USAGE: &str = "mentis install --package DIR --root DIR --mode MODE [--portable] [--config DIR] [--data DIR] [--host HOST] [--port PORT] [--public-origin URL] [--server URL]\nmentis start --config FILE\nmentis show --config FILE";
+
+fn main() -> ExitCode {
+    match run(std::env::args().skip(1).collect()) {
+        Ok(code) => ExitCode::from(code),
+        Err(Refused(why)) => {
+            eprintln!("mentis: {why}\n{USAGE}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn run(args: Vec<String>) -> Result<u8, Refused> {
+    let Some(command) = args.first().map(String::as_str) else {
+        return Err(Refused("a command is required".into()));
+    };
+    match command {
+        "install" => install_command(&args[1..]),
+        "start" => {
+            let config = one_path(&args[1..], "--config")?;
+            let status = start(&Configuration::read(&config)?)?;
+            Ok(status.code().unwrap_or(1) as u8)
+        }
+        "show" => {
+            let config = Configuration::read(&one_path(&args[1..], "--config")?)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&config).map_err(|e| Refused(e.to_string()))?
+            );
+            Ok(0)
+        }
+        _ => Err(Refused(format!("unknown command {command:?}"))),
+    }
+}
+
+fn install_command(args: &[String]) -> Result<u8, Refused> {
+    let mut package = None;
+    let mut root = None;
+    let mut mode = None;
+    let mut configuration = None;
+    let mut data = None;
+    let mut host = None;
+    let mut port = 8760u16;
+    let mut public_origin = None;
+    let mut server_origin = None;
+    let mut portable = false;
+    let mut at = 0;
+    while at < args.len() {
+        let flag = args[at].as_str();
+        if flag == "--portable" {
+            portable = true;
+            at += 1;
+            continue;
+        }
+        let value = args
+            .get(at + 1)
+            .ok_or_else(|| Refused(format!("{flag} needs a value")))?
+            .clone();
+        match flag {
+            "--package" => package = Some(PathBuf::from(value)),
+            "--root" => root = Some(PathBuf::from(value)),
+            "--mode" => mode = Some(Mode::parse(&value)?),
+            "--config" => configuration = Some(PathBuf::from(value)),
+            "--data" => data = Some(PathBuf::from(value)),
+            "--host" => host = Some(value),
+            "--port" => {
+                port = value
+                    .parse()
+                    .map_err(|_| Refused("--port needs a number from 1 through 65535".into()))?
+            }
+            "--public-origin" => public_origin = Some(value),
+            "--server" => server_origin = Some(value),
+            _ => return Err(Refused(format!("unknown option {flag:?}"))),
+        }
+        at += 2;
+    }
+    let package = required(package, "--package")?;
+    let root = required(root, "--root")?;
+    let mode = required(mode, "--mode")?;
+    let layout = Layout::new(root, configuration, data, portable)?;
+    let config = Configuration::new(mode, layout, host, port, public_origin, server_origin)?;
+    install(&package, &config)?;
+    println!("{}", config.layout.config_file().display());
+    Ok(0)
+}
+
+fn one_path(args: &[String], flag: &str) -> Result<PathBuf, Refused> {
+    if let [given, path] = args {
+        if given == flag {
+            return Ok(PathBuf::from(path));
+        }
+    }
+    Err(Refused(format!("this command needs exactly {flag} FILE")))
+}
+
+fn required<T>(value: Option<T>, name: &str) -> Result<T, Refused> {
+    value.ok_or_else(|| Refused(format!("{name} is required")))
+}
+
+#[allow(dead_code)]
+fn _is_file(path: &Path) -> bool {
+    path.is_file()
+}

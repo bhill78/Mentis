@@ -1,0 +1,462 @@
+//! The installed Mentis application's stable layout and topology configuration.
+//!
+//! This crate deliberately knows nothing about a source checkout, Python, Cargo, Node, or Git. A
+//! package is already-built bytes. Installation separates immutable application bytes, mutable
+//! configuration, and Brain data; portable mode keeps those three directories under one root.
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, ExitStatus};
+
+pub const CONFIG_FORMAT: u32 = 1;
+pub const PACKAGE_FORMAT: u32 = 1;
+pub const CONFIG_NAME: &str = "mentis.json";
+pub const PACKAGE_NAME: &str = "MENTIS-PACKAGE.json";
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Mode {
+    Standalone,
+    CentralServer,
+    ExecutionNode,
+    Hybrid,
+}
+
+impl Mode {
+    pub fn parse(word: &str) -> Result<Self, Refused> {
+        match word {
+            "standalone" => Ok(Self::Standalone),
+            "central-server" | "server" => Ok(Self::CentralServer),
+            "execution-node" | "node" => Ok(Self::ExecutionNode),
+            "hybrid" => Ok(Self::Hybrid),
+            _ => Err(Refused(format!(
+                "unknown topology {word:?}; choose standalone, central-server, execution-node, or hybrid"
+            ))),
+        }
+    }
+
+    pub fn has_brain(self) -> bool {
+        matches!(self, Self::Standalone | Self::CentralServer)
+    }
+
+    pub fn has_node(self) -> bool {
+        matches!(self, Self::ExecutionNode | Self::Hybrid)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Layout {
+    pub root: PathBuf,
+    pub application: PathBuf,
+    pub configuration: PathBuf,
+    pub data: PathBuf,
+    pub portable: bool,
+}
+
+impl Layout {
+    pub fn new(
+        root: PathBuf,
+        configuration: Option<PathBuf>,
+        data: Option<PathBuf>,
+        portable: bool,
+    ) -> Result<Self, Refused> {
+        let root = absolute(root, "installation root")?;
+        if portable && (configuration.is_some() || data.is_some()) {
+            return Err(Refused(
+                "portable mode keeps app, config, and data below its one root; do not give separate paths"
+                    .into(),
+            ));
+        }
+        let application = root.join("app");
+        let configuration = match configuration {
+            Some(path) => absolute(path, "configuration directory")?,
+            None => root.join("config"),
+        };
+        let data = match data {
+            Some(path) => absolute(path, "data directory")?,
+            None => root.join("data"),
+        };
+        for (left_name, left, right_name, right) in [
+            ("application", &application, "configuration", &configuration),
+            ("application", &application, "data", &data),
+            ("configuration", &configuration, "data", &data),
+        ] {
+            if left == right {
+                return Err(Refused(format!(
+                    "{left_name} and {right_name} directories must be separate"
+                )));
+            }
+        }
+        Ok(Self {
+            root,
+            application,
+            configuration,
+            data,
+            portable,
+        })
+    }
+
+    pub fn config_file(&self) -> PathBuf {
+        self.configuration.join(CONFIG_NAME)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Configuration {
+    pub format: u32,
+    pub mode: Mode,
+    pub layout: Layout,
+    pub host: String,
+    pub port: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub public_origin: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server_origin: Option<String>,
+}
+
+impl Configuration {
+    pub fn new(
+        mode: Mode,
+        layout: Layout,
+        host: Option<String>,
+        port: u16,
+        public_origin: Option<String>,
+        server_origin: Option<String>,
+    ) -> Result<Self, Refused> {
+        if port == 0 {
+            return Err(Refused("port must be from 1 through 65535".into()));
+        }
+        if mode.has_node() && server_origin.as_deref().is_none_or(str::is_empty) {
+            return Err(Refused(format!(
+                "{} needs the central server origin",
+                mode_name(mode)
+            )));
+        }
+        if !mode.has_node() && server_origin.is_some() {
+            return Err(Refused(format!(
+                "{} owns a Brain and does not take a node server origin",
+                mode_name(mode)
+            )));
+        }
+        if mode == Mode::Standalone && public_origin.is_some() {
+            return Err(Refused(
+                "standalone is loopback-only; choose central-server for a public origin".into(),
+            ));
+        }
+        let host = host.unwrap_or_else(|| {
+            if mode == Mode::CentralServer {
+                "0.0.0.0".into()
+            } else {
+                "127.0.0.1".into()
+            }
+        });
+        Ok(Self {
+            format: CONFIG_FORMAT,
+            mode,
+            layout,
+            host,
+            port,
+            public_origin,
+            server_origin,
+        })
+    }
+
+    pub fn brain(&self) -> Option<PathBuf> {
+        self.mode
+            .has_brain()
+            .then(|| self.layout.data.join("brain"))
+    }
+
+    pub fn node_file(&self) -> Option<PathBuf> {
+        self.mode
+            .has_node()
+            .then(|| self.layout.configuration.join("node.json"))
+    }
+
+    pub fn write(&self) -> Result<(), Refused> {
+        fs::create_dir_all(&self.layout.configuration)
+            .map_err(|e| refused_io("create configuration directory", e))?;
+        fs::create_dir_all(&self.layout.data)
+            .map_err(|e| refused_io("create data directory", e))?;
+        let bytes = serde_json::to_vec_pretty(self)
+            .map_err(|e| Refused(format!("cannot encode configuration: {e}")))?;
+        atomic_write(&self.layout.config_file(), &bytes)
+            .map_err(|e| refused_io("write configuration", e))
+    }
+
+    pub fn read(path: &Path) -> Result<Self, Refused> {
+        let bytes = fs::read(path).map_err(|e| refused_io("read configuration", e))?;
+        let config: Self = serde_json::from_slice(&bytes).map_err(|e| {
+            Refused(format!(
+                "configuration {} is not valid JSON: {e}",
+                path.display()
+            ))
+        })?;
+        if config.format != CONFIG_FORMAT {
+            return Err(Refused(format!(
+                "configuration format {} is not supported (this build reads {})",
+                config.format, CONFIG_FORMAT
+            )));
+        }
+        Ok(config)
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct Package {
+    pub format: u32,
+    pub version: String,
+    pub files: BTreeMap<String, String>,
+}
+
+impl Package {
+    pub fn read(package_dir: &Path) -> Result<Self, Refused> {
+        let path = package_dir.join(PACKAGE_NAME);
+        let bytes = fs::read(&path).map_err(|e| refused_io("read package manifest", e))?;
+        let package: Self = serde_json::from_slice(&bytes).map_err(|e| {
+            Refused(format!(
+                "package manifest {} is not valid: {e}",
+                path.display()
+            ))
+        })?;
+        if package.format != PACKAGE_FORMAT {
+            return Err(Refused(format!(
+                "package format {} is not supported (this build reads {})",
+                package.format, PACKAGE_FORMAT
+            )));
+        }
+        if package.files.is_empty() {
+            return Err(Refused("the package contains no files".into()));
+        }
+        Ok(package)
+    }
+
+    pub fn verify(&self, package_dir: &Path) -> Result<(), Refused> {
+        for (relative, expected) in &self.files {
+            let relative = safe_relative(relative)?;
+            let path = package_dir.join(relative);
+            let actual = sha256(&path).map_err(|e| refused_io("read packaged file", e))?;
+            if &actual != expected {
+                return Err(Refused(format!(
+                    "packaged file {} is changed or damaged",
+                    path.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Verify all package bytes before making any installed path, then stage and atomically place the
+/// immutable application tree. Configuration and data are never replaced by an install.
+pub fn install(package_dir: &Path, config: &Configuration) -> Result<(), Refused> {
+    let package_dir = absolute(package_dir.to_path_buf(), "package directory")?;
+    let package = Package::read(&package_dir)?;
+    package.verify(&package_dir)?;
+    if config.layout.application.exists() {
+        return Err(Refused(format!(
+            "application directory {} already exists; use update, not install",
+            config.layout.application.display()
+        )));
+    }
+    fs::create_dir_all(&config.layout.root)
+        .map_err(|e| refused_io("create installation root", e))?;
+    let staged = config
+        .layout
+        .root
+        .join(format!(".app-installing-{}", std::process::id()));
+    if staged.exists() {
+        return Err(Refused(format!(
+            "staging directory {} already exists",
+            staged.display()
+        )));
+    }
+    let copied = (|| -> io::Result<()> {
+        fs::create_dir(&staged)?;
+        for relative in package.files.keys() {
+            let relative = safe_relative(relative).map_err(|e| io::Error::other(e.0))?;
+            let source = package_dir.join(&relative);
+            let target = staged.join(&relative);
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::copy(source, target)?;
+        }
+        let manifest = serde_json::to_vec_pretty(&package).map_err(io::Error::other)?;
+        atomic_write(&staged.join(PACKAGE_NAME), &manifest)?;
+        fs::rename(&staged, &config.layout.application)
+    })();
+    if let Err(error) = copied {
+        let _ = fs::remove_dir_all(&staged);
+        return Err(refused_io("install application", error));
+    }
+    config.write()
+}
+
+pub fn start(config: &Configuration) -> Result<ExitStatus, Refused> {
+    let server = config
+        .layout
+        .application
+        .join("bin")
+        .join(executable("mentis-server"));
+    if !server.is_file() {
+        return Err(Refused(format!(
+            "installed server {} is missing",
+            server.display()
+        )));
+    }
+    if config.mode.has_node() {
+        let node = config.node_file().expect("node mode has a node file");
+        if !node.is_file() {
+            return Err(Refused(format!(
+                "node configuration {} is missing; join this node first",
+                node.display()
+            )));
+        }
+        return Command::new(server)
+            .args(["node", "link", "--config"])
+            .arg(node)
+            .status()
+            .map_err(|e| refused_io("start execution node", e));
+    }
+    let brain = config.brain().expect("Brain mode has a Brain path");
+    if !brain.is_dir() {
+        return Err(Refused(format!(
+            "Brain {} is missing; create or attach it before starting",
+            brain.display()
+        )));
+    }
+    let dist = config.layout.application.join("share").join("fluid");
+    let route_table = config
+        .layout
+        .application
+        .join("share")
+        .join("route-table.json");
+    // Until the last compatibility routes move, an absent capability host is represented by an
+    // unreachable loopback endpoint. Rust-owned routes continue to work; forwarded capabilities
+    // answer unavailable rather than preventing the core from starting.
+    let mut command = Command::new(server);
+    command
+        .arg(brain)
+        .args(["--host", &config.host, "--port", &config.port.to_string()])
+        .args(["--upstream", "http://127.0.0.1:1"])
+        .arg("--dist")
+        .arg(dist)
+        .arg("--route-table")
+        .arg(route_table)
+        .args(["--mars", unavailable_mars_command()])
+        .env("MENTIS_BOOT_SECRET", boot_secret());
+    if let Some(origin) = &config.public_origin {
+        command.env("MENTIS_PUBLIC_ORIGIN", origin);
+    }
+    command.status().map_err(|e| refused_io("start Mentis", e))
+}
+
+fn unavailable_mars_command() -> &'static str {
+    #[cfg(windows)]
+    {
+        "cmd.exe /d /c exit 127"
+    }
+    #[cfg(not(windows))]
+    {
+        "/bin/false"
+    }
+}
+
+fn boot_secret() -> String {
+    // This only authenticates the private loopback compatibility endpoint, which is absent here.
+    // It is process-local and deliberately not persisted in configuration.
+    format!("no-python-{:064x}", std::process::id())
+}
+
+fn executable(name: &str) -> String {
+    if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.into()
+    }
+}
+
+fn mode_name(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Standalone => "standalone",
+        Mode::CentralServer => "central-server",
+        Mode::ExecutionNode => "execution-node",
+        Mode::Hybrid => "hybrid",
+    }
+}
+
+fn absolute(path: PathBuf, what: &str) -> Result<PathBuf, Refused> {
+    if !path.is_absolute() {
+        return Err(Refused(format!("{what} must be an absolute path")));
+    }
+    Ok(path)
+}
+
+fn safe_relative(text: &str) -> Result<PathBuf, Refused> {
+    let path = Path::new(text);
+    if path.as_os_str().is_empty()
+        || path.is_absolute()
+        || path
+            .components()
+            .any(|part| !matches!(part, Component::Normal(_)))
+    {
+        return Err(Refused(format!(
+            "package path {text:?} is not a safe relative path"
+        )));
+    }
+    Ok(path.to_path_buf())
+}
+
+fn sha256(path: &Path) -> io::Result<String> {
+    let mut file = File::open(path)?;
+    let mut hash = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hash.update(&buffer[..read]);
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("path has no parent"))?;
+    fs::create_dir_all(parent)?;
+    let name = path.file_name().and_then(OsStr::to_str).unwrap_or("mentis");
+    let temporary = parent.join(format!(".{name}.{}.tmp", std::process::id()));
+    let result = (|| {
+        let mut file = File::create(&temporary)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        fs::rename(&temporary, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temporary);
+    }
+    result
+}
+
+fn refused_io(action: &str, error: io::Error) -> Refused {
+    Refused(format!("cannot {action}: {error}"))
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct Refused(pub String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}

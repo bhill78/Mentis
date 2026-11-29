@@ -1,0 +1,26 @@
+# Self-contained installation
+
+M7 replaces the platform-specific Python installers with the `mentis` Rust application. Packages
+contain already-built `mentis`, `mentis-server`, and `mentis-mcp` binaries, Fluid's built assets, and
+the route table. Installing or running a package requires none of Python, Rust, Node.js, or Git.
+
+The installed layout has three explicit roots:
+
+- `app`: immutable packaged binaries and built web assets;
+- `config`: `mentis.json`, owner credentials, and (for a node) `node.json`;
+- `data`: the Brain and mutable application data.
+
+Portable mode places those three directories below one chosen folder. A conventional installation
+may place configuration and data elsewhere; it never stores either under `app`.
+
+The topology is one setting, not a collection of services assembled by hand:
+
+- `standalone`: a loopback server with a local Brain;
+- `central-server`: a server with a local Brain and an explicitly configured public origin;
+- `execution-node`: a paired MARS execution node with no Brain;
+- `hybrid`: an execution node whose browser uses the central server, also with no local Brain.
+
+macOS uses the same paths and package contract but remains unverified until hardware is available.
+During the migration, Rust-owned capabilities run without Python and remaining compatibility routes
+answer unavailable when no optional capability host is installed. The no-Python acceptance test keeps
+the exact remaining list until it is empty.
