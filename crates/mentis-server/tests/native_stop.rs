@@ -10,8 +10,10 @@ use mentis_record::{Flow, Param};
 use mentis_server::mars::Cancellation;
 use mentis_server::mars::control::Control;
 use mentis_server::mars::policy::NativeReleasePolicy;
-use mentis_server::mars::stop::NativeOwnerStop;
+use mentis_server::mars::stop::{NativeOwnerStop, NativeRunStop};
 use serde_json::Value;
+
+static NEXT_BRAIN: AtomicUsize = AtomicUsize::new(0);
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
@@ -30,8 +32,11 @@ fn python() -> Command {
 }
 
 fn seeded() -> (PathBuf, Value) {
-    let root =
-        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("native-stop-{}", std::process::id()));
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "native-stop-{}-{}",
+        std::process::id(),
+        NEXT_BRAIN.fetch_add(1, Ordering::Relaxed)
+    ));
     let _ = std::fs::remove_dir_all(&root);
     let made = python()
         .arg("-c")
@@ -52,6 +57,59 @@ fn seeded() -> (PathBuf, Value) {
         String::from_utf8_lossy(&seeded.stderr)
     );
     (root, serde_json::from_slice(&seeded.stdout).unwrap())
+}
+
+#[test]
+fn one_run_stop_cancels_and_flushes_the_owner_ask() {
+    let (root, seeded) = seeded();
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let control = Control::default();
+    let cancellation = Cancellation::default();
+    let run = text(&seeded, "root_run");
+    let request = text(&seeded, "root_request");
+    let guard = control
+        .register(&run, &request, cancellation.clone())
+        .unwrap();
+
+    let stopped = NativeRunStop {
+        writer: writer.clone(),
+        control: control.clone(),
+        root: root.clone(),
+        run: run.clone(),
+        at: 1_796_001_100.0,
+        because: "Stop only this run.".into(),
+        id: "opr-native-one-run-stop".into(),
+    }
+    .commit()
+    .unwrap();
+    assert!(stopped.asked);
+    assert_eq!(stopped.request.as_deref(), Some(request.as_str()));
+    assert_eq!(
+        stopped.asked_act.as_deref(),
+        Some("opr-native-one-run-stop")
+    );
+    assert_eq!(stopped.evidence_error, None);
+    assert!(cancellation.is_cancelled());
+    assert_eq!(count(&writer, "execution-stop-asked"), 1);
+
+    drop(guard);
+    let gone = NativeRunStop {
+        writer: writer.clone(),
+        control,
+        root: root.clone(),
+        run,
+        at: 1_796_001_101.0,
+        because: String::new(),
+        id: "opr-native-gone-run-stop".into(),
+    }
+    .commit()
+    .unwrap();
+    assert!(!gone.asked);
+    assert_eq!(count(&writer, "execution-stop-asked"), 1);
+
+    drop(writer);
+    task.join();
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 fn text(value: &Value, key: &str) -> String {

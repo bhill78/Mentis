@@ -360,6 +360,33 @@ async fn request(
         return (give(client, answer).await, "refused".into());
     }
 
+    if method == "POST" && shared.native_dispatch() && super::dispatch::control_path(&path) {
+        if let Some(why) = owner::origin_refusal(
+            &head,
+            shared.owner.is_some(),
+            shared.public_origin.as_deref(),
+            |host| checks::host_allowed(Some(host), &shared.allowed_hosts),
+        ) {
+            let body = serde_json::json!({"error": why, "kind": "PermissionError"});
+            let answer = answers::send_json(403, &body.to_string(), body_unread, true);
+            return (give(client, answer).await, "refused".into());
+        }
+        if !shared
+            .owner_write
+            .admits_write(&head, shared.owner.is_some())
+        {
+            let answer = answers::owner_required(body_unread);
+            return (give(client, answer).await, "refused".into());
+        }
+        if head.expects_continue() {
+            let _ = client.write_all(CONTINUE).await;
+        }
+        let answer =
+            super::dispatch::answer_control(client, &head, &path, buffer, still_unread, shared)
+                .await;
+        return (give(client, answer).await, "native-stop".into());
+    }
+
     // The table decides on the path as sent, and a target Python would have to read for itself
     // (`//x`, an absolute URL) is Python's to read. Multipart and the like are Python's whatever
     // the table says. Only a GET is ever answered here, and `POST /api/worker` and a Magnet's activation

@@ -119,6 +119,30 @@ impl Control {
         selected.into_iter().map(|(run, _)| run).collect()
     }
 
+    /// Cancel one exact native run, if this process still owns it.
+    pub fn cancel_run(&self, run: &str) -> Option<CancelledRun> {
+        let selected = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(run)
+            .map(|entry| {
+                (
+                    CancelledRun {
+                        run: run.to_owned(),
+                        expectation: entry.expectation.clone(),
+                    },
+                    entry.cancellation.clone(),
+                )
+            });
+        if let Some((cancelled, signal)) = selected {
+            signal.cancel();
+            Some(cancelled)
+        } else {
+            None
+        }
+    }
+
     pub fn active(&self) -> Vec<(String, String)> {
         let mut active: Vec<(String, String)> = self
             .state
@@ -175,6 +199,14 @@ mod tests {
         );
         assert!(a.is_cancelled());
         assert!(!b.is_cancelled());
+        assert_eq!(
+            control.cancel_run("run-b"),
+            Some(CancelledRun {
+                run: "run-b".into(),
+                expectation: "work-b".into(),
+            })
+        );
+        assert!(b.is_cancelled());
         drop(guard_a);
         assert_eq!(control.active(), [("run-b".into(), "work-b".into())]);
         let replacement = control

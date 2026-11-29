@@ -207,6 +207,10 @@ pub struct Shared {
     allowed_hosts: AllowedHosts,
     /// Present only on an exposed front: every API read then needs an owner session.
     owner: Option<OwnerGate>,
+    /// Every public native write is an owner operation, including on loopback where trusted-local
+    /// may be the installation policy.
+    owner_write: OwnerGate,
+    public_origin: Option<String>,
     latency: Latency,
     /// Every forward of a request Rust owns, by class, and every busy answer instead (`forwards.rs`).
     forwards: forwards::Forwards,
@@ -380,10 +384,13 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
     let table = LiveRouteTable::start(config.route_table.as_deref(), HANDLERS)
         .map_err(|why| Refused(why.to_string()))?;
     // A FRONT REACHED OVER A NETWORK NEVER TRUSTS ITS "LOCAL" OWNER, and gates every API read.
-    let owner = owner::exposure(&config.host, config.public_origin.as_deref()).map(|why| {
-        let named = std::env::var(owner::CREDENTIAL_ENV).ok();
-        OwnerGate::new(owner::credential_path(&config.brain, named.as_deref()), why)
-    });
+    let named_owner_file = std::env::var(owner::CREDENTIAL_ENV).ok();
+    let owner_file = owner::credential_path(&config.brain, named_owner_file.as_deref());
+    let exposure = owner::exposure(&config.host, config.public_origin.as_deref());
+    let owner = exposure
+        .clone()
+        .map(|why| OwnerGate::new(owner_file.clone(), why));
+    let owner_write = OwnerGate::new(owner_file, exposure.clone().unwrap_or_else(|| "loopback".into()));
     if let Some(gate) = &owner
         && gate.trusted_local()
     {
@@ -476,6 +483,8 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         secret: config.secret,
         allowed_hosts,
         owner,
+        owner_write,
+        public_origin: config.public_origin,
         latency: Latency::default(),
         forwards: forwards::Forwards::default(),
         activating: Semaphore::new(1),

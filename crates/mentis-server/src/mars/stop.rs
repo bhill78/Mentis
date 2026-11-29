@@ -33,6 +33,25 @@ pub struct NativeOwnerStop {
     pub new_id: StopIdFactory,
 }
 
+pub struct NativeRunStop {
+    pub writer: Writer,
+    pub control: Control,
+    pub root: PathBuf,
+    pub run: String,
+    pub at: f64,
+    pub because: String,
+    pub id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunStopped {
+    pub run: String,
+    pub asked: bool,
+    pub asked_act: Option<String>,
+    pub request: Option<String>,
+    pub evidence_error: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoppedRun {
     pub run: String,
@@ -148,6 +167,89 @@ impl NativeOwnerStop {
             runs: stopped_runs_many(&prepared, &recorded),
             evidence_error,
         })
+    }
+}
+
+impl NativeRunStop {
+    /// Signal the process-owned run first, as Python's run-stop route does, then flush the owner's
+    /// durable ask before answering. A vanished run is reported honestly and writes no ask.
+    pub fn commit(self) -> Result<RunStopped, String> {
+        if self.run.is_empty() || self.id.is_empty() || !self.at.is_finite() {
+            return Err("an owner run stop needs its run, evidence id and a finite clock".into());
+        }
+        let Some(cancelled) = self.control.cancel_run(&self.run) else {
+            return Ok(RunStopped {
+                run: self.run,
+                asked: false,
+                asked_act: None,
+                request: None,
+                evidence_error: None,
+            });
+        };
+        let run = self.run.clone();
+        let request = cancelled.expectation.clone();
+        let root = self.root;
+        let id = self.id;
+        let at = self.at;
+        let because = if self.because.trim().is_empty() {
+            "stopped from Fluid".to_owned()
+        } else {
+            self.because.trim().to_owned()
+        };
+        let committed = self.writer.run(move |tx| {
+            let mut rec = Rec::new(tx, &root);
+            let start = rec
+                .act(Some(&run))
+                .map_err(read_error)?
+                .filter(|act| act.is("execution-started"))
+                .ok_or_else(|| refused("the named native run is not durably started"))?;
+            if start.caused_by.as_deref() != Some(request.as_str()) {
+                return Err(refused(
+                    "the controlled run and durable start carry different requests",
+                ));
+            }
+            let owner = owner(&mut rec)
+                .map_err(read_error)?
+                .filter(|owner| !owner.is_empty())
+                .ok_or_else(|| refused("this Brain has no owner to stop the run"))?;
+            let runtime = start
+                .detail_get("selected_runtime")
+                .map_err(read_error)?
+                .and_then(Py::as_str)
+                .map(str::to_owned);
+            fresh_id(rec.tx, &id)?;
+            rec.tx.append_act(&ActRecord {
+                id: id.clone(),
+                at,
+                actor: owner,
+                act: "execution-stop-asked".into(),
+                conversation: start.conversation,
+                turn: start.turn,
+                execution: start.execution,
+                runtime,
+                caused_by: Some(run),
+                because: Some(because),
+                ..ActRecord::default()
+            })
+        });
+        match committed {
+            Ok(appended) => Ok(RunStopped {
+                run: self.run,
+                asked: true,
+                asked_act: Some(appended.id),
+                request: Some(cancelled.expectation),
+                evidence_error: None,
+            }),
+            Err(error) => Ok(RunStopped {
+                run: self.run,
+                asked: true,
+                asked_act: None,
+                request: Some(cancelled.expectation),
+                evidence_error: Some(format!(
+                    "the native run was cancelled but stop evidence did not commit: {error}"
+                )),
+            }),
+        }
     }
 }
 

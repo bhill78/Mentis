@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use tokio::net::TcpStream;
 
 use super::answers::{self, Written};
@@ -18,6 +19,157 @@ const BODY_MOST: u64 = 16 * 1024;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(20);
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
 const PERMISSION_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
+
+pub(super) fn control_path(path: &str) -> bool {
+    (path.starts_with("/api/work/") && path.ends_with("/stop"))
+        || (path.starts_with("/api/runs/") && path.ends_with("/stop"))
+}
+
+pub(super) async fn answer_control(
+    client: &mut TcpStream,
+    head: &Head,
+    path: &str,
+    buffer: &mut Vec<u8>,
+    still_unread: &mut bool,
+    shared: &Shared,
+) -> Written {
+    let length = head.content_length_if_framed();
+    if length > BODY_MOST {
+        return refuse(400, "a native stop body is one small JSON object");
+    }
+    let length = length as usize;
+    if head.get(crate::front::checks::GRANT_HEADER).is_some() {
+        return refuse(403, "a worker grant cannot stop owner work");
+    }
+    if head.get(crate::front::checks::CLIENT_HEADER) != Some("1") {
+        return refuse(403, "missing X-Mentis-Client");
+    }
+    if length > 0 {
+        let content_type = head
+            .get("Content-Type")
+            .unwrap_or("")
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim();
+        if !content_type.eq_ignore_ascii_case("application/json") {
+            return refuse(415, "a JSON route takes Content-Type: application/json");
+        }
+    }
+    if length > 0 && !read_body(client, buffer, length).await {
+        return refuse(400, "the native stop request ended before its body");
+    }
+    let body: Vec<u8> = buffer.drain(..length).collect();
+    *still_unread = false;
+    let body = if body.is_empty() {
+        Value::Object(Map::new())
+    } else {
+        match serde_json::from_slice::<Value>(&body) {
+            Ok(Value::Object(fields)) => Value::Object(fields),
+            _ => return refuse(400, "a native stop body is a JSON object"),
+        }
+    };
+    let Some(writer) = shared.writer() else {
+        return refuse(503, "the native stop owner could not open the Brain writer");
+    };
+    if let Some(named) = head.get("X-Mentis-Brain") {
+        match brain_key(&writer, shared.mirror.brain()) {
+            Ok(expected) if named == expected => {}
+            Ok(_) => {
+                return refuse(
+                    409,
+                    "Nothing was recorded: this page was opened on another Brain than the one this server serves now. Reload the page to see this Brain's own requests; what you typed is still on the page.",
+                );
+            }
+            Err(_) => {
+                return refuse(
+                    409,
+                    "Nothing was recorded: the server could not confirm which Brain it serves. Try again in a moment.",
+                );
+            }
+        }
+    }
+    let Some(raw) = path.strip_suffix("/stop") else {
+        return refuse(404, "no native stop route");
+    };
+    let (kind, raw) = if let Some(raw) = raw.strip_prefix("/api/work/") {
+        ("work", raw)
+    } else if let Some(raw) = raw.strip_prefix("/api/runs/") {
+        ("run", raw)
+    } else {
+        return refuse(404, "no native stop route");
+    };
+    let Some(id) = percent_decode(raw) else {
+        return refuse(400, "the native stop path has invalid percent encoding");
+    };
+    if id.is_empty() || id.contains('/') {
+        return refuse(400, "the native stop path needs one record id");
+    }
+    let because = body
+        .get(if kind == "work" { "because" } else { "why" })
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let control = shared.native_control.clone();
+    let root = shared.mirror.brain().to_path_buf();
+    let result = tokio::task::spawn_blocking(move || {
+        if kind == "work" {
+            crate::mars::stop::NativeOwnerStop {
+                writer,
+                control,
+                root,
+                request: id,
+                at: epoch(),
+                because,
+                new_id: Box::new(fresh),
+            }
+            .commit()
+            .map(|stopped| {
+                json!({
+                    "ok": true,
+                    "request": stopped.request,
+                    "parked": stopped.parked,
+                    "requests_held": stopped.requests_held,
+                    "runs": stopped.runs.iter().map(|run| json!({
+                        "run": run.run, "request": run.request, "asked": run.asked
+                    })).collect::<Vec<_>>(),
+                    "evidence_error": stopped.evidence_error,
+                    "note": "stopped: nothing under this request starts, resumes or is delegated until the owner records a new request continuing it."
+                })
+            })
+        } else {
+            crate::mars::stop::NativeRunStop {
+                writer,
+                control,
+                root,
+                run: id,
+                at: epoch(),
+                because,
+                id: fresh("opr"),
+            }
+            .commit()
+            .map(|stopped| {
+                json!({
+                    "run": stopped.run,
+                    "asked": stopped.asked,
+                    "state": if stopped.asked { "stopping" } else { "not-held-here" },
+                    "asked_act": stopped.asked_act,
+                    "evidence_error": stopped.evidence_error,
+                    "note": "the session is asked to stop; the work it was doing is not marked done"
+                })
+            })
+        }
+    })
+    .await;
+    match result {
+        Ok(Ok(value)) => answers::send_json(200, &value.to_string(), false, true),
+        Ok(Err(error)) => refuse(400, &error),
+        Err(error) => {
+            say(&format!("native stop task panicked: {error}"));
+            refuse(500, "the native stop task failed")
+        }
+    }
+}
 
 pub(super) async fn answer(
     client: &mut TcpStream,
@@ -298,6 +450,69 @@ fn epoch() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0.0, |duration| duration.as_secs_f64())
+}
+
+fn percent_decode(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'%' {
+            let hi = hex(*bytes.get(at + 1)?)?;
+            let lo = hex(*bytes.get(at + 2)?)?;
+            out.push((hi << 4) | lo);
+            at += 3;
+        } else {
+            out.push(bytes[at]);
+            at += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn hex(value: u8) -> Option<u8> {
+    match value {
+        b'0'..=b'9' => Some(value - b'0'),
+        b'a'..=b'f' => Some(value - b'a' + 10),
+        b'A'..=b'F' => Some(value - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn brain_key(
+    writer: &mentis_record::write::Writer,
+    root: &std::path::Path,
+) -> Result<String, String> {
+    let last = writer
+        .run(|tx| {
+            let mut last = String::new();
+            tx.query(
+                "SELECT id FROM operational WHERE act = 'brain-restored' ORDER BY seq DESC LIMIT 1",
+                &[],
+                &mut |row| {
+                    last = row.value(0)?.text().unwrap_or("").to_owned();
+                    Ok(mentis_record::Flow::Stop)
+                },
+            )?;
+            Ok(last)
+        })
+        .map_err(|error| error.to_string())?;
+    let canonical = std::fs::canonicalize(root).map_err(|error| error.to_string())?;
+    let mut where_ = canonical.to_string_lossy().into_owned();
+    if cfg!(windows) {
+        if let Some(unc) = where_.strip_prefix(r"\\?\UNC\") {
+            where_ = format!(r"\\{unc}");
+        } else if let Some(plain) = where_.strip_prefix(r"\\?\") {
+            where_ = plain.to_owned();
+        }
+        where_ = where_.replace('/', "\\").to_lowercase();
+    }
+    let raw = format!("{}\0{where_}\0{last}", writer.corpus_id());
+    let digest: String = Sha256::digest(raw.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Ok(format!("{}@{}", writer.corpus_id(), &digest[..16]))
 }
 
 fn refuse(status: u16, error: &str) -> Written {

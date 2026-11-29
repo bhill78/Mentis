@@ -62,6 +62,40 @@ fn completed(reader: &dyn RecordReader, request: &str) -> Option<String> {
     answer
 }
 
+fn act_count(reader: &dyn RecordReader, act: &str) -> i64 {
+    let mut scope = reader.read_scope(ReadClass::Foreground).unwrap();
+    let mut count = 0;
+    scope
+        .query(
+            "SELECT COUNT(*) FROM operational WHERE act = ?1",
+            &[Param::Text(act)],
+            &mut |row| {
+                count = row.value(0)?.integer().unwrap();
+                Ok(Flow::Stop)
+            },
+        )
+        .unwrap();
+    count
+}
+
+async fn post(address: std::net::SocketAddr, path: &str, brain: &str, body: &str) -> Vec<u8> {
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    stream
+        .write_all(
+            format!(
+                "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Mentis-Client: 1\r\nX-Mentis-Brain: {brain}\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await.unwrap();
+    response
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn launch_selected_native_dispatch_completes_through_local_mars() {
     let (root, seeded) = seed_brain();
@@ -69,6 +103,11 @@ async fn launch_selected_native_dispatch_completes_through_local_mars() {
     let dist = root.join("dist");
     std::fs::create_dir_all(&dist).unwrap();
     std::fs::write(dist.join("index.html"), "<index>").unwrap();
+    let credential = root.parent().unwrap().join(format!(
+        "{}.owner-auth.json",
+        root.file_name().unwrap().to_string_lossy()
+    ));
+    std::fs::write(&credential, r#"{"format":1,"mode":"trusted-local"}"#).unwrap();
     let reader = front::brain::open::<front::brain::Opener>(&root).unwrap();
 
     // This integration-test binary contains one test, so its launch setting cannot race another.
@@ -132,7 +171,27 @@ async fn launch_selected_native_dispatch_completes_through_local_mars() {
     };
     assert_eq!(answer, "native stand-in answer");
 
+    let refused = post(
+        address,
+        &format!("/api/work/{request}/stop"),
+        "another-brain",
+        r#"{"because":"must not land"}"#,
+    )
+    .await;
+    assert!(String::from_utf8_lossy(&refused).starts_with("HTTP/1.1 409"));
+    assert_eq!(act_count(reader.as_ref(), "work-parked"), 0);
+    let stopped = post(
+        address,
+        &format!("/api/work/{request}/stop"),
+        seeded["brain"].as_str().unwrap(),
+        r#"{"because":"verification stop"}"#,
+    )
+    .await;
+    assert!(String::from_utf8_lossy(&stopped).starts_with("HTTP/1.1 200"));
+    assert_eq!(act_count(reader.as_ref(), "work-parked"), 1);
+
     serving.abort();
     drop(reader);
     let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_file(credential);
 }
