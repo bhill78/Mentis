@@ -1,0 +1,437 @@
+//! Transactional claims for delegations committed before their child could start.
+//!
+//! This is the record half of one bounded startup pass. It scans only the frozen 24-hour window,
+//! and atomically claims or resolves one still-unstarted delegation under caller-supplied policy.
+//! It starts nothing, schedules nothing and owns no timer or retry loop.
+
+use mentis_record::pyjson::{self, Py};
+use mentis_record::write::{ActRecord, Appended, Txn, WriteError, Writer};
+use mentis_record::{Flow, Param, Value};
+
+pub const RECOVERED: &str = "delegation-recovered";
+pub const NOT_RECOVERED: &str = "delegation-not-recovered";
+pub const WINDOW_SECONDS: u64 = 86_400;
+pub const START_LIMIT: usize = 20;
+pub const ATTEMPTS: i64 = 2;
+
+pub type RecoveryCheck =
+    Box<dyn for<'a> FnOnce(&mut Txn<'a>) -> Result<(), WriteError> + Send + 'static>;
+
+pub struct RecoveryClaim {
+    pub writer: Writer,
+    pub delegation: String,
+    pub record: ActRecord,
+    pub check: RecoveryCheck,
+}
+
+pub struct EndRecovery {
+    pub writer: Writer,
+    pub delegation: String,
+    pub record: ActRecord,
+    pub check: RecoveryCheck,
+}
+
+#[derive(Clone, Debug)]
+pub struct RecoveryDispatch {
+    pub delegation: String,
+    pub child: String,
+    pub participant: Option<String>,
+    pub conversation: Option<String>,
+    pub turn: Option<String>,
+    pub delegating_execution: Option<String>,
+    pub detail: Py,
+}
+
+#[derive(Clone, Debug)]
+pub struct PendingDelegation {
+    pub dispatch: RecoveryDispatch,
+    pub at: f64,
+    pub attempts: i64,
+}
+
+#[derive(Clone, Debug)]
+pub struct ClaimedRecovery {
+    pub appended: Appended,
+    pub dispatch: RecoveryDispatch,
+    pub attempt: i64,
+}
+
+#[derive(Clone, Debug)]
+struct StoredDelegation {
+    seq: i64,
+    at: f64,
+    actor: Option<String>,
+    conversation: Option<String>,
+    turn: Option<String>,
+    execution: Option<String>,
+    parent: Option<String>,
+    child: String,
+    detail: Py,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Standing {
+    started: bool,
+    resolved: bool,
+    held: bool,
+    attempts: i64,
+}
+
+impl RecoveryClaim {
+    pub fn commit(self) -> Result<ClaimedRecovery, String> {
+        if self.delegation.is_empty() {
+            return Err("a recovery claim needs its delegation identity".into());
+        }
+        let delegation_id = self.delegation;
+        let record = self.record;
+        self.writer
+            .run(move |tx| {
+                let delegation = stored(tx, &delegation_id)?
+                    .ok_or_else(|| refused("the named work delegation does not exist"))?;
+                let state = standing(tx, &delegation_id, &delegation)?;
+                if state.started {
+                    return Err(refused("the delegated child already started or failed"));
+                }
+                if state.resolved {
+                    return Err(refused("the delegation was already resolved"));
+                }
+                if state.held {
+                    return Err(refused(
+                        "the delegated child's start is held for drain release",
+                    ));
+                }
+                if state.attempts >= ATTEMPTS {
+                    return Err(refused("the delegation exhausted its recovery attempts"));
+                }
+                let attempt = state.attempts + 1;
+                validate_claim(&record, &delegation_id, &delegation, attempt)?;
+                fresh_id(tx, &record.id)?;
+                (self.check)(tx)?;
+                let appended = tx.append_act(&record)?;
+                Ok(ClaimedRecovery {
+                    appended,
+                    dispatch: dispatch(delegation_id, delegation),
+                    attempt,
+                })
+            })
+            .map_err(|error| format!("delegation-recovered was not committed: {error}"))
+    }
+}
+
+impl EndRecovery {
+    pub fn commit(self) -> Result<Appended, String> {
+        if self.delegation.is_empty() {
+            return Err("a recovery resolution needs its delegation identity".into());
+        }
+        let delegation_id = self.delegation;
+        let record = self.record;
+        self.writer
+            .run(move |tx| {
+                let delegation = stored(tx, &delegation_id)?
+                    .ok_or_else(|| refused("the named work delegation does not exist"))?;
+                let state = standing(tx, &delegation_id, &delegation)?;
+                if state.started || state.resolved || state.held {
+                    return Err(refused("the delegation is no longer pending recovery"));
+                }
+                validate_end(&record, &delegation_id, &delegation)?;
+                fresh_id(tx, &record.id)?;
+                (self.check)(tx)?;
+                tx.append_act(&record)
+            })
+            .map_err(|error| format!("delegation-not-recovered was not committed: {error}"))
+    }
+}
+
+/// Unstarted, unresolved and unheld delegations in the frozen window, oldest first. The caller
+/// applies [`START_LIMIT`] while composing its one explicit startup pass.
+pub fn pending(writer: &Writer, now: f64) -> Result<Vec<PendingDelegation>, String> {
+    if !now.is_finite() {
+        return Err("a delegation recovery scan needs a finite clock".into());
+    }
+    writer
+        .run(move |tx| {
+            let mut ids = Vec::new();
+            tx.query(
+                "SELECT id FROM operational WHERE act = 'work-delegated' AND at >= ?1 ORDER BY seq",
+                &[Param::Real(now - WINDOW_SECONDS as f64)],
+                &mut |row| {
+                    if let Some(id) = row.value(0)?.text() {
+                        ids.push(id.to_owned());
+                    }
+                    Ok(Flow::Continue)
+                },
+            )?;
+            let mut out = Vec::new();
+            for id in ids {
+                let Some(delegation) = stored(tx, &id)? else {
+                    continue;
+                };
+                let state = standing(tx, &id, &delegation)?;
+                if !state.started && !state.resolved && !state.held {
+                    out.push(PendingDelegation {
+                        at: delegation.at,
+                        attempts: state.attempts,
+                        dispatch: dispatch(id, delegation),
+                    });
+                }
+            }
+            Ok(out)
+        })
+        .map_err(|error| format!("pending delegations could not be read: {error}"))
+}
+
+fn stored(tx: &mut Txn<'_>, id: &str) -> Result<Option<StoredDelegation>, WriteError> {
+    let mut out = None;
+    let mut odd = false;
+    tx.query(
+        "SELECT seq, at, actor, conversation, turn, execution, caused_by, about, detail \
+         FROM operational WHERE id = ?1 AND act = 'work-delegated' LIMIT 1",
+        &[Param::Text(id)],
+        &mut |row| {
+            let seq = row.value(0)?.integer();
+            let at = number(row.value(1)?);
+            let about = row.value(7)?.text().and_then(pyjson::loads);
+            let detail = row.value(8)?.text().and_then(pyjson::loads);
+            let child = about
+                .as_ref()
+                .and_then(Py::as_list)
+                .and_then(|items| items.first())
+                .and_then(Py::as_str)
+                .filter(|child| !child.is_empty())
+                .map(str::to_owned);
+            match (seq, at, child, detail) {
+                (Some(seq), Some(at), Some(child), Some(detail @ Py::Dict(_))) => {
+                    out = Some(StoredDelegation {
+                        seq,
+                        at,
+                        actor: row.value(2)?.text().map(str::to_owned),
+                        conversation: row.value(3)?.text().map(str::to_owned),
+                        turn: row.value(4)?.text().map(str::to_owned),
+                        execution: row.value(5)?.text().map(str::to_owned),
+                        parent: row.value(6)?.text().map(str::to_owned),
+                        child,
+                        detail,
+                    });
+                }
+                _ => odd = true,
+            }
+            Ok(Flow::Stop)
+        },
+    )?;
+    if odd {
+        Err(refused("the named work delegation is unreadable"))
+    } else {
+        Ok(out)
+    }
+}
+
+fn standing(
+    tx: &mut Txn<'_>,
+    delegation_id: &str,
+    delegation: &StoredDelegation,
+) -> Result<Standing, WriteError> {
+    let base = [
+        Param::Text(&delegation.child),
+        Param::Integer(delegation.seq),
+    ];
+    let started = exists(
+        tx,
+        "SELECT 1 FROM operational WHERE caused_by = ?1 AND seq > ?2 \
+         AND act IN ('execution-started', 'delivery-failed') LIMIT 1",
+        &base,
+    )?;
+    let held = exists(
+        tx,
+        "SELECT 1 FROM operational WHERE caused_by = ?1 AND seq > ?2 \
+         AND act = 'dispatch-held' LIMIT 1",
+        &base,
+    )?;
+    let mut resolved = false;
+    let mut attempts = 0;
+    tx.query(
+        "SELECT act FROM operational, json_each(operational.about) a \
+         WHERE caused_by = ?1 AND seq > ?2 AND a.value = ?3 \
+         AND act IN ('delegation-recovered', 'delegation-not-recovered')",
+        &[
+            Param::Text(&delegation.child),
+            Param::Integer(delegation.seq),
+            Param::Text(delegation_id),
+        ],
+        &mut |row| {
+            match row.value(0)?.text() {
+                Some(NOT_RECOVERED) => resolved = true,
+                Some(RECOVERED) => attempts += 1,
+                _ => {}
+            }
+            Ok(Flow::Continue)
+        },
+    )?;
+    Ok(Standing {
+        started,
+        resolved,
+        held,
+        attempts,
+    })
+}
+
+fn dispatch(id: String, delegation: StoredDelegation) -> RecoveryDispatch {
+    RecoveryDispatch {
+        delegation: id,
+        child: delegation.child,
+        participant: get(&delegation.detail, "participant")
+            .and_then(Py::as_str)
+            .map(str::to_owned),
+        conversation: delegation.conversation,
+        turn: delegation.turn,
+        delegating_execution: delegation.execution,
+        detail: delegation.detail,
+    }
+}
+
+fn validate_claim(
+    record: &ActRecord,
+    id: &str,
+    delegation: &StoredDelegation,
+    attempt: i64,
+) -> Result<(), WriteError> {
+    validate_identity(record, RECOVERED, id, delegation)?;
+    let detail = object(record.detail.as_ref(), "delegation-recovered detail")?;
+    if get_fields(detail, "delegation").and_then(Py::as_str) != Some(id)
+        || !provenance(detail, delegation)
+        || get_fields(detail, "attempt").and_then(py_i64) != Some(attempt)
+        || get_fields(detail, "pass")
+            .and_then(Py::as_str)
+            .is_none_or(str::is_empty)
+    {
+        return Err(refused(
+            "delegation-recovered detail does not name its delegation, attempt and pass",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_end(
+    record: &ActRecord,
+    id: &str,
+    delegation: &StoredDelegation,
+) -> Result<(), WriteError> {
+    validate_identity(record, NOT_RECOVERED, id, delegation)?;
+    let detail = object(record.detail.as_ref(), "delegation-not-recovered detail")?;
+    if get_fields(detail, "delegation").and_then(Py::as_str) != Some(id)
+        || !provenance(detail, delegation)
+        || get_fields(detail, "reason")
+            .and_then(Py::as_str)
+            .is_none_or(str::is_empty)
+        || get_fields(detail, "pass")
+            .and_then(Py::as_str)
+            .is_none_or(str::is_empty)
+    {
+        return Err(refused(
+            "delegation-not-recovered detail does not name its delegation, reason and pass",
+        ));
+    }
+    Ok(())
+}
+
+fn provenance(detail: &[(String, Py)], delegation: &StoredDelegation) -> bool {
+    optional_text(get_fields(detail, "delegated_by")) == delegation.actor.as_deref()
+        && optional_text(get_fields(detail, "parent")) == delegation.parent.as_deref()
+        && optional_text(get_fields(detail, "delegating_execution"))
+            == delegation.execution.as_deref()
+}
+
+fn optional_text(value: Option<&Py>) -> Option<&str> {
+    match value {
+        Some(Py::Str(value)) => Some(value),
+        Some(Py::None) => None,
+        _ => Some("<missing-or-not-text>"),
+    }
+}
+
+fn validate_identity(
+    record: &ActRecord,
+    act: &str,
+    id: &str,
+    delegation: &StoredDelegation,
+) -> Result<(), WriteError> {
+    if record.id.is_empty()
+        || record.act != act
+        || record.actor != "mentis"
+        || record.conversation != delegation.conversation
+        || record.turn != delegation.turn
+        || record.caused_by.as_deref() != Some(delegation.child.as_str())
+        || !contains(record.about.as_ref(), &delegation.child)
+        || !contains(record.about.as_ref(), id)
+    {
+        return Err(refused(format!(
+            "{act} does not exactly name its delegation and child request"
+        )));
+    }
+    Ok(())
+}
+
+fn fresh_id(tx: &mut Txn<'_>, id: &str) -> Result<(), WriteError> {
+    if exists(
+        tx,
+        "SELECT 1 FROM entry WHERE id = ?1 UNION ALL SELECT 1 FROM operational WHERE id = ?1 LIMIT 1",
+        &[Param::Text(id)],
+    )? {
+        Err(refused(format!("recovery record id {id} is not fresh")))
+    } else {
+        Ok(())
+    }
+}
+
+fn exists(tx: &mut Txn<'_>, sql: &'static str, params: &[Param<'_>]) -> Result<bool, WriteError> {
+    let mut found = false;
+    tx.query(sql, params, &mut |_| {
+        found = true;
+        Ok(Flow::Stop)
+    })?;
+    Ok(found)
+}
+
+fn contains(value: Option<&Py>, wanted: &str) -> bool {
+    value
+        .and_then(Py::as_list)
+        .is_some_and(|items| items.iter().any(|item| item.as_str() == Some(wanted)))
+}
+
+fn object<'a>(value: Option<&'a Py>, name: &str) -> Result<&'a [(String, Py)], WriteError> {
+    match value {
+        Some(Py::Dict(fields)) => Ok(fields),
+        _ => Err(refused(format!("{name} must be an object"))),
+    }
+}
+
+fn get<'a>(value: &'a Py, name: &str) -> Option<&'a Py> {
+    value.get(name)
+}
+
+fn get_fields<'a>(fields: &'a [(String, Py)], name: &str) -> Option<&'a Py> {
+    fields
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value)
+}
+
+fn py_i64(value: &Py) -> Option<i64> {
+    match value {
+        Py::Int(value) => value.parse().ok(),
+        _ => None,
+    }
+}
+
+fn number(value: Value<'_>) -> Option<f64> {
+    match value {
+        Value::Real(value) => Some(value),
+        Value::Integer(value) => Some(value as f64),
+        _ => None,
+    }
+}
+
+fn refused(detail: impl Into<String>) -> WriteError {
+    WriteError::Refused {
+        detail: detail.into(),
+    }
+}

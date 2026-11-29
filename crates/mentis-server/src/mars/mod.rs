@@ -40,6 +40,7 @@ pub mod links;
 pub mod node;
 pub mod policy;
 pub mod reply;
+pub mod recovery;
 pub mod runs;
 pub mod stop;
 
