@@ -1120,7 +1120,8 @@ mod tests {
         }
         let mut sqlite_basis = basis("sqlite-counts");
         sqlite_basis.source = "sqlite:sqlite-counts".into();
-        let plan = Plans::default()
+        let mut plans = Plans::production();
+        let plan = plans
             .remember(
                 1.0,
                 sqlite_basis,
