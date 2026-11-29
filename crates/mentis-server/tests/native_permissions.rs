@@ -10,9 +10,9 @@ use mentis_record::Flow;
 use mentis_record::pyjson::Py;
 use mentis_record::write::{ActRecord, Writer, WriterConfig};
 use mentis_server::mars::permissions::{
-    Consent, LivePolicy, NativeAudit, OperationEvidence, OwnerOption, OwnerQuestion,
-    OwnerQuestionState, RunIdentity, open_owner_question, retire_owner_question,
-    retire_unconsumable, wait_for_owner_answer,
+    LivePolicy, NativeAudit, OperationEvidence, OwnerOption, OwnerQuestion, OwnerQuestionState,
+    RunIdentity, open_owner_question, retire_owner_question, retire_unconsumable,
+    wait_for_owner_answer,
 };
 use serde_json::{Value, json};
 
@@ -89,19 +89,50 @@ fn permission_request(kind: &str, path: &str) -> Value {
     })
 }
 
-fn committed_run(writer: &Writer, run: &RunIdentity) {
+fn establish_owner(root: &Path) -> String {
+    let made = Command::new(
+        std::env::var_os("MENTIS_PARITY_PYTHON")
+            .expect("MENTIS_PARITY_PYTHON names the corpus oracle"),
+    )
+    .current_dir(repo_root())
+    .env("PYTHONPATH", repo_root())
+    .env("PYTHONDONTWRITEBYTECODE", "1")
+    .arg("-c")
+    .arg("import sys\nfrom mentis.api import open_corpus\nfrom mentis.worker import Surface\nc=open_corpus(sys.argv[1])\nprint(Surface(sys.argv[1], corpus=c).cv.create_participant('@Owner', about='the owner'))\nc.close()")
+    .arg(root)
+    .output()
+    .unwrap();
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    String::from_utf8(made.stdout).unwrap().trim().to_owned()
+}
+
+fn committed_run(
+    writer: &Writer,
+    run: &RunIdentity,
+    requester: &str,
+    workspace: &Path,
+    consent: Option<&str>,
+) {
+    let mut detail = mentis_record::pyjson::dict([("expects", Py::str("result"))]);
+    if let Some(mode) = consent {
+        detail.set(
+            "consent",
+            mentis_record::pyjson::dict([("mode", Py::str(mode))]),
+        );
+    }
     writer
         .append_act(ActRecord {
             id: "opr-request".into(),
             at: run.at - 1.0,
-            actor: "ent-owner".into(),
+            actor: requester.into(),
             act: "expectation-recorded".into(),
             conversation: Some(run.conversation.clone()),
             turn: Some(run.turn.clone()),
-            detail: Some(mentis_record::pyjson::dict([(
-                "expects",
-                Py::str("result"),
-            )])),
+            detail: Some(detail),
             ..ActRecord::default()
         })
         .unwrap();
@@ -116,6 +147,10 @@ fn committed_run(writer: &Writer, run: &RunIdentity) {
             execution: Some(run.execution.clone()),
             runtime: Some(run.runtime.clone()),
             caused_by: Some("opr-request".into()),
+            detail: Some(mentis_record::pyjson::dict([(
+                "workspace",
+                Py::str(workspace.to_string_lossy()),
+            )])),
             ..ActRecord::default()
         })
         .unwrap();
@@ -526,17 +561,15 @@ fn production_callback_records_grant_and_protected_path_refusal_before_answering
     let root = brain();
     let workspace = root.with_file_name("native-permission-workspace");
     std::fs::create_dir_all(&workspace).unwrap();
+    let owner = establish_owner(&root);
     let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
     let run = run();
-    committed_run(&writer, &run);
-    let mut consent = Consent::ask();
-    consent.mode = "deny".into();
+    committed_run(&writer, &run, &owner, &workspace, Some("deny"));
     let mut policy = LivePolicy::new(
         writer.clone(),
         &root,
         run,
         Some(&workspace),
-        consent,
         Duration::from_secs(2),
     )
     .unwrap();
@@ -547,6 +580,34 @@ fn production_callback_records_grant_and_protected_path_refusal_before_answering
     let secret = workspace.join(".env");
     let denied = policy.handle(&permission_request("read", &secret.to_string_lossy()));
     assert_eq!(denied.result["outcome"]["optionId"], "reject-it");
+    writer
+        .append_act(ActRecord {
+            id: "opr-permission-mode-changed".into(),
+            at: run().at + 2.0,
+            actor: owner,
+            act: "consent-set".into(),
+            conversation: Some("ent-conversation".into()),
+            turn: Some("ent-turn".into()),
+            execution: Some("exe-native".into()),
+            runtime: Some("claude".into()),
+            caused_by: Some("opr-request".into()),
+            detail: Some(mentis_record::pyjson::dict([
+                ("scope", Py::str("task")),
+                ("run", Py::str("opr-native-run")),
+                (
+                    "consent",
+                    mentis_record::pyjson::dict([("mode", Py::str("all"))]),
+                ),
+            ])),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    let allowed_after_change =
+        policy.handle(&permission_request("read", &secret.to_string_lossy()));
+    assert_eq!(
+        allowed_after_change.result["outcome"]["optionId"],
+        "allow-it"
+    );
 
     let answers = writer
         .run(|tx| {
@@ -567,7 +628,7 @@ fn production_callback_records_grant_and_protected_path_refusal_before_answering
             Ok(rows)
         })
         .unwrap();
-    assert_eq!(answers.len(), 2);
+    assert_eq!(answers.len(), 3);
     assert_eq!(
         answers[0].get("answer").and_then(Py::as_str),
         Some("allowed")
@@ -578,6 +639,11 @@ fn production_callback_records_grant_and_protected_path_refusal_before_answering
         Some("refused")
     );
     assert_eq!(answers[1].get("by").and_then(Py::as_str), Some("deny"));
+    assert_eq!(
+        answers[2].get("answer").and_then(Py::as_str),
+        Some("allowed")
+    );
+    assert_eq!(answers[2].get("by").and_then(Py::as_str), Some("all"));
 
     drop(policy);
     drop(writer);
@@ -591,15 +657,15 @@ fn production_callback_waits_for_the_existing_needs_you_answer_and_audits_it() {
     let root = brain();
     let workspace = root.with_file_name("native-permission-owner-workspace");
     std::fs::create_dir_all(&workspace).unwrap();
+    let owner = establish_owner(&root);
     let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
     let run = run();
-    committed_run(&writer, &run);
+    committed_run(&writer, &run, &owner, &workspace, None);
     let policy = LivePolicy::new(
         writer.clone(),
         &root,
         run.clone(),
         Some(&workspace),
-        Consent::ask(),
         Duration::from_secs(5),
     )
     .unwrap();
@@ -639,7 +705,7 @@ fn production_callback_waits_for_the_existing_needs_you_answer_and_audits_it() {
         .append_act(ActRecord {
             id: "opr-live-owner-answer".into(),
             at: run.at + 2.0,
-            actor: "ent-owner".into(),
+            actor: owner,
             act: "decision-answered".into(),
             conversation: Some(run.conversation.clone()),
             turn: Some("ent-owner-answer-turn".into()),

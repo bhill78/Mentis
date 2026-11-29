@@ -134,7 +134,6 @@ pub struct LivePolicy {
     root: PathBuf,
     run: RunIdentity,
     workspace: Option<PathBuf>,
-    consent: Consent,
     wait: Duration,
 }
 
@@ -729,7 +728,6 @@ impl LivePolicy {
         root: impl AsRef<Path>,
         run: RunIdentity,
         workspace: Option<impl AsRef<Path>>,
-        consent: Consent,
         wait: Duration,
     ) -> Result<Self, String> {
         if run.run.is_empty()
@@ -743,15 +741,11 @@ impl LivePolicy {
         {
             return Err("a live permission owner needs its exact run and wait".into());
         }
-        if !matches!(consent.mode.as_str(), ASK | TASK | DENY | ALL) {
-            return Err("a live permission owner needs a known consent mode".into());
-        }
         Ok(Self {
             writer,
             root: root.as_ref().to_path_buf(),
             run,
             workspace: workspace.map(|path| path.as_ref().to_path_buf()),
-            consent,
             wait,
         })
     }
@@ -762,24 +756,80 @@ impl LivePolicy {
     }
 
     pub fn handle(&mut self, request: &Value) -> PermissionDecision {
-        let operation = classify(
-            request,
-            self.workspace.as_deref(),
-            &self.root,
-            &self.consent,
-        );
-        let verdict = live_verdict(request, &operation, &self.consent);
+        let consent = match self.consent_now() {
+            Ok(consent) => consent,
+            Err(error) => {
+                let operation = classify(
+                    request,
+                    self.workspace.as_deref(),
+                    &self.root,
+                    &Consent::ask(),
+                );
+                return self.recorded(
+                    request,
+                    &operation,
+                    "refused",
+                    &format!("consent-unreadable: {error}"),
+                    None,
+                );
+            }
+        };
+        let operation = classify(request, self.workspace.as_deref(), &self.root, &consent);
+        let verdict = live_verdict(request, &operation, &consent);
         match verdict {
             Verdict::Allow => self.recorded(
                 request,
                 &operation,
                 "allowed",
-                authority(&operation, &self.consent),
+                authority(&operation, &consent),
                 None,
             ),
             Verdict::Deny => self.recorded(request, &operation, "refused", "deny", None),
             Verdict::Ask => self.ask_owner(request, &operation),
         }
+    }
+
+    fn consent_now(&self) -> Result<Consent, String> {
+        const START: &str = concat!(
+            "SELECT ",
+            mentis_ops::act_columns!(),
+            " FROM operational WHERE id = ?1 AND act = 'execution-started' AND at = ?2 \
+             AND actor = ?3 AND conversation = ?4 AND turn = ?5 AND execution = ?6 \
+             AND runtime = ?7 LIMIT 1"
+        );
+        let run = self.run.clone();
+        self.writer
+            .run(move |tx| {
+                let mut start = None;
+                tx.query(
+                    START,
+                    &[
+                        Param::Text(&run.run),
+                        Param::Real(run.at),
+                        Param::Text(&run.actor),
+                        Param::Text(&run.conversation),
+                        Param::Text(&run.turn),
+                        Param::Text(&run.execution),
+                        Param::Text(&run.runtime),
+                    ],
+                    &mut |row| {
+                        start = Some(mentis_ops::acts::Act::read(row, 0)?);
+                        Ok(Flow::Stop)
+                    },
+                )?;
+                let start = start.ok_or_else(|| WriteError::Refused {
+                    detail: "live consent does not name the exact committed run".into(),
+                })?;
+                let mut scope = crate::artifacts::InTxn { tx, n: 0 };
+                let asked = mentis_ops::asked::asked_with(&mut scope, &start).map_err(|error| {
+                    WriteError::Refused {
+                        detail: format!("live consent could not be projected: {error}"),
+                    }
+                })?;
+                Consent::from_projection(asked.get("consent"))
+                    .map_err(|detail| WriteError::Refused { detail })
+            })
+            .map_err(|error| format!("current durable consent is unavailable: {error}"))
     }
 
     fn ask_owner(&self, request: &Value, operation: &OperationEvidence) -> PermissionDecision {
@@ -1011,6 +1061,49 @@ impl Consent {
             research: false,
         }
     }
+
+    fn from_projection(value: Option<&Py>) -> Result<Self, String> {
+        let value = value.ok_or("the run has no durable consent projection")?;
+        let Py::Dict(fields) = value else {
+            return Err("the run's durable consent is not an object".into());
+        };
+        let get = |name: &str| {
+            fields
+                .iter()
+                .find(|(held, _)| held == name)
+                .map(|(_, value)| value)
+        };
+        let mode = get("mode")
+            .and_then(Py::as_str)
+            .filter(|mode| matches!(*mode, ASK | TASK | DENY | ALL))
+            .ok_or("the run's durable consent has an unknown mode")?
+            .to_owned();
+        let strings = |name: &str| -> Result<Vec<String>, String> {
+            get(name)
+                .and_then(Py::as_list)
+                .ok_or_else(|| format!("the run's durable consent {name} is not a list"))?
+                .iter()
+                .map(|value| {
+                    value
+                        .as_str()
+                        .filter(|value| !value.is_empty())
+                        .map(str::to_owned)
+                        .ok_or_else(|| {
+                            format!("the run's durable consent {name} has a non-name value")
+                        })
+                })
+                .collect()
+        };
+        Ok(Self {
+            mode,
+            workspaces: strings("workspaces")?,
+            categories: strings("categories")?,
+            tools: strings("tools")?,
+            research: get("research")
+                .and_then(|research| research.get("authorized"))
+                .is_some_and(Py::truthy),
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1221,6 +1314,10 @@ fn live_verdict(request: &Value, operation: &OperationEvidence, consent: &Consen
 fn authority(operation: &OperationEvidence, consent: &Consent) -> &'static str {
     if operation.category == "mentis"
         || operation.category == "read"
+            && !operation
+                .outside
+                .iter()
+                .any(|why| why.contains("protected location"))
         || operation.kind == "edit" && operation.within
     {
         "grant"
