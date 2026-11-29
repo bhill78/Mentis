@@ -217,6 +217,7 @@ fn durable_gate_orders_transaction_transport_and_live_projection() {
             Ok(())
         }),
         after_start: None,
+        on_refusal: None,
     };
     let (mut prompt, receipt) = durable.prepare(prompt_spec()).unwrap();
     assert!(runs.observed().1.get(run).is_none());
@@ -300,6 +301,7 @@ fn durable_gate_orders_transaction_transport_and_live_projection() {
         },
         check: refused_policy.check(),
         after_start: None,
+        on_refusal: None,
     };
     let (mut prompt, refused_receipt) = refused.prepare(prompt_spec()).unwrap();
     assert!(

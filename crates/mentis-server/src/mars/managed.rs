@@ -17,7 +17,7 @@ use serde_json::Value;
 use crate::artifacts::{Rec, Stop};
 use crate::session_grant;
 
-use super::durable::{StartCheck, StartCommit};
+use super::durable::{StartCheck, StartCommit, StartRefusal};
 use super::policy::NativeStartPolicy;
 use super::{DeliveryEvidence, DeliveryState};
 
@@ -29,6 +29,14 @@ const POLICY: &str = "magnet-ordinary-v1";
 pub const RESERVATION_READ: &str = "SELECT 1 FROM operational WHERE id = ?1 AND +act = 'magnet-context-execution' \
      AND execution = ?2 AND caused_by = ?3 AND json_extract(detail, '$.state') = 'reserved' \
      AND json_extract(detail, '$.run') = ?4 AND json_extract(detail, '$.send') = 1 LIMIT 1";
+/// Bounded newest-event lookup used to re-establish a selected Perspective at send time.
+pub const PERSPECTIVE_EVENT_READ: &str = "SELECT seq, detail FROM operational \
+     WHERE act = 'magnet-perspective-event' AND json_extract(detail, '$.magnet') = ?1 \
+     AND json_extract(detail, '$.perspective') = ?2 AND json_extract(detail, '$.event') = ?3 \
+     ORDER BY seq DESC LIMIT 1";
+/// A Topic's authoritative Conversation is its `topic-of` link, not its mutable label.
+pub const PERSPECTIVE_HOME_READ: &str = "SELECT link_to FROM entry WHERE link_from = ?1 \
+     AND link_relation = 'topic-of' ORDER BY seq LIMIT 1";
 
 pub type DeliveryObserver = Box<dyn FnMut(&DeliveryEvidence) + Send + 'static>;
 
@@ -36,6 +44,7 @@ pub type DeliveryObserver = Box<dyn FnMut(&DeliveryEvidence) + Send + 'static>;
 pub struct ManagedHooks {
     pub check: StartCheck,
     pub after_start: StartCommit,
+    pub on_refusal: StartRefusal,
     pub reservation: Value,
     pub on_delivery: DeliveryObserver,
 }
@@ -108,6 +117,16 @@ pub fn prepare(
         )
     });
 
+    let refused_identity = identity.clone();
+    let refusal_writer = writer.clone();
+    let on_refusal: StartRefusal = Box::new(move |reason| {
+        let id = fresh_id();
+        let reason = reason.to_owned();
+        refusal_writer
+            .run(move |tx| audit(tx, &refused_identity, &id, "refused", Some(&reason), None))
+            .map_err(|error| format!("managed refusal was not audited: {error}"))
+    });
+
     let observed = identity;
     let expected = reservation.clone();
     let mut prior = std::collections::HashSet::new();
@@ -159,6 +178,7 @@ pub fn prepare(
     Ok(ManagedHooks {
         check,
         after_start,
+        on_refusal,
         reservation,
         on_delivery,
     })
@@ -329,10 +349,8 @@ fn verify_selector(rec: &mut Rec<'_, '_>, i: &Identity) -> Result<(), WriteError
     {
         return Err(refused("the managed selector is inconsistent"));
     }
-    if selector.get("perspective").is_some_and(Py::truthy) {
-        return Err(refused(
-            "native managed admission cannot confirm this saved Perspective yet",
-        ));
+    if let Some(perspective) = selector.get("perspective").filter(|value| value.truthy()) {
+        verify_perspective(rec, i, perspective)?;
     }
     let references = selector
         .get("references")
@@ -380,6 +398,112 @@ fn verify_selector(rec: &mut Rec<'_, '_>, i: &Identity) -> Result<(), WriteError
         }
     }
     Ok(())
+}
+
+fn verify_perspective(
+    rec: &mut Rec<'_, '_>,
+    i: &Identity,
+    perspective: &Py,
+) -> Result<(), WriteError> {
+    let id = perspective
+        .get("id")
+        .and_then(Py::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| refused("a saved Perspective has no identity"))?;
+    let question_ref = perspective
+        .get("question_ref")
+        .and_then(Py::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| refused("a saved Perspective has no question artifact"))?;
+    let question_digest = perspective
+        .get("question_digest")
+        .and_then(Py::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| refused("a saved Perspective has no question digest"))?;
+    let magnet = i
+        .frozen
+        .get("magnet")
+        .and_then(Py::as_str)
+        .ok_or_else(|| refused("managed context has no Magnet identity"))?;
+
+    let created = perspective_event(rec, magnet, id, "created")?;
+    let question = perspective_event(rec, magnet, id, "question")?;
+    let retired = perspective_event(rec, magnet, id, "retired")?;
+    let resumed = perspective_event(rec, magnet, id, "resumed")?;
+    let home = perspective_home(rec, id)?;
+    let live = retired.as_ref().is_none_or(|(retired, _)| {
+        resumed
+            .as_ref()
+            .is_some_and(|(resumed, _)| resumed > retired)
+    });
+    let Some((_, question)) = question else {
+        return Err(refused("this saved question changed or is unavailable"));
+    };
+    if created.is_none() || home.as_deref() != Some(i.conversation.as_str()) || !live {
+        return Err(refused("this saved question changed or is unavailable"));
+    }
+    let snapshot = question.get("snapshot").unwrap_or(&Py::None);
+    if snapshot.get("ref").and_then(Py::as_str) != Some(question_ref)
+        || snapshot.get("digest").and_then(Py::as_str) != Some(question_digest)
+        || !rec
+            .held_exact(question_ref, Some(question_digest))
+            .map_err(read_error)?
+    {
+        return Err(refused("this saved question changed or is unavailable"));
+    }
+    let words = question
+        .get("data")
+        .and_then(|data| data.get("text"))
+        .and_then(Py::as_str)
+        .ok_or_else(|| refused("this saved question changed or is unavailable"))?;
+    let mut hydrated = perspective.clone();
+    hydrated.set("question", Py::str(words));
+    if i.frozen.get("question").map(canonical).as_deref() != Some(canonical(&hydrated).as_str()) {
+        return Err(refused(
+            "the frozen saved question does not match its record",
+        ));
+    }
+    Ok(())
+}
+
+fn perspective_event(
+    rec: &mut Rec<'_, '_>,
+    magnet: &str,
+    perspective: &str,
+    event: &str,
+) -> Result<Option<(i64, Py)>, WriteError> {
+    let mut found = None;
+    rec.tx.query(
+        PERSPECTIVE_EVENT_READ,
+        &[
+            Param::Text(magnet),
+            Param::Text(perspective),
+            Param::Text(event),
+        ],
+        &mut |row| {
+            let seq = row.value(0)?.integer().unwrap_or(-1);
+            let detail = row.value(1)?.text().and_then(pyjson::loads);
+            found = detail.map(|detail| (seq, detail));
+            Ok(Flow::Stop)
+        },
+    )?;
+    Ok(found)
+}
+
+fn perspective_home(
+    rec: &mut Rec<'_, '_>,
+    perspective: &str,
+) -> Result<Option<String>, WriteError> {
+    let mut found = None;
+    rec.tx.query(
+        PERSPECTIVE_HOME_READ,
+        &[Param::Text(perspective)],
+        &mut |row| {
+            found = row.value(0)?.text().map(str::to_owned);
+            Ok(Flow::Stop)
+        },
+    )?;
+    Ok(found)
 }
 
 fn verify_attachments(rec: &mut Rec<'_, '_>, parts: &Py) -> Result<(), WriteError> {

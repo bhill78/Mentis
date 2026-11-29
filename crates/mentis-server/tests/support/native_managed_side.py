@@ -25,6 +25,51 @@ def seed(root: str) -> None:
     request = cv.expect(turn, of=agent, kind="result", by=owner)
     configuration = {"sources": [], "collection": {"mode": "one-time"}}
     configuration_digest = M.digest(configuration)
+    mode = sys.argv[2] if len(sys.argv) > 2 else None
+    perspective = None
+    question = None
+    if mode in {"perspective", "retired-perspective"}:
+        from mentis import artifacts
+
+        magnet = "ent-magnet-native"
+        topic = cv.open_topic(conversation, "Saved native question", attributed_to=owner)
+        held = artifacts.hold(
+            corpus,
+            cv,
+            json.dumps({"text": "What did this Magnet retain?"}, separators=(",", ":")).encode(),
+            act=artifacts.SUBMITTED,
+            actor=owner,
+            source=f"magnet-perspective:{magnet}",
+            door="magnet-perspective",
+            claimed_name="question.json",
+            claimed_media_type="application/json",
+        )
+        perspective = {
+            "id": topic,
+            "question_ref": held["admission"],
+            "question_digest": held["digest"],
+        }
+        cv.record_act(
+            actor=owner,
+            act="magnet-perspective-event",
+            conversation=conversation,
+            about=[topic],
+            detail={"magnet": magnet, "perspective": topic, "event": "created", "data": {"name": "Saved native question"}},
+        )
+        cv.record_act(
+            actor=owner,
+            act="magnet-perspective-event",
+            conversation=conversation,
+            about=[topic],
+            detail={
+                "magnet": magnet,
+                "perspective": topic,
+                "event": "question",
+                "snapshot": {"ref": held["admission"], "digest": held["digest"]},
+                "data": {"text": "What did this Magnet retain?"},
+            },
+        )
+        question = {**perspective, "question": "What did this Magnet retain?"}
     base = {
         "managed_context_version": M.VERSION,
         "policy": M.POLICY,
@@ -43,17 +88,17 @@ def seed(root: str) -> None:
             "version": 1,
             "mode": "ordinary",
             "configuration_digest": configuration_digest,
-            "perspective": None,
+            "perspective": perspective,
             "references": [],
         },
-        "question": None,
+        "question": question,
         "references": [],
         "submitted_form": "omitted",
         "selections": {
             "version": 1,
             "mode": "ordinary",
             "configuration_digest": configuration_digest,
-            "perspective": None,
+            "perspective": perspective,
             "references": [],
         },
         "author": owner,
@@ -88,7 +133,15 @@ def seed(root: str) -> None:
     )
     accepted = M.accepted(cv, request)
     assert accepted == context
-    if len(sys.argv) > 2 and sys.argv[2] == "edited":
+    if mode == "retired-perspective":
+        cv.record_act(
+            actor=owner,
+            act="magnet-perspective-event",
+            conversation=conversation,
+            about=[perspective["id"]],
+            detail={"magnet": "ent-magnet-native", "perspective": perspective["id"], "event": "retired", "data": {"reason": "test"}},
+        )
+    if mode == "edited":
         from mentis.conversation import versions
 
         versions.edit(cv, turn, text="changed after the managed snapshot", by=owner)

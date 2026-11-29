@@ -83,6 +83,10 @@ pub type StartCheck =
 pub type StartCommit =
     Box<dyn for<'a> FnOnce(&mut Txn<'a>) -> Result<(), WriteError> + Send + 'static>;
 
+/// A synchronous audit after the start transaction rolls back. It deliberately runs outside the
+/// failed transaction: a refusal and `execution-started` must never commit together.
+pub type StartRefusal = Box<dyn FnOnce(&str) -> Result<(), String> + Send + 'static>;
+
 #[derive(Clone, Debug)]
 struct GateState {
     start: Option<Appended>,
@@ -109,6 +113,7 @@ pub struct DurableStart {
     pub placement: Placement,
     pub check: StartCheck,
     pub after_start: Option<StartCommit>,
+    pub on_refusal: Option<StartRefusal>,
 }
 
 /// What remains after the prompt owns the gate. It records the end and then advances live state.
@@ -165,18 +170,28 @@ impl DurableStart {
         let active = self.active;
         let check = self.check;
         let after_start = self.after_start;
+        let on_refusal = self.on_refusal;
         prompt.gate = Some(Box::new(move || {
             let start_record = record.clone();
-            let committed = writer
-                .run(move |tx| {
-                    check(tx)?;
-                    let appended = tx.append_act(&start_record)?;
-                    if let Some(after_start) = after_start {
-                        after_start(tx)?;
+            let committed = match writer.run(move |tx| {
+                check(tx)?;
+                let appended = tx.append_act(&start_record)?;
+                if let Some(after_start) = after_start {
+                    after_start(tx)?;
+                }
+                Ok(appended)
+            }) {
+                Ok(committed) => committed,
+                Err(error) => {
+                    let error = format!("execution-started was not committed: {error}");
+                    if let Some(on_refusal) = on_refusal
+                        && let Err(audit) = on_refusal(&error)
+                    {
+                        return Err(format!("{error}; refusal audit failed: {audit}"));
                     }
-                    Ok(appended)
-                })
-                .map_err(|error| format!("execution-started was not committed: {error}"))?;
+                    return Err(error);
+                }
+            };
             let mut held = gate_state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);

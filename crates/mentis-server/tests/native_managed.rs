@@ -38,7 +38,7 @@ fn python() -> Command {
     command
 }
 
-fn seeded(mode: Option<&str>) -> (PathBuf, Value) {
+fn seed_brain(mode: Option<&str>) -> (PathBuf, Value) {
     let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
         "native-managed-{}-{}",
         std::process::id(),
@@ -162,6 +162,21 @@ fn reservation_plan(writer: &Writer) -> Vec<String> {
         .unwrap()
 }
 
+fn perspective_plan(writer: &Writer, sql: &'static str, parameters: usize) -> Vec<String> {
+    writer
+        .run(move |tx| {
+            let sql: &'static str = Box::leak(format!("EXPLAIN QUERY PLAN {sql}").into_boxed_str());
+            let params = (0..parameters).map(|_| Param::Null).collect::<Vec<_>>();
+            let mut plan = Vec::new();
+            tx.query(sql, &params, &mut |row| {
+                plan.push(row.value(3)?.text().unwrap_or("").to_owned());
+                Ok(Flow::Continue)
+            })?;
+            Ok(plan)
+        })
+        .unwrap()
+}
+
 fn prompt_spec(observer: managed::DeliveryObserver, reservation: Value) -> PromptSpec {
     PromptSpec {
         prompt: "do the managed work".into(),
@@ -179,7 +194,7 @@ fn prompt_spec(observer: managed::DeliveryObserver, reservation: Value) -> Promp
 
 #[test]
 fn accepted_snapshot_start_reservation_and_acknowledgement_are_one_boundary() {
-    let (root, seeded) = seeded(None);
+    let (root, seeded) = seed_brain(None);
     let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
     let runs = Arc::new(Runs::new());
     let run = "opr-native-managed-start";
@@ -218,6 +233,7 @@ fn accepted_snapshot_start_reservation_and_acknowledgement_are_one_boundary() {
         },
         check: hooks.check,
         after_start: Some(hooks.after_start),
+        on_refusal: Some(hooks.on_refusal),
     }
     .prepare(prompt_spec(hooks.on_delivery, reservation.clone()))
     .unwrap();
@@ -319,6 +335,7 @@ fn accepted_snapshot_start_reservation_and_acknowledgement_are_one_boundary() {
         },
         check: hooks.check,
         after_start: Some(hooks.after_start),
+        on_refusal: Some(hooks.on_refusal),
     }
     .prepare(prompt_spec(hooks.on_delivery, hooks.reservation))
     .unwrap();
@@ -334,7 +351,7 @@ fn accepted_snapshot_start_reservation_and_acknowledgement_are_one_boundary() {
 
 #[test]
 fn an_edit_after_the_frozen_route_refuses_and_commits_neither_start_nor_reservation() {
-    let (root, seeded) = seeded(Some("edited"));
+    let (root, seeded) = seed_brain(Some("edited"));
     let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
     let run = "opr-native-managed-edited";
     let execution = "exe-native-managed-edited";
@@ -371,6 +388,7 @@ fn an_edit_after_the_frozen_route_refuses_and_commits_neither_start_nor_reservat
         },
         check: hooks.check,
         after_start: Some(hooks.after_start),
+        on_refusal: Some(hooks.on_refusal),
     }
     .prepare(prompt_spec(hooks.on_delivery, hooks.reservation))
     .unwrap();
@@ -386,8 +404,129 @@ fn an_edit_after_the_frozen_route_refuses_and_commits_neither_start_nor_reservat
         ),
         0
     );
+    assert_eq!(count(&writer, "magnet-context-execution", None), 1);
     drop(receipt);
     drop(prompt);
+    drop(writer);
+    task.join();
+}
+
+#[test]
+fn saved_perspective_is_reestablished_from_bounded_record_reads() {
+    let (root, seeded) = seed_brain(Some("perspective"));
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let record = start(
+        &writer,
+        &root,
+        &seeded,
+        "opr-native-managed-perspective",
+        "exe-native-managed-perspective",
+    );
+    let policy = NativeStartPolicy::from_start(&root, &record).unwrap();
+    let hooks = managed::prepare(
+        writer.clone(),
+        &root,
+        text(&seeded, "brain"),
+        &record,
+        py(&seeded["context"]),
+        grant(
+            &seeded,
+            "opr-native-managed-perspective",
+            "exe-native-managed-perspective",
+        ),
+        py(&json!({"full": "f".repeat(64), "continuation": null})),
+        None,
+        policy,
+    )
+    .unwrap();
+    let managed::ManagedHooks {
+        check,
+        after_start,
+        on_refusal,
+        reservation: _,
+        on_delivery,
+    } = hooks;
+    writer.run(move |tx| check(tx)).unwrap();
+    drop(after_start);
+    drop(on_refusal);
+    drop(on_delivery);
+
+    let event_before = perspective_plan(&writer, managed::PERSPECTIVE_EVENT_READ, 3);
+    let home_before = perspective_plan(&writer, managed::PERSPECTIVE_HOME_READ, 1);
+    assert!(
+        event_before
+            .iter()
+            .any(|line| line.contains("operational") && line.contains("act")),
+        "{event_before:?}"
+    );
+    assert!(
+        home_before
+            .iter()
+            .any(|line| line.contains("entry") && line.contains("link_from")),
+        "{home_before:?}"
+    );
+    for n in 0..100 {
+        writer
+            .append_act(ActRecord {
+                id: format!("opr-native-perspective-unrelated-{n:03}"),
+                at: 1_796_101_000.0 + f64::from(n),
+                actor: text(&seeded, "owner"),
+                act: "unrelated-perspective-history".into(),
+                detail: Some(Py::Dict(Vec::new())),
+                ..ActRecord::default()
+            })
+            .unwrap();
+    }
+    assert_eq!(
+        perspective_plan(&writer, managed::PERSPECTIVE_EVENT_READ, 3),
+        event_before
+    );
+    assert_eq!(
+        perspective_plan(&writer, managed::PERSPECTIVE_HOME_READ, 1),
+        home_before
+    );
+
+    drop(writer);
+    task.join();
+
+    let (root, seeded) = seed_brain(Some("retired-perspective"));
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let record = start(
+        &writer,
+        &root,
+        &seeded,
+        "opr-native-managed-retired",
+        "exe-native-managed-retired",
+    );
+    let policy = NativeStartPolicy::from_start(&root, &record).unwrap();
+    let hooks = managed::prepare(
+        writer.clone(),
+        &root,
+        text(&seeded, "brain"),
+        &record,
+        py(&seeded["context"]),
+        grant(
+            &seeded,
+            "opr-native-managed-retired",
+            "exe-native-managed-retired",
+        ),
+        py(&json!({"full": "f".repeat(64), "continuation": null})),
+        None,
+        policy,
+    )
+    .unwrap();
+    let managed::ManagedHooks {
+        check,
+        after_start,
+        on_refusal,
+        reservation: _,
+        on_delivery,
+    } = hooks;
+    let error = writer.run(move |tx| check(tx)).unwrap_err();
+    assert!(error.to_string().contains("changed or is unavailable"));
+    drop(after_start);
+    drop(on_refusal);
+    drop(on_delivery);
     drop(writer);
     task.join();
 }
