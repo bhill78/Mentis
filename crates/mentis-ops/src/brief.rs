@@ -40,6 +40,11 @@ const RECENT: &str = "SELECT e.id,e.body FROM entry l JOIN entry e ON e.id = l.l
        AND NOT EXISTS (SELECT 1 FROM entry s WHERE s.link_to = l.id AND s.link_relation = \
          (SELECT body FROM entry WHERE def_name = 'superseding-relation' LIMIT 1)) \
      ORDER BY e.recorded_at DESC,e.seq DESC LIMIT 5";
+const GOVERNING_EVIDENCE: &str = "SELECT 1 FROM entry WHERE \
+     (link_from IN (SELECT value FROM json_each(?1)) \
+       AND link_relation IN ('derived-from','extracted-from','outcome-of','in-context')) \
+     OR (link_to IN (SELECT value FROM json_each(?1)) \
+       AND link_relation IN ('supports','outcome-of','disputes')) LIMIT 1";
 
 /// The statements specific to this projection. The shared standing, alias, vocabulary and decision
 /// readers register their own statements with the door-wide plan guard.
@@ -52,6 +57,7 @@ pub const STATEMENTS: &[&str] = &[
     PLACEMENTS,
     MATERIAL,
     RECENT,
+    GOVERNING_EVIDENCE,
 ];
 
 #[derive(Clone)]
@@ -428,6 +434,351 @@ pub fn durable_foundation(
         ("applicable_disciplines", Py::List(disciplines)),
         ("standing_governance", Py::List(governing)),
         ("recent_context", Py::List(recent)),
+    ]))
+}
+
+#[derive(Clone)]
+struct BriefComponent {
+    id: String,
+    kind: String,
+    scope: String,
+    text: String,
+    title: String,
+    level: String,
+    condition: Option<String>,
+    why: String,
+}
+
+fn formed_title(
+    body: &Py,
+    definition: &crate::vocabulary::KindDefinition,
+) -> Result<String, OpError> {
+    if !loads(definition.form.text()).is_some_and(|form| form.truthy()) {
+        return Ok(String::new());
+    }
+    let mut declared = Vec::new();
+    for field in definition.fields.items_or_none()? {
+        declared.extend(field.string()?);
+    }
+    Ok(["name", "about"]
+        .into_iter()
+        .filter(|wanted| declared.iter().any(|field| field == wanted))
+        .filter_map(|name| body.get(name).and_then(Py::as_str))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .collect::<Vec<_>>()
+        .join(" — "))
+}
+
+fn render_component(component: &BriefComponent) -> String {
+    if component.level == "conditional" {
+        let lead = if component.title.is_empty() {
+            "Applies".to_owned()
+        } else {
+            format!("{} — applies", component.title)
+        };
+        return format!(
+            "[governs · {} · conditional] {lead} when: {}. Read it in full with \
+             resolve(\"{}\") before acting under it. (reference: {})",
+            component.kind,
+            component.condition.as_deref().unwrap_or_default(),
+            component.id,
+            component.id
+        );
+    }
+    let tag = format!("[governs · {}]", component.kind);
+    let body = if component.title.is_empty() {
+        format!("{tag} {}", component.text)
+    } else {
+        format!("{tag} {}\n{}", component.title, component.text)
+    };
+    format!("{body}\n(reference: {})", component.id)
+}
+
+/// Compose the caller-specific, record-only part of a basic prepared brief.
+///
+/// This owns the ordinary checked Participant with no named Persona, Workflow, request or work
+/// question. Those shapes retain Python's richer composition until their own record readers move.
+/// The public brief also still needs the kept CurrentWork attachment before it can use this answer.
+pub fn durable_agent(
+    record: &dyn RecordReader,
+    class: ReadClass,
+    conversation: &str,
+    participant: &str,
+) -> Result<Py, OpError> {
+    let mut scope = record.read_scope(class)?;
+    let mut whole = Vec::new();
+    scope.query(WHOLE_BRAIN, &[], &mut |row| {
+        whole.push(text(row, 0)?.unwrap_or_default());
+        Ok(Flow::Continue)
+    })?;
+    let mut targets = vec![conversation.to_owned()];
+    targets.extend(whole.iter().cloned());
+    let target_list = mentis_rules::id_list(targets.iter().map(String::as_str));
+    let mut placed = Vec::new();
+    scope.query(PLACEMENTS, &[Param::Text(&target_list)], &mut |row| {
+        placed.push((
+            text(row, 0)?.unwrap_or_default(),
+            text(row, 1)?.unwrap_or_default(),
+            text(row, 2)?.unwrap_or_default(),
+            text(row, 3)?
+                .and_then(|body| loads(&body))
+                .unwrap_or_else(|| dict([])),
+            reads::as_f64(&reads::number(row, 4)?),
+        ));
+        Ok(Flow::Continue)
+    })?;
+    if placed.len() == 65 {
+        return Err(OpError::NotOwned {
+            why: "brief has more than 64 governance placements".into(),
+        });
+    }
+    let link_ids: Vec<Id> = placed.iter().map(|row| Id(row.0.clone())).collect();
+    let link_standing = standing_many(&mut *scope, &link_ids, None)?;
+    let whole: HashSet<String> = whole.into_iter().collect();
+    // Newest live placement at each composed scope decides delivery. `placed` is in append order,
+    // so the ordinal is Python's tie breaker after recorded_at.
+    let mut by_scope: HashMap<(String, String), (f64, usize, Py)> = HashMap::new();
+    for (ordinal, (link, source, target, body, at)) in placed.iter().enumerate() {
+        if link_standing
+            .get(&Id(link.clone()))
+            .is_some_and(|state| !state.superseded_by.is_empty())
+        {
+            continue;
+        }
+        let named_scope = if target == conversation {
+            format!("conversation:{conversation}")
+        } else if whole.contains(target) {
+            "whole-brain".to_owned()
+        } else {
+            continue;
+        };
+        let key = (source.clone(), named_scope);
+        let replace = by_scope
+            .get(&key)
+            .is_none_or(|(held_at, held_ordinal, _)| (*at, ordinal) > (*held_at, *held_ordinal));
+        if replace {
+            by_scope.insert(key, (*at, ordinal, body.clone()));
+        }
+    }
+    let mut here: Vec<String> = by_scope
+        .keys()
+        .filter(|(_, named_scope)| named_scope.starts_with("conversation:"))
+        .map(|(source, _)| source.clone())
+        .collect();
+    here.sort();
+    here.dedup();
+    let here_set: HashSet<String> = here.iter().cloned().collect();
+    let mut everywhere: Vec<String> = by_scope
+        .keys()
+        .filter(|(_, named_scope)| named_scope == "whole-brain")
+        .map(|(source, _)| source.clone())
+        .filter(|source| !here_set.contains(source))
+        .collect();
+    everywhere.sort();
+    everywhere.dedup();
+    let mut ordered = here;
+    ordered.extend(everywhere);
+    if ordered.is_empty() {
+        return Ok(dict([
+            ("for", Py::str(participant)),
+            ("persona", Py::None),
+            ("workflow", Py::None),
+            ("delivered", Py::str("")),
+            ("levels", Py::List(Vec::new())),
+            ("withheld", Py::List(Vec::new())),
+            (
+                "task_gravity",
+                dict([
+                    ("setting", Py::str("ask")),
+                    ("label", Py::str("Asks before pursuing side work")),
+                    ("generation", Py::int(0)),
+                    ("may_pursue_next", Py::Bool(false)),
+                ]),
+            ),
+        ]));
+    }
+    let list = mentis_rules::id_list(ordered.iter().map(String::as_str));
+    let mut raw = Vec::new();
+    scope.query(MATERIAL, &[Param::Text(&list)], &mut |row| {
+        raw.push((
+            text(row, 0)?.unwrap_or_default(),
+            text(row, 1)?.unwrap_or_default(),
+            text(row, 2)?.unwrap_or_default(),
+        ));
+        Ok(Flow::Continue)
+    })?;
+    let materials: HashMap<String, (String, Py)> = raw
+        .into_iter()
+        .map(|(id, kind, body)| {
+            let body = loads(&body).ok_or_else(|| OpError::NotOwned {
+                why: "brief governing body is not JSON".into(),
+            })?;
+            Ok((id, (kind, body)))
+        })
+        .collect::<Result<_, OpError>>()?;
+    let named: Vec<Id> = ordered.iter().cloned().map(Id).collect();
+    let standing = standing_many(&mut *scope, &named, None)?;
+    let mut has_evidence = false;
+    scope.query(GOVERNING_EVIDENCE, &[Param::Text(&list)], &mut |_| {
+        has_evidence = true;
+        Ok(Flow::Stop)
+    })?;
+    if has_evidence {
+        return Err(OpError::NotOwned {
+            why: "brief governing evidence composition has not moved yet".into(),
+        });
+    }
+    let vocabulary = Vocabulary::read(&mut *scope)?.kinds()?;
+    let mut components = Vec::new();
+    let mut withheld = Vec::new();
+    for id in ordered {
+        let Some((kind, body)) = materials.get(&id) else {
+            return Err(OpError::NotOwned {
+                why: "brief governing entry moved while read".into(),
+            });
+        };
+        let Some(definition) = vocabulary.get(kind) else {
+            continue;
+        };
+        if definition.ground()? != Ground::DirectsWork {
+            continue;
+        }
+        let state = standing
+            .get(&Id(id.clone()))
+            .ok_or_else(|| OpError::NotOwned {
+                why: "brief governing standing moved while read".into(),
+            })?;
+        let scope_name = if here_set.contains(&id) {
+            format!("conversation:{conversation}")
+        } else {
+            "whole-brain".to_owned()
+        };
+        if !state.stands {
+            let mut row = dict([
+                ("source_kind", Py::str(kind)),
+                ("source_id", Py::str(&id)),
+                (
+                    "why",
+                    Py::str(if state.superseded_by.is_empty() {
+                        "not established"
+                    } else {
+                        "superseded"
+                    }),
+                ),
+            ]);
+            if scope_name == "whole-brain" {
+                row.set("scope", Py::str("whole-brain"));
+                if let Py::Dict(items) = &mut row {
+                    let scope = items.pop().unwrap();
+                    items.insert(2, scope);
+                }
+            }
+            withheld.push(row);
+            continue;
+        }
+        let placement = by_scope
+            .get(&(id.clone(), scope_name.clone()))
+            .map(|(_, _, body)| body)
+            .ok_or_else(|| OpError::NotOwned {
+                why: "brief placement moved while read".into(),
+            })?;
+        let declared = body_string(placement, "delivery")?;
+        let condition = body_string(placement, "when")?
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| {
+                body_string(body, "about")
+                    .ok()
+                    .flatten()
+                    .filter(|v| !v.trim().is_empty())
+            });
+        let (level, why) = match declared.as_deref() {
+            None => (
+                "full",
+                "its placement declares no delivery, so it is delivered in full, as before",
+            ),
+            Some("full") => ("full", "placed with delivery full"),
+            Some("reference") => (
+                "reference",
+                "placed by reference: it stands, and the run is given where to read it rather than the text",
+            ),
+            Some("conditional") if condition.is_none() => (
+                "full",
+                "placed conditional, but no condition is recorded to state, so it is delivered in full",
+            ),
+            Some("conditional") if condition.as_ref().is_some_and(|value| value.len() > 240) => (
+                "full",
+                "its condition is longer than 240 characters and cannot be represented safely in shorthand, so it is delivered in full",
+            ),
+            Some("conditional") => (
+                "conditional",
+                "placed conditional, and nothing says its condition applies to this work",
+            ),
+            Some(_) => {
+                return Err(OpError::NotOwned {
+                    why: "brief placement delivery Python has to interpret".into(),
+                });
+            }
+        };
+        components.push(BriefComponent {
+            id,
+            kind: kind.clone(),
+            scope: scope_name,
+            text: crate::conversation_live::content_of(body, definition)?,
+            title: formed_title(body, definition)?,
+            level: level.to_owned(),
+            condition,
+            why: why.to_owned(),
+        });
+    }
+    let mut blocks = Vec::new();
+    let mut references = Vec::new();
+    for component in &components {
+        if component.level == "reference" {
+            references.push(if component.title.is_empty() {
+                component.id.clone()
+            } else {
+                format!("{} ({})", component.id, component.title)
+            });
+        } else {
+            blocks.push(render_component(component));
+        }
+    }
+    if !references.is_empty() {
+        blocks.push(format!(
+            "Also standing, by reference: {}",
+            references.join(", ")
+        ));
+    }
+    let levels = components
+        .iter()
+        .map(|component| {
+            dict([
+                ("id", Py::str(&component.id)),
+                ("kind", Py::str(&component.kind)),
+                ("scope", Py::str(&component.scope)),
+                ("level", Py::str(&component.level)),
+                ("condition", Py::opt_str(component.condition.as_deref())),
+                ("why", Py::str(&component.why)),
+            ])
+        })
+        .collect();
+    Ok(dict([
+        ("for", Py::str(participant)),
+        ("persona", Py::None),
+        ("workflow", Py::None),
+        ("delivered", Py::str(blocks.join("\n\n"))),
+        ("levels", Py::List(levels)),
+        ("withheld", Py::List(withheld)),
+        (
+            "task_gravity",
+            dict([
+                ("setting", Py::str("ask")),
+                ("label", Py::str("Asks before pursuing side work")),
+                ("generation", Py::int(0)),
+                ("may_pursue_next", Py::Bool(false)),
+            ]),
+        ),
     ]))
 }
 

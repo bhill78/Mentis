@@ -520,6 +520,26 @@ fn brief_prepared_blocks_match_python() {
 }
 
 #[test]
+fn brief_durable_agent_matches_python() {
+    let (brain, world) = world();
+    let conversation = world["world"]["owed_home"].as_str().unwrap();
+    let participant = world["world"]["owner"].as_str().unwrap();
+    let expected: Value = serde_json::from_str(&side(&[
+        "prepared",
+        brain.to_str().unwrap(),
+        conversation,
+        participant,
+    ]))
+    .unwrap();
+    let record = Brain::open(brain).unwrap();
+    let got =
+        mentis_ops::brief::durable_agent(&record, ReadClass::Agent, conversation, participant)
+            .unwrap();
+    let got: Value = serde_json::from_str(&got.dumps()).unwrap();
+    assert_eq!(got, expected["mine"], "caller-specific durable brief");
+}
+
+#[test]
 fn brief_durable_foundation_is_independent_of_tenfold_unrelated_history() {
     let brain = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "brief-foundation");
     on_brain("change", &brain);
