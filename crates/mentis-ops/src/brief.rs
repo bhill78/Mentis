@@ -665,3 +665,46 @@ pub fn blocks(shared: &Py, mine: &Py) -> Result<Vec<Py>, OpError> {
     })
     .collect())
 }
+
+fn ids_of(rows: &[Py], field: &str) -> Result<Vec<Py>, OpError> {
+    rows.iter()
+        .map(|row| Ok(Py::str(required(row, field)?)))
+        .collect()
+}
+
+/// References named by the prepared blocks, in the roles on which a caller can act.
+pub fn identifiers(shared: &Py, mine: &Py) -> Result<Py, OpError> {
+    let governing = rows(mine, "levels")?
+        .iter()
+        .map(|row| {
+            Ok(dict([
+                ("id", Py::str(required(row, "id")?)),
+                ("kind", Py::str(required(row, "kind")?)),
+                ("level", Py::str(required(row, "level")?)),
+            ]))
+        })
+        .collect::<Result<Vec<_>, OpError>>()?;
+    Ok(dict([
+        ("governing", Py::List(governing)),
+        (
+            "outstanding_work",
+            Py::List(ids_of(rows(shared, "outstanding_work")?, "id")?),
+        ),
+        (
+            "open_owner_decisions",
+            Py::List(ids_of(rows(shared, "open_owner_decisions")?, "id")?),
+        ),
+        (
+            "recent_posts",
+            Py::List(ids_of(rows(shared, "recent_context")?, "id")?),
+        ),
+        (
+            "workflows",
+            Py::List(ids_of(rows(shared, "applicable_workflows")?, "id")?),
+        ),
+        (
+            "disciplines",
+            Py::List(ids_of(rows(shared, "applicable_disciplines")?, "id")?),
+        ),
+    ]))
+}

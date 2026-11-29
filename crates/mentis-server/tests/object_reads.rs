@@ -510,6 +510,13 @@ fn brief_prepared_blocks_match_python() {
     let got = mentis_ops::brief::blocks(&shared, &mine).unwrap();
     let got: Value = serde_json::from_str(&mentis_ops::pyjson::Py::List(got).dumps()).unwrap();
     assert_eq!(got, expected["blocks"], "prepared prefix blocks");
+    let ids: Value = serde_json::from_str(
+        &mentis_ops::brief::identifiers(&shared, &mine)
+            .unwrap()
+            .dumps(),
+    )
+    .unwrap();
+    assert_eq!(ids, expected["ids"], "prepared block references");
 }
 
 #[test]
