@@ -19,9 +19,9 @@ use crate::worker_reads::Read;
 
 /// What this door may answer beside `worker_reads::MOVED`.
 ///
-/// `recall` starts here with the refusals decided entirely by its arguments.  A valid recall still
-/// forwards until the record composition behind it is complete; owning a refusal cannot hide any
-/// material from the caller.
+/// `recall` starts here with refusals decided entirely by its arguments, then gives the bounded
+/// native composer the valid Conversation-scoped shapes it can answer completely. Richer
+/// composition forwards whole; a native partial answer must never hide material from the caller.
 pub const MOVED: [&str; 3] = ["find", "check_rendering", "recall"];
 
 /// `worker.PAGE`: `int(args.get("limit") or PAGE)`.
@@ -69,8 +69,8 @@ fn recall_args(args: &Map<String, Value>) -> Result<Result<RecallArgs, Py>, OpEr
         ])));
     }
 
-    // `int(limit)`, then the lower bound.  Positive values are a real composition request and
-    // deliberately forward for now.  Floats, booleans and strings retain Python's coercion path.
+    // `int(limit)`, then the lower bound. Floats, booleans and nonempty strings retain Python's
+    // coercion path; exact positive integers reach the bounded native composer.
     if let Some(Value::Number(limit)) = args.get("limit")
         && let Some(limit) = limit.as_i64()
         && limit < 1
