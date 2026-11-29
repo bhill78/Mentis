@@ -7,6 +7,7 @@ use mentis_record::pyjson::{Py, dict};
 use mentis_record::write::{ActRecord, WriteError, Writer, WriterConfig};
 use mentis_server::mars::drain::{DrainSnapshot, Phase};
 use mentis_server::mars::holds::{DurableHold, EndHold, ReleaseClaim, pending};
+use mentis_server::mars::policy::NativeReleasePolicy;
 use std::time::Duration;
 
 fn repo_root() -> PathBuf {
@@ -94,14 +95,14 @@ fn claim(id: &str, hold: &str, process: &str, attempt: i64, at: f64) -> ActRecor
     }
 }
 
-fn drain() -> DrainSnapshot {
+fn drain(at: f64) -> DrainSnapshot {
     DrainSnapshot {
         id: "drain-a".into(),
-        since: 1_796_001_001.0,
+        since: at,
         by: "ent-owner".into(),
         reason: "deploy".into(),
         phase: Phase::Draining,
-        expires_at: 1_796_001_121.0,
+        expires_at: at + 120.0,
         lasts: Duration::from_secs(120),
         extended: 0,
         held_starts: 1,
@@ -109,7 +110,7 @@ fn drain() -> DrainSnapshot {
     }
 }
 
-fn ended(id: &str, hold: &str, at: f64) -> ActRecord {
+fn ended(id: &str, hold: &str, reason: &str, at: f64) -> ActRecord {
     ActRecord {
         id: id.into(),
         at,
@@ -122,7 +123,7 @@ fn ended(id: &str, hold: &str, at: f64) -> ActRecord {
         because: Some("the held request already started".into()),
         detail: Some(dict([
             ("hold", Py::str(hold)),
-            ("reason", Py::str("started")),
+            ("reason", Py::str(reason)),
             ("pass", Py::str("release-pass")),
             ("why", Py::str("server started")),
         ])),
@@ -148,7 +149,7 @@ fn holds_and_release_claims_share_the_writer_authority_boundary() {
 
     let refused_hold = DurableHold {
         writer: writer.clone(),
-        drain: drain(),
+        drain: drain(1_796_001_001.0),
         record: hold("opr-hold", 1_796_001_001.0),
         check: Box::new(|_| {
             Err(WriteError::Refused {
@@ -161,7 +162,7 @@ fn holds_and_release_claims_share_the_writer_authority_boundary() {
     assert!(refused_hold.contains("policy moved"), "{refused_hold}");
     DurableHold {
         writer: writer.clone(),
-        drain: drain(),
+        drain: drain(1_796_001_001.0),
         record: hold("opr-hold", 1_796_001_001.0),
         check: Box::new(|_| Ok(())),
     }
@@ -273,7 +274,7 @@ fn holds_and_release_claims_share_the_writer_authority_boundary() {
     EndHold {
         writer: writer.clone(),
         hold: "opr-hold".into(),
-        record: ended("opr-hold-ended", "opr-hold", 1_796_001_008.0),
+        record: ended("opr-hold-ended", "opr-hold", "started", 1_796_001_008.0),
         check: Box::new(|_| Ok(())),
     }
     .commit()
@@ -286,12 +287,67 @@ fn holds_and_release_claims_share_the_writer_authority_boundary() {
     let twice = EndHold {
         writer: writer.clone(),
         hold: "opr-hold".into(),
-        record: ended("opr-hold-ended-again", "opr-hold", 1_796_001_010.0),
+        record: ended(
+            "opr-hold-ended-again",
+            "opr-hold",
+            "started",
+            1_796_001_010.0,
+        ),
         check: Box::new(|_| Ok(())),
     }
     .commit()
     .unwrap_err();
     assert!(twice.contains("already ended"), "{twice}");
+
+    DurableHold {
+        writer: writer.clone(),
+        drain: drain(1_796_001_011.0),
+        record: hold("opr-hold-met", 1_796_001_011.0),
+        check: Box::new(|_| Ok(())),
+    }
+    .commit()
+    .unwrap();
+    writer
+        .append_act(ActRecord {
+            id: "opr-met".into(),
+            at: 1_796_001_012.0,
+            actor: "ent-owner".into(),
+            act: "expectation-met".into(),
+            conversation: Some("ent-conversation".into()),
+            turn: Some("ent-turn".into()),
+            caused_by: Some("opr-work".into()),
+            detail: Some(dict([("satisfied_by", Py::str("owner"))])),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    let met = ReleaseClaim {
+        writer: writer.clone(),
+        hold: "opr-hold-met".into(),
+        record: claim(
+            "opr-release-met",
+            "opr-hold-met",
+            "process-e",
+            1,
+            1_796_001_013.0,
+        ),
+        process: "process-e".into(),
+        check: NativeReleasePolicy::new(&root, "opr-work")
+            .unwrap()
+            .claim_check(),
+    }
+    .commit()
+    .unwrap_err();
+    assert!(met.contains("met"), "{met}");
+    EndHold {
+        writer: writer.clone(),
+        hold: "opr-hold-met".into(),
+        record: ended("opr-hold-met-ended", "opr-hold-met", "met", 1_796_001_014.0),
+        check: NativeReleasePolicy::new(&root, "opr-work")
+            .unwrap()
+            .end_check("met"),
+    }
+    .commit()
+    .unwrap();
 
     drop(writer);
     task.join();

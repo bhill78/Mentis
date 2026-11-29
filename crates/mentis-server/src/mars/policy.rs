@@ -42,6 +42,15 @@ pub struct NativeStartPolicy {
     authority: Vec<String>,
 }
 
+/// Record-authoritative closure policy for a held dispatch. It is intentionally narrower than a
+/// start policy: managed context is checked when the released dispatch reaches its ordinary start
+/// gate. Here the question is only whether owner/record state has already closed the owed work.
+#[derive(Clone, Debug)]
+pub struct NativeReleasePolicy {
+    root: PathBuf,
+    expectation: String,
+}
+
 impl NativeStartPolicy {
     pub fn from_start(root: impl AsRef<Path>, start: &ActRecord) -> Result<Self, String> {
         let expectation = required(start.caused_by.as_deref(), "start.caused_by request")?;
@@ -165,6 +174,71 @@ impl NativeStartPolicy {
             ));
         }
         Ok(())
+    }
+}
+
+impl NativeReleasePolicy {
+    pub fn new(root: impl AsRef<Path>, expectation: impl Into<String>) -> Result<Self, String> {
+        let expectation = expectation.into();
+        if expectation.is_empty() {
+            return Err("a release policy needs its held request".into());
+        }
+        Ok(NativeReleasePolicy {
+            root: root.as_ref().to_path_buf(),
+            expectation,
+        })
+    }
+
+    /// Admit a release claim only while no durable owner/record closure stands.
+    pub fn claim_check(self) -> StartCheck {
+        Box::new(move |tx| match self.status(tx)? {
+            None => Ok(()),
+            Some(reason) => Err(refused(format!(
+                "the held dispatch is no longer releasable: {reason}"
+            ))),
+        })
+    }
+
+    /// Commit `dispatch-hold-ended` only if the named closure still stands in that transaction.
+    pub fn end_check(self, expected: &'static str) -> StartCheck {
+        Box::new(move |tx| match self.status(tx)? {
+            Some(reason) if reason == expected => Ok(()),
+            Some(reason) => Err(refused(format!(
+                "the held dispatch closure changed from {expected} to {reason}"
+            ))),
+            None => Err(refused(format!(
+                "the held dispatch is no longer closed by {expected}"
+            ))),
+        })
+    }
+
+    pub fn status(self, tx: &mut Txn<'_>) -> Result<Option<&'static str>, WriteError> {
+        let mut rec = Rec::new(tx, &self.root);
+        if rec
+            .act(Some(&self.expectation))
+            .map_err(policy_read)?
+            .filter(|act| act.is(EXPECTATION))
+            .is_none()
+        {
+            return Ok(Some("unreadable"));
+        }
+        let children = rec.children(&self.expectation).map_err(policy_read)?;
+        for act in children.iter().filter(|act| act.is(WITHDRAWN)) {
+            match act.detail_get("withdrawn").map_err(policy_read)? {
+                Some(value) if value.truthy() => return Ok(Some("withdrawn")),
+                Some(_) | None => {}
+            }
+        }
+        if parked_over(&mut rec, &self.expectation)
+            .map_err(policy_read)?
+            .is_some()
+        {
+            return Ok(Some("owner-stopped-work"));
+        }
+        if children.iter().any(|act| act.is(WITHDRAWN)) {
+            return Ok(Some("met"));
+        }
+        Ok(None)
     }
 }
 
