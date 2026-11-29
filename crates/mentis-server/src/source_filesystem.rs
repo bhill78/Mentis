@@ -41,6 +41,7 @@ pub struct Survey {
     pub sensitive_decisions: BTreeMap<String, String>,
     pub categories: Vec<Json>,
     pub category_decisions: BTreeMap<String, String>,
+    pub not_selected: Json,
     blocked: Vec<String>,
     scope: Option<Scope>,
 }
@@ -250,6 +251,13 @@ fn literal_pattern(path: &str) -> String {
             _ => char.to_string(),
         })
         .collect()
+}
+
+fn category_of_pattern(pattern: Option<&str>) -> Option<&'static str> {
+    let pattern = pattern?;
+    ["logs", "build"]
+        .into_iter()
+        .find(|category| category_patterns(category).contains(&pattern))
 }
 
 fn encoding(data: &[u8]) -> Json {
@@ -719,6 +727,9 @@ pub fn survey(
     let mut stack = vec![(String::new(), root.clone())];
     let mut identities: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut files = Vec::new();
+    let mut entries_seen = 0usize;
+    let mut boundaries = Vec::new();
+    let mut unselected: BTreeMap<(Option<String>, Option<String>), usize> = BTreeMap::new();
     while let Some((relative, directory)) = stack.pop() {
         let metadata = std::fs::symlink_metadata(&directory).map_err(|error| error.to_string())?;
         if metadata.file_type().is_symlink() {
@@ -749,6 +760,13 @@ pub fn survey(
             .map_err(|error| error.to_string())?;
         entries.sort_by_key(std::fs::DirEntry::file_name);
         for entry in entries {
+            entries_seen = entries_seen.saturating_add(1);
+            if entries_seen > bounds.files {
+                return Err(format!(
+                    "a folder preview is bounded to {} discovered entries",
+                    bounds.files
+                ));
+            }
             let name = entry.file_name().to_string_lossy().into_owned();
             let spelled = if relative.is_empty() {
                 name
@@ -774,7 +792,12 @@ pub fn survey(
                 ));
                 out.blocked.push(identity);
             } else if metadata.is_dir() {
-                if excluded_by(scope, &identity).is_some() {
+                if let Some(pattern) = excluded_by(scope, &identity) {
+                    boundaries.push(serde_json::json!({
+                        "path": identity, "pattern": pattern,
+                        "category": category_of_pattern(Some(pattern)),
+                        "contents": "unknown"
+                    }));
                     out.excluded_folders.push(identity);
                 } else if git_path(&identity) {
                     out.refused.push(refused(
@@ -790,6 +813,13 @@ pub fn survey(
                     .push(refused(&identity, "refused: not a regular file"));
                 out.blocked.push(identity);
             } else if !selected(scope, &identity) {
+                let pattern = excluded_by(scope, &identity);
+                *unselected
+                    .entry((
+                        category_of_pattern(pattern).map(str::to_owned),
+                        pattern.map(str::to_owned),
+                    ))
+                    .or_default() += 1;
                 out.visible.push(identity);
             } else if git_path(&identity) {
                 out.refused.push(refused(
@@ -803,12 +833,6 @@ pub fn survey(
                     .or_default()
                     .insert(spelled);
                 files.push((identity, entry.path(), metadata));
-                if files.len() > bounds.files {
-                    return Err(format!(
-                        "a folder preview is bounded to {} selected files",
-                        bounds.files
-                    ));
-                }
             }
         }
     }
@@ -1044,6 +1068,44 @@ pub fn survey(
     out.scope = Some(final_scope);
     out.visible.sort();
     out.excluded_folders.sort();
+    boundaries.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
+    let mut by_pattern = BTreeMap::<String, usize>::new();
+    for boundary in &boundaries {
+        if let Some(pattern) = boundary["pattern"].as_str() {
+            *by_pattern.entry(pattern.into()).or_default() += 1;
+        }
+    }
+    let mut groups = unselected
+        .into_iter()
+        .map(|((category, pattern), files)| {
+            serde_json::json!({"category": category, "pattern": pattern, "files": files})
+        })
+        .collect::<Vec<_>>();
+    groups.sort_by(|a, b| {
+        b["files"]
+            .as_u64()
+            .cmp(&a["files"].as_u64())
+            .then_with(|| a["pattern"].as_str().cmp(&b["pattern"].as_str()))
+            .then_with(|| a["category"].as_str().cmp(&b["category"].as_str()))
+    });
+    out.not_selected = serde_json::json!({
+        "excluded_folders": boundaries.iter().take(200).collect::<Vec<_>>(),
+        "excluded_folders_total": boundaries.len(),
+        "excluded_folders_truncated": boundaries.len() > 200,
+        "excluded_folders_by_pattern": by_pattern.iter().take(100).map(|(pattern, folders)| {
+            serde_json::json!({
+                "pattern": pattern, "category": category_of_pattern(Some(pattern)),
+                "folders": folders
+            })
+        }).collect::<Vec<_>>(),
+        "excluded_folders_by_pattern_total": by_pattern.len(),
+        "excluded_folders_by_pattern_truncated": by_pattern.len() > 100,
+        "excluded_folder_contents": "unknown",
+        "excluded_folder_note": "excluded folders are reported where the walk met them and are never entered, so the files and bytes inside them are unknown: not zero, and not complete",
+        "unselected_files": groups.iter().take(100).collect::<Vec<_>>(),
+        "unselected_files_total": groups.iter().filter_map(|row| row["files"].as_u64()).sum::<u64>(),
+        "unselected_files_truncated": groups.len() > 100
+    });
     Ok(out)
 }
 
@@ -1228,6 +1290,36 @@ mod tests {
             )
             .unwrap_err()
             .contains("logs or build")
+        );
+    }
+
+    #[test]
+    fn the_file_bound_also_caps_visible_unselected_entries() {
+        let root = std::env::temp_dir().join(format!(
+            "mentis-fs-entry-bound-{}",
+            crate::mars::links::random_hex(6).unwrap()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        for at in 0..3 {
+            std::fs::write(root.join(format!("left-{at}.txt")), b"not selected").unwrap();
+        }
+        assert!(
+            survey(
+                &root,
+                &Scope {
+                    include: vec!["*.md".into()],
+                    exclude: vec![],
+                },
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                Bounds {
+                    files: 2,
+                    staged_bytes: 0,
+                },
+            )
+            .unwrap_err()
+            .contains("2 discovered entries")
         );
     }
 }
