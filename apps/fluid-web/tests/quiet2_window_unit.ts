@@ -183,18 +183,64 @@ await ok('A CONVERSATION ONCE WINDOWED AND THEN ANSWERED LEGACY is no longer rea
 /* -- what is asked ----------------------------------------------------------- */
 
 await ok('THE FIRST READ asks the window and the legacy batch it falls back to; earlier asks before '
-  + 'the first; around asks around; a topic keeps the legacy read alone', async () => {
+  + 'the first; around asks around; a topic asks the window of its posts, flat, beside its legacy batch', async () => {
   rules = [{ test: (u) => u.startsWith('/api/conversations/'), body: () => answer('ent-q') }]
   asked.length = 0
   await readFlow('ent-q')
   await readEarlier('ent-q', 57)
   await readFlow('ent-q', 88)
   await readFlow('ent-q', undefined, 'ent-topic')
+  await readEarlier('ent-q', 57, 'ent-topic')
   assert.equal(asked[0], '/api/conversations/ent-q?window=20&replies=20&batch=30')
   assert.equal(asked[1], '/api/conversations/ent-q?window=20&replies=20&batch=30&before=57')
   assert.equal(asked[2], '/api/conversations/ent-q?window=6&replies=20&batch=6&around=88')
-  assert.equal(asked[3], '/api/conversations/ent-q?batch=30&topic=ent-topic')
+  assert.equal(asked[3], '/api/conversations/ent-q?window=20&replies=0&batch=30&topic=ent-topic')
+  assert.equal(asked[4], '/api/conversations/ent-q?window=20&replies=0&batch=30&before=57&topic=ent-topic')
   assert.ok(asked.every((u) => !u.includes('batch=all')))
+})
+
+await ok('A TOPIC IN FORCE, WINDOWED: its posts flat, a filed reply standing where its thread is not held, '
+  + 'and its count and older posts counted in the topic posts', async () => {
+  const T = 'ent-conv-topic'
+  rules = [{
+    test: (u) => u.startsWith(`/api/conversations/${T}?`) && u.includes('topic=ent-t'),
+    body: () => answer(T, {
+      topics: [{ id: 'ent-t', name: 'Plans', about: '', turns: 6 }],
+      turns: [
+        light('t3', 3, { answering: 't1', root: 't1', parent_in_scope: false, topics: ['ent-t'] }),
+        light('t5', 5, { topics: ['ent-t'] }),
+        light('t6', 6, { answering: 't5', root: 't5', parent_in_scope: true, topics: ['ent-t'] }),
+      ],
+      folded: [{ id: 't7', number: 7, at: 1_800_000_007, author: 'ent-a', author_alias: 'Agent',
+        agent_work: { kind: 'follow-up', why: 'follow-up', to: null, to_name: null }, thread_replies: 0 }],
+      window: { first: 3, last: 7, older: 2, newer: 0, turns_total: 40, topic: 'ent-t', unit: 'turn', units_total: 6 },
+    }),
+  }]
+  const f = await readFlow(T, undefined, 'ent-t')
+  assert.equal(f.windowed, true)
+  assert.deepEqual(f.top, ['t3', 't5', 't7'])
+  assert.equal(f.units, 6)
+  assert.equal(f.older, 2)
+  assert.equal(f.first, 3)
+  assert.deepEqual(postOf('t3')!.topics, ['Plans'])
+})
+
+await ok('A TOPIC READ ANSWERED LEGACY (the front forwarded it) is read as its batch, as before', async () => {
+  const T = 'ent-conv-topic-legacy'
+  rules = [{
+    test: (u) => u.startsWith(`/api/conversations/${T}?`),
+    body: () => ({
+      id: T, name: 'Legacy topic', about: '', participants: [], topics: [{ id: 'ent-t', name: 'Plans', about: '', turns: 2 }],
+      turns: [{ ...light('u1', 4, { topics: ['ent-t'] }), addressees: [], expectations: [] }],
+      turns_total: 9, batch: { unit: 'turn', units_total: 2, older: 1, first: 4 },
+    }),
+  }]
+  const f = await readEarlier(T, 9, 'ent-t')
+  assert.equal(f.windowed, false)
+  assert.equal(isWindowed(T), false)
+  assert.deepEqual(f.top, ['u1'])
+  assert.equal(f.units, 2)
+  assert.equal(f.older, 1)
 })
 
 /* -- "N more replies" ------------------------------------------------------- */

@@ -298,6 +298,8 @@ export interface WindowMeta {
   older: number; newer: number; turns_total: number
   /** thread mode: descendants after this page */
   more?: number
+  /** a topic in force: the window pages by its posts (`older`/`newer` count them) */
+  topic?: Id; unit?: 'turn'; units_total?: number
 }
 /** A folded root inside the window's span: never a view. */
 export interface FoldedStub {
@@ -436,33 +438,31 @@ export async function flowOfWindow(w: WindowAnswer, conversation: Id, readPendin
     name: repairText(w.name), total: w.window.turns_total, top, all: [...adapted, ...pending, ...stubs].map((p) => p.id),
     topics: (w.topics ?? []).map((x) => ({ id: x.id, key: x.name, name: x.name, count: x.turns })),
     participants: w.participants ?? [],
-    units: null,
+    units: w.window.units_total ?? null,
     older: w.window.older ?? 0,
     first: w.window.first ?? null,
     windowed: true,
   }
 }
 
+/** A topic in force, as a read's last parameter: the window pages by the
+ *  topic's own posts, flat (nothing under them is paged with them), and the
+ *  legacy batch it falls back to is the topic's, as before. */
+const topicQuery = (topic?: Id) => (topic ? `&topic=${encodeURIComponent(topic)}` : '')
+const repliesFor = (topic?: Id) => (topic ? 0 : REPLIES)
+
 /** The flow of a conversation: its latest threads (or those around one
- *  number), each post held in the store. A topic in force is the server's
- *  own read of that topic's posts (the legacy batch); otherwise the window,
- *  read as the legacy batch where the server answers that instead. */
+ *  number), or with a topic in force its latest posts of that topic, each
+ *  post held in the store. Read through the window, and as the legacy batch
+ *  where the server answers that instead. */
 export async function readFlow(conversation: Id, around?: number, topic?: Id): Promise<FlowPart> {
-  if (topic) {
-    const c = await read(`${convPath(conversation)}?batch=${around ? 6 : 30}${around ? `&around=${around}` : ''}&topic=${encodeURIComponent(topic)}`) as Conversation
-    return flowOf(c, conversation)
-  }
-  const j = await read(`${convPath(conversation)}?window=${around ? 6 : WINDOW}&replies=${REPLIES}&batch=${around ? 6 : 30}${around ? `&around=${around}` : ''}`)
+  const j = await read(`${convPath(conversation)}?window=${around ? 6 : WINDOW}&replies=${repliesFor(topic)}&batch=${around ? 6 : 30}${around ? `&around=${around}` : ''}${topicQuery(topic)}`)
   return answerOf(j, conversation)
 }
 
-/** The batch before post number `before`: older threads of the same flow. */
+/** The batch before post number `before`: older threads (or topic posts) of the same flow. */
 export async function readEarlier(conversation: Id, before: number, topic?: Id): Promise<FlowPart> {
-  if (topic) {
-    const c = await read(`${convPath(conversation)}?batch=30&before=${before}&topic=${encodeURIComponent(topic)}`) as Conversation
-    return flowOf(c, conversation)
-  }
-  const j = await read(`${convPath(conversation)}?window=${WINDOW}&replies=${REPLIES}&batch=30&before=${before}`)
+  const j = await read(`${convPath(conversation)}?window=${WINDOW}&replies=${repliesFor(topic)}&batch=30&before=${before}${topicQuery(topic)}`)
   return answerOf(j, conversation)
 }
 
