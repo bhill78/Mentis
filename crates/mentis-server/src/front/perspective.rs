@@ -47,7 +47,7 @@ const STANDING: &str = "SELECT json_extract(detail,'$.perspective') FROM operati
 pub(super) const PRIOR_KEY: &str = "SELECT id,detail FROM operational INDEXED BY idx_operational_actor \
     WHERE actor=?1 AND act='operation-keyed' AND json_extract(detail,'$.op')=?2 ORDER BY seq";
 
-pub const STATEMENTS: [&str; 22] = [
+pub const STATEMENTS: [&str; 26] = [
     OWNER, DEFINITION, NODE_KIND, TOPIC_HOME, LAST_EVENT, LAST_TOPIC_EVENT, LAST_MAGNET_EVENT,
     STANDING, PRIOR_KEY, super::perspective_grounded::INTENT_EVENT,
     super::perspective_grounded::INTENT_BINDING,
@@ -57,6 +57,10 @@ pub const STATEMENTS: [&str; 22] = [
     super::perspective_grounded::QUESTION_EVENT, super::perspective_grounded::TOPIC_THROUGH,
     super::perspective_grounded::TOPIC_EVENTS, super::perspective_grounded::STANDING,
     super::perspective_grounded::START_FOR_REQUEST, super::perspective_grounded::RECEIPT_EVENT,
+    super::perspective_grounded::STARTS_FOR_ACTOR,
+    super::perspective_grounded::OFFERED_FOR_RUN,
+    super::perspective_grounded::DELIVERIES_FOR_ACTOR,
+    super::perspective_grounded::RETURNED_FOR_REQUEST,
 ];
 
 pub enum Ended {
@@ -339,6 +343,7 @@ pub(super) fn topic(tx: &mut Txn<'_>, conversation: &str, mid: &str, topic: &str
 fn operation(
     tx: &mut Txn<'_>, root: &Path, at: f64, actor: &str, conversation: &str,
     mid: &str, topic_id: Option<&str>, asked: &Asked, body: &Json,
+    live_grant: Option<&crate::artifacts::Grant>,
 ) -> Result<Json, WriteError> {
     let reason = body.get("reason").cloned().unwrap_or(Json::Null);
     let brain = body.get("brain").and_then(Json::as_str).unwrap_or("");
@@ -407,8 +412,8 @@ fn operation(
                     tx, root, at, actor, conversation, mid, topic_id, body),
                 Asked::Bind => super::perspective_grounded::bind(
                     tx, root, at, actor, conversation, mid, topic_id, body),
-                Asked::Reconcile => super::perspective_grounded::reconcile_pending(
-                    tx, root, at, actor, conversation, mid, topic_id, body),
+                Asked::Reconcile => super::perspective_grounded::reconcile(
+                    tx, root, at, actor, conversation, mid, topic_id, body, live_grant),
                 Asked::Question => {
                     let words = body.get("text").and_then(Json::as_str).unwrap();
                     let value = serde_json::json!({"format": "mentis.magnet-perspective", "version": 1,
@@ -601,6 +606,39 @@ pub async fn post(
         }
         if standing.as_deref() == topic_id.as_deref() { return Ended::NotOwned; }
     }
+    let live_grant = if matches!(asked, Asked::Reconcile) {
+        let mut run = None;
+        if let Ok(mut scope) = shared.context.record.read_scope(ReadClass::Foreground) {
+            let identity = body.get("intent").and_then(Json::as_str).unwrap_or("");
+            let mut request = None;
+            let binding = scope.query(super::perspective_grounded::INTENT_BINDING, &[
+                Param::Text(&conversation), Param::Text(&mid),
+                Param::Text(topic_id.as_deref().unwrap_or("")), Param::Text(identity),
+            ], &mut |row| {
+                request = text_col(row, 0).and_then(|raw| serde_json::from_str::<Json>(&raw).ok())
+                    .and_then(|detail| detail.get("data")?.get("request")?.as_str().map(str::to_owned));
+                Ok(Flow::Stop)
+            });
+            if binding.is_ok() {
+                if let Some(request) = request {
+                    let _ = scope.query(super::perspective_grounded::START_FOR_REQUEST,
+                        &[Param::Text(&request)], &mut |row| {
+                            run = text_col(row, 0); Ok(Flow::Stop)
+                        });
+                }
+            }
+        }
+        run.as_deref().and_then(|run| shared.mirror.grant_for_run(run)).and_then(|grant| {
+            let identity = grant.identity?;
+            Some(crate::artifacts::Grant {
+                scope: grant.scope, participant: identity.participant,
+                execution: identity.instance, runtime: identity.runtime,
+                expectation: identity.expectation, conversation: identity.conversation,
+                delivered: grant.delivered, operations: grant.operations, run: identity.run,
+                persona: identity.persona, host: identity.host,
+            })
+        })
+    } else { None };
     let Some(writer) = shared.writer() else { return Ended::NotOwned; };
     let request = serde_json::json!({"route": "magnet-perspective", "magnet": mid,
         "perspective": topic_id, "verb": match &asked {
@@ -638,7 +676,8 @@ pub async fn post(
             return Ok(Json::Object(replay));
         }
         if let Asked::Create { parent: Some(parent) } = &asked { topic(tx, &conversation, &mid, parent)?; }
-        let mut out = operation(tx, &root, at, &actor, &conversation, &mid, topic_id.as_deref(), &asked, &body)?;
+        let mut out = operation(tx, &root, at, &actor, &conversation, &mid,
+            topic_id.as_deref(), &asked, &body, live_grant.as_ref())?;
         out.as_object_mut().unwrap().insert("brain".into(), body.get("brain").cloned().unwrap());
         let about = out.as_object().unwrap().values().filter_map(|value| value.as_str())
             .filter(|value| value.starts_with("ent-")).take(8).map(Py::str).collect();

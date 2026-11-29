@@ -412,6 +412,10 @@ impl Closure {
         self.bytes
     }
 
+    pub fn summary(&self) -> Json {
+        serde_json::json!({"count": self.nodes.len() + self.reserve_refs, "bytes": self.bytes})
+    }
+
 }
 
 pub fn references(value: Option<&Json>, label: &str) -> Result<Vec<String>, WriteError> {

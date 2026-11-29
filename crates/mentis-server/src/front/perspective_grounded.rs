@@ -42,13 +42,24 @@ pub const STANDING: &str = "SELECT json_extract(detail,'$.perspective') FROM ope
     INDEXED BY idx_operational_conversation WHERE conversation=?1 AND act='magnet-perspective-event' \
     AND json_extract(detail,'$.magnet')=?2 AND json_extract(detail,'$.event')='created' \
     AND json_extract(detail,'$.data.standing') IS 1 ORDER BY seq LIMIT 1";
-pub const START_FOR_REQUEST: &str = "SELECT id FROM operational INDEXED BY idx_operational_caused_by \
-    WHERE caused_by=?1 AND act='execution-started' ORDER BY seq DESC LIMIT 1";
+pub const START_FOR_REQUEST: &str = "SELECT id,execution,actor,seq FROM operational \
+    INDEXED BY idx_operational_caused_by WHERE caused_by=?1 AND act='execution-started' \
+    ORDER BY seq DESC LIMIT 1";
+pub const STARTS_FOR_ACTOR: &str = "SELECT id FROM operational INDEXED BY idx_operational_caused_by \
+    WHERE caused_by=?1 AND act='execution-started' AND actor=?2 LIMIT 2";
+pub const OFFERED_FOR_RUN: &str = "SELECT detail FROM operational INDEXED BY idx_operational_execution \
+    WHERE execution=?1 AND act='artifacts-made-available' AND caused_by=?2 LIMIT 2";
+pub const DELIVERIES_FOR_ACTOR: &str = "SELECT behavioural_sources FROM delivery \
+    INDEXED BY idx_delivery_participant WHERE participant=?1 AND EXISTS (SELECT 1 FROM \
+    json_each(delivery.behavioural_sources) WHERE json_extract(value,'$.for_expectation')=?2) LIMIT 2";
+pub const RETURNED_FOR_REQUEST: &str = "SELECT seq,about FROM operational \
+    INDEXED BY idx_operational_execution WHERE execution=?1 AND act='artifact-returned' \
+    AND caused_by=?2 ORDER BY seq";
 pub const RECEIPT_EVENT: &str = "SELECT detail FROM operational \
     INDEXED BY idx_operational_conversation WHERE conversation=?1 AND act='magnet-perspective-event' \
     AND json_extract(detail,'$.magnet')=?2 AND json_extract(detail,'$.perspective')=?3 \
     AND json_extract(detail,'$.event')='reconciled' AND json_extract(detail,'$.data.intent')=?4 \
-    ORDER BY seq DESC LIMIT 1";
+    ORDER BY seq DESC LIMIT 100";
 
 pub const NOT_OWNED: &str = "__perspective_grounded_not_owned__";
 
@@ -261,9 +272,108 @@ pub fn prepare(
     Ok(prepared_answer(&row, brain, mid, topic))
 }
 
-pub fn reconcile_pending(
+fn grant_json(grant: &crate::artifacts::Grant) -> Json {
+    serde_json::json!({"expectation": grant.expectation, "delivered": grant.delivered,
+        "run": grant.run})
+}
+
+fn governing_source(source: &Json, request: &str) -> Option<String> {
+    let scope = source.get("scope").and_then(Json::as_str).unwrap_or("");
+    (source.get("for_expectation").and_then(Json::as_str) == Some(request)
+        && source.get("supplied_as").and_then(Json::as_str) == Some("governance")
+        && !source.get("source_kind").and_then(Json::as_str).unwrap_or("")
+            .ends_with("orientation")
+        && (matches!(scope, "invocation:persona" | "invocation:named" | "whole-brain")
+            || scope.starts_with("persona:") || scope.starts_with("conversation:")))
+        .then(|| source.get("source_id").and_then(Json::as_str).unwrap_or("").to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+fn recorded_grant(
+    tx: &mut Txn<'_>, request: &str, start: &Json,
+) -> Result<(Option<crate::artifacts::Grant>, &'static str), WriteError> {
+    let run = start.get("id").and_then(Json::as_str).unwrap_or("");
+    let execution = start.get("execution").and_then(Json::as_str).unwrap_or("");
+    let actor = start.get("actor").and_then(Json::as_str).unwrap_or("");
+    let mut offered = Vec::new();
+    tx.query(OFFERED_FOR_RUN, &[Param::Text(execution), Param::Text(run)], &mut |row| {
+        if let Some(detail) = text(row, 0).and_then(|raw| serde_json::from_str::<Json>(&raw).ok()) {
+            offered.push(detail);
+        }
+        Ok(Flow::Continue)
+    })?;
+    if offered.is_empty() {
+        return Ok((None, "delivery-not-known"));
+    }
+    let mut delivered = offered.iter().flat_map(|detail| {
+        detail.get("why").and_then(Json::as_array).into_iter().flatten()
+            .filter(|why| why.get("because").and_then(Json::as_str) == Some("drawn-on-by-governed"))
+            .filter_map(|why| why.get("governing").and_then(Json::as_str).map(str::to_owned))
+    }).collect::<Vec<_>>();
+    let mut starts = 0;
+    tx.query(STARTS_FOR_ACTOR, &[Param::Text(request), Param::Text(actor)], &mut |_row| {
+        starts += 1; Ok(Flow::Continue)
+    })?;
+    if starts != 1 {
+        return Ok((None, "recorded-delivery-join-unavailable"));
+    }
+    let mut deliveries = Vec::new();
+    tx.query(DELIVERIES_FOR_ACTOR, &[Param::Text(actor), Param::Text(request)], &mut |row| {
+        if let Some(value) = text(row, 0).and_then(|raw| serde_json::from_str::<Json>(&raw).ok()) {
+            deliveries.push(value);
+        }
+        Ok(Flow::Continue)
+    })?;
+    if deliveries.len() != 1 {
+        return Ok((None, "recorded-delivery-join-unavailable"));
+    }
+    if let Some(sources) = deliveries[0].as_array() {
+        delivered.extend(sources.iter().filter_map(|source| governing_source(source, request)));
+    }
+    delivered.sort();
+    delivered.dedup();
+    Ok((Some(crate::artifacts::Grant {
+        expectation: Some(request.into()), delivered: Some(delivered), run: Some(run.into()),
+        execution: Some(execution.into()), participant: Some(actor.into()),
+        ..crate::artifacts::Grant::default()
+    }), "recorded-dispatch"))
+}
+
+fn receipt_rows(
+    tx: &mut Txn<'_>, conversation: &str, mid: &str, topic: &str, identity: &str,
+) -> Result<Vec<Json>, WriteError> {
+    let mut rows = Vec::new();
+    tx.query(RECEIPT_EVENT, &[
+        Param::Text(conversation), Param::Text(mid), Param::Text(topic), Param::Text(identity),
+    ], &mut |row| {
+        if let Some(detail) = text(row, 0).and_then(|raw| serde_json::from_str::<Json>(&raw).ok()) {
+            rows.push(detail);
+        }
+        Ok(Flow::Continue)
+    })?;
+    Ok(rows)
+}
+
+fn usable_receipt(
+    tx: &mut Txn<'_>, root: &Path, brain: &str, conversation: &str, mid: &str,
+    rows: &[Json], identity: &str, data: &Json,
+) -> Option<Json> {
+    rows.iter().find_map(|detail| {
+        let held = detail.get("data")?;
+        let snapshot = detail.get("snapshot")?;
+        if held.get("intent").and_then(Json::as_str) != Some(identity) || held != data {
+            return None;
+        }
+        let reference = snapshot.get("ref").and_then(Json::as_str)?;
+        let mut closure = Closure::new(root, brain, mid, conversation, 0);
+        closure.add(tx, reference, Some(snapshot), None).ok()?;
+        Some(snapshot.clone())
+    })
+}
+
+pub fn reconcile(
     tx: &mut Txn<'_>, root: &Path, at: f64, actor: &str, conversation: &str,
-    mid: &str, topic: &str, body: &Json,
+    mid: &str, topic: &str, body: &Json, live: Option<&crate::artifacts::Grant>,
 ) -> Result<Json, WriteError> {
     let brain = body.get("brain").and_then(Json::as_str).unwrap_or("");
     let (intent, _prepared) = prepared(tx, root, brain, conversation, mid, topic,
@@ -280,24 +390,99 @@ pub fn reconcile_pending(
     let binding = binding.ok_or_else(|| refusal("request-not-bound",
         "bind the actual request before reconciling its delivered reach", Json::Null))?;
     let request = binding.get("request").and_then(Json::as_str).unwrap_or("");
-    let mut started = false;
-    tx.query(START_FOR_REQUEST, &[Param::Text(request)], &mut |_row| {
-        started = true; Ok(Flow::Stop)
+    let mut start = None;
+    tx.query(START_FOR_REQUEST, &[Param::Text(request)], &mut |row| {
+        start = Some(serde_json::json!({"id": text(row, 0), "execution": text(row, 1),
+            "actor": text(row, 2), "seq": row.value(3).ok().and_then(|value| value.integer())}));
+        Ok(Flow::Stop)
     })?;
-    let mut prior = false;
-    tx.query(RECEIPT_EVENT, &[
-        Param::Text(conversation), Param::Text(mid), Param::Text(topic), Param::Text(identity),
-    ], &mut |_row| { prior = true; Ok(Flow::Stop) })?;
-    if started || prior {
-        return Err(WriteError::Unsure { detail: NOT_OWNED.into() });
-    }
+    let rows = receipt_rows(tx, conversation, mid, topic, identity)?;
     let purpose = body.get("purpose").and_then(Json::as_str).unwrap_or("");
+    let (grant, source) = if let Some(start) = &start {
+        let run = start.get("id").and_then(Json::as_str).unwrap_or("");
+        if let Some(live) = live.filter(|grant| grant.run.as_deref() == Some(run)
+            && grant.expectation.as_deref() == Some(request))
+        {
+            (Some(live.clone()), "live-grant")
+        } else if let Some(recorded) = rows.iter().find_map(|detail| {
+            let data = detail.get("data")?;
+            (data.get("run").and_then(Json::as_str) == Some(run))
+                .then(|| data.get("grant").filter(|grant| grant.is_object()).cloned()).flatten()
+        }) {
+            let delivered = recorded.get("delivered").and_then(Json::as_array)
+                .map(|values| values.iter().filter_map(Json::as_str).map(str::to_owned).collect());
+            (Some(crate::artifacts::Grant { expectation: Some(request.into()), delivered,
+                run: Some(run.into()), execution: start.get("execution").and_then(Json::as_str).map(str::to_owned),
+                participant: start.get("actor").and_then(Json::as_str).map(str::to_owned),
+                ..crate::artifacts::Grant::default() }), "recorded-live-grant")
+        } else {
+            recorded_grant(tx, request, start)?
+        }
+    } else { (None, "not-started") };
+    let mut available = Vec::new();
+    let mut missing = Vec::new();
+    let mut extra = Vec::new();
+    let mut closure_value = Json::Null;
+    let mut errors = Vec::new();
+    let mut status = "pending";
+    if let (Some(grant), Some(start)) = (&grant, &start) {
+        available = match crate::artifacts::available_json(tx, root, grant) {
+            Ok(value) => value,
+            Err(crate::artifacts::Stop::Forward(_)) => {
+                return Err(WriteError::Unsure { detail: NOT_OWNED.into() });
+            }
+            Err(crate::artifacts::Stop::Write(error)) => return Err(error),
+        };
+        let required = _prepared.get("artifacts").and_then(Json::as_array).into_iter().flatten()
+            .filter_map(|value| value.get("ref").and_then(Json::as_str).map(str::to_owned))
+            .collect::<HashSet<_>>();
+        let reachable = available.iter().filter_map(|value| value.get("ref").and_then(Json::as_str))
+            .collect::<HashSet<_>>();
+        missing = required.difference(&reachable).cloned().collect();
+        missing.sort();
+        let mut outputs = HashSet::new();
+        let execution = start.get("execution").and_then(Json::as_str).unwrap_or("");
+        let start_seq = start.get("seq").and_then(Json::as_i64).unwrap_or(i64::MAX);
+        tx.query(RETURNED_FOR_REQUEST, &[Param::Text(execution), Param::Text(request)], &mut |row| {
+            if row.value(0).ok().and_then(|value| value.integer()).is_some_and(|seq| seq > start_seq) {
+                if let Some(values) = text(row, 1).and_then(|raw| serde_json::from_str::<Json>(&raw).ok())
+                    .and_then(|value| value.as_array().cloned())
+                {
+                    outputs.extend(values.into_iter().filter_map(|value| value.as_str().map(str::to_owned)));
+                }
+            }
+            Ok(Flow::Continue)
+        })?;
+        extra = available.iter().filter(|value| value.get("ref").and_then(Json::as_str)
+            .is_some_and(|reference| !required.contains(reference) && !outputs.contains(reference)))
+            .cloned().collect();
+        let manifest = _prepared.get("manifest").cloned().unwrap_or(Json::Null);
+        if let Some(reference) = manifest.get("ref").and_then(Json::as_str) {
+            let mut closure = Closure::new(root, brain, mid, conversation, 0);
+            match closure.add(tx, reference, Some(&manifest), None) {
+                Ok(()) => closure_value = closure.summary(),
+                Err(error) => errors.push(serde_json::from_str(&error.to_string())
+                    .unwrap_or_else(|_| serde_json::json!({"code": "input-unreadable", "error": error.to_string()}))),
+            }
+        }
+        status = if missing.is_empty() && extra.is_empty() && errors.is_empty() {
+            "qualified"
+        } else { "unqualified" };
+    }
     let data = serde_json::json!({
-        "intent": identity, "request": request, "execution": null, "run": null,
-        "status": "pending", "source": "not-started", "purpose": purpose, "grant": null,
-        "declared_context": [], "required_unavailable": [], "reachable_not_declared": [],
-        "available": [], "closure": null, "errors": [], "disclosure": DISCLOSURE
+        "intent": identity, "request": request,
+        "execution": start.as_ref().and_then(|value| value.get("execution")).cloned().unwrap_or(Json::Null),
+        "run": start.as_ref().and_then(|value| value.get("id")).cloned().unwrap_or(Json::Null),
+        "status": status, "source": source, "purpose": purpose,
+        "grant": grant.as_ref().map(grant_json), "declared_context": [],
+        "required_unavailable": missing, "reachable_not_declared": extra,
+        "available": available, "closure": closure_value, "errors": errors, "disclosure": DISCLOSURE
     });
+    if let Some(receipt) = usable_receipt(tx, root, brain, conversation, mid, &rows, identity, &data) {
+        let mut out = data.as_object().cloned().unwrap_or_default();
+        out.insert("receipt".into(), receipt);
+        return Ok(Json::Object(out));
+    }
     let receipt_value = package(brain, mid, "receipt", {
         let mut values = data.as_object().cloned().unwrap_or_default();
         values.insert("perspective".into(), Json::String(topic.into()));

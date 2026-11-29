@@ -1150,6 +1150,23 @@ fn available(rec: &mut Rec<'_, '_>, grant: &Grant, target: Option<&str>) -> R<Ve
     Ok(out)
 }
 
+/// The artifact door's exact current available-reach calculation, for a product transaction that
+/// must report the same facts without supplying bytes.  No policy is copied into the caller.
+pub(crate) fn available_json(
+    tx: &mut Txn<'_>,
+    root: &Path,
+    grant: &Grant,
+) -> Result<Vec<serde_json::Value>, Stop> {
+    let mut rec = Rec::new(tx, root);
+    available(&mut rec, grant, None)?
+        .into_iter()
+        .map(|value| {
+            serde_json::from_str(&value.dumps())
+                .map_err(|_| Stop::Forward("an offered artifact reason this can't spell as JSON"))
+        })
+        .collect()
+}
+
 /// `Corpus.stands(id)["stands"]` and `["superseded_by"]`, for these ids, read in the job.
 pub(crate) fn standings(rec: &mut Rec<'_, '_>, ids: &[String]) -> R<HashMap<String, (bool, bool)>> {
     let ids: Vec<Id> = ids.iter().map(|i| Id(i.clone())).collect();

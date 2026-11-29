@@ -326,3 +326,35 @@ async fn ordinary_first_use_perspective_preparation_stays_in_rust() {
     let python = intent_oracle(&root, mid, topic, prepared["intent"].as_str().unwrap());
     assert_eq!(python["intent"]["prepared"], prepared);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn started_perspective_reconciliation_uses_recorded_delivery_and_reuses_its_receipt() {
+    let root = root().with_file_name(format!("perspective-reconcile-{}", std::process::id()));
+    let fixture = seed_mode(&root, Some("started"));
+    let address = front(&root).await;
+    let mid = fixture["magnet"].as_str().unwrap();
+    let topic = fixture["ordinary"].as_str().unwrap();
+    let intent = fixture["bind_intent"].as_str().unwrap();
+    let path = format!("/fluid/api/magnets/{mid}/perspectives/{topic}/reconcile");
+    let mut body = serde_json::json!({"brain": fixture["brain"],
+        "op": "reconcile-started-native-1", "intent": intent, "purpose": "display"});
+
+    let (status, first) = post(address, &path, &body).await;
+    assert_eq!(status, 200, "{first}");
+    assert_eq!(first["status"], "qualified", "{first}");
+    assert_eq!(first["source"], "recorded-dispatch");
+    assert_eq!(first["execution"], fixture["started"]["execution"]);
+    assert_eq!(first["run"], fixture["started"]["run"]);
+    assert_eq!(first["required_unavailable"], serde_json::json!([]));
+    assert_eq!(first["reachable_not_declared"], serde_json::json!([]));
+    assert_eq!(first["closure"], fixture["expected"]["intent"]["prepared"]["closure"]);
+
+    body["op"] = Json::String("reconcile-started-native-2".into());
+    let (status, again) = post(address, &path, &body).await;
+    assert_eq!(status, 200, "{again}");
+    assert_eq!(again["receipt"], first["receipt"]);
+    let python = intent_oracle(&root, mid, topic, intent);
+    let receipts = python["history"]["events"].as_array().unwrap().iter()
+        .filter(|event| event["event"] == "reconciled").count();
+    assert_eq!(receipts, 1, "{python}");
+}

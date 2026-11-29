@@ -4,9 +4,12 @@ import json
 import os
 import pathlib
 import sys
+import time
+import uuid
 
 os.environ.setdefault("MENTIS_TEST_OWNER_TOKEN", "perspective-seed")
 
+from mentis import artifacts
 from mentis.conversation.owner import _owner
 from mentis.fluid import commands
 from mentis.fluid.inspect import brain_key
@@ -40,7 +43,8 @@ definition["conversation"] = activated["body"]["conversation"]
 path.write_text(json.dumps(definition), encoding="utf-8")
 brain = brain_key(state.corpus)
 by = _owner(state.cv)
-if len(sys.argv) > 2 and sys.argv[2] == "empty":
+mode = sys.argv[2] if len(sys.argv) > 2 else None
+if mode == "empty":
     print(json.dumps({"brain": brain, "magnet": mid}, sort_keys=True))
     raise SystemExit(0)
 
@@ -102,6 +106,31 @@ status, sent, _ = commands.write_post(state, {
     written_by=lambda: "unattributed-local-request", _request=True)
 assert status == 200, sent
 bind_request = sent["expectations"][0]
+started = None
+if mode == "started":
+    command("bind", ordinary["perspective"], "bind-started", intent=bind_intent,
+            request=bind_request)
+    execution = "exe-" + uuid.uuid4().hex[:12]
+    request_act = state.cv._act(bind_request)
+    run = state.cv.record_act(actor=agent, act="execution-started",
+        conversation=request_act["conversation"], turn=request_act["turn"],
+        execution=execution, caused_by=bind_request)
+    persona = state.cv.define_persona("Perspective fixture", "Do the bounded fixture work.")
+    grant = {"expectation": bind_request, "run": run, "delivered": [persona]}
+    why = artifacts.available(state.corpus, state.cv, grant)
+    state.cv.record_act(actor=agent, act=artifacts.MADE_AVAILABLE,
+        conversation=request_act["conversation"], turn=request_act["turn"],
+        execution=execution, caused_by=run, about=[row["ref"] for row in why],
+        detail={"why": why})
+    state.corpus._store.append_delivery({
+        "id": "dlv-" + uuid.uuid4().hex[:12], "execution": execution,
+        "conversation": request_act["conversation"], "participant": agent,
+        "runtime": "codex", "mechanism": "dispatch", "at": time.time(),
+        "material": {"text": "fixture"}, "behavioural_sources": [{
+            "source_id": persona, "source_kind": "persona", "scope": "invocation:persona",
+            "supplied_as": "governance", "for_expectation": bind_request}],
+        "operation_ok": True})
+    started = {"execution": execution, "run": run}
 basis = E.summary_basis(state, mid)
 P.event(state, mid, standing["perspective"], "answered",
         {"basis": {"summary_context": basis}}, by,
@@ -121,4 +150,5 @@ print(json.dumps({"brain": brain, "magnet": mid,
                   "standing": standing_id, "ordinary": ordinary_id, "intent": intent,
                   "question": ordinary["question"]["ref"], "batch": batch["ref"],
                   "bind_intent": bind_intent, "bind_request": bind_request,
+                  "started": started,
                   "expected": expected}, sort_keys=True))
