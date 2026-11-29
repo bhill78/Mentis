@@ -133,6 +133,89 @@ fn highest_numbered(sql: &str) -> usize {
     most
 }
 
+/// The Conversation with the most Turns, asked of the copy by the oracle's `sqlite3`, so the
+/// question is not in the trace.
+fn largest_conversation(root: &Path) -> String {
+    let exe = std::env::var_os("MENTIS_PARITY_PYTHON").expect("MENTIS_PARITY_PYTHON names the oracle");
+    let done = std::process::Command::new(exe)
+        .arg("-c")
+        .arg(
+            "import sqlite3, sys, pathlib\n\
+             db = sqlite3.connect(pathlib.Path(sys.argv[1]).as_uri() + '?mode=ro', uri=True)\n\
+             print(db.execute(\"SELECT link_to FROM entry WHERE link_relation = 'in-conversation' \
+             GROUP BY link_to ORDER BY COUNT(*) DESC LIMIT 1\").fetchone()[0])",
+        )
+        .arg(root.join(mentis_record::CORPUS_DB))
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    String::from_utf8(done.stdout).unwrap().trim().to_owned()
+}
+
+/// Every form of the window, on one Conversation: statements, bytes and time, printed.
+fn window_on(reader: &dyn RecordReader, conversation: &str) {
+    use mentis_ops::ReadOp;
+    use mentis_ops::conversation_window::{ConversationWindow, ConversationWindowArgs, Mode};
+    let ask = |mode: Mode, size: usize| {
+        let mut scope = reader.read_scope(ReadClass::Foreground).unwrap();
+        let before = scope.statements();
+        let started = std::time::Instant::now();
+        let got = ConversationWindow.read(
+            scope.as_mut(),
+            &mentis_ops::ReadRequest {
+                args: ConversationWindowArgs {
+                    conversation: conversation.to_owned(),
+                    mode: mode.clone(),
+                    size,
+                    replies: 20,
+                },
+                cursor: None,
+                limit: None,
+                deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            },
+        );
+        let elapsed = started.elapsed();
+        let statements = scope.statements() - before;
+        match got {
+            Ok(read) => {
+                let row = &read.rows[0].0;
+                let json: Value = serde_json::from_str(&row.dumps()).unwrap();
+                println!(
+                    "window {mode:?} on {conversation} ({} Turns): {statements} statements, {} bytes, {} viewed, {} folded, {} pending, {elapsed:?}",
+                    json["window"]["turns_total"],
+                    row.dumps().len(),
+                    json["turns"].as_array().unwrap().len(),
+                    json["folded"].as_array().unwrap().len(),
+                    json["pending"].as_array().unwrap().len(),
+                );
+                json
+            }
+            Err(e) => {
+                println!("window {mode:?} on {conversation}: forwarded ({e}), {statements} statements, {elapsed:?}");
+                Value::Null
+            }
+        }
+    };
+    let recent = ask(Mode::Recent, 30);
+    let first = recent["window"]["first"].as_u64().unwrap_or(1);
+    ask(Mode::Before(first), 30);
+    ask(Mode::After(1), 30);
+    ask(Mode::Around(first.max(1)), 6);
+    if let Some(root) = recent["turns"]
+        .as_array()
+        .and_then(|t| t.iter().max_by_key(|t| t["thread_replies"].as_u64()))
+    {
+        ask(
+            Mode::Thread {
+                root: root["id"].as_str().unwrap().to_owned(),
+                skip: 0,
+            },
+            30,
+        );
+        ask(Mode::Ids(vec![root["id"].as_str().unwrap().to_owned()]), 30);
+    }
+}
+
 fn scans_chained(line: &str) -> bool {
     let Some(rest) = line.strip_prefix("SCAN ") else {
         return false;
@@ -220,6 +303,11 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
             worker_reads::Read::NotOwned => e.1 += 1,
         }
     }
+
+    // M5's Conversation window, each of its forms, on the copy's largest Conversation: its
+    // statements are in the trace, and what it costs there is printed for the record.
+    let largest = largest_conversation(&root);
+    window_on(&reader, &largest);
 
     let mut statements = BTreeMap::<String, u32>::new();
     for file in std::fs::read_dir(&trace).unwrap() {
