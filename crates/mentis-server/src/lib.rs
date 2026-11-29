@@ -87,4 +87,6 @@ pub const HANDLERS: &[&str] = &[
     "source-revise-sweep",
     "source-run",
     "source-run-cancel",
+    "source-bind",
+    "source-unbind",
 ];
