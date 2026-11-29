@@ -347,16 +347,18 @@ fn recall_cost_is_independent_of_tenfold_unrelated_history() {
     let world: Value =
         serde_json::from_slice(&std::fs::read(brain.join("r5-1-world.json")).unwrap()).unwrap();
     let conversation = world["owed_home"].as_str().unwrap();
-    let args = Map::from_iter([
-        ("work".to_owned(), json!("quasarnomatchtoken")),
-        ("conversation".to_owned(), json!(conversation)),
-    ]);
+    let asks = ["quasarnomatchtoken", "quasarcluster"].map(|work| {
+        Map::from_iter([
+            ("work".to_owned(), json!(work)),
+            ("conversation".to_owned(), json!(conversation)),
+        ])
+    });
     let small_root = brain.with_file_name("recall-small");
     let large_root = brain.with_file_name("recall-large");
     copy_dir(&brain, &small_root);
     copy_dir(&brain, &large_root);
 
-    let run = |root: &Path| {
+    let run = |root: &Path, args: &Map<String, Value>| {
         let context = context(root);
         let mut best = Duration::MAX;
         let mut answer = None;
@@ -371,7 +373,7 @@ fn recall_cost_is_independent_of_tenfold_unrelated_history() {
         }
         (answer.unwrap(), best)
     };
-    let (before, small) = run(&small_root);
+    let before: Vec<_> = asks.iter().map(|args| run(&small_root, args)).collect();
     let grown: Value = serde_json::from_str(&side(&[
         "grow-unrelated",
         large_root.to_str().unwrap(),
@@ -379,16 +381,23 @@ fn recall_cost_is_independent_of_tenfold_unrelated_history() {
     ]))
     .unwrap();
     assert_eq!(grown["turns"], 2000);
-    let (after, large) = run(&large_root);
-    assert_eq!(after, before, "unrelated history cannot change recall");
-    eprintln!(
-        "recall over +{} unrelated Turns: {:?} -> {:?}",
-        grown["turns"], small, large
-    );
-    assert!(
-        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
-        "tenfold unrelated-history guard: {small:?} -> {large:?}"
-    );
+    let after: Vec<_> = asks.iter().map(|args| run(&large_root, args)).collect();
+    for ((work, (before, small)), (after, large)) in
+        ["no match", "equivalent adopted ranking"]
+            .into_iter()
+            .zip(before)
+            .zip(after)
+    {
+        assert_eq!(after, before, "unrelated history cannot change recall");
+        eprintln!(
+            "recall ({work}) over +{} unrelated Turns: {:?} -> {:?}",
+            grown["turns"], small, large
+        );
+        assert!(
+            large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+            "tenfold unrelated-history guard ({work}): {small:?} -> {large:?}"
+        );
+    }
 }
 
 #[test]

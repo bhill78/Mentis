@@ -71,18 +71,25 @@ pub struct RecallArgs {
 #[derive(Clone, Copy, Debug)]
 struct Recall;
 
-fn tokens(work: &str) -> Vec<String> {
+fn said_tokens(work: &str) -> Vec<String> {
     let mut out = Vec::new();
     for token in work
         .to_ascii_lowercase()
         .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|token| token.len() >= 3 && !FUNCTION_WORDS.contains(token))
+        .filter(|token| token.len() >= 3)
     {
         if !out.iter().any(|seen| seen == token) {
             out.push(token.to_owned());
         }
     }
     out
+}
+
+fn tokens(work: &str) -> Vec<String> {
+    said_tokens(work)
+        .into_iter()
+        .filter(|token| !FUNCTION_WORDS.contains(&token.as_str()))
+        .collect()
 }
 
 fn quoted(token: &str) -> String {
@@ -189,7 +196,9 @@ fn material(
 
 struct Relevant {
     adopted: Vec<Py>,
+    omitted_adopted: usize,
     guidance: Vec<Py>,
+    withheld: Vec<Py>,
 }
 
 /// Classify the bounded FTS candidates. One-token questions with one plain adopted answer are
@@ -198,14 +207,18 @@ struct Relevant {
 /// only selection facts are current standing and substring overlap with `about`.
 fn relevant(
     scope: &mut dyn ReadScope,
+    said: &[String],
     wanted: &[String],
     ids: &[String],
+    cap: usize,
     full: bool,
 ) -> Result<Relevant, OpError> {
     if ids.is_empty() {
         return Ok(Relevant {
             adopted: Vec::new(),
+            omitted_adopted: 0,
             guidance: Vec::new(),
+            withheld: Vec::new(),
         });
     }
     if ids.len() >= 65 {
@@ -251,11 +264,6 @@ fn relevant(
             guides.push((entry, met_by));
         }
     }
-    if !propositions.is_empty() && (wanted.len() != 1 || propositions.len() != 1) {
-        return Err(OpError::NotOwned {
-            why: "indexed propositional ranking remains Python's".into(),
-        });
-    }
     let named: Vec<Id> = guides
         .iter()
         .map(|(entry, _)| Id(entry.id.clone()))
@@ -263,7 +271,49 @@ fn relevant(
         .collect();
     let standing = standing_many(scope, &named, None)?;
     let mut adopted = Vec::new();
-    if let Some(entry) = propositions.first() {
+    let mut withheld = Vec::new();
+    if !propositions.is_empty() {
+        // Python ranks by matched-word rarity, matched-word count, a statement-length
+        // normalisation and then recorded time.  When every candidate has the same matched
+        // content words and byte-for-byte ASCII statement length, the first three terms are
+        // identical whatever unrelated propositional material exists.  The order is therefore
+        // exactly newest first.  Anything else keeps Python's complete ranking.
+        let shape = |entry: &Material| {
+            let text = entry.body.get("text").and_then(Py::as_str).unwrap_or("");
+            let limits = entry
+                .body
+                .get("limits")
+                .and_then(Py::as_str)
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or("");
+            let lowered = format!("{text} {limits}").to_ascii_lowercase();
+            let matched: Vec<&str> = wanted
+                .iter()
+                .filter(|token| lowered.contains(token.as_str()))
+                .map(String::as_str)
+                .collect();
+            (text.is_ascii() && limits.is_ascii(), lowered.len(), matched)
+        };
+        let first_shape = shape(propositions[0]);
+        if !first_shape.0
+            || propositions
+                .iter()
+                .skip(1)
+                .any(|entry| shape(entry) != first_shape)
+        {
+            return Err(OpError::NotOwned {
+                why: "indexed propositional ranking remains Python's".into(),
+            });
+        }
+        propositions.sort_by(|left, right| {
+            right
+                .recorded_at
+                .total_cmp(&left.recorded_at)
+                .then_with(|| left.seq.cmp(&right.seq))
+        });
+    }
+    let mut ranked = Vec::new();
+    for entry in propositions {
         if !standing
             .get(&Id(entry.id.clone()))
             .is_some_and(|state| state.stands)
@@ -339,8 +389,41 @@ fn relevant(
         if full {
             row.set("text", Py::str(text));
         }
-        adopted.push(row);
+        ranked.push((entry, row));
     }
+    const ADOPTED_BOUND: usize = 5;
+    for (at, (entry, row)) in ranked.into_iter().enumerate() {
+        let rank = at + 1;
+        if rank > ADOPTED_BOUND {
+            let answered = said
+                .iter()
+                .filter(|token| {
+                    let text = entry.body.get("text").and_then(Py::as_str).unwrap_or("");
+                    let limits = entry.body.get("limits").and_then(Py::as_str).unwrap_or("");
+                    text.to_ascii_lowercase().contains(token.as_str())
+                        || limits.to_ascii_lowercase().contains(token.as_str())
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("+");
+            withheld.push(dict([
+                ("source_kind", Py::str(&entry.kind)),
+                ("source_id", Py::str(&entry.id)),
+                ("tier", Py::str("adopted")),
+                ("rank", Py::int(rank)),
+                (
+                    "why",
+                    Py::str(format!(
+                        "relevant to the question on {answered}, and beyond the bound for it: adopted knowledge carries the 5 most relevant and this ranked {rank}"
+                    )),
+                ),
+            ]));
+        } else {
+            adopted.push(row);
+        }
+    }
+    let omitted_adopted = adopted.len().saturating_sub(cap);
+    adopted.truncate(cap);
     guides.sort_by_key(|(entry, _)| (if entry.kind == "workflow" { 0 } else { 1 }, entry.seq));
     let mut guidance = Vec::new();
     for (entry, met_by) in guides {
@@ -367,7 +450,12 @@ fn relevant(
             ),
         ]));
     }
-    Ok(Relevant { adopted, guidance })
+    Ok(Relevant {
+        adopted,
+        omitted_adopted,
+        guidance,
+        withheld,
+    })
 }
 
 fn governing(
@@ -566,6 +654,7 @@ impl ReadOp for Recall {
             },
         )?;
 
+        let said = said_tokens(&args.work);
         let content = tokens(&args.work);
         let mut candidates = Vec::new();
         if !content.is_empty() {
@@ -579,10 +668,18 @@ impl ReadOp for Recall {
                 Ok(Flow::Continue)
             })?;
         }
-        let relevant = relevant(scope, &content, &candidates, args.full)?;
+        let relevant = relevant(
+            scope,
+            &said,
+            &content,
+            &candidates,
+            args.limit,
+            args.full,
+        )?;
 
         let (governing, omitted, mut withheld) =
             governing(scope, &args.conversation, args.limit, args.full)?;
+        withheld.extend(relevant.withheld);
         if contributions > 4 {
             withheld.push(dict([
                 ("source_kind", Py::str("contribution")),
@@ -602,7 +699,7 @@ impl ReadOp for Recall {
                 governing,
                 omitted,
                 relevant.adopted,
-                0,
+                relevant.omitted_adopted,
                 relevant.guidance,
                 withheld,
             ))],
@@ -642,5 +739,6 @@ mod tests {
             ["durable", "record", "path"]
         );
         assert!(tokens("the and or xy").is_empty());
+        assert_eq!(said_tokens("The durable record"), ["the", "durable", "record"]);
     }
 }

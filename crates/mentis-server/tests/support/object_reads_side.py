@@ -73,6 +73,9 @@ def change(brain):
     knowledge = corpus.create_and_establish(
         kind="lesson", body={"text": "Quasarknowledge is held plainly."},
         attributed_to=owner)
+    knowledge_cluster = [corpus.create_and_establish(
+        kind="lesson", body={"text": "Quasarcluster has one equally ranked fact."},
+        attributed_to=owner) for _ in range(7)]
 
     # -- what a search and a find read ---------------------------------------------------------------
     for words in ("KELVIN and kelvin in one", "Kelvin with the sign", "ſo long, İstanbul ı",
@@ -164,6 +167,7 @@ def change(brain):
         "plain": plain, "latin": latin, "cuts": cuts, "junk": junk, "exact": exact,
         "missing": missing, "corrupt": corrupt, "purged": purged, "known": known, "second": second,
         "owed_home": owed_home, "guidance": guidance, "knowledge": knowledge,
+        "knowledge_cluster": knowledge_cluster,
         "source": source, "attached": attached, "whole": whole, "holder": holder,
         "edited_holder": edited_holder, "deleted_holder": deleted_holder, "many": many,
         "plain_post": plain_post, "later": later, "deleted": deleted}), encoding="utf-8")
@@ -460,7 +464,11 @@ def wire(brain):
           {"work": "quasarnomatchtoken", "conversation": w["known"]},
           {"work": "quasarguidance", "conversation": w["owed_home"]},
           {"work": "quasarknowledge", "conversation": w["owed_home"]},
-          {"work": "quasarknowledge", "conversation": w["owed_home"], "full": True})
+          {"work": "quasarknowledge", "conversation": w["owed_home"], "full": True},
+          {"work": "quasarcluster", "conversation": w["owed_home"]},
+          {"work": "quasarcluster and one", "conversation": w["owed_home"]},
+          {"work": "quasarcluster", "conversation": w["owed_home"], "limit": 2},
+          {"work": "quasarcluster", "conversation": w["owed_home"], "full": True})
     asked("recall", "composition forwarded", {"work": "a durable record"},
           {"work": "a durable record", "limit": 2}, {"work": 3},
           {"work": "a durable record", "limit": "2"})
