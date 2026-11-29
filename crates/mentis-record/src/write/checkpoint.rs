@@ -91,6 +91,9 @@ pub(crate) struct CheckpointCounts {
     pub(crate) log_frames: AtomicU64,
     /// The longest a reader's snapshot held the log back, milliseconds.
     pub(crate) pinned_ms_max: AtomicU64,
+    /// PASSIVEs the writer ran itself to finish the log so it restarts, and the longest.
+    pub(crate) writer_passive: AtomicU64,
+    pub(crate) writer_micros_max: AtomicU64,
 }
 
 /// What the hook tells the checkpoint thread.
@@ -105,6 +108,8 @@ struct Signal {
 struct Shared {
     signal: Mutex<Signal>,
     wake: Condvar,
+    /// Frames the checkpoint thread's last PASSIVE copied back, for the writer to finish the rest.
+    backfilled: std::sync::atomic::AtomicI64,
 }
 
 /// The WAL hook, after each commit on the writer connection.
@@ -158,6 +163,7 @@ struct Worker {
     last_log: i64,
     backfilled: i64,
     truncate_failed: Option<(Instant, u32)>,
+    shared: Arc<Shared>,
 }
 
 impl Worker {
@@ -166,6 +172,7 @@ impl Worker {
             // the log restarted from its beginning
             self.seen.clear();
             self.backfilled = 0;
+            self.shared.backfilled.store(0, Ordering::Relaxed);
         }
         if log > self.last_log || self.seen.is_empty() {
             self.seen.push_back((Instant::now(), log));
@@ -188,6 +195,7 @@ impl Worker {
             return;
         }
         self.backfilled = done;
+        self.shared.backfilled.store(done, Ordering::Relaxed);
         if done < log {
             // the oldest frame it could not copy: when was it written?
             if let Some((at, _)) = self.seen.iter().find(|(_, frames)| *frames > done) {
@@ -221,6 +229,7 @@ impl Worker {
                 self.seen.clear();
                 self.backfilled = 0;
                 self.last_log = 0;
+                self.shared.backfilled.store(0, Ordering::Relaxed);
             }
             _ => {
                 self.counts
@@ -315,6 +324,7 @@ impl Checkpointer {
                 last_log: 0,
                 backfilled: 0,
                 truncate_failed: None,
+                shared: Arc::clone(&shared),
             };
             let for_thread = Arc::clone(&shared);
             thread = Some(
@@ -329,6 +339,29 @@ impl Checkpointer {
             shared,
             thread,
         })
+    }
+
+    /// After a job, on the writer's thread. **The log restarts only when a commit finds every frame
+    /// copied back**, which a checkpoint running beside a busy writer never quite manages. So once
+    /// the log is past four busy bounds and the checkpoint thread has copied all but the last half
+    /// bound, the writer copies that short remainder itself (a PASSIVE of a few hundred frames, which
+    /// returns at once if the checkpoint thread is mid-copy), and its next commit restarts the log.
+    /// Past the hard bound, the thread having fallen behind, the writer copies the whole backlog:
+    /// the one stall left, there only so the log can't grow without end.
+    pub(crate) fn after_job(&self, writer: &Connection, bounds: Bounds, counts: &CheckpointCounts) {
+        if self.thread.is_none() {
+            return;
+        }
+        let log = self.shared.signal.lock().map(|s| s.log).unwrap_or(0);
+        let copied = self.shared.backfilled.load(Ordering::Relaxed).min(log);
+        let short = log - copied <= bounds.busy_frames / 2;
+        if (log >= bounds.busy_frames * 4 && short) || log >= bounds.hard_frames {
+            counts.writer_passive.fetch_add(1, Ordering::Relaxed);
+            let began = Instant::now();
+            let _ = writer.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()));
+            let us = began.elapsed().as_micros() as u64;
+            counts.writer_micros_max.fetch_max(us, Ordering::Relaxed);
+        }
     }
 
     /// The writer is closing: the checkpoint thread stops, the hook goes, and the writer

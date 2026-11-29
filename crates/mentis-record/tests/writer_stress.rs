@@ -799,7 +799,13 @@ fn a_long_reader_is_measured_and_its_log_is_taken_back() {
     for j in 0..50u32 {
         writer.run(move |tx| write_group(tx, 0x73, j, 27)).unwrap();
     }
-    std::thread::sleep(Duration::from_millis(600));
+    // PASSIVE copies the backlog back beside the writer, then the file is truncated
+    let waited = Instant::now();
+    while writer.stats().truncations == held.truncations
+        && waited.elapsed() < Duration::from_secs(30)
+    {
+        std::thread::sleep(Duration::from_millis(100));
+    }
     let after = writer.stats();
     eprintln!(
         "long reader: {k} jobs in 6 s, the slowest {slowest:?}; log grew to {} MB with the          reader held ({} ms measured); after it let go {} MB, truncations {}",

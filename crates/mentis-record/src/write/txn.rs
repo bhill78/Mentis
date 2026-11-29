@@ -201,6 +201,8 @@ pub(crate) struct State {
     waited: Duration,
     /// When checkpoints run (`write/checkpoint.rs`).
     checkpoints: super::checkpoint::Checkpointer,
+    checkpoint_bounds: super::checkpoint::Bounds,
+    checkpoint_counts: std::sync::Arc<super::checkpoint::CheckpointCounts>,
 }
 
 impl State {
@@ -214,8 +216,12 @@ impl State {
         lock: WriterLockFile,
         lock_wait: Duration,
         checkpoints: super::checkpoint::Checkpointer,
+        checkpoint_bounds: super::checkpoint::Bounds,
+        checkpoint_counts: std::sync::Arc<super::checkpoint::CheckpointCounts>,
     ) -> State {
         State {
+            checkpoint_bounds,
+            checkpoint_counts,
             checkpoints,
             conn: Some(conn),
             root,
@@ -322,6 +328,15 @@ impl State {
             let _ = conn.execute_batch("ROLLBACK");
         }
         self.lock.release();
+    }
+
+    pub(crate) fn after_job(&mut self) {
+        if let Some(conn) = self.conn.as_ref()
+            && conn.is_autocommit()
+        {
+            self.checkpoints
+                .after_job(conn, self.checkpoint_bounds, &self.checkpoint_counts);
+        }
     }
 
     pub(crate) fn close(&mut self) {

@@ -304,6 +304,9 @@ pub struct WriterStats {
     pub truncations_held_off: u64,
     /// The longest a reader's snapshot held the log back, milliseconds (`checkpoint.rs`).
     pub pinned_ms_max: u64,
+    /// PASSIVEs the writer ran itself to let the log restart, and the longest, microseconds.
+    pub writer_checkpoints: u64,
+    pub writer_checkpoint_micros_max: u64,
     /// Time spent in checkpoints, in all and at most once, microseconds.
     pub checkpoint_micros_total: u64,
     pub checkpoint_micros_max: u64,
@@ -463,6 +466,8 @@ impl Writer {
             writer_lock,
             config.lock_wait,
             checkpoints,
+            config.checkpoint_bounds,
+            Arc::clone(&counts.checkpoints),
         );
         let (jobs, queue) = mpsc::sync_channel::<Job>(config.queue.max(1));
         let thread = std::thread::Builder::new()
@@ -472,6 +477,7 @@ impl Writer {
                 let _open_lock = open_lock;
                 for job in queue {
                     job(&mut state);
+                    state.after_job();
                 }
                 state.close();
             })
@@ -510,6 +516,8 @@ impl Writer {
             truncations: get(&c.checkpoints.truncated),
             truncations_held_off: get(&c.checkpoints.truncate_held_off),
             pinned_ms_max: get(&c.checkpoints.pinned_ms_max),
+            writer_checkpoints: get(&c.checkpoints.writer_passive),
+            writer_checkpoint_micros_max: get(&c.checkpoints.writer_micros_max),
             checkpoint_micros_total: get(&c.checkpoints.micros_total),
             checkpoint_micros_max: get(&c.checkpoints.micros_max),
             wal_frames: get(&c.checkpoints.log_frames),

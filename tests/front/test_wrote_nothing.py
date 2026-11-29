@@ -391,10 +391,8 @@ def _planted(sources: dict[str, str]) -> dict[str, dict[str, str]]:
             sources, WRITER, ".union(OpenFlags::SQLITE_OPEN_NO_MUTEX)",
             ".union(OpenFlags::SQLITE_OPEN_CREATE).union(OpenFlags::SQLITE_OPEN_NO_MUTEX)"),
         "the writer opening by other flags": _with(
-            sources, WRITER, "Connection::open_with_flags(&db, WRITE_FLAGS).map_err(unwritable)?;
-        conn",
-            "Connection::open_with_flags(&db, OpenFlags::default()).map_err(unwritable)?;
-        conn"),
+            sources, WRITER, "Connection::open_with_flags(&db, WRITE_FLAGS)",
+            "Connection::open_with_flags(&db, OpenFlags::default())"),
         "a journal mode set outside the writer": {
             **sources, helper: 'const J: &str = "PRAGMA journal_mode=DELETE";'},
         "a second connection in the crate": _with(
