@@ -23,6 +23,25 @@ pub const HISTORY: Route = Route {
     door: Door::FluidGet,
     answer,
 };
+pub const CREATE: Route = Route {
+    name: "magnet-perspective-create",
+    door: Door::FluidPost,
+    answer: not_a_get,
+};
+pub const SELECTED: Route = Route {
+    name: "magnet-perspective-selected",
+    door: Door::FluidPost,
+    answer: not_a_get,
+};
+pub const WRITE: Route = Route {
+    name: "magnet-perspective-write",
+    door: Door::FluidPost,
+    answer: not_a_get,
+};
+
+fn not_a_get(_context: &Context, _ask: &Ask) -> Reply {
+    Reply::NotOwned
+}
 
 const DISCLOSURE: &str = "Selected evidence is recorded. This Magnet's answers are grounded in its own collection: a run carrying one of its exchanges reads that Magnet's recorded collection batches, the posts of its own Conversation and the references the owner selected, and every other Brain record or acquired source is refused at the door (mentis.magnet.scope). A Perspective answer uses retained evidence; an evolving summary also freezes this Magnet's definition, Conversation and Perspective interpretations, with its cutoff and omissions; no authorization widens them. The owner may authorize one conversation exchange to reach a named outside source, and an answer that reached one says so in its provenance.";
 

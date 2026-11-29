@@ -13,6 +13,7 @@ pub mod leases;
 pub mod live;
 pub mod logs;
 pub mod magnet_due;
+pub mod magnet_perspective;
 pub mod mars;
 pub mod object_worker_reads;
 #[cfg(test)]
@@ -61,6 +62,9 @@ pub const HANDLERS: &[&str] = &[
     "magnet-perspectives",
     "magnet-perspective",
     "magnet-perspective-history",
+    "magnet-perspective-create",
+    "magnet-perspective-selected",
+    "magnet-perspective-write",
     "stream-collection",
     "selection-collection",
     "fluid-participants",

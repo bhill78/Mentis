@@ -594,6 +594,45 @@ async fn request(
         }
     }
     if let Decision::Rust { handler } = decision
+        && matches!(handler, "magnet-perspective-create" | "magnet-perspective-selected" | "magnet-perspective-write")
+        && method == "POST"
+        && let Some(route) = handlers::find(handler)
+    {
+        if let Some(answer) = door_refuses(route.door, &head, &method, &path, body_unread, shared) {
+            if head.expects_continue() {
+                let _ = client.write_all(CONTINUE).await;
+            }
+            if !head.has_value("Transfer-Encoding") {
+                discard(client, buffer, &head, still_unread).await;
+            }
+            return (give(client, answer).await, filed);
+        }
+        if !shared.owner_write.admits_write(&head) {
+            if head.expects_continue() {
+                let _ = client.write_all(CONTINUE).await;
+            }
+            discard(client, buffer, &head, still_unread).await;
+            return (
+                give(client, answers::owner_required(false)).await,
+                format!("{filed}:refused"),
+            );
+        }
+        if head.expects_continue() {
+            let _ = client.write_all(CONTINUE).await;
+        }
+        match perspective::post(
+            client, &head, &target, &path, buffer, still_unread, shared, client_closes,
+        ).await {
+            perspective::Ended::Answered(answer) => return (give(client, answer).await, filed),
+            perspective::Ended::ClientGone => return (Next::End, format!("{filed}:client gone")),
+            perspective::Ended::NotOwned => {
+                shared.forwards.forwarded(Class::Compat);
+                let next = send_on(client, peer, &head, buffer, shared, client_closes, still_unread).await;
+                return (next, format!("{filed}:compat:case"));
+            }
+        }
+    }
+    if let Decision::Rust { handler } = decision
         && method == "GET"
         && let Some(route) = handlers::find(handler)
     {
