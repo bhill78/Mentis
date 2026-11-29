@@ -44,7 +44,9 @@ const GOVERNING_EVIDENCE: &str = "SELECT 1 FROM entry WHERE \
      (link_from IN (SELECT value FROM json_each(?1)) \
        AND link_relation IN ('derived-from','extracted-from','outcome-of','in-context')) \
      OR (link_to IN (SELECT value FROM json_each(?1)) \
-       AND link_relation IN ('outcome-of','disputes')) LIMIT 1";
+       AND (link_relation IN ('outcome-of','disputes') OR \
+         (link_relation = 'supports' AND NOT COALESCE(json_extract(body,'$.sets_aside'),0)))) \
+     LIMIT 1";
 
 /// The statements specific to this projection. The shared standing, alias, vocabulary and decision
 /// readers register their own statements with the door-wide plan guard.
@@ -684,14 +686,12 @@ pub fn durable_agent(
                 why: "brief placement moved while read".into(),
             })?;
         let declared = body_string(placement, "delivery")?;
-        let condition = body_string(placement, "when")?
+        let condition = match body_string(placement, "when")?
             .filter(|value| !value.trim().is_empty())
-            .or_else(|| {
-                body_string(body, "about")
-                    .ok()
-                    .flatten()
-                    .filter(|v| !v.trim().is_empty())
-            });
+        {
+            Some(condition) => Some(condition),
+            None => body_string(body, "about")?.filter(|value| !value.trim().is_empty()),
+        };
         let (level, why) = match declared.as_deref() {
             None => (
                 "full",
@@ -706,7 +706,10 @@ pub fn durable_agent(
                 "full",
                 "placed conditional, but no condition is recorded to state, so it is delivered in full",
             ),
-            Some("conditional") if condition.as_ref().is_some_and(|value| value.len() > 240) => (
+            Some("conditional")
+                if condition
+                    .as_ref()
+                    .is_some_and(|value| value.chars().count() > 240) => (
                 "full",
                 "its condition is longer than 240 characters and cannot be represented safely in shorthand, so it is delivered in full",
             ),

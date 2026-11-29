@@ -522,7 +522,9 @@ fn brief_prepared_blocks_match_python() {
 #[test]
 fn brief_durable_agent_matches_python() {
     let (brain, world) = world();
-    let conversation = world["world"]["owed_home"].as_str().unwrap();
+    // `known` carries ordinary placed governance but none of the richer evidence trailer that the
+    // `owed_home` recall fixture deliberately exercises. That richer caller composition forwards.
+    let conversation = world["world"]["known"].as_str().unwrap();
     let participant = world["world"]["owner"].as_str().unwrap();
     let expected: Value = serde_json::from_str(&side(&[
         "prepared",
