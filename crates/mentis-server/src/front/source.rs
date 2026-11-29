@@ -864,13 +864,11 @@ pub async fn post(
                 crate::source_bindings::Kind::Folder
             };
             if connector == "git" {
-                let checked = match crate::source_bindings::checked_folder(
-                    shared.mirror.brain(),
-                    &root,
-                ) {
-                    Ok(root) => root,
-                    Err(detail) => return Ended::Answered(refusal(&detail, client_closes)),
-                };
+                let checked =
+                    match crate::source_bindings::checked_folder(shared.mirror.brain(), &root) {
+                        Ok(root) => root,
+                        Err(detail) => return Ended::Answered(refusal(&detail, client_closes)),
+                    };
                 let Some(root) = checked.to_str() else {
                     return Ended::Answered(refusal(
                         "the repository path is not Unicode",
