@@ -16,6 +16,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use mentis_ops::annotations::ConversationOrigin;
+use mentis_ops::conversation_live::ConversationInstructions;
 use mentis_ops::conversation_window::{ConversationWindow, ConversationWindowArgs, Mode};
 use mentis_ops::pyjson::Py;
 use mentis_ops::views::{ConversationFields, ConversationFieldsArgs};
@@ -110,6 +111,20 @@ fn origin(brain: &dyn RecordReader, conversation: &str) -> (Value, u32) {
         .unwrap();
     let statements = scope.statements() - before;
     assert!(statements <= ConversationOrigin::BUDGET.statements);
+    (
+        serde_json::from_str(&got.rows[0].0.dumps()).unwrap(),
+        statements,
+    )
+}
+
+fn instructions(brain: &dyn RecordReader, conversation: &str) -> (Value, u32) {
+    let mut scope = brain.read_scope(ReadClass::Foreground).unwrap();
+    let before = scope.statements();
+    let got = ConversationInstructions
+        .read(scope.as_mut(), &request(conversation.to_owned()))
+        .unwrap();
+    let statements = scope.statements() - before;
+    assert!(statements <= ConversationInstructions::BUDGET.statements);
     (
         serde_json::from_str(&got.rows[0].0.dumps()).unwrap(),
         statements,
@@ -367,6 +382,28 @@ fn the_window_is_pythons_view_of_each_turn_and_its_cost_follows_the_window() {
     assert_eq!(
         normalised(&origin_a["origin"], 0, &mut HashMap::new(), ""),
         normalised(&origin_b["origin"], 0, &mut HashMap::new(), ""),
+    );
+
+    // The active placements whose current Kind directs work: ordinary instruction text and a
+    // Persona's behaviour. Ten times the Conversation history changes neither answer nor cost.
+    let (instructions_a, instructions_cost_a) = instructions(&brain, &a);
+    let (instructions_b, instructions_cost_b) = instructions(&brain, &b);
+    assert_eq!(instructions_a["instructions"], py["instructions"][&a]);
+    assert_eq!(instructions_b["instructions"], py["instructions"][&b]);
+    assert_eq!(instructions_cost_a, instructions_cost_b);
+    assert_eq!(
+        normalised(
+            &instructions_a["instructions"],
+            0,
+            &mut HashMap::new(),
+            "",
+        ),
+        normalised(
+            &instructions_b["instructions"],
+            0,
+            &mut HashMap::new(),
+            "",
+        ),
     );
 
     // The newest window: Python's `batch=N` starts where it does, and it holds folded agent work.

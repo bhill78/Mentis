@@ -254,6 +254,11 @@ Rust through the same anchor/version/deletion reading as Turn anchor parts. It r
 `opened-from` link, anchor, anchored Turn and parent Conversation; an ordinary Conversation answers
 `origin: null`. The Python/Rust fixture covers both and a parent with tenfold unrelated history.
 
+**Conversation instructions, built:** `/api/conversations/<id>/instructions` serves the exact
+`instructions` piece of the legacy full form from active Conversation placements and current Kind
+declarations. It includes any Kind that declares `knowing: how` (including Persona behaviour), not
+only material named `conversation-instruction`; its bounded read never folds Turn history.
+
 **`record_request`, built** behind `MENTIS_RUST_WRITES=record_request` (`session_work.rs`), session
 only: the Turn in the named Conversation (`_named_conversation`), its lines (note, authorization
 with the session's alias, repository, branch), the expectation of the session (`manual_session`,

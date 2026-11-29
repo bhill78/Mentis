@@ -326,6 +326,30 @@ fn secondary_on(reader: &dyn RecordReader, window: &Window, conversation: &str) 
     }
 }
 
+/// M5's dedicated instructions piece: active placements and current Kind declarations only.
+fn instructions_on(reader: &dyn RecordReader, conversation: &str) {
+    use mentis_ops::ReadOp;
+    use mentis_ops::conversation_live::ConversationInstructions;
+    let mut scope = reader.read_scope(ReadClass::Foreground).unwrap();
+    let before = scope.statements();
+    let got = ConversationInstructions
+        .read(
+            scope.as_mut(),
+            &mentis_ops::ReadRequest {
+                args: conversation.to_owned(),
+                cursor: None,
+                limit: None,
+                deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            },
+        )
+        .unwrap();
+    let statements = scope.statements() - before;
+    println!(
+        "instructions on {conversation}: {statements} statements, {} bytes",
+        got.rows[0].0.dumps().len()
+    );
+}
+
 fn scans_chained(line: &str) -> bool {
     let Some(rest) = line.strip_prefix("SCAN ") else {
         return false;
@@ -432,6 +456,7 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     let largest = largest_conversation(&root);
     window_on(&reader, &root, &largest);
     secondary_on(&reader, &window, &largest);
+    instructions_on(&reader, &largest);
 
     let mut statements = BTreeMap::<String, u32>::new();
     for file in std::fs::read_dir(&trace).unwrap() {
