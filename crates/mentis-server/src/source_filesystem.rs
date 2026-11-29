@@ -148,7 +148,7 @@ fn git_path(value: &str) -> bool {
 }
 
 fn sensitive_rule(path: &str) -> Option<&'static str> {
-    const RULES: [&str; 12] = [
+    const RULES: [&str; 14] = [
         ".env*",
         "*.pem",
         "*.key",
@@ -161,6 +161,8 @@ fn sensitive_rule(path: &str) -> Option<&'static str> {
         ".npmrc",
         ".netrc",
         ".pgpass",
+        "*.kdbx",
+        "*service*account*.json",
     ];
     let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
     RULES.into_iter().find(|rule| wildcard(rule, &name))
@@ -308,6 +310,26 @@ pub fn survey(
     category_decisions: &BTreeMap<String, String>,
     bounds: Bounds,
 ) -> Result<Survey, String> {
+    if category_decisions.iter().any(|(category, choice)| {
+        !matches!(category.as_str(), "logs" | "build")
+            || !matches!(choice.as_str(), "include" | "exclude")
+    }) {
+        return Err("category decisions map logs or build to include or exclude".into());
+    }
+    if sensitive.iter().any(|(path, choice)| {
+        path.is_empty()
+            || path.contains('\\')
+            || path.starts_with('/')
+            || path.contains(':')
+            || path.split('/').any(|part| matches!(part, "" | "." | ".."))
+            || sensitive_rule(path).is_none()
+            || !matches!(choice.as_str(), "include" | "exclude")
+    }) {
+        return Err(
+            "each sensitive decision needs a credential-like relative path and include or exclude"
+                .into(),
+        );
+    }
     let root = std::fs::canonicalize(root).map_err(|error| error.to_string())?;
     let mut out = Survey {
         scope: Some(scope.clone()),
@@ -419,23 +441,54 @@ pub fn survey(
             clashes.len()
         ));
     }
+    if sensitive.keys().any(|path| {
+        prior.get(path).is_some_and(|entry| {
+            entry.observation.get("state").and_then(Json::as_str) == Some("present")
+        })
+    }) {
+        return Err("previously acquired flagged files cannot be changed by a sensitive decision; revise the scope explicitly".into());
+    }
+    if sensitive.keys().any(|path| !identities.contains_key(path)) {
+        return Err(
+            "a sensitive decision does not name a selected file in this preview; preview again"
+                .into(),
+        );
+    }
     files.sort_by(|a, b| a.0.cmp(&b.0));
     let mut staged = 0usize;
     for (identity, path, metadata) in files {
         let previous = prior.get(&identity).is_some_and(|prior| {
             prior.observation.get("state").and_then(Json::as_str) == Some("present")
         });
-        if let Some(rule) = sensitive_rule(&identity)
-            && !previous
-            && sensitive.get(&identity).map(String::as_str) != Some("include")
+        if let Some(rule) = sensitive_rule(&identity) {
+            let choice = sensitive.get(&identity).map(String::as_str);
+            if previous && choice.is_some() {
+                return Err("previously acquired flagged files cannot be changed by a sensitive decision; revise the scope explicitly".into());
+            }
+            if !previous && choice != Some("include") {
+                if choice == Some("exclude") {
+                    out.visible.push(identity);
+                } else {
+                    out.withheld.insert(
+                        identity,
+                        format!(
+                            "sensitive file ({rule}): explicit include/exclude decision required"
+                        ),
+                    );
+                }
+                continue;
+            }
+        }
+        let evidence_categories = categories(&identity);
+        if !previous
+            && evidence_categories.iter().any(|category| {
+                category_decisions.get(*category).map(String::as_str) == Some("exclude")
+            })
         {
-            out.withheld.insert(
-                identity,
-                format!("sensitive file ({rule}): explicit include/exclude decision required"),
-            );
+            out.visible.push(identity);
             continue;
         }
-        let pending: Vec<&str> = categories(&identity)
+        let pending: Vec<&str> = evidence_categories
             .into_iter()
             .filter(|category| {
                 category_decisions.get(*category).map(String::as_str) != Some("include")
@@ -574,5 +627,77 @@ mod tests {
         assert!(survey.observations.is_empty());
         assert!(survey.bytes.is_empty());
         assert!(survey.withheld[".env"].contains("explicit"));
+    }
+
+    #[test]
+    fn explicit_excludes_are_visible_and_never_opened() {
+        let root = std::env::temp_dir().join(format!(
+            "mentis-fs-exclude-{}",
+            crate::mars::links::random_hex(6).unwrap()
+        ));
+        std::fs::create_dir_all(root.join("logs")).unwrap();
+        std::fs::write(root.join(".env"), b"secret").unwrap();
+        std::fs::write(root.join("logs/run.log"), b"evidence").unwrap();
+        let survey = survey(
+            &root,
+            &Scope {
+                include: vec!["*".into()],
+                exclude: vec![],
+            },
+            &BTreeMap::new(),
+            &BTreeMap::from([(".env".into(), "exclude".into())]),
+            &BTreeMap::from([("logs".into(), "exclude".into())]),
+            Bounds {
+                files: 10,
+                staged_bytes: 0,
+            },
+        )
+        .unwrap();
+        assert!(survey.observations.is_empty());
+        assert!(survey.bytes.is_empty());
+        assert_eq!(survey.visible, [".env", "logs/run.log"]);
+    }
+
+    #[test]
+    fn decisions_are_strictly_validated() {
+        let root = std::env::temp_dir().join(format!(
+            "mentis-fs-decisions-{}",
+            crate::mars::links::random_hex(6).unwrap()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let scope = Scope {
+            include: vec!["*".into()],
+            exclude: vec![],
+        };
+        assert!(
+            survey(
+                &root,
+                &scope,
+                &BTreeMap::new(),
+                &BTreeMap::from([("plain.txt".into(), "exclude".into())]),
+                &BTreeMap::new(),
+                Bounds {
+                    files: 10,
+                    staged_bytes: 0,
+                },
+            )
+            .unwrap_err()
+            .contains("credential-like")
+        );
+        assert!(
+            survey(
+                &root,
+                &scope,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                &BTreeMap::from([("unknown".into(), "include".into())]),
+                Bounds {
+                    files: 10,
+                    staged_bytes: 0,
+                },
+            )
+            .unwrap_err()
+            .contains("logs or build")
+        );
     }
 }
