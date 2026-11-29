@@ -9,7 +9,7 @@ use mentis_record::write::{ActRecord, EntryRecord, WriteError, Writer, WriterCon
 use mentis_record::{Flow, Param};
 use mentis_server::mars::recovery::{
     ATTEMPTS, EndRecovery, NOT_RECOVERED, NativeRecoveryClaim, NativeRecoveryPolicy, RECOVERED,
-    RecoveryClaim, START_LIMIT, WINDOW_SECONDS, pending,
+    RecoveryClaim, START_LIMIT, WINDOW_SECONDS, pending, run_pass,
 };
 
 const NOW: f64 = 1_796_002_000.0;
@@ -485,6 +485,72 @@ fn recovery_policy_rechecks_owner_words_and_assignment_in_the_write() {
     }
     .commit()
     .unwrap();
+
+    drop(writer);
+    task.join();
+}
+
+#[test]
+fn one_pass_hands_off_twenty_claims_and_resolves_the_rest() {
+    let root = brain();
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    turn(&writer, "ent-delegation-turn", "draw the chart");
+    request(
+        &writer,
+        "opr-parent",
+        "ent-delegation-turn",
+        "ent-delegator",
+        None,
+    );
+    for n in 0..=START_LIMIT {
+        let child = format!("opr-child-{n}");
+        request(
+            &writer,
+            &child,
+            "ent-delegation-turn",
+            "ent-helper",
+            Some("opr-parent"),
+        );
+        writer
+            .append_act(delegation(
+                &format!("opr-delegation-{n}"),
+                &child,
+                NOW - 100.0 + n as f64,
+            ))
+            .unwrap();
+    }
+    let mut next = 0;
+    let mut new_id = |_: &str| {
+        next += 1;
+        format!("opr-pass-act-{next}")
+    };
+    let mut handed = 0;
+    let mut start = |prepared: mentis_server::mars::recovery::PreparedRecovery| {
+        handed += 1;
+        assert_eq!(prepared.start.work, "draw the chart");
+        if handed == 1 {
+            panic!("injected starter panic");
+        } else if handed == 2 {
+            Err("injected starter failure".into())
+        } else {
+            Ok(())
+        }
+    };
+    let result = run_pass(&writer, &root, NOW, "startup-pass", &mut new_id, &mut start).unwrap();
+    assert_eq!(handed, START_LIMIT);
+    assert_eq!(result.recovered.len(), START_LIMIT);
+    assert_eq!(result.not_recovered.len(), 1);
+    assert_eq!(result.not_recovered[0].reason.as_deref(), Some("limit"));
+    assert_eq!(result.errors.len(), 2, "starter failures were retained");
+    assert!(result.errors.iter().any(|error| error.contains("panicked")));
+    assert!(
+        result
+            .errors
+            .iter()
+            .any(|error| error.contains("injected starter failure"))
+    );
+    assert_eq!(count(&writer, RECOVERED), START_LIMIT as i64);
+    assert_eq!(count(&writer, NOT_RECOVERED), 1);
 
     drop(writer);
     task.join();

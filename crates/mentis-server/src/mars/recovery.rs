@@ -42,6 +42,7 @@ pub struct EndRecovery {
 pub struct RecoveryDispatch {
     pub delegation: String,
     pub child: String,
+    pub delegated_by: Option<String>,
     pub participant: Option<String>,
     pub conversation: Option<String>,
     pub turn: Option<String>,
@@ -253,6 +254,21 @@ pub struct PreparedRecovery {
 }
 
 #[derive(Clone, Debug)]
+pub struct RecoveryPassItem {
+    pub delegation: String,
+    pub child: String,
+    pub act: String,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct RecoveryPassResult {
+    pub recovered: Vec<RecoveryPassItem>,
+    pub not_recovered: Vec<RecoveryPassItem>,
+    pub errors: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
 struct StoredDelegation {
     seq: i64,
     at: f64,
@@ -417,6 +433,118 @@ pub fn pending(writer: &Writer, now: f64) -> Result<Vec<PendingDelegation>, Stri
         .map_err(|error| format!("pending delegations could not be read: {error}"))
 }
 
+/// Run one explicit bounded pass. Every committed claim is handed to `start` before the next
+/// delegation is considered; a starter error is retained and never silently retried. This owns no
+/// timer, thread, placement policy or server hook.
+pub fn run_pass(
+    writer: &Writer,
+    root: &Path,
+    now: f64,
+    pass: &str,
+    new_id: &mut dyn FnMut(&str) -> String,
+    start: &mut dyn FnMut(PreparedRecovery) -> Result<(), String>,
+) -> Result<RecoveryPassResult, String> {
+    if pass.is_empty() {
+        return Err("a recovery pass needs its identity".into());
+    }
+    let pending = pending(writer, now)?;
+    let mut result = RecoveryPassResult::default();
+    let mut started = 0;
+    for item in pending {
+        let dispatch = item.dispatch;
+        let policy = match NativeRecoveryPolicy::from_dispatch(root, &dispatch) {
+            Ok(policy) => policy,
+            Err(error) => {
+                result.errors.push(format!(
+                    "delegation {} has no recovery policy: {error}",
+                    dispatch.delegation
+                ));
+                continue;
+            }
+        };
+        let standing_reason = {
+            let policy = policy.clone();
+            match writer.run(move |tx| policy.status(tx)) {
+                Ok(reason) => reason,
+                Err(error) => {
+                    result.errors.push(format!(
+                        "delegation {} policy could not be read: {error}",
+                        dispatch.delegation
+                    ));
+                    continue;
+                }
+            }
+        };
+        let reason = standing_reason.or_else(|| (started >= START_LIMIT).then_some("limit"));
+        if let Some(reason) = reason {
+            let act = new_id("opr");
+            let record = resolution_record(&act, now, pass, &dispatch, reason);
+            let check = if reason == "limit" {
+                policy.claim_check()
+            } else {
+                policy.end_check(reason)
+            };
+            match (EndRecovery {
+                writer: writer.clone(),
+                delegation: dispatch.delegation.clone(),
+                record,
+                check,
+            })
+            .commit()
+            {
+                Ok(appended) => result.not_recovered.push(RecoveryPassItem {
+                    delegation: dispatch.delegation,
+                    child: dispatch.child,
+                    act: appended.id,
+                    reason: Some(reason.to_owned()),
+                }),
+                Err(error) => result.errors.push(format!(
+                    "delegation {} was not resolved as {reason}: {error}",
+                    dispatch.delegation
+                )),
+            }
+            continue;
+        }
+
+        let act = new_id("opr");
+        let record = claim_record(&act, now, pass, &dispatch, item.attempts + 1);
+        match (NativeRecoveryClaim {
+            writer: writer.clone(),
+            root: root.to_path_buf(),
+            delegation: dispatch.delegation.clone(),
+            record,
+        })
+        .commit()
+        {
+            Ok(prepared) => {
+                started += 1;
+                result.recovered.push(RecoveryPassItem {
+                    delegation: dispatch.delegation.clone(),
+                    child: dispatch.child.clone(),
+                    act: prepared.claim.appended.id.clone(),
+                    reason: None,
+                });
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| start(prepared))) {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => result.errors.push(format!(
+                        "delegation {} was claimed but its starter failed: {error}",
+                        dispatch.delegation
+                    )),
+                    Err(_) => result.errors.push(format!(
+                        "delegation {} was claimed but its starter panicked",
+                        dispatch.delegation
+                    )),
+                }
+            }
+            Err(error) => result.errors.push(format!(
+                "delegation {} was not claimed: {error}",
+                dispatch.delegation
+            )),
+        }
+    }
+    Ok(result)
+}
+
 fn pending_dispatch(writer: &Writer, id: &str) -> Result<RecoveryDispatch, String> {
     let id = id.to_owned();
     writer
@@ -526,6 +654,7 @@ fn dispatch(id: String, delegation: StoredDelegation) -> RecoveryDispatch {
     RecoveryDispatch {
         delegation: id,
         child: delegation.child,
+        delegated_by: delegation.actor,
         participant: get(&delegation.detail, "participant")
             .and_then(Py::as_str)
             .map(str::to_owned),
@@ -534,6 +663,106 @@ fn dispatch(id: String, delegation: StoredDelegation) -> RecoveryDispatch {
         delegating_execution: delegation.execution,
         parent: delegation.parent,
         detail: delegation.detail,
+    }
+}
+
+fn claim_record(
+    id: &str,
+    at: f64,
+    pass: &str,
+    dispatch: &RecoveryDispatch,
+    attempt: i64,
+) -> ActRecord {
+    ActRecord {
+        id: id.to_owned(),
+        at,
+        actor: "mentis".into(),
+        act: RECOVERED.into(),
+        conversation: dispatch.conversation.clone(),
+        turn: dispatch.turn.clone(),
+        caused_by: Some(dispatch.child.clone()),
+        about: Some(Py::List(vec![
+            Py::str(&dispatch.child),
+            Py::str(&dispatch.delegation),
+        ])),
+        because: Some(
+            "its delegation was recorded and no run of it started before the server stopped; started now, as it was delegated"
+                .into(),
+        ),
+        detail: Some(pyjson::dict([
+            ("delegation", Py::str(&dispatch.delegation)),
+            (
+                "delegated_by",
+                Py::opt_str(dispatch.delegated_by.as_deref()),
+            ),
+            ("parent", Py::opt_str(dispatch.parent.as_deref())),
+            (
+                "delegating_execution",
+                Py::opt_str(dispatch.delegating_execution.as_deref()),
+            ),
+            ("attempt", Py::int(attempt)),
+            ("pass", Py::str(pass)),
+        ])),
+        ..ActRecord::default()
+    }
+}
+
+fn resolution_record(
+    id: &str,
+    at: f64,
+    pass: &str,
+    dispatch: &RecoveryDispatch,
+    reason: &str,
+) -> ActRecord {
+    ActRecord {
+        id: id.to_owned(),
+        at,
+        actor: "mentis".into(),
+        act: NOT_RECOVERED.into(),
+        conversation: dispatch.conversation.clone(),
+        turn: dispatch.turn.clone(),
+        caused_by: Some(dispatch.child.clone()),
+        about: Some(Py::List(vec![
+            Py::str(&dispatch.child),
+            Py::str(&dispatch.delegation),
+        ])),
+        because: Some(format!(
+            "not started when the server started again: {}; continuing it is somebody's act",
+            reason_words(reason)
+        )),
+        detail: Some(pyjson::dict([
+            ("delegation", Py::str(&dispatch.delegation)),
+            ("reason", Py::str(reason)),
+            (
+                "delegated_by",
+                Py::opt_str(dispatch.delegated_by.as_deref()),
+            ),
+            ("parent", Py::opt_str(dispatch.parent.as_deref())),
+            (
+                "delegating_execution",
+                Py::opt_str(dispatch.delegating_execution.as_deref()),
+            ),
+            ("pass", Py::str(pass)),
+        ])),
+        ..ActRecord::default()
+    }
+}
+
+fn reason_words(reason: &str) -> &'static str {
+    match reason {
+        "withdrawn" => "the request was withdrawn",
+        "owner-stopped-work" => "the owner stopped this work",
+        "met" => "the request is already recorded met",
+        "parent-closed" => "the work it was delegated under is met or withdrawn",
+        "owner-stopped" => "the owner asked the run that delegated it to stop",
+        "owner-said-since" => {
+            "the owner handed that work a follow-up the run that delegated it never read"
+        }
+        "reassigned" => "somebody else carries it now",
+        "no-words" => "the post that asked for it is deleted or empty",
+        "attempts" => "recovery already started it twice and no run was recorded starting",
+        "limit" => "more than 20 delegations were waiting at this start",
+        _ => "the recorded recovery boundary no longer permitted a start",
     }
 }
 
