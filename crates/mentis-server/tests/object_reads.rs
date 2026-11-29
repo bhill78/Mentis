@@ -546,7 +546,9 @@ fn brief_durable_agent_matches_python() {
 fn compact_brief_without_recorded_work_matches_python() {
     let (brain, world) = world();
     let context = context(brain);
-    let conversation = world["world"]["known"].as_str().unwrap();
+    // `second` has posts and participants but has never recorded an expectation, so the kept
+    // candidate view proves that CurrentWork's outstanding list is genuinely empty.
+    let conversation = world["world"]["second"].as_str().unwrap();
     let participant = world["world"]["owner"].as_str().unwrap();
     let expected = side(&[
         "compact-brief",
