@@ -21,6 +21,7 @@ pub struct EndIdentity {
     start: String,
     instance: String,
     runtime: String,
+    node: String,
     requested_model: Py,
     requested_effort: Py,
 }
@@ -37,6 +38,11 @@ impl EndIdentity {
             return Err("native end evidence needs its execution-started act".into());
         }
         let detail = object(start.detail.as_ref(), "execution-started detail")?;
+        let node = match get(detail, "node") {
+            None | Some(Py::None) => super::LOCAL.into(),
+            Some(Py::Str(node)) if !node.is_empty() => node.clone(),
+            Some(_) => return Err("execution-started detail.node must be a node name".into()),
+        };
         Ok(EndIdentity {
             actor: required(&start.actor, "start.actor")?.into(),
             conversation: required_opt(start.conversation.as_deref(), "start.conversation")?.into(),
@@ -45,6 +51,7 @@ impl EndIdentity {
             start: start.id.clone(),
             instance: required_opt(start.execution.as_deref(), "start.execution")?.into(),
             runtime: required_opt(start.runtime.as_deref(), "start.runtime")?.into(),
+            node,
             requested_model: get(detail, "requested_model").cloned().unwrap_or(Py::None),
             requested_effort: get(detail, "requested_effort").cloned().unwrap_or(Py::None),
         })
@@ -160,10 +167,7 @@ impl EndIdentity {
                 ("reply_turn", Py::None),
                 ("response_owner", Py::None),
                 ("collected_text", Py::str(measured.text.clone())),
-                (
-                    "terminal",
-                    Py::str(format!("{:?}", outcome.delivery.state).to_lowercase()),
-                ),
+                ("terminal", Py::str(failed_terminal(outcome))),
                 ("error", error),
                 ("timing", measured.timing(boundary.at)),
             ])),
@@ -172,11 +176,25 @@ impl EndIdentity {
     }
 
     fn matches(&self, outcome: &NativeOutcome) -> Result<(), String> {
-        if outcome.instance != self.instance || outcome.placement.runtime != self.runtime {
+        if outcome.instance != self.instance
+            || outcome.placement.runtime != self.runtime
+            || outcome.placement.node != self.node
+        {
             Err("native outcome identity does not match its durable start".into())
         } else {
             Ok(())
         }
+    }
+}
+
+fn failed_terminal(outcome: &NativeOutcome) -> &'static str {
+    match outcome.error.as_ref().map(|error| &error.kind) {
+        Some(super::NativeErrorKind::Cancelled) => "cancelled",
+        Some(super::NativeErrorKind::Timeout) => "stopped_at_deadline",
+        Some(super::NativeErrorKind::Interrupted | super::NativeErrorKind::StalePlacement) => {
+            "interrupted"
+        }
+        _ => "failed",
     }
 }
 
@@ -307,6 +325,7 @@ mod tests {
             detail: Some(dict([
                 ("requested_model", Py::str("gpt")),
                 ("requested_effort", Py::str("high")),
+                ("node", Py::str("node-a")),
             ])),
             ..ActRecord::default()
         }
@@ -386,6 +405,47 @@ mod tests {
             get(detail, "collected_text").and_then(Py::as_str),
             Some("hello world")
         );
+        let mut cancelled = outcome(DeliveryState::Unconfirmed);
+        cancelled.error = Some(super::super::NativeError {
+            kind: super::super::NativeErrorKind::Cancelled,
+            phase: "prompt",
+            message: "owner stopped the run".into(),
+            raw: None,
+        });
+        let cancelled = identity
+            .failed(
+                Boundary {
+                    id: "opr-cancelled".into(),
+                    at: 16.0,
+                },
+                &cancelled,
+            )
+            .unwrap();
+        assert_eq!(
+            get(
+                object(cancelled.detail.as_ref(), "detail").unwrap(),
+                "terminal"
+            )
+            .and_then(Py::as_str),
+            Some("cancelled")
+        );
+
+        let mut wrong_node = outcome(DeliveryState::Supplied);
+        wrong_node.placement.node = "node-b".into();
+        assert!(
+            identity
+                .returned(
+                    Boundary {
+                        id: "opr-wrong-node".into(),
+                        at: 17.0,
+                    },
+                    "ent-reply-turn",
+                    "dispatch-completion",
+                    &wrong_node,
+                )
+                .unwrap_err()
+                .contains("identity")
+        );
         assert_eq!(get(detail, "reasoning_items"), Some(&Py::int(1)));
         assert_eq!(
             get(detail, "tool_calls")
@@ -415,5 +475,6 @@ mod tests {
             get(detail, "collected_text").and_then(Py::as_str),
             Some("hello world")
         );
+        assert_eq!(get(detail, "terminal").and_then(Py::as_str), Some("failed"));
     }
 }
