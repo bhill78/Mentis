@@ -41,6 +41,7 @@ serde = { workspace = true, features = ["rc"] }
 serde_json = { workspace = true, features = ["raw_value"] }
 sha2 = { workspace = true }
 tokio = { workspace = true }
+unicode-normalization = { workspace = true }
 
 [dev-dependencies]
 # tests/door_query_plans.rs reads the door's statements from the trace. It traces only when

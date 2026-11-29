@@ -18,6 +18,7 @@ mod object_reads;
 mod pulse;
 mod query;
 mod r41;
+mod source;
 mod static_files;
 mod topics;
 mod views;
@@ -73,6 +74,11 @@ pub const ROUTES: &[Route] = &[
     views::DECISIONS,
     working::ROUTE,
     working::ACTIVITY,
+    source::PLAN,
+    source::SWEEP,
+    source::REVISE_SWEEP,
+    source::RUN,
+    source::CANCEL,
 ];
 
 /// Routes whose work ends if the client leaves. A short read just finishes, and goes unread.

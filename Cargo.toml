@@ -31,6 +31,7 @@ windows-sys = "=0.61.2"
 # hooks: the progress handler that ends a read scope. trace: statement counts in test builds.
 rusqlite = { version = "=0.41.1", features = ["bundled", "hooks", "trace"] }
 sha2 = "=0.11.1"
+unicode-normalization = "=0.1.26"
 # QuickJS-NG, for the UI's own object reader (R2's JS gate). MIT. Only mentis-extract may depend on it.
 rquickjs = "=0.14.0"
 
