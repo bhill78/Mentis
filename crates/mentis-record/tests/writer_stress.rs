@@ -814,6 +814,9 @@ fn a_long_reader_cannot_grow_the_log_without_bound() {
     }
     std::thread::sleep(Duration::from_millis(500));
     let after = writer.stats();
+    eprintln!("held {held:?}
+after {after:?}
+wal now {} grew {grew}", wal_bytes(&copy.root));
     assert!(
         after.escalations > held.escalations || wal_bytes(&copy.root) < grew,
         "the log was not taken back once the reader let go"
