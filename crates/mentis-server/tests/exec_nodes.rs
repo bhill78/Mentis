@@ -490,6 +490,7 @@ fn coordinated_end(identity: &EndIdentity, outcome: &NativeOutcome) -> ActRecord
             "ent-reply-turn",
             "dispatch-completion",
             outcome,
+            None,
         )
         .unwrap()
 }

@@ -33,6 +33,8 @@ pub struct Environment<'a> {
     pub meta: Map<String, Value>,
     pub open_timeout: Duration,
     pub cleanup_timeout: Duration,
+    /// True only for the record's explicit resume path, never an inferred retry.
+    pub resumed_from: Option<&'a str>,
 }
 
 pub struct Prepared {
@@ -48,6 +50,15 @@ pub fn compose(
     environment: Environment<'_>,
 ) -> Result<Prepared, String> {
     let authored = admission::read(writer, environment.root, expectation)?;
+    if authored.resumed_from.as_deref() != environment.resumed_from {
+        return Err("the native continuation hand-off does not match the record's unconsumed work-resumed act".into());
+    }
+    let previous = super::continuity::previous(
+        writer,
+        &authored.expectation,
+        &authored.participant,
+        environment.offers,
+    )?;
     let prompt = prompt::compose(&authored)?;
     let run = fresh_id("opr")?;
     let execution = crate::session_grant::uuid4()
@@ -154,6 +165,7 @@ pub fn compose(
             standing: authored.standing.clone(),
             holds: authored.quota_holds.clone(),
             exploratory: authored.exploratory,
+            prefer: previous.placement.clone(),
             ..selection::Request::default()
         },
         declared_workspace,
@@ -170,6 +182,8 @@ pub fn compose(
         meta: environment.meta,
         open_timeout: environment.open_timeout,
         cleanup_timeout: environment.cleanup_timeout,
+        continuity_previous: previous,
+        resumed_from: environment.resumed_from.is_some(),
     };
     let dispatch = production::compose_with_history(
         environment.offers,

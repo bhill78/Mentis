@@ -249,6 +249,73 @@ fn native_handoff_derives_authored_facts_and_rechecks_them_at_send_one() {
 }
 
 #[test]
+fn native_continuation_names_the_one_unconsumed_resume_and_fences_it_at_start() {
+    let (root, seeded) = seed_brain(None);
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let prior = start(
+        &writer,
+        &root,
+        &seeded,
+        "opr-native-prior-run",
+        "exe-native-prior-run",
+    );
+    writer.append_act(prior).unwrap();
+    writer
+        .append_act(ActRecord {
+            id: "opr-native-work-resumed".into(),
+            at: 1_796_100_200.0,
+            actor: "mentis".into(),
+            act: "work-resumed".into(),
+            conversation: Some(text(&seeded, "conversation")),
+            turn: Some(text(&seeded, "turn")),
+            caused_by: Some(text(&seeded, "request")),
+            detail: Some(Py::Dict(Vec::new())),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    let authored = admission::read(&writer, &root, text(&seeded, "request")).unwrap();
+    assert_eq!(
+        authored.resumed_from.as_deref(),
+        Some("opr-native-work-resumed")
+    );
+
+    let mut proposed = start(
+        &writer,
+        &root,
+        &seeded,
+        "opr-native-continuation",
+        "exe-native-continuation",
+    );
+    proposed
+        .detail
+        .as_mut()
+        .unwrap()
+        .set("dispatch_admission", authored.projection);
+    let policy = NativeStartPolicy::from_start(&root, &proposed).unwrap();
+    writer
+        .append_act(ActRecord {
+            id: "opr-native-newer-work-resumed".into(),
+            at: 1_796_100_201.0,
+            actor: "mentis".into(),
+            act: "work-resumed".into(),
+            conversation: Some(text(&seeded, "conversation")),
+            turn: Some(text(&seeded, "turn")),
+            caused_by: Some(text(&seeded, "request")),
+            detail: Some(Py::Dict(Vec::new())),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    let error = writer
+        .run(move |tx| policy.admit(tx))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("authored dispatch facts changed"), "{error}");
+    drop(writer);
+    task.join();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn native_handoff_derives_the_owner_selected_execution_mode() {
     let (root, seeded) = seed_brain(Some("execution-mode"));
     let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
@@ -324,6 +391,7 @@ fn native_handoff_separates_review_from_the_recorded_author_runtime() {
             meta: Map::new(),
             open_timeout: Duration::from_secs(20),
             cleanup_timeout: Duration::from_secs(2),
+            resumed_from: None,
         },
     )
     .unwrap();
@@ -420,6 +488,7 @@ fn native_handoff_binds_an_usable_participant_default_in_the_start_transaction()
             meta: Map::new(),
             open_timeout: Duration::from_secs(20),
             cleanup_timeout: Duration::from_secs(2),
+            resumed_from: None,
         },
     )
     .unwrap();
@@ -498,6 +567,7 @@ fn native_handoff_binds_an_usable_participant_default_in_the_start_transaction()
             meta: Map::new(),
             open_timeout: Duration::from_secs(20),
             cleanup_timeout: Duration::from_secs(2),
+            resumed_from: None,
         },
     )
     .unwrap();
@@ -603,6 +673,7 @@ fn native_handoff_matches_python_quota_holds_and_avoids_a_held_runtime() {
             meta: Map::new(),
             open_timeout: Duration::from_secs(20),
             cleanup_timeout: Duration::from_secs(2),
+            resumed_from: None,
         },
     )
     .unwrap();
@@ -668,6 +739,7 @@ fn production_handoff_composes_selection_and_start_only_from_the_request() {
             meta: Map::new(),
             open_timeout: Duration::from_secs(20),
             cleanup_timeout: Duration::from_secs(2),
+            resumed_from: None,
         },
     )
     .unwrap();
@@ -810,7 +882,8 @@ fn production_completion_posts_one_fallback_answer_and_owns_the_end() {
         "exe-native-completion",
     );
     writer.append_act(proposed.clone()).unwrap();
-    let end = mentis_server::mars::completion::end_builder(writer.clone(), &proposed).unwrap();
+    let end =
+        mentis_server::mars::completion::end_builder(writer.clone(), &proposed, None).unwrap();
     let returned = end(&NativeOutcome {
         instance: "exe-native-completion".into(),
         placement: Placement {
@@ -970,6 +1043,8 @@ fn production_composition_owns_the_managed_gate_permission_and_delivery_hooks() 
             meta: Map::new(),
             open_timeout: Duration::from_secs(20),
             cleanup_timeout: Duration::from_secs(2),
+            continuity_previous: mentis_server::mars::continuity::Previous::default(),
+            resumed_from: false,
         },
     )
     .unwrap();

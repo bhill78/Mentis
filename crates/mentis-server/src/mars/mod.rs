@@ -33,6 +33,7 @@
 pub mod admission;
 pub mod authority;
 pub mod completion;
+pub mod continuity;
 pub mod control;
 pub mod coordinator;
 pub mod drain;

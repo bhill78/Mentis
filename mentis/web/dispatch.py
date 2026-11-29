@@ -4491,7 +4491,7 @@ def dispatch_soon(st, **kw) -> None:
     A thread, not a worker system. Nothing is queued, retried or scheduled.
     """
     if os.environ.get("MENTIS_DISPATCH") == "rust":
-        _native_dispatch_soon(st, kw.get("expectation"))
+        _native_dispatch_soon(st, kw.get("expectation"), kw.get("resumed_from"))
         return
     # WHEN IT WAS ASKED FOR, the first of a run's timing spans (WS-P).
     kw.setdefault("triggered_at", time.time())
@@ -4568,7 +4568,7 @@ def dispatch_soon(st, **kw) -> None:
         raise
 
 
-def _native_dispatch_soon(st, expectation) -> None:
+def _native_dispatch_soon(st, expectation, resumed_from=None) -> None:
     """Hand one already-durable request to the Rust owner selected at launch."""
     if not expectation:
         raise ValueError("a native dispatch hand-off needs its durable expectation")
@@ -4580,7 +4580,8 @@ def _native_dispatch_soon(st, expectation) -> None:
         raise RuntimeError("native dispatch needs the launcher's front address and boot secret")
     request = urllib.request.Request(
         front.rstrip("/") + "/private/dispatch",
-        data=json.dumps({"expectation": expectation}).encode("utf-8"),
+        data=json.dumps({"expectation": expectation,
+                         "resumed_from": resumed_from}).encode("utf-8"),
         headers={"Content-Type": "application/json", BOOT_SECRET_HEADER: secret},
         method="POST",
     )

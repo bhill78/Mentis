@@ -80,6 +80,8 @@ pub struct Request {
     pub meta: Map<String, Value>,
     pub open_timeout: Duration,
     pub cleanup_timeout: Duration,
+    pub continuity_previous: super::continuity::Previous,
+    pub resumed_from: bool,
 }
 
 pub struct PreparedDispatch {
@@ -92,6 +94,8 @@ pub struct PreparedDispatch {
     admission: AdmissionContext,
     grant_record: Grant,
     corpus: String,
+    continuity_previous: super::continuity::Previous,
+    resumed_from: bool,
 }
 
 /// Everything the production caller may open and perform. Its prompt has the concrete permission
@@ -100,6 +104,7 @@ pub struct PreparedLifecycle {
     pub run: RunSpec,
     pub start: DurableStart,
     pub prompt: PromptSpec,
+    continuity: super::continuity::Decision,
 }
 
 pub enum DispatchOutcome {
@@ -176,7 +181,11 @@ impl PreparedLifecycle {
         let request = start.caused_by.clone().unwrap_or_default();
         match mars.open(self.run, cancellation.clone()).await {
             NativeOpen::Ready(session) => {
-                let end = match super::completion::end_builder(writer.clone(), &start) {
+                let end = match super::completion::end_builder(
+                    writer.clone(),
+                    &start,
+                    Some(self.continuity.clone()),
+                ) {
                     Ok(end) => end,
                     Err(error) => {
                         let outcome = session.refuse(error.clone(), None).await;
@@ -367,6 +376,14 @@ impl PreparedDispatch {
         let root = root.as_ref().to_path_buf();
         let permission = self.permissions(writer.clone(), &root, permission_wait)?;
         let (consent, consent_projection) = permissions::initial_consent(&writer, &self.start)?;
+        let continuity = super::continuity::decide(
+            &mut self.start,
+            &mut self.run.meta,
+            self.continuity_previous,
+            self.resumed_from,
+            &self.workspace,
+            &consent,
+        )?;
         self.run.meta.insert(
             "mars/consent".into(),
             permissions::mars_consent(
@@ -461,6 +478,7 @@ impl PreparedDispatch {
             run: self.run,
             start,
             prompt,
+            continuity,
         })
     }
 }
@@ -505,6 +523,7 @@ pub fn compose_with_history(
             backend.get("id").and_then(Value::as_str) == Some(selected.placement.runtime.as_str())
         })
         .ok_or("the selected runtime is no longer offered on its node")?;
+    request.continuity_previous = request.continuity_previous.apply_contract(backend);
     let workspace = workspace::resolve(
         offer,
         &selected.placement,
@@ -653,6 +672,8 @@ pub fn compose_with_history(
         admission,
         grant_record,
         corpus: request.corpus,
+        continuity_previous: request.continuity_previous,
+        resumed_from: request.resumed_from,
     })
 }
 
@@ -817,6 +838,8 @@ mod tests {
             meta: Map::new(),
             open_timeout: Duration::from_secs(20),
             cleanup_timeout: Duration::from_secs(2),
+            continuity_previous: crate::mars::continuity::Previous::default(),
+            resumed_from: false,
         }
     }
 

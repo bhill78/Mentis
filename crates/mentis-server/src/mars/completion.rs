@@ -20,7 +20,11 @@ struct Answered {
     owner: &'static str,
 }
 
-pub fn end_builder(writer: Writer, start: &ActRecord) -> Result<EndBuilder, String> {
+pub fn end_builder(
+    writer: Writer,
+    start: &ActRecord,
+    continuity: Option<super::continuity::Decision>,
+) -> Result<EndBuilder, String> {
     let start = start.clone();
     let identity = EndIdentity::from_start(&start)?;
     Ok(Box::new(move |outcome| {
@@ -31,18 +35,28 @@ pub fn end_builder(writer: Writer, start: &ActRecord) -> Result<EndBuilder, Stri
         let answered = answer_for(&writer, &start)?;
         if outcome.delivery.state != DeliveryState::Supplied || outcome.error.is_some() {
             return match answered {
-                Some(answered) => {
-                    identity.failed_answered(boundary, answered.turn, answered.owner, outcome)
-                }
-                None => identity.failed(boundary, outcome),
+                Some(answered) => identity.failed_answered(
+                    boundary,
+                    answered.turn,
+                    answered.owner,
+                    outcome,
+                    continuity.as_ref(),
+                ),
+                None => identity.failed(boundary, outcome, continuity.as_ref()),
             };
         }
         if let Some(answered) = answered {
-            return identity.returned(boundary, answered.turn, answered.owner, outcome);
+            return identity.returned(
+                boundary,
+                answered.turn,
+                answered.owner,
+                outcome,
+                continuity.as_ref(),
+            );
         }
         let text = collected_text(outcome);
         if text.trim().is_empty() {
-            return identity.failed(boundary, outcome);
+            return identity.failed(boundary, outcome, continuity.as_ref());
         }
         let reply = NativeReply {
             writer: writer.clone(),
@@ -58,7 +72,13 @@ pub fn end_builder(writer: Writer, start: &ActRecord) -> Result<EndBuilder, Stri
             written_by: wrote_it(&start, outcome),
         }
         .commit()?;
-        identity.returned(boundary, reply.turn, "dispatch-completion", outcome)
+        identity.returned(
+            boundary,
+            reply.turn,
+            "dispatch-completion",
+            outcome,
+            continuity.as_ref(),
+        )
     }))
 }
 

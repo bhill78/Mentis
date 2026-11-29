@@ -104,6 +104,7 @@ mod tests {
             conversation: "ent-conversation".into(),
             turn: "ent-turn".into(),
             participant: "ent-agent".into(),
+            resumed_from: None,
             by_owner: true,
             work: "Do the exact work.".into(),
             persona: None,

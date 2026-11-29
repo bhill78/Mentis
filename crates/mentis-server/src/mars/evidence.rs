@@ -63,6 +63,7 @@ impl EndIdentity {
         reply_turn: impl Into<String>,
         response_owner: impl Into<String>,
         outcome: &NativeOutcome,
+        continuity: Option<&super::continuity::Decision>,
     ) -> Result<ActRecord, String> {
         let reply_turn = reply_turn.into();
         let response_owner = response_owner.into();
@@ -77,6 +78,45 @@ impl EndIdentity {
         }
         self.matches(outcome)?;
         let measured = Measured::from(outcome);
+        let mut detail = dict([
+            ("requested_model", self.requested_model.clone()),
+            ("requested_effort", self.requested_effort.clone()),
+            ("reasoning_items", Py::int(measured.reasoning_items)),
+            ("tool_calls", Py::List(measured.tool_calls.clone())),
+            ("tool_calls_observable", Py::Bool(true)),
+            ("timing", measured.timing(boundary.at)),
+            ("observed_model", Py::None),
+            (
+                "observed_model_how",
+                Py::str("the native ACP outcome did not report a provider model observation"),
+            ),
+            (
+                "observed_model_why_not",
+                Py::str("no provider model observation was retained"),
+            ),
+            ("observed_effort", Py::None),
+            (
+                "observed_effort_why_not",
+                Py::str("no provider effort observation was retained"),
+            ),
+            (
+                "session_ref",
+                outcome.session.clone().map_or(Py::None, Py::str),
+            ),
+            ("observed_provider", Py::None),
+            (
+                "observed_provider_how",
+                Py::str("no runtime reports the provider that served a run"),
+            ),
+            ("reply_turn", Py::str(&reply_turn)),
+            ("response_owner", Py::str(response_owner)),
+            ("collected_text", Py::str(measured.text.clone())),
+        ]);
+        if let Some(continuity) = continuity {
+            for (key, value) in super::continuity::returned_facts(continuity, outcome) {
+                detail.set(key, value);
+            }
+        }
         Ok(ActRecord {
             id: boundary.id,
             at: boundary.at,
@@ -88,46 +128,18 @@ impl EndIdentity {
             runtime: Some(self.runtime.clone()),
             caused_by: Some(self.start.clone()),
             because: Some("the native run supplied an answer boundary".into()),
-            detail: Some(dict([
-                ("requested_model", self.requested_model.clone()),
-                ("requested_effort", self.requested_effort.clone()),
-                ("reasoning_items", Py::int(measured.reasoning_items)),
-                ("tool_calls", Py::List(measured.tool_calls.clone())),
-                ("tool_calls_observable", Py::Bool(true)),
-                ("timing", measured.timing(boundary.at)),
-                ("observed_model", Py::None),
-                (
-                    "observed_model_how",
-                    Py::str("the native ACP outcome did not report a provider model observation"),
-                ),
-                (
-                    "observed_model_why_not",
-                    Py::str("no provider model observation was retained"),
-                ),
-                ("observed_effort", Py::None),
-                (
-                    "observed_effort_why_not",
-                    Py::str("no provider effort observation was retained"),
-                ),
-                (
-                    "session_ref",
-                    outcome.session.clone().map_or(Py::None, Py::str),
-                ),
-                ("observed_provider", Py::None),
-                (
-                    "observed_provider_how",
-                    Py::str("no runtime reports the provider that served a run"),
-                ),
-                ("reply_turn", Py::str(&reply_turn)),
-                ("response_owner", Py::str(response_owner)),
-                ("collected_text", Py::str(measured.text.clone())),
-            ])),
+            detail: Some(detail),
             ..ActRecord::default()
         })
     }
 
-    pub fn failed(&self, boundary: Boundary, outcome: &NativeOutcome) -> Result<ActRecord, String> {
-        self.failed_with_answer(boundary, None, None, outcome)
+    pub fn failed(
+        &self,
+        boundary: Boundary,
+        outcome: &NativeOutcome,
+        continuity: Option<&super::continuity::Decision>,
+    ) -> Result<ActRecord, String> {
+        self.failed_with_answer(boundary, None, None, outcome, continuity)
     }
 
     pub fn failed_answered(
@@ -136,12 +148,14 @@ impl EndIdentity {
         reply_turn: impl Into<String>,
         response_owner: impl Into<String>,
         outcome: &NativeOutcome,
+        continuity: Option<&super::continuity::Decision>,
     ) -> Result<ActRecord, String> {
         self.failed_with_answer(
             boundary,
             Some(reply_turn.into()),
             Some(response_owner.into()),
             outcome,
+            continuity,
         )
     }
 
@@ -151,6 +165,7 @@ impl EndIdentity {
         reply_turn: Option<String>,
         response_owner: Option<String>,
         outcome: &NativeOutcome,
+        continuity: Option<&super::continuity::Decision>,
     ) -> Result<ActRecord, String> {
         if boundary.id.is_empty() || !boundary.at.is_finite() {
             return Err("a native failed boundary needs its id and finite clock".into());
@@ -164,6 +179,22 @@ impl EndIdentity {
                 ("message", Py::str(&error.message)),
             ])
         });
+        let mut detail = dict([
+            ("run", Py::str(&self.start)),
+            ("request", Py::str(&self.request)),
+            ("request_turn", Py::str(&self.request_turn)),
+            ("reply_turn", reply_turn.map_or(Py::None, Py::str)),
+            ("response_owner", response_owner.map_or(Py::None, Py::str)),
+            ("collected_text", Py::str(measured.text.clone())),
+            ("terminal", Py::str(failed_terminal(outcome))),
+            ("error", error),
+            ("timing", measured.timing(boundary.at)),
+        ]);
+        if let Some(continuity) = continuity {
+            for (key, value) in super::continuity::returned_facts(continuity, outcome) {
+                detail.set(key, value);
+            }
+        }
         Ok(ActRecord {
             id: boundary.id,
             at: boundary.at,
@@ -185,17 +216,7 @@ impl EndIdentity {
                         outcome.delivery.state
                     ))
                 }),
-            detail: Some(dict([
-                ("run", Py::str(&self.start)),
-                ("request", Py::str(&self.request)),
-                ("request_turn", Py::str(&self.request_turn)),
-                ("reply_turn", reply_turn.map_or(Py::None, Py::str)),
-                ("response_owner", response_owner.map_or(Py::None, Py::str)),
-                ("collected_text", Py::str(measured.text.clone())),
-                ("terminal", Py::str(failed_terminal(outcome))),
-                ("error", error),
-                ("timing", measured.timing(boundary.at)),
-            ])),
+            detail: Some(detail),
             ..ActRecord::default()
         })
     }
@@ -425,6 +446,7 @@ mod tests {
                 "ent-reply-turn",
                 "dispatch-completion",
                 &outcome(DeliveryState::Supplied),
+                None,
             )
             .unwrap();
         assert_eq!(returned.act, "result-returned");
@@ -447,6 +469,7 @@ mod tests {
                     at: 16.0,
                 },
                 &cancelled,
+                None,
             )
             .unwrap();
         assert_eq!(
@@ -470,6 +493,7 @@ mod tests {
                     "ent-reply-turn",
                     "dispatch-completion",
                     &wrong_node,
+                    None,
                 )
                 .unwrap_err()
                 .contains("identity")
@@ -490,6 +514,7 @@ mod tests {
                     at: 15.0,
                 },
                 &outcome(DeliveryState::Failed),
+                None,
             )
             .unwrap();
         assert_eq!(failed.act, "delivery-failed");

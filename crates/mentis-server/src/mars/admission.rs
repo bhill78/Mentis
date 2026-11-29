@@ -39,6 +39,8 @@ pub struct Authored {
     pub conversation: String,
     pub turn: String,
     pub participant: String,
+    /// The newest unconsumed `work-resumed`, when this hand-off is a continuation.
+    pub resumed_from: Option<String>,
     pub by_owner: bool,
     pub work: String,
     pub persona: Option<String>,
@@ -126,6 +128,17 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         .filter(|work| !work.trim().is_empty())
         .ok_or_else(|| refused("the request's authored Turn is deleted or empty"))?;
     let children = rec.children(expectation).map_err(policy_read)?;
+    let latest_start = children
+        .iter()
+        .filter(|act| act.is("execution-started"))
+        .map(|act| act.seq)
+        .max()
+        .unwrap_or_default();
+    let resumed_from = children
+        .iter()
+        .filter(|act| act.is("work-resumed") && act.seq > latest_start)
+        .max_by_key(|act| act.seq)
+        .map(|act| act.id.clone());
     let governed = governed_named(&mut rec, &exp)
         .map_err(policy_read)?
         .into_iter()
@@ -205,6 +218,7 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         &conversation,
         &turn,
         &participant,
+        resumed_from.as_deref(),
         &work,
         persona.as_deref(),
         review,
@@ -233,6 +247,7 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         conversation,
         turn,
         participant,
+        resumed_from,
         by_owner,
         work,
         persona,
@@ -598,6 +613,7 @@ fn projection(
     conversation: &str,
     turn: &str,
     participant: &str,
+    resumed_from: Option<&str>,
     work: &str,
     persona: Option<&str>,
     review: bool,
@@ -626,6 +642,7 @@ fn projection(
         ("conversation", Py::str(conversation)),
         ("turn", Py::str(turn)),
         ("participant", Py::str(participant)),
+        ("resumed_from", Py::opt_str(resumed_from)),
         (
             "work_sha256",
             Py::str(hex(Sha256::digest(work.as_bytes()).as_slice())),

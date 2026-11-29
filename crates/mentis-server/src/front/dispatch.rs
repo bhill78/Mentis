@@ -188,20 +188,26 @@ pub(super) async fn answer(
     }
     let body: Vec<u8> = buffer.drain(..length).collect();
     *still_unread = false;
-    let expectation = serde_json::from_slice::<Value>(&body)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("expectation")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        })
-        .filter(|value| !value.is_empty());
+    let request = serde_json::from_slice::<Value>(&body).ok();
+    let expectation = request
+        .as_ref()
+        .and_then(|value| value.get("expectation"))
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
     let Some(expectation) = expectation else {
         return refuse(
             400,
             "a native dispatch hand-off names its durable expectation",
         );
+    };
+    let resumed_from = match request
+        .as_ref()
+        .and_then(|value| value.get("resumed_from"))
+    {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
+        _ => return refuse(400, "resumed_from is absent or a durable act id"),
     };
     let Some(writer) = shared.writer() else {
         return refuse(503, "the native dispatcher could not open the Brain writer");
@@ -230,7 +236,7 @@ pub(super) async fn answer(
         bridge,
         via,
         Vec::new(),
-        false,
+        resumed_from,
         logged,
     );
     answers::send_json(202, &json!({"accepted": true}).to_string(), false, true)
@@ -271,7 +277,7 @@ pub(super) fn recover_startup(shared: &std::sync::Arc<Shared>) {
             recovery_writer.clone(),
             expectation,
             child_of,
-            false,
+            None,
             format!("recovery {}", prepared.claim.appended.id),
         );
         Ok(())
@@ -304,7 +310,7 @@ fn spawn_from_shared(
     writer: mentis_record::write::Writer,
     expectation: String,
     child_of: Vec<String>,
-    resumed: bool,
+    resumed_from: Option<String>,
     logged: String,
 ) {
     spawn(
@@ -320,7 +326,7 @@ fn spawn_from_shared(
         shared.native_bridge.clone(),
         shared.native_via.clone(),
         child_of,
-        resumed,
+        resumed_from,
         logged,
     );
 }
@@ -339,7 +345,7 @@ fn spawn(
     bridge: String,
     via: String,
     child_of: Vec<String>,
-    resumed: bool,
+    resumed_from: Option<String>,
     logged: String,
 ) {
     tokio::spawn(async move {
@@ -356,7 +362,7 @@ fn spawn(
             bridge,
             via,
             child_of,
-            resumed,
+            resumed_from,
         )
         .await;
         if let Err(error) = result {
@@ -379,8 +385,9 @@ async fn perform(
     bridge: String,
     via: String,
     child_of: Vec<String>,
-    resumed: bool,
+    resumed_from: Option<String>,
 ) -> Result<(), String> {
+    let resumed = resumed_from.is_some();
     let offers = mars.offers().await;
     let prepared = handoff::compose(
         &writer,
@@ -397,6 +404,7 @@ async fn perform(
             meta: Map::new(),
             open_timeout: OPEN_TIMEOUT,
             cleanup_timeout: CLEANUP_TIMEOUT,
+            resumed_from: resumed_from.as_deref(),
         },
     )?;
     let handoff::Prepared {

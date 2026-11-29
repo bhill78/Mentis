@@ -27,7 +27,7 @@ def count(st):
         return dict(getattr(st, 'dispatching', {}))
 
 
-def test_rust_launch_owner_hands_only_the_durable_expectation_to_the_front(monkeypatch):
+def test_rust_launch_owner_hands_the_durable_expectation_and_resume_identity_to_the_front(monkeypatch):
     from mentis import web
 
     asked = []
@@ -50,10 +50,12 @@ def test_rust_launch_owner_hands_only_the_durable_expectation_to_the_front(monke
     monkeypatch.setattr(web._Handler, "boot_secret", "boot-secret")
     monkeypatch.setattr(D.urllib.request, "urlopen", open_)
     D.dispatch_soon(SimpleNamespace(answers_at="http://wrong"),
-                    expectation="opr-durable", participant="ignored")
+                    expectation="opr-durable", participant="ignored",
+                    resumed_from="opr-work-resumed")
     request, timeout = asked.pop()
     assert request.full_url == "http://127.0.0.1:8871/private/dispatch"
-    assert request.data == b'{"expectation": "opr-durable"}'
+    assert request.data == (b'{"expectation": "opr-durable", '
+                            b'"resumed_from": "opr-work-resumed"}')
     headers = {name.lower(): value for name, value in request.header_items()}
     assert headers[web.BOOT_SECRET_HEADER.lower()] == "boot-secret"
     assert timeout == 5
