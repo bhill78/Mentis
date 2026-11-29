@@ -39,6 +39,14 @@ pub struct ReleaseClaim {
     pub check: HoldCheck,
 }
 
+pub struct EndHold {
+    pub writer: Writer,
+    pub hold: String,
+    pub record: ActRecord,
+    /// Withdrawal, owner stop, satisfaction, limit or another closure reason, checked atomically.
+    pub check: HoldCheck,
+}
+
 #[derive(Clone, Debug)]
 pub struct Claimed {
     pub appended: Appended,
@@ -48,12 +56,34 @@ pub struct Claimed {
 }
 
 #[derive(Clone, Debug)]
+pub struct PendingHold {
+    pub hold: String,
+    pub at: f64,
+    pub expectation: String,
+    pub dispatch: Py,
+    pub started: bool,
+    pub newer: bool,
+    pub claims: i64,
+    pub claimed_by_process: bool,
+}
+
+#[derive(Clone, Debug)]
 struct StoredHold {
     seq: i64,
+    at: f64,
     conversation: Option<String>,
     turn: Option<String>,
     expectation: String,
     dispatch: Py,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Standing {
+    started: bool,
+    newer: bool,
+    ended: bool,
+    claims: i64,
+    mine: i64,
 }
 
 impl DurableHold {
@@ -100,6 +130,74 @@ impl ReleaseClaim {
     }
 }
 
+impl EndHold {
+    pub fn commit(self) -> Result<Appended, String> {
+        if self.hold.is_empty() {
+            return Err("an ended hold needs its hold identity".into());
+        }
+        let record = self.record;
+        let hold_id = self.hold;
+        self.writer
+            .run(move |tx| {
+                let hold = stored_hold(tx, &hold_id)?
+                    .ok_or_else(|| refused("the named dispatch hold does not exist"))?;
+                if standing(tx, &hold_id, &hold, "")?.ended {
+                    return Err(refused("the dispatch hold was already ended"));
+                }
+                validate_end(&record, &hold_id, &hold)?;
+                (self.check)(tx)?;
+                tx.append_act(&record)
+            })
+            .map_err(|error| format!("dispatch-hold-ended was not committed: {error}"))
+    }
+}
+
+/// Holds in the checked 24-hour recovery window which no pass has ended, oldest first. This is a
+/// bounded-pass input, not a watcher; callers invoke it once at startup or when a drain ends.
+pub fn pending(writer: &Writer, now: f64, process: &str) -> Result<Vec<PendingHold>, String> {
+    if !now.is_finite() || process.is_empty() {
+        return Err("a hold scan needs a finite clock and process identity".into());
+    }
+    let process = process.to_owned();
+    writer
+        .run(move |tx| {
+            const SQL: &str = "SELECT id FROM operational WHERE act = 'dispatch-held' AND at >= ?1 \
+                 ORDER BY seq";
+            let mut ids = Vec::new();
+            tx.query(
+                SQL,
+                &[Param::Real(now - WINDOW_SECONDS as f64)],
+                &mut |row| {
+                    if let Some(id) = row.value(0)?.text() {
+                        ids.push(id.to_owned());
+                    }
+                    Ok(Flow::Continue)
+                },
+            )?;
+            let mut out = Vec::new();
+            for id in ids {
+                let Some(hold) = stored_hold(tx, &id)? else {
+                    continue;
+                };
+                let state = standing(tx, &id, &hold, &process)?;
+                if !state.ended {
+                    out.push(PendingHold {
+                        hold: id,
+                        at: hold.at,
+                        expectation: hold.expectation,
+                        dispatch: hold.dispatch,
+                        started: state.started,
+                        newer: state.newer,
+                        claims: state.claims,
+                        claimed_by_process: state.mine > 0,
+                    });
+                }
+            }
+            Ok(out)
+        })
+        .map_err(|error| format!("pending dispatch holds could not be read: {error}"))
+}
+
 fn exact_request(
     tx: &mut Txn<'_>,
     expectation: &str,
@@ -126,22 +224,28 @@ fn exact_request(
 }
 
 fn stored_hold(tx: &mut Txn<'_>, id: &str) -> Result<Option<StoredHold>, WriteError> {
-    const SQL: &str = "SELECT seq, conversation, turn, caused_by, detail FROM operational \
+    const SQL: &str = "SELECT seq, at, conversation, turn, caused_by, detail FROM operational \
          WHERE id = ?1 AND act = 'dispatch-held' LIMIT 1";
     let mut out = None;
     let mut odd = false;
     tx.query(SQL, &[Param::Text(id)], &mut |row| {
         let seq = row.value(0)?.integer();
-        let conversation = row.value(1)?.text().map(str::to_owned);
-        let turn = row.value(2)?.text().map(str::to_owned);
-        let expectation = row.value(3)?.text().map(str::to_owned);
-        let detail = row.value(4)?.text().and_then(mentis_record::pyjson::loads);
-        match (seq, expectation, detail) {
-            (Some(seq), Some(expectation), Some(detail)) => {
+        let at = match row.value(1)? {
+            mentis_record::Value::Real(value) => Some(value),
+            mentis_record::Value::Integer(value) => Some(value as f64),
+            _ => None,
+        };
+        let conversation = row.value(2)?.text().map(str::to_owned);
+        let turn = row.value(3)?.text().map(str::to_owned);
+        let expectation = row.value(4)?.text().map(str::to_owned);
+        let detail = row.value(5)?.text().and_then(mentis_record::pyjson::loads);
+        match (seq, at, expectation, detail) {
+            (Some(seq), Some(at), Some(expectation), Some(detail)) => {
                 let dispatch = detail.get("dispatch").cloned();
                 if let Some(dispatch @ Py::Dict(_)) = dispatch {
                     out = Some(StoredHold {
                         seq,
+                        at,
                         conversation,
                         turn,
                         expectation,
@@ -168,6 +272,31 @@ fn standing_attempt(
     hold: &StoredHold,
     process: &str,
 ) -> Result<i64, WriteError> {
+    let state = standing(tx, hold_id, hold, process)?;
+    if state.started {
+        return Err(refused("the held request already started or failed"));
+    }
+    if state.newer {
+        return Err(refused("a newer hold supersedes this one"));
+    }
+    if state.ended {
+        return Err(refused("the dispatch hold was already ended"));
+    }
+    if state.mine > 0 {
+        return Err(refused("this server process already claimed the hold"));
+    }
+    if state.claims >= RELEASE_ATTEMPTS {
+        return Err(refused("the dispatch hold exhausted its release attempts"));
+    }
+    Ok(state.claims + 1)
+}
+
+fn standing(
+    tx: &mut Txn<'_>,
+    hold_id: &str,
+    hold: &StoredHold,
+    process: &str,
+) -> Result<Standing, WriteError> {
     const STARTED: &str = "SELECT 1 FROM operational WHERE caused_by = ?1 AND seq > ?2 \
          AND act IN ('execution-started', 'delivery-failed') LIMIT 1";
     const NEWER: &str = "SELECT 1 FROM operational WHERE caused_by = ?1 AND seq > ?2 \
@@ -178,15 +307,9 @@ fn standing_attempt(
          '$.process') = ?2 THEN 1 ELSE 0 END), 0) FROM operational, json_each(operational.about) a \
          WHERE operational.act = 'dispatch-released' AND a.value = ?1";
     let base = [Param::Text(&hold.expectation), Param::Integer(hold.seq)];
-    if exists(tx, STARTED, &base)? {
-        return Err(refused("the held request already started or failed"));
-    }
-    if exists(tx, NEWER, &base)? {
-        return Err(refused("a newer hold supersedes this one"));
-    }
-    if exists(tx, ENDED, &[Param::Text(hold_id)])? {
-        return Err(refused("the dispatch hold was already ended"));
-    }
+    let started = exists(tx, STARTED, &base)?;
+    let newer = exists(tx, NEWER, &base)?;
+    let ended = exists(tx, ENDED, &[Param::Text(hold_id)])?;
     let mut claims = 0;
     let mut mine = 0;
     tx.query(
@@ -198,13 +321,13 @@ fn standing_attempt(
             Ok(Flow::Stop)
         },
     )?;
-    if mine > 0 {
-        return Err(refused("this server process already claimed the hold"));
-    }
-    if claims >= RELEASE_ATTEMPTS {
-        return Err(refused("the dispatch hold exhausted its release attempts"));
-    }
-    Ok(claims + 1)
+    Ok(Standing {
+        started,
+        newer,
+        ended,
+        claims,
+        mine,
+    })
 }
 
 fn validate_hold(record: &ActRecord, decided: &DrainSnapshot) -> Result<(), String> {
@@ -280,6 +403,37 @@ fn validate_claim(
     {
         return Err(refused(
             "dispatch-released detail does not name its hold, attempt, pass, process and reason",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_end(record: &ActRecord, hold_id: &str, hold: &StoredHold) -> Result<(), WriteError> {
+    if record.id.is_empty()
+        || record.act != HOLD_ENDED
+        || record.actor != "mentis"
+        || record.conversation != hold.conversation
+        || record.turn != hold.turn
+        || record.caused_by.as_deref() != Some(hold.expectation.as_str())
+        || !contains(record.about.as_ref(), &hold.expectation)
+        || !contains(record.about.as_ref(), hold_id)
+    {
+        return Err(refused(
+            "dispatch-hold-ended does not exactly name its hold and request",
+        ));
+    }
+    let detail = object(record.detail.as_ref(), "dispatch-hold-ended detail").map_err(refused)?;
+    if get(detail, "hold").and_then(Py::as_str) != Some(hold_id)
+        || get(detail, "reason")
+            .and_then(Py::as_str)
+            .is_none_or(str::is_empty)
+        || get(detail, "pass")
+            .and_then(Py::as_str)
+            .is_none_or(str::is_empty)
+        || get(detail, "why").and_then(Py::as_str).is_none()
+    {
+        return Err(refused(
+            "dispatch-hold-ended detail does not name its hold, reason, pass and explanation",
         ));
     }
     Ok(())

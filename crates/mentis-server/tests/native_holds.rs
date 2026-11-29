@@ -6,7 +6,7 @@ use std::process::Command;
 use mentis_record::pyjson::{Py, dict};
 use mentis_record::write::{ActRecord, WriteError, Writer, WriterConfig};
 use mentis_server::mars::drain::{DrainSnapshot, Phase};
-use mentis_server::mars::holds::{DurableHold, ReleaseClaim};
+use mentis_server::mars::holds::{DurableHold, EndHold, ReleaseClaim, pending};
 use std::time::Duration;
 
 fn repo_root() -> PathBuf {
@@ -109,6 +109,27 @@ fn drain() -> DrainSnapshot {
     }
 }
 
+fn ended(id: &str, hold: &str, at: f64) -> ActRecord {
+    ActRecord {
+        id: id.into(),
+        at,
+        actor: "mentis".into(),
+        act: "dispatch-hold-ended".into(),
+        conversation: Some("ent-conversation".into()),
+        turn: Some("ent-turn".into()),
+        caused_by: Some("opr-work".into()),
+        about: Some(Py::List(vec![Py::str("opr-work"), Py::str(hold)])),
+        because: Some("the held request already started".into()),
+        detail: Some(dict([
+            ("hold", Py::str(hold)),
+            ("reason", Py::str("started")),
+            ("pass", Py::str("release-pass")),
+            ("why", Py::str("server started")),
+        ])),
+        ..ActRecord::default()
+    }
+}
+
 #[test]
 fn holds_and_release_claims_share_the_writer_authority_boundary() {
     let root = brain();
@@ -146,6 +167,10 @@ fn holds_and_release_claims_share_the_writer_authority_boundary() {
     }
     .commit()
     .unwrap();
+    let waiting = pending(&writer, 1_796_001_001.5, "process-a").unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].claims, 0);
+    assert!(!waiting[0].started && !waiting[0].newer);
     let refused_release = ReleaseClaim {
         writer: writer.clone(),
         hold: "opr-hold".into(),
@@ -175,6 +200,9 @@ fn holds_and_release_claims_share_the_writer_authority_boundary() {
         first.dispatch.get("runtime").and_then(Py::as_str),
         Some("codex")
     );
+    let waiting = pending(&writer, 1_796_001_002.5, "process-a").unwrap();
+    assert_eq!(waiting[0].claims, 1);
+    assert!(waiting[0].claimed_by_process);
 
     let duplicate = ReleaseClaim {
         writer: writer.clone(),
@@ -242,6 +270,28 @@ fn holds_and_release_claims_share_the_writer_authority_boundary() {
     .commit()
     .unwrap_err();
     assert!(after_start.contains("already started"), "{after_start}");
+    EndHold {
+        writer: writer.clone(),
+        hold: "opr-hold".into(),
+        record: ended("opr-hold-ended", "opr-hold", 1_796_001_008.0),
+        check: Box::new(|_| Ok(())),
+    }
+    .commit()
+    .unwrap();
+    assert!(
+        pending(&writer, 1_796_001_009.0, "process-d")
+            .unwrap()
+            .is_empty()
+    );
+    let twice = EndHold {
+        writer: writer.clone(),
+        hold: "opr-hold".into(),
+        record: ended("opr-hold-ended-again", "opr-hold", 1_796_001_010.0),
+        check: Box::new(|_| Ok(())),
+    }
+    .commit()
+    .unwrap_err();
+    assert!(twice.contains("already ended"), "{twice}");
 
     drop(writer);
     task.join();
