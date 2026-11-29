@@ -25,6 +25,7 @@ mod topics;
 mod views;
 mod window;
 mod worker;
+mod record_post;
 mod working;
 
 pub use crate::pressure::READ_PATIENCE;
@@ -36,6 +37,8 @@ pub const ROUTES: &[Route] = &[
     names::ROUTE,
     topics::ROUTE,
     worker::ROUTE,
+    record_post::ROUTE,
+    record_post::COMPAT,
     static_files::ROUTE,
     window::POSTS,
     window::CONVERSATION,

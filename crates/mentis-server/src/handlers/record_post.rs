@@ -1,0 +1,23 @@
+//! The record-only post routes. `POST /fluid/api/posts` streams its body, so the connection answers it
+//! (`front::connection`, `front::post`) before any handler runs; these entries name the routes for the
+//! table and answer "not owned" anywhere else, as [`super::worker`] does.
+
+use super::{Ask, Context, Door, Reply, Route};
+
+/// The Rust core's own record-only post (no compatibility forward).
+pub const ROUTE: Route = Route {
+    name: "record-only-post",
+    door: Door::FluidPost,
+    answer,
+};
+
+/// The same post where a shape Rust does not own forwards to the compatibility backend.
+pub const COMPAT: Route = Route {
+    name: "record-only-post-compat",
+    door: Door::FluidPost,
+    answer,
+};
+
+fn answer(_context: &Context, _ask: &Ask) -> Reply {
+    Reply::NotOwned
+}
