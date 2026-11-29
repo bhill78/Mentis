@@ -205,8 +205,12 @@ def seed(root, disputed=False):
     cv.record_act(actor=coach, act="work-delegated", conversation=c1, turn=review_turn,
                   caused_by=reviewed_work, about=[review_request],
                   detail={"participant": reviewer})
-    cv.record_act(actor=reviewer, act="execution-started", conversation=c1, turn=review_turn,
-                  execution="E-review", runtime="claude", caused_by=review_request)
+    review_start = cv.record_act(actor=reviewer, act="execution-started", conversation=c1,
+                                 turn=review_turn, execution="E-review", runtime="claude",
+                                 caused_by=review_request)
+    cv.record_act(actor=reviewer, act="result-returned", conversation=c1,
+                  execution="E-review", runtime="claude", caused_by=review_start,
+                  detail={"terminal": "reported_done"})
 
     # Discovered work for `take_up`: findings under the session's requests and others', what the
     # owner said of them (dismissed, selected, offered and awaiting, kept deferred), one carried
