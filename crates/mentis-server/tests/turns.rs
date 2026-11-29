@@ -432,6 +432,13 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&bare, op, json!({"entry": format!("id-{session_lesson_step:04}-0"),
                             "because": "the session observed it", "op_key": "ra3"}));
 
+    // `open_conversation`: the established Conversation, opener membership and causal act are
+    // one keyed write, for both carried organising work and a hand-started session.
+    let op = "open_conversation";
+    step(&organising, op, json!({"name": " Cache follow-up ", "about": "measure the fix",
+                                  "op_key": "cv1"}));
+    step(&bare, op, json!({"name": "Session follow-up", "op_key": "cv2"}));
+
     // `record_request` by a hand-started session: a request of its own, with everything it may
     // say; under one it recorded (the owner's permission inherited, never widened), under another
     // session's, and refused under the owner's stop, another's work, or nothing.
@@ -1048,6 +1055,47 @@ fn adoption_lookup_cost_is_independent_of_tenfold_unrelated_history() {
     assert_eq!(after, before, "unrelated history cannot change the existing request");
     eprintln!(
         "adoption lookup over +{} unrelated Turns: {:?} -> {:?}",
+        grown["turns"], small, large
+    );
+    assert!(
+        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+        "tenfold unrelated-history guard: {small:?} -> {large:?}"
+    );
+}
+
+#[test]
+fn conversation_open_authority_cost_is_independent_of_tenfold_unrelated_history() {
+    let (base, ids) = seeded("conversation-open-tenfold");
+    let s = |key: &str| ids[key].as_str().unwrap().to_owned();
+    let mut grant = grant(&s("coach"), "E-open-cost", Some(&s("narrowed")), &s("c1"));
+    grant["scope"] = json!("organising");
+    let probe = json!({
+        "grant": grant, "op": "open_conversation",
+        "args": {"name": "Must remain refused"}, "at": T0,
+        "ids": (0..8).map(|n| format!("co-{n}")).collect::<Vec<_>>()
+    });
+    let small_root = base.with_file_name("conversation-open-small");
+    let large_root = base.with_file_name("conversation-open-large");
+    copy(&base, &small_root);
+    copy(&base, &large_root);
+    let run = |root: &Path| {
+        let w = window(root);
+        let (writer, task) = Writer::open(root, WriterConfig::default()).unwrap();
+        let started = Instant::now();
+        let answer = rust_answer(&writer, &w, &probe);
+        let elapsed = started.elapsed();
+        drop(writer);
+        task.join();
+        (answer, elapsed)
+    };
+    let (before, small) = run(&small_root);
+    assert_eq!(before["status"], 200, "{before}");
+    let grown = grow_unrelated(&large_root, 2_000);
+    assert_eq!(grown["turns"], 2_000);
+    let (after, large) = run(&large_root);
+    assert_eq!(after, before, "unrelated history cannot change current authority");
+    eprintln!(
+        "conversation-open authority over +{} unrelated Turns: {:?} -> {:?}",
         grown["turns"], small, large
     );
     assert!(
