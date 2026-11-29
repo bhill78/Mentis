@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use mentis_record::pyjson::{Py, dict};
 use mentis_record::write::{ActRecord, WriteError, Writer, WriterConfig};
@@ -15,8 +16,12 @@ fn repo_root() -> PathBuf {
 }
 
 fn brain() -> PathBuf {
-    let root =
-        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("native-holds-{}", std::process::id()));
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "native-holds-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
     let _ = std::fs::remove_dir_all(&root);
     let python = std::env::var_os("MENTIS_PARITY_PYTHON")
         .expect("MENTIS_PARITY_PYTHON names the corpus-creating oracle");
