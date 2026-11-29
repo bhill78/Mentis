@@ -374,3 +374,25 @@ def test_the_routes_refuse_without_the_secret_and_python_alone_has_none(brain_se
         assert status != 403, "with no secret these paths mean what they always did"
     finally:
         python.end()
+
+
+def test_an_adopted_session_grant_is_held_as_grant_session_holds_one(recorder):
+    """`Authority.adopt_session` (M3, the front's session grant): the grant `grant_session` would
+    hold, pushed like it; refused for a token held or an execution a live grant names."""
+    table = authority(recorder.port)
+    made, exe = table.grant_session(CORPUS, runtime="claude", participant="p", host="H")
+    assert table.adopt_session("t" * 43, CORPUS, runtime="claude", participant="p",
+                               execution="E2", host="H")
+    assert table._grants["t" * 43] == {**table._grants[made], "instance": "E2"}
+    assert recorder.seen[-1]["key"] == key_of("t" * 43)
+    assert recorder.seen[-1]["grant"]["scope"] == SESSION_SCOPE
+    pushed = len(recorder.seen)
+    assert not table.adopt_session("t" * 43, CORPUS, runtime="claude", participant="p",
+                                   execution="E3", host="H"), "a token held"
+    assert not table.adopt_session("u" * 43, CORPUS, runtime="claude", participant="p",
+                                   execution=exe, host="H"), "an execution a live grant names"
+    assert len(recorder.seen) == pushed, "a refusal pushes nothing"
+    assert table.end_session("t" * 43, CORPUS)["instance"] == "E2"
+    assert table.adopt_session("u" * 43, CORPUS, runtime="claude", participant="p",
+                               execution="E2", host="H"), "given back, it may be held again"
+

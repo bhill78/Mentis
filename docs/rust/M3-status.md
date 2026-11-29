@@ -12,6 +12,7 @@ Branch `rust-m3-agent-door` (on `rust-m2-writer`). Frequencies are `observed` ca
 | Reads at the door: `resolve` (843), `find` titles (138), `history` (118), `owner_decisions` (29), `capabilities` (15), `check_rendering` (9), `kinds` (3), `governed` (2) | `worker_reads.rs`, `object_worker_reads.rs` (for mirrored grants) | `worker_reads.rs`, `object_reads.rs` byte parity; `door_query_plans.rs`: 41 of 41 statements planned, no unlisted scan |
 | `read_artifact`, `return_artifact` (opt-in, `MENTIS_RUST_WRITES=artifacts`): reach read in the writer's transaction, the supply act, `held.put`, the Admission, its act and `produced` | `crates/mentis-server/src/artifacts.rs`, `front/door.rs` (`artifact_answer`) | `tests/artifacts.rs`: 47 steps on two copies of one seeded Brain, status and body equal, every row of every table and every file under `artifacts/` byte for byte; all nine reach reasons exercised; one supply act per served read; 9 forwarded cases write nothing. `door_query_plans.rs`: its 10 statements planned, no scan |
 | The Turn-writing core (`turns.rs`) and `record_discovered_work` on it (opt-in, `MENTIS_RUST_WRITES=discovered_work`): the Turn, its `in-conversation` link, Topic filing from the request's Turn, the expectation and act, `version_refusal`, the erasure guard, `pursuit_permitted` read in the job, and `render_check.of_turn` in the keyed transaction with the front's `Window` | `crates/mentis-server/src/turns.rs`, `front/door.rs` (`turn_answer`), `mentis-ops::render_report::of_posted_text` | `tests/turns.rs`: 21 steps on two copies of one seeded Brain, status and body equal (the rendering included, problems found and clean), every row of every table equal; a resend Python answers of what Rust wrote and the reverse; 16 concurrent sends of one key recorded once; 8 forwarded cases write nothing. `door_query_plans.rs`: its 3 statements planned, no scan |
+| `POST /api/worker/session` (opt-in, `MENTIS_RUST_WRITES=session_grant`): a hand-started session's grant and its renewal, for an existing, bindable default Participant; the session's act in the writer's job, the grant handed to Python's table inside it | `crates/mentis-server/src/session_grant.rs`, `front/session_door.rs`, `web._adopt_session_privately` | `tests/session_grant.rs`: 13 steps on two copies of one seeded Brain, status and body equal, every row of every table equal, chains intact; 14 forwarded cases write nothing; 16 concurrent grants each granted once; a reference index behind the record isn't believed. `door_query_plans.rs`: its 13 statements planned, no scan |
 | Op keys inside the writer transaction, no lock | `mentis-record::write::opkeys` (not yet called by the door) | `tests/opkeys.rs`: rows and hashes equal to Python's, 16 concurrent sends recorded once |
 
 ## Still forwarded to Python, by family, with removal point
@@ -304,6 +305,38 @@ not in what a resend gets (`opkeys.writing` records the answer before either, as
   open challenge forwards (`an_open_challenge_leaves_the_outcome_to_python`).
   `door_query_plans.rs`: 64 of 64 (the record's challenges by `idx_entry_definition`, the links
   closing one, a carrier's deliveries).
+
+**`POST /api/worker/session`, built** behind `MENTIS_RUST_WRITES=session_grant`
+(`session_grant.rs`, `front/session_door.rs`):
+- *Why:* on TEST (20261128-325fdaa) the load harness's 16 agents asked for their grants at once and
+  waited p50 16.9 s, p95 17.3 s. The cost was `session_identity.bindable_problem` evaluating every
+  expectation in the Brain (`expectations(of=pid)`), twice per grant, under the writer's lock. A
+  Python fix comes first (`_carries_for_another`: only the expectations that name the
+  Participant, by the same carrier rule; one `bindable_problem` per Participant per `resolve`).
+- *Authority:* the route needs no owner session (`OWNER_AUTH_EXEMPT_POST`); its scope is
+  `SESSION_SCOPE` and its operations `AUTHORITY`, fixed; there is no request to narrow it; it ends by
+  `/end` or a restart, both Python's. What the job checks is who the session may be, read in the
+  job: every Participant (renamed ones presented), the owner, each of `bindable_problem`'s reasons
+  (the entry this route wrote; no `execution-started` or other execution as it, read by its actor;
+  no runtime default; no Persona or intake designation; no work of somebody else's it carries, by
+  the reference index when it has caught up, else by the acts), `refuse_reserved`, and a renewal's
+  history. Served only for an existing default the walk stops at; everything else forwards.
+- *Python learns of the grant inside the job:* after the act is appended and before the commit, the
+  job posts it to Python's `POST /private/grants/session` (boot secret, 1.5 s), which holds it as
+  `grant_session` would (`Authority.adopt_session`, pushed to the mirror) or refuses: an execution a
+  live grant holds (the route's `session_held`, here atomic), another corpus, a host the front
+  defaulted that Python doesn't name itself (`GetComputerNameExW` / `gethostname` against
+  `socket.gethostname`). A refusal or a timeout forwards with nothing written; a grant taken whose
+  job then did not commit is given back (`/drop`) before the request forwards.
+- Parity (`tests/session_grant.rs`): 13 steps (start, resend, renewals, a renamed default, a
+  lowercase one, whitespace, the machine's own host) equal in status, body and every row with
+  chains intact; 14 forwarded cases write nothing (Python answers them 200 for a Participant it
+  creates, 400 or 403 otherwise); 16 concurrent grants equal to Python's, act for act;
+  `tests/test_session_grant_adoption.py` for Python's side.
+- Measured on devbox, a Brain-master copy behind the front, 16 concurrent grants, 8 rounds each on a
+  shared box: before, wall 5.4-10.5 s (sequential 344-389 ms a grant); the Python fix, 1.1-2.2 s
+  (48-83 ms); Rust, 0.16-0.28 s (6-7 ms), with one slow request in some rounds (1.4-2.5 s, every
+  configuration had one).
 
 **Remaining, in order:** `contribute`'s `finding`/`problem` (M5). After those,
 the claim path of `respond` and `record_outcome`'s claims short of met (completion's

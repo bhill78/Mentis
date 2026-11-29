@@ -187,28 +187,66 @@ class Authority:
         is, so what it opened stays its own. Whether it may name that
         execution is decided by the caller, from the record.
         """
-        from mentis.worker import AUTHORITY, SESSION_SCOPE
         token = secrets.token_urlsafe(32)
         # A uuid like every instance id, because provenance keeps only its
         # first eight characters (`written_by`).
         execution = execution or str(uuid.uuid4())
         with self._changes:
             with self._lock:
-                self._grants[token] = {"instance": execution, "corpus": corpus,
-                                       "scope": SESSION_SCOPE,
-                                       # WHAT A REQUEST ADDRESSED TO NOBODY --
-                                       # the one @Caretaker carries -- is granted.
-                                       "operations": list(AUTHORITY),
-                                       "expectation": None, "conversation": None,
-                                       "participant": participant,
-                                       "runtime": runtime, "delivered": [],
-                                       # WHERE IT RUNS (WS-I): written on
-                                       # every act as `detail.host`.
-                                       "host": host}
+                self._grants[token] = self._session_shape(
+                    execution, corpus, runtime=runtime, participant=participant,
+                    host=host)
                 change = self._view_moved(
                     token, None, self._view(self._grants[token]))
             self._pushed(change)
         return token, execution
+
+    @staticmethod
+    def _session_shape(execution: str, corpus: str, *, runtime: str,
+                       participant: str, host: str | None) -> dict:
+        """What a hand-started session's grant holds (`grant_session`)."""
+        from mentis.worker import AUTHORITY, SESSION_SCOPE
+        return {"instance": execution, "corpus": corpus,
+                "scope": SESSION_SCOPE,
+                # WHAT A REQUEST ADDRESSED TO NOBODY --
+                # the one @Caretaker carries -- is granted.
+                "operations": list(AUTHORITY),
+                "expectation": None, "conversation": None,
+                "participant": participant,
+                "runtime": runtime, "delivered": [],
+                # WHERE IT RUNS (WS-I): written on
+                # every act as `detail.host`.
+                "host": host}
+
+    def adopt_session(self, token: str, corpus: str, *, runtime: str,
+                      participant: str, execution: str,
+                      host: str | None) -> bool:
+        """A session grant the Rust front minted, held here as `grant_session`
+        would have held it (M3, `MENTIS_RUST_WRITES=session_grant`). Whether it
+        was taken.
+
+        THE FRONT ASKS INSIDE ITS WRITE JOB, before it commits the session's
+        act, so every op still answered here honours the grant before the
+        session is told it. Refused -- and the front then forwards the request
+        whole, nothing written -- for a token this table holds, or an execution
+        a live session grant already names (the route's `session_held`, here
+        under the same lock that adds it). Pushed to the front like any grant.
+        """
+        from mentis.worker import SESSION_SCOPE
+        with self._changes:
+            with self._lock:
+                if token in self._grants or any(
+                        g["instance"] == execution and g["corpus"] == corpus
+                        and g.get("scope") == SESSION_SCOPE
+                        for g in self._grants.values()):
+                    return False
+                self._grants[token] = self._session_shape(
+                    execution, corpus, runtime=runtime, participant=participant,
+                    host=host)
+                change = self._view_moved(
+                    token, None, self._view(self._grants[token]))
+            self._pushed(change)
+        return True
 
     def session_held(self, execution: str, corpus: str) -> bool:
         """Whether a live session grant already names this execution."""

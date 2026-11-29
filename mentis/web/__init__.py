@@ -1315,6 +1315,9 @@ OWNER_AUTH_EXEMPT_POST = frozenset({
 #: From the Rust front, on the private port: who really asked, and the proof
 #: that it was this boot's front saying so (`docs/rust/contracts/launcher.md`).
 PEER_HEADER = "X-Mentis-Peer"
+#: Where the front hands this process a session grant it minted (M3,
+#: `_adopt_session_privately`), and with `/drop` gives one back.
+SESSION_ADOPT_PATH = "/private/grants/session"
 BOOT_SECRET_HEADER = "X-Mentis-Boot-Secret"
 BOOT_SECRET_ENV = "MENTIS_BOOT_SECRET"
 
@@ -7220,9 +7223,11 @@ class _Handler(BaseHTTPRequestHandler):
         from mentis.magnet import activation
         activating = activation.private_step(path)
         mirrored = self.state.agents.authority.mirror is not None
-        known = activating or path == "/private/live" or (
+        adopting = mirrored and path in (SESSION_ADOPT_PATH,
+                                         SESSION_ADOPT_PATH + "/drop")
+        known = activating or adopting or path == "/private/live" or (
             mirrored and path in ("/private/grants", "/private/grants/position"))
-        if not known or method != ("POST" if activating else "GET"):
+        if not known or method != ("POST" if activating or adopting else "GET"):
             self._send(404, {"error": "no such semantic surface"})
         elif not self._from_front():
             self._send(403, {"error": "this is for the front that started with "
@@ -7230,6 +7235,8 @@ class _Handler(BaseHTTPRequestHandler):
                              "kind": "PermissionError"})
         elif activating:
             self._activate_privately(*activating)
+        elif adopting:
+            self._adopt_session_privately(path)
         elif path == "/private/live":
             self._send(200, raw=_live_answer(_LIVE_SNAPSHOTS, self.state.agents,
                                              self.state.cv))
@@ -7239,6 +7246,52 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(200, self.state.agents.authority.mirror_position(
                 os.getpid()))
         return True
+
+    def _adopt_session_privately(self, path) -> None:
+        """`POST /private/grants/session`: a session grant the front minted in
+        its write job, held in this process's table (`Authority.adopt_session`)
+        before the job commits; `/drop` gives one back whose job did not commit.
+        The front's only proof is the boot secret (`_from_front`), and the grant
+        is the one `/api/worker/session` would mint. Refused (409) when this
+        process would not have minted it as asked: another corpus, a host the
+        front defaulted that isn't this process's `host_label()`, or an
+        execution a live grant holds. The front then forwards the request."""
+        from mentis.session_identity import host_label
+        try:
+            length = self._declared_length()
+        except ValueError:
+            length = -1
+        raw = self._read_body(length) if 0 < length <= 64 * 1024 else b""
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            return self._send(400, {"ok": False, "why": "a malformed adoption"})
+        st = self.state
+        grants = st.agents.authority
+        token = body.get("token")
+        if not isinstance(token, str) or not token:
+            return self._send(400, {"ok": False, "why": "no token"})
+        if path.endswith("/drop"):
+            grants.end_session(token, st.path)
+            return self._send(200, {"ok": True})
+        fields = {k: body.get(k) for k in ("runtime", "participant", "execution")}
+        host, asked = body.get("host"), body.get("corpus")
+        if not all(isinstance(v, str) and v for v in fields.values()) \
+                or not isinstance(host, str) \
+                or not (asked is None or isinstance(asked, str)):
+            return self._send(400, {"ok": False, "why": "a malformed adoption"})
+        why = None
+        if asked and str(pathlib.Path(asked).resolve()) != st.path:
+            why = "another corpus"
+        elif body.get("host_defaulted") is True and host != host_label(None):
+            why = "a host this process does not name itself"
+        elif not grants.adopt_session(token, st.path, host=host, **fields):
+            why = "a live grant holds that execution"
+        if why:
+            return self._send(409, {"ok": False, "why": why})
+        return self._send(200, {"ok": True})
 
     def _activate_privately(self, segment, step) -> None:
         """One step of a Magnet's activation, for the front. Every answer is a

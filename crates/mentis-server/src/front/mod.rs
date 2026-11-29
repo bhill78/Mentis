@@ -18,6 +18,7 @@ pub mod head;
 pub mod held;
 pub mod latency;
 mod probe;
+mod session_door;
 pub mod snapshot;
 pub mod tail;
 pub mod write_door;
@@ -165,7 +166,8 @@ pub struct Shared {
     /// The one writer, with `MENTIS_WRITE_DOOR=rust` (`write_door.rs`).
     write_door: Option<write_door::WriteDoor>,
     /// The write families this front answers itself (`MENTIS_RUST_WRITES`, comma-separated:
-    /// `leases`). Empty -- the default -- forwards every write, as before M3.
+    /// `leases`; `session_grant` is `POST /api/worker/session`, `session_door.rs`). Empty -- the
+    /// default -- forwards every write, as before M3.
     rust_writes: Vec<String>,
     /// A writer of this front's own, opened on the first write it answers when there is no
     /// write door; with the door on, the door's writer is the only one (one writer per Brain).

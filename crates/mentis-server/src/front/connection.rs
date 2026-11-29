@@ -264,6 +264,40 @@ async fn request(
         Decision::Python { rule: Some(rule) } => (*rule).to_owned(),
         Decision::Python { rule: None } => unnamed_route(&path).to_owned(),
     };
+    if method == "POST" && path == super::session_door::PATH && shared.writes("session_grant") {
+        let ended = super::session_door::answer(
+            client,
+            &head,
+            &target,
+            buffer,
+            still_unread,
+            shared,
+            client_closes,
+        )
+        .await;
+        return match ended {
+            Door::Answered { closes } => (
+                if closes { Next::End } else { Next::Another },
+                "session_grant:answered".to_owned(),
+            ),
+            Door::ClientGone => (Next::End, "session_grant:client gone".to_owned()),
+            Door::Aborted(aborted) => (Next::Aborted(aborted), "session_grant:aborted".to_owned()),
+            Door::Forward(why) => {
+                probe::trace(0, &format!("session-forward:{why}"));
+                let next = send_on(
+                    client,
+                    peer,
+                    &head,
+                    buffer,
+                    shared,
+                    client_closes,
+                    still_unread,
+                )
+                .await;
+                (next, format!("{filed}:forwarded:{why}"))
+            }
+        };
+    }
     if let Decision::Rust { handler: "worker" } = decision
         && method == "POST"
         && path == "/api/worker"
