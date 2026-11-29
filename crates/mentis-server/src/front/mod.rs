@@ -435,7 +435,7 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         } else {
             config.host.clone()
         };
-        format!("http://{host}:{}", config.port)
+        format!("http://{host}:{}", address.port())
     });
     let native_bridge = std::env::current_exe()
         .ok()
