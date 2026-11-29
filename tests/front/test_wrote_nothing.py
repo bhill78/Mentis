@@ -50,6 +50,8 @@ FILE_DOORS = {
             "once both have stopped"),
     "mentis-server/src/front/owner.rs": (1, "the owner credential file, `MENTIS_OWNER_AUTH_FILE` else `<brain>.owner-auth.json` beside the Brain, read-only, never written"),
     "mentis-server/src/session_grant.rs": (1, "`/dev/urandom`, for a session grant's token, read-only"),
+    "mentis-server/src/mars/links.rs": (4, "the owner credential file (`MENTIS_OWNER_AUTH_FILE`, else `<brain>.owner-auth.json`): its stamp and text read, and node pairing written by a temporary beside it and a rename, the temporary removed on failure"),
+    "mentis-server/src/mars/node.rs": (2, "a node's own `--token-file`: read, and written once at `node join` (mode 0600 on POSIX)"),
     "mentis-extract/src/lib.rs": (1, "`Bundle::read`: `render-check.js` under `--dist`, joined in `window/mod.rs`, read-only"),
     "mentis-ops/src/window/objects.rs": (1, "`artifacts/sha256/<2>/<digest>` under the Brain, the name checked by `is_digest`, read-only"),
     "mentis-ops/src/magnet/held_file.rs": (1, "a held file, `artifacts/sha256/<2>/<digest>` by `Window::held_path`, read-only"),
