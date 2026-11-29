@@ -465,6 +465,12 @@ mod tests {
                 capability: "python-capability-host-fluid"
             }
         );
+        assert_eq!(
+            t.decide("POST", "/api/sources/plan"),
+            Decision::Rust {
+                handler: "source-plan"
+            }
+        );
         assert_eq!(t.decide("GET", "/"), Decision::Rust { handler: "static" });
     }
 
