@@ -44,7 +44,7 @@ const GOVERNING_EVIDENCE: &str = "SELECT 1 FROM entry WHERE \
      (link_from IN (SELECT value FROM json_each(?1)) \
        AND link_relation IN ('derived-from','extracted-from','outcome-of','in-context')) \
      OR (link_to IN (SELECT value FROM json_each(?1)) \
-       AND link_relation IN ('supports','outcome-of','disputes')) LIMIT 1";
+       AND link_relation IN ('outcome-of','disputes')) LIMIT 1";
 
 /// The statements specific to this projection. The shared standing, alias, vocabulary and decision
 /// readers register their own statements with the door-wide plan guard.
