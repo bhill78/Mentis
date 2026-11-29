@@ -790,7 +790,7 @@ fn material(scope: &mut dyn ReadScope, ids: &[String]) -> Result<Vec<Material>, 
 
 /// `conversation.content_of`, for the ordinary JSON values whose Python spelling is exact here.
 /// Anything richer forwards the whole read rather than changing words that direct work.
-fn content_of(body: &Py, definition: &KindDefinition) -> Result<String, OpError> {
+pub(crate) fn content_of(body: &Py, definition: &KindDefinition) -> Result<String, OpError> {
     let principal = ["text", "behaviour"]
         .into_iter()
         .find_map(|name| body.get(name).filter(|value| value.truthy()))

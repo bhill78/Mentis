@@ -30,7 +30,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / "mentis-ops
 import agent_reads_side  # noqa: E402
 from agent_reads_side import _text  # noqa: E402
 from mentis import artifacts, worker  # noqa: E402
-from mentis.conversation import render_check, versions  # noqa: E402
+from mentis.conversation import ladder_writes, render_check, versions  # noqa: E402
 from mentis.fluid import PREFIX, objects as fluid_objects  # noqa: E402
 from mentis.fluid import read as fluid_read  # noqa: E402
 from mentis.fluid import route as fluid_route  # noqa: E402
@@ -65,6 +65,82 @@ def change(brain):
               because="the owed route must preserve this state", conversation=owed_home)
     cv.instruct_conversation(known, "Keep this fixture's reads bounded.",
                              about="Rust parity", attributed_to=owner)
+    guidance = corpus.create_and_establish(
+        kind="workflow",
+        body={"name": "Quasar guidance", "about": "quasarguidance",
+              "text": "Follow the complete workflow when it applies."},
+        attributed_to=owner)
+    knowledge = corpus.create_and_establish(
+        kind="lesson", body={"text": "Quasarknowledge is held plainly."},
+        attributed_to=owner)
+    knowledge_cluster = [corpus.create_and_establish(
+        kind="lesson", body={"text": "Quasarcluster has one equally ranked fact."},
+        attributed_to=owner) for _ in range(7)]
+    experience_cluster = [corpus.write(
+        kind="lesson", body={"text": "Quasarexperience has one equally ranked record."},
+        attributed_to=owner) for _ in range(7)]
+    recorded_provenance = ladder_writes.record(
+        cv, kind="lesson", body={"text": "Quasarprovenance has a recorded origin."}, by=owner,
+        basis=[owed_turn],
+        context={"conversation": owed_home, "turn": owed_turn,
+                 "execution": "opr-recall-provenance", "runtime": "codex"})["entry"]
+    provenance_outcomes = [ladder_writes.record(
+        cv, kind="outcome",
+        body={"text": f"trial {at}", "result": result, "attempted": at != 1}, by=owner,
+        outcome_of=recorded_provenance, in_context=owed_home)["entry"]
+        for at, result in enumerate(("worked", "failed", "inconclusive", "worked"))]
+    open_challenge = ladder_writes.challenge(
+        cv, target=recorded_provenance, because="the provenance needs checking",
+        evidence=[owed_turn], by=owner)["disputed"]
+    withdrawn_challenge = ladder_writes.challenge(
+        cv, target=recorded_provenance, because="this concern will be withdrawn",
+        evidence=[owed_turn], by=owner)["disputed"]
+    ladder_writes.withdraw(
+        cv, target=recorded_provenance, dispute=withdrawn_challenge,
+        because="the concern was resolved", by=owner)
+    neighbourhood_parent = corpus.create_and_establish(
+        kind="lesson", body={"text": "Quasarneighbour begins with an adopted fact."},
+        attributed_to=owner)
+    neighbourhood_child = ladder_writes.record(
+        cv, kind="lesson", body={"text": "The investigation reached a useful conclusion."},
+        by=owner, basis=[neighbourhood_parent])["entry"]
+    neighbourhood_outcome = ladder_writes.record(
+        cv, kind="outcome", body={"text": "The conclusion worked in practice.",
+                                  "result": "worked", "attempted": True},
+        by=owner, outcome_of=neighbourhood_child, in_context=owed_home)["entry"]
+    evidenced_governance = cv.instruct_conversation(
+        owed_home, "Check the evidence before closing this fixture.",
+        about="bounded evidence composition", attributed_to=owner)
+    ladder_writes.edge(corpus, evidenced_governance, owed_turn, "extracted-from", by=owner)
+    ladder_writes.edge(corpus, recorded_provenance, evidenced_governance, "supports", by=owner,
+                       body={"reason": "the provenance supports this instruction"})
+    governance_outcome = ladder_writes.record(
+        cv, kind="outcome", body={"text": "The evidence check worked.",
+                                  "result": "worked", "attempted": True},
+        by=owner, outcome_of=evidenced_governance, in_context=owed_home)["entry"]
+    governance_challenge = ladder_writes.challenge(
+        cv, target=evidenced_governance, because="the instruction may be too broad",
+        evidence=[owed_turn], by=owner)["disputed"]
+    formed_governance = corpus.create_and_establish(
+        kind="discipline", body={
+            "name": "Fixture discipline", "about": "nevermatchingformedscope",
+            "text": "Apply the fixture discipline carefully.",
+            "tools": ["the parity harness"], "verification": "Compare exact bytes.",
+            "limits": "Only this bounded fixture."}, attributed_to=owner)
+    cv.place(formed_governance, owed_home, by=owner,
+             because="exercise formed governance composition")
+    adoption_requested = ladder_writes.record(
+        cv, kind="lesson", body={"text": "Quasarrequested remains under review."}, by=owner,
+        basis=[owed_turn])["entry"]
+    ladder_writes.request(cv, by=owner, because="review the requested recall fixture",
+                          entry=adoption_requested, context={"conversation": owed_home})
+    adoption_declined = ladder_writes.record(
+        cv, kind="lesson", body={"text": "Quasardeclined remains useful evidence."}, by=owner,
+        basis=[owed_turn])["entry"]
+    ladder_writes.request(cv, by=owner, because="review the declined recall fixture",
+                          entry=adoption_declined, context={"conversation": owed_home})
+    ladder_writes.owner_act(cv, adoption_declined, "decline", {"because": "not the Brain's position"},
+                            by=owner)
 
     # -- what a search and a find read ---------------------------------------------------------------
     for words in ("KELVIN and kelvin in one", "Kelvin with the sign", "ſo long, İstanbul ı",
@@ -154,8 +230,22 @@ def change(brain):
     corpus.close()
     (pathlib.Path(brain) / "r5-1-world.json").write_text(json.dumps({
         "plain": plain, "latin": latin, "cuts": cuts, "junk": junk, "exact": exact,
-        "missing": missing, "corrupt": corrupt, "purged": purged, "known": known, "second": second,
-        "owed_home": owed_home,
+        "missing": missing, "corrupt": corrupt, "purged": purged, "owner": owner,
+        "known": known, "second": second,
+        "owed_home": owed_home, "guidance": guidance, "knowledge": knowledge,
+        "knowledge_cluster": knowledge_cluster,
+        "experience_cluster": experience_cluster,
+        "recorded_provenance": recorded_provenance,
+        "provenance_outcomes": provenance_outcomes,
+        "open_challenge": open_challenge, "withdrawn_challenge": withdrawn_challenge,
+        "neighbourhood_parent": neighbourhood_parent,
+        "neighbourhood_child": neighbourhood_child,
+        "neighbourhood_outcome": neighbourhood_outcome,
+        "evidenced_governance": evidenced_governance,
+        "governance_outcome": governance_outcome,
+        "governance_challenge": governance_challenge,
+        "formed_governance": formed_governance,
+        "adoption_requested": adoption_requested, "adoption_declined": adoption_declined,
         "source": source, "attached": attached, "whole": whole, "holder": holder,
         "edited_holder": edited_holder, "deleted_holder": deleted_holder, "many": many,
         "plain_post": plain_post, "later": later, "deleted": deleted}), encoding="utf-8")
@@ -196,6 +286,113 @@ def grow_unrelated(brain, count):
             turns += 1
     corpus.close()
     print(json.dumps({"conversations": conversations, "turns": turns}))
+
+
+def brief_work(brain):
+    """Bounded ordinary CurrentWork, including a direct delegated owner obligation."""
+    corpus, cv = python_side._open(brain)
+    owner = cv.resolve_participant("@r1-owner")
+    agent = cv.create_participant("@Brief-worker")
+    home = cv.open_conversation("Brief ordinary work")
+    cv.join(owner, home, attributed_to=owner)
+    cv.join(agent, home, attributed_to=owner)
+    owner_work = cv.expect(
+        cv.say(home, owner, _text("Owner decision still pending")),
+        of=owner, kind="result", by=owner, conversation=home,
+    )
+    agent_work = cv.expect(
+        cv.say(home, owner, _text("Implement the ordinary projection")),
+        of=agent, kind="result", by=owner, conversation=home,
+    )
+    answer = cv.say(home, agent, _text("The first round is ready"),
+                    replies_to=cv._act(agent_work)["turn"])
+    cv.record_act(actor=agent, act="turn-said", turn=answer,
+                  caused_by=agent_work, conversation=home,
+                  detail={"answers_request": agent_work})
+    continuation_turn = cv.say(home, owner, _text("Continue with the second round"),
+                               replies_to=answer)
+    continuation = cv.expect(
+        continuation_turn, of=agent, kind="result", by=owner, conversation=home,
+    )
+    failed = cv.expect(
+        cv.say(home, owner, _text("Retry the failed ordinary work")),
+        of=agent, kind="result", by=owner, conversation=home,
+    )
+    cv.record_act(actor=agent, act="delivery-failed", caused_by=failed,
+                  conversation=home, because="no runtime",
+                  detail={"before_execution_started": True})
+    delegated = cv.expect(
+        cv.say(home, owner, _text("Coordinate the delegated ordinary work")),
+        of=agent, kind="result", by=owner, conversation=home,
+    )
+    delegated_turn = cv.say(home, agent, _text("Do the direct delegated child"))
+    delegated_child = cv.expect(
+        delegated_turn, of=owner, kind="result", by=agent,
+        caused_by=delegated, conversation=home,
+    )
+    cv.record_act(actor=agent, act="work-delegated", caused_by=delegated,
+                  about=[delegated_child], turn=delegated_turn,
+                  conversation=home, detail={"participant": owner})
+    completed = cv.expect(
+        cv.say(home, owner, _text("Already completed work")),
+        of=agent, kind="result", by=owner, conversation=home,
+    )
+    cv.record_act(actor=agent, act="expectation-met", caused_by=completed,
+                  conversation=home, detail={})
+    corpus.close()
+    print(json.dumps({"conversation": home, "owner": owner, "agent": agent,
+                      "owner_work": owner_work, "agent_work": agent_work,
+                      "continuation": continuation, "failed": failed,
+                      "delegated": delegated, "delegated_child": delegated_child,
+                      "completed": completed}))
+
+
+def brief_open_run(brain):
+    """A compact brief whose ordering depends on this server's live-run observation."""
+    corpus, cv = python_side._open(brain)
+    owner = cv.resolve_participant("@r1-owner")
+    agent = cv.create_participant("@Brief-live-worker")
+    home = cv.open_conversation("Brief live run")
+    cv.join(owner, home, attributed_to=owner)
+    cv.join(agent, home, attributed_to=owner)
+    request = cv.expect(
+        cv.say(home, owner, _text("Run the live-dependent work")),
+        of=agent, kind="result", by=owner, conversation=home,
+    )
+    cv.record_act(actor=agent, act="execution-started", caused_by=request,
+                  conversation=home, execution="exe-brief-live")
+    corpus.close()
+    print(json.dumps({"conversation": home, "owner": owner, "request": request}))
+
+
+def foundation(brain, conversation):
+    """The durable part of a brief, before CurrentWork is attached."""
+    from mentis.core.orientation import foundation as compose
+    corpus, _ = python_side._open(brain)
+    surface = worker.Surface(brain, corpus=corpus)
+    print(json.dumps(compose(surface.brain, conversation, scope="brain"), default=str))
+    corpus.close()
+
+
+def prepared(brain, conversation, participant):
+    """Durable foundation and caller composition rendered as prepared blocks."""
+    from mentis.core.orientation import blocks, for_agent, foundation as compose, identifiers
+    corpus, _ = python_side._open(brain)
+    surface = worker.Surface(brain, corpus=corpus)
+    shared = compose(surface.brain, conversation, scope="brain")
+    mine = for_agent(surface.brain, shared, participant=participant)
+    print(json.dumps({"shared": shared, "mine": mine, "blocks": blocks(shared, mine),
+                      "ids": identifiers(shared, mine)},
+                     default=str))
+    corpus.close()
+
+
+def compact_brief(brain, conversation, participant):
+    """The ordinary public compact brief, from a fresh cache."""
+    corpus, _ = python_side._open(brain)
+    surface = worker.Surface(brain, corpus=corpus)
+    print(json.dumps(surface.brief(conversation, participant), default=str))
+    corpus.close()
 
 
 def search_cost(brain, home, needle):
@@ -445,9 +642,35 @@ def wire(brain):
     asked("recall", "refused before composition", {}, {"work": None}, {"work": "  "},
           {"work": "a durable record", "limit": 0},
           {"work": "a durable record", "limit": -1})
+    asked("recall", "empty composition",
+          {"work": "quasarnomatchtoken", "conversation": w["owed_home"]},
+          {"work": "quasarnomatchtoken", "conversation": w["owed_home"], "limit": 2},
+          {"work": "quasarnomatchtoken", "conversation": w["owed_home"], "full": True},
+          {"work": "quasarnomatchtoken", "conversation": w["known"]},
+          {"work": "quasarguidance", "conversation": w["owed_home"]},
+          {"work": "quasarknowledge", "conversation": w["owed_home"]},
+          {"work": "quasarknowledge", "conversation": w["owed_home"], "full": True},
+          {"work": "quasarcluster", "conversation": w["owed_home"]},
+          {"work": "quasarcluster and one", "conversation": w["owed_home"]},
+          {"work": "quasarcluster", "conversation": w["owed_home"], "limit": 2},
+          {"work": "quasarcluster", "conversation": w["owed_home"], "full": True},
+          {"work": "quasarexperience", "conversation": w["owed_home"]},
+          {"work": "quasarexperience and one", "conversation": w["owed_home"]},
+          {"work": "quasarexperience", "conversation": w["owed_home"], "limit": 2},
+          {"work": "quasarexperience", "conversation": w["owed_home"], "full": True},
+          {"work": "quasarprovenance", "conversation": w["owed_home"]},
+          {"work": "quasarneighbour", "conversation": w["owed_home"]},
+          {"work": "quasarrequested", "conversation": w["owed_home"]},
+          {"work": "quasardeclined", "conversation": w["owed_home"]})
     asked("recall", "composition forwarded", {"work": "a durable record"},
           {"work": "a durable record", "limit": 2}, {"work": 3},
           {"work": "a durable record", "limit": "2"})
+
+    # -- brief: who is asking comes from the grant, never from the arguments -----------------------
+    asked("brief", "refused before composition", {}, {"conversation": None},
+          {"conversation": "  "}, {"conversation": w["plain_post"]},
+          {"conversation": "ent-000000000000"}, {"conversation": w["owed_home"]},
+          {"conversation": w["owed_home"], "participant": w["owner"]})
 
     # -- check_rendering -----------------------------------------------------------------------------
     good = BLOCK
@@ -572,4 +795,9 @@ if __name__ == "__main__":
     else:
         {"change": change, "wire": wire, "declare": declare, "grow": grow,
          "grow-unrelated": grow_unrelated,
+         "foundation": foundation,
+         "prepared": prepared,
+         "compact-brief": compact_brief,
+         "brief-work": brief_work,
+         "brief-open-run": brief_open_run,
          "sample": sample, "search-cost": search_cost}[what](*rest)

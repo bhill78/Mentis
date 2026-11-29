@@ -287,10 +287,20 @@ pub(super) async fn answer(
         } else if allowed.contains(&op.as_str()) && object_worker_reads::MOVED.contains(&op.as_str()) {
             let record = shared.context.record.clone();
             let window = shared.context.window.clone();
+            let conversation_work = shared.context.conversation_work.clone();
+            let identity = object_worker_reads::ReadIdentity {
+                participant: granted
+                    .grant()
+                    .identity
+                    .as_ref()
+                    .and_then(|identity| identity.participant.clone()),
+            };
             let patience = shared.flights.lanes().read_patience(super::lanes::Lane::Agent);
             let read = tokio::task::spawn_blocking(move || {
                 crate::pressure::within(patience, || {
-                    object_worker_reads::read(&op, &args, &*record, &window)
+                    object_worker_reads::read_kept(
+                        &op, &args, &*record, &window, &identity, &conversation_work,
+                    )
                 })
             })
             .await;
