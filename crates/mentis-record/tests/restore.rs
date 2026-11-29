@@ -6,7 +6,7 @@ use std::process::Command;
 use mentis_record::write::{ActRecord, Writer, WriterConfig};
 use mentis_record::{
     BackupKind, Brain, BrainOpener, ChainVerifier, Chains, Flow, ReadClass, RecordReader,
-    create_backup, plan_restore, restore_backup, resume_restore,
+    create_backup, discard_quarantine, plan_restore, restore_backup, resume_restore,
 };
 
 use support::scratch_dir;
@@ -43,6 +43,37 @@ fn a_portable_backup_restores_to_a_new_location_and_keeps_its_quarantine() {
     let reader = Brain::open(&target).unwrap();
     assert_eq!(reader.corpus_id(), plan.corpus_id);
     assert!(Chains.verify_report(&reader).unwrap().intact());
+}
+
+#[test]
+fn only_a_finished_explicitly_confirmed_quarantine_can_be_discarded() {
+    let source = scratch_dir("restore-discard-source");
+    Brain::create(&source).unwrap();
+    let backup = beside(&source, "discard-backup");
+    create_backup(&source, &backup, BackupKind::Portable).unwrap();
+    let target = beside(&source, "discard-target");
+    let plan = plan_restore(&target, &backup).unwrap();
+    let done = restore_backup(&target, &backup, &plan.digest).unwrap();
+
+    assert!(discard_quarantine(&target, &done.restore_id, "wrong").is_err());
+    assert!(done.quarantine.is_dir());
+    assert!(discard_quarantine(&target, "../escape", "../escape").is_err());
+    assert!(done.quarantine.is_dir());
+
+    let intent_path = done.quarantine.join("RESTORE.json");
+    let mut intent: serde_json::Value =
+        serde_json::from_slice(&fs::read(&intent_path).unwrap()).unwrap();
+    intent.as_object_mut().unwrap().remove("complete");
+    fs::write(&intent_path, serde_json::to_vec_pretty(&intent).unwrap()).unwrap();
+    assert!(discard_quarantine(&target, &done.restore_id, &done.restore_id).is_err());
+    assert!(done.quarantine.is_dir());
+
+    intent["complete"] = serde_json::Value::Bool(true);
+    fs::write(&intent_path, serde_json::to_vec_pretty(&intent).unwrap()).unwrap();
+    let discarded = discard_quarantine(&target, &done.restore_id, &done.restore_id).unwrap();
+    assert_eq!(discarded.quarantine, done.quarantine);
+    assert!(!done.quarantine.exists());
+    assert!(target.join("corpus.db").is_file());
 }
 
 #[test]

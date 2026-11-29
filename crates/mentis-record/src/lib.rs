@@ -31,7 +31,8 @@ pub use deletions::{LEDGER_SUFFIX, Signature, erase_set_dir, ledger_path};
 pub use new_brain::{CreateRefused, CreatedBrain};
 pub use open::{Brain, LEDGER, LEDGER_WATCH, READER_CAPS, READER_VERSION, Reader};
 pub use restore::{
-    RestoreDone, RestorePlan, RestoreRefused, plan_restore, restore_backup, resume_restore,
+    QuarantineDiscarded, RestoreDone, RestorePlan, RestoreRefused, discard_quarantine,
+    plan_restore, restore_backup, resume_restore,
 };
 
 use std::fmt;

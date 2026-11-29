@@ -40,9 +40,16 @@ pub struct RestoreDone {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct QuarantineDiscarded {
+    pub restore_id: String,
+    pub quarantine: PathBuf,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum RestoreRefused {
     Confirmation { expected: String },
+    DiscardConfirmation { expected: String },
     Busy { detail: String },
     Invalid { detail: String },
     Failed { detail: String },
@@ -53,6 +60,9 @@ impl fmt::Display for RestoreRefused {
         match self {
             RestoreRefused::Confirmation { expected } => {
                 write!(f, "restore needs --confirm {expected}; nothing was changed")
+            }
+            RestoreRefused::DiscardConfirmation { expected } => {
+                write!(f, "discarding quarantine needs --confirm {expected}")
             }
             RestoreRefused::Busy { detail }
             | RestoreRefused::Invalid { detail }
@@ -280,6 +290,73 @@ pub fn resume_restore(
         backup,
         quarantine,
         operational: operation,
+    })
+}
+
+/// Remove a completed or reversed restore quarantine after an explicit, exact confirmation.
+/// An unfinished restore and its recovery material are never removed.
+pub fn discard_quarantine(
+    root: &Path,
+    restore_id: &str,
+    confirm: &str,
+) -> Result<QuarantineDiscarded, RestoreRefused> {
+    validate_restore_id(restore_id)?;
+    if confirm != restore_id {
+        return Err(RestoreRefused::DiscardConfirmation {
+            expected: restore_id.to_owned(),
+        });
+    }
+    let quarantine = quarantine_path(root, restore_id, false)?;
+    let intent = read_json(&quarantine.join(INTENT))?;
+    let brain = absolute_words(root);
+    if intent.get("id").and_then(Json::as_str) != Some(restore_id)
+        || intent.get("brain").and_then(Json::as_str) != Some(brain.as_str())
+    {
+        return Err(RestoreRefused::Invalid {
+            detail: format!("no restore {restore_id} for {}", root.display()),
+        });
+    }
+    if intent.get("complete").and_then(Json::as_bool) != Some(true)
+        && intent.get("reversed").and_then(Json::as_bool) != Some(true)
+    {
+        return Err(RestoreRefused::Busy {
+            detail: format!(
+                "restore {restore_id} is unfinished; resume or reverse it before discarding its quarantine"
+            ),
+        });
+    }
+    if root.join(RESTORING).exists() {
+        return Err(RestoreRefused::Busy {
+            detail: format!(
+                "the Brain at {} is in the middle of an interrupted restore",
+                root.display()
+            ),
+        });
+    }
+    let lock = OpenLock::exclusive(root).map_err(|why| match why {
+        NotTaken::Exclusive => RestoreRefused::Busy {
+            detail: format!(
+                "the Brain at {} is open or under maintenance",
+                root.display()
+            ),
+        },
+        NotTaken::Failed(error) => failed(error),
+    })?;
+    let locked_intent = read_json(&quarantine.join(INTENT))?;
+    if locked_intent.get("complete").and_then(Json::as_bool) != Some(true)
+        && locked_intent.get("reversed").and_then(Json::as_bool) != Some(true)
+    {
+        return Err(RestoreRefused::Busy {
+            detail: format!(
+                "restore {restore_id} is unfinished; resume or reverse it before discarding its quarantine"
+            ),
+        });
+    }
+    fs::remove_dir_all(&quarantine).map_err(failed)?;
+    drop(lock);
+    Ok(QuarantineDiscarded {
+        restore_id: restore_id.to_owned(),
+        quarantine,
     })
 }
 
@@ -658,6 +735,7 @@ fn fingerprint_tree(
 }
 
 fn quarantine_path(root: &Path, id: &str, partial: bool) -> Result<PathBuf, RestoreRefused> {
+    validate_restore_id(id)?;
     let name = root
         .file_name()
         .ok_or_else(|| failed("the Brain has no directory name"))?
@@ -666,6 +744,21 @@ fn quarantine_path(root: &Path, id: &str, partial: bool) -> Result<PathBuf, Rest
         "{name}.quarantine-{id}{}",
         if partial { ".partial" } else { "" }
     )))
+}
+
+fn validate_restore_id(id: &str) -> Result<(), RestoreRefused> {
+    if id.strip_prefix("rst-").is_some_and(|tail| {
+        tail.len() == 12
+            && tail
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    }) {
+        Ok(())
+    } else {
+        Err(RestoreRefused::Invalid {
+            detail: format!("invalid restore id {id:?}"),
+        })
+    }
 }
 
 fn write_json(path: &Path, value: &Json) -> Result<(), RestoreRefused> {
