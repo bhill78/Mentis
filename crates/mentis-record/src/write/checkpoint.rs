@@ -200,7 +200,15 @@ impl Worker {
             // the oldest frame it could not copy: when was it written?
             if let Some((at, _)) = self.seen.iter().find(|(_, frames)| *frames > done) {
                 let ms = at.elapsed().as_millis() as u64;
-                self.counts.pinned_ms_max.fetch_max(ms, Ordering::Relaxed);
+                let before = self.counts.pinned_ms_max.fetch_max(ms, Ordering::Relaxed);
+                // said once per doubling past a second, so a log shows the longest hold
+                if ms >= 1000 && ms >= before.max(500) * 2 {
+                    eprintln!(
+                        "mentis-writer: a reader's snapshot has held the write-ahead log back {ms} ms \
+                         ({} MB of log)",
+                        std::fs::metadata(&self.wal_path).map_or(0, |m| m.len()) / 1_000_000
+                    );
+                }
             }
         } else {
             self.seen.retain(|(_, frames)| *frames > done);

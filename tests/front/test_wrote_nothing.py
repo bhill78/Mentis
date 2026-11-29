@@ -302,12 +302,16 @@ def door_violations(sources: dict[str, str], manifests: dict[str, str]) -> list[
     # Two connections are opened, in the crate that may: the readers' with the contract's flags,
     # and the one writer's with its own.
     # The writer's two: its write connection, and its checkpoint connection (`query_only`).
-    if [name for name, _ in sqlite_doors] != ["mentis-record/src/open.rs", WRITER, WRITER]:
+    # and the copy's own, a new file the stepped backup writes (`write/backup.rs`)
+    if [name for name, _ in sqlite_doors] != ["mentis-record/src/open.rs",
+                                              "mentis-record/src/write/backup.rs", WRITER, WRITER]:
         wrong.append(f"not the reader's and the writer's ways to open a connection: {sqlite_doors}")
     else:
         if not re.search(r"open_with_flags\s*\(\s*[^,]+,\s*OPEN_FLAGS\s*,?\s*\)", sqlite_doors[0][1]):
             wrong.append(f"a connection opened other than with OPEN_FLAGS: {sqlite_doors[0][1]}")
-        for door in sqlite_doors[1:]:
+        if not re.search(r"open_with_flags\s*\(\s*path\s*,\s*BACKUP_FLAGS\s*\)", sqlite_doors[1][1]):
+            wrong.append(f"the backup's copy opened other than with BACKUP_FLAGS: {sqlite_doors[1][1]}")
+        for door in sqlite_doors[2:]:
             if not re.search(r"open_with_flags\s*\(\s*[^,]+,\s*WRITE_FLAGS\s*,?\s*\)", door[1]):
                 wrong.append(f"the writer opened other than with WRITE_FLAGS: {door[1]}")
         writing = re.search(r"const WRITE_FLAGS[^;]*;", _strip(sources[WRITER])[1])

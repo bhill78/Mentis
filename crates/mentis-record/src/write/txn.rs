@@ -199,6 +199,8 @@ pub(crate) struct State {
     gated: bool,
     /// How long the current job waited for the writer lock and `BEGIN IMMEDIATE`.
     waited: Duration,
+    /// A backup in progress (`write/backup.rs`), and where it goes.
+    backup: Option<(super::backup::Run, PathBuf)>,
     /// When checkpoints run (`write/checkpoint.rs`).
     checkpoints: super::checkpoint::Checkpointer,
     checkpoint_bounds: super::checkpoint::Bounds,
@@ -220,6 +222,7 @@ impl State {
         checkpoint_counts: std::sync::Arc<super::checkpoint::CheckpointCounts>,
     ) -> State {
         State {
+            backup: None,
             checkpoint_bounds,
             checkpoint_counts,
             checkpoints,
@@ -330,6 +333,44 @@ impl State {
         self.lock.release();
     }
 
+    pub(crate) fn backup_begin(&mut self, path: PathBuf) -> Result<(), WriteError> {
+        if self.backup.is_some() {
+            return Err(WriteError::Refused {
+                detail: "a backup is already in progress".into(),
+            });
+        }
+        let run = super::backup::Run::begin(self.conn(), &self.root.join(crate::CORPUS_DB), &path)?;
+        self.backup = Some((run, path));
+        Ok(())
+    }
+
+    pub(crate) fn backup_step(
+        &mut self,
+        pages: i32,
+    ) -> Result<Option<super::backup::BackupDone>, WriteError> {
+        let Some((run, _)) = self.backup.as_mut() else {
+            return Err(WriteError::Refused {
+                detail: "no backup is in progress".into(),
+            });
+        };
+        match run.step(pages) {
+            Ok(None) => Ok(None),
+            Ok(Some(total)) => {
+                let (run, path) = self.backup.take().expect("in progress");
+                Ok(Some(super::backup::BackupDone {
+                    path,
+                    pages: total,
+                    steps: run.steps,
+                    millis: run.began.elapsed().as_millis() as u64,
+                }))
+            }
+            Err(e) => {
+                self.backup = None;
+                Err(e)
+            }
+        }
+    }
+
     pub(crate) fn after_job(&mut self) {
         if let Some(conn) = self.conn.as_ref()
             && conn.is_autocommit()
@@ -340,6 +381,7 @@ impl State {
     }
 
     pub(crate) fn close(&mut self) {
+        self.backup = None;
         if let Some(conn) = self.conn.take() {
             self.checkpoints.last(&conn);
             let _ = conn.close();

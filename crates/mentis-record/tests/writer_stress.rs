@@ -897,3 +897,85 @@ fn the_inline_policy_still_writes_correctly() {
     task.join();
     assert_record(&copy.root, &[]);
 }
+
+/// (Step 3) A backup while writers write. In one step from a connection of its own (what
+/// `Store.snapshot` did) it holds one snapshot for the whole copy, and the checkpointer measures
+/// the log held back that long. In steps from the writer's connection (`Writer::backup_to`) no
+/// snapshot outlives a step, and the copy, with the commits made meanwhile, verifies.
+#[test]
+fn a_stepped_backup_from_the_writer_does_not_pin_the_log() {
+    let copy = copy("ckpt-backup");
+    let (writer, task) = Writer::open(&copy.root, WriterConfig::default()).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let writers: Vec<_> = (0..4u32)
+        .map(|t| {
+            let (writer, stop) = (writer.clone(), Arc::clone(&stop));
+            std::thread::spawn(move || {
+                let mut k = 0u32;
+                while !stop.load(Ordering::Relaxed) {
+                    writer
+                        .run(move |tx| write_group(tx, 0x60 + t, k, 3))
+                        .unwrap();
+                    k += 1;
+                }
+            })
+        })
+        .collect();
+    std::thread::sleep(Duration::from_millis(500));
+    // before: one step, from a reader's own connection
+    let one_dir = copy.dir.join("one-step");
+    std::fs::create_dir_all(&one_dir).unwrap();
+    let pinned_before = writer.stats().pinned_ms_max;
+    let began = Instant::now();
+    {
+        let src = rusqlite::Connection::open_with_flags(
+            copy.root.join("corpus.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let dst = rusqlite::Connection::open(one_dir.join("corpus.db")).unwrap();
+        // SAFETY: both handles are open for the call; finish frees the backup.
+        unsafe {
+            use rusqlite::ffi;
+            let main = c"main".as_ptr();
+            let b = ffi::sqlite3_backup_init(dst.handle(), main, src.handle(), main);
+            assert!(!b.is_null());
+            // a slow copy, as a large Brain's is: the snapshot is held across all of it
+            while ffi::sqlite3_backup_step(b, 64) == ffi::SQLITE_OK {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            ffi::sqlite3_backup_finish(b);
+        }
+    }
+    let one_ms = began.elapsed().as_millis();
+    std::thread::sleep(Duration::from_millis(300));
+    let pinned_one = writer.stats().pinned_ms_max;
+    // after: in steps, from the writer's own connection
+    let stepped_dir = copy.dir.join("stepped");
+    std::fs::create_dir_all(&stepped_dir).unwrap();
+    let pinned_mark = writer.stats().pinned_ms_max;
+    let done = writer.backup_to(&stepped_dir.join("corpus.db")).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let pinned_after = writer.stats().pinned_ms_max;
+    stop.store(true, Ordering::Relaxed);
+    for w in writers {
+        w.join().unwrap();
+    }
+    drop(writer);
+    task.join();
+    eprintln!(
+        "backup: one step from its own connection took {one_ms} ms and the log was held back up \
+         to {pinned_one} ms (from {pinned_before}); in {} steps from the writer it took {} ms, \
+         with the most held back staying {pinned_after} ms (from {pinned_mark})",
+        done.steps, done.millis
+    );
+    assert!(done.steps > 1);
+    assert_eq!(
+        pinned_after, pinned_mark,
+        "the stepped backup held the log back"
+    );
+    let (rust, python, said) = verify_both(&stepped_dir);
+    assert!(rust && python, "the stepped copy does not verify: {said}");
+    assert!(integrity_ok(&stepped_dir));
+    assert_record(&copy.root, &[]);
+}

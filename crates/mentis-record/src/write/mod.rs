@@ -18,6 +18,7 @@
 //!
 //! **No HTTP route uses this yet.** It is the API the later families call.
 
+mod backup;
 mod checkpoint;
 mod guard;
 mod refs;
@@ -38,6 +39,7 @@ use crate::lock::{NotTaken, OpenLock, WriterLockFile};
 use crate::pyjson::Py;
 use crate::{CORPUS_DB, OPEN_LOCK, OpenRefused, RESTORING};
 
+pub use backup::BackupDone;
 pub use checkpoint::{Bounds as CheckpointBounds, Policy as CheckpointPolicy};
 pub use txn::Txn;
 
@@ -571,6 +573,34 @@ impl Writer {
             Err(TrySendError::Disconnected(_)) => {
                 self.counts.submitted.fetch_sub(1, Ordering::Relaxed);
                 Err(WriteError::Closed)
+            }
+        }
+    }
+
+    /// Something the writer task does between jobs, outside any transaction (a backup's step).
+    /// Waits for room in the queue rather than refusing.
+    fn between<T, F>(&self, f: F) -> Result<T, WriteError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut txn::State) -> Result<T, WriteError> + Send + 'static,
+    {
+        let (answer, got) = mpsc::sync_channel(1);
+        let job: Job = Box::new(move |state: &mut txn::State| {
+            let _ = answer.send(f(state));
+        });
+        self.jobs.send(job).map_err(|_| WriteError::Closed)?;
+        got.recv().unwrap_or(Err(WriteError::Closed))
+    }
+
+    /// A consistent copy of the Brain's database at `path` (a new file), by SQLite's online backup
+    /// in steps from the writer's own connection, between jobs (`write/backup.rs`): no snapshot
+    /// is held across the copy, and the commits made meanwhile are in it.
+    pub fn backup_to(&self, path: &Path) -> Result<BackupDone, WriteError> {
+        let dest = path.to_path_buf();
+        self.between(move |state| state.backup_begin(dest))?;
+        loop {
+            if let Some(done) = self.between(|state| state.backup_step(backup::STEP_PAGES))? {
+                return Ok(done);
             }
         }
     }
