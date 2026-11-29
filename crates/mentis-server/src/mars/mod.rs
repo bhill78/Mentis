@@ -40,6 +40,7 @@ pub mod failure;
 pub mod holds;
 pub mod links;
 pub mod node;
+pub mod permissions;
 pub mod policy;
 pub mod reply;
 pub mod recovery;
