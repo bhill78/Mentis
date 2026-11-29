@@ -41,6 +41,9 @@
     {"id": "api", "method": "GET", "path": "/api/*", "owner": "python"},
     {"id": "fluid-api", "method": "GET", "path": "/fluid/api/*", "owner": "python"},
     {"id": "owner-login", "method": "GET", "path": "/owner/login", "owner": "python"},
+    {"id": "owner-setup", "method": "GET", "path": "/owner/setup", "owner": "python"},
+    {"id": "owner-oidc-start", "method": "GET", "path": "/owner/oidc/start", "owner": "python"},
+    {"id": "owner-oidc-callback", "method": "GET", "path": "/owner/oidc/callback", "owner": "python"},
     {"id": "static", "method": "GET", "path": "*", "owner": "rust"}
   ]
 }
