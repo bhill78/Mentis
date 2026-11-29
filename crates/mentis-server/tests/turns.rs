@@ -365,6 +365,17 @@ fn steps(ids: &Value) -> Vec<Value> {
         json!({"verdict": "incomplete", "summary": "unknown capability",
                "lacks": ["teleport"], "op_key": "v6"}),
     );
+    let review = grant(
+        &s("reviewer"),
+        "E-review",
+        Some(&s("review_request")),
+        &c1,
+    );
+    step(
+        &review,
+        op,
+        json!({"verdict": "pass", "summary": "independent checks pass", "op_key": "v7"}),
+    );
 
     // `contribute` by a hand-started session: its host and authorization on every act, the key's
     // included; joined to Contributions the first time; refusals in Python's words.

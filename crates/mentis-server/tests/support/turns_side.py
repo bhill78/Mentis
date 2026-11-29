@@ -167,6 +167,47 @@ def seed(root, disputed=False):
     workflow = corpus.create_and_establish(
         kind="workflow", body={"name": "Review", "about": "", "text": "Review it."}, attributed_to=owner)
 
+    # A met claim held only for independent review.  `record_verdict pass` on `review_request`
+    # must append the verdict and reconcile `reviewed_work` in the same keyed transaction.
+    from mentis.operational import completion
+    reviewer = cv.create_participant("@Reviewer", about="an independent reviewer")
+    cv.join(reviewer, c1, attributed_to=owner)
+    review_persona = cv.define_persona("Independent Reviewer", "Review the change.")
+    review_workflow = corpus.create_and_establish(
+        kind="workflow",
+        body={"name": "Reviewed change", "about": "x", "text": "build, review",
+              "activities": [
+                  {"key": "implement", "what": "make the change",
+                   "who": {"role": "a worker"}, "done_when": "committed"},
+                  {"key": "review", "what": "review the change",
+                   "who": {"persona": review_persona}, "done_when": "passed"}],
+              "decisions": [], "done_when": "reviewed", "requires": []},
+        attributed_to=owner)
+    reviewed_turn = cv.say(c1, owner, [text("@Coach build the reviewed change")])
+    reviewed_work = cv.expect(reviewed_turn, of=coach, kind="result", by=owner,
+                              detail={"governed": [review_workflow]})
+    reviewed_start = cv.record_act(actor=coach, act="execution-started", conversation=c1,
+                                   execution="E-reviewed", runtime="claude",
+                                   caused_by=reviewed_work)
+    cv.record_act(actor=coach, act="result-returned", conversation=c1,
+                  execution="E-reviewed", runtime="claude", caused_by=reviewed_start,
+                  detail={"terminal": "reported_done"})
+    reviewed_claim = completion.claim(
+        cv, reviewed_work,
+        {"result": "met", "summary": "implemented and tested", "evidence": ["commit abc"]},
+        actor=coach, execution="E-reviewed", runtime="claude", via="reply",
+        conversation=c1)
+    assert completion.reconcile(cv, reviewed_work, reviewed_claim)["recorded"] == "pending"
+    review_turn = cv.say(c1, coach, [text("Review the change")], addressed_to=[reviewer])
+    review_request = cv.expect(
+        review_turn, of=reviewer, kind="result", by=coach, caused_by=reviewed_work,
+        detail={"returns_to": None, "repository": {"review_of": reviewed_work}})
+    cv.record_act(actor=coach, act="work-delegated", conversation=c1, turn=review_turn,
+                  caused_by=reviewed_work, about=[review_request],
+                  detail={"participant": reviewer})
+    cv.record_act(actor=reviewer, act="execution-started", conversation=c1, turn=review_turn,
+                  execution="E-review", runtime="claude", caused_by=review_request)
+
     # Discovered work for `take_up`: findings under the session's requests and others', what the
     # owner said of them (dismissed, selected, offered and awaiting, kept deferred), one carried
     # already, one governed by the Workflow, and the owner's grant of a request to the session.
@@ -287,7 +328,9 @@ def seed(root, disputed=False):
         "t_parked": t_parked, "t_elsewhere": t_elsewhere, "t_governed": t_governed,
         "t_deeper": t_deeper, "block_post": block_post, "cutover": cutover, "each": each,
         "s_close": s_close, "s_child": s_child, "s_corrected": s_corrected,
-        "s_changed": s_changed, "s_after": s_after, "s_named": s_named, "doubt": doubt},
+        "s_changed": s_changed, "s_after": s_after, "s_named": s_named, "doubt": doubt,
+        "reviewer": reviewer, "reviewed_work": reviewed_work,
+        "review_request": review_request, "reviewed_claim": reviewed_claim},
         default=str))
 
 
