@@ -45,7 +45,15 @@ FILE_DOORS = {
     "mentis-server/src/route_table.rs": (2, "`--route-table`'s file"),
     "mentis-server/src/front/mod.rs": (1, "the digest of `--route-table`'s file"),
     "mentis-server/src/handlers/magnet.rs": (1, "`presentation/magnets/<id>.json` under the Brain, `<id>` checked against `mag-[A-Za-z0-9_-]`, read-only"),
+    "mentis-server/src/handlers/magnet_collection.rs": (
+        2, "`presentation/magnets/<id>.json` under the Brain, with the Magnet id checked, and the "
+           "immutable held artifact under `artifacts/sha256/<prefix>/<digest>`, with its sha256 "
+           "reference, size and bytes checked; both read-only"),
     "mentis-server/src/handlers/static_files.rs": (1, "under `--dist`, from the route's own check"),
+    "mentis-server/src/front/activate.rs": (
+        5, "the checked Magnet definition under `presentation/magnets/<id>.json`: one read for "
+           "native preflight, then a read and atomic create-new temporary/write-through rename "
+           "to add its recorded Conversation, with temporary cleanup on failure"),
     "mentis-server/src/bin/mentis-launch.rs": (
         19, "`launch.json`, its temporary, `launch.starting.json` and the logs, all in `--run-dir`; "
             "`/dev/urandom` and `/proc/<pid>/stat`; the `extern` block of Win32 process calls; and "
