@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use mentis_record::pyjson::Py;
 use mentis_record::write::ActRecord;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::grants::{Grant, Identity};
@@ -225,6 +226,53 @@ impl Prepared {
         &self.inner.key
     }
 
+    /// The one Rust MCP bridge this run gives MARS. The opaque token appears only in the child
+    /// process argument; the execution key carries only its digest, as Python's `run_identity`.
+    pub fn mcp_server(
+        &self,
+        bridge: &str,
+        record: &str,
+        via: &str,
+        project: Option<&str>,
+    ) -> Result<Value, String> {
+        if bridge.is_empty() || record.is_empty() || via.is_empty() {
+            return Err("a native MCP bridge needs its executable, record and server".into());
+        }
+        let entry = self
+            .inner
+            .table
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .by_key
+            .get(&self.inner.key)
+            .cloned()
+            .ok_or("the prepared native grant was retired")?;
+        let mut args = vec![
+            "--record".to_owned(),
+            record.to_owned(),
+            "--via".to_owned(),
+            via.to_owned(),
+            "--capability".to_owned(),
+            self.inner.token.clone(),
+        ];
+        let permits = mentis_ops::rules::permitted::permitted(
+            Some(&entry.grant.scope),
+            entry.grant.operations.as_deref(),
+        );
+        if !permits.is_empty() {
+            args.extend(["--permits".into(), permits.join(",")]);
+        }
+        if let Some(project) = project.filter(|project| !project.is_empty()) {
+            args.extend(["--project".into(), project.into()]);
+        }
+        args.extend([
+            "--execution".into(),
+            format!("{}:{}", self.inner.execution, &self.inner.key[..16]),
+        ]);
+        Ok(json!({"name": "mentis", "command": bridge, "args": args, "env": []}))
+    }
+
     /// Make this exact prepared grant current. A second activation is refused.
     pub fn activate(&self) -> Result<(), String> {
         let entry = self
@@ -426,6 +474,33 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn prepared_grant_is_the_native_bridge_capability_and_only_its_digest_is_identity() {
+        let table = NativeGrants::default();
+        let prepared = table.prepare(grant("execution-a")).unwrap();
+        let server = prepared
+            .mcp_server(
+                "/release/bin/mentis-mcp",
+                "C:/Brain",
+                "http://127.0.0.1:8760",
+                Some("C:/Work"),
+            )
+            .unwrap();
+        let args = server.get("args").and_then(Value::as_array).unwrap();
+        assert_eq!(server.get("name").and_then(Value::as_str), Some("mentis"));
+        assert_eq!(args[5].as_str(), Some(prepared.token()));
+        assert!(
+            args[7]
+                .as_str()
+                .unwrap()
+                .split(',')
+                .any(|op| op == "orient")
+        );
+        let identity = format!("execution-a:{}", &prepared.key()[..16]);
+        assert_eq!(args[11].as_str(), Some(identity.as_str()));
+        assert!(!server.to_string().contains(&prepared.key()[16..]));
     }
 
     #[test]
