@@ -39,6 +39,7 @@ pub mod evidence;
 pub mod failure;
 pub mod holds;
 pub mod links;
+pub mod managed;
 pub mod node;
 pub mod permissions;
 pub mod policy;
@@ -174,7 +175,7 @@ pub struct TimedUpdate {
     pub message: Value,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DeliveryState {
     Prepared,
@@ -190,6 +191,11 @@ pub struct DeliveryEvidence {
     pub state: DeliveryState,
     pub reservation: Option<Value>,
     pub detail: Option<String>,
+    /// The matching prompt emitted an update or returned its own result. A session opening is
+    /// never acknowledgement of prompt bytes.
+    pub acknowledged: bool,
+    pub sent_at: Option<f64>,
+    pub acknowledged_at: Option<f64>,
 }
 
 /// Evidence retained whether opening, delivery, execution, or cleanup succeeds or fails.
@@ -329,6 +335,9 @@ impl NativeSession {
             state: DeliveryState::Refused,
             reservation,
             detail: Some(reason.into()),
+            acknowledged: false,
+            sent_at: None,
+            acknowledged_at: None,
         };
         self.cleanup().await;
         self.outcome.channel_truncated = self.client.dropped.load(Ordering::Relaxed);
@@ -396,6 +405,7 @@ impl NativeSession {
             unreachable!("built as an object")
         };
         self.outcome.delivery.state = DeliveryState::Sent;
+        self.outcome.delivery.sent_at = Some(now());
         self.link.take(self.client.id, prompt);
         observe_delivery(&mut spec.on_delivery, &self.outcome.delivery);
         NativeTurn {
@@ -546,6 +556,10 @@ impl NativeTurn {
                 }
                 self.session.outcome.error = Some(error);
             }
+        }
+        self.session.outcome.delivery.acknowledged = self.session.outcome.acknowledged;
+        if self.session.outcome.delivery.acknowledged {
+            self.session.outcome.delivery.acknowledged_at = Some(now());
         }
         observe_delivery(&mut self.spec.on_delivery, &self.session.outcome.delivery);
         self.session.cleanup().await;
@@ -1108,6 +1122,9 @@ impl Mars {
                 state: DeliveryState::Failed,
                 reservation: None,
                 detail: None,
+                acknowledged: false,
+                sent_at: None,
+                acknowledged_at: None,
             },
             error: None,
             cleanup_error: None,

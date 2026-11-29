@@ -1,0 +1,393 @@
+//! Managed-context admission is one native writer transaction, with delivery evidence bound to it.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use mentis_ops::overlay::ActiveExecution;
+use mentis_record::pyjson::{self, Py};
+use mentis_record::write::{ActRecord, Writer, WriterConfig};
+use mentis_record::{Flow, Param};
+use mentis_server::mars::authority;
+use mentis_server::mars::durable::DurableStart;
+use mentis_server::mars::managed;
+use mentis_server::mars::policy::NativeStartPolicy;
+use mentis_server::mars::runs::Runs;
+use mentis_server::mars::start::{self, StartContext, StartDecision, StartIdentity};
+use mentis_server::mars::{
+    DeliveryEvidence, DeliveryState, PermissionDecision, Placement, PromptSpec,
+};
+use serde_json::{Value, json};
+
+static NEXT_BRAIN: AtomicUsize = AtomicUsize::new(0);
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
+}
+
+fn python() -> Command {
+    let executable =
+        std::env::var_os("MENTIS_PARITY_PYTHON").expect("MENTIS_PARITY_PYTHON names the oracle");
+    let mut command = Command::new(executable);
+    command
+        .current_dir(repo_root())
+        .env("PYTHONPATH", repo_root())
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .env("PYTHONIOENCODING", "utf-8");
+    command
+}
+
+fn seeded(mode: Option<&str>) -> (PathBuf, Value) {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "native-managed-{}-{}",
+        std::process::id(),
+        NEXT_BRAIN.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let script = repo_root().join("crates/mentis-server/tests/support/native_managed_side.py");
+    let mut command = python();
+    command.arg(script).arg(&root);
+    if let Some(mode) = mode {
+        command.arg(mode);
+    }
+    let made = command.output().unwrap();
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    (root, serde_json::from_slice(&made.stdout).unwrap())
+}
+
+fn text(value: &Value, name: &str) -> String {
+    value[name].as_str().unwrap().to_owned()
+}
+
+fn py(value: &Value) -> Py {
+    pyjson::loads(&serde_json::to_string(value).unwrap()).unwrap()
+}
+
+fn start(writer: &Writer, root: &Path, seeded: &Value, run: &str, execution: &str) -> ActRecord {
+    start::record(
+        StartIdentity {
+            id: run.into(),
+            at: 1_796_100_100.0,
+            participant: text(seeded, "agent"),
+            conversation: text(seeded, "conversation"),
+            turn: text(seeded, "turn"),
+            request: text(seeded, "request"),
+            execution: execution.into(),
+            runtime: "codex".into(),
+            because: "the managed request was dispatched here".into(),
+        },
+        StartDecision {
+            authority: authority::read(writer, root, &text(seeded, "request")).unwrap(),
+            reused: false,
+            continuity: Vec::new(),
+            requested_runtime: Some("codex".into()),
+            requested_model: None,
+            selected_model: None,
+            requested_effort: None,
+            selected_effort: None,
+            effective_model: None,
+            provider: None,
+            runtime_chosen_by_caller: true,
+            runtime_source: Some("managed route".into()),
+            runtime_binding: None,
+            model_chosen_by_caller: false,
+            selection_inputs: Py::Dict(Vec::new()),
+            selection_because: "the routed request selected codex".into(),
+        },
+        StartContext::default(),
+    )
+    .unwrap()
+}
+
+fn grant(seeded: &Value, run: &str, execution: &str) -> Py {
+    py(&json!({
+        "scope": "magnet:ent-magnet-native",
+        "operations": null,
+        "instance": execution,
+        "participant": seeded["agent"],
+        "runtime": "codex",
+        "expectation": seeded["request"],
+        "conversation": seeded["conversation"],
+        "run": run
+    }))
+}
+
+fn count(writer: &Writer, act: &str, id: Option<&str>) -> i64 {
+    let act = act.to_owned();
+    let id = id.map(str::to_owned);
+    writer
+        .run(move |tx| {
+            let mut count = 0;
+            let (sql, params) = match id.as_deref() {
+                Some(id) => (
+                    "SELECT COUNT(*) FROM operational WHERE act = ?1 AND id = ?2",
+                    vec![Param::Text(&act), Param::Text(id)],
+                ),
+                None => (
+                    "SELECT COUNT(*) FROM operational WHERE act = ?1",
+                    vec![Param::Text(&act)],
+                ),
+            };
+            tx.query(sql, &params, &mut |row| {
+                count = row.value(0)?.integer().unwrap();
+                Ok(Flow::Stop)
+            })?;
+            Ok(count)
+        })
+        .unwrap()
+}
+
+fn reservation_plan(writer: &Writer) -> Vec<String> {
+    writer
+        .run(|tx| {
+            let sql: &'static str = Box::leak(
+                format!("EXPLAIN QUERY PLAN {}", managed::RESERVATION_READ).into_boxed_str(),
+            );
+            let mut plan = Vec::new();
+            tx.query(
+                sql,
+                &[Param::Null, Param::Null, Param::Null, Param::Null],
+                &mut |row| {
+                    plan.push(row.value(3)?.text().unwrap_or("").to_owned());
+                    Ok(Flow::Continue)
+                },
+            )?;
+            Ok(plan)
+        })
+        .unwrap()
+}
+
+fn prompt_spec(observer: managed::DeliveryObserver, reservation: Value) -> PromptSpec {
+    PromptSpec {
+        prompt: "do the managed work".into(),
+        reservation: Some(reservation),
+        turn_timeout: None,
+        permission: Box::new(|_| PermissionDecision {
+            result: Value::Null,
+            reason: "test".into(),
+        }),
+        on_update: Box::new(|_| {}),
+        gate: None,
+        on_delivery: observer,
+    }
+}
+
+#[test]
+fn accepted_snapshot_start_reservation_and_acknowledgement_are_one_boundary() {
+    let (root, seeded) = seeded(None);
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let runs = Arc::new(Runs::new());
+    let run = "opr-native-managed-start";
+    let execution = "exe-native-managed";
+    let record = start(&writer, &root, &seeded, run, execution);
+    let policy = NativeStartPolicy::from_start(&root, &record).unwrap();
+    let hooks = managed::prepare(
+        writer.clone(),
+        &root,
+        text(&seeded, "brain"),
+        &record,
+        py(&seeded["context"]),
+        grant(&seeded, run, execution),
+        py(&json!({"full": "f".repeat(64), "continuation": null})),
+        Some("opr-native-managed-reservation".into()),
+        policy,
+    )
+    .unwrap();
+    let reservation = hooks.reservation.clone();
+    let (mut prompt, receipt) = DurableStart {
+        writer: writer.clone(),
+        runs,
+        record,
+        active: ActiveExecution {
+            reference: execution.into(),
+            participant: text(&seeded, "agent"),
+            conversation: Some(text(&seeded, "conversation")),
+            runtime: Some("codex".into()),
+            persona: None,
+            for_expectation: Some(text(&seeded, "request")),
+        },
+        placement: Placement {
+            node: "local".into(),
+            runtime: "codex".into(),
+            generation: 1,
+        },
+        check: hooks.check,
+        after_start: Some(hooks.after_start),
+    }
+    .prepare(prompt_spec(hooks.on_delivery, reservation.clone()))
+    .unwrap();
+    prompt.gate.take().unwrap()().unwrap();
+    assert!(receipt.started().is_some());
+    assert_eq!(count(&writer, "execution-started", Some(run)), 1);
+    assert_eq!(
+        count(
+            &writer,
+            "magnet-context-execution",
+            Some("opr-native-managed-reservation")
+        ),
+        1
+    );
+
+    (prompt.on_delivery)(&DeliveryEvidence {
+        state: DeliveryState::Sent,
+        reservation: Some(reservation.clone()),
+        detail: None,
+        acknowledged: false,
+        sent_at: Some(1_796_100_101.0),
+        acknowledged_at: None,
+    });
+    (prompt.on_delivery)(&DeliveryEvidence {
+        state: DeliveryState::Supplied,
+        reservation: Some(reservation.clone()),
+        detail: Some("runtime result".into()),
+        acknowledged: false,
+        sent_at: Some(1_796_100_101.0),
+        acknowledged_at: None,
+    });
+    (prompt.on_delivery)(&DeliveryEvidence {
+        state: DeliveryState::Supplied,
+        reservation: Some(reservation),
+        detail: None,
+        acknowledged: true,
+        sent_at: Some(1_796_100_101.0),
+        acknowledged_at: Some(1_796_100_102.0),
+    });
+    assert_eq!(count(&writer, "magnet-context-execution", None), 4);
+    let plan_before = reservation_plan(&writer);
+    assert!(
+        plan_before
+            .iter()
+            .any(|line| line.contains("SEARCH operational") && line.contains("id=")),
+        "{plan_before:?}"
+    );
+
+    // Ten times more unrelated history cannot turn the exact reservation lookup into a history
+    // walk. Its plan stays the same point lookup on operational.id.
+    for n in 0..100 {
+        writer
+            .append_act(ActRecord {
+                id: format!("opr-native-managed-unrelated-{n:03}"),
+                at: 1_796_100_200.0 + f64::from(n),
+                actor: text(&seeded, "owner"),
+                act: "unrelated-test-history".into(),
+                detail: Some(Py::Dict(Vec::new())),
+                ..ActRecord::default()
+            })
+            .unwrap();
+    }
+    assert_eq!(reservation_plan(&writer), plan_before);
+
+    // A duplicate reservation makes the post-start append fail. The writer rolls the start back
+    // with it, so there can never be a committed run without its exact first-send reservation.
+    let second_run = "opr-native-managed-rolled-back";
+    let second_execution = "exe-native-managed-rolled-back";
+    let second = start(&writer, &root, &seeded, second_run, second_execution);
+    let policy = NativeStartPolicy::from_start(&root, &second).unwrap();
+    let hooks = managed::prepare(
+        writer.clone(),
+        &root,
+        text(&seeded, "brain"),
+        &second,
+        py(&seeded["context"]),
+        grant(&seeded, second_run, second_execution),
+        py(&json!({"full": "f".repeat(64), "continuation": null})),
+        Some("opr-native-managed-reservation".into()),
+        policy,
+    )
+    .unwrap();
+    let (mut second_prompt, _) = DurableStart {
+        writer: writer.clone(),
+        runs: Arc::new(Runs::new()),
+        record: second,
+        active: ActiveExecution {
+            reference: second_execution.into(),
+            participant: text(&seeded, "agent"),
+            conversation: Some(text(&seeded, "conversation")),
+            runtime: Some("codex".into()),
+            persona: None,
+            for_expectation: Some(text(&seeded, "request")),
+        },
+        placement: Placement {
+            node: "local".into(),
+            runtime: "codex".into(),
+            generation: 1,
+        },
+        check: hooks.check,
+        after_start: Some(hooks.after_start),
+    }
+    .prepare(prompt_spec(hooks.on_delivery, hooks.reservation))
+    .unwrap();
+    assert!(second_prompt.gate.take().unwrap()().is_err());
+    assert_eq!(count(&writer, "execution-started", Some(second_run)), 0);
+
+    drop(receipt);
+    drop(prompt);
+    drop(second_prompt);
+    drop(writer);
+    task.join();
+}
+
+#[test]
+fn an_edit_after_the_frozen_route_refuses_and_commits_neither_start_nor_reservation() {
+    let (root, seeded) = seeded(Some("edited"));
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let run = "opr-native-managed-edited";
+    let execution = "exe-native-managed-edited";
+    let record = start(&writer, &root, &seeded, run, execution);
+    let policy = NativeStartPolicy::from_start(&root, &record).unwrap();
+    let hooks = managed::prepare(
+        writer.clone(),
+        &root,
+        text(&seeded, "brain"),
+        &record,
+        py(&seeded["context"]),
+        grant(&seeded, run, execution),
+        py(&json!({"full": "f".repeat(64), "continuation": null})),
+        Some("opr-native-managed-edited-reservation".into()),
+        policy,
+    )
+    .unwrap();
+    let (mut prompt, receipt) = DurableStart {
+        writer: writer.clone(),
+        runs: Arc::new(Runs::new()),
+        record,
+        active: ActiveExecution {
+            reference: execution.into(),
+            participant: text(&seeded, "agent"),
+            conversation: Some(text(&seeded, "conversation")),
+            runtime: Some("codex".into()),
+            persona: None,
+            for_expectation: Some(text(&seeded, "request")),
+        },
+        placement: Placement {
+            node: "local".into(),
+            runtime: "codex".into(),
+            generation: 1,
+        },
+        check: hooks.check,
+        after_start: Some(hooks.after_start),
+    }
+    .prepare(prompt_spec(hooks.on_delivery, hooks.reservation))
+    .unwrap();
+    let error = prompt.gate.take().unwrap()().unwrap_err();
+    assert!(error.contains("edited or deleted"), "{error}");
+    assert!(receipt.started().is_none());
+    assert_eq!(count(&writer, "execution-started", Some(run)), 0);
+    assert_eq!(
+        count(
+            &writer,
+            "magnet-context-execution",
+            Some("opr-native-managed-edited-reservation")
+        ),
+        0
+    );
+    drop(receipt);
+    drop(prompt);
+    drop(writer);
+    task.join();
+}

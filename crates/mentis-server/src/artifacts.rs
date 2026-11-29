@@ -307,11 +307,11 @@ impl ReadScope for InTxn<'_, '_> {
 
 /// How a Turn now reads, as far as reach asks.
 #[derive(Clone, Debug)]
-struct Now {
-    body: Py,
-    deleted: bool,
+pub(crate) struct Now {
+    pub(crate) body: Py,
+    pub(crate) deleted: bool,
     /// `Some(edited_by)` when there is more than one version.
-    edited_by: Option<Option<String>>,
+    pub(crate) edited_by: Option<Option<String>>,
 }
 
 /// The record, read through the transaction, each question asked once per job.
@@ -550,7 +550,7 @@ impl<'t, 's> Rec<'t, 's> {
     }
 
     /// `versions.presented(corpus, read([id])[0])`, as far as reach reads it.
-    fn presented(&mut self, id: &str) -> R<Option<Now>> {
+    pub(crate) fn presented(&mut self, id: &str) -> R<Option<Now>> {
         if let Some(got) = self.now.get(id) {
             return Ok(got.clone());
         }
@@ -654,6 +654,19 @@ impl<'t, 's> Rec<'t, 's> {
         }
         self.held.insert(r.to_owned(), got.clone());
         Ok(got)
+    }
+
+    /// The managed-send boundary's exact attachment/reference check. Merely naming a held
+    /// admission is insufficient: the bytes must still exist and hash to the frozen digest.
+    pub(crate) fn held_exact(&mut self, r: &str, expected: Option<&str>) -> R<bool> {
+        let Possession::Held(body) = self.held(r)? else {
+            return Ok(false);
+        };
+        if expected.is_some_and(|digest| digest != body.digest) {
+            return Ok(false);
+        }
+        Ok(std::fs::read(self.blob_path(&body.digest))
+            .is_ok_and(|bytes| sha256_hex(&bytes) == body.digest))
     }
 
     /// Whether this admission is a Bulk Source acquisition, which forwards wherever it is asked.

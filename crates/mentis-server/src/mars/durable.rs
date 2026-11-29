@@ -77,6 +77,12 @@ const FAILED_FIELDS: [&str; 9] = [
 pub type StartCheck =
     Box<dyn for<'a> FnOnce(&mut Txn<'a>) -> Result<(), WriteError> + Send + 'static>;
 
+/// A write that belongs to the committed start transaction, after `execution-started` itself.
+/// Managed dispatch uses this for the exact first-send reservation: the reservation may name the
+/// run only after that run exists, while no edit, stop or grant change can commit between them.
+pub type StartCommit =
+    Box<dyn for<'a> FnOnce(&mut Txn<'a>) -> Result<(), WriteError> + Send + 'static>;
+
 #[derive(Clone, Debug)]
 struct GateState {
     start: Option<Appended>,
@@ -102,6 +108,7 @@ pub struct DurableStart {
     pub active: ActiveExecution,
     pub placement: Placement,
     pub check: StartCheck,
+    pub after_start: Option<StartCommit>,
 }
 
 /// What remains after the prompt owns the gate. It records the end and then advances live state.
@@ -157,12 +164,17 @@ impl DurableStart {
         let record = self.record;
         let active = self.active;
         let check = self.check;
+        let after_start = self.after_start;
         prompt.gate = Some(Box::new(move || {
             let start_record = record.clone();
             let committed = writer
                 .run(move |tx| {
                     check(tx)?;
-                    tx.append_act(&start_record)
+                    let appended = tx.append_act(&start_record)?;
+                    if let Some(after_start) = after_start {
+                        after_start(tx)?;
+                    }
+                    Ok(appended)
                 })
                 .map_err(|error| format!("execution-started was not committed: {error}"))?;
             let mut held = gate_state

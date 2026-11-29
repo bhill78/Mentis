@@ -40,6 +40,7 @@ pub struct NativeStartPolicy {
     conversation: String,
     turn: String,
     authority: Vec<String>,
+    managed: bool,
 }
 
 /// Record-authoritative closure policy for a held dispatch. It is intentionally narrower than a
@@ -89,7 +90,15 @@ impl NativeStartPolicy {
             conversation: conversation.into(),
             turn: turn.into(),
             authority: organising,
+            managed: false,
         })
+    }
+
+    /// Compose this ordinary policy with the managed-context verifier. Only that verifier may opt
+    /// in; a routed start using the policy alone continues to fail closed.
+    pub(crate) fn managed(mut self) -> Self {
+        self.managed = true;
+        self
     }
 
     pub fn check(self) -> StartCheck {
@@ -114,7 +123,7 @@ impl NativeStartPolicy {
 
         // `message_context.accepted` owns this family. Until its full frozen snapshot and audit
         // append are native, treating a routed request as ordinary would bypass its send fence.
-        if rec
+        if !self.managed && rec
             .on_turn(&self.turn)
             .map_err(policy_read)?
             .iter()
@@ -134,7 +143,7 @@ impl NativeStartPolicy {
                 Ok(Flow::Stop)
             },
         )?;
-        if magnet_owned {
+        if magnet_owned && !self.managed {
             return Err(refused(
                 "Magnet-owned work needs the native managed-context reservation port",
             ));

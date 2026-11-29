@@ -216,6 +216,7 @@ fn durable_gate_orders_transaction_transport_and_live_projection() {
             checked_in_gate.store(true, Ordering::SeqCst);
             Ok(())
         }),
+        after_start: None,
     };
     let (mut prompt, receipt) = durable.prepare(prompt_spec()).unwrap();
     assert!(runs.observed().1.get(run).is_none());
@@ -231,6 +232,9 @@ fn durable_gate_orders_transaction_transport_and_live_projection() {
         state: DeliveryState::Sent,
         reservation: None,
         detail: None,
+        acknowledged: false,
+        sent_at: Some(1_796_000_100.5),
+        acknowledged_at: None,
     });
     assert!(
         runs.observed()
@@ -295,6 +299,7 @@ fn durable_gate_orders_transaction_transport_and_live_projection() {
             generation: 1,
         },
         check: refused_policy.check(),
+        after_start: None,
     };
     let (mut prompt, refused_receipt) = refused.prepare(prompt_spec()).unwrap();
     assert!(
