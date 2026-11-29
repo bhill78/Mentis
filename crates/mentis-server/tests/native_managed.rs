@@ -262,6 +262,21 @@ fn native_continuation_names_the_one_unconsumed_resume_and_fences_it_at_start() 
     writer.append_act(prior).unwrap();
     writer
         .append_act(ActRecord {
+            id: "opr-native-prior-result".into(),
+            at: 1_796_100_150.0,
+            actor: text(&seeded, "agent"),
+            act: "result-returned".into(),
+            conversation: Some(text(&seeded, "conversation")),
+            turn: Some(text(&seeded, "turn")),
+            execution: Some("exe-native-prior-run".into()),
+            runtime: Some("codex".into()),
+            caused_by: Some("opr-native-prior-run".into()),
+            detail: Some(Py::Dict(Vec::new())),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    writer
+        .append_act(ActRecord {
             id: "opr-native-work-resumed".into(),
             at: 1_796_100_200.0,
             actor: "mentis".into(),
@@ -277,6 +292,13 @@ fn native_continuation_names_the_one_unconsumed_resume_and_fences_it_at_start() 
     assert_eq!(
         authored.resumed_from.as_deref(),
         Some("opr-native-work-resumed")
+    );
+    assert_eq!(
+        authored
+            .previous_reply
+            .as_ref()
+            .map(|reply| reply.text.as_str()),
+        Some("Use this exact managed request.")
     );
 
     let mut proposed = start(
@@ -404,9 +426,9 @@ fn native_handoff_separates_review_from_the_recorded_author_runtime() {
             Duration::from_secs(30),
             production::PromptRequest {
                 prompt: prepared.prompt.full,
+                continuation: prepared.prompt.continuation,
                 turn_timeout: None,
                 admission: production::PromptAdmission::Managed {
-                    prepared_payloads: prepared.prompt.prepared_payloads,
                     reservation_id: None,
                 },
                 on_update: Box::new(|_| {}),
@@ -501,9 +523,9 @@ fn native_handoff_binds_an_usable_participant_default_in_the_start_transaction()
             Duration::from_secs(30),
             production::PromptRequest {
                 prompt: prepared.prompt.full,
+                continuation: prepared.prompt.continuation,
                 turn_timeout: None,
                 admission: production::PromptAdmission::Managed {
-                    prepared_payloads: prepared.prompt.prepared_payloads,
                     reservation_id: None,
                 },
                 on_update: Box::new(|_| {}),
@@ -580,9 +602,9 @@ fn native_handoff_binds_an_usable_participant_default_in_the_start_transaction()
             Duration::from_secs(30),
             production::PromptRequest {
                 prompt: second.prompt.full,
+                continuation: second.prompt.continuation,
                 turn_timeout: None,
                 admission: production::PromptAdmission::Managed {
-                    prepared_payloads: second.prompt.prepared_payloads,
                     reservation_id: None,
                 },
                 on_update: Box::new(|_| {}),
@@ -686,9 +708,9 @@ fn native_handoff_matches_python_quota_holds_and_avoids_a_held_runtime() {
             Duration::from_secs(30),
             production::PromptRequest {
                 prompt: prepared.prompt.full,
+                continuation: prepared.prompt.continuation,
                 turn_timeout: None,
                 admission: production::PromptAdmission::Managed {
-                    prepared_payloads: prepared.prompt.prepared_payloads,
                     reservation_id: None,
                 },
                 on_update: Box::new(|_| {}),
@@ -758,9 +780,9 @@ fn production_handoff_composes_selection_and_start_only_from_the_request() {
             Duration::from_secs(30),
             production::PromptRequest {
                 prompt: prompt.full,
+                continuation: prompt.continuation,
                 turn_timeout: None,
                 admission: production::PromptAdmission::Managed {
-                    prepared_payloads: prompt.prepared_payloads,
                     reservation_id: None,
                 },
                 on_update: Box::new(|_| {}),
@@ -1056,12 +1078,9 @@ fn production_composition_owns_the_managed_gate_permission_and_delivery_hooks() 
             Duration::from_secs(30),
             production::PromptRequest {
                 prompt: "do the exact managed work".into(),
+                continuation: None,
                 turn_timeout: Some(Duration::from_secs(90)),
                 admission: production::PromptAdmission::Managed {
-                    prepared_payloads: py(&json!({
-                        "full": "f".repeat(64),
-                        "continuation": null
-                    })),
                     reservation_id: Some("opr-native-production-reservation".into()),
                 },
                 on_update: Box::new(|_| {}),

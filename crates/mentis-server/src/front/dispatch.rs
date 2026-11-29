@@ -414,7 +414,6 @@ async fn perform(
     } = prepared;
     let admission = if authored.managed.is_some() {
         PromptAdmission::Managed {
-            prepared_payloads: prompt.prepared_payloads,
             reservation_id: None,
         }
     } else {
@@ -427,6 +426,7 @@ async fn perform(
         PERMISSION_WAIT,
         PromptRequest {
             prompt: prompt.full,
+            continuation: prompt.continuation,
             turn_timeout: None,
             admission,
             on_update: Box::new(|_| {}),

@@ -34,6 +34,13 @@ pub struct RuntimeDefault {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct PreviousReply {
+    pub run: String,
+    pub participant: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Authored {
     pub expectation: String,
     pub conversation: String,
@@ -41,6 +48,8 @@ pub struct Authored {
     pub participant: String,
     /// The newest unconsumed `work-resumed`, when this hand-off is a continuation.
     pub resumed_from: Option<String>,
+    pub resume_detail: Option<Py>,
+    pub previous_reply: Option<PreviousReply>,
     pub by_owner: bool,
     pub work: String,
     pub persona: Option<String>,
@@ -139,6 +148,17 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         .filter(|act| act.is("work-resumed") && act.seq > latest_start)
         .max_by_key(|act| act.seq)
         .map(|act| act.id.clone());
+    let resume_detail = resumed_from.as_ref().and_then(|id| {
+        children
+            .iter()
+            .find(|act| &act.id == id)
+            .map(|act| act.detail.clone())
+    });
+    let previous_reply = if resumed_from.is_some() {
+        previous_reply(&mut rec, &children, &participant)?
+    } else {
+        None
+    };
     let governed = governed_named(&mut rec, &exp)
         .map_err(policy_read)?
         .into_iter()
@@ -219,6 +239,8 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         &turn,
         &participant,
         resumed_from.as_deref(),
+        resume_detail.as_ref(),
+        previous_reply.as_ref(),
         &work,
         persona.as_deref(),
         review,
@@ -248,6 +270,8 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         turn,
         participant,
         resumed_from,
+        resume_detail,
+        previous_reply,
         by_owner,
         work,
         persona,
@@ -607,6 +631,41 @@ fn entries_of_kind(rec: &mut Rec<'_, '_>, kind: &str) -> Result<Vec<String>, Wri
     Ok(ids)
 }
 
+fn previous_reply(
+    rec: &mut Rec<'_, '_>,
+    children: &[Act],
+    participant: &str,
+) -> Result<Option<PreviousReply>, WriteError> {
+    let mut starts = children
+        .iter()
+        .filter(|act| act.is("execution-started") && act.actor.as_deref() == Some(participant))
+        .cloned()
+        .collect::<Vec<_>>();
+    starts.sort_by(|left, right| right.at.total_cmp(&left.at).then(right.seq.cmp(&left.seq)));
+    for start in starts {
+        let ends = rec.children(&start.id).map_err(policy_read)?;
+        let Some(end) = ends
+            .iter()
+            .filter(|act| act.is("result-returned"))
+            .max_by_key(|act| act.seq)
+        else {
+            continue;
+        };
+        let Some(turn) = end.turn.as_deref() else {
+            continue;
+        };
+        let Some(text) = rec.presented_flow_text(turn).map_err(policy_read)? else {
+            continue;
+        };
+        return Ok(Some(PreviousReply {
+            run: start.id,
+            participant: participant.to_owned(),
+            text,
+        }));
+    }
+    Ok(None)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn projection(
     expectation: &str,
@@ -614,6 +673,8 @@ fn projection(
     turn: &str,
     participant: &str,
     resumed_from: Option<&str>,
+    resume_detail: Option<&Py>,
+    previous_reply: Option<&PreviousReply>,
     work: &str,
     persona: Option<&str>,
     review: bool,
@@ -643,6 +704,20 @@ fn projection(
         ("turn", Py::str(turn)),
         ("participant", Py::str(participant)),
         ("resumed_from", Py::opt_str(resumed_from)),
+        ("resume_detail", resume_detail.cloned().unwrap_or(Py::None)),
+        (
+            "previous_reply",
+            previous_reply.map_or(Py::None, |reply| {
+                pyjson::dict([
+                    ("run", Py::str(&reply.run)),
+                    ("participant", Py::str(&reply.participant)),
+                    (
+                        "text_sha256",
+                        Py::str(hex(Sha256::digest(reply.text.as_bytes()).as_slice())),
+                    ),
+                ])
+            }),
+        ),
         (
             "work_sha256",
             Py::str(hex(Sha256::digest(work.as_bytes()).as_slice())),

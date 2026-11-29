@@ -46,14 +46,13 @@ enum AdmissionContext {
 /// same transaction as its start; ordinary work must not carry a managed reservation by mistake.
 pub enum PromptAdmission {
     Ordinary,
-    Managed {
-        prepared_payloads: Py,
-        reservation_id: Option<String>,
-    },
+    Managed { reservation_id: Option<String> },
 }
 
 pub struct PromptRequest {
     pub prompt: String,
+    /// Sent only when MARS confirms that it loaded the requested runtime session.
+    pub continuation: Option<String>,
     pub turn_timeout: Option<Duration>,
     pub admission: PromptAdmission,
     pub on_update: Box<dyn FnMut(&TimedUpdate) + Send>,
@@ -104,6 +103,7 @@ pub struct PreparedLifecycle {
     pub run: RunSpec,
     pub start: DurableStart,
     pub prompt: PromptSpec,
+    continuation_prompt: Option<String>,
     continuity: super::continuity::Decision,
 }
 
@@ -181,6 +181,22 @@ impl PreparedLifecycle {
         let request = start.caused_by.clone().unwrap_or_default();
         match mars.open(self.run, cancellation.clone()).await {
             NativeOpen::Ready(session) => {
+                let resumed = session
+                    .evidence()
+                    .opened
+                    .as_ref()
+                    .and_then(|opened| opened.pointer("/result/_meta/mars~1resumed/resumed"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let mut prompt = self.prompt;
+                if resumed {
+                    let Some(continuation) = self.continuation_prompt else {
+                        let error = "MARS resumed a runtime session but native composition has no continuation payload".to_owned();
+                        let outcome = session.refuse(error.clone(), None).await;
+                        return before_start_outcome(writer, &start, outcome, error);
+                    };
+                    prompt.prompt = continuation;
+                }
                 let end = match super::completion::end_builder(
                     writer.clone(),
                     &start,
@@ -199,15 +215,8 @@ impl PreparedLifecycle {
                         return before_start_outcome(writer, &start, outcome, error);
                     }
                 };
-                super::coordinator::perform(
-                    controlled,
-                    admission,
-                    session,
-                    self.start,
-                    self.prompt,
-                    end,
-                )
-                .await
+                super::coordinator::perform(controlled, admission, session, self.start, prompt, end)
+                    .await
             }
             NativeOpen::Ended(outcome) => {
                 let error = outcome
@@ -371,7 +380,7 @@ impl PreparedDispatch {
         runs: Arc<Runs>,
         root: impl AsRef<std::path::Path>,
         permission_wait: Duration,
-        request: PromptRequest,
+        mut request: PromptRequest,
     ) -> Result<PreparedLifecycle, String> {
         let root = root.as_ref().to_path_buf();
         let permission = self.permissions(writer.clone(), &root, permission_wait)?;
@@ -392,6 +401,12 @@ impl PreparedDispatch {
                 &self.placement.runtime,
             ),
         );
+        super::prompt::add_consent(&mut request.prompt, &consent, &self.workspace);
+        if let Some(continuation) = request.continuation.as_mut() {
+            super::prompt::add_consent(continuation, &consent, &self.workspace);
+        }
+        let prepared_payloads =
+            super::prompt::payload_digests(&request.prompt, request.continuation.as_deref());
         let policy =
             NativeStartPolicy::from_start(&root, &self.start)?.with_consent(consent_projection);
         let active = active_from(&self.start)?;
@@ -407,10 +422,7 @@ impl PreparedDispatch {
                 ),
                 (
                     AdmissionContext::Managed { frozen, delivered },
-                    PromptAdmission::Managed {
-                        prepared_payloads,
-                        reservation_id,
-                    },
+                    PromptAdmission::Managed { reservation_id },
                 ) => {
                     let hooks = managed::prepare(
                         writer.clone(),
@@ -478,6 +490,7 @@ impl PreparedDispatch {
             run: self.run,
             start,
             prompt,
+            continuation_prompt: request.continuation,
             continuity,
         })
     }
