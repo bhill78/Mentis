@@ -119,7 +119,9 @@ def newest(c, extra=0):
     """The same content, newest in every Conversation; `extra` more folded roots among the newest."""
     topic = cv.open_topic(c, "Plans", attributed_to=owner)
     r1 = cv.say(c, owner, text("root one"), addressed_to=[nadia])
-    cv.say(c, owner, text("awaiting Vera"), addressed_to=[vera])
+    waiting = cv.say(c, owner, text("awaiting Vera"), addressed_to=[vera])
+    cv.expect(waiting, of=vera, kind="result", by=owner,
+              because="Vera was asked for the bounded-read result", conversation=c)
     failed = cv.say(c, owner, text("could not reach Nadia"), addressed_to=[nadia])
     cv.observe(failed, "delivery-failed", detail=f"{nadia}: no runtime")
     a = cv.say(c, nadia, text("reply to one"), replies_to=r1)
@@ -240,7 +242,7 @@ c = conversation("Window", H)
 c_ids = newest(c, EXTRA)
 out = {"a": a, "b": b, "c": c, "extra": EXTRA, "ids": {a: a_ids, b: b_ids, c: c_ids}, "views": {}, "roots": {}, "under": {},
        "fields": {}, "batch": {}, "topic": {}, "instructions": {}, "linked": {},
-       "awaiting": {}, "failures": {},
+       "awaiting": {}, "failures": {}, "owed": {},
        "origin": {a: anchors.origin(cv, a),
                   a_ids["child"]: anchors.origin(cv, a_ids["child"]),
                   b_ids["child"]: anchors.origin(cv, b_ids["child"])}}
@@ -257,6 +259,7 @@ for cid, since in ((a, 0), (b, 10 * H), (c, H)):
                            "linked_total": full["linked_total"]}
     out["awaiting"][cid] = {"conversation": cid, "awaiting": full["awaiting"]}
     out["failures"][cid] = {"conversation": cid, "failures": full["failures"]}
+    out["owed"][cid] = {"conversation": cid, "owed": full["owed"]}
     out["batch"][cid] = {k: full["batch"][k] for k in ("first", "last", "older", "units_total")}
     out["batch"][cid]["turns_total"] = full["turns_total"]
     topic = out["ids"][cid]["topic"]

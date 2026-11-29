@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 
 use mentis_ops::annotations::ConversationOrigin;
 use mentis_ops::conversation_live::{
-    ConversationInstructions, ConversationLinked, ConversationLinkedArgs, ConversationResponses,
-    ConversationResponsesArgs, ResponseField,
+    ConversationInstructions, ConversationLinked, ConversationLinkedArgs, ConversationOwed,
+    ConversationOwedArgs, ConversationResponses, ConversationResponsesArgs, ResponseField,
 };
 use mentis_ops::conversation_window::{ConversationWindow, ConversationWindowArgs, Mode};
 use mentis_ops::overlay::Overlay;
@@ -171,6 +171,30 @@ fn responses(brain: &dyn RecordReader, conversation: &str, field: ResponseField)
         .unwrap();
     let statements = scope.statements() - before;
     assert!(statements <= ConversationResponses::BUDGET.statements);
+    (
+        serde_json::from_str(&got.rows[0].0.dumps()).unwrap(),
+        statements,
+    )
+}
+
+fn owed(brain: &dyn RecordReader, conversation: &str) -> (Value, u32) {
+    let mut scope = brain.read_scope(ReadClass::Foreground).unwrap();
+    let before = scope.statements();
+    let got = ConversationOwed
+        .read(
+            scope.as_mut(),
+            &request(ConversationOwedArgs {
+                conversation: conversation.to_owned(),
+                overlay: Overlay::from_decoded_poll_for_server(
+                    Some(std::sync::Arc::new(Vec::new())),
+                    None,
+                    None,
+                ),
+            }),
+        )
+        .unwrap();
+    let statements = scope.statements() - before;
+    assert!(statements <= ConversationOwed::BUDGET.statements);
     (
         serde_json::from_str(&got.rows[0].0.dumps()).unwrap(),
         statements,
@@ -369,6 +393,7 @@ fn normalised(value: &Value, total: i64, ids: &mut HashMap<String, usize>, key: 
         Value::String(text)
             if text.starts_with("ent-")
                 || text.starts_with("adm-")
+                || text.starts_with("opr-")
                 || (text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit())) =>
         {
             let next = ids.len();
@@ -475,6 +500,19 @@ fn the_window_is_pythons_view_of_each_turn_and_its_cost_follows_the_window() {
             normalised(&right, 0, &mut HashMap::new(), ""),
         );
     }
+
+    // Open obligations are selected by Conversation and shaped in one batch, including their
+    // thread ancestry and aliases. Ten times the target's unrelated Turns changes neither bytes
+    // nor statement cost.
+    let (owed_a, owed_cost_a) = owed(&brain, &a);
+    let (owed_b, owed_cost_b) = owed(&brain, &b);
+    assert_eq!(owed_a, py["owed"][&a]);
+    assert_eq!(owed_b, py["owed"][&b]);
+    assert_eq!(owed_cost_a, owed_cost_b);
+    assert_eq!(
+        normalised(&owed_a, 0, &mut HashMap::new(), ""),
+        normalised(&owed_b, 0, &mut HashMap::new(), ""),
+    );
 
     // The newest window: Python's `batch=N` starts where it does, and it holds folded agent work.
     let recent = ask(&brain, &a, Mode::Recent, N, 5);

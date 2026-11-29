@@ -206,6 +206,7 @@ fn every_read_is_python_s_bytes_or_forwarded() {
     for (name, sort) in [
         ("conversation-fields", "instructions"),
         ("conversation-fields", "linked"),
+        ("conversation-fields", "owed"),
         ("turns", "fields"),
         ("document", "held"),
         ("document", "no bytes"),
@@ -220,6 +221,7 @@ fn every_read_is_python_s_bytes_or_forwarded() {
         ("references", "resolve"),
         ("references", "find"),
         ("find", "find"),
+        ("recall", "refused before composition"),
         ("check_rendering", "checked"),
         ("check_rendering", "too long"),
         ("check_rendering", "nothing given"),
@@ -232,6 +234,7 @@ fn every_read_is_python_s_bytes_or_forwarded() {
         ("post-search", "garbled"),
         ("references", "odd limit"),
         ("find", "odd arguments"),
+        ("recall", "composition forwarded"),
         ("check_rendering", "forward: a list"),
         ("check_rendering", "forward: syntax"),
         ("check_rendering", "forward: odd"),
@@ -340,10 +343,8 @@ fn find_cost_is_independent_of_tenfold_unrelated_history() {
 fn turn_fields_cost_is_independent_of_unrelated_history() {
     let brain = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "turn-fields-tenfold");
     on_brain("change", &brain);
-    let world: Value = serde_json::from_slice(
-        &std::fs::read(brain.join("r5-1-world.json")).unwrap(),
-    )
-    .unwrap();
+    let world: Value =
+        serde_json::from_slice(&std::fs::read(brain.join("r5-1-world.json")).unwrap()).unwrap();
     let turn = world["plain_post"].as_str().unwrap();
     let query = format!("ids={turn}&fields=returned_with,addressees,expectations");
     let small_root = brain.with_file_name("turn-fields-small");
@@ -360,7 +361,9 @@ fn turn_fields_cost_is_independent_of_unrelated_history() {
             let got = answered("turns", &context, "/api/turns", &query);
             best = best.min(started.elapsed());
             answer = Some(match got {
-                Reply::Answer { status: 200, body, .. } => body,
+                Reply::Answer {
+                    status: 200, body, ..
+                } => body,
                 other => panic!("turn fields not answered: {other:?}"),
             });
         }
