@@ -1255,7 +1255,7 @@ CLIENT_EXEMPT_GET = frozenset({"/api/server"})
 OWNER_LOGIN_ROUTE = "/api/owner/login"
 OWNER_LOGOUT_ROUTE = "/api/owner/logout"
 OWNER_AUTH_EXEMPT_POST = frozenset({
-    OWNER_LOGIN_ROUTE, OWNER_LOGOUT_ROUTE, "/api/worker",
+    OWNER_LOGIN_ROUTE, OWNER_LOGOUT_ROUTE, "/api/owner/setup", "/api/worker",
     "/api/worker/session", "/api/worker/session/end"})
 #: The API reads an EXPOSED server still answers without an owner session
 #: (`_Handler._owner_read_refused`): the identity probe and the session answer, which
@@ -7717,7 +7717,7 @@ class _Handler(BaseHTTPRequestHandler):
         body = body if isinstance(body, dict) else {}
         want_token = body.get("token") is True
         try:
-            new, expires = cred.login(body.get("passphrase"),
+            new, expires = cred.login(body.get("passphrase"), code=body.get("code"),
                                       kind="bearer" if want_token else "cookie",
                                       label=str(body.get("label") or "")[:80],
                                       device=owner_auth.device_name(
@@ -7732,6 +7732,8 @@ class _Handler(BaseHTTPRequestHandler):
                          "owner sets one at a console with "
                          f"`{owner_auth.set_command(self.state.path)}`",
                 "kind": "OwnerAuthNotConfigured"})
+        except owner_auth.SecondFactorRequired as exc:
+            return self._send(401, {"error": str(exc), "kind": "OwnerSecondFactorRequired"})
         except owner_auth.Throttled as exc:
             return self._send(429, {"error": str(exc), "kind": "OwnerAuthThrottled",
                                     "retry_after": exc.retry_after},
@@ -7842,9 +7844,11 @@ class _Handler(BaseHTTPRequestHandler):
         from mentis import owner_auth
         nonce = secrets.token_urlsafe(16)
         cred = self._owner_credential()
+        from mentis.web import owner_routes as _owner_routes
         return self._send(200, raw=owner_auth.login_page(cred.configured(),
                                                          self.state.path, nonce,
-                                                         trusted=cred.trusted_local()),
+                                                         trusted=cred.trusted_local(),
+                                                         **_owner_routes.login_page_args(self)),
                           ctype="text/html; charset=utf-8",
                           headers=[("Content-Security-Policy",
                                     owner_auth.login_page_csp(nonce)),
@@ -7889,6 +7893,10 @@ class _Handler(BaseHTTPRequestHandler):
             return _fluid_get(self, parsed)
         if parsed.path == "/owner/login":
             return self._owner_login_page()
+        from mentis.web import owner_routes as _owner_routes
+        if parsed.path in _owner_routes.GET_PAGES:
+            return _owner_routes.get_page(self, parsed.path,
+                                          _owner_routes.parse_query(parsed.query))
         if parsed.path.startswith("/api/"):
             import re
             m_conv = re.match(r"^/api/conversations/([^/]+)/export$", parsed.path)
@@ -7903,6 +7911,8 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._owner_session_info()
             if parsed.path == OWNER_SESSIONS_ROUTE:
                 return self._owner_sessions()
+            if parsed.path == _owner_routes.SECURITY_ROUTE:
+                return _owner_routes.security(self)
             return self._api(parsed, None, "GET")
         return self._static(parsed.path)
 
@@ -7985,6 +7995,9 @@ class _Handler(BaseHTTPRequestHandler):
             return self._owner_route(parsed.path, body)
         if parsed.path == OWNER_SESSION_REVOKE_ROUTE:
             return self._owner_sessions(body if isinstance(body, dict) else {})
+        from mentis.web import owner_routes as _owner_routes
+        if parsed.path in _owner_routes.POST_ROUTES:
+            return _owner_routes.post(self, parsed.path, body)
         return self._api(parsed, body, "POST")
 
     # -- artifacts: two routes with their own protections --------------------
@@ -8768,6 +8781,10 @@ def serve(corpus_path, *, host="127.0.0.1", port=8790, demo_activity=False,
     if not _cred.configured():
         print(f"no owner passphrase is set ({_cred.path}): owner operations are refused "
               f"until the owner runs `{_owner_auth.set_command(_Handler.state.path)}`")
+        # FIRST RUN FROM A BROWSER (auth providers): the one-time setup code, for whoever installed
+        # this server to hand the owner (`/owner/setup?code=...`). Also kept beside the credential.
+        print(f"or sets it in a browser at /owner/setup with the setup code "
+              f"{_cred.setup_code()} (also in {_cred.setup_path()})")
     # Demo activity really starts executions. Not in the real Brain.
     if demo_activity and _role_at(corpus_path) == _DAY_TO_DAY:
         raise PermissionError(

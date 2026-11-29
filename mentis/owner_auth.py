@@ -72,6 +72,12 @@ import sys
 import threading
 import time
 
+from mentis.auth import bindings as _bindings
+from mentis.auth import principals as _principals
+from mentis.auth import providers as _providers
+from mentis.auth import totp as _totp
+from mentis.auth.providers import AuthenticationFailed, SecondFactorRequired  # noqa: F401
+
 CREDENTIAL_ENV = "MENTIS_OWNER_AUTH_FILE"
 #: A programmatic owner client's token, for the owner's own tools (`client_headers`).
 TOKEN_ENV = "MENTIS_OWNER_TOKEN"
@@ -133,7 +139,7 @@ MIN_PASSPHRASE = 12
 
 #: scrypt at 2^15 x 8: about 32 MiB and a tenth of a second a try on this class of machine.
 SCRYPT_N, SCRYPT_R, SCRYPT_P, SCRYPT_LEN = 2 ** 15, 8, 1, 32
-SCRYPT_MAXMEM = 64 * 1024 * 1024
+SCRYPT_MAXMEM = _providers.SCRYPT_MAXMEM
 
 #: Failed logins: at most FAILS_ALLOWED in FAIL_WINDOW_S per credential, then refused until the
 #: window has moved on. Per credential, not per client: every client here is loopback.
@@ -145,6 +151,24 @@ FAIL_WINDOW_S = 300.0
 #: How many scrypt verifications may run at once (each holds about 32 MiB).
 SCRYPT_AT_ONCE = 2
 _SCRYPT_SLOTS = threading.BoundedSemaphore(SCRYPT_AT_ONCE)
+
+#: What a passphrase change or a switch of mode keeps: the owner's word on scheduled activity,
+#: the binding table, the local provider's MFA, and every credential that is not a device session
+#: (execution nodes' tokens and pending pairing codes are not the human's login).
+KEPT_ACROSS_LOGIN_CHANGES = ("scheduled", "bindings", "mfa", "node_pairing")
+#: An MFA enrolment begun and not yet confirmed lasts this long (in memory only).
+ENROL_TTL_S = 600.0
+MFA_ISSUER = "Mentis"
+
+
+class Unbound(PermissionError):
+    """A provider proved a subject that is bound to no Mentis identity here."""
+
+    def __init__(self, subject):
+        super().__init__(f"{subject.provider} subject {subject.subject!r} is not bound to this "
+                         "installation's owner")
+        self.subject = subject
+
 
 class NotConfigured(RuntimeError):
     """No owner passphrase is set for this installation."""
@@ -281,9 +305,15 @@ def _digest(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8", "surrogateescape")).hexdigest()
 
 
-def _scrypt(passphrase: str, salt: bytes, n: int, r: int, p: int, dklen: int) -> bytes:
-    return hashlib.scrypt(passphrase.encode("utf-8", "surrogateescape"), salt=salt, n=n, r=r,
-                          p=p, dklen=dklen, maxmem=SCRYPT_MAXMEM)
+_scrypt = _providers.scrypt
+
+
+def _kept(old: dict) -> tuple[dict, list]:
+    """What `set_passphrase` and `trust_local` carry over (KEPT_ACROSS_LOGIN_CHANGES)."""
+    out = {k: old[k] for k in KEPT_ACROSS_LOGIN_CHANGES if k in old}
+    others = [s for s in old.get("sessions") or []
+              if isinstance(s, dict) and not _principals.is_device_session(s)]
+    return out, others
 
 
 class Credential:
@@ -297,6 +327,8 @@ class Credential:
         self._data: dict | None = None
         self._fails: list[float] = []
         self._scheduled_token: str | None = None
+        #: MFA enrolments begun and not yet confirmed: holder -> (secret, expires). Memory only.
+        self._enrolling: dict[str, tuple[str, float]] = {}
 
     # -- the server's scheduled-activity authority (SCHEDULED_ACTIVITY) -------------------------
     def scheduled_token(self) -> str:
@@ -417,6 +449,7 @@ class Credential:
             raise ValueError("say what the owner accepts")
         with self._lock:
             old = self.data() or {}
+            kept, others = _kept(old)
             self._write({
                 "format": FORMAT,
                 "about": "Mentis owner credential: this installation trusts its local owner "
@@ -427,11 +460,12 @@ class Credential:
                 "accepted": accepted.strip(),
                 "trusts": "every owner request this server admits: this machine and the hosts "
                           "MENTIS_ALLOWED_HOSTS names",
-                "sessions": [],
-                # THE OWNER'S WORD ON SCHEDULED ACTIVITY OUTLIVES A NEW PASSPHRASE OR MODE: a
-                # revocation is not undone by changing how the owner logs in.
-                **({"scheduled": old["scheduled"]} if isinstance(old.get("scheduled"), dict)
-                   else {}),
+                # EVERY DEVICE SESSION ENDS; a node's token is not a human's login and stays.
+                "sessions": others,
+                # THE OWNER'S WORD ON SCHEDULED ACTIVITY OUTLIVES A NEW PASSPHRASE OR MODE (a
+                # revocation is not undone by changing how the owner logs in), and so do the
+                # bindings, the MFA enrolment and pending node pairings.
+                **kept,
             })
 
     def install_id(self) -> str | None:
@@ -452,6 +486,7 @@ class Credential:
         key = _scrypt(passphrase, salt, SCRYPT_N, SCRYPT_R, SCRYPT_P, SCRYPT_LEN)
         with self._lock:
             old = self.data() or {}
+            kept, others = _kept(old)
             self._write({
                 "format": FORMAT,
                 "about": "Mentis owner credential: a scrypt hash and session digests only. "
@@ -460,33 +495,34 @@ class Credential:
                 "set_at": _iso(_now()),
                 "passphrase": {"scheme": "scrypt", "n": SCRYPT_N, "r": SCRYPT_R, "p": SCRYPT_P,
                                "salt": salt.hex(), "hash": key.hex()},
-                "sessions": [],
-                # THE OWNER'S WORD ON SCHEDULED ACTIVITY OUTLIVES A NEW PASSPHRASE OR MODE: a
-                # revocation is not undone by changing how the owner logs in.
-                **({"scheduled": old["scheduled"]} if isinstance(old.get("scheduled"), dict)
-                   else {}),
+                "sessions": others,
+                **kept,
             })
 
     def _verify(self, passphrase: str) -> bool:
         d = self.data()
         if d is None:
             raise NotConfigured(f"no owner passphrase is set: run {set_command()}")
-        ph = d["passphrase"]
-        try:
-            got = _scrypt(passphrase, bytes.fromhex(ph["salt"]), int(ph["n"]), int(ph["r"]),
-                          int(ph["p"]), len(bytes.fromhex(ph["hash"])))
-        except (KeyError, ValueError, TypeError):
-            return False
-        return hmac.compare_digest(got, bytes.fromhex(ph["hash"]))
+        return _providers.passphrase_matches(d, passphrase)
 
-    def login(self, passphrase, *, kind: str, label: str = "", device: str = ""
-              ) -> tuple[str, float]:
-        """(token, expires) for the right passphrase. Raises NotConfigured, Throttled, or
-        PermissionError for a wrong one."""
+    # -- the local provider: the human's proof -------------------------------------------------
+    def prove(self, passphrase, code=None):
+        """THE HUMAN PROVES THEMSELVES to the local provider: the passphrase, and a code from the
+        authenticator (or a recovery code) when MFA is on. A device session is never this proof:
+        nothing here reads a token. Throttled per credential (FAILS_ALLOWED in FAIL_WINDOW_S).
+        Returns the `ExternalSubject`. Raises NotConfigured, Throttled, SecondFactorRequired, or
+        AuthenticationFailed (a PermissionError) for a wrong passphrase or code."""
         if self.trusted_local():
             raise NotConfigured("this installation trusts its local owner: no login is needed")
+        d = self.data()
+        if d is None:
+            raise NotConfigured(f"no owner passphrase is set: run {set_command()}")
         if not isinstance(passphrase, str) or not passphrase:
-            raise PermissionError("a passphrase is required")
+            raise AuthenticationFailed("a passphrase is required")
+        if _providers.mfa_of(d) is not None and not (isinstance(code, str) and code.strip()):
+            # Asked before anything is checked: no guess is spent and nothing is revealed.
+            raise SecondFactorRequired("this installation asks for a code from your "
+                                       "authenticator app (or a recovery code) as well")
         # AN ATTEMPT COUNTS AS A FAILURE FROM THE MOMENT IT IS ADMITTED (round-3 final review
         # S2): checked and recorded under one lock, so N parallel logins get no more than
         # FAILS_ALLOWED guesses a window; a success withdraws its own mark. And at most
@@ -496,21 +532,62 @@ class Credential:
             self._fails = [t for t in self._fails if now - t < FAIL_WINDOW_S]
             if len(self._fails) >= FAILS_ALLOWED:
                 raise Throttled(int(FAIL_WINDOW_S - (now - self._fails[0])) + 1)
-            mark = now
-            self._fails.append(mark)
+            self._fails.append(now)
         with _SCRYPT_SLOTS:
-            ok = self._verify(passphrase)
+            try:
+                subject, changes = _providers.local_proof(d, passphrase, code, _now())
+            except SecondFactorRequired:
+                raise AuthenticationFailed("that passphrase and code are not the owner's") \
+                    from None
         with self._lock:
-            if not ok:
-                raise PermissionError("that is not the owner's passphrase")
             self._fails.clear()
-            return self.issue(kind=kind, label=label, device=device)
+            if changes:
+                self._spend_second_factor(changes)
+        return subject
+
+    def _spend_second_factor(self, changes: dict) -> None:
+        """A TOTP step or a recovery code is good once: written before the proof is used."""
+        d = self.data()
+        if d is None or _providers.mfa_of(d) is None:
+            return
+        d = json.loads(json.dumps(d))
+        if "last_step" in changes:
+            d["mfa"]["totp"]["last_step"] = int(changes["last_step"])
+        if "spend" in changes:
+            d["mfa"]["recovery"] = [x for x in d["mfa"].get("recovery") or []
+                                    if x != changes["spend"]]
+        self._write(d)
+
+    def login(self, passphrase, *, kind: str, label: str = "", device: str = "",
+              code=None) -> tuple[str, float]:
+        """(token, expires) for the right passphrase (and code, when MFA is on): the local
+        provider's proof, bound to the owner, given to a device as a session. Raises
+        NotConfigured, Throttled, SecondFactorRequired, or PermissionError for a wrong one."""
+        subject = self.prove(passphrase, code)
+        return self.session_for(subject, kind=kind, label=label, device=device)
+
+    def session_for(self, subject, *, kind: str, label: str = "", device: str = ""
+                    ) -> tuple[str, float]:
+        """A DEVICE SESSION for a human a provider proved: only if the binding table resolves the
+        subject to the owner (raises Unbound otherwise). Authority is not decided here."""
+        if kind not in _principals.DEVICE_KINDS:
+            raise ValueError(f"{kind!r} is not a device session's kind")
+        if self.trusted_local():
+            raise NotConfigured("this installation trusts its local owner: no login is needed")
+        identity = _bindings.resolve(self.data(), subject)
+        if identity != _bindings.OWNER:
+            raise Unbound(subject)
+        return self.issue(kind=kind, label=label, device=device, provider=subject.provider,
+                          amr=subject.amr, subject=subject.subject)
 
     # -- sessions ------------------------------------------------------------------------------
     def issue(self, *, kind: str, label: str = "", ttl_s: float = SESSION_TTL_S,
-              device: str = "") -> tuple[str, float]:
-        """A new session. Only its digest is kept. Called by `login`, and directly by the console
-        command and test rigs that hold the file."""
+              device: str = "", provider: str = _providers.LOCAL,
+              amr: tuple = (), subject: str = _providers.LOCAL_SUBJECT) -> tuple[str, float]:
+        """A new device session. Only its digest is kept. Called by `login`, and directly by the
+        console command and test rigs that hold the file."""
+        if kind not in _principals.DEVICE_KINDS:
+            raise ValueError(f"{kind!r} is not a device session's kind")
         with self._lock:
             d = self.data()
             if d is None:
@@ -519,11 +596,18 @@ class Credential:
             now = _now()
             token = secrets.token_urlsafe(32)          # 256 bits
             expires = now + ttl_s
-            live = [s for s in d.get("sessions") or [] if float(s.get("expires", 0)) > now]
-            live.append({"sha256": _digest(token), "kind": kind, "label": str(label)[:80],
-                         "device": str(device)[:80], "created": _iso(now),
-                         "last_used": _iso(now), "expires": expires})
-            d["sessions"] = live[-MOST_SESSIONS:]
+            rows = [s for s in d.get("sessions") or [] if float(s.get("expires", 0)) > now]
+            devices = [s for s in rows if _principals.is_device_session(s)]
+            others = [s for s in rows if not _principals.is_device_session(s)]
+            devices.append({"sha256": _digest(token), "kind": kind, "label": str(label)[:80],
+                            "device": str(device)[:80], "created": _iso(now),
+                            "last_used": _iso(now), "expires": expires,
+                            "identity": _bindings.OWNER, "provider": str(provider)[:80],
+                            "subject": str(subject)[:255],
+                            "amr": [str(a)[:20] for a in amr][:6]})
+            # THE OLDEST DEVICE SESSION GOES FIRST past MOST_SESSIONS; a node's token is never
+            # pushed out by the owner's logins.
+            d["sessions"] = others + devices[-MOST_SESSIONS:]
             self._write(d)
             return token, expires
 
@@ -571,7 +655,8 @@ class Credential:
                 self._write(d)
 
     def sessions(self, current_token: str | None = None) -> list[dict]:
-        """Every live session, oldest first, as the owner sees them: id, kind, label, device,
+        """Every live stored credential, oldest first, as the owner sees them: id, kind,
+        principal (`device` or `node`), label, device, provider (a device's) or node (a node's),
         created, last_used, expires, and whether it is the one presented. No digest, no token."""
         d = self.data()
         if d is None:
@@ -582,18 +667,27 @@ class Credential:
         for s in d.get("sessions") or []:
             if float(s.get("expires", 0)) <= now:
                 continue
-            out.append({"id": session_id(s), "kind": s.get("kind"),
-                        "label": s.get("label") or "", "device": s.get("device") or "",
-                        "created": s.get("created"),
-                        "last_used": s.get("last_used") or s.get("created"),
-                        "expires": _iso(float(s.get("expires", 0))),
-                        "current": bool(mine) and hmac.compare_digest(
-                            mine, str(s.get("sha256", "")))})
+            principal = _principals.principal_of(s)
+            if principal is None:
+                continue
+            row = {"id": session_id(s), "kind": s.get("kind"), "principal": principal,
+                   "label": s.get("label") or "", "device": s.get("device") or "",
+                   "created": s.get("created"),
+                   "last_used": s.get("last_used") or s.get("created"),
+                   "expires": _iso(float(s.get("expires", 0))),
+                   "current": bool(mine) and principal == _principals.DEVICE
+                   and hmac.compare_digest(mine, str(s.get("sha256", "")))}
+            if principal == _principals.DEVICE:
+                row["provider"] = s.get("provider") or _providers.LOCAL
+            else:
+                row["node"] = s.get("node")
+            out.append(row)
         return out
 
     def revoke_id(self, sid) -> bool:
         """End the one session whose public id is `sid` (a whole id, never a shorter prefix)."""
-        if not isinstance(sid, str) or len(sid) != SESSION_ID_LEN                 or not all(c in "0123456789abcdefABCDEF" for c in sid):
+        if not isinstance(sid, str) or len(sid) != SESSION_ID_LEN \
+                or not all(c in "0123456789abcdefABCDEF" for c in sid):
             # A whole hex id or nothing: `compare_digest` refuses non-ASCII text with a TypeError,
             # which was a 500 for the owner instead of "no such session".
             return False
@@ -611,8 +705,9 @@ class Credential:
             return True
 
     def check(self, token) -> dict | None:
-        """The live session `token` is, or None. Every stored digest is compared, in constant
-        time each, whatever matched first."""
+        """The live DEVICE SESSION `token` is, or None. Every stored digest is compared, in
+        constant time each, whatever matched first. A node's token, or any credential of a kind
+        that is not a device session's, is never an owner session (`auth.principals`)."""
         if not isinstance(token, str) or not token or len(token) > 512:
             return None
         d = self.data()
@@ -623,11 +718,13 @@ class Credential:
         found = None
         for s in d.get("sessions") or []:
             same = hmac.compare_digest(want, str(s.get("sha256", "")).encode())
-            if same and float(s.get("expires", 0)) > now and found is None:
+            if (same and _principals.is_device_session(s) and float(s.get("expires", 0)) > now
+                    and found is None):
                 found = s
         return found
 
     def revoke(self, token) -> bool:
+        """End the device session `token` is (a logout)."""
         if not isinstance(token, str) or not token:
             return False
         with self._lock:
@@ -638,22 +735,191 @@ class Credential:
             want = _digest(token)
             before = d.get("sessions") or []
             d["sessions"] = [s for s in before
-                             if not hmac.compare_digest(want, str(s.get("sha256", "")))]
+                             if not (_principals.is_device_session(s)
+                                     and hmac.compare_digest(want, str(s.get("sha256", ""))))]
             if len(d["sessions"]) == len(before):
                 return False
             self._write(d)
             return True
 
-    def revoke_all(self) -> int:
+    def revoke_all(self, keep_token: str | None = None) -> int:
+        """End every device session (but the one `keep_token` is, when given). Execution nodes'
+        tokens are not the owner's logins and are ended one by one (`revoke_id`)."""
+        keep = _digest(keep_token) if keep_token else None
         with self._lock:
             d = self.data()
             if d is None:
                 return 0
             d = json.loads(json.dumps(d))
-            n = len(d.get("sessions") or [])
-            d["sessions"] = []
+            before = d.get("sessions") or []
+            d["sessions"] = [s for s in before if not _principals.is_device_session(s)
+                             or (keep and hmac.compare_digest(keep, str(s.get("sha256", ""))))]
+            n = len(before) - len(d["sessions"])
             self._write(d)
             return n
+
+    # -- the local provider's optional MFA (TOTP, RFC 6238; off by default) --------------------
+    def mfa_state(self) -> dict:
+        d = self.data()
+        mfa = _providers.mfa_of(d) if d else None
+        return {"available": bool(d) and not self.trusted_local(),
+                "enabled": mfa is not None,
+                "enrolled": mfa["totp"].get("enrolled") if mfa else None,
+                "recovery_left": len(mfa.get("recovery") or []) if mfa else 0}
+
+    def mfa_begin(self, passphrase, code=None, *, holder: str = "console") -> tuple[str, str]:
+        """Begin enrolment: (secret, otpauth URI) to show once. Needs the human's proof afresh
+        (the passphrase, and the current code if MFA is already on): a device session alone
+        never changes how the owner signs in. Nothing is written until `mfa_confirm`."""
+        self.prove(passphrase, code)
+        secret = _totp.new_secret()
+        account = f"owner ({self.install_id() or 'this installation'})"
+        with self._lock:
+            now = _now()
+            self._enrolling = {k: v for k, v in self._enrolling.items() if v[1] > now}
+            self._enrolling[str(holder)] = (secret, now + ENROL_TTL_S)
+        return secret, _totp.provisioning_uri(secret, account, MFA_ISSUER)
+
+    def mfa_confirm(self, code, *, holder: str = "console") -> list[str]:
+        """Confirm enrolment with a code from the app: MFA is on from now, and the recovery
+        codes (shown once, kept as digests) are returned. PermissionError for a wrong code."""
+        with self._lock:
+            held = self._enrolling.get(str(holder))
+            now = _now()
+            if held is None or held[1] <= now:
+                raise PermissionError("no enrolment is in progress here: begin again")
+            step = _totp.matching_step(held[0], code, now)
+            if step is None:
+                raise PermissionError("that code is not the one the authenticator shows now")
+            d = self.data()
+            if d is None:
+                raise NotConfigured(f"no owner passphrase is set: run {set_command()}")
+            d = json.loads(json.dumps(d))
+            codes = _totp.new_recovery_codes()
+            d["mfa"] = {"totp": {"secret": held[0], "algorithm": _totp.ALGORITHM,
+                                 "digits": _totp.DIGITS, "period": _totp.PERIOD,
+                                 "enrolled": _iso(now), "last_step": step},
+                        "recovery": [_totp.recovery_digest(c) for c in codes]}
+            self._write(d)
+            self._enrolling.pop(str(holder), None)
+            return codes
+
+    def mfa_disable(self, passphrase, code) -> None:
+        """Turn MFA off: the passphrase and a current code (or a recovery code)."""
+        if not self.mfa_state()["enabled"]:
+            return
+        self.prove(passphrase, code)
+        with self._lock:
+            d = json.loads(json.dumps(self.data()))
+            d.pop("mfa", None)
+            self._write(d)
+
+    def mfa_recovery(self, passphrase, code) -> list[str]:
+        """New recovery codes (the old ones stop working): the passphrase and a current code."""
+        if not self.mfa_state()["enabled"]:
+            raise NotConfigured("two-step sign-in is not on for this installation")
+        self.prove(passphrase, code)
+        with self._lock:
+            d = json.loads(json.dumps(self.data()))
+            codes = _totp.new_recovery_codes()
+            d["mfa"]["recovery"] = [_totp.recovery_digest(c) for c in codes]
+            self._write(d)
+            return codes
+
+    # -- first run: setting the passphrase from a browser ---------------------------------------
+    def setup_code(self) -> str | None:
+        """FIRST RUN ON A SERVER WITH NO CREDENTIAL: a one-time setup code, made once per process,
+        printed in the server's log and kept beside the credential (`<file>.setup`, this user
+        only) so whoever installed the server can hand the owner a URL with it. Whoever holds it
+        may set the owner's passphrase once (`setup`); with a credential set there is none."""
+        if self.configured():
+            return None
+        with self._lock:
+            if getattr(self, "_setup", None) is None:
+                self._setup = secrets.token_urlsafe(18)
+                where = self.setup_path()
+                with contextlib.suppress(OSError):
+                    where.parent.mkdir(parents=True, exist_ok=True)
+                    fd = os.open(where, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                    with os.fdopen(fd, "w", encoding="utf-8") as out:
+                        out.write(self._setup + "\n")
+            return self._setup
+
+    def setup_path(self) -> pathlib.Path:
+        return self.path.with_name(self.path.name + ".setup")
+
+    def setup(self, code, passphrase) -> None:
+        """Set the first passphrase with the setup code. Throttled like a login. Raises
+        NotConfigured (already set up, or trusted-local), Throttled, PermissionError, ValueError."""
+        if self.configured():
+            raise NotConfigured("this installation already has its owner credential")
+        with self._lock:
+            now = _now()
+            self._fails = [t for t in self._fails if now - t < FAIL_WINDOW_S]
+            if len(self._fails) >= FAILS_ALLOWED:
+                raise Throttled(int(FAIL_WINDOW_S - (now - self._fails[0])) + 1)
+            mine = getattr(self, "_setup", None)
+            if not (isinstance(code, str) and mine
+                    and hmac.compare_digest(code.strip().encode(), mine.encode())):
+                self._fails.append(now)
+                raise PermissionError("that is not this server's setup code")
+            self.set_passphrase(passphrase)
+            self._fails.clear()
+            self._setup = None
+            with contextlib.suppress(OSError):
+                self.setup_path().unlink()
+
+    def change_passphrase(self, current, code, new: str) -> None:
+        """The owner changes the passphrase: the current one (and a code, with MFA) afresh. Every
+        device session ends, as with `set`; the caller gives the device it came from a new one."""
+        if not isinstance(new, str) or len(new) < MIN_PASSPHRASE:
+            raise ValueError(f"a passphrase is at least {MIN_PASSPHRASE} characters")
+        self.prove(current, code)
+        self.set_passphrase(new)
+
+    # -- execution nodes (`auth.nodes`) ----------------------------------------------------------
+    def pair_node(self, label: str = "") -> tuple[str, str, float]:
+        """A one-time pairing code for a new execution node: (node id, secret, expires)."""
+        from mentis.auth import nodes as _nodes
+        with self._lock:
+            d = self.data()
+            if d is None:
+                raise NotConfigured(f"no owner credential is set: run {set_command()}")
+            d = json.loads(json.dumps(d))
+            now = _now()
+            entry, node, secret = _nodes.new_pairing(label, now, _iso)
+            codes = [c for c in d.get("node_pairing") or []
+                     if isinstance(c, dict) and float(c.get("expires", 0)) > now]
+            d["node_pairing"] = codes + [entry]
+            self._write(d)
+            return node, secret, entry["expires"]
+
+    # -- the binding table (`auth.bindings`) ---------------------------------------------------
+    def bindings(self) -> list[dict]:
+        return _bindings.listing(self.data())
+
+    def bind(self, passphrase, provider: str, subject: str, *, label: str = "",
+             code=None) -> None:
+        """Bind an external subject to the owner: the human's proof afresh, at a console."""
+        self.prove(passphrase, code)
+        with self._lock:
+            d = json.loads(json.dumps(self.data()))
+            self._write(_bindings.bind(d, provider, subject, label=label, at=_iso(_now())))
+
+    def unbind(self, provider: str, subject: str) -> bool:
+        """Remove a binding (an owner act at a console). Device sessions it gave end with it."""
+        with self._lock:
+            d = self.data()
+            if d is None:
+                return False
+            d, gone = _bindings.unbind(json.loads(json.dumps(d)), provider, subject)
+            if gone:
+                d["sessions"] = [s for s in d.get("sessions") or []
+                                 if not (_principals.is_device_session(s)
+                                         and s.get("provider") == provider
+                                         and s.get("subject") == subject)]
+                self._write(d)
+            return gone
 
 
 _CREDENTIALS: dict[str, Credential] = {}
@@ -764,14 +1030,18 @@ LOGIN_HTML = """<!doctype html>
  p { margin: 0; font-size: .9rem; opacity: .8; }
  input, button { font: inherit; padding: .55rem .7rem; }
  #said { min-height: 1.2em; }
+ .or { text-align: center; }
+ a.provider { display: block; text-align: center; padding: .55rem .7rem; border: 1px solid; border-radius: 4px; color: inherit; text-decoration: none; }
 </style></head>
 <body><form id="f" autocomplete="on">
 <h1>Mentis: the owner</h1>
 <p>__STATE__</p>
 <input type="text" name="username" value="owner" autocomplete="username" hidden>
 <input id="p" type="password" autocomplete="current-password" placeholder="Passphrase" required __DISABLED__>
+<input id="c" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="Code from your authenticator app (or a recovery code)" aria-label="Code" __MFA__>
 <button __DISABLED__>Log in</button>
 <p id="said" role="status"></p>
+__PROVIDERS__
 </form>
 <script nonce="__NONCE__">
 const f = document.getElementById('f'), said = document.getElementById('said');
@@ -779,15 +1049,20 @@ function next() {
   const n = new URLSearchParams(location.search).get('next') || '/';
   return (n.startsWith('/') && !n.startsWith('//') && !n.startsWith('/\\\\')) ? n : '/';
 }
+for (const a of document.querySelectorAll('a.provider')) a.href += '&next=' + encodeURIComponent(next());
 f.addEventListener('submit', async (e) => {
   e.preventDefault();
   said.textContent = 'Checking\\u2026';
+  const c = document.getElementById('c');
+  const body = {passphrase: document.getElementById('p').value};
+  if (c.value.trim()) body.code = c.value.trim();
   try {
     const r = await fetch('/api/owner/login', {method: 'POST', credentials: 'same-origin',
       headers: {'Content-Type': 'application/json', 'X-Mentis-Client': '1'},
-      body: JSON.stringify({passphrase: document.getElementById('p').value})});
+      body: JSON.stringify(body)});
     const b = await r.json().catch(() => ({}));
     if (r.ok) { location.replace(next()); return; }
+    if (b.kind === 'OwnerSecondFactorRequired') { c.hidden = false; c.focus(); }
     said.textContent = b.error || ('refused: ' + r.status);
   } catch (err) { said.textContent = 'could not reach Mentis: ' + err; }
 });
@@ -795,16 +1070,27 @@ f.addEventListener('submit', async (e) => {
 """
 
 
-def login_page(configured: bool, brain: str | None, nonce: str, trusted: bool = False) -> bytes:
+def login_page(configured: bool, brain: str | None, nonce: str, trusted: bool = False,
+               mfa: bool = False, providers=()) -> bytes:
+    """The login page: the local provider's passphrase (and the code field, shown when MFA is
+    on or the server asks for one), and one sign-in link per configured OIDC provider."""
     import html
     if trusted:
         return login_page(True, brain, nonce).replace(
             b"Owner operations need the owner's passphrase.",
             b"This installation trusts its local owner: no login is needed.")
     state = ("Owner operations need the owner's passphrase." if configured else
-             "No owner passphrase is set for this installation. At a console, run: "
-             + html.escape(set_command(brain)))
+             "No owner passphrase is set for this installation yet. "
+             '<a href="/owner/setup">Set it up here</a> with the setup code, or at a console '
+             "run: " + html.escape(set_command(brain)))
+    links = "".join(
+        f'<a class="provider" href="{html.escape(p["start"])}">Sign in with '
+        f'{html.escape(p["label"])}</a>' for p in providers) if configured else ""
+    if links:
+        links = '<p class="or">or</p>' + links
     return (LOGIN_HTML.replace("__STATE__", state)
+            .replace("__MFA__", "" if mfa else "hidden")
+            .replace("__PROVIDERS__", links)
             .replace("__DISABLED__", "" if configured else "disabled")
             .replace("__NONCE__", nonce)).encode("utf-8")
 
@@ -830,9 +1116,15 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="python -m mentis.owner_auth",
                                  description="The Mentis owner's passphrase and sessions.")
     ap.add_argument("action", choices=("set", "trust-local", "status", "token", "revoke",
-                                       "sessions", "revoke-session", "scheduled"))
+                                       "sessions", "revoke-session", "scheduled", "mfa",
+                                       "bind", "unbind", "bindings"))
     ap.add_argument("session", nargs="?", help="revoke-session: the session's id (`sessions`); "
-                                               "scheduled: status, revoke or allow")
+                                               "scheduled: status, revoke or allow; "
+                                               "mfa: status, enrol, off or recovery; "
+                                               "bind/unbind: the provider (oidc:<name>)")
+    ap.add_argument("subject", nargs="?", help="bind/unbind: the subject the provider names")
+    ap.add_argument("--code-from-env", metavar="NAME",
+                    help="FIXTURES ONLY: read the authenticator code from this variable")
     ap.add_argument("--why", default="", help="scheduled revoke|allow: the owner's reason, kept")
     ap.add_argument("--accept", default=TRUSTED_LOCAL_ACCEPTANCE,
                     help="trust-local: what the owner accepts (recorded in the file)")
@@ -862,6 +1154,62 @@ def main(argv=None) -> int:
         import getpass
         return getpass.getpass("Owner passphrase: ")
 
+    def code(prompt="Code from your authenticator app (or a recovery code): "):
+        if args.code_from_env:
+            return os.environ.get(args.code_from_env) or ""
+        if not cred.mfa_state()["enabled"]:
+            return None
+        import getpass
+        return getpass.getpass(prompt)
+
+    def proven(run):
+        try:
+            return run()
+        except (PermissionError, NotConfigured, Throttled, ValueError) as e:
+            raise SystemExit(str(e)) from None
+
+    if args.action == "mfa":
+        what = args.session or "status"
+        if what not in ("status", "enrol", "off", "recovery"):
+            ap.error("mfa takes status, enrol, off or recovery")
+        if what == "enrol":
+            secret, uri = proven(lambda: cred.mfa_begin(passphrase(False), code()))
+            print(f"Add this to your authenticator app:\n  {uri}\n  (or type the key: {secret})")
+            if args.code_from_env:
+                confirm = os.environ.get(args.code_from_env) or ""
+            else:
+                confirm = input("Then type the code it shows: ")
+            codes = proven(lambda: cred.mfa_confirm(confirm))
+            print("Two-step sign-in is on. Recovery codes (each works once; keep them safe):")
+            for c in codes:
+                print("  " + c)
+        elif what == "off":
+            proven(lambda: cred.mfa_disable(passphrase(False), code()))
+            print("two-step sign-in is off: the passphrase alone signs in")
+        elif what == "recovery":
+            codes = proven(lambda: cred.mfa_recovery(passphrase(False), code()))
+            print("New recovery codes (the earlier ones no longer work):")
+            for c in codes:
+                print("  " + c)
+        print(json.dumps({"file": str(cred.path), "mfa": cred.mfa_state()}))
+        return 0
+    if args.action == "bindings":
+        print(json.dumps({"file": str(cred.path), "bindings": cred.bindings()}, indent=1))
+        return 0
+    if args.action in ("bind", "unbind"):
+        if not (args.session and args.subject):
+            ap.error(f"{args.action} needs the provider (oidc:<name>) and the subject")
+        if args.action == "bind":
+            proven(lambda: cred.bind(passphrase(False), args.session, args.subject,
+                                     label=args.label if args.label != "console" else "",
+                                     code=code()))
+            print(f"{args.session} subject {args.subject!r} now signs in as this installation's "
+                  "owner")
+        elif not cred.unbind(args.session, args.subject):
+            raise SystemExit("no such binding; nothing was changed")
+        else:
+            print("binding removed; the device sessions it gave have ended")
+        return 0
     if args.action == "status":
         d = cred.data()
         live = [s for s in (d or {}).get("sessions") or [] if s.get("expires", 0) > _now()]
@@ -869,7 +1217,8 @@ def main(argv=None) -> int:
                           "mode": (TRUSTED_LOCAL if cred.trusted_local() else
                                    "authenticated" if d is not None else None),
                           "set_at": (d or {}).get("set_at"), "live_sessions": len(live),
-                          "scheduled_activity": cred.scheduled_state()["allowed"]}))
+                          "scheduled_activity": cred.scheduled_state()["allowed"],
+                          "mfa": cred.mfa_state()["enabled"]}))
         return 0
     if args.action == "trust-local":
         cred.trust_local(args.accept)
@@ -911,7 +1260,7 @@ def main(argv=None) -> int:
         return 0
     try:
         token, expires = cred.login(passphrase(False), kind="bearer", label=args.label,
-                                    device="console")
+                                    device="console", code=code())
     except (PermissionError, NotConfigured, Throttled) as e:
         raise SystemExit(str(e)) from None
     print(token)

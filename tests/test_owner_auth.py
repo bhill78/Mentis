@@ -292,17 +292,20 @@ def test_console_sets_and_issues_without_echo(tmp_path, monkeypatch, capsys):
                          "B3_FIXTURE_PASS"])
 
 
-def test_the_release_route_table_is_the_binary_default_plus_the_login_page():
+def test_the_release_route_table_is_the_binary_default_plus_the_owner_pages():
     """The unchanged front (magnet-1c0c13a) serves `GET *` itself; the release passes it this table
-    so `/owner/login` reaches Python. Nothing else may differ from the binary's own default."""
+    so the owner's pages (`/owner/login`, and the auth providers' first-run setup and OIDC pages,
+    `owner_routes.GET_PAGES`) reach Python. Nothing else may differ from the binary's own default."""
     import pathlib
+    from mentis.web import owner_routes
     root = pathlib.Path(__file__).resolve().parents[1]
     default = json.loads((root / "crates/mentis-server/route-table.default.json").read_text())
     release = json.loads((root / "tools/release_modernize/route-table.json").read_text())
     added = [r for r in release["routes"] if r not in default["routes"]]
-    assert added == [{"id": "owner-login", "method": "GET", "path": "/owner/login",
-                      "owner": "python"}]
-    assert [r for r in release["routes"] if r != added[0]] == default["routes"]
+    pages = sorted({"/owner/login", *owner_routes.GET_PAGES})
+    assert sorted(r["path"] for r in added) == pages
+    assert all(r["method"] == "GET" and r["owner"] == "python" for r in added)
+    assert [r for r in release["routes"] if r not in added] == default["routes"]
     assert release["format"] == default["format"]
 
 

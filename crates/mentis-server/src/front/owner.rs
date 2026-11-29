@@ -28,6 +28,9 @@ pub const PUBLIC_ORIGIN_ENV: &str = "MENTIS_PUBLIC_ORIGIN";
 const SUFFIX: &str = ".owner-auth.json";
 /// `mentis.owner_auth.COOKIE_PREFIX`.
 const COOKIE_PREFIX: &str = "mentis_owner_";
+/// `mentis.auth.principals.DEVICE_KINDS`: the only stored credentials that are owner sessions. An
+/// execution node's token (`kind: "node"`) or any other kind is never one.
+const DEVICE_KINDS: &[&str] = &["cookie", "bearer"];
 /// `mentis.web.OWNER_READ_EXEMPT_GET`: no record content, and needed before a login.
 const READ_EXEMPT: &[&str] = &["/api/server", "/api/owner/session"];
 
@@ -143,7 +146,7 @@ pub fn read_gated(method: &str, path: &str) -> bool {
 struct Parsed {
     cookie: String,
     trusted_local: bool,
-    /// `(sha256 hex, expires)` of every session the file holds.
+    /// `(sha256 hex, expires)` of every DEVICE session the file holds (`DEVICE_KINDS`).
     sessions: Vec<(String, f64)>,
 }
 
@@ -167,6 +170,11 @@ fn parse(text: &str) -> Option<Parsed> {
         .and_then(Value::as_array)
         .map(|rows| {
             rows.iter()
+                .filter(|row| {
+                    row.get("kind")
+                        .and_then(Value::as_str)
+                        .is_some_and(|kind| DEVICE_KINDS.contains(&kind))
+                })
                 .filter_map(|row| {
                     Some((
                         row.get("sha256")?.as_str()?.to_owned(),
@@ -412,6 +420,24 @@ mod tests {
         assert!(gate.admits(&b));
         std::fs::remove_file(&path).unwrap();
         assert!(!gate.admits(&b));
+    }
+
+    #[test]
+    fn a_node_token_or_an_unknown_kind_is_never_an_owner_session() {
+        let rows = serde_json::json!([
+            {"sha256": token_digest("node-tok"), "kind": "node", "node": "node-a", "expires": LATER},
+            {"sha256": token_digest("agent-tok"), "kind": "agent", "expires": LATER},
+            {"sha256": token_digest("bare-tok"), "expires": LATER},
+            {"sha256": token_digest("bearer-tok"), "kind": "bearer", "expires": LATER},
+        ]);
+        let body = serde_json::json!({"format": 1, "install": "abc", "sessions": rows,
+                                      "passphrase": {"scheme": "scrypt"}})
+        .to_string();
+        let gate = OwnerGate::new(file("kinds", &body), "test".into());
+        for token in ["node-tok", "agent-tok", "bare-tok"] {
+            assert!(!gate.admits(&head_with(&format!("Authorization: Bearer {token}\r\n"))));
+        }
+        assert!(gate.admits(&head_with("Authorization: Bearer bearer-tok\r\n")));
     }
 
     #[test]
