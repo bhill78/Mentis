@@ -43,7 +43,9 @@ const OTHER_OUTGOING: &str = "SELECT 1 FROM entry WHERE link_from IN \
 const KNOWLEDGE_LINK: &str = "SELECT 1 FROM entry WHERE link_relation IS NOT NULL \
      AND NOT (link_relation IN ('establishes','produced') \
        OR (link_from IN (SELECT value FROM json_each(?1)) \
-           AND link_relation IN ('derived-from','extracted-from','outcome-of','in-context'))) AND \
+           AND link_relation IN ('derived-from','extracted-from','outcome-of','in-context')) \
+       OR (link_to IN (SELECT value FROM json_each(?1)) \
+           AND link_relation IN ('proposes','declines'))) AND \
      (link_from IN (SELECT value FROM json_each(?1)) \
       OR link_to IN (SELECT value FROM json_each(?1))) LIMIT 1";
 
@@ -56,9 +58,13 @@ const RECORDING_ACTS: &str = "SELECT l.link_to,o.id,o.at,o.actor,o.act,o.convers
      WHERE l.link_relation = 'produced' AND l.link_to IN (SELECT value FROM json_each(?1)) \
      ORDER BY l.seq";
 
+const ADOPTION_LINKS: &str = "SELECT link_to,id,link_relation,body,recorded_at FROM entry \
+     WHERE link_to IN (SELECT value FROM json_each(?1)) \
+       AND link_relation IN ('proposes','declines') ORDER BY seq";
+
 /// Statements whose narrow paths the door-wide EXPLAIN guard must prove even when its real Brain
 /// does not happen to contain this recall shape.
-pub const STATEMENTS: &[&str] = &[RECORDING_ACTS, BASIS_LINKS];
+pub const STATEMENTS: &[&str] = &[RECORDING_ACTS, BASIS_LINKS, ADOPTION_LINKS];
 
 /// Trigram FTS supplies a bounded superset of knowledge and guidance candidates. Composition then
 /// narrows them by current Kind, selected field and standing; 65 says the bounded reader must leave
@@ -351,6 +357,76 @@ fn basis_of(
     Ok(out)
 }
 
+fn adoption_statuses(
+    scope: &mut dyn ReadScope,
+    ids: &[String],
+) -> Result<HashMap<String, &'static str>, OpError> {
+    let list = mentis_rules::id_list(ids.iter().map(String::as_str));
+    type LadderLinks = (Vec<(String, f64)>, Vec<(Option<String>, f64)>);
+    let mut links: HashMap<String, LadderLinks> = HashMap::new();
+    scope.query(ADOPTION_LINKS, &[Param::Text(&list)], &mut |row| {
+        let target = text(row, 0)?.unwrap_or_default();
+        let id = text(row, 1)?.unwrap_or_default();
+        let relation = text(row, 2)?.unwrap_or_default();
+        let body = loads(&text(row, 3)?.unwrap_or_default())
+            .filter(Py::is_dict)
+            .ok_or_else(|| mentis_record::RecordError::Sqlite {
+                detail: "adoption link body is not an object".into(),
+            })?;
+        let at = match row.value(4)? {
+            Value::Real(at) => at,
+            Value::Integer(at) => at as f64,
+            _ => {
+                return Err(mentis_record::RecordError::Sqlite {
+                    detail: "adoption link time is not a number".into(),
+                });
+            }
+        };
+        let held = links.entry(target).or_default();
+        if relation == "proposes" {
+            held.0.push((id, at));
+        } else {
+            let request = match body.get("request") {
+                None | Some(Py::None) => None,
+                Some(Py::Str(request)) => Some(request.clone()),
+                Some(_) => {
+                    return Err(mentis_record::RecordError::Sqlite {
+                        detail: "decline request is not text".into(),
+                    });
+                }
+            };
+            held.1.push((request, at));
+        }
+        Ok(Flow::Continue)
+    })?;
+    let mut out = HashMap::new();
+    for id in ids {
+        let Some((requests, declines)) = links.get(id) else {
+            out.insert(id.clone(), "recorded");
+            continue;
+        };
+        if requests.is_empty() {
+            out.insert(id.clone(), "recorded");
+            continue;
+        }
+        let open = requests.iter().any(|(request, requested_at)| {
+            !declines.iter().any(|(named, declined_at)| {
+                named.as_deref() == Some(request)
+                    || (named.is_none() && requested_at <= declined_at)
+            })
+        });
+        out.insert(
+            id.clone(),
+            if open {
+                "adoption_requested"
+            } else {
+                "declined"
+            },
+        );
+    }
+    Ok(out)
+}
+
 fn material(
     scope: &mut dyn ReadScope,
     ids: &[String],
@@ -555,6 +631,7 @@ fn relevant(
     let proposition_ids: Vec<String> = propositions.iter().map(|entry| entry.id.clone()).collect();
     let acts = recording_acts(scope, &proposition_ids)?;
     let basis = basis_of(scope, &proposition_ids, &vocabulary)?;
+    let adoption = adoption_statuses(scope, &proposition_ids)?;
     let people: Vec<String> = propositions
         .iter()
         .filter_map(|entry| {
@@ -695,6 +772,11 @@ fn relevant(
             .get("limits")
             .and_then(Py::as_str)
             .filter(|limits| !limits.trim().is_empty());
+        let status = if state.stands {
+            "adopted"
+        } else {
+            adoption.get(&entry.id).copied().unwrap_or("recorded")
+        };
         let trailer = dict([
             ("recorded_by", recorded_by),
             (
@@ -705,10 +787,7 @@ fn relevant(
             ("outcomes", Py::List(Vec::new())),
             ("outcomes_total", Py::int(0)),
             ("challenges", Py::List(Vec::new())),
-            (
-                "status",
-                Py::str(if state.stands { "adopted" } else { "recorded" }),
-            ),
+            ("status", Py::str(status)),
         ]);
         let summary = python::first_line(text, 240);
         let mut row = dict([

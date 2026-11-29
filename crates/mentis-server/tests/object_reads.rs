@@ -352,6 +352,8 @@ fn recall_cost_is_independent_of_tenfold_unrelated_history() {
         "quasarcluster",
         "quasarexperience",
         "quasarprovenance",
+        "quasarrequested",
+        "quasardeclined",
     ]
     .map(|work| {
         Map::from_iter([
@@ -393,6 +395,8 @@ fn recall_cost_is_independent_of_tenfold_unrelated_history() {
         "equivalent adopted ranking",
         "equivalent experience ranking",
         "recording provenance",
+        "adoption requested",
+        "adoption declined",
     ]
     .into_iter()
     .zip(before)

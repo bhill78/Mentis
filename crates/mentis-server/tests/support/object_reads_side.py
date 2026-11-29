@@ -84,6 +84,18 @@ def change(brain):
         basis=[owed_turn],
         context={"conversation": owed_home, "turn": owed_turn,
                  "execution": "opr-recall-provenance", "runtime": "codex"})["entry"]
+    adoption_requested = ladder_writes.record(
+        cv, kind="lesson", body={"text": "Quasarrequested remains under review."}, by=owner,
+        basis=[owed_turn])["entry"]
+    ladder_writes.request(cv, by=owner, because="review the requested recall fixture",
+                          entry=adoption_requested, context={"conversation": owed_home})
+    adoption_declined = ladder_writes.record(
+        cv, kind="lesson", body={"text": "Quasardeclined remains useful evidence."}, by=owner,
+        basis=[owed_turn])["entry"]
+    ladder_writes.request(cv, by=owner, because="review the declined recall fixture",
+                          entry=adoption_declined, context={"conversation": owed_home})
+    ladder_writes.owner_act(cv, adoption_declined, "decline", {"because": "not the Brain's position"},
+                            by=owner)
 
     # -- what a search and a find read ---------------------------------------------------------------
     for words in ("KELVIN and kelvin in one", "Kelvin with the sign", "ſo long, İstanbul ı",
@@ -178,6 +190,7 @@ def change(brain):
         "knowledge_cluster": knowledge_cluster,
         "experience_cluster": experience_cluster,
         "recorded_provenance": recorded_provenance,
+        "adoption_requested": adoption_requested, "adoption_declined": adoption_declined,
         "source": source, "attached": attached, "whole": whole, "holder": holder,
         "edited_holder": edited_holder, "deleted_holder": deleted_holder, "many": many,
         "plain_post": plain_post, "later": later, "deleted": deleted}), encoding="utf-8")
@@ -483,7 +496,9 @@ def wire(brain):
           {"work": "quasarexperience and one", "conversation": w["owed_home"]},
           {"work": "quasarexperience", "conversation": w["owed_home"], "limit": 2},
           {"work": "quasarexperience", "conversation": w["owed_home"], "full": True},
-          {"work": "quasarprovenance", "conversation": w["owed_home"]})
+          {"work": "quasarprovenance", "conversation": w["owed_home"]},
+          {"work": "quasarrequested", "conversation": w["owed_home"]},
+          {"work": "quasardeclined", "conversation": w["owed_home"]})
     asked("recall", "composition forwarded", {"work": "a durable record"},
           {"work": "a durable record", "limit": 2}, {"work": 3},
           {"work": "a durable record", "limit": "2"})
