@@ -24,6 +24,8 @@ Round 1 is a design iteration: an editorial conversation drawn from a sample
 | `GlobalDock.tsx` | The global Mentis dock: Needs you, Working, Recent, Capacity, Search, Settings (existing Fluid reads) |
 | `conversations/` | The conversation list the left rail's card shows (`ConversationList.tsx`: title filter, Active / Archived / Trash, row menus, rename in place), an opened archived or trashed conversation (`ConversationState.tsx`), the Danger Zone (`DangerZone.tsx`, reachable only when the server says permanent deletion is available), their words and rules (`manage.ts`) |
 | `live.ts` | Which Brain the page reads, and whether it may write |
+| `workHere.ts` | One conversation's work overview (`/api/work?conversation=`), read once for the status marks and the results, after the conversation is drawn, again only when the pulse names it |
+| `idle.ts` | `afterDrawn`: when a conversation's decorations (work, Ladder records) may first be read -- after its frame, idle and quiet |
 | `text.ts` | Repairs UTF-8 read as Windows-1252 ("â€”") in what is drawn; the record is untouched |
 | `quiet2.css` | Mark 2's styles; colours only from theme tokens |
 

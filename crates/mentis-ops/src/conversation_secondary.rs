@@ -1,0 +1,961 @@
+//! M5's secondary read (`docs/rust/M5-conversation-window.md`, "Secondary"): of the posts a window
+//! drew, what Quiet draws beyond the light view -- `addressees`, `expectations` and `returned_with`,
+//! each Python's `_turn_view` value for that Turn, key by key -- for at most [`MOST`] ids in a constant
+//! number of statements. Nothing else of `_turn_view` or `_turn_detail` (versions, filings, the
+//! inspector and the delivery log it scans) is read.
+//!
+//! **Python's exact value, or pending.** A Turn this can't answer exactly is named in `pending` with
+//! nothing said of it, and the client reads it from Python. Pending today: an edited or deleted line
+//! (`presented` and a deletion's empty `returned_with`), a body without lists of parts and addressees,
+//! an id that is no Turn, a later addressing with no actor, a failure observation this can't read or
+//! that two observations could answer, a returned artifact with no Brain to look in, an ask whose
+//! answer might continue authorised work (`continues_work` true is `continuation_candidates`'s, with
+//! its authority, which isn't ported), and an answering reply `presented` can't read. `live_execution`
+//! is the overlay's, as on every Rust Turn read; the route says how old it is.
+
+use std::collections::{HashMap, HashSet};
+
+use mentis_record::{Flow, Id, Param, ReadScope};
+use mentis_rules::{id_list, lines_of, now_reads};
+
+use crate::acts::Act;
+use crate::expectation_states::ExpectationState;
+use crate::forms::{self, read_acts};
+use crate::overlay::Overlay;
+use crate::pyjson::{Py, dict, loads};
+use crate::python;
+use crate::stored::python_says;
+use crate::views::{
+    ViewRow, aliases, chose_of, expectation_py_from, expectation_states, once, py_body,
+};
+use crate::window::{Window, objects, reads};
+use crate::{Budget, OpError, ReadAnswer, ReadOp, ReadRequest, act_columns};
+
+/// Each pending Turn, and why.
+pub type Why = Vec<(String, &'static str)>;
+
+/// The most ids one read answers, as `/api/turns?ids=`.
+pub const MOST: usize = 64;
+
+/// The keys each answered Turn carries besides its `id`.
+pub const FIELDS: [&str; 3] = ["addressees", "expectations", "returned_with"];
+
+const TURNS: &str = "SELECT id, family, def_name, link_relation, attributed_to, body FROM entry \
+     WHERE id IN (SELECT value FROM json_each(?1))";
+
+const ACTS: &str = concat!(
+    "SELECT ",
+    act_columns!(),
+    " FROM operational WHERE turn IN (SELECT value FROM json_each(?1)) ORDER BY seq"
+);
+
+const UNRESOLVED: &str = "SELECT caused_by, because FROM operational \
+     WHERE caused_by IN (SELECT value FROM json_each(?1)) AND act = 'assignment-unresolved' \
+     ORDER BY seq";
+
+/// `observes` links to these Turns and what each observing entry is.
+const OBSERVERS: &str = "SELECT l.link_to, e.id, e.family, e.def_name, e.body \
+     FROM entry l JOIN entry e ON e.id = l.link_from \
+     WHERE l.link_relation = 'observes' AND l.link_to IN (SELECT value FROM json_each(?1)) \
+     ORDER BY e.seq";
+
+/// Deliveries to these participants whose material holds one of these ids somewhere: `status_of`'s
+/// `delivered` decodes each and asks for an item naming the Turn.
+const DELIVERED: &str = "SELECT participant, material FROM delivery \
+     WHERE participant IN (SELECT value FROM json_each(?1)) \
+       AND EXISTS (SELECT 1 FROM json_each(?2) t WHERE instr(material, t.value) > 0) \
+     ORDER BY seq";
+
+#[derive(Clone, Debug)]
+pub struct ConversationSecondaryArgs {
+    pub conversation: String,
+    pub ids: Vec<String>,
+    pub overlay: Overlay,
+}
+
+/// The read. `window` is where a returned artifact's bytes are looked for; without one, a Turn a run
+/// returned something with is pending.
+#[derive(Clone, Copy, Default)]
+pub struct ConversationSecondary<'w> {
+    pub window: Option<&'w Window>,
+}
+
+impl ReadOp for ConversationSecondary<'_> {
+    type Args = ConversationSecondaryArgs;
+    type Row = ViewRow;
+    const NAME: &'static str = "conversation-secondary";
+    /// The Turns, their lines, homes and links, their acts, forms, expectation states (twice: the
+    /// asks and `continues_work`'s candidates), what they read beyond the state, aliases, replies,
+    /// observers, deliveries and what runs returned.
+    const BUDGET: Budget = Budget { statements: 80 };
+
+    fn read(
+        &self,
+        scope: &mut dyn ReadScope,
+        request: &ReadRequest<Self::Args>,
+    ) -> Result<ReadAnswer<ViewRow>, OpError> {
+        let (row, _) = self.explained(scope, request)?;
+        Ok(ReadAnswer {
+            rows: vec![ViewRow(row)],
+            as_of: scope.position(),
+            more: None,
+            not_searched: Vec::new(),
+        })
+    }
+}
+
+/// One Turn as read: its author and its body's two lists.
+struct Turn {
+    author: Option<String>,
+    addressed_to: Vec<String>,
+}
+
+/// Why each pending Turn is pending, first reason kept.
+#[derive(Default)]
+struct Pending(Vec<(String, &'static str)>);
+
+impl Pending {
+    fn add(&mut self, id: &str, why: &'static str) {
+        if !self.has(id) {
+            self.0.push((id.to_owned(), why));
+        }
+    }
+    fn has(&self, id: &str) -> bool {
+        self.0.iter().any(|(seen, _)| seen == id)
+    }
+}
+
+/// `python_says` (a `NotOwned`) for one Turn is that Turn's pending; anything else fails the read.
+fn per_turn<T>(got: Result<T, OpError>) -> Result<Option<T>, OpError> {
+    match got {
+        Ok(v) => Ok(Some(v)),
+        Err(OpError::NotOwned { .. }) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+impl ConversationSecondary<'_> {
+    /// The answer, and why each pending Turn is pending.
+    pub fn explained(
+        &self,
+        scope: &mut dyn ReadScope,
+        request: &ReadRequest<ConversationSecondaryArgs>,
+    ) -> Result<(Py, Why), OpError> {
+        let args = &request.args;
+        let asked = once(args.ids.iter().cloned());
+        if asked.len() > MOST {
+            return Err(python_says("more Turns than one secondary read answers"));
+        }
+        let mut pending = Pending::default();
+        let shown = self.shown_here(scope, &args.conversation, &asked)?;
+        let mut turns = read_turns(scope, &shown, &mut pending)?;
+        let live: Vec<String> = shown
+            .iter()
+            .filter(|id| turns.contains_key(*id))
+            .cloned()
+            .collect();
+        edited_lines(scope, &live, &mut pending)?;
+        turns.retain(|id, _| !pending.has(id));
+        let ids: Vec<String> = shown
+            .iter()
+            .filter(|id| turns.contains_key(*id))
+            .cloned()
+            .collect();
+
+        let acts = turn_acts(scope, &ids)?;
+
+        let returned = self.returned(scope, &ids, &mut pending)?;
+        let addressees = addressees(scope, &ids, &turns, &acts, &mut pending)?;
+        let expectations = expectations(scope, &ids, &turns, &acts, &args.overlay, &mut pending)?;
+
+        let mut answered = Vec::with_capacity(ids.len());
+        for id in &ids {
+            if pending.has(id) {
+                continue;
+            }
+            answered.push(dict([
+                ("id", Py::str(id)),
+                (
+                    "addressees",
+                    addressees.get(id).cloned().unwrap_or(Py::List(vec![])),
+                ),
+                (
+                    "expectations",
+                    expectations.get(id).cloned().unwrap_or(Py::List(vec![])),
+                ),
+                (
+                    "returned_with",
+                    returned.get(id).cloned().unwrap_or(Py::List(vec![])),
+                ),
+            ]));
+        }
+        // Pending in the order asked.
+        let order: HashMap<&str, usize> = asked
+            .iter()
+            .enumerate()
+            .map(|(n, id)| (id.as_str(), n))
+            .collect();
+        let mut why = pending.0;
+        why.sort_by_key(|(id, _)| order.get(id.as_str()).copied().unwrap_or(usize::MAX));
+        let out = dict([
+            ("id", Py::str(&args.conversation)),
+            ("secondary", Py::List(answered)),
+            (
+                "pending",
+                Py::List(why.iter().map(|(id, _)| Py::str(id)).collect()),
+            ),
+        ]);
+        Ok((out, why))
+    }
+
+    /// The asked ids filed in this Conversation (home or linked into it), in the order asked. Any
+    /// other id is left out.
+    fn shown_here(
+        &self,
+        scope: &mut dyn ReadScope,
+        conversation: &str,
+        asked: &[String],
+    ) -> Result<Vec<String>, OpError> {
+        let named: Vec<&str> = asked.iter().map(String::as_str).collect();
+        if named.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut here: HashSet<String> = HashSet::new();
+        for link in reads::links_from(scope, reads::IN_CONVERSATION, &named)? {
+            if link.to == conversation {
+                here.insert(link.from);
+            }
+        }
+        for link in reads::links_from(scope, reads::LINKED_INTO, &named)? {
+            if link.to == conversation {
+                here.insert(link.from);
+            }
+        }
+        Ok(asked
+            .iter()
+            .filter(|id| here.contains(*id))
+            .cloned()
+            .collect())
+    }
+
+    /// `returned_with`: `public(describe(ref, verify="cached"))` of each ref the returning acts name.
+    fn returned(
+        &self,
+        scope: &mut dyn ReadScope,
+        ids: &[String],
+        pending: &mut Pending,
+    ) -> Result<HashMap<String, Py>, OpError> {
+        let named: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let refs = match per_turn(objects::returned_of(scope, &named))? {
+            Some(refs) => refs,
+            None => {
+                // One unreadable act among them: say which Turns returned anything at all.
+                for id in ids {
+                    pending.add(id, "what a run returned, in a shape this can't read");
+                }
+                return Ok(HashMap::new());
+            }
+        };
+        let all: Vec<String> = once(refs.values().flatten().cloned());
+        let Some(window) = self.window.filter(|_| !all.is_empty()) else {
+            for (id, found) in &refs {
+                if !found.is_empty() {
+                    pending.add(id, "a returned artifact, with no Brain to look in");
+                }
+            }
+            return Ok(refs
+                .into_iter()
+                .filter(|(_, found)| found.is_empty())
+                .map(|(id, _)| (id, Py::List(vec![])))
+                .collect());
+        };
+        let described = match per_turn(objects::described_cached(window, scope, &all))? {
+            Some(d) => d,
+            None => {
+                for (id, found) in &refs {
+                    if !found.is_empty() {
+                        pending.add(id, "a returned artifact this can't describe");
+                    }
+                }
+                HashMap::new()
+            }
+        };
+        let mut out = HashMap::with_capacity(refs.len());
+        for (id, found) in refs {
+            if pending.has(&id) {
+                continue;
+            }
+            let listed: Option<Vec<Py>> = found.iter().map(|r| described.get(r).cloned()).collect();
+            match listed {
+                Some(listed) => {
+                    out.insert(id, Py::List(listed));
+                }
+                None => pending.add(&id, "a returned artifact this can't describe"),
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// Each asked id the record holds as a Turn, with its body's lists. Anything else is pending.
+fn read_turns(
+    scope: &mut dyn ReadScope,
+    ids: &[String],
+    pending: &mut Pending,
+) -> Result<HashMap<String, Turn>, OpError> {
+    let mut out = HashMap::with_capacity(ids.len());
+    if ids.is_empty() {
+        return Ok(out);
+    }
+    let list = id_list(ids.iter().map(String::as_str));
+    let mut odd: Vec<(String, &'static str)> = Vec::new();
+    scope.query(TURNS, &[Param::Text(&list)], &mut |row| {
+        let id = reads::text(row, 0)?.unwrap_or_default();
+        let family = reads::text(row, 1)?.unwrap_or_default();
+        let kind = reads::text(row, 2)?;
+        let is_link = reads::text(row, 3)?.is_some();
+        if family != "entry" || kind.as_deref() != Some(reads::CONTRIBUTION) || is_link {
+            odd.push((id, "an id that is not a Turn"));
+            return Ok(Flow::Continue);
+        }
+        let body = reads::text(row, 5)?.as_deref().and_then(loads);
+        let lists = body.as_ref().and_then(|body| {
+            let parts = matches!(body.get("parts"), Some(Py::List(_)));
+            let Some(Py::List(to)) = body.get("addressed_to") else {
+                return None;
+            };
+            let to: Option<Vec<String>> = to
+                .iter()
+                .map(|who| who.as_str().map(str::to_owned))
+                .collect();
+            to.filter(|_| parts)
+        });
+        match lists {
+            Some(addressed_to) => {
+                out.insert(
+                    id,
+                    Turn {
+                        author: reads::text(row, 4)?,
+                        addressed_to,
+                    },
+                );
+            }
+            None => odd.push((id, "a Turn without lists of parts and addressees")),
+        }
+        Ok(Flow::Continue)
+    })?;
+    for (id, why) in odd {
+        pending.add(&id, why);
+    }
+    for id in ids {
+        if !out.contains_key(id) {
+            pending.add(id, "an id that is not a Turn");
+        }
+    }
+    Ok(out)
+}
+
+/// An edited or deleted line, or a later version asked by its own id: `presented` is Python's.
+fn edited_lines(
+    scope: &mut dyn ReadScope,
+    ids: &[String],
+    pending: &mut Pending,
+) -> Result<(), OpError> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let asked: Vec<Id> = ids.iter().cloned().map(Id).collect();
+    let lines = lines_of(scope, &asked)?;
+    for id in &asked {
+        match lines.get(id) {
+            Some(line)
+                if line.root == id.0 && line.versions.len() == 1 && line.deletion.is_none() => {}
+            _ => pending.add(&id.0, "an edited or deleted Turn's line"),
+        }
+    }
+    Ok(())
+}
+
+/// `corpus.operational(turn=)` of each, in append order. One statement.
+fn turn_acts(
+    scope: &mut dyn ReadScope,
+    ids: &[String],
+) -> Result<HashMap<String, Vec<Act>>, OpError> {
+    let mut out: HashMap<String, Vec<Act>> = HashMap::with_capacity(ids.len());
+    if ids.is_empty() {
+        return Ok(out);
+    }
+    for act in read_acts(scope, ACTS, &id_list(ids.iter().map(String::as_str)))? {
+        if let Some(turn) = act.turn.clone() {
+            out.entry(turn).or_default().push(act);
+        }
+    }
+    Ok(out)
+}
+
+/// `_turn_view`'s `addressees`: for each of `addressees_of(...)["all"]`, `status_of` and the later
+/// addressing.
+fn addressees(
+    scope: &mut dyn ReadScope,
+    ids: &[String],
+    turns: &HashMap<String, Turn>,
+    acts: &HashMap<String, Vec<Act>>,
+    pending: &mut Pending,
+) -> Result<HashMap<String, Py>, OpError> {
+    struct Later {
+        participant: Option<String>,
+        by: String,
+        because: Option<String>,
+    }
+    let mut later: HashMap<&str, Vec<Later>> = HashMap::new();
+    let mut all: HashMap<&str, Vec<String>> = HashMap::new();
+    for id in ids {
+        let turn = &turns[id];
+        let mut rows = Vec::new();
+        let mut bad = false;
+        for act in acts
+            .get(id)
+            .into_iter()
+            .flatten()
+            .filter(|a| a.is("turn-addressed"))
+        {
+            let Some(about) = per_turn(act.about_items())? else {
+                bad = true;
+                break;
+            };
+            let participant = match about.first() {
+                None => None,
+                Some(first) => match per_turn(first.string())? {
+                    Some(Some(who)) => Some(who),
+                    _ => {
+                        bad = true;
+                        break;
+                    }
+                },
+            };
+            let Some(by) = act.actor.clone() else {
+                bad = true;
+                break;
+            };
+            rows.push(Later {
+                participant,
+                by,
+                because: act.because.clone(),
+            });
+        }
+        if bad {
+            pending.add(id, "a later addressing this can't read");
+            continue;
+        }
+        let who = once(
+            turn.addressed_to.iter().cloned().chain(
+                rows.iter()
+                    .filter_map(|x| x.participant.clone())
+                    .filter(|who| !who.is_empty()),
+            ),
+        );
+        all.insert(id.as_str(), who);
+        later.insert(id.as_str(), rows);
+    }
+    let with: Vec<&str> = ids
+        .iter()
+        .map(String::as_str)
+        .filter(|id| all.get(id).is_some_and(|who| !who.is_empty()))
+        .collect();
+    if with.is_empty() {
+        return Ok(all
+            .into_keys()
+            .map(|id| (id.to_owned(), Py::List(vec![])))
+            .collect());
+    }
+
+    // Who replied to each, by the reply link's author.
+    let mut replied: HashMap<String, HashSet<Option<String>>> = HashMap::new();
+    for link in reads::links_to(scope, reads::REPLIES_TO, &with)? {
+        replied
+            .entry(link.to)
+            .or_default()
+            .insert(link.attributed_to);
+    }
+    // Each observer that is an observation of a failed delivery: (Turn, id, detail).
+    let mut failures: HashMap<String, Vec<(String, String)>> = HashMap::new();
+    let mut unreadable: HashSet<String> = HashSet::new();
+    let list = id_list(with.iter().copied());
+    scope.query(OBSERVERS, &[Param::Text(&list)], &mut |row| {
+        let turn = reads::text(row, 0)?.unwrap_or_default();
+        let observer = reads::text(row, 1)?.unwrap_or_default();
+        let family = reads::text(row, 2)?.unwrap_or_default();
+        let kind = reads::text(row, 3)?;
+        if family != "entry" || kind.as_deref() != Some("observation") {
+            return Ok(Flow::Continue);
+        }
+        let body = reads::text(row, 4)?.as_deref().and_then(loads);
+        match body.as_ref().and_then(|b| b.get("what")) {
+            Some(Py::Str(what)) if what == "delivery-failed" => {
+                // `body.get("detail", "")`, which only text can answer `startswith` of.
+                match body.as_ref().and_then(|b| b.get("detail")) {
+                    None => failures
+                        .entry(turn)
+                        .or_default()
+                        .push((observer, String::new())),
+                    Some(Py::Str(detail)) => failures
+                        .entry(turn)
+                        .or_default()
+                        .push((observer, detail.clone())),
+                    _ => {
+                        unreadable.insert(turn);
+                    }
+                }
+            }
+            Some(Py::Str(_)) => {}
+            _ => {
+                unreadable.insert(turn);
+            }
+        }
+        Ok(Flow::Continue)
+    })?;
+    // Which of these Turns each participant was delivered.
+    let people = once(with.iter().flat_map(|id| all[id].iter().cloned()));
+    let wanted: HashSet<&str> = with.iter().copied().collect();
+    let mut delivered: HashSet<(String, String)> = HashSet::new();
+    let mut undecodable = false;
+    scope.query(
+        DELIVERED,
+        &[
+            Param::Text(&id_list(people.iter().map(String::as_str))),
+            Param::Text(&list),
+        ],
+        &mut |row| {
+            let participant = reads::text(row, 0)?.unwrap_or_default();
+            let Some(material) = reads::text(row, 1)?.as_deref().and_then(loads) else {
+                undecodable = true;
+                return Ok(Flow::Stop);
+            };
+            for item in material.as_list().into_iter().flatten() {
+                if let Some(entry) = item.get("entry").and_then(Py::as_str)
+                    && wanted.contains(entry)
+                {
+                    delivered.insert((participant.clone(), entry.to_owned()));
+                }
+            }
+            Ok(Flow::Continue)
+        },
+    )?;
+    if undecodable {
+        return Err(python_says("a delivery's material this cannot read"));
+    }
+    let mut named: Vec<String> = Vec::new();
+    for id in &with {
+        named.extend(all[id].iter().cloned());
+        named.extend(later[id].iter().map(|x| x.by.clone()));
+    }
+    named.sort();
+    named.dedup();
+    let names = aliases(scope, &named)?;
+    let alias = |id: &str| names.get(id).cloned().unwrap_or_else(|| id.to_owned());
+
+    let mut out = HashMap::with_capacity(all.len());
+    for (id, who) in &all {
+        if unreadable.contains(*id) && !who.is_empty() {
+            pending.add(id, "an observation of a Turn this can't read");
+            continue;
+        }
+        let mut rows = Vec::with_capacity(who.len());
+        let mut ambiguous = false;
+        for person in who {
+            let turn = &turns[*id];
+            let first_later = later[id]
+                .iter()
+                .find(|x| x.participant.as_deref() == Some(person.as_str()));
+            let failed: Vec<&String> = failures
+                .get(*id)
+                .into_iter()
+                .flatten()
+                .filter(|(_, detail)| detail.starts_with(person.as_str()))
+                .map(|(observer, _)| observer)
+                .collect();
+            if failed.len() > 1 {
+                ambiguous = true;
+                break;
+            }
+            let responded = replied
+                .get(*id)
+                .is_some_and(|by| by.contains(&Some(person.clone())));
+            rows.push(dict([
+                ("participant", Py::str(person)),
+                ("alias", Py::str(alias(person))),
+                (
+                    "addressed",
+                    Py::Bool(turn.addressed_to.contains(person) || first_later.is_some()),
+                ),
+                (
+                    "delivered",
+                    Py::Bool(delivered.contains(&(person.clone(), (*id).to_owned()))),
+                ),
+                ("responded", Py::Bool(responded)),
+                ("failed", failed.first().map_or(Py::None, |f| Py::str(*f))),
+                ("addressed_later", Py::Bool(first_later.is_some())),
+                (
+                    "addressed_by",
+                    first_later.map_or(Py::None, |x| Py::str(alias(&x.by))),
+                ),
+                (
+                    "addressed_because",
+                    first_later.map_or(Py::None, |x| Py::opt_str(x.because.as_deref())),
+                ),
+            ]));
+        }
+        if ambiguous {
+            pending.add(id, "two failure observations of one addressee");
+            continue;
+        }
+        out.insert((*id).to_owned(), Py::List(rows));
+    }
+    Ok(out)
+}
+
+/// `_turn_view`'s `expectations`: each ask recorded on the Turn, then each question of the decision
+/// forms on it, once, as `_expectation_view` shows it on this Turn.
+fn expectations(
+    scope: &mut dyn ReadScope,
+    ids: &[String],
+    turns: &HashMap<String, Turn>,
+    acts: &HashMap<String, Vec<Act>>,
+    overlay: &Overlay,
+    pending: &mut Pending,
+) -> Result<HashMap<String, Py>, OpError> {
+    // `decision_forms_on`, then `decision_form` of each (one batch for every Turn).
+    let mut forms_on: HashMap<&str, Vec<String>> = HashMap::new();
+    for id in ids {
+        let mut found = Vec::new();
+        for act in acts.get(id).into_iter().flatten() {
+            if act.is("decision-form") {
+                found.push(act.id.clone());
+            } else if act.is("decision-form-attached")
+                && let Some(cause) = act.caused_by.clone().filter(|c| !c.is_empty())
+            {
+                found.push(cause);
+            }
+        }
+        forms_on.insert(id.as_str(), once(found));
+    }
+    let all_forms = once(forms_on.values().flatten().cloned());
+    let forms = match per_turn(forms::forms(scope, &all_forms))? {
+        Some(forms) => forms,
+        None => {
+            for id in ids {
+                if !forms_on[id.as_str()].is_empty() {
+                    pending.add(id, "a decision form this can't read");
+                }
+            }
+            Vec::new()
+        }
+    };
+    let mut asks_of: HashMap<&str, Vec<String>> = HashMap::new();
+    for id in ids {
+        let mut asks: Vec<String> = acts
+            .get(id)
+            .into_iter()
+            .flatten()
+            .filter(|a| a.is("expectation-recorded"))
+            .map(|a| a.id.clone())
+            .collect();
+        for form_id in &forms_on[id.as_str()] {
+            if let Some(form) = forms.iter().find(|f| f.form == *form_id) {
+                asks.extend(form.questions.iter().map(|q| q.expectation.clone()));
+            }
+        }
+        asks_of.insert(id.as_str(), once(asks));
+    }
+    let all_asks = once(asks_of.values().flatten().cloned());
+    if all_asks.is_empty() {
+        return Ok(ids
+            .iter()
+            .map(|id| (id.clone(), Py::List(vec![])))
+            .collect());
+    }
+    let states = match per_turn(expectation_states(scope, all_asks.clone()))? {
+        Some(states) => states,
+        None => {
+            for id in ids {
+                if !asks_of[id.as_str()].is_empty() {
+                    pending.add(id, "an ask whose state this can't read");
+                }
+            }
+            return Ok(ids
+                .iter()
+                .filter(|id| asks_of[id.as_str()].is_empty())
+                .map(|id| (id.clone(), Py::List(vec![])))
+                .collect());
+        }
+    };
+    let state_of: HashMap<&str, &ExpectationState> =
+        states.iter().map(|s| (s.expectation.as_str(), s)).collect();
+
+    // `unresolved_because`: the first `assignment-unresolved` each caused.
+    let mut unresolved: HashMap<String, Option<String>> = HashMap::new();
+    scope.query(
+        UNRESOLVED,
+        &[Param::Text(&id_list(all_asks.iter().map(String::as_str)))],
+        &mut |row| {
+            let cause = reads::text(row, 0)?.unwrap_or_default();
+            let because = reads::text(row, 1)?;
+            unresolved.entry(cause).or_insert(because);
+            Ok(Flow::Continue)
+        },
+    )?;
+    let answered = answered_many(scope, &states)?;
+    let continues = continues_many(scope, ids, turns, &asks_of, &state_of)?;
+
+    let mut named: Vec<String> = Vec::new();
+    for state in &states {
+        named.extend(state.expected_of.clone());
+        named.extend(state.recorded_by.clone());
+        if let Some(by) = state.withdrawn.as_ref().and_then(|w| w.by.clone()) {
+            named.push(by);
+        }
+        if let Some(by) = state.lapsed.as_ref().and_then(|l| l.by.clone()) {
+            named.push(by);
+        }
+    }
+    named.sort();
+    named.dedup();
+    let names = aliases(scope, &named)?;
+
+    let mut out = HashMap::with_capacity(ids.len());
+    'turns: for id in ids {
+        if pending.has(id) {
+            continue;
+        }
+        let mut views = Vec::new();
+        for ask in &asks_of[id.as_str()] {
+            let Some(state) = state_of.get(ask.as_str()) else {
+                pending.add(id, "an ask whose state this can't read");
+                continue 'turns;
+            };
+            let continuing = match continues.get(&(id.clone(), ask.clone())) {
+                Some(Some(false)) | None => false,
+                _ => {
+                    pending.add(id, "an ask whose answer may continue work");
+                    continue 'turns;
+                }
+            };
+            let Some(Some(answer)) = answered.get(ask.as_str()).cloned() else {
+                pending.add(id, "an answering reply this cannot read");
+                continue 'turns;
+            };
+            let because = unresolved.get(ask).cloned().flatten();
+            match per_turn(expectation_py_from(
+                scope, state, overlay, &names, because, answer, continuing,
+            ))? {
+                Some(view) => views.push(view),
+                None => {
+                    pending.add(id, "an ask this can't show");
+                    continue 'turns;
+                }
+            }
+        }
+        out.insert(id.clone(), Py::List(views));
+    }
+    Ok(out)
+}
+
+/// `_answering_reply` of each state: `Some(None)` where it can't be read here.
+fn answered_many(
+    scope: &mut dyn ReadScope,
+    states: &[ExpectationState],
+) -> Result<HashMap<String, Option<Py>>, OpError> {
+    let mut out: HashMap<String, Option<Py>> = HashMap::with_capacity(states.len());
+    let mut replies_of: HashMap<&str, Vec<String>> = HashMap::new();
+    for state in states {
+        let mut ids = Vec::with_capacity(state.replies_from_expected.len());
+        let mut readable = true;
+        for id in &state.replies_from_expected {
+            match per_turn(id.string())? {
+                Some(Some(id)) => ids.push(id),
+                _ => readable = false,
+            }
+        }
+        if readable {
+            replies_of.insert(state.expectation.as_str(), ids);
+        } else {
+            out.insert(state.expectation.clone(), None);
+        }
+    }
+    let every: Vec<String> = once(replies_of.values().flatten().cloned());
+    let asked: Vec<&str> = every.iter().map(String::as_str).collect();
+    let heads = if asked.is_empty() {
+        HashMap::new()
+    } else {
+        reads::heads(scope, &asked)?
+    };
+    // `max` keeps the first of equal times.
+    let mut chosen: HashMap<&str, (&str, &reads::Head)> = HashMap::new();
+    for (ask, replies) in &replies_of {
+        let mut newest: Option<(&str, &reads::Head)> = None;
+        for reply in replies {
+            if let Some(head) = heads.get(reply)
+                && newest.is_none_or(|(_, held)| {
+                    reads::as_f64(&head.recorded_at) > reads::as_f64(&held.recorded_at)
+                })
+            {
+                newest = Some((reply.as_str(), head));
+            }
+        }
+        match newest {
+            Some(found) => {
+                chosen.insert(ask, found);
+            }
+            None => {
+                out.insert((*ask).to_owned(), Some(Py::None));
+            }
+        }
+    }
+    let picked: Vec<String> = once(chosen.values().map(|(id, _)| (*id).to_owned()));
+    if picked.is_empty() {
+        return Ok(out);
+    }
+    let picked_ids: Vec<Id> = picked.iter().cloned().map(Id).collect();
+    let readings = now_reads(scope, &picked_ids)?;
+    let named: Vec<&str> = picked.iter().map(String::as_str).collect();
+    let homes = reads::homes_of(scope, &named)?;
+    let numbers = reads::numbers_of(scope, &homes)?;
+    let reply_acts = turn_acts(scope, &picked)?;
+    let none = Vec::new();
+    for state in states {
+        let Some((reply, head)) = chosen.get(state.expectation.as_str()) else {
+            continue;
+        };
+        let view = (|| -> Result<Py, OpError> {
+            let reading = readings
+                .get(&Id((*reply).to_owned()))
+                .filter(|r| !r.python_says)
+                .ok_or_else(|| python_says("an answering reply this cannot read"))?;
+            let body = py_body(&reading.body_json)?;
+            let parts = match body.get("parts") {
+                None | Some(Py::None) => Vec::new(),
+                Some(Py::List(parts)) => parts.clone(),
+                Some(_) => return Err(python_says("a reply's parts that are not a list")),
+            };
+            let mut said = Vec::new();
+            for part in &parts {
+                if !part.is_dict() {
+                    return Err(python_says("a reply's part that is not an object"));
+                }
+                if part.get("type").and_then(Py::as_str) == Some("text") {
+                    match part.get("text") {
+                        None | Some(Py::None) => said.push(""),
+                        Some(Py::Str(words)) => said.push(words.as_str()),
+                        Some(_) => return Err(python_says("a reply's text that is not text")),
+                    }
+                }
+            }
+            let joined = said.join(" ");
+            let withdrew = match &state.withdrawn {
+                Some(w) => w.reply.string()?.as_deref() == Some(*reply),
+                None => false,
+            };
+            Ok(dict([
+                ("turn", Py::str(*reply)),
+                (
+                    "number",
+                    numbers.get(*reply).copied().map_or(Py::None, Py::int),
+                ),
+                ("said", Py::str(python::strip(&joined))),
+                ("author", Py::opt_str(head.attributed_to.as_deref())),
+                ("chose", chose_of(reply_acts.get(*reply).unwrap_or(&none))?),
+                ("withdrawn", Py::Bool(withdrew)),
+            ]))
+        })();
+        out.insert(state.expectation.clone(), per_turn(view)?);
+    }
+    Ok(out)
+}
+
+/// `continues_work`, by (Turn, ask): `Some(false)` where this proves it false (as `views.rs` does,
+/// for one ask), `None` where it can't.
+fn continues_many(
+    scope: &mut dyn ReadScope,
+    ids: &[String],
+    turns: &HashMap<String, Turn>,
+    asks_of: &HashMap<&str, Vec<String>>,
+    state_of: &HashMap<&str, &ExpectationState>,
+) -> Result<HashMap<(String, String), Option<bool>>, OpError> {
+    let mut out = HashMap::new();
+    // The asks that need looking at: asked of somebody other than the post's author.
+    let mut open: Vec<(&str, &str, &str)> = Vec::new();
+    for id in ids {
+        let author = turns[id].author.as_deref();
+        for ask in &asks_of[id.as_str()] {
+            let Some(state) = state_of.get(ask.as_str()) else {
+                continue;
+            };
+            match state.expected_of.as_deref() {
+                Some(requester) if author != Some(requester) => {
+                    open.push((id.as_str(), ask.as_str(), requester));
+                }
+                _ => {
+                    out.insert((id.clone(), ask.clone()), Some(false));
+                }
+            }
+        }
+    }
+    if open.is_empty() {
+        return Ok(out);
+    }
+    let posts: Vec<&str> = once(open.iter().map(|(id, _, _)| (*id).to_owned()))
+        .into_iter()
+        .map(|id| ids.iter().find(|x| **x == id).unwrap().as_str())
+        .collect();
+    let mut places: HashMap<&str, Vec<String>> = posts
+        .iter()
+        .map(|id| (*id, vec![(*id).to_owned()]))
+        .collect();
+    for link in reads::links_from(scope, reads::REPLIES_TO, &posts)? {
+        if let Some(at) = places.get_mut(link.from.as_str()) {
+            at.push(link.to);
+        }
+    }
+    let every = once(places.values().flatten().cloned());
+    let acts = turn_acts(scope, &every)?;
+    let mut candidates_of: HashMap<&str, Vec<String>> = HashMap::new();
+    for (post, at) in &places {
+        let mut found = Vec::new();
+        for turn in once(at.iter().cloned()) {
+            for act in acts.get(&turn).into_iter().flatten() {
+                if act.is("expectation-recorded") {
+                    found.extend(act.caused_by.clone().filter(|c| !c.is_empty()));
+                    found.push(act.id.clone());
+                }
+            }
+        }
+        candidates_of.insert(*post, once(found));
+    }
+    let all = once(candidates_of.values().flatten().cloned());
+    let found = match per_turn(expectation_states(scope, all))? {
+        Some(found) => found,
+        None => {
+            for (id, ask, _) in open {
+                out.insert((id.to_owned(), ask.to_owned()), None);
+            }
+            return Ok(out);
+        }
+    };
+    let found_of: HashMap<&str, &ExpectationState> =
+        found.iter().map(|s| (s.expectation.as_str(), s)).collect();
+    for (id, ask, requester) in open {
+        let author = turns[id].author.as_deref();
+        let may = candidates_of[id].iter().any(|c| {
+            found_of.get(c.as_str()).is_some_and(|candidate| {
+                candidate.recorded_by.as_deref() == Some(requester)
+                    && candidate.satisfied_by.is_empty()
+                    && candidate.expected_of.as_deref() == author
+            })
+        });
+        out.insert(
+            (id.to_owned(), ask.to_owned()),
+            if may { None } else { Some(false) },
+        );
+    }
+    Ok(out)
+}

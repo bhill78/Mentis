@@ -14,6 +14,8 @@ pub mod asked;
 pub mod capabilities;
 pub mod changes;
 pub mod consent;
+pub mod conversation_secondary;
+pub mod conversation_window;
 pub mod decision_presentation;
 pub mod delegated;
 pub mod expectation_states;

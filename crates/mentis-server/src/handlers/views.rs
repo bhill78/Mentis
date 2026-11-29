@@ -1,5 +1,7 @@
 //! R4.2's owner-side durable views.
 
+use mentis_ops::conversation_secondary::{self, ConversationSecondary, ConversationSecondaryArgs};
+use mentis_ops::conversation_window::{self, ConversationWindow, ConversationWindowArgs, Mode};
 use mentis_ops::pyjson::{Py, dict};
 use mentis_ops::views::{
     ConversationFields, ConversationFieldsArgs, DecisionsView, DecisionsViewArgs, IntakeView,
@@ -149,6 +151,10 @@ fn turns(context: &Context, ask: &Ask) -> Reply {
     let Some(query) = Query::parse(&ask.query) else {
         return Reply::NotOwned;
     };
+    // `?fields=` (M5) is its own form of this read, and Python's.
+    if !query.all("fields").is_empty() {
+        return Reply::NotOwned;
+    }
     let ids = match turn_ids(&query) {
         Ok(v) => v,
         Err(r) => return r,
@@ -261,15 +267,29 @@ fn conversation_fields(context: &Context, ask: &Ask) -> Reply {
     let Some(query) = Query::parse(&ask.query) else {
         return Reply::NotOwned;
     };
-    let Some(raw) = query.first("fields") else {
-        return Reply::NotOwned;
-    };
     let Some(rest) = ask.path.strip_prefix("/api/conversations/") else {
         return Reply::NotOwned;
     };
     if !plain_id(rest) {
         return Reply::NotOwned;
     }
+    // M5's secondary read is asked before `fields`: the client sends `fields=name` beside it, so
+    // that a request Rust forwards is Python's cheapest answer, one with no `secondary`.
+    if query.first("window") == Some("secondary") {
+        return match secondary_ids(&query) {
+            Some(ids) => conversation_secondary(context, rest, ids),
+            None => Reply::NotOwned,
+        };
+    }
+    let Some(raw) = query.first("fields") else {
+        // Python reads `fields` first, and answers anything else with its whole read.
+        return match window_asked(&query) {
+            Some((mode, size, replies, topic)) => {
+                conversation_window(context, rest, mode, size, replies, topic)
+            }
+            None => Reply::NotOwned,
+        };
+    };
     let fields: Vec<String> = raw
         .split(',')
         .map(python::strip)
@@ -316,6 +336,150 @@ fn conversation_fields(context: &Context, ask: &Ask) -> Reply {
     }
 }
 
+/// A count of ASCII digits, as `_batch_asked` takes one, and no more than `most`.
+fn count(raw: &str, least: usize, most: usize) -> Option<usize> {
+    if raw.is_empty() || raw.len() > 6 || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    raw.parse().ok().filter(|n| (least..=most).contains(n))
+}
+
+/// `?window=` as `docs/rust/M5-conversation-window.md` reads it. `None` is anything else, which goes
+/// on to Python's batch read; so is a Topic focus (`topic=`), which the window doesn't draw.
+fn window_asked(query: &Query) -> Option<(Mode, usize, usize, Option<String>)> {
+    let raw = query.first("window")?;
+    // A Topic focus pages the Topic's Turns; a thread or ids read under one goes on to Python.
+    let topic = match query.first("topic") {
+        None => None,
+        Some(topic) if plain_id(topic) && !matches!(raw, "thread" | "ids") => {
+            Some(topic.to_owned())
+        }
+        Some(_) => return None,
+    };
+    let replies = match query.first("replies") {
+        None => conversation_window::DEFAULT_REPLIES,
+        Some(raw) => count(raw, 0, conversation_window::MOST)?,
+    };
+    match raw {
+        "thread" => {
+            let root = query.first("root").filter(|root| plain_id(root))?;
+            let skip = match query.first("skip") {
+                None => 0,
+                Some(raw) => count(raw, 0, 999_999)?,
+            };
+            Some((
+                Mode::Thread {
+                    root: root.to_owned(),
+                    skip,
+                },
+                conversation_window::DEFAULT_SIZE,
+                replies,
+                None,
+            ))
+        }
+        "ids" => {
+            let mut ids: Vec<String> = Vec::new();
+            for id in query.first("ids")?.split(',') {
+                if !plain_id(id) {
+                    return None;
+                }
+                if !ids.iter().any(|seen| seen == id) {
+                    ids.push(id.to_owned());
+                }
+            }
+            if ids.len() > conversation_window::MOST {
+                return None;
+            }
+            Some((
+                Mode::Ids(ids),
+                conversation_window::DEFAULT_SIZE,
+                replies,
+                None,
+            ))
+        }
+        size => {
+            let size = count(size, 1, conversation_window::MOST)?;
+            let at = |name| query.first(name).map(|raw| count(raw, 0, 999_999_999));
+            let mode = match (at("before"), at("after"), at("around")) {
+                (None, None, None) => Mode::Recent,
+                (Some(n), None, None) => Mode::Before(n? as u64),
+                (None, Some(n), None) => Mode::After(n? as u64),
+                (None, None, Some(n)) => Mode::Around(n? as u64),
+                _ => return None,
+            };
+            Some((mode, size, replies, topic))
+        }
+    }
+}
+
+/// `?window=secondary&ids=<turn>,...`: plain ids, each once, at most
+/// [`conversation_secondary::MOST`]. Anything else is Python's.
+fn secondary_ids(query: &Query) -> Option<Vec<String>> {
+    let mut ids: Vec<String> = Vec::new();
+    for id in query.first("ids")?.split(',') {
+        if !plain_id(id) {
+            return None;
+        }
+        if !ids.iter().any(|seen| seen == id) {
+            ids.push(id.to_owned());
+        }
+    }
+    (ids.len() <= conversation_secondary::MOST).then_some(ids)
+}
+
+/// M5's secondary read: its live half (`live_execution`) is the snapshot's, and says how old.
+fn conversation_secondary(context: &Context, conversation: &str, ids: Vec<String>) -> Reply {
+    let live = context.snapshots.for_read();
+    let asked = ConversationSecondaryArgs {
+        conversation: conversation.to_owned(),
+        ids,
+        overlay: live.overlay.clone(),
+    };
+    let op = ConversationSecondary {
+        window: Some(&*context.window),
+    };
+    match read(context, &op, &asked, None) {
+        Ok(mut read) => answer_live(
+            read.rows
+                .pop()
+                .expect("the secondary read answers one row")
+                .0,
+            &live,
+        ),
+        Err(error) => failed(error),
+    }
+}
+
+fn conversation_window(
+    context: &Context,
+    conversation: &str,
+    mode: Mode,
+    size: usize,
+    replies: usize,
+    topic: Option<String>,
+) -> Reply {
+    let asked = ConversationWindowArgs {
+        conversation: conversation.to_owned(),
+        mode,
+        size,
+        replies,
+        topic,
+    };
+    match read(context, &ConversationWindow, &asked, None) {
+        // The scope has gone: what stands behind its artifacts is hashed now, with none held.
+        Ok(mut read) => answer(
+            read.rows
+                .pop()
+                .expect("the window answers one row")
+                .0
+                .finish(&context.window),
+        ),
+        // Python's read of a Conversation it hasn't is its own to answer.
+        Err(OpError::NotFound { .. }) => Reply::NotOwned,
+        Err(error) => failed(error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -336,6 +500,78 @@ mod tests {
             })),
             Reply::Answer { status: 500, .. }
         ));
+    }
+
+    #[test]
+    fn a_window_is_read_only_in_the_forms_the_contract_names() {
+        let asked = |q: &str| window_asked(&Query::parse(q).unwrap());
+        assert_eq!(asked("window=20"), Some((Mode::Recent, 20, 20, None)));
+        assert_eq!(
+            asked("window=5&before=40&replies=0"),
+            Some((Mode::Before(40), 5, 0, None))
+        );
+        assert_eq!(
+            asked("window=8&around=7"),
+            Some((Mode::Around(7), 8, 20, None))
+        );
+        assert_eq!(
+            asked("window=20&topic=ent-9&before=12"),
+            Some((Mode::Before(12), 20, 20, Some("ent-9".into())))
+        );
+        assert_eq!(
+            asked("window=thread&root=ent-1&skip=20&replies=10"),
+            Some((
+                Mode::Thread {
+                    root: "ent-1".into(),
+                    skip: 20
+                },
+                20,
+                10,
+                None
+            ))
+        );
+        assert_eq!(
+            asked("window=ids&ids=ent-1,ent-2,ent-1"),
+            Some((
+                Mode::Ids(vec!["ent-1".into(), "ent-2".into()]),
+                20,
+                20,
+                None
+            ))
+        );
+        for python in [
+            "batch=30",
+            "window=0",
+            "window=65",
+            "window=%C2%B2",
+            "window=20&before=3&after=4",
+            "window=20&replies=65",
+            "window=20&topic=a/b",
+            "window=thread&root=ent-1&topic=ent-9",
+            "window=ids&ids=ent-1&topic=ent-9",
+            "window=20&before=x",
+            "window=thread",
+            "window=ids&ids=a/b",
+        ] {
+            assert_eq!(asked(python), None, "{python}");
+        }
+    }
+
+    #[test]
+    fn a_secondary_read_names_plain_ids_and_no_more_than_it_answers() {
+        let ids = |q: &str| secondary_ids(&Query::parse(q).unwrap());
+        assert_eq!(
+            ids("window=secondary&ids=ent-1,ent-2,ent-1"),
+            Some(vec!["ent-1".into(), "ent-2".into()])
+        );
+        let many: Vec<String> = (0..65).map(|n| format!("ent-{n}")).collect();
+        assert_eq!(
+            ids(&format!("window=secondary&ids={}", many.join(","))),
+            None
+        );
+        assert_eq!(ids("window=secondary&ids=a/b"), None);
+        assert_eq!(ids("window=secondary&ids=a,,b"), None);
+        assert_eq!(ids("window=secondary"), None);
     }
 
     #[test]

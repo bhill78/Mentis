@@ -39,11 +39,13 @@ const LINKS_TO: &str = "SELECT id, link_from FROM entry WHERE link_relation = ?1
     ORDER BY seq";
 const TOPICS: &str = "SELECT e.id FROM entry l JOIN entry e ON e.id = l.link_from \
     WHERE l.link_relation = 'topic-of' AND l.link_to = ?1 ORDER BY e.recorded_at, e.seq";
-const TOPIC_TURNS: &str = "SELECT COUNT(DISTINCT link_from) FROM entry WHERE link_relation = \
-    'about-topic' AND link_to = ?1 AND id NOT IN (SELECT link_to FROM entry WHERE link_relation = \
-    (SELECT body FROM entry WHERE def_name = 'superseding-relation' LIMIT 1))";
+/// Each ending link is looked for by what it ends (`idx_entry_link_to`): `id NOT IN (SELECT link_to
+/// FROM entry WHERE link_relation = ...)` walked that whole index for every count.
+const TOPIC_TURNS: &str = "SELECT COUNT(DISTINCT l.link_from) FROM entry l WHERE l.link_relation = \
+    'about-topic' AND l.link_to = ?1 AND NOT EXISTS (SELECT 1 FROM entry s WHERE s.link_to = l.id \
+    AND s.link_relation = (SELECT body FROM entry WHERE def_name = 'superseding-relation' LIMIT 1))";
 
-fn py_body(text: &str) -> Result<Py, OpError> {
+pub(crate) fn py_body(text: &str) -> Result<Py, OpError> {
     loads(text).ok_or_else(|| python_says("a body this cannot read"))
 }
 
@@ -71,20 +73,23 @@ fn standing(
 
 /// `Conversations.alias`, for each of these: what [`crate::lists::aliases_of`] says, and a caller
 /// shows anything it leaves out as itself.
-fn aliases(scope: &mut dyn ReadScope, ids: &[String]) -> Result<HashMap<String, String>, OpError> {
+pub(crate) fn aliases(
+    scope: &mut dyn ReadScope,
+    ids: &[String],
+) -> Result<HashMap<String, String>, OpError> {
     let asked: Vec<Id> = ids.iter().cloned().map(Id).collect();
     crate::lists::aliases_of(scope, &asked)
 }
 
 /// Each once, where it first came.
-fn once(ids: impl IntoIterator<Item = String>) -> Vec<String> {
+pub(crate) fn once(ids: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut seen = HashSet::new();
     ids.into_iter()
         .filter(|id| seen.insert(id.clone()))
         .collect()
 }
 
-fn expectation_states(
+pub(crate) fn expectation_states(
     scope: &mut dyn ReadScope,
     ids: Vec<String>,
 ) -> Result<Vec<ExpectationState>, OpError> {
@@ -439,7 +444,7 @@ fn act_py(act: &Act) -> Result<Py, OpError> {
 }
 
 /// `next(a["detail"]["chose"] for a in acts if a["act"] == "turn-said" and detail.get("chose"))`.
-fn chose_of(ops: &[Act]) -> Result<Py, OpError> {
+pub(crate) fn chose_of(ops: &[Act]) -> Result<Py, OpError> {
     for act in ops.iter().filter(|act| act.is("turn-said")) {
         let detail = act.detail_object()?;
         if detail.is_truthy("chose")? {
@@ -611,10 +616,26 @@ fn expectation_py(
         unresolved = reads::text(row, 0)?;
         Ok(Flow::Stop)
     })?;
-    let alias =
-        |id: Option<&String>| id.map(|id| names.get(id).cloned().unwrap_or_else(|| id.clone()));
     let answered = answered_by(scope, state)?;
     let continues = continues_work(scope, state, entry)?;
+    expectation_py_from(
+        scope, state, overlay, names, unresolved, answered, continues,
+    )
+}
+
+/// `_expectation_view`, given what it reads beyond the state: `unresolved_because`, `answered_by`
+/// and `continues_work`. Its only statement-free scope use is the overlay's read token.
+pub(crate) fn expectation_py_from(
+    scope: &mut dyn ReadScope,
+    state: &ExpectationState,
+    overlay: &Overlay,
+    names: &HashMap<String, String>,
+    unresolved: Option<String>,
+    answered: Py,
+    continues: bool,
+) -> Result<Py, OpError> {
+    let alias =
+        |id: Option<&String>| id.map(|id| names.get(id).cloned().unwrap_or_else(|| id.clone()));
     let mut out = dict([
         ("id", Py::str(&state.expectation)),
         ("expects", py_body(state.expects.text())?),
@@ -1407,7 +1428,7 @@ fn thread_of(scope: &mut dyn ReadScope, args: &ThreadViewArgs) -> Result<Py, OpE
 
 /// `_threads_of`'s `climb`: what this ultimately answers among these Turns, and of a cycle, its
 /// oldest.
-fn thread_root<'a>(
+pub(crate) fn thread_root<'a>(
     turn: &'a str,
     chain: &'a HashMap<String, String>,
     order: &HashMap<&str, usize>,

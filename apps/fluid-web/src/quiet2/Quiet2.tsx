@@ -24,7 +24,7 @@ import '../fluid/frame/frame.css'
 import '../fluid/frame/bar.css'
 import '../fluid/conversation/conversation.css'
 import './quiet2.css'
-import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import InstructionsPanel from './brain/author/InstructionsPanel'
 import AuthorModal, { type AuthorRequest } from './brain/author/AuthorModal'
 import { Layer } from '../fluid/frame/layer'
@@ -95,9 +95,11 @@ import { servingBrainKey } from './results/serving'
 import type { MayMove, Navigation } from './results/opener'
 import { destinationOfResult, destinationOfTarget, lookupOf } from './results/fromWork'
 import type { ResultChoice, ResultsHost, SourceChoice } from './results/host'
-import { useWorkOverview, workDetailPath } from '../work/api'
+import { workDetailPath } from '../work/api'
+import { useConversationOverview } from './workHere'
 import type { ResultPage as WorkResultPage } from '../work/contract'
-import { LONG_REEL, heldIn, postOf, readThread, threadRootOf, usePosts, useRealFlow } from './real'
+import { LONG_REEL, heldIn, postOf, readStubs, readThread, threadRootOf, usePosts, useRealFlow } from './real'
+import { anchorIn, restoreAnchor, wantsEarlier, type ScrollAnchor } from './earlier'
 import { activityOf, newestOf, readNewest, type Activity } from './latest'
 import JumpToLatest from './JumpToLatest'
 import { CONVERSATION, CONVERSATIONS, PEOPLE, POSTS, TOPICS, type Id, type MarkerItem, type Person, type Post as PostT } from './sample'
@@ -914,14 +916,57 @@ function Quiet2Page() {
     else if (isReal) setReread((n) => n + 1)
   }
   const dock = useRef<HTMLDivElement>(null)
-  /* reading earlier posts adds above: the reader stays where they were */
-  const earlierFrom = useRef<number | null>(null)
+  /* READING EARLIER POSTS ADDS ABOVE: the reader stays exactly where they
+     were -- the post they were looking at keeps its place on the screen
+     (earlier.ts), put back as the earlier posts are laid out and once more
+     the frame after, should the browser's own anchoring have moved it */
+  const earlierAt = useRef<ScrollAnchor | null>(null)
   useLayoutEffect(() => {
     const pane = document.querySelector<HTMLElement>('.q2-conv')
-    if (earlierFrom.current === null || !pane) return
-    pane.scrollTop += pane.scrollHeight - earlierFrom.current
-    earlierFrom.current = null
+    const a = earlierAt.current
+    if (!a || !pane) return
+    restoreAnchor(pane, a)
+    const again = requestAnimationFrame(() => restoreAnchor(pane, a))
+    return () => cancelAnimationFrame(again)
   }, [real.read?.top.length])
+  const earlierNow = useRef(real.earlier)
+  earlierNow.current = real.earlier
+  /** reads the earlier page, the reader's place held while it arrives */
+  const readEarlierKept = () => {
+    const go = earlierNow.current
+    const pane = document.querySelector<HTMLElement>('.q2-conv')
+    if (!go || !pane) return
+    earlierAt.current = anchorIn(pane)
+    void go().finally(() => requestAnimationFrame(() => requestAnimationFrame(() => { earlierAt.current = null })))
+  }
+  /* SCROLLING UP TO THE TOP READS THE EARLIER PAGE BY ITSELF: only the
+     reader's own upward move (a scroll up, a wheel or a touch moving up) asks,
+     so opening a conversation at its top reads nothing more */
+  const canEarlier = !!real.earlier
+  useEffect(() => {
+    const pane = document.querySelector<HTMLElement>('.q2-conv')
+    if (!pane || !canEarlier) return
+    let last = pane.scrollTop
+    let touchY: number | null = null
+    let asked = false
+    const near = (up: boolean) => {
+      const s = pane.querySelector<HTMLElement>('.q2-earlier')
+      return !!s && wantsEarlier(up, s.getBoundingClientRect().bottom, pane.getBoundingClientRect().top)
+    }
+    const ask = (up: boolean) => { if (!asked && near(up)) { asked = true; readEarlierKept() } }
+    const onScroll = () => { const now = pane.scrollTop; const up = now < last; last = now; ask(up) }
+    const onWheel = (e: WheelEvent) => ask(e.deltaY < 0)
+    const onTouchStart = (e: TouchEvent) => { touchY = e.touches[0]?.clientY ?? null }
+    const onTouchMove = (e: TouchEvent) => { const y = e.touches[0]?.clientY; if (touchY !== null && y !== undefined) ask(y > touchY + 8) }
+    pane.addEventListener('scroll', onScroll, { passive: true })
+    pane.addEventListener('wheel', onWheel, { passive: true })
+    pane.addEventListener('touchstart', onTouchStart, { passive: true })
+    pane.addEventListener('touchmove', onTouchMove, { passive: true })
+    return () => {
+      pane.removeEventListener('scroll', onScroll); pane.removeEventListener('wheel', onWheel)
+      pane.removeEventListener('touchstart', onTouchStart); pane.removeEventListener('touchmove', onTouchMove)
+    }
+  }, [canEarlier, realId, real.read?.first, entered]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const panes = panesOf(arr, side, receded)
   const key = panes.join(',')
@@ -1264,6 +1309,13 @@ function Quiet2Page() {
     const p = postOf(id)
     return n + (p && p.agentWork && p.id !== linkedRoot ? 1 : 0)
   }, 0)
+  /* THE FOLD SHOWN, WHERE THE WINDOW NAMED ITS POSTS WITHOUT VIEWING THEM
+     (folded stubs, M5): their views are read now, 64 a read */
+  const stubsKey = isReal && realId && showWork ? top.filter((id) => postOf(id)?.stub).join(',') : ''
+  useEffect(() => {
+    if (!stubsKey || !realId) return
+    readStubs(realId, stubsKey.split(',')).catch(() => setNotice('Some folded posts could not be read.'))
+  }, [stubsKey, realId])
 
   /* THE PLACE A VIEW'S COMPOSER WRITES TO (Fluid keeps one draft per
      place): two composers on one place would share and overwrite a draft,
@@ -1298,8 +1350,12 @@ function Quiet2Page() {
    *  bounded overview read (`/api/work?conversation=`), whose items carry the
    *  server's own `result_summary` and its exact `origin` / `update_turns`
    *  mapping; `runs: false` because nothing here shows live run words. */
-  const workHere = useWorkOverview({ viewer: null, conversation: isReal ? realId : null, on: isReal && !!realId, runs: false })
-  const resultsOf = lookupOf(workHere.data)
+  /* SECONDARY: asked only once the conversation's posts are drawn and the
+     page is idle (`afterDrawn`), so it never stands between the reader and
+     them; ONE READ shared with the posts' status marks (`workHere.ts`), read
+     again only when the pulse says this conversation moved. */
+  const workHere = useConversationOverview(isReal ? realId : null, isReal && !!realId && !!real.read)
+  const resultsOf = useMemo(() => lookupOf(workHere), [workHere])
   /** READING MORE: the same work detail read, with the server's own cursors.
    *  A moved or foreign cursor comes back as the server's 409 refresh
    *  condition, which the chooser shows as a reload offer.
@@ -1869,7 +1925,7 @@ function Quiet2Page() {
     const ask = ++asking.current
     const conv = realId
     void (t.root ? Promise.resolve(t.root) : threadRootOf(conv, t.id)).then(async (root) => {
-      await readThread(conv, root)
+      await readThread(conv, root, { to: t.id })
       if (ask !== asking.current || now.current.realId !== conv) return
       now.current.page.onEnter(root, t.id)
       markWhenDrawn(t.id)
@@ -2019,8 +2075,8 @@ function Quiet2Page() {
       ) : (
         <div className="q2-stream">
           {isReal && real.earlier && (
-            <p className="q2-earlier"><button className="q2-link" onClick={() => { earlierFrom.current = document.querySelector('.q2-conv')?.scrollHeight ?? null; void real.earlier!() }}>
-              Read earlier posts</button> <span>{real.read?.older} earlier {real.read?.topic ? (real.read.older === 1 ? 'post' : 'posts') : (real.read?.older === 1 ? 'thread' : 'threads')}</span></p>
+            <p className="q2-earlier"><button className="q2-link" onClick={readEarlierKept}>
+              Read earlier posts</button> <span>{real.read?.older} earlier {real.read?.topic || real.read?.windowed ? (real.read.older === 1 ? 'post' : 'posts') : (real.read?.older === 1 ? 'thread' : 'threads')}</span></p>
           )}
           {rows.map((r) => 'hidden' in r
             ? <p key={r.key} className="q2-folded">{r.hidden} {r.hidden === 1 ? 'post' : 'posts'} folded{r.work === r.hidden
@@ -2030,7 +2086,8 @@ function Quiet2Page() {
                 {/* shown only because the reader asked for the fold, or
                     followed a link into it: it says what it is */}
                 {r.post.agentWork && <p className="q2-folded">{r.post.agentWork.kind === 'mechanics' ? 'Mechanics' : 'Agent work'} · {r.post.agentWork.why}</p>}
-                <Post post={r.post} threadMarks={<FoldedWork root={r.post.id} />} /><ReplyFold root={r.post.id} /></div>)}
+                {r.post.stub ? <p className="q2-folded" data-post={r.post.id}>Reading this post…</p>
+                  : <><Post post={r.post} threadMarks={<FoldedWork root={r.post.id} />} /><ReplyFold root={r.post.id} /></>}</div>)}
         </div>
       )}
       <Dock dockRef={dock} beside={deleted ? null : jump} closed={trashed && convRow ? <TrashedComposer row={convRow} say={setNotice} /> : deleted ? <DeletedComposer /> : undefined}
@@ -2063,7 +2120,7 @@ function Quiet2Page() {
     const ask = ++asking.current
     if (!post) { openBeside({ kind: 'conversation', conversation }); return }
     void threadRootOf(conversation, post).then(async (root) => {
-      await readThread(conversation, root)
+      await readThread(conversation, root, { to: post })
       if (ask === asking.current) now.current.openBeside({ kind: 'thread', root })
     }).catch(() => { if (ask === asking.current) setNotice('That post could not be read.') })
   } : null
@@ -2150,7 +2207,7 @@ function Quiet2Page() {
     /* the thread is read first: the thread view draws a thread whose post it
        holds; entered only if this is still the conversation shown */
     void threadRootOf(conversation, post).then(async (root) => {
-      await readThread(conversation, root)
+      await readThread(conversation, root, { to: post })
       if (ask !== asking.current || now.current.realId !== conversation) { done?.({ how: 'cancelled' }); return }
       if (moved()) return                   // the Brain moved while the thread was read
       now.current.page.onEnter(root, post)

@@ -50,7 +50,7 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react'
 import { ago, CLIENT_HEADERS } from '../../api'
 import { hearPulse } from '../../fluid/identity/activity'
-import { workOverviewPath } from '../../work/api'
+import { useConversationOverview } from '../workHere'
 import type { WorkItem, WorkOverview } from '../../work/contract'
 import type { Working } from '../presence'
 import type { Id } from '../sample'
@@ -571,19 +571,12 @@ export function usePostStatus(id: Id, fallback: StatusFacts | undefined, live: b
 /* -- the conversation's work, as its overview says it -----------------------
    `/api/work?conversation=` (the same read Fluid's work pills make, through
    `workOverviewPath`): every request in the conversation that heads its own
-   work, with its state and the server's words for it. READ ONCE per
-   conversation while a drawn post there asks something, and again when the
-   pulse says the record moved there (or could not say where), no sooner than
-   WORK_SPACING after the last read: the read is a projection over the
-   record, seconds of the server's time on a big Brain, as for Fluid's pills
-   (PILL_SPACING). A failed read leaves what was read last standing. */
-const WORK_SPACING = 15000
-interface ConvWork { items: Map<Id, WorkFact> | null; read: number; reading: boolean; again: boolean; timer: number; n: number }
-const convWork = new Map<Id, ConvWork>()
-const workVer = new Map<Id, number>()
-const workHeard = new Map<Id, Set<() => void>>()
-const tellWork = (c: Id) => { workVer.set(c, (workVer.get(c) ?? 0) + 1); workHeard.get(c)?.forEach((fn) => fn()) }
-
+   work, with its state and the server's words for it. HELD ONCE PER
+   CONVERSATION for every reader of it (`../workHere.ts`: the page's results
+   read the same answer), first read once the conversation is drawn, and
+   again when the pulse says the record moved there (or could not say where),
+   no sooner than WORK_SPACING after the last read. A failed read leaves what
+   was read last standing. */
 /** The work overview's items, by the request each heads. */
 export function workByExpectation(o: Pick<WorkOverview, 'items'> | null | undefined): Map<Id, WorkFact> {
   const out = new Map<Id, WorkFact>()
@@ -591,67 +584,21 @@ export function workByExpectation(o: Pick<WorkOverview, 'items'> | null | undefi
   return out
 }
 
-async function readWork(c: Id) {
-  const w = convWork.get(c)
-  if (!w) return
-  if (w.reading) { w.again = true; return }
-  w.reading = true; w.again = false; w.read = Date.now()
-  try {
-    const res = await fetch(workOverviewPath({ viewer: null, conversation: c }), { headers: CLIENT_HEADERS })
-    const body = await res.json() as WorkOverview & { error?: string }
-    if (res.ok && body && !body.error) {
-      const next = workByExpectation(body)
-      if (!same([...(w.items ?? new Map()).entries()], [...next.entries()])) { w.items = next; tellWork(c) }
-    }
-  } catch { /* what was read last stands until it can be read again */ } finally {
-    w.reading = false
-    if (w.again && w.n > 0) wantWork(c)
-  }
-}
-
-function wantWork(c: Id) {
-  const w = convWork.get(c)
-  if (!w || w.timer) return
-  const wait = Math.max(0, w.read + WORK_SPACING - Date.now())
-  w.timer = window.setTimeout(() => { w.timer = 0; if (w.n > 0) void readWork(c) }, wait)
-}
-
-let stopWorkHearing: (() => void) | null = null
-function hearWork() {
-  if (stopWorkHearing) return
-  stopWorkHearing = hearPulse((m, where) => {
-    if (m !== 'durable') return
-    for (const [c, w] of convWork) if (w.n > 0 && (!where || where.loose || where.conversations.includes(c))) wantWork(c)
-  })
-}
+const byConv = new Map<Id, { body: WorkOverview; items: Map<Id, WorkFact> }>()
 
 /** The work overview's items for `conversation`, by expectation, while
- *  `wanted` (a drawn real post there asks something); null until read. */
+ *  `wanted` (a drawn real post there asks something); null until read. The
+ *  same map while what it says is the same, so a post does not redraw for a
+ *  reread that changed nothing. */
 export function useConversationWork(conversation: Id | null, wanted: boolean): ReadonlyMap<Id, WorkFact> | null {
-  const sub = useCallback((fn: () => void) => {
-    if (!conversation) return () => {}
-    const fns = workHeard.get(conversation) ?? new Set()
-    fns.add(fn); workHeard.set(conversation, fns)
-    return () => { fns.delete(fn); if (!fns.size) workHeard.delete(conversation) }
-  }, [conversation])
-  useSyncExternalStore(sub, () => (conversation ? workVer.get(conversation) ?? 0 : 0))
-  useEffect(() => {
-    if (!conversation || !wanted) return
-    let w = convWork.get(conversation)
-    if (!w) convWork.set(conversation, w = { items: null, read: 0, reading: false, again: false, timer: 0, n: 0 })
-    w.n += 1
-    /* first asked: read now; asked again after a while unread: read soon */
-    if (!w.read) void readWork(conversation)
-    else if (Date.now() - w.read >= WORK_SPACING) wantWork(conversation)
-    hearWork()
-    const held = w
-    return () => {
-      held.n -= 1
-      if (held.n <= 0 && held.timer) { clearTimeout(held.timer); held.timer = 0 }
-      if (![...convWork.values()].some((x) => x.n > 0) && stopWorkHearing) { stopWorkHearing(); stopWorkHearing = null }
-    }
-  }, [conversation, wanted])
-  return conversation ? convWork.get(conversation)?.items ?? null : null
+  const body = useConversationOverview(conversation, wanted)
+  if (!conversation || !body) return null
+  const was = byConv.get(conversation)
+  if (was?.body === body) return was.items
+  const next = workByExpectation(body)
+  const items = was && same([...was.items.entries()], [...next.entries()]) ? was.items : next
+  byConv.set(conversation, { body, items })
+  return items
 }
 
 /** Follows a drawn post on the pulse while its status still owes something

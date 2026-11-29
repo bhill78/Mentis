@@ -14,7 +14,7 @@
  * of unfolding a second copy beside it. */
 import { useLayoutEffect, useRef, useState, useEffect, useSyncExternalStore } from 'react'
 import Post, { usePage } from './Post'
-import { childrenOf, postOf, threadSize, usePosts, useThread } from './real'
+import { childrenOf, postOf, readMoreReplies, replyPageOf, threadSize, usePosts, useThread, wantSecondary } from './real'
 import { pointAt, pointedAt, useLink } from './links'
 import { useWorkRoots, workUnder } from './presence'
 import { Avatar } from '../fluid/identity/Who'
@@ -107,6 +107,9 @@ export function ReplyTree({ parent, depth = 1, selected, onSelect }: {
 }) {
   usePosts()
   const kids = childrenOf(parent)
+  /* drawn now: what the window left out of them is read (real.ts) */
+  const kidsKey = kids.map((k) => k.id).join(',')
+  useEffect(() => { if (kidsKey) wantSecondary(kidsKey.split(',')) }, [kidsKey])
   if (!kids.length) return null
   const flat = depth >= DEEPEST
   return (
@@ -114,6 +117,29 @@ export function ReplyTree({ parent, depth = 1, selected, onSelect }: {
       data-depth={Math.min(depth, DEEPEST)} style={flat ? undefined : { ['--q2-spine' as string]: `${spineOf(parent)}px` }}>
       {kids.map((r) => <ReplyItem key={r.id} r={r} depth={depth} flat={flat} selected={selected} onSelect={onSelect} />)}
     </ol>
+  )
+}
+
+/** "N MORE REPLIES": a thread too long for one page of replies says how many
+ *  are not read yet, exactly, and reads the next page on request -- none is
+ *  ever left out without saying so (M5). */
+export function MoreReplies({ root }: { root: Id }) {
+  usePosts()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const page = replyPageOf(root)
+  const p = postOf(root)
+  if (!page || page.more <= 0 || !p?.conversation) return null
+  const more = () => {
+    setBusy(true); setError(null)
+    readMoreReplies(p.conversation!, root).catch((e: unknown) => setError(String(e))).finally(() => setBusy(false))
+  }
+  return (
+    <p className="q2-more-replies">
+      <button className="q2-link-quiet" disabled={busy} onClick={more}>
+        {busy ? 'Reading more replies…' : `${page.more} more ${page.more === 1 ? 'reply' : 'replies'}`}</button>
+      {error && <span role="alert"> Could not read them: {error}</span>}
+    </p>
   )
 }
 
@@ -205,7 +231,7 @@ export function ReplyFold({ root }: { root: Id }) {
       {open && (
         state.error ? <p className="q2-folded" role="alert">Could not read the replies: {state.error}</p>
           : state.loading && !childrenOf(root).length ? <p className="q2-folded">Reading the replies…</p>
-          : <ReplyTree parent={root} />
+          : <><ReplyTree parent={root} /><MoreReplies root={root} /></>
       )}
     </div>
   )
@@ -216,6 +242,7 @@ export function ThreadView({ root, selected, onSelect }: { root: Id; selected?: 
   usePosts()
   const state = useThread(root)
   const p = postOf(root)
+  useEffect(() => { wantSecondary([root]) }, [root, !!p])
   if (!p) return <p className="q2-folded">{state.error ? `Could not read this thread: ${state.error}` : 'Reading the thread…'}</p>
   const n = threadSize(root)
   return (
@@ -224,6 +251,7 @@ export function ThreadView({ root, selected, onSelect }: { root: Id; selected?: 
       <Divider>{n ? `${n} ${n === 1 ? 'reply' : 'replies'}` : 'No replies yet'}</Divider>
       {state.error && <p className="q2-folded" role="alert">Could not read every reply: {state.error}</p>}
       <ReplyTree parent={root} selected={selected} onSelect={onSelect} />
+      <MoreReplies root={root} />
     </div>
   )
 }
