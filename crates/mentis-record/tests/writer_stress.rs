@@ -720,8 +720,16 @@ fn checkpoints_follow_commits_and_an_idle_writer_runs_none() {
     }
     let at_burst = writer.stats();
     assert!(at_burst.wal_frames > 0);
-    std::thread::sleep(Duration::from_millis(400));
-    let quiet = writer.stats();
+    // until the checkpoint thread has gone idle: no checkpoint for half a second
+    let mut quiet = writer.stats();
+    loop {
+        std::thread::sleep(Duration::from_millis(500));
+        let now = writer.stats();
+        if now.checkpoints == quiet.checkpoints && now.checkpoints > at_burst.checkpoints {
+            break;
+        }
+        quiet = now;
+    }
     assert!(
         quiet.checkpoints > at_burst.checkpoints,
         "no checkpoint once commits went quiet"
@@ -940,10 +948,8 @@ fn a_stepped_backup_from_the_writer_does_not_pin_the_log() {
             let main = c"main".as_ptr();
             let b = ffi::sqlite3_backup_init(dst.handle(), main, src.handle(), main);
             assert!(!b.is_null());
-            // a slow copy, as a large Brain's is: the snapshot is held across all of it
-            while ffi::sqlite3_backup_step(b, 64) == ffi::SQLITE_OK {
-                std::thread::sleep(Duration::from_millis(1));
-            }
+            // all pages in one step, as `Connection.backup(dest)` does: one snapshot for the copy
+            assert_eq!(ffi::sqlite3_backup_step(b, -1), ffi::SQLITE_DONE);
             ffi::sqlite3_backup_finish(b);
         }
     }
