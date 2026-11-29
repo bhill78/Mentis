@@ -58,6 +58,11 @@ def change(brain):
     owner = cv.resolve_participant("@r1-owner")
     known = python_side._named(corpus, "conversation", "R1 known conversation")
     second = python_side._named(corpus, "conversation", "R1 second conversation")
+    owed_home = cv.open_conversation("M5 owed route fixture", about="one bounded obligation")
+    cv.join(owner, owed_home)
+    owed_turn = cv.say(owed_home, owner, _text("return the exact route fixture"))
+    cv.expect(owed_turn, of=owner, kind="result", by=owner,
+              because="the owed route must preserve this state", conversation=owed_home)
     cv.instruct_conversation(known, "Keep this fixture's reads bounded.",
                              about="Rust parity", attributed_to=owner)
 
@@ -150,6 +155,7 @@ def change(brain):
     (pathlib.Path(brain) / "r5-1-world.json").write_text(json.dumps({
         "plain": plain, "latin": latin, "cuts": cuts, "junk": junk, "exact": exact,
         "missing": missing, "corrupt": corrupt, "purged": purged, "known": known, "second": second,
+        "owed_home": owed_home,
         "source": source, "attached": attached, "whole": whole, "holder": holder,
         "edited_holder": edited_holder, "deleted_holder": deleted_holder, "many": many,
         "plain_post": plain_post, "later": later, "deleted": deleted}), encoding="utf-8")
@@ -361,13 +367,15 @@ def wire(brain):
             "status": 200,
             "body": json.dumps({"conversation": known, field: full[field]}),
         })
+    owed_home = w["owed_home"]
+    owed_full = _routes(st, f"/api/conversations/{owed_home}", {"batch": ["1"]}, {}, "GET")
     cases.append({
         "route": "conversation-fields",
-        "path": f"/api/conversations/{known}/owed",
+        "path": f"/api/conversations/{owed_home}/owed",
         "query": "",
         "sort": "owed",
         "status": 200,
-        "body": json.dumps({"conversation": known, "owed": full["owed"]}),
+        "body": json.dumps({"conversation": owed_home, "owed": owed_full["owed"]}),
     })
 
     # -- /fluid/api/search ---------------------------------------------------------------------------
