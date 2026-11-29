@@ -13,6 +13,7 @@ use mentis_record::{Flow, Param};
 use mentis_server::mars::durable::DurableStart;
 use mentis_server::mars::policy::NativeStartPolicy;
 use mentis_server::mars::runs::Runs;
+use mentis_server::mars::start::{self, StartContext, StartDecision, StartIdentity};
 use mentis_server::mars::{
     DeliveryEvidence, DeliveryState, PermissionDecision, Placement, PromptSpec,
 };
@@ -54,46 +55,6 @@ fn details(names: &[&str]) -> Py {
     )
 }
 
-fn start_detail(instance: &str) -> Py {
-    let mut detail = match details(&[
-        "instance",
-        "authority",
-        "reused",
-        "continuity",
-        "requested_runtime",
-        "requested_model",
-        "selected_model",
-        "requested_effort",
-        "selected_effort",
-        "effective_model",
-        "provider",
-        "runtime_chosen_by_caller",
-        "runtime_source",
-        "runtime_binding",
-        "model_chosen_by_caller",
-        "selected_runtime",
-        "selection_inputs",
-        "selection_because",
-    ]) {
-        Py::Dict(detail) => detail,
-        _ => unreachable!(),
-    };
-    for (key, value) in &mut detail {
-        match key.as_str() {
-            "instance" => *value = Py::str(instance),
-            "authority" => {
-                *value = Py::Dict(vec![
-                    ("scope".into(), Py::str("worker")),
-                    ("organising".into(), Py::List(Vec::new())),
-                ])
-            }
-            "selected_runtime" => *value = Py::str("codex"),
-            _ => {}
-        }
-    }
-    Py::Dict(detail)
-}
-
 fn end_detail() -> Py {
     details(&[
         "requested_model",
@@ -128,19 +89,42 @@ fn active(instance: &str, expectation: &str) -> ActiveExecution {
 }
 
 fn start(run: &str, instance: &str, expectation: &str) -> ActRecord {
-    ActRecord {
-        id: run.into(),
-        at: 1_796_000_100.0,
-        actor: "ent-participant".into(),
-        act: "execution-started".into(),
-        conversation: Some("ent-conversation".into()),
-        turn: Some("ent-request-turn".into()),
-        execution: Some(instance.into()),
-        runtime: Some("codex".into()),
-        caused_by: Some(expectation.into()),
-        detail: Some(start_detail(instance)),
-        ..ActRecord::default()
-    }
+    start::record(
+        StartIdentity {
+            id: run.into(),
+            at: 1_796_000_100.0,
+            participant: "ent-participant".into(),
+            conversation: "ent-conversation".into(),
+            turn: "ent-request-turn".into(),
+            request: expectation.into(),
+            execution: instance.into(),
+            runtime: "codex".into(),
+            because: "this work was dispatched here".into(),
+        },
+        StartDecision {
+            authority: Py::Dict(vec![
+                ("scope".into(), Py::str("worker")),
+                ("organising".into(), Py::List(Vec::new())),
+            ]),
+            reused: false,
+            continuity: Vec::new(),
+            requested_runtime: None,
+            requested_model: None,
+            selected_model: None,
+            requested_effort: None,
+            selected_effort: None,
+            effective_model: None,
+            provider: None,
+            runtime_chosen_by_caller: false,
+            runtime_source: Some("auto".into()),
+            runtime_binding: None,
+            model_chosen_by_caller: false,
+            selection_inputs: Py::Dict(Vec::new()),
+            selection_because: "test selection".into(),
+        },
+        StartContext::default(),
+    )
+    .unwrap()
 }
 
 fn prompt_spec() -> PromptSpec {
