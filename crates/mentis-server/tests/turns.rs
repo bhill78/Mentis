@@ -73,8 +73,8 @@ fn grow_unrelated(root: &Path, count: usize) -> Value {
 }
 
 fn scratch(name: &str) -> PathBuf {
-    let d = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("turns-{name}-{}", std::process::id()));
+    let d =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("turns-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d
@@ -146,8 +146,10 @@ fn steps(ids: &Value) -> Vec<Value> {
     let mut n = 0;
     let mut step = |g: &Value, op: &str, args: Value| {
         n += 1;
-        out.push(json!({"grant": g, "op": op, "args": args, "at": T0 + n as f64,
-                        "ids": (0..20).map(|i| format!("id-{n:04}-{i}")).collect::<Vec<_>>()}));
+        out.push(
+            json!({"grant": g, "op": op, "args": args, "at": T0 + n as f64,
+                        "ids": (0..20).map(|i| format!("id-{n:04}-{i}")).collect::<Vec<_>>()}),
+        );
         n
     };
     let op = "record_discovered_work";
@@ -173,9 +175,17 @@ fn steps(ids: &Value) -> Vec<Value> {
     // An agent's own words on its request widen nothing.
     step(&selfish, op, rdw("still asks", "k8"));
     // What the render check says of the written Turn.
-    step(&plain, op, rdw("```mermaid\nthis is not a diagram\n```", "k9"));
+    step(
+        &plain,
+        op,
+        rdw("```mermaid\nthis is not a diagram\n```", "k9"),
+    );
     step(&plain, op, rdw("```json\n{\"unclosed\": \n```", "k10"));
-    step(&plain, op, rdw("```timer\nabout=ent-ffffffffffff\n```", "k11"));
+    step(
+        &plain,
+        op,
+        rdw("```timer\nabout=ent-ffffffffffff\n```", "k11"),
+    );
     step(
         &plain,
         op,
@@ -198,8 +208,16 @@ fn steps(ids: &Value) -> Vec<Value> {
     // `respond`: organising work answered once, its resend, and a second answer refused.
     let r = |k: &str| answering(ids, k);
     let op = "respond";
-    step(&r("r1"), op, json!({"text": "Done: the cache is tidy.", "op_key": "a1"}));
-    step(&r("r1"), op, json!({"text": "Done: the cache is tidy.", "op_key": "a1"}));
+    step(
+        &r("r1"),
+        op,
+        json!({"text": "Done: the cache is tidy.", "op_key": "a1"}),
+    );
+    step(
+        &r("r1"),
+        op,
+        json!({"text": "Done: the cache is tidy.", "op_key": "a1"}),
+    );
     step(&r("r1"), op, json!({"text": "and again", "op_key": "a2"}));
     // Parts as given, and what the render check says of them.
     step(
@@ -209,7 +227,11 @@ fn steps(ids: &Value) -> Vec<Value> {
                "op_key": "a3"}),
     );
     step(&r("r3"), op, json!({"text": "   ", "op_key": "a4"}));
-    step(&r("r4"), op, json!({"text": "under", "under": "opr-x", "op_key": "a5"}));
+    step(
+        &r("r4"),
+        op,
+        json!({"text": "under", "under": "opr-x", "op_key": "a5"}),
+    );
     // Naming the request's own post is where the answer goes anyway.
     let own = ids["runs"]["r5"]["turn"].as_str().unwrap();
     step(
@@ -218,7 +240,11 @@ fn steps(ids: &Value) -> Vec<Value> {
         json!({"text": "placed where it goes", "replies_to": own, "op_key": "a6"}),
     );
     // Ordinary work the owner later let answer: admitted by the record, not the minted grant.
-    step(&r("wide"), op, json!({"text": "widened, so answered", "op_key": "a7"}));
+    step(
+        &r("wide"),
+        op,
+        json!({"text": "widened, so answered", "op_key": "a7"}),
+    );
     step(&r("r6"), op, json!({"text": "unkeyed answer"}));
 
     // `request_decision`: each run asks once (a second ask of a run folds into its form, which
@@ -229,7 +255,11 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&asker("E-d1"), op, one_choice("d1"));
     step(&asker("E-d2"), op, batch(ids, "d2"));
     step(&asker("E-d3"), op, approval("d3"));
-    step(&asker("E-d4"), op, json!({"question": "See SETUP.md", "op_key": "d4"}));
+    step(
+        &asker("E-d4"),
+        op,
+        json!({"question": "See SETUP.md", "op_key": "d4"}),
+    );
     let mut both = batch(ids, "d5");
     both["question"] = json!("And this one?");
     step(&asker("E-d5"), op, both);
@@ -268,14 +298,17 @@ fn steps(ids: &Value) -> Vec<Value> {
     // duplicate label by `ß`, a pointer word spelled with `ſ`), several unknown keys (sorted),
     // URLs `urlsplit` reads (a port, a user, brackets, an IPv4 in brackets).
     let mut text = one_choice("d17");
-    text["questions"] = json!(serde_json::to_string(&json!([{
+    text["questions"] = json!(
+        serde_json::to_string(&json!([{
         "question": "D\u{e9}ployer le cache maintenant ?",
         "because": "le cache est p\u{e9}rim\u{e9}",
         "options": [{"label": "Oui", "consequence": "d\u{e9}ploy\u{e9} ce soir"},
                     {"label": "Non", "consequence": "attend lundi"}],
         "presentation": {"version": 1, "type": "choice", "scope": "le cache",
                          "stages": ["deployment"], "primary": null,
-                         "primary_reason": "rien \u{e0} montrer"}}])).unwrap());
+                         "primary_reason": "rien \u{e0} montrer"}}]))
+        .unwrap()
+    );
     for k in ["question", "options", "presentation"] {
         text.as_object_mut().unwrap().remove(k);
     }
@@ -287,8 +320,10 @@ fn steps(ids: &Value) -> Vec<Value> {
     }
     step(&asker("E-d18"), op, broken);
     let mut options_text = one_choice("d19");
-    options_text["options"] = json!("[{\"label\": \"Stra\\u00dfe\", \"consequence\": \"a\"}, \
-                                     {\"label\": \"STRASSE\", \"consequence\": \"b\"}]");
+    options_text["options"] = json!(
+        "[{\"label\": \"Stra\\u00dfe\", \"consequence\": \"a\"}, \
+                                     {\"label\": \"STRASSE\", \"consequence\": \"b\"}]"
+    );
     step(&asker("E-d19"), op, options_text);
     let mut not_json = one_choice("d20");
     not_json["options"] = json!("yes or no");
@@ -298,7 +333,8 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&asker("E-d21"), op, pointing);
     let mut letters = one_choice("d22");
     letters["question"] = json!("\u{c9}t\u{e9} \u{2014} d\u{e9}ployer le cache \u{17f}rc/x.py ?");
-    letters["presentation"]["steps"] = json!(["lire C:\\Work\\\u{e9}t\u{e9}.md", "ouvrir /etc/h\u{f4}tes"]);
+    letters["presentation"]["steps"] =
+        json!(["lire C:\\Work\\\u{e9}t\u{e9}.md", "ouvrir /etc/h\u{f4}tes"]);
     step(&asker("E-d22"), op, letters);
     let mut keys = one_choice("d23");
     keys["presentation"]["zeta"] = json!(1);
@@ -365,12 +401,7 @@ fn steps(ids: &Value) -> Vec<Value> {
         json!({"verdict": "incomplete", "summary": "unknown capability",
                "lacks": ["teleport"], "op_key": "v6"}),
     );
-    let review = grant(
-        &s("reviewer"),
-        "E-review",
-        Some(&s("review_request")),
-        &c1,
-    );
+    let review = grant(&s("reviewer"), "E-review", Some(&s("review_request")), &c1);
     step(
         &review,
         op,
@@ -383,83 +414,191 @@ fn steps(ids: &Value) -> Vec<Value> {
     let cli = session_grant(ids, "S-11111111-aaaa", Some("devbox"));
     let bare = session_grant(ids, "S-22222222-bbbb", None);
     let said = json!({"source": "owner-in-chat", "note": "  asked me to look  "});
-    step(&cli, op, json!({"kind": "observation", "text": " the cache is cold ",
-                          "authorized_by": said, "op_key": "c1"}));
-    step(&cli, op, json!({"kind": "observation", "text": " the cache is cold ",
-                          "authorized_by": said, "op_key": "c1"}));
-    step(&cli, op, json!({"kind": "proposed-work", "text": "warm it at start",
+    step(
+        &cli,
+        op,
+        json!({"kind": "observation", "text": " the cache is cold ",
+                          "authorized_by": said, "op_key": "c1"}),
+    );
+    step(
+        &cli,
+        op,
+        json!({"kind": "observation", "text": " the cache is cold ",
+                          "authorized_by": said, "op_key": "c1"}),
+    );
+    step(
+        &cli,
+        op,
+        json!({"kind": "proposed-work", "text": "warm it at start",
                           "evidence": ["a", " a ", "b", ""], "authorized_by": "the owner said so",
-                          "op_key": "c2"}));
-    step(&bare, op, json!({"kind": "proposed-work", "text": "and measure it", "op_key": "c3"}));
-    step(&cli, op, json!({"kind": "finding", "text": "the cache key omits the branch",
-                          "evidence": [c1.clone(), "not a held reference"], "op_key": "c3f"}));
-    step(&bare, op, json!({"kind": "problem", "text": "cold starts exceed the budget",
-                           "op_key": "c3p"}));
-    step(&cli, op, json!({"kind": "idea", "text": "x", "op_key": "c4"}));
-    step(&cli, op, json!({"kind": "observation", "text": "  ", "op_key": "c5"}));
-    step(&cli, op, json!({"kind": "observation", "text": "x", "evidence": 5, "op_key": "c6"}));
-    step(&cli, op, json!({"kind": "observation", "text": "x", "authorized_by": {"source": "boss"},
-                          "op_key": "c7"}));
-    step(&bare, op, json!({"kind": "observation", "text": "x",
-                           "authorized_by": {"source": "request"}, "op_key": "c8"}));
-    step(&bare, op, json!({"kind": "observation", "text": "unkeyed, no authorization"}));
-    step(&cli, op, json!({"kind": "observation", "text": "x",
+                          "op_key": "c2"}),
+    );
+    step(
+        &bare,
+        op,
+        json!({"kind": "proposed-work", "text": "and measure it", "op_key": "c3"}),
+    );
+    step(
+        &cli,
+        op,
+        json!({"kind": "finding", "text": "the cache key omits the branch",
+                          "evidence": [c1.clone(), "not a held reference"], "op_key": "c3f"}),
+    );
+    step(
+        &bare,
+        op,
+        json!({"kind": "problem", "text": "cold starts exceed the budget",
+                           "op_key": "c3p"}),
+    );
+    step(
+        &cli,
+        op,
+        json!({"kind": "idea", "text": "x", "op_key": "c4"}),
+    );
+    step(
+        &cli,
+        op,
+        json!({"kind": "observation", "text": "  ", "op_key": "c5"}),
+    );
+    step(
+        &cli,
+        op,
+        json!({"kind": "observation", "text": "x", "evidence": 5, "op_key": "c6"}),
+    );
+    step(
+        &cli,
+        op,
+        json!({"kind": "observation", "text": "x", "authorized_by": {"source": "boss"},
+                          "op_key": "c7"}),
+    );
+    step(
+        &bare,
+        op,
+        json!({"kind": "observation", "text": "x",
+                           "authorized_by": {"source": "request"}, "op_key": "c8"}),
+    );
+    step(
+        &bare,
+        op,
+        json!({"kind": "observation", "text": "unkeyed, no authorization"}),
+    );
+    step(
+        &cli,
+        op,
+        json!({"kind": "observation", "text": "x",
                           "evidence": (0..31).map(|i| format!("e{i}")).collect::<Vec<_>>(),
-                          "op_key": "c10"}));
-    step(&bare, op, json!({"kind": "observation", "text": "said by request",
+                          "op_key": "c10"}),
+    );
+    step(
+        &bare,
+        op,
+        json!({"kind": "observation", "text": "said by request",
                            "authorized_by": {"source": "request", "request": " opr-123 ",
-                                             "note": 7}, "op_key": "c11"}));
-    step(&bare, op, json!({"kind": "observation", "text": "said by request",
+                                             "note": 7}, "op_key": "c11"}),
+    );
+    step(
+        &bare,
+        op,
+        json!({"kind": "observation", "text": "said by request",
                            "authorized_by": {"source": "request", "request": " opr-123 "},
-                           "op_key": "c12"}));
+                           "op_key": "c12"}),
+    );
 
     // `record_material`: the common text-bodied ladder write, including its grounds, Persona
     // provenance, material act and produced edge in the same keyed transaction.
     let op = "record_material";
     let mut material = plain.clone();
     material["persona"] = json!(s("persona"));
-    step(&material, op, json!({"kind": "note", "body": {"text": "cache measurements"},
-                               "op_key": "m1"}));
-    step(&material, op, json!({"kind": "note", "body": {"text": "cache measurements"},
-                               "op_key": "m1"}));
-    step(&material, op, json!({"kind": "note", "body": {"text": "different"},
-                               "op_key": "m1"}));
-    let lesson_step = step(&material, op, json!({
-        "kind": "lesson", "body": {"text": "warm before measuring"},
-        "basis": [ids["runs"]["r1"]["turn"], c1], "op_key": "m2"
-    }));
-    step(&bare, op, json!({"kind": "note", "body": {"text": "session observation"},
-                           "op_key": "m3"}));
-    let session_lesson_step = step(&bare, op, json!({
-        "kind": "lesson", "body": {"text": "sessions retain measurements"},
-        "basis": [c1.clone()], "op_key": "m3a"
-    }));
-    step(&bare, op, json!({"kind": "outcome",
+    step(
+        &material,
+        op,
+        json!({"kind": "note", "body": {"text": "cache measurements"},
+                               "op_key": "m1"}),
+    );
+    step(
+        &material,
+        op,
+        json!({"kind": "note", "body": {"text": "cache measurements"},
+                               "op_key": "m1"}),
+    );
+    step(
+        &material,
+        op,
+        json!({"kind": "note", "body": {"text": "different"},
+                               "op_key": "m1"}),
+    );
+    let lesson_step = step(
+        &material,
+        op,
+        json!({
+            "kind": "lesson", "body": {"text": "warm before measuring"},
+            "basis": [ids["runs"]["r1"]["turn"], c1], "op_key": "m2"
+        }),
+    );
+    step(
+        &bare,
+        op,
+        json!({"kind": "note", "body": {"text": "session observation"},
+                           "op_key": "m3"}),
+    );
+    let session_lesson_step = step(
+        &bare,
+        op,
+        json!({
+            "kind": "lesson", "body": {"text": "sessions retain measurements"},
+            "basis": [c1.clone()], "op_key": "m3a"
+        }),
+    );
+    step(
+        &bare,
+        op,
+        json!({"kind": "outcome",
                            "body": {"text": "tried the cache", "result": "partial",
                                     "attempted": true},
-                           "outcome_of": s("workflow"), "in_context": c1, "op_key": "m4"}));
+                           "outcome_of": s("workflow"), "in_context": c1, "op_key": "m4"}),
+    );
 
     // `propose_suitability`: validation, held evidence and caller provenance are decided in the
     // same keyed writer transaction. A proposal never establishes suitability.
     let op = "propose_suitability";
-    step(&plain, op, json!({
-        "pattern": "gpt-6.*", "runtimes": ["codex", "remote"],
-        "reasoning_max": "deep", "open": true, "insufficient": false,
-        "basis": "observed on the migration", "evidence": [s("plain"), c1.clone()],
-        "supersedes": "legacy-tier:gpt-6-luna", "proposed_by": "owner",
-        "establish": true, "op_key": "su1"
-    }));
-    step(&bare, op, json!({
-        "pattern": "claude-*", "reasoning_max": "substantial",
-        "basis": "session review", "op_key": "su2"
-    }));
+    step(
+        &plain,
+        op,
+        json!({
+            "pattern": "gpt-6.*", "runtimes": ["codex", "remote"],
+            "reasoning_max": "deep", "open": true, "insufficient": false,
+            "basis": "observed on the migration", "evidence": [s("plain"), c1.clone()],
+            "supersedes": "legacy-tier:gpt-6-luna", "proposed_by": "owner",
+            "establish": true, "op_key": "su1"
+        }),
+    );
+    step(
+        &bare,
+        op,
+        json!({
+            "pattern": "claude-*", "reasoning_max": "substantial",
+            "basis": "session review", "op_key": "su2"
+        }),
+    );
     for (key, args) in [
-        ("su3", json!({"pattern": " ", "reasoning_max": "deep", "basis": "x"})),
-        ("su4", json!({"pattern": "x", "reasoning_max": "extreme", "basis": "x"})),
-        ("su5", json!({"pattern": "x", "reasoning_max": "light", "basis": "x",
-                        "open": "yes"})),
-        ("su6", json!({"pattern": "x", "reasoning_max": "light", "basis": "x",
-                        "evidence": ["opr-no-such"]})),
+        (
+            "su3",
+            json!({"pattern": " ", "reasoning_max": "deep", "basis": "x"}),
+        ),
+        (
+            "su4",
+            json!({"pattern": "x", "reasoning_max": "extreme", "basis": "x"}),
+        ),
+        (
+            "su5",
+            json!({"pattern": "x", "reasoning_max": "light", "basis": "x",
+                        "open": "yes"}),
+        ),
+        (
+            "su6",
+            json!({"pattern": "x", "reasoning_max": "light", "basis": "x",
+                        "evidence": ["opr-no-such"]}),
+        ),
     ] {
         let mut args = args;
         args["op_key"] = json!(key);
@@ -469,77 +608,140 @@ fn steps(ids: &Value) -> Vec<Value> {
     // `propose_material`: the compatibility alias records non-adoptable evidence without opening
     // an owner adoption request. Adoptable material remains one atomic family with adoption.
     let op = "propose_material";
-    step(&organising, op, json!({"kind": "note", "body": {"text": "measured variance"},
-                                "because": "worth retaining", "op_key": "pm1"}));
-    step(&bare, op, json!({"kind": "note", "body": {"text": "session evidence"},
-                           "op_key": "pm2"}));
-    step(&organising, op, json!({"kind": "lesson", "body": {"text": "measure after warm-up"},
-        "basis": [c1.clone()], "because": "the measurements agree", "op_key": "pm3"}));
-    step(&bare, op, json!({"kind": "lesson", "body": {"text": "session proposal"},
-        "basis": [c1.clone()], "because": "the session observed it", "op_key": "pm4"}));
+    step(
+        &organising,
+        op,
+        json!({"kind": "note", "body": {"text": "measured variance"},
+                                "because": "worth retaining", "op_key": "pm1"}),
+    );
+    step(
+        &bare,
+        op,
+        json!({"kind": "note", "body": {"text": "session evidence"},
+                           "op_key": "pm2"}),
+    );
+    step(
+        &organising,
+        op,
+        json!({"kind": "lesson", "body": {"text": "measure after warm-up"},
+        "basis": [c1.clone()], "because": "the measurements agree", "op_key": "pm3"}),
+    );
+    step(
+        &bare,
+        op,
+        json!({"kind": "lesson", "body": {"text": "session proposal"},
+        "basis": [c1.clone()], "because": "the session observed it", "op_key": "pm4"}),
+    );
 
     // `request_adoption`: the ordinary already-recorded material path opens the proposal, its
     // owner-addressed Turn and decision expectation atomically. A second request reuses it.
     let op = "request_adoption";
     let lesson = format!("id-{lesson_step:04}-0");
-    step(&organising, op, json!({"entry": lesson, "because": "the measurements agree",
-                                 "op_key": "ra1"}));
-    step(&organising, op, json!({"entry": lesson, "because": "ask again",
-                                 "op_key": "ra2"}));
-    step(&bare, op, json!({"entry": format!("id-{session_lesson_step:04}-0"),
-                            "because": "the session observed it", "op_key": "ra3"}));
+    step(
+        &organising,
+        op,
+        json!({"entry": lesson, "because": "the measurements agree",
+                                 "op_key": "ra1"}),
+    );
+    step(
+        &organising,
+        op,
+        json!({"entry": lesson, "because": "ask again",
+                                 "op_key": "ra2"}),
+    );
+    step(
+        &bare,
+        op,
+        json!({"entry": format!("id-{session_lesson_step:04}-0"),
+                            "because": "the session observed it", "op_key": "ra3"}),
+    );
 
     // Explicit predecessors are recorded as inert supersession proposals before the owner ask;
     // duplicates keep their first position.
     let op = "record_material";
-    let predecessor_step = step(&material, op, json!({
-        "kind": "lesson", "body": {"text": "measure cold caches"},
-        "basis": [c1.clone()], "op_key": "m5"
-    }));
-    let candidate_step = step(&material, op, json!({
-        "kind": "lesson", "body": {"text": "measure warm caches"},
-        "basis": [c1.clone()], "op_key": "m6"
-    }));
+    let predecessor_step = step(
+        &material,
+        op,
+        json!({
+            "kind": "lesson", "body": {"text": "measure cold caches"},
+            "basis": [c1.clone()], "op_key": "m5"
+        }),
+    );
+    let candidate_step = step(
+        &material,
+        op,
+        json!({
+            "kind": "lesson", "body": {"text": "measure warm caches"},
+            "basis": [c1.clone()], "op_key": "m6"
+        }),
+    );
     let predecessor = format!("id-{predecessor_step:04}-0");
     let candidate = format!("id-{candidate_step:04}-0");
     let mut replacement_worker = material.clone();
     replacement_worker["delivered"] = json!([predecessor.clone()]);
-    step(&replacement_worker, "request_adoption", json!({
-        "entry": candidate, "because": "the warm result supersedes the cold result",
-        "replaces": [predecessor.clone(), predecessor], "op_key": "ra4"
-    }));
+    step(
+        &replacement_worker,
+        "request_adoption",
+        json!({
+            "entry": candidate, "because": "the warm result supersedes the cold result",
+            "replaces": [predecessor.clone(), predecessor], "op_key": "ra4"
+        }),
+    );
 
     // A revision records a candidate resting on its predecessor, proposes supersession, and opens
     // the owner ask atomically. The compatibility alias uses the same path.
     let mut revision_worker = material.clone();
     revision_worker["delivered"] = json!([lesson.clone()]);
-    step(&revision_worker, "request_adoption", json!({
-        "of": lesson, "body": {"text": "warm twice before measuring"},
-        "because": "the second warm-up removed the remaining variance", "op_key": "ra5"
-    }));
+    step(
+        &revision_worker,
+        "request_adoption",
+        json!({
+            "of": lesson, "body": {"text": "warm twice before measuring"},
+            "because": "the second warm-up removed the remaining variance", "op_key": "ra5"
+        }),
+    );
     let mut revision_alias_worker = material.clone();
     revision_alias_worker["delivered"] = json!([format!("id-{session_lesson_step:04}-0")]);
-    step(&revision_alias_worker, "propose_revision", json!({
-        "of": format!("id-{session_lesson_step:04}-0"),
-        "body": {"text": "sessions retain calibrated measurements"},
-        "because": "the calibration persists with the session", "op_key": "ra6"
-    }));
+    step(
+        &revision_alias_worker,
+        "propose_revision",
+        json!({
+            "of": format!("id-{session_lesson_step:04}-0"),
+            "body": {"text": "sessions retain calibrated measurements"},
+            "because": "the calibration persists with the session", "op_key": "ra6"
+        }),
+    );
     // `open_conversation`: the established Conversation, opener membership and causal act are
     // one keyed write, for both carried organising work and a hand-started session.
     let op = "open_conversation";
-    step(&organising, op, json!({
-        "name": " Cache follow-up ", "about": "measure the fix", "op_key": "cv1"
-    }));
-    let session_conversation_step =
-        step(&bare, op, json!({"name": "Session follow-up", "op_key": "cv2"}));
+    step(
+        &organising,
+        op,
+        json!({
+            "name": " Cache follow-up ", "about": "measure the fix", "op_key": "cv1"
+        }),
+    );
+    let session_conversation_step = step(
+        &bare,
+        op,
+        json!({"name": "Session follow-up", "op_key": "cv2"}),
+    );
 
     // `open_topic`: carried work stays in its dispatched Conversation. A session names the
     // Conversation it just opened, and that provenance is checked from its execution's acts.
     let op = "open_topic";
-    step(&organising, op, json!({"name": " Measurements ", "about": "latency",
-                                  "op_key": "tp1"}));
-    step(&bare, op, json!({"conversation": format!("id-{session_conversation_step:04}-0"),
-                            "name": "Session notes", "op_key": "tp2"}));
+    step(
+        &organising,
+        op,
+        json!({"name": " Measurements ", "about": "latency",
+                                  "op_key": "tp1"}),
+    );
+    step(
+        &bare,
+        op,
+        json!({"conversation": format!("id-{session_conversation_step:04}-0"),
+                            "name": "Session notes", "op_key": "tp2"}),
+    );
 
     // `record_request` by a hand-started session: a request of its own, with everything it may
     // say; under one it recorded (the owner's permission inherited, never widened), under another
@@ -548,16 +750,28 @@ fn steps(ids: &Value) -> Vec<Value> {
     let req = |text: &str, key: &str| json!({"conversation": c1, "text": text, "op_key": key});
     step(&cli, op, req("  tidy the cache  ", "q1"));
     step(&cli, op, req("  tidy the cache  ", "q1"));
-    step(&bare, op, json!({"conversation": c1, "text": "everything said",
+    step(
+        &bare,
+        op,
+        json!({"conversation": c1, "text": "everything said",
         "requester_note": " from the chat ", "repository": " Mentis ", "branch": "rust-m3",
         "runtime": " claude ", "persona": s("persona"), "workflow": s("workflow"),
         "authorized_by": {"source": "owner-in-chat", "note": " go "},
-        "follow_up": {"depth": 2, "extra": true}, "op_key": "q2"}));
-    step(&cli, op, json!({"conversation": c1, "text": "by request",
+        "follow_up": {"depth": 2, "extra": true}, "op_key": "q2"}),
+    );
+    step(
+        &cli,
+        op,
+        json!({"conversation": c1, "text": "by request",
         "authorized_by": {"source": "request", "request": s("plain")},
-        "follow_up": "unrestricted", "op_key": "q3"}));
-    step(&cli, op, json!({"conversation": c1, "text": "said nobody",
-        "authorized_by": {"source": "none"}, "follow_up": "ask", "op_key": "q4"}));
+        "follow_up": "unrestricted", "op_key": "q3"}),
+    );
+    step(
+        &cli,
+        op,
+        json!({"conversation": c1, "text": "said nobody",
+        "authorized_by": {"source": "none"}, "follow_up": "ask", "op_key": "q4"}),
+    );
     let mut under = req("under", "q5");
     under["parent"] = json!(s("s_req"));
     step(&cli, op, under.clone());
@@ -584,9 +798,17 @@ fn steps(ids: &Value) -> Vec<Value> {
         step(&cli, op, r);
     }
     step(&cli, op, json!({"text": "nowhere", "op_key": "q16"}));
-    step(&cli, op, json!({"conversation": s("plain"), "text": "not one", "op_key": "q17"}));
+    step(
+        &cli,
+        op,
+        json!({"conversation": s("plain"), "text": "not one", "op_key": "q17"}),
+    );
     step(&cli, op, req("   ", "q18"));
-    step(&cli, op, json!({"conversation": c1, "text": "x", "authorized_by": 5, "op_key": "q19"}));
+    step(
+        &cli,
+        op,
+        json!({"conversation": c1, "text": "x", "authorized_by": 5, "op_key": "q19"}),
+    );
     for (k, v) in [
         ("q20", json!({"depth": 0})),
         ("q21", json!({"depth": true})),
@@ -609,23 +831,41 @@ fn steps(ids: &Value) -> Vec<Value> {
     let mut r = req("x", "q27");
     r["under"] = json!(s("s_req"));
     step(&cli, op, r);
-    step(&bare, op, json!({"conversation": c1, "text": "unkeyed request"}));
+    step(
+        &bare,
+        op,
+        json!({"conversation": c1, "text": "unkeyed request"}),
+    );
     // What was transitional: a Conversation in Trash (409, `ensure_writable`'s words), a later
     // version of one (400, `version_refusal`'s), and values that aren't text, spelled by `str()`.
-    step(&cli, op, json!({"conversation": s("c2"), "text": "binned", "op_key": "q28"}));
-    step(&cli, op, json!({"conversation": s("renamed"), "text": "a version", "op_key": "q29"}));
-    step(&cli, op, json!({"conversation": c1, "text": ["a", "list", 7, 1.5, null, true,
+    step(
+        &cli,
+        op,
+        json!({"conversation": s("c2"), "text": "binned", "op_key": "q28"}),
+    );
+    step(
+        &cli,
+        op,
+        json!({"conversation": s("renamed"), "text": "a version", "op_key": "q29"}),
+    );
+    step(
+        &cli,
+        op,
+        json!({"conversation": c1, "text": ["a", "list", 7, 1.5, null, true,
         {"k": "v"}], "requester_note": 1e16, "repository": -0.5, "branch": 12345678901234567890u64,
-        "runtime": {"name": "x"}, "op_key": "q30"}));
-    step(&cli, op, json!({"conversation": 5, "text": "x", "op_key": "q31"}));
+        "runtime": {"name": "x"}, "op_key": "q30"}),
+    );
+    step(
+        &cli,
+        op,
+        json!({"conversation": 5, "text": "x", "op_key": "q31"}),
+    );
 
     // `take_up` by a hand-started session: what the owner's permission or choice covers, under a
     // request the session carries (recorded, taken up, or granted by the owner); refused for what
     // the owner dismissed, deferred, is deciding or stopped, and for work of another line.
     let op = "take_up";
-    let take = |picked: &str, under: &str, key: &str| {
-        json!({"expectation": s(picked), "under": s(under), "op_key": key})
-    };
+    let take = |picked: &str, under: &str, key: &str| json!({"expectation": s(picked), "under": s(under), "op_key": key});
     step(&cli, op, take("t_free", "s_req", "u1"));
     step(&cli, op, take("t_free", "s_req", "u1"));
     step(&cli, op, take("t_deeper", "t_free", "u2"));
@@ -635,8 +875,16 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&cli, op, why);
     step(&cli, op, take("t_governed", "s_req", "u5"));
     for (i, picked) in [
-        "t_ask", "t_dismissed", "t_awaiting", "t_deferred", "t_withdrawn", "t_carried",
-        "t_parked", "t_elsewhere", "s_other", "t_free",
+        "t_ask",
+        "t_dismissed",
+        "t_awaiting",
+        "t_deferred",
+        "t_withdrawn",
+        "t_carried",
+        "t_parked",
+        "t_elsewhere",
+        "s_other",
+        "t_free",
     ]
     .into_iter()
     .enumerate()
@@ -645,10 +893,22 @@ fn steps(ids: &Value) -> Vec<Value> {
     }
     step(&cli, op, take("t_free", "s_parked", "u30"));
     step(&cli, op, take("t_free", "deep", "u31"));
-    step(&cli, op, json!({"expectation": s("t_free"), "op_key": "u32"}));
-    step(&cli, op, json!({"expectation": "opr-ffffffffffff", "under": s("s_req"), "op_key": "u33"}));
+    step(
+        &cli,
+        op,
+        json!({"expectation": s("t_free"), "op_key": "u32"}),
+    );
+    step(
+        &cli,
+        op,
+        json!({"expectation": "opr-ffffffffffff", "under": s("s_req"), "op_key": "u33"}),
+    );
     step(&cli, op, json!({"under": s("s_req"), "op_key": "u34"}));
-    step(&bare, op, json!({"expectation": s("t_ask"), "under": s("s_other")}));
+    step(
+        &bare,
+        op,
+        json!({"expectation": s("t_ask"), "under": s("s_other")}),
+    );
 
     // `request_input`: the carried work waits on a block's set, named or found from its post;
     // refused for somebody's own set, what isn't a set or a post, and no carried request.
@@ -657,26 +917,74 @@ fn steps(ids: &Value) -> Vec<Value> {
     let cutover = json!({"set": s("cutover"), "op_key": "w1"});
     step(&plain, op, cutover.clone());
     step(&plain, op, cutover);
-    step(&deep, op, json!({"post": s("block_post"), "block": " cutover ", "part": null,
-                            "because": "the window only you know", "op_key": "w2"}));
+    step(
+        &deep,
+        op,
+        json!({"post": s("block_post"), "block": " cutover ", "part": null,
+                            "because": "the window only you know", "op_key": "w2"}),
+    );
     step(&unrestricted, op, json!({"set": s("each"), "op_key": "w3"}));
-    step(&unrestricted, op, json!({"set": s("plain"), "op_key": "w4"}));
-    step(&unrestricted, op, json!({"post": s("block_post"), "op_key": "w5"}));
-    step(&unrestricted, op, json!({"post": "ent-ffffffffffff", "block": "x", "op_key": "w6"}));
+    step(
+        &unrestricted,
+        op,
+        json!({"set": s("plain"), "op_key": "w4"}),
+    );
+    step(
+        &unrestricted,
+        op,
+        json!({"post": s("block_post"), "op_key": "w5"}),
+    );
+    step(
+        &unrestricted,
+        op,
+        json!({"post": "ent-ffffffffffff", "block": "x", "op_key": "w6"}),
+    );
     step(&none, op, json!({"set": s("cutover"), "op_key": "w7"}));
-    step(&unrestricted, op, json!({"set": s("cutover"), "under": "opr-x", "op_key": "w8"}));
+    step(
+        &unrestricted,
+        op,
+        json!({"set": s("cutover"), "under": "opr-x", "op_key": "w8"}),
+    );
     // A wait it already holds, unanswered, is answered again with nothing written; one the owner
     // answered (selfish's) is not, so a new one is recorded. A block with no set has one opened,
     // its rules checked; then found by the next. Refused in `open_set`'s words.
     step(&plain, op, json!({"set": s("cutover"), "op_key": "w9"}));
-    step(&plain, op, json!({"post": s("block_post"), "block": "later", "op_key": "w10"}));
-    step(&deep, op, json!({"post": s("block_post"), "block": "later", "op_key": "w11"}));
-    step(&plain, op, json!({"post": s("block_post"), "block": "nosuch", "op_key": "w12"}));
-    step(&plain, op, json!({"post": s("block_post"), "block": "cutover", "part": 5, "op_key": "w13"}));
-    step(&plain, op, json!({"post": s("block_post"), "block": "cutover", "part": "0", "op_key": "w14"}));
-    step(&unrestricted, op, json!({"set": s("cutover"), "because": 7, "op_key": "w15"}));
+    step(
+        &plain,
+        op,
+        json!({"post": s("block_post"), "block": "later", "op_key": "w10"}),
+    );
+    step(
+        &deep,
+        op,
+        json!({"post": s("block_post"), "block": "later", "op_key": "w11"}),
+    );
+    step(
+        &plain,
+        op,
+        json!({"post": s("block_post"), "block": "nosuch", "op_key": "w12"}),
+    );
+    step(
+        &plain,
+        op,
+        json!({"post": s("block_post"), "block": "cutover", "part": 5, "op_key": "w13"}),
+    );
+    step(
+        &plain,
+        op,
+        json!({"post": s("block_post"), "block": "cutover", "part": "0", "op_key": "w14"}),
+    );
+    step(
+        &unrestricted,
+        op,
+        json!({"set": s("cutover"), "because": 7, "op_key": "w15"}),
+    );
     step(&selfish, op, json!({"set": s("cutover"), "op_key": "w16"}));
-    step(&plain, op, json!({"post": s("block_post"), "block": "cutover", "part": 0.0, "op_key": "w17"}));
+    step(
+        &plain,
+        op,
+        json!({"post": s("block_post"), "block": "cutover", "part": 0.0, "op_key": "w17"}),
+    );
     step(&widened, op, json!({"set": s("cutover")}));
 
     // `record_outcome` by a hand-started session: its claim reconciled met where nothing holds it,
@@ -686,9 +994,7 @@ fn steps(ids: &Value) -> Vec<Value> {
     let other = json!({"participant": ids["other_session"], "instance": "S-77777777-gggg",
                        "runtime": "codex", "scope": "manual-session", "operations": null,
                        "expectation": null, "conversation": null, "host": null, "delivered": []});
-    let close = |exp: &str, key: &str| {
-        json!({"expectation": s(exp), "result": "done", "outcome": "Closed it.", "op_key": key})
-    };
+    let close = |exp: &str, key: &str| json!({"expectation": s(exp), "result": "done", "outcome": "Closed it.", "op_key": key});
     let first = json!({"expectation": s("s_close"), "result": "done",
         "outcome": "  Closed it:\tthe cache   is warm.  ",
         "references": [{"ref": s("plain"), "text": "the request"}, "a plain note",
@@ -707,10 +1013,21 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&other, op, close("s_req", "o5"));
     step(&cli, op, close("s_other", "o6"));
     let mut named = close("s_named", "o7");
-    named["outcome"] = json!(format!("Followed {} throughout \u{2014} done.", s("workflow")));
+    named["outcome"] = json!(format!(
+        "Followed {} throughout \u{2014} done.",
+        s("workflow")
+    ));
     step(&cli, op, named);
-    for (key, exp) in [("o10", s("deep")), ("o11", "opr-ffffffffffff".to_owned()), ("o12", s("c1"))] {
-        step(&cli, op, json!({"expectation": exp, "result": "done", "outcome": "x", "op_key": key}));
+    for (key, exp) in [
+        ("o10", s("deep")),
+        ("o11", "opr-ffffffffffff".to_owned()),
+        ("o12", s("c1")),
+    ] {
+        step(
+            &cli,
+            op,
+            json!({"expectation": exp, "result": "done", "outcome": "x", "op_key": key}),
+        );
     }
     let mut bad = close("s_close", "o13");
     bad["result"] = json!("maybe");
@@ -727,7 +1044,11 @@ fn steps(ids: &Value) -> Vec<Value> {
     let mut under = close("s_close", "o17");
     under["under"] = json!(s("s_req"));
     step(&cli, op, under);
-    step(&bare, op, json!({"expectation": s("s_close"), "result": "done", "outcome": "again"}));
+    step(
+        &bare,
+        op,
+        json!({"expectation": s("s_close"), "result": "done", "outcome": "again"}),
+    );
 
     // A challenge records its own established objection note and evidence on the dispute. It
     // changes no standing and revokes nothing. These go last because an open challenge is an
@@ -739,12 +1060,24 @@ fn steps(ids: &Value) -> Vec<Value> {
                                        ids["runs"]["r1"]["turn"]], "op_key": "g1"});
     let challenge_step = step(&material, op, disputed.clone());
     step(&material, op, disputed);
-    step(&material, op, json!({"target": c1, "because": "different", "op_key": "g1"}));
-    step(&bare, op, json!({"target": c1, "because": "session objection",
-                           "op_key": "g2"}));
+    step(
+        &material,
+        op,
+        json!({"target": c1, "because": "different", "op_key": "g1"}),
+    );
+    step(
+        &bare,
+        op,
+        json!({"target": c1, "because": "session objection",
+                           "op_key": "g2"}),
+    );
     let op = "withdraw_challenge";
-    step(&material, op, json!({"dispute": format!("id-{challenge_step:04}-2"),
-                               "because": "  the new run agrees  ", "op_key": "g3"}));
+    step(
+        &material,
+        op,
+        json!({"dispute": format!("id-{challenge_step:04}-2"),
+                               "because": "  the new run agrees  ", "op_key": "g3"}),
+    );
     out
 }
 
@@ -862,7 +1195,9 @@ fn grant_of(v: &Value) -> Grant {
                 .map(|item| item.as_str().unwrap().to_owned())
                 .collect()
         }),
-        operations: v["operations"].as_array().map(|o| o.iter().map(|x| x.as_str().unwrap().to_owned()).collect()),
+        operations: v["operations"]
+            .as_array()
+            .map(|o| o.iter().map(|x| x.as_str().unwrap().to_owned()).collect()),
         run: t("run"),
         persona: t("persona"),
         host: t("host"),
@@ -963,7 +1298,10 @@ fn the_rust_door_writes_turns_as_python_s_door_does() {
                 format!(
                     "{} {}",
                     p["status"],
-                    p["body"].get("workflow").or(p["body"].get("ready_now")).unwrap_or(&Value::Null)
+                    p["body"]
+                        .get("workflow")
+                        .or(p["body"].get("ready_now"))
+                        .unwrap_or(&Value::Null)
                 ),
                 |e| e.chars().take(90).collect()
             )
@@ -990,14 +1328,19 @@ fn the_rust_door_writes_turns_as_python_s_door_does() {
     }
     assert_eq!(python_says.len(), rust_says.len());
     println!("{} steps equal: {said:?}", rust_says.len());
-    for want in ["may_pursue=true", "may_pursue=false", "form questions=2 warnings=true"] {
+    for want in [
+        "may_pursue=true",
+        "may_pursue=false",
+        "form questions=2 warnings=true",
+    ] {
         assert!(
             said.keys().any(|k| k.starts_with(want)),
             "a step answered {want}: {said:?}"
         );
     }
     assert!(
-        said.keys().any(|k| k.contains("problems=") && !k.ends_with("problems=0")),
+        said.keys()
+            .any(|k| k.contains("problems=") && !k.ends_with("problems=0")),
         "a written Turn the render check found problems in: {said:?}"
     );
     // `record_outcome`: met where nothing holds it, no claim for another session, remaining work,
@@ -1022,14 +1365,40 @@ fn the_rust_door_writes_turns_as_python_s_door_does() {
         "single-correction",
         "adapted-and-recorded",
     ] {
-        assert!(reasons.contains(want), "an outcome ruled out {want}: {reasons:?}");
+        assert!(
+            reasons.contains(want),
+            "an outcome ruled out {want}: {reasons:?}"
+        );
     }
-    assert!(outcomes.iter().any(|p| p["body"]["fulfilled_by"].is_string()), "one recorded met");
-    assert!(outcomes.iter().any(|p| p["body"]["reconciled"]["already"] == json!(true)));
-    assert!(outcomes.iter().any(|p| p["body"].get("claim_why_not").is_some()), "one not claimed");
-    assert!(outcomes.iter().any(|p| p["body"]["remaining"].as_array().is_some_and(|r| r.len() == 2)));
+    assert!(
+        outcomes
+            .iter()
+            .any(|p| p["body"]["fulfilled_by"].is_string()),
+        "one recorded met"
+    );
+    assert!(
+        outcomes
+            .iter()
+            .any(|p| p["body"]["reconciled"]["already"] == json!(true))
+    );
+    assert!(
+        outcomes
+            .iter()
+            .any(|p| p["body"].get("claim_why_not").is_some()),
+        "one not claimed"
+    );
+    assert!(outcomes.iter().any(|p| {
+        p["body"]["remaining"]
+            .as_array()
+            .is_some_and(|r| r.len() == 2)
+    }));
     // `request_input`: a wait already held answered again, and a set opened for a block.
-    assert!(python_says.iter().any(|p| p["body"]["already"] == json!(true)), "a wait already held");
+    assert!(
+        python_says
+            .iter()
+            .any(|p| p["body"]["already"] == json!(true)),
+        "a wait already held"
+    );
     let opened = rows(&b)["operational"]
         .iter()
         .filter(|r| r.contains("\"response-set-opened\""))
@@ -1055,14 +1424,20 @@ fn the_rust_door_writes_turns_as_python_s_door_does() {
         .collect();
     let rfile = base.with_file_name("resend.json");
     std::fs::write(&rfile, Value::from(resend.clone()).to_string()).unwrap();
-    let python_again: Vec<Value> =
-        serde_json::from_str(&side(&["run", b.to_str().unwrap(), rfile.to_str().unwrap()]))
-            .unwrap();
+    let python_again: Vec<Value> = serde_json::from_str(&side(&[
+        "run",
+        b.to_str().unwrap(),
+        rfile.to_str().unwrap(),
+    ]))
+    .unwrap();
     let (writer, task) = Writer::open(&a, WriterConfig::default()).unwrap();
     let rust_again: Vec<Value> = resend.iter().map(|s| rust_answer(&writer, &w, s)).collect();
     drop(writer);
     task.join();
-    assert_eq!(python_again, rust_again, "a resend is answered alike, whoever wrote it");
+    assert_eq!(
+        python_again, rust_again,
+        "a resend is answered alike, whoever wrote it"
+    );
     for got in &python_again {
         assert_eq!(got["body"]["replayed"], json!(true), "{got}");
     }
@@ -1113,24 +1488,82 @@ fn suitability_evidence_cost_is_independent_of_tenfold_unrelated_history() {
 }
 
 #[test]
+fn review_reconciliation_cost_is_independent_of_tenfold_unrelated_history() {
+    let (base, ids) = seeded("review-tenfold");
+    let s = |key: &str| ids[key].as_str().unwrap().to_owned();
+    let probe = json!({
+        "grant": grant(&s("reviewer"), "E-review", Some(&s("review_request")), &s("c1")),
+        "op": "record_verdict",
+        "args": {"verdict": "pass", "summary": "independent checks pass"},
+        "at": T0,
+        "ids": (0..12).map(|n| format!("review-cost-{n}")).collect::<Vec<_>>()
+    });
+    let small_root = base.with_file_name("review-small");
+    let large_root = base.with_file_name("review-large");
+    copy(&base, &small_root);
+    copy(&base, &large_root);
+    let run = |root: &Path| {
+        let w = window(root);
+        let (writer, task) = Writer::open(root, WriterConfig::default()).unwrap();
+        let started = Instant::now();
+        let answer = rust_answer(&writer, &w, &probe);
+        let elapsed = started.elapsed();
+        drop(writer);
+        task.join();
+        (answer, elapsed)
+    };
+    let (before, small) = run(&small_root);
+    assert_eq!(before["status"], 200, "{before}");
+    assert!(
+        rows(&small_root)["operational"].iter().any(|row| {
+            row.contains("\"expectation-met\"") && row.contains(&s("reviewed_claim"))
+        }),
+        "the pending claim was reconciled"
+    );
+    let grown = grow_unrelated(&large_root, 2_000);
+    assert_eq!(grown["turns"], 2_000);
+    let (after, large) = run(&large_root);
+    assert_eq!(
+        after, before,
+        "unrelated history cannot change review completion"
+    );
+    eprintln!(
+        "review reconciliation over +{} unrelated Turns: {:?} -> {:?}",
+        grown["turns"], small, large
+    );
+    assert!(
+        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+        "tenfold unrelated-history guard: {small:?} -> {large:?}"
+    );
+}
+
+#[test]
 fn adoption_lookup_cost_is_independent_of_tenfold_unrelated_history() {
     let (base, ids) = seeded("adoption-tenfold");
     let grant = session_grant(&ids, "S-adoption-cost", None);
     let w = window(&base);
     let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
-    let recorded = rust_answer(&writer, &w, &json!({
-        "grant": grant, "op": "record_material",
-        "args": {"kind": "lesson", "body": {"text": "bounded adoption lookup"},
-                 "basis": [ids["c1"]], "op_key": "adoption-material"},
-        "at": T0, "ids": (0..12).map(|n| format!("am-{n}")).collect::<Vec<_>>()
-    }));
+    let recorded = rust_answer(
+        &writer,
+        &w,
+        &json!({
+            "grant": grant, "op": "record_material",
+            "args": {"kind": "lesson", "body": {"text": "bounded adoption lookup"},
+                     "basis": [ids["c1"]], "op_key": "adoption-material"},
+            "at": T0, "ids": (0..12).map(|n| format!("am-{n}")).collect::<Vec<_>>()
+        }),
+    );
     assert_eq!(recorded["status"], 200, "{recorded}");
     let entry = recorded["body"]["entry"].as_str().unwrap().to_owned();
-    let opened = rust_answer(&writer, &w, &json!({
-        "grant": grant, "op": "request_adoption",
-        "args": {"entry": entry, "because": "the evidence held", "op_key": "adoption-open"},
-        "at": T0 + 1.0, "ids": (0..20).map(|n| format!("ao-{n}")).collect::<Vec<_>>()
-    }));
+    let opened = rust_answer(
+        &writer,
+        &w,
+        &json!({
+            "grant": grant, "op": "request_adoption",
+            "args": {"entry": entry, "because": "the evidence held", "op_key": "adoption-open"},
+            "at": T0 + 1.0, "ids": (0..20).map(|n| format!("ao-{n}")).collect::<Vec<_>>()
+        }),
+    );
     assert_eq!(opened["status"], 200, "{opened}");
     drop(writer);
     task.join();
@@ -1159,7 +1592,10 @@ fn adoption_lookup_cost_is_independent_of_tenfold_unrelated_history() {
     let grown = grow_unrelated(&base, 2_000);
     assert_eq!(grown["turns"], 2_000);
     let (after, large) = run(&base);
-    assert_eq!(after, before, "unrelated history cannot change the existing request");
+    assert_eq!(
+        after, before,
+        "unrelated history cannot change the existing request"
+    );
     eprintln!(
         "adoption lookup over +{} unrelated Turns: {:?} -> {:?}",
         grown["turns"], small, large
@@ -1176,21 +1612,29 @@ fn propose_material_keeps_its_explicit_replacement_in_the_atomic_request() {
     let grant = session_grant(&ids, "S-replacement-alias", None);
     let w = window(&base);
     let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
-    let recorded = rust_answer(&writer, &w, &json!({
-        "grant": grant, "op": "record_material",
-        "args": {"kind": "lesson", "body": {"text": "measure cold caches"},
-                 "basis": [ids["c1"]], "op_key": "replacement-predecessor"},
-        "at": T0, "ids": (0..12).map(|n| format!("rp-{n}")).collect::<Vec<_>>()
-    }));
+    let recorded = rust_answer(
+        &writer,
+        &w,
+        &json!({
+            "grant": grant, "op": "record_material",
+            "args": {"kind": "lesson", "body": {"text": "measure cold caches"},
+                     "basis": [ids["c1"]], "op_key": "replacement-predecessor"},
+            "at": T0, "ids": (0..12).map(|n| format!("rp-{n}")).collect::<Vec<_>>()
+        }),
+    );
     assert_eq!(recorded["status"], 200, "{recorded}");
     let predecessor = recorded["body"]["entry"].as_str().unwrap().to_owned();
-    let proposed = rust_answer(&writer, &w, &json!({
-        "grant": grant, "op": "propose_material",
-        "args": {"kind": "lesson", "body": {"text": "measure warm caches"},
-                 "basis": [ids["c1"]], "because": "the warm result supersedes the cold one",
-                 "replaces": [predecessor], "op_key": "replacement-candidate"},
-        "at": T0 + 1.0, "ids": (0..20).map(|n| format!("rc-{n}")).collect::<Vec<_>>()
-    }));
+    let proposed = rust_answer(
+        &writer,
+        &w,
+        &json!({
+            "grant": grant, "op": "propose_material",
+            "args": {"kind": "lesson", "body": {"text": "measure warm caches"},
+                     "basis": [ids["c1"]], "because": "the warm result supersedes the cold one",
+                     "replaces": [predecessor], "op_key": "replacement-candidate"},
+            "at": T0 + 1.0, "ids": (0..20).map(|n| format!("rc-{n}")).collect::<Vec<_>>()
+        }),
+    );
     assert_eq!(proposed["status"], 200, "{proposed}");
     let candidate = proposed["body"]["entry"].as_str().unwrap();
     let request = proposed["body"]["request"].as_str().unwrap();
@@ -1199,11 +1643,20 @@ fn propose_material_keeps_its_explicit_replacement_in_the_atomic_request() {
 
     let all = rows(&base);
     let entries = &all["entry"];
-    assert!(entries.iter().any(|row| row.contains("proposes-to-supersede")
-        && row.contains(candidate) && row.contains(&predecessor)),
-        "the inert replacement proposal is recorded");
-    assert!(entries.iter().any(|row| row.contains(request) && row.contains("replaces")
-        && row.contains(&predecessor)), "the owner request carries the same predecessor");
+    assert!(
+        entries
+            .iter()
+            .any(|row| row.contains("proposes-to-supersede")
+                && row.contains(candidate)
+                && row.contains(&predecessor)),
+        "the inert replacement proposal is recorded"
+    );
+    assert!(
+        entries.iter().any(|row| row.contains(request)
+            && row.contains("replaces")
+            && row.contains(&predecessor)),
+        "the owner request carries the same predecessor"
+    );
 }
 
 #[test]
@@ -1213,12 +1666,16 @@ fn replacement_adoption_cost_is_independent_of_tenfold_unrelated_history() {
     let w = window(&base);
     let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
     let material = |text: &str, key: &str, prefix: &str| {
-        rust_answer(&writer, &w, &json!({
-            "grant": grant, "op": "record_material",
-            "args": {"kind": "lesson", "body": {"text": text},
-                     "basis": [ids["c1"]], "op_key": key},
-            "at": T0, "ids": (0..12).map(|n| format!("{prefix}-{n}")).collect::<Vec<_>>()
-        }))
+        rust_answer(
+            &writer,
+            &w,
+            &json!({
+                "grant": grant, "op": "record_material",
+                "args": {"kind": "lesson", "body": {"text": text},
+                         "basis": [ids["c1"]], "op_key": key},
+                "at": T0, "ids": (0..12).map(|n| format!("{prefix}-{n}")).collect::<Vec<_>>()
+            }),
+        )
     };
     let predecessor = material("the cold result", "replacement-cold", "rcold");
     let candidate = material("the warm result", "replacement-warm", "rwarm");
@@ -1254,7 +1711,10 @@ fn replacement_adoption_cost_is_independent_of_tenfold_unrelated_history() {
     let grown = grow_unrelated(&large_root, 2_000);
     assert_eq!(grown["turns"], 2_000);
     let (after, large) = run(&large_root);
-    assert_eq!(after, before, "unrelated history cannot change the replacement request");
+    assert_eq!(
+        after, before,
+        "unrelated history cannot change the replacement request"
+    );
     eprintln!(
         "replacement adoption over +{} unrelated Turns: {:?} -> {:?}",
         grown["turns"], small, large
@@ -1271,12 +1731,16 @@ fn revision_adoption_cost_is_independent_of_tenfold_unrelated_history() {
     let grant = session_grant(&ids, "S-revision-cost", None);
     let w = window(&base);
     let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
-    let predecessor = rust_answer(&writer, &w, &json!({
-        "grant": grant, "op": "record_material",
-        "args": {"kind": "lesson", "body": {"text": "warm once"},
-                 "basis": [ids["c1"]], "op_key": "revision-predecessor"},
-        "at": T0, "ids": (0..12).map(|n| format!("rvp-{n}")).collect::<Vec<_>>()
-    }));
+    let predecessor = rust_answer(
+        &writer,
+        &w,
+        &json!({
+            "grant": grant, "op": "record_material",
+            "args": {"kind": "lesson", "body": {"text": "warm once"},
+                     "basis": [ids["c1"]], "op_key": "revision-predecessor"},
+            "at": T0, "ids": (0..12).map(|n| format!("rvp-{n}")).collect::<Vec<_>>()
+        }),
+    );
     assert_eq!(predecessor["status"], 200, "{predecessor}");
     let predecessor = predecessor["body"]["entry"].as_str().unwrap().to_owned();
     drop(writer);
@@ -1307,7 +1771,10 @@ fn revision_adoption_cost_is_independent_of_tenfold_unrelated_history() {
     let grown = grow_unrelated(&large_root, 2_000);
     assert_eq!(grown["turns"], 2_000);
     let (after, large) = run(&large_root);
-    assert_eq!(after, before, "unrelated history cannot change the revision request");
+    assert_eq!(
+        after, before,
+        "unrelated history cannot change the revision request"
+    );
     eprintln!(
         "revision adoption over +{} unrelated Turns: {:?} -> {:?}",
         grown["turns"], small, large
@@ -1348,7 +1815,10 @@ fn conversation_open_authority_cost_is_independent_of_tenfold_unrelated_history(
     let grown = grow_unrelated(&large_root, 2_000);
     assert_eq!(grown["turns"], 2_000);
     let (after, large) = run(&large_root);
-    assert_eq!(after, before, "unrelated history cannot change current authority");
+    assert_eq!(
+        after, before,
+        "unrelated history cannot change current authority"
+    );
     eprintln!(
         "conversation-open authority over +{} unrelated Turns: {:?} -> {:?}",
         grown["turns"], small, large
@@ -1365,11 +1835,15 @@ fn session_topic_place_cost_is_independent_of_tenfold_unrelated_history() {
     let grant = session_grant(&ids, "S-topic-cost", None);
     let w = window(&base);
     let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
-    let opened = rust_answer(&writer, &w, &json!({
-        "grant": grant, "op": "open_conversation",
-        "args": {"name": "Topic cost home", "op_key": "topic-home"}, "at": T0,
-        "ids": (0..8).map(|n| format!("th-{n}")).collect::<Vec<_>>()
-    }));
+    let opened = rust_answer(
+        &writer,
+        &w,
+        &json!({
+            "grant": grant, "op": "open_conversation",
+            "args": {"name": "Topic cost home", "op_key": "topic-home"}, "at": T0,
+            "ids": (0..8).map(|n| format!("th-{n}")).collect::<Vec<_>>()
+        }),
+    );
     assert_eq!(opened["status"], 200, "{opened}");
     let conversation = opened["body"]["conversation"].as_str().unwrap().to_owned();
     drop(writer);
@@ -1399,7 +1873,10 @@ fn session_topic_place_cost_is_independent_of_tenfold_unrelated_history() {
     let grown = grow_unrelated(&large_root, 2_000);
     assert_eq!(grown["turns"], 2_000);
     let (after, large) = run(&large_root);
-    assert_eq!(after, before, "unrelated history cannot change the session's place");
+    assert_eq!(
+        after, before,
+        "unrelated history cannot change the session's place"
+    );
     eprintln!(
         "session Topic place over +{} unrelated Turns: {:?} -> {:?}",
         grown["turns"], small, large
@@ -1441,7 +1918,10 @@ fn concurrent_sends_of_one_key_are_recorded_once() {
     assert_eq!(ran.len(), 1, "one send ran: {answers:?}");
     for a in &answers {
         assert_eq!(a["status"], 200);
-        assert_eq!(a["body"]["turn"], ran[0]["body"]["turn"], "every send names one Turn");
+        assert_eq!(
+            a["body"]["turn"], ran[0]["body"]["turn"],
+            "every send names one Turn"
+        );
     }
     let counted = rows(&base)["operational"]
         .iter()
@@ -1481,7 +1961,10 @@ fn concurrent_asks_of_one_key_make_one_form() {
     assert_eq!(ran.len(), 1, "one send ran: {answers:?}");
     for a in &answers {
         assert_eq!(a["status"], 200, "{a}");
-        assert_eq!(a["body"]["form"], ran[0]["body"]["form"], "every send names one form");
+        assert_eq!(
+            a["body"]["form"], ran[0]["body"]["form"],
+            "every send names one form"
+        );
     }
     let counted = rows(&base)["operational"]
         .iter()
@@ -1514,11 +1997,17 @@ fn concurrent_contributions_of_one_key_are_recorded_once() {
     });
     drop(writer);
     task.join();
-    let ran = answers.iter().filter(|a| a["body"].get("replayed").is_none()).count();
+    let ran = answers
+        .iter()
+        .filter(|a| a["body"].get("replayed").is_none())
+        .count();
     assert_eq!(ran, 1, "one send ran: {answers:?}");
     for a in &answers {
         assert_eq!(a["status"], 200, "{a}");
-        assert_eq!(a["body"]["turn"], answers[0]["body"]["turn"], "every send names one Turn");
+        assert_eq!(
+            a["body"]["turn"], answers[0]["body"]["turn"],
+            "every send names one Turn"
+        );
     }
     let counted = rows(&base)["operational"]
         .iter()
@@ -1533,7 +2022,10 @@ fn sixteen_at_once(name: &str, make: impl Fn(&Value) -> (Value, Value), op: &str
     let (base, ids) = seeded(name);
     let (g, args) = make(&ids);
     let quoted = format!("\"{act}\"");
-    let before = rows(&base)["operational"].iter().filter(|r| r.contains(&quoted)).count();
+    let before = rows(&base)["operational"]
+        .iter()
+        .filter(|r| r.contains(&quoted))
+        .count();
     let w = window(&base);
     let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
     let writer = Arc::new(writer);
@@ -1552,13 +2044,22 @@ fn sixteen_at_once(name: &str, make: impl Fn(&Value) -> (Value, Value), op: &str
     });
     drop(writer);
     task.join();
-    let ran = answers.iter().filter(|a| a["body"].get("replayed").is_none()).count();
+    let ran = answers
+        .iter()
+        .filter(|a| a["body"].get("replayed").is_none())
+        .count();
     assert_eq!(ran, 1, "one send ran: {answers:?}");
     for a in &answers {
         assert_eq!(a["status"], 200, "{a}");
-        assert_eq!(a["body"]["turn"], answers[0]["body"]["turn"], "every send names one Turn");
+        assert_eq!(
+            a["body"]["turn"], answers[0]["body"]["turn"],
+            "every send names one Turn"
+        );
     }
-    let counted = rows(&base)["operational"].iter().filter(|r| r.contains(&quoted)).count();
+    let counted = rows(&base)["operational"]
+        .iter()
+        .filter(|r| r.contains(&quoted))
+        .count();
     assert_eq!(counted, before + 1, "one {act} recorded");
 }
 
@@ -1641,7 +2142,9 @@ fn an_open_challenge_leaves_the_outcome_to_python() {
     drop(writer);
     task.join();
     assert!(
-        got["forwarded"].as_str().is_some_and(|f| f.contains("challenge")),
+        got["forwarded"]
+            .as_str()
+            .is_some_and(|f| f.contains("challenge")),
         "{got}"
     );
     assert_eq!(rows(&base), before, "nothing written");
@@ -1666,12 +2169,18 @@ fn what_rust_forwards_it_leaves_unwritten() {
             plain.clone(),
             json!({"work": "regards", "regarding": [s("plain")], "op_key": "f3"}),
         ),
-        (plain.clone(), json!({"work": ["a", "list"], "op_key": "f4"})),
+        (
+            plain.clone(),
+            json!({"work": ["a", "list"], "op_key": "f4"}),
+        ),
         (
             plain.clone(),
             json!({"work": "why", "because": 7, "op_key": "f5"}),
         ),
-        (plain.clone(), json!({"work": "a NUL \u{0} here", "op_key": "f6"})),
+        (
+            plain.clone(),
+            json!({"work": "a NUL \u{0} here", "op_key": "f6"}),
+        ),
         (magnet, json!({"work": "magnet", "op_key": "f7"})),
         (session, json!({"work": "session", "op_key": "f8"})),
     ];
@@ -1682,22 +2191,40 @@ fn what_rust_forwards_it_leaves_unwritten() {
     let other = ids["runs"]["r1"]["turn"].clone();
     // `respond`: what is a claim, a choice, a placement or a form, or isn't admitted, forwards.
     for (g, args) in [
-        (r("f1"), json!({"text": "done", "fulfils": true, "op_key": "g1"})),
+        (
+            r("f1"),
+            json!({"text": "done", "fulfils": true, "op_key": "g1"}),
+        ),
         (
             r("f2"),
             json!({"text": "done\n\n```outcome\nresult: met\nsummary: tidy\n```", "op_key": "g2"}),
         ),
-        (r("f3"), json!({"text": "Which?\n\n- one\n- two", "op_key": "g3"})),
+        (
+            r("f3"),
+            json!({"text": "Which?\n\n- one\n- two", "op_key": "g3"}),
+        ),
         (
             r("f4"),
             json!({"parts": [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}],
                    "op_key": "g4"}),
         ),
-        (r("f5"), json!({"text": "elsewhere", "replies_to": other, "op_key": "g5"})),
-        (r("f6"), json!({"text": "cited", "results": ["ent-x"], "op_key": "g6"})),
-        (r("f7"), json!({"text": "with a form waiting", "op_key": "g7"})),
+        (
+            r("f5"),
+            json!({"text": "elsewhere", "replies_to": other, "op_key": "g5"}),
+        ),
+        (
+            r("f6"),
+            json!({"text": "cited", "results": ["ent-x"], "op_key": "g6"}),
+        ),
+        (
+            r("f7"),
+            json!({"text": "with a form waiting", "op_key": "g7"}),
+        ),
         (unrun, json!({"text": "no run", "op_key": "g8"})),
-        (r("narrow"), json!({"text": "narrowed away", "op_key": "g9"})),
+        (
+            r("narrow"),
+            json!({"text": "narrowed away", "op_key": "g9"}),
+        ),
     ] {
         cases.push((g, args));
     }
@@ -1705,7 +2232,12 @@ fn what_rust_forwards_it_leaves_unwritten() {
     // JSON text `json.loads` reads and `pyjson` can't hold (a lone surrogate).
     let asker = |exe: &str| grant(&s("coach"), exe, Some(&s("plain")), &c1);
     let f7 = &ids["runs"]["f7"];
-    let waiting = grant(&s("coach"), f7["exe"].as_str().unwrap(), f7["exp"].as_str(), &c1);
+    let waiting = grant(
+        &s("coach"),
+        f7["exe"].as_str().unwrap(),
+        f7["exp"].as_str(),
+        &c1,
+    );
     let mut on = one_choice("h1");
     on["on"] = other.clone();
     let mut lone = one_choice("h2");
@@ -1740,13 +2272,19 @@ fn what_rust_forwards_it_leaves_unwritten() {
     ] {
         cases.push((plain.clone(), args));
     }
-    cases.push((plain.clone(), json!({"kind": "lesson", "body": {"text": "x"},
+    cases.push((
+        plain.clone(),
+        json!({"kind": "lesson", "body": {"text": "x"},
         "basis": [c1.clone()], "because": "adopt this", "replaces": [c1.clone()],
-        "op_key": "ipm1"})));
+        "op_key": "ipm1"}),
+    ));
     let mut revision = plain.clone();
     revision["delivered"] = json!([s("workflow")]);
-    cases.push((revision, json!({"of": s("workflow"), "body": {"name": "richer"},
-        "because": "revise it", "op_key": "ir1"})));
+    cases.push((
+        revision,
+        json!({"of": s("workflow"), "body": {"name": "richer"},
+        "because": "revise it", "op_key": "ir1"}),
+    ));
     for args in [
         json!({"dispute": "", "because": "x", "op_key": "ig5"}),
         json!({"dispute": s("workflow"), "because": "x", "op_key": "ig6"}),
@@ -1780,16 +2318,20 @@ fn what_rust_forwards_it_leaves_unwritten() {
     }
     // `request_input`: a `because` its store fails on, a part `True` compared with a set's.
     for (g, args) in [
-        (plain.clone(), json!({"set": s("cutover"), "because": ["x"], "op_key": "l1"})),
-        (plain.clone(), json!({"post": s("block_post"), "block": "cutover", "part": true, "op_key": "l2"})),
+        (
+            plain.clone(),
+            json!({"set": s("cutover"), "because": ["x"], "op_key": "l1"}),
+        ),
+        (
+            plain.clone(),
+            json!({"post": s("block_post"), "block": "cutover", "part": true, "op_key": "l2"}),
+        ),
     ] {
         cases.push((g, args));
     }
     // `record_outcome`: a claim short of met, an approval, a placement elsewhere, a learning signal
     // (found after its writes), a finished trunk the owner is asked about, words `str()` spells.
-    let close = |exp: &str, key: &str| {
-        json!({"expectation": s(exp), "result": "done", "outcome": "closed", "op_key": key})
-    };
+    let close = |exp: &str, key: &str| json!({"expectation": s(exp), "result": "done", "outcome": "closed", "op_key": key});
     let mut partial = close("s_close", "p1");
     partial["result"] = json!("partial");
     let mut approving = close("s_close", "p2");
@@ -1815,9 +2357,17 @@ fn what_rust_forwards_it_leaves_unwritten() {
         if args.get("dispute").is_some() {
             "withdraw_challenge"
         } else if args.get("target").is_some()
-                || args.get("op_key").and_then(Value::as_str).is_some_and(|key| key.starts_with("ig")) {
+            || args
+                .get("op_key")
+                .and_then(Value::as_str)
+                .is_some_and(|key| key.starts_with("ig"))
+        {
             "challenge"
-        } else if args.get("op_key").and_then(Value::as_str).is_some_and(|key| key.starts_with("ipm")) {
+        } else if args
+            .get("op_key")
+            .and_then(Value::as_str)
+            .is_some_and(|key| key.starts_with("ipm"))
+        {
             "propose_material"
         } else if args.get("of").is_some() {
             "propose_revision"
