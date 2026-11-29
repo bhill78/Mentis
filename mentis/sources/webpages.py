@@ -47,6 +47,7 @@ credential for a machine-local binding to keep. See `fetch.Network`.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import re
 import sys
@@ -234,7 +235,8 @@ def _page_body(url: str, title: str, text: str) -> bytes:
     return ("\n".join(head) + text.strip() + "\n").encode("utf-8")
 
 
-def _survey(corpus, scope, *, keep: bool, progress=None) -> dict:
+def _survey(corpus, scope, *, keep: bool, progress=None,
+            capture: bool = False) -> dict:
     progress = progress or _Quiet()
     options = scope.get("options") or {}
     depth = int(options.get("depth") or 0)
@@ -310,7 +312,8 @@ def _survey(corpus, scope, *, keep: bool, progress=None) -> dict:
         text, title, _ = fetch.read_html(raw) if answer.media_type != \
             "text/plain" else (raw.strip(), "", [])
         data = _page_body(answer.final_url, title, text)
-        got = _observed(corpus, key, data, keep=keep, withheld=withheld,
+        got = _observed(corpus, key, data, keep=keep, capture=capture,
+                        withheld=withheld,
                         native={"label": title or url, "title": title,
                                 "link": answer.final_url, "url": url,
                                 "depth": at, "followed_from": came_from,
@@ -342,7 +345,8 @@ def _survey(corpus, scope, *, keep: bool, progress=None) -> dict:
             "pages": fetched}
 
 
-def _observed(corpus, key, data, *, keep, native, withheld) -> dict | None:
+def _observed(corpus, key, data, *, keep, capture=False, native,
+              withheld) -> dict | None:
     if len(data) > held.MAX_BYTES:
         withheld[key] = OVER_HELD_LIMIT
         return None
@@ -356,7 +360,9 @@ def _observed(corpus, key, data, *, keep, native, withheld) -> dict | None:
         digest = hashlib.sha256(data).hexdigest()
     return {"object": key, "state": "present", "retention": "held",
             "digest": digest, "size": len(data), "payload_type": "text/plain",
-            "encoding": encoding_of(data), "relations": [], "native": native}
+            "encoding": encoding_of(data), "relations": [], "native": native,
+            **({"data_base64": base64.b64encode(data).decode("ascii")}
+               if capture else {})}
 
 
 # -- the declaration, plan and sweep -------------------------------------------

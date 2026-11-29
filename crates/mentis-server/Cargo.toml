@@ -33,6 +33,7 @@ mutant-no-serve-check = ["tail-probe"]
 write-door-probe = []
 
 [dependencies]
+blake2 = { workspace = true }
 mentis-extract = { workspace = true }
 mentis-mcp = { workspace = true }
 mentis-ops = { workspace = true }

@@ -9,6 +9,8 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use blake2::Blake2bVar;
+use blake2::digest::{Update, VariableOutput};
 use serde_json::{Map, Value as Json};
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
@@ -62,20 +64,128 @@ pub struct Survey {
     pub not_selected: Json,
     blocked: Vec<String>,
     scope: Option<Scope>,
+    capability_examined: Option<CapabilityExamined>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum CapabilityExamined {
+    Git,
+    Sqlite {
+        coverage: BTreeMap<String, String>,
+        source_keys: BTreeMap<String, BTreeSet<String>>,
+    },
 }
 
 impl Survey {
+    pub(crate) fn from_capability(
+        observations: Vec<Map<String, Json>>,
+        bytes: BTreeMap<String, Vec<u8>>,
+        withheld: BTreeMap<String, String>,
+        visible: Vec<String>,
+        refused: Vec<Json>,
+        unexamined: Vec<Json>,
+        connector: &str,
+        scope: Scope,
+        metadata: &Json,
+    ) -> Self {
+        let blocked = refused
+            .iter()
+            .filter_map(|value| value.get("path").and_then(Json::as_str).map(str::to_owned))
+            .collect();
+        let capability_examined = if connector == "git" {
+            Some(CapabilityExamined::Git)
+        } else if connector == "sqlite" {
+            let coverage = metadata
+                .get("coverage")
+                .and_then(Json::as_object)
+                .map(|values| {
+                    values
+                        .iter()
+                        .filter_map(|(key, value)| {
+                            value.as_str().map(|value| (key.clone(), value.to_owned()))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let source_keys = metadata
+                .get("source_keys")
+                .and_then(Json::as_object)
+                .map(|values| {
+                    values
+                        .iter()
+                        .filter_map(|(key, value)| {
+                            value.as_array().and_then(|values| {
+                                values
+                                    .iter()
+                                    .map(|value| value.as_str().map(str::to_owned))
+                                    .collect::<Option<BTreeSet<_>>>()
+                                    .map(|values| (key.clone(), values))
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Some(CapabilityExamined::Sqlite {
+                coverage,
+                source_keys,
+            })
+        } else {
+            None
+        };
+        Self {
+            observations,
+            bytes,
+            withheld,
+            visible,
+            refused,
+            unexamined,
+            not_selected: Json::Null,
+            blocked,
+            scope: matches!(connector, "git" | "sqlite").then_some(scope),
+            capability_examined,
+            ..Self::default()
+        }
+    }
+
     pub fn scope(&self) -> Option<&Scope> {
         self.scope.as_ref()
     }
 
     pub fn examined(&self, object: &str) -> bool {
-        self.scope.as_ref().is_some_and(|scope| {
+        let selected = self.scope.as_ref().is_some_and(|scope| {
             selected(scope, object)
                 && !self.blocked.iter().any(|path| {
                     path.is_empty() || object == path || object.starts_with(&format!("{path}/"))
                 })
-        })
+        });
+        if !selected {
+            return false;
+        }
+        match &self.capability_examined {
+            None => true,
+            Some(CapabilityExamined::Git) => !object.starts_with(".git/"),
+            Some(CapabilityExamined::Sqlite {
+                coverage,
+                source_keys,
+            }) => {
+                let table = object.split('/').next().unwrap_or(object);
+                if coverage.get(table).map(String::as_str) != Some("complete") {
+                    return false;
+                }
+                let Some(keys) = source_keys.get(table) else {
+                    return true;
+                };
+                let mut hash = Blake2bVar::new(12).expect("BLAKE2b-96 is valid");
+                hash.update(object.as_bytes());
+                let mut out = [0u8; 12];
+                hash.finalize_variable(&mut out).expect("fixed output fits");
+                !keys.contains(
+                    &out.iter()
+                        .map(|byte| format!("{byte:02x}"))
+                        .collect::<String>(),
+                )
+            }
+        }
     }
 
     pub fn can_confirm(&self) -> bool {

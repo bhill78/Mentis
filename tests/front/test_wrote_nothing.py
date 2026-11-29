@@ -48,13 +48,16 @@ FILE_DOORS = {
     "mentis-server/src/front/activate.rs": (
         5, "`presentation/magnets/<id>.json` under the Brain: a validated Magnet definition's "
            "reads, and its correction through a new temporary, replacement and failure cleanup"),
+    "mentis-server/src/magnet_due.rs": (
+        1, "a validated `presentation/magnets/<id>.json` definition under the Brain, read-only, "
+           "for the bounded scheduled-collection pass"),
     "mentis-server/src/handlers/magnet_collection.rs": (
         2, "a validated `presentation/magnets/<id>.json` definition and an admitted held artifact "
            "at `artifacts/sha256/<2>/<digest>`, both under the Brain and read-only"),
     "mentis-server/src/source_acquisition.rs": (
-        2, "a digest-named file in the verified private Source preview staging directory, and an "
-           "admitted held Source artifact at `artifacts/sha256/<2>/<digest>` for extraction, both "
-           "read-only"),
+        5, "digest-named files in the verified private Source preview staging directory, and "
+           "admitted held Source artifacts at `artifacts/sha256/<2>/<digest>` for relational "
+           "preview/diffing and extraction, all read-only"),
     "mentis-server/src/source_bindings.rs": (
         4, "the machine-local Source bindings JSON (`MENTIS_SOURCE_BINDINGS`, else "
            "`<brain>.source-bindings.json` beside the Brain): read, and atomically saved through a "

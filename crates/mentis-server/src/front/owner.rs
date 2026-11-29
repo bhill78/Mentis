@@ -146,6 +146,9 @@ pub fn read_gated(method: &str, path: &str) -> bool {
 struct Parsed {
     cookie: String,
     trusted_local: bool,
+    /// The owner's standing word for the server's narrowly scoped Magnet due runner. This is not
+    /// a session and is never consulted by `admits` or `admits_write`.
+    scheduled_allowed: bool,
     /// `(sha256 hex, expires)` of every DEVICE session the file holds (`DEVICE_KINDS`).
     sessions: Vec<(String, f64)>,
 }
@@ -187,6 +190,12 @@ fn parse(text: &str) -> Option<Parsed> {
     Some(Parsed {
         cookie: format!("{COOKIE_PREFIX}{install}"),
         trusted_local: trusted && !has_passphrase,
+        scheduled_allowed: data
+            .get("scheduled")
+            .and_then(Value::as_object)
+            .and_then(|scheduled| scheduled.get("allowed"))
+            .and_then(Value::as_bool)
+            != Some(false),
         sessions,
     })
 }
@@ -272,6 +281,13 @@ impl OwnerGate {
         self.current().is_some_and(|parsed| parsed.trusted_local)
     }
 
+    /// Whether the owner has not explicitly revoked this installation's scheduled activity.
+    /// Missing or malformed credentials fail closed; this never admits an owner request.
+    pub fn scheduled_allowed(&self) -> bool {
+        self.current()
+            .is_some_and(|parsed| parsed.scheduled_allowed)
+    }
+
     /// Whether this request presents a live owner session. Trusted-local admits nothing.
     pub fn admits(&self, head: &Head) -> bool {
         let Some(parsed) = self.current() else {
@@ -339,6 +355,22 @@ mod tests {
         serde_json::json!({"format": 1, "install": "abc", "sessions": rows,
                            "passphrase": {"scheme": "scrypt"}})
         .to_string()
+    }
+
+    #[test]
+    fn scheduled_activity_is_a_separate_revocable_server_footing() {
+        let path = file("scheduled", &credential(&[]));
+        let gate = OwnerGate::new(path.clone(), "loopback only".into(), false);
+        assert!(gate.scheduled_allowed());
+        assert!(!gate.admits(&head_with("authorization: bearer anything\r\n")));
+
+        let mut revoked: Value = serde_json::from_str(&credential(&[])).unwrap();
+        revoked["scheduled"] = serde_json::json!({"allowed": false, "why": "owner revoked"});
+        std::fs::write(&path, revoked.to_string()).unwrap();
+        assert!(!gate.scheduled_allowed());
+
+        std::fs::write(&path, "not json").unwrap();
+        assert!(!gate.scheduled_allowed());
     }
 
     const LATER: f64 = 4_000_000_000.0;

@@ -68,6 +68,46 @@ impl Plan {
         self.prior == prior_fingerprint(prior)
     }
 
+    /// Relational previews count rows rather than their schema and snapshot envelope objects.
+    pub fn relational_new_counts(&self, root: &Path) -> Result<(usize, usize), String> {
+        let mut rows = 0usize;
+        let mut schemas = 0usize;
+        for item in self.diff.admit.iter().filter(|item| item.action == "new") {
+            let observation = &item.observation;
+            match observation
+                .get("native")
+                .and_then(|native| native.get("kind"))
+                .and_then(Json::as_str)
+            {
+                Some("schema") => schemas += 1,
+                Some("row") => rows += 1,
+                Some("snapshot") => {
+                    let digest = observation
+                        .get("digest")
+                        .and_then(Json::as_str)
+                        .ok_or_else(|| "a relational snapshot has no digest".to_string())?;
+                    let data = if let Some(data) = self.survey.bytes.get(digest) {
+                        data.clone()
+                    } else if let Some((path, _)) = self.survey.spilled.get(digest) {
+                        std::fs::read(path).map_err(|error| error.to_string())?
+                    } else {
+                        std::fs::read(
+                            source_sweep::blob(root, digest)
+                                .ok_or_else(|| "a relational snapshot digest is invalid".to_string())?,
+                        )
+                        .map_err(|_| "the relational snapshot bytes are unavailable".to_string())?
+                    };
+                    rows += serde_json::from_slice::<Json>(&data)
+                        .ok()
+                        .and_then(|value| value.get("rows")?.as_array().map(Vec::len))
+                        .ok_or_else(|| "a relational snapshot payload is invalid".to_string())?;
+                }
+                _ => {}
+            }
+        }
+        Ok((rows, schemas))
+    }
+
     pub fn preview(&self, binding_changed: bool) -> Json {
         let admit = self
             .diff
@@ -534,14 +574,95 @@ pub fn apply(
     actor: &str,
     written_by: Option<&str>,
 ) -> Result<Applied, WriteError> {
-    let withheld = survey.withheld.keys().cloned().collect::<BTreeSet<_>>();
-    source_sweep::apply_plain(
+    apply_because(
+        tx,
+        root,
+        now,
+        source,
+        collection,
+        survey,
+        scope,
+        act_detail,
+        actor,
+        written_by,
+        "a confirmed Bulk Source sweep",
+    )
+}
+
+/// Record a retained survey with explicit provenance for the scheduled due runner.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_because(
+    tx: &mut Txn<'_>,
+    root: &Path,
+    now: f64,
+    source: &str,
+    collection: &str,
+    survey: &Survey,
+    scope: &Json,
+    act_detail: Map<String, Json>,
+    actor: &str,
+    written_by: Option<&str>,
+    because: &str,
+) -> Result<Applied, WriteError> {
+    apply_connector_because(
         tx,
         root,
         now,
         source,
         collection,
         "filesystem",
+        survey,
+        scope,
+        act_detail,
+        actor,
+        written_by,
+        because,
+    )
+}
+
+/// Record a retained optional-host survey under its actual connector.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_connector_because(
+    tx: &mut Txn<'_>,
+    root: &Path,
+    now: f64,
+    source: &str,
+    collection: &str,
+    connector: &str,
+    survey: &Survey,
+    scope: &Json,
+    act_detail: Map<String, Json>,
+    actor: &str,
+    written_by: Option<&str>,
+    because: &str,
+) -> Result<Applied, WriteError> {
+    let withheld = survey.withheld.keys().cloned().collect::<BTreeSet<_>>();
+    if connector == "sqlite" {
+        return source_sweep::apply_because(
+            tx,
+            root,
+            now,
+            source,
+            collection,
+            connector,
+            &survey.observations,
+            |object| survey.examined(object),
+            &withheld,
+            scope,
+            act_detail,
+            actor,
+            written_by,
+            because,
+            |was, new| sqlite_change(root, was, new),
+        );
+    }
+    source_sweep::apply_plain_because(
+        tx,
+        root,
+        now,
+        source,
+        collection,
+        connector,
         &survey.observations,
         |object| survey.examined(object),
         &withheld,
@@ -549,7 +670,89 @@ pub fn apply(
         act_detail,
         actor,
         written_by,
+        because,
     )
+}
+
+fn string_set(value: Option<&Json>) -> Option<BTreeSet<String>> {
+    value?
+        .as_array()?
+        .iter()
+        .map(|value| value.as_str().map(str::to_owned))
+        .collect()
+}
+
+fn digest_map(value: Option<&Json>) -> Option<BTreeMap<String, String>> {
+    value?
+        .as_object()?
+        .iter()
+        .map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
+        .collect()
+}
+
+fn prior_field_digests(
+    root: &Path,
+    observation: &Map<String, Json>,
+) -> Option<BTreeMap<String, String>> {
+    if let Some(digests) = digest_map(
+        observation
+            .get("native")
+            .and_then(|value| value.get("field_digests")),
+    ) {
+        return Some(digests);
+    }
+    let digest = observation.get("digest")?.as_str()?;
+    let data = std::fs::read(source_sweep::blob(root, digest)?).ok()?;
+    let value: Json = serde_json::from_slice(&data).ok()?;
+    let fields = value.get("fields")?.as_object()?;
+    Some(
+        fields
+            .iter()
+            .map(|(name, value)| {
+                let canonical = mentis_record::pyjson::loads(&value.to_string())?.dumps();
+                let digest = hex(Sha256::digest(canonical.as_bytes()).as_slice());
+                Some((name.clone(), digest[..16].to_owned()))
+            })
+            .collect::<Option<BTreeMap<_, _>>>()?,
+    )
+}
+
+fn sqlite_change(
+    root: &Path,
+    was: &Map<String, Json>,
+    new: &Map<String, Json>,
+) -> Option<&'static str> {
+    let was_native = was.get("native")?;
+    let new_native = new.get("native")?;
+    if was_native.get("kind").and_then(Json::as_str) != Some("row")
+        || new_native.get("kind").and_then(Json::as_str) != Some("row")
+        || was.get("relations") != new.get("relations")
+    {
+        return None;
+    }
+    let old_withheld = string_set(was_native.get("withheld_fields"))?;
+    let new_withheld = string_set(new_native.get("withheld_fields"))?;
+    if old_withheld == new_withheld {
+        return None;
+    }
+    let old_digests = prior_field_digests(root, was)?;
+    let new_digests = digest_map(new_native.get("field_digests"))?;
+    let columns = old_digests
+        .keys()
+        .chain(new_digests.keys())
+        .chain(old_withheld.iter())
+        .chain(new_withheld.iter())
+        .filter(|column| !old_withheld.contains(*column) && !new_withheld.contains(*column))
+        .collect::<BTreeSet<_>>();
+    if columns
+        .iter()
+        .any(|column| old_digests.get(*column) != new_digests.get(*column))
+    {
+        return None;
+    }
+    (new_withheld.is_superset(&old_withheld) && new_withheld != old_withheld)
+        .then_some("kept")
+        .or(Some("widened"))
 }
 
 #[derive(Debug)]
@@ -856,6 +1059,78 @@ mod tests {
                 .contains("3 staged bytes")
         );
         assert!(plans.is_empty());
+    }
+
+    #[test]
+    fn sqlite_withheld_columns_keep_or_widen_without_false_content_change() {
+        let root = root("sqlite-compare");
+        let prior = serde_json::json!({
+            "relations": [],
+            "native": {"kind": "row", "withheld_fields": ["secret"],
+                       "field_digests": {"id": "one", "name": "same"}}
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let narrower = serde_json::json!({
+            "relations": [],
+            "native": {"kind": "row", "withheld_fields": ["secret", "note"],
+                       "field_digests": {"id": "one", "name": "same"}}
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let wider = serde_json::json!({
+            "relations": [],
+            "native": {"kind": "row", "withheld_fields": [],
+                       "field_digests": {"id": "one", "name": "same", "secret": "now"}}
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let exchanged = serde_json::json!({
+            "relations": [],
+            "native": {"kind": "row", "withheld_fields": ["note"],
+                       "field_digests": {"id": "one", "name": "same", "secret": "now"}}
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        assert_eq!(sqlite_change(&root, &prior, &narrower), Some("kept"));
+        assert_eq!(sqlite_change(&root, &prior, &wider), Some("widened"));
+        assert_eq!(sqlite_change(&root, &prior, &exchanged), Some("widened"));
+    }
+
+    #[test]
+    fn relational_preview_counts_rows_not_schema_or_snapshot_envelopes() {
+        let brain = root("sqlite-preview-counts");
+        let snapshot = br#"{"rows":[{"id":1},{"id":2}]}"#.to_vec();
+        let snapshot_digest = hex(Sha256::digest(&snapshot).as_slice());
+        let mut survey = Survey::default();
+        survey.bytes.insert(snapshot_digest.clone(), snapshot);
+        for value in [
+            serde_json::json!({"object": "table/schema", "digest": "a", "size": 1,
+                               "native": {"kind": "schema"}}),
+            serde_json::json!({"object": "table/row/1", "digest": "b", "size": 1,
+                               "native": {"kind": "row"}}),
+            serde_json::json!({"object": "table/snapshot", "digest": snapshot_digest, "size": 29,
+                               "native": {"kind": "snapshot"}}),
+        ] {
+            survey.observations.push(value.as_object().unwrap().clone());
+        }
+        let mut sqlite_basis = basis("sqlite-counts");
+        sqlite_basis.source = "sqlite:sqlite-counts".into();
+        let mut plans = Plans::production();
+        let plan = plans
+            .remember(
+                1.0,
+                sqlite_basis,
+                Json::Null,
+                survey,
+                &BTreeMap::new(),
+            )
+            .unwrap();
+        assert_eq!(plan.relational_new_counts(&brain).unwrap(), (3, 1));
     }
 
     #[test]
