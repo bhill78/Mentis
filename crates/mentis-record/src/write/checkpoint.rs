@@ -13,11 +13,13 @@
 //!   goes on appending, and never waits for or blocks readers. It runs:
 //!   - once [`BUSY_FRAMES`] are waiting, while commits keep coming;
 //!   - when commits go quiet ([`QUIET`] after the last).
+//!
 //!   The thread sleeps on a condition the hook signals, and waits with a timeout only while frames
 //!   are waiting: an idle writer costs no CPU.
-//! - **The log restarts by itself.** Once a PASSIVE has copied everything and no reader holds an
-//!   older snapshot, the writer's next commit starts the log from the beginning; that needs no
-//!   exclusion. After a long reader the catch-up is the same: PASSIVE copies while writes go on.
+//! - **The log restarts** when a commit finds every frame copied and no reader on an older
+//!   snapshot. The writer brings that about by copying a short remainder itself (`after_job`),
+//!   which also keeps the log's file near half the back-pressure bound. After a long reader the
+//!   catch-up is a PASSIVE on the checkpoint connection, while writes go on.
 //! - **TRUNCATE is only for the file's size.** It needs a moment with no writer and no reader, and
 //!   holds the writer while it runs, so it is tried only when commits have gone quiet, everything
 //!   is copied, and the file has grown past [`TRUNCATE_BYTES`],
