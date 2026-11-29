@@ -451,6 +451,22 @@ fn steps(ids: &Value) -> Vec<Value> {
         "entry": candidate, "because": "the warm result supersedes the cold result",
         "replaces": [predecessor.clone(), predecessor], "op_key": "ra4"
     }));
+
+    // A revision records a candidate resting on its predecessor, proposes supersession, and opens
+    // the owner ask atomically. The compatibility alias uses the same path.
+    let mut revision_worker = material.clone();
+    revision_worker["delivered"] = json!([lesson.clone()]);
+    step(&revision_worker, "request_adoption", json!({
+        "of": lesson, "body": {"text": "warm twice before measuring"},
+        "because": "the second warm-up removed the remaining variance", "op_key": "ra5"
+    }));
+    let mut revision_alias_worker = material.clone();
+    revision_alias_worker["delivered"] = json!([format!("id-{session_lesson_step:04}-0")]);
+    step(&revision_alias_worker, "propose_revision", json!({
+        "of": format!("id-{session_lesson_step:04}-0"),
+        "body": {"text": "sessions retain calibrated measurements"},
+        "because": "the calibration persists with the session", "op_key": "ra6"
+    }));
     // `open_conversation`: the established Conversation, opener membership and causal act are
     // one keyed write, for both carried organising work and a hand-started session.
     let op = "open_conversation";
@@ -1193,6 +1209,59 @@ fn replacement_adoption_cost_is_independent_of_tenfold_unrelated_history() {
 }
 
 #[test]
+fn revision_adoption_cost_is_independent_of_tenfold_unrelated_history() {
+    let (base, ids) = seeded("revision-tenfold");
+    let grant = session_grant(&ids, "S-revision-cost", None);
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let predecessor = rust_answer(&writer, &w, &json!({
+        "grant": grant, "op": "record_material",
+        "args": {"kind": "lesson", "body": {"text": "warm once"},
+                 "basis": [ids["c1"]], "op_key": "revision-predecessor"},
+        "at": T0, "ids": (0..12).map(|n| format!("rvp-{n}")).collect::<Vec<_>>()
+    }));
+    assert_eq!(predecessor["status"], 200, "{predecessor}");
+    let predecessor = predecessor["body"]["entry"].as_str().unwrap().to_owned();
+    drop(writer);
+    task.join();
+
+    let small_root = base.with_file_name("revision-small");
+    let large_root = base.with_file_name("revision-large");
+    copy(&base, &small_root);
+    copy(&base, &large_root);
+    let probe = json!({
+        "grant": grant, "op": "request_adoption",
+        "args": {"of": predecessor, "body": {"text": "warm twice"},
+                 "because": "the second pass stabilizes it"},
+        "at": T0 + 1.0, "ids": (0..20).map(|n| format!("rvr-{n}")).collect::<Vec<_>>()
+    });
+    let run = |root: &Path| {
+        let w = window(root);
+        let (writer, task) = Writer::open(root, WriterConfig::default()).unwrap();
+        let started = Instant::now();
+        let answer = rust_answer(&writer, &w, &probe);
+        let elapsed = started.elapsed();
+        drop(writer);
+        task.join();
+        (answer, elapsed)
+    };
+    let (before, small) = run(&small_root);
+    assert_eq!(before["status"], 200, "{before}");
+    let grown = grow_unrelated(&large_root, 2_000);
+    assert_eq!(grown["turns"], 2_000);
+    let (after, large) = run(&large_root);
+    assert_eq!(after, before, "unrelated history cannot change the revision request");
+    eprintln!(
+        "revision adoption over +{} unrelated Turns: {:?} -> {:?}",
+        grown["turns"], small, large
+    );
+    assert!(
+        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+        "tenfold unrelated-history guard: {small:?} -> {large:?}"
+    );
+}
+
+#[test]
 fn conversation_open_authority_cost_is_independent_of_tenfold_unrelated_history() {
     let (base, ids) = seeded("conversation-open-tenfold");
     let s = |key: &str| ids[key].as_str().unwrap().to_owned();
@@ -1617,6 +1686,10 @@ fn what_rust_forwards_it_leaves_unwritten() {
     cases.push((plain.clone(), json!({"kind": "lesson", "body": {"text": "x"},
         "basis": [c1.clone()], "because": "adopt this", "replaces": [c1.clone()],
         "op_key": "ipm1"})));
+    let mut revision = plain.clone();
+    revision["delivered"] = json!([s("workflow")]);
+    cases.push((revision, json!({"of": s("workflow"), "body": {"name": "richer"},
+        "because": "revise it", "op_key": "ir1"})));
     for args in [
         json!({"dispute": "", "because": "x", "op_key": "ig5"}),
         json!({"dispute": s("workflow"), "because": "x", "op_key": "ig6"}),
@@ -1689,6 +1762,8 @@ fn what_rust_forwards_it_leaves_unwritten() {
             "challenge"
         } else if args.get("op_key").and_then(Value::as_str).is_some_and(|key| key.starts_with("ipm")) {
             "propose_material"
+        } else if args.get("of").is_some() {
+            "propose_revision"
         } else if args.get("body").is_some() && args.get("kind").is_some() {
             "record_material"
         } else if args.get("outcome").is_some() {

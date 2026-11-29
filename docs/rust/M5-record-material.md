@@ -24,6 +24,12 @@ first-given order; a dispatched run may name only material delivered to it. Miss
 commit together. This deliberately corrects Python's `propose_material` alias, which admits
 `replaces` but drops it when calling the ladder request: Rust preserves the caller's explicit set.
 
+A common text-bodied revision is native through `request_adoption(of=..., body=...)` and the
+dispatched-only `propose_revision` alias. The predecessor must be held and, for a dispatched run,
+delivered. The candidate rests on it through `derived-from`; `proposes-to-supersede`, the proposal
+link carrying the whole revision in `wording`, and the owner-addressed decision ask commit in the
+same keyed transaction. A richer revision body or non-empty `supports_with` stays with Python.
+
 Persona is record provenance, so this checkpoint adds `persona` to the grant
 mirror's identity. Older pushes remain readable because the Rust field defaults
 to null. Authority is unchanged: identity routes and attributes the write; it
@@ -31,8 +37,9 @@ does not decide permission.
 
 The following still forward before a write: a carried run's contextual-outcome placement, other
 richer Kind bodies, artifact byte-range citations, `regarding`, missing or inert basis diagnostics,
-revision adoption (`of` plus a body), inferred predecessors when no explicit `replaces` set is given,
-and old Brains without the ladder relations. Python continues to word those validation boundaries.
+richer revision adoption and revision evidence, inferred predecessors when no explicit `replaces`
+set is given, and old Brains without the ladder relations. Python continues to word those validation
+boundaries.
 
 Evidence on devbox:
 
@@ -55,3 +62,7 @@ expectation, or relation lookup covered by the query-plan guard.
 
 The explicit-replacement guard performs the same request before and after 2,000 unrelated Turns;
 its predecessor and existing proposal reads are keyed by entry or indexed outgoing links.
+
+The revision guard records the same candidate and request before and after 2,000 unrelated Turns;
+on the permitted Windows check it measured 14.66 ms before versus 44.19 ms after. Its predecessor,
+definition, standing and proposal reads are point or indexed-link reads.

@@ -205,8 +205,14 @@ its reason note, proposal link, owner-addressed Turn, decision expectation and a
 transaction. An explicit `replaces` set is native: references are held, deduplicated, confined to a
 dispatched run's delivered material, linked as inert supersession proposals and carried unchanged in
 the owner request. This deliberately fixes the Python `propose_material` alias dropping that admitted
-argument. Revision bodies and inferred replacement proposals still forward before writing. The
-session fallback Conversation is found through FTS5 and exact standing validation.
+argument. Inferred replacement proposals still forward before writing. The session fallback
+Conversation is found through FTS5 and exact standing validation.
+
+Common text-bodied revisions are native through both `request_adoption(of=..., body=...)` and its
+`propose_revision` compatibility alias. A dispatched run is confined to a predecessor it was
+delivered; the candidate, its derived-from ground and material act, inert supersession proposal,
+owner request and decision ask commit under one key. Richer bodies and `supports_with` revision
+evidence still forward before writing.
 
 **`challenge`, common form built** behind the same `MENTIS_RUST_WRITES=ladder_writes` family:
 worker and session grants may challenge one held target with a nonblank reason and plain held
