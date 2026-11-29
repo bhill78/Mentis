@@ -337,6 +337,22 @@ fn steps(ids: &Value) -> Vec<Value> {
                            "authorized_by": {"source": "request", "request": " opr-123 "},
                            "op_key": "c12"}));
 
+    // `record_material`: the common text-bodied ladder write, including its grounds, Persona
+    // provenance, material act and produced edge in the same keyed transaction.
+    let op = "record_material";
+    let mut material = plain.clone();
+    material["persona"] = json!(s("persona"));
+    step(&material, op, json!({"kind": "note", "body": {"text": "cache measurements"},
+                               "op_key": "m1"}));
+    step(&material, op, json!({"kind": "note", "body": {"text": "cache measurements"},
+                               "op_key": "m1"}));
+    step(&material, op, json!({"kind": "note", "body": {"text": "different"},
+                               "op_key": "m1"}));
+    step(&material, op, json!({"kind": "lesson", "body": {"text": "warm before measuring"},
+                               "basis": [ids["runs"]["r1"]["turn"], c1], "op_key": "m2"}));
+    step(&bare, op, json!({"kind": "note", "body": {"text": "session observation"},
+                           "op_key": "m3"}));
+
     // `record_request` by a hand-started session: a request of its own, with everything it may
     // say; under one it recorded (the owner's permission inherited, never widened), under another
     // session's, and refused under the owner's stop, another's work, or nothing.
@@ -638,6 +654,7 @@ fn grant_of(v: &Value) -> Grant {
         delivered: None,
         operations: v["operations"].as_array().map(|o| o.iter().map(|x| x.as_str().unwrap().to_owned()).collect()),
         run: t("run"),
+        persona: t("persona"),
         host: t("host"),
     }
 }
@@ -1161,6 +1178,17 @@ fn what_rust_forwards_it_leaves_unwritten() {
     ] {
         cases.push((cli.clone(), args));
     }
+    // `record_material`: richer bodies, contextual outcomes and byte-range citations remain
+    // Python's until their validators and artifact checks move together.
+    for args in [
+        json!({"kind": "note", "body": {"text": "x", "extra": true}, "op_key": "im1"}),
+        json!({"kind": "outcome", "body": {"result": "x", "attempted": true},
+               "outcome_of": c1, "in_context": s("plain"), "op_key": "im2"}),
+        json!({"kind": "lesson", "body": {"text": "x"},
+               "basis": ["adm-000000000001@0123456789ab[0:1]"], "op_key": "im3"}),
+    ] {
+        cases.push((plain.clone(), args));
+    }
     // `record_request`: words `str()` spells that `repr` can't quote.
     cases.push((
         cli.clone(),
@@ -1207,7 +1235,9 @@ fn what_rust_forwards_it_leaves_unwritten() {
         cases.push((cli.clone(), args));
     }
     let op_of = |args: &Value| {
-        if args.get("outcome").is_some() {
+        if args.get("body").is_some() && args.get("kind").is_some() {
+            "record_material"
+        } else if args.get("outcome").is_some() {
             "record_outcome"
         } else if args.get("set").is_some() || args.get("block").is_some() {
             "request_input"

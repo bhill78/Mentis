@@ -78,6 +78,10 @@ pub struct Identity {
     pub expectation: Option<String>,
     pub conversation: Option<String>,
     pub run: Option<String>,
+    /// The Persona the execution wears (`grant["persona"]`), recorded as provenance on material.
+    /// Absent from an older Python's push.
+    #[serde(default)]
+    pub persona: Option<String>,
     /// A hand-started session's claimed host (`grant["host"]`). Absent from an older Python's push.
     #[serde(default)]
     pub host: Option<String>,

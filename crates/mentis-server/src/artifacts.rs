@@ -139,6 +139,8 @@ pub struct Grant {
     pub operations: Option<Vec<String>>,
     /// The run's `execution-started` act (`grant["run"]`).
     pub run: Option<String>,
+    /// The Persona this run wears, provenance on material it records.
+    pub persona: Option<String>,
     /// Where a hand-started session says it runs (`grant["host"]`, a claim): written on its acts
     /// as `detail.host_claimed`.
     pub host: Option<String>,
@@ -477,6 +479,22 @@ impl<'t, 's> Rec<'t, 's> {
         }
         self.entries.insert(id.to_owned(), got.clone());
         Ok(got)
+    }
+
+    /// A plain ladder basis as `held` plus `inert_refusal` admits it. Anchors retain Python's
+    /// source-deletion check; Admissions use the artifact's held state, and ordinary nodes use
+    /// the shared presented-version read so no version of a deleted line becomes new support.
+    pub(crate) fn usable_basis(&mut self, id: &str) -> R<bool> {
+        let Some(entry) = self.entry(id)? else {
+            return Ok(false);
+        };
+        if entry.family.as_deref() == Some("admission") {
+            return Ok(self.held(id)?.is_held());
+        }
+        if entry.def_name.as_deref() == Some("anchor") {
+            return fwd("an anchor basis whose source Python checks");
+        }
+        Ok(self.presented(id)?.is_some_and(|now| !now.deleted))
     }
 
     /// `corpus.links(relation=relation, to=to)`: (link id, from), in append order.

@@ -95,7 +95,7 @@ def test_a_mint_pushes_a_set_and_is_not_fenced(recorder):
                              "identity": {"instance": "a", "participant": None,
                                           "runtime": None, "expectation": None,
                                           "conversation": None, "run": None,
-                                          "host": None},
+                                          "persona": None, "host": None},
                              "delivered": []}
     assert "X-Mentis-Boot-Secret: " + SECRET in seen["head"]
     assert seen["schema"] == 1 and seen["boot_id"] == table.mirror.boot_id
@@ -306,6 +306,7 @@ def test_a_grant_is_refused_from_the_moment_the_table_changes_during_a_push():
 
 def test_a_pull_clears_down_and_confirms_and_holds_only_what_section_2_says(recorder):
     table = authority(recorder.port)
+    table.authorise_for("a", {"persona": "ent-persona"})
     token = table._grant("a", CORPUS)
     table.authorise_for("b", {"delivered": [7]})
     table._grant("b", CORPUS)
@@ -317,7 +318,7 @@ def test_a_pull_clears_down_and_confirms_and_holds_only_what_section_2_says(reco
         "corpus": CORPUS, "scope": "worker", "operations": None,
         "identity": {"instance": "a", "participant": None, "runtime": None,
                      "expectation": None, "conversation": None, "run": None,
-                     "host": None},
+                     "persona": "ent-persona", "host": None},
         "delivered": []}
     assert token not in json.dumps(pulled)
     assert set(pulled) == {"schema", "boot_id", "generation", "corpus", "grants"}
@@ -395,4 +396,3 @@ def test_an_adopted_session_grant_is_held_as_grant_session_holds_one(recorder):
     assert table.end_session("t" * 43, CORPUS)["instance"] == "E2"
     assert table.adopt_session("u" * 43, CORPUS, runtime="claude", participant="p",
                                execution="E2", host="H"), "given back, it may be held again"
-

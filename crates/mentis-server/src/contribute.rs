@@ -185,7 +185,7 @@ fn refused(why: String) -> Answer {
 
 /// A ladder link. Unlike a Conversation link, its body carries the citation (`null` for a plain
 /// held reference), exactly as `ladder_writes.write_grounds` records it.
-fn ladder_link(
+pub(crate) fn ladder_link(
     rec: &mut Rec<'_, '_>,
     world: &mut World<'_>,
     from: &str,

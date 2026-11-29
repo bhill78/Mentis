@@ -1,0 +1,34 @@
+# M5 checkpoint: common material recording in Rust
+
+`record_material` is served on the M2 writer behind
+`MENTIS_RUST_WRITES=ladder_writes`. The owned form is a current Kind declaring
+`knowing: that|how`, a body containing exactly one non-blank `text` field, and
+plain held basis references. It writes the material entry, `derived-from` or
+`extracted-from` grounds, `material-recorded`, and the optional `produced` edge
+inside the same op-key transaction. Worker and hand-started-session grants are
+both served.
+
+Persona is record provenance, so this checkpoint adds `persona` to the grant
+mirror's identity. Older pushes remain readable because the Rust field defaults
+to null. Authority is unchanged: identity routes and attributes the write; it
+does not decide permission.
+
+The following still forward before a write: contextual outcomes, richer Kind
+bodies, artifact byte-range citations, `regarding`, missing or inert basis
+diagnostics, and old Brains without the ladder relations. Python continues to
+word those validation boundaries.
+
+Evidence on devbox:
+
+- `tests/turns.rs`: 173 Python/Rust steps, equal status/body and every SQLite
+  row; owned material forms include replay/conflict, a Persona, two grounds, and a session;
+  richer/contextual/cited forms forward and leave the database unchanged.
+- `tests/artifacts.rs`: 2 passed after teaching its all-table comparator to
+  encode the FTS shadow tables' binary cells.
+- `tests/door_query_plans.rs`: every registered statement remains indexed.
+- `front::grants::tests`: 27 passed; the two changed Python mirror shape tests
+  pass with Persona absent and present.
+
+This is a write-only checkpoint. It adds no history-dependent read and therefore
+no tenfold corpus-size latency path; every validation read is a keyed entry,
+definition, expectation, or relation lookup covered by the query-plan guard.
