@@ -952,6 +952,20 @@ fn attachment_refs(value: &Json, found: &mut Vec<String>) {
     }
 }
 
+fn presentation(words: &str) -> Json {
+    let lines = words.trim().lines().collect::<Vec<_>>();
+    let first = lines.iter().position(|line| line.starts_with("# ") || line.starts_with("## "));
+    let title = first.map(|at| lines[at].trim_start_matches('#').trim().chars().take(160).collect())
+        .unwrap_or_else(String::new);
+    let body = lines.iter().skip(first.map_or(0, |at| at + 1)).copied().collect::<Vec<_>>().join("\n");
+    let excerpt = body.split("\n\n").find_map(|paragraph| {
+        let paragraph = paragraph.trim();
+        (!paragraph.is_empty() && !paragraph.starts_with('#') && !paragraph.starts_with("- ")
+            && !paragraph.starts_with('|')).then(|| paragraph.split_whitespace().collect::<Vec<_>>().join(" "))
+    }).unwrap_or_default().chars().take(700).collect::<String>();
+    serde_json::json!({"title": title, "excerpt": excerpt, "account": words})
+}
+
 pub fn finalize(
     tx: &mut Txn<'_>, root: &Path, at: f64, actor: &str, conversation: &str,
     mid: &str, topic: &str, body: &Json, live: Option<&crate::artifacts::Grant>,
@@ -1036,6 +1050,23 @@ pub fn finalize(
     let mut closure = Closure::new(root, brain, mid, conversation, 0);
     closure.add(tx, manifest_ref, Some(&manifest_desc), None)?;
     let manifest = closure.object(manifest_ref).cloned().ok_or_else(unreadable)?;
+    let summary = manifest.get("summary_context").map(|summary_context| {
+        let words = boundary.get("said_span").and_then(|span| {
+            let part = usize::try_from(span.get("part")?.as_i64()?).ok()?;
+            let start = usize::try_from(span.get("start")?.as_i64()?).ok()?;
+            let end = usize::try_from(span.get("end")?.as_i64()?).ok()?;
+            Some(parts.get(part)?.get("text")?.as_str()?.chars().skip(start).take(end - start)
+                .collect::<String>())
+        }).unwrap_or_else(|| parts.iter().filter(|part|
+            part.get("type").and_then(Json::as_str) == Some("text"))
+            .filter_map(|part| part.get("text").and_then(Json::as_str)).collect::<Vec<_>>().join("\n"));
+        let basis = manifest.get("summary_basis").cloned().unwrap_or(Json::Null);
+        let mut values = presentation(&words).as_object().cloned().unwrap();
+        values.insert("basis".into(), serde_json::json!({"batch": basis.get("batch").cloned()
+            .unwrap_or(Json::Null), "summary_context": basis}));
+        values.insert("summary_context".into(), summary_context.clone());
+        values
+    });
     let mut dependencies = vec![manifest_desc.clone()];
     let mut seen = HashSet::from([manifest_ref.to_owned()]);
     for reference in check.get("declared_context").and_then(Json::as_array).into_iter().flatten()
@@ -1064,12 +1095,14 @@ pub fn finalize(
         "receipt": check.get("receipt").cloned().unwrap_or(Json::Null),
         "dependencies": dependencies}).as_object().cloned().unwrap();
     values.extend(boundary.clone());
+    if let Some(summary) = &summary { values.extend(summary.clone()); }
     let answer_desc = perspective::hold(tx, root, at, actor, mid,
         &package(brain, mid, "answer", Json::Object(values)), "answer")?;
     let mut data = serde_json::json!({"intent": identity, "request": start.request,
         "answer": answer_desc, "answer_post": answer, "manifest": manifest_desc,
         "execution": execution, "run": start.id}).as_object().cloned().unwrap();
     data.extend(boundary);
+    if let Some(summary) = summary { data.extend(summary); }
     let event = perspective::event(tx, root, at, actor, conversation, mid, brain, Some(topic),
         "answered", Json::Object(data), Some(answer_desc.clone()))?;
     Ok(serde_json::json!({"answer": answer_desc, "receipt": check, "event": event}))

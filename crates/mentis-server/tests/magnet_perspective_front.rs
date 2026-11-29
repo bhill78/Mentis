@@ -420,6 +420,34 @@ async fn standing_summary_preparation_freezes_its_scoped_context_in_rust() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn standing_summary_finalization_preserves_presentation_and_freshness_basis() {
+    let root = root().with_file_name(format!("perspective-summary-finalize-{}",
+        std::process::id()));
+    let fixture = seed_mode(&root, Some("summary"));
+    let address = front(&root).await;
+    let mid = fixture["magnet"].as_str().unwrap();
+    let topic = fixture["standing"].as_str().unwrap();
+    let started = &fixture["summary_started"];
+    let path = format!("/fluid/api/magnets/{mid}/perspectives/{topic}/finalize");
+    let body = serde_json::json!({"brain": fixture["brain"], "op": "summary-finalize-native-1",
+        "intent": started["intent"], "execution": started["execution"],
+        "answer": fixture["summary_reply"]});
+    let (status, frozen) = post(address, &path, &body).await;
+    assert_eq!(status, 200, "{frozen}");
+    assert_eq!(frozen["receipt"]["status"], "qualified", "{frozen}");
+    assert_eq!(frozen["event"]["data"]["title"], "Mission schedule");
+    assert_eq!(frozen["event"]["data"]["excerpt"], "Launch plans remain provisional.");
+    assert_eq!(frozen["event"]["data"]["account"],
+        "# Mission schedule\n\nLaunch plans remain provisional.");
+    assert_eq!(frozen["event"]["data"]["basis"]["summary_context"]["conversation"],
+        fixture["expected"]["standing"]["freshness"]["current"]["conversation"]);
+
+    let (status, detail) = get(address, &format!("/fluid/api/magnets/{mid}/perspectives/{topic}")).await;
+    assert_eq!(status, 200, "{detail}");
+    assert_eq!(detail["freshness"]["status"], "current", "{detail}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn started_perspective_reconciliation_uses_recorded_delivery_and_reuses_its_receipt() {
     let root = root().with_file_name(format!("perspective-reconcile-{}", std::process::id()));
     let fixture = seed_mode(&root, Some("started"));

@@ -602,17 +602,6 @@ pub async fn post(
         buffer.drain(..length); *still_unread = false;
         return response(422, serde_json::json!({"refused": true, "code": "conversation-required", "error": "Open the Magnet's own Conversation before creating a Perspective"}), client_closes);
     };
-    if matches!(asked, Asked::Finalize) {
-        let Ok(mut scope) = shared.context.record.read_scope(ReadClass::Foreground) else {
-            return Ended::NotOwned;
-        };
-        let mut standing = None;
-        if scope.query(super::perspective_grounded::STANDING,
-            &[Param::Text(&conversation), Param::Text(&mid)], &mut |row| {
-                standing = text_col(row, 0); Ok(Flow::Stop)
-            }).is_err() || standing.as_deref() == topic_id.as_deref()
-        { return Ended::NotOwned; }
-    }
     let live_grant = if matches!(asked, Asked::Reconcile | Asked::Finalize) {
         let mut run = None;
         if let Ok(mut scope) = shared.context.record.read_scope(ReadClass::Foreground) {

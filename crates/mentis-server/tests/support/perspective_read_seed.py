@@ -114,6 +114,8 @@ assert status == 200, sent
 bind_request = sent["expectations"][0]
 started = None
 reply = None
+summary_started = None
+summary_reply = None
 if mode in ("started", "continuation"):
     command("bind", ordinary["perspective"], "bind-started", intent=bind_intent,
             request=bind_request)
@@ -151,6 +153,58 @@ if mode in ("started", "continuation"):
     state.cv.record_act(actor=agent, act="result-returned", conversation=request_act["conversation"],
         turn=request_act["turn"], execution=execution, caused_by=run,
         detail={"reply_turn": reply})
+if mode == "summary":
+    summary_prepared = command("prepare", standing["perspective"], "summary-prepare-seed",
+        question=standing["question"]["ref"], batches=[batch["ref"]], selections=[])
+    summary_agent = state.cv.create_participant("@PerspectiveSummary")
+    summary_parts = [{"type": "text", "text": P.STANDING_QUESTION}] + [{
+        "type": "file", "ref": item["ref"], "media_type": item["media_type"],
+        "alt": "Perspective evidence"} for item in summary_prepared["artifacts"]]
+    status, summary_sent, _ = commands.write_post(state, {
+        "conversation": definition["conversation"], "author": by, "text": P.STANDING_QUESTION,
+        "parts": summary_parts, "op": "perspective-request:" + summary_prepared["intent"],
+        "action": "ask-participant", "addressed_to": [summary_agent],
+        "topics": [standing["perspective"]],
+        "dispatch": [{"participant": summary_agent, "runtime": "codex", "reach": "work",
+                      "work": P.STANDING_QUESTION}]},
+        written_by=lambda: "unattributed-local-request", _request=True)
+    assert status == 200, summary_sent
+    summary_request = summary_sent["expectations"][0]
+    command("bind", standing["perspective"], "summary-bind-seed",
+            intent=summary_prepared["intent"], request=summary_request)
+    summary_execution = "exe-" + uuid.uuid4().hex[:12]
+    summary_request_act = state.cv._act(summary_request)
+    summary_run = state.cv.record_act(actor=summary_agent, act="execution-started",
+        conversation=summary_request_act["conversation"], turn=summary_request_act["turn"],
+        execution=summary_execution, caused_by=summary_request)
+    summary_persona = state.cv.define_persona("Summary fixture", "Synthesize the bounded fixture.")
+    summary_grant = {"expectation": summary_request, "run": summary_run,
+                     "delivered": [summary_persona]}
+    summary_why = artifacts.available(state.corpus, state.cv, summary_grant)
+    state.cv.record_act(actor=summary_agent, act=artifacts.MADE_AVAILABLE,
+        conversation=summary_request_act["conversation"], turn=summary_request_act["turn"],
+        execution=summary_execution, caused_by=summary_run,
+        about=[row["ref"] for row in summary_why], detail={"why": summary_why})
+    state.corpus._store.append_delivery({
+        "id": "dlv-" + uuid.uuid4().hex[:12], "execution": summary_execution,
+        "conversation": summary_request_act["conversation"], "participant": summary_agent,
+        "runtime": "codex", "mechanism": "dispatch", "at": time.time(),
+        "material": {"text": "fixture"}, "behavioural_sources": [{
+            "source_id": summary_persona, "source_kind": "persona", "scope": "invocation:persona",
+            "supplied_as": "governance", "for_expectation": summary_request}],
+        "operation_ok": True})
+    summary_words = "# Mission schedule\n\nLaunch plans remain provisional."
+    summary_reply = state.cv.say(summary_request_act["conversation"], summary_agent,
+        [text(summary_words)], replies_to=summary_request_act["turn"])
+    state.cv.record_act(actor=summary_agent, act="turn-said",
+        conversation=summary_request_act["conversation"], turn=summary_reply,
+        execution=summary_execution, caused_by=summary_request,
+        detail={"said_span": {"part": 0, "start": 0, "end": len(summary_words)}})
+    state.cv.record_act(actor=summary_agent, act="result-returned",
+        conversation=summary_request_act["conversation"], turn=summary_request_act["turn"],
+        execution=summary_execution, caused_by=summary_run, detail={"reply_turn": summary_reply})
+    summary_started = {"intent": summary_prepared["intent"], "execution": summary_execution,
+                       "run": summary_run, "request": summary_request}
 basis = E.summary_basis(state, mid)
 P.event(state, mid, standing["perspective"], "answered",
         {"basis": {"summary_context": basis}}, by,
@@ -172,4 +226,5 @@ print(json.dumps({"brain": brain, "magnet": mid,
                   "standing_question": standing["question"]["ref"], "batch": batch["ref"],
                   "bind_intent": bind_intent, "bind_request": bind_request,
                   "started": started, "declared": declared, "reply": reply,
+                  "summary_started": summary_started, "summary_reply": summary_reply,
                   "expected": expected}, sort_keys=True))
