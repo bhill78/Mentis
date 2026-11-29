@@ -1,4 +1,5 @@
 use mentis_install::owner_auth::Credential;
+use mentis_install::service::{self, Action};
 use mentis_install::{Configuration, Layout, Mode, Refused, install, rollback, start, update};
 use mentis_record::{
     BackupKind, Brain, create_backup, discard_quarantine, migrate, plan_restore, restore_backup,
@@ -7,7 +8,7 @@ use mentis_record::{
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "mentis install --package DIR --root DIR --mode MODE [--portable] [--config DIR] [--data DIR] [--host HOST] [--port PORT] [--public-origin URL] [--server URL]\nmentis update --package DIR --config FILE\nmentis rollback --config FILE\nmentis start --config FILE\nmentis show --config FILE\nmentis brain create --config FILE\nmentis brain migrate (--config FILE|--brain DIR)\nmentis backup create --config FILE --dest DIR [--portable]\nmentis backup verify --backup DIR [--config FILE]\nmentis backup restore-plan --backup DIR (--config FILE|--brain DIR)\nmentis backup restore --backup DIR (--config FILE|--brain DIR) --confirm DIGEST\nmentis backup resume (--config FILE|--brain DIR) --id ID [--reverse]\nmentis backup discard-quarantine (--config FILE|--brain DIR) --id ID --confirm ID\nmentis owner set|token --config FILE --passphrase-env NAME [--code-env NAME]";
+const USAGE: &str = "mentis install --package DIR --root DIR --mode MODE [--portable] [--config DIR] [--data DIR] [--host HOST] [--port PORT] [--public-origin URL] [--server URL]\nmentis update --package DIR --config FILE\nmentis rollback --config FILE\nmentis start --config FILE\nmentis service install|start|stop --config FILE [--name NAME]\nmentis show --config FILE\nmentis brain create --config FILE\nmentis brain migrate (--config FILE|--brain DIR)\nmentis backup create --config FILE --dest DIR [--portable]\nmentis backup verify --backup DIR [--config FILE]\nmentis backup restore-plan --backup DIR (--config FILE|--brain DIR)\nmentis backup restore --backup DIR (--config FILE|--brain DIR) --confirm DIGEST\nmentis backup resume (--config FILE|--brain DIR) --id ID [--reverse]\nmentis backup discard-quarantine (--config FILE|--brain DIR) --id ID --confirm ID\nmentis owner set|token --config FILE --passphrase-env NAME [--code-env NAME]";
 
 fn main() -> ExitCode {
     match run(std::env::args().skip(1).collect()) {
@@ -48,9 +49,43 @@ fn run(args: Vec<String>) -> Result<u8, Refused> {
         "container" => container_command(&args[1..]),
         "brain" => brain_command(&args[1..]),
         "backup" => backup_command(&args[1..]),
+        "service" => service_command(&args[1..]),
         "owner" => owner_command(&args[1..]),
         _ => Err(Refused(format!("unknown command {command:?}"))),
     }
+}
+
+fn service_command(args: &[String]) -> Result<u8, Refused> {
+    let action = args
+        .first()
+        .ok_or_else(|| Refused("service needs install, start, or stop".into()))?;
+    let mut config_path = None;
+    let mut name = None;
+    let mut at = 1;
+    while at < args.len() {
+        let flag = &args[at];
+        let value = args
+            .get(at + 1)
+            .ok_or_else(|| Refused(format!("{flag} needs a value")))?;
+        match flag.as_str() {
+            "--config" => config_path = Some(PathBuf::from(value)),
+            "--name" if action == "install" => name = Some(value.clone()),
+            _ => return Err(Refused(format!("unknown service option {flag:?}"))),
+        }
+        at += 2;
+    }
+    let path = required(config_path, "--config")?;
+    let mut config = Configuration::read(&path)?;
+    match action.as_str() {
+        "install" => {
+            let installed = service::install(&path, &mut config, name.as_deref())?;
+            println!("{}", installed.name);
+        }
+        "start" => service::action(&config, Action::Start)?,
+        "stop" => service::action(&config, Action::Stop)?,
+        other => return Err(Refused(format!("unknown service action {other:?}"))),
+    }
+    Ok(0)
 }
 
 fn backup_command(args: &[String]) -> Result<u8, Refused> {

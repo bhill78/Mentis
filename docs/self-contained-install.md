@@ -25,6 +25,13 @@ During the migration, Rust-owned capabilities run without Python and remaining c
 answer unavailable when no optional capability host is installed. The no-Python acceptance test keeps
 the exact remaining list until it is empty.
 
+`mentis service install --config ...` installs the same launcher flow as a per-user systemd unit on
+Linux or a limited per-user Task Scheduler task on Windows. Both use `mentis service start|stop`;
+the topology remains entirely in `mentis.json`. Linux replaces the launcher process with
+`mentis-server`, so systemd's stop signal reaches the Rust front directly and uses its bounded drain.
+Windows retains the installer product's per-user, no-administrator boundary. Neither platform
+silently restarts a failed core (`Restart=no` on Linux); a recovery policy remains an owner choice.
+
 ## Container
 
 The root `Dockerfile` is the release image. Its build stages contain Cargo and Node; its final stage

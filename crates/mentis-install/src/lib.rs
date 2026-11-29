@@ -14,6 +14,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitStatus};
 
 pub mod owner_auth;
+pub mod service;
 
 pub const CONFIG_FORMAT: u32 = 1;
 pub const PACKAGE_FORMAT: u32 = 1;
@@ -120,6 +121,8 @@ pub struct Configuration {
     pub public_origin: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub server_origin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<service::Service>,
 }
 
 impl Configuration {
@@ -166,6 +169,7 @@ impl Configuration {
             port,
             public_origin,
             server_origin,
+            service: None,
         })
     }
 
@@ -544,6 +548,12 @@ pub fn start(config: &Configuration) -> Result<ExitStatus, Refused> {
     if let Some(origin) = &config.public_origin {
         command.env("MENTIS_PUBLIC_ORIGIN", origin);
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        return Err(refused_io("start Mentis", command.exec()));
+    }
+    #[cfg(not(unix))]
     command.status().map_err(|e| refused_io("start Mentis", e))
 }
 
