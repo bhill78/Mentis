@@ -343,6 +343,15 @@ def wire(brain):
         "status": 200,
         "body": json.dumps({"conversation": known, "instructions": full["instructions"]}),
     })
+    cases.append({
+        "route": "conversation-fields",
+        "path": f"/api/conversations/{known}/linked",
+        "query": "",
+        "sort": "linked",
+        "status": 200,
+        "body": json.dumps({"conversation": known, "linked": full["linked"],
+                            "linked_total": full["linked_total"]}),
+    })
 
     # -- /fluid/api/search ---------------------------------------------------------------------------
     needles = ["longphrase " * 25 + "longphrase", "longphrase " * 22 + "long", "needle", "NEEDLE", "kelvin", "KELVIN", "so", "SO", "i", "istanbul", "caf", "two  spaces",

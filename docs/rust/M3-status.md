@@ -422,3 +422,10 @@ not in what a resend gets (`opkeys.writing` records the answer before either, as
 short of met (completion's
 `continuation`/`reconcile` and `knowledge.considered`), and the learning hook's evaluations and
 `dispatches` (M4).
+
+**M5 Conversation live-work pieces:** the legacy full form's `origin`, `instructions`, and
+`linked` fields now have independent Rust reads, so clients pay only for the piece asked. `linked`
+uses set-based reads for up to 64 current memberships and forwards whole for richer Turn shapes;
+its exact Python parity, unrelated-history guard, route oracle and door-wide EXPLAIN coverage live
+in `conversation_window.rs`, `object_reads.rs`, and `door_query_plans.rs`. `awaiting`, `failures`,
+and `owed` remain to move.

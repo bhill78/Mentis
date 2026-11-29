@@ -338,7 +338,9 @@ impl ReadOp for TurnFields<'_> {
         if asked.len() > MOST {
             return Err(python_says("more Turns than one fields read answers"));
         }
-        let secondary = ConversationSecondary { window: self.window };
+        let secondary = ConversationSecondary {
+            window: self.window,
+        };
         let mut pending = Pending::default();
         let (rows, why) = secondary.values(scope, &asked, &request.args.overlay, &mut pending)?;
         if !why.is_empty() {
@@ -453,7 +455,7 @@ fn edited_lines(
 }
 
 /// `corpus.operational(turn=)` of each, in append order. One statement.
-fn turn_acts(
+pub(crate) fn turn_acts(
     scope: &mut dyn ReadScope,
     ids: &[String],
 ) -> Result<HashMap<String, Vec<Act>>, OpError> {
@@ -688,6 +690,49 @@ fn addressees(
         out.insert((*id).to_owned(), Py::List(rows));
     }
     Ok(out)
+}
+
+/// The original addressees' `_status_of` rows for each Turn, set-based across all ids. Later-only
+/// addressees are deliberately omitted: `awaiting_response` and `failures_in` iterate the Turn
+/// body's original `addressed_to` list.
+pub(crate) fn original_addressee_status(
+    scope: &mut dyn ReadScope,
+    ids: &[String],
+) -> Result<HashMap<String, Py>, OpError> {
+    let mut pending = Pending::default();
+    let mut turns = read_turns(scope, ids, &mut pending)?;
+    let addressed: Vec<String> = ids
+        .iter()
+        .filter(|id| {
+            turns
+                .get(*id)
+                .is_some_and(|turn| !turn.addressed_to.is_empty())
+        })
+        .cloned()
+        .collect();
+    edited_lines(scope, &addressed, &mut pending)?;
+    turns.retain(|id, turn| !turn.addressed_to.is_empty() && !pending.has(id));
+    let live: Vec<String> = ids
+        .iter()
+        .filter(|id| turns.contains_key(*id))
+        .cloned()
+        .collect();
+    let acts = turn_acts(scope, &live)?;
+    let mut values = addressees(scope, &live, &turns, &acts, &mut pending)?;
+    if !pending.0.is_empty() {
+        return Err(python_says("an addressee status this cannot read exactly"));
+    }
+    for id in &live {
+        let original = &turns[id].addressed_to;
+        if let Some(Py::List(rows)) = values.get_mut(id) {
+            rows.retain(|row| {
+                row.get("participant")
+                    .and_then(Py::as_str)
+                    .is_some_and(|who| original.iter().any(|id| id == who))
+            });
+        }
+    }
+    Ok(values)
 }
 
 /// `_turn_view`'s `expectations`: each ask recorded on the Turn, then each question of the decision

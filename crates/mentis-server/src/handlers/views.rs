@@ -1,7 +1,10 @@
 //! R4.2's owner-side durable views.
 
 use mentis_ops::annotations::ConversationOrigin;
-use mentis_ops::conversation_live::ConversationInstructions;
+use mentis_ops::conversation_live::{
+    ConversationInstructions, ConversationLinked, ConversationLinkedArgs, ConversationResponses,
+    ConversationResponsesArgs, ResponseField,
+};
 use mentis_ops::conversation_secondary::{self, ConversationSecondary, ConversationSecondaryArgs};
 use mentis_ops::conversation_secondary::{TurnFields, TurnFieldsArgs};
 use mentis_ops::conversation_window::{self, ConversationWindow, ConversationWindowArgs, Mode};
@@ -163,7 +166,11 @@ fn turns(context: &Context, ask: &Ask) -> Reply {
     if query.first("fields").is_some() || Query::sent_blank(&ask.query, "fields") {
         let raw = query.all("fields").join(",");
         let mut fields = Vec::new();
-        for field in raw.split(',').map(python::strip).filter(|field| !field.is_empty()) {
+        for field in raw
+            .split(',')
+            .map(python::strip)
+            .filter(|field| !field.is_empty())
+        {
             if !fields.iter().any(|seen| seen == field) {
                 fields.push(field.to_owned());
             }
@@ -172,7 +179,10 @@ fn turns(context: &Context, ask: &Ask) -> Reply {
             return refused("name the fields: ?fields=addressees,expectations,returned_with");
         }
         if let Some(unknown) = fields.iter().find(|field| {
-            !matches!(field.as_str(), "addressees" | "expectations" | "returned_with")
+            !matches!(
+                field.as_str(),
+                "addressees" | "expectations" | "returned_with"
+            )
         }) {
             let Some(shown) = python::repr(unknown) else {
                 return Reply::NotOwned;
@@ -332,6 +342,50 @@ fn conversation_fields(context: &Context, ask: &Ask) -> Reply {
             Err(OpError::NotFound { .. }) => Reply::NotOwned,
             Err(error) => failed(error),
         };
+    }
+    if let Some(conversation) = rest.strip_suffix("/linked") {
+        if !plain_id(conversation) {
+            return Reply::NotOwned;
+        }
+        let live = context.snapshots.for_read();
+        return match read(
+            context,
+            &ConversationLinked {
+                window: Some(&context.window),
+            },
+            &ConversationLinkedArgs {
+                conversation: conversation.to_owned(),
+                overlay: live.overlay.clone(),
+            },
+            None,
+        ) {
+            Ok(mut result) => answer(result.rows.pop().unwrap().0),
+            Err(OpError::NotFound { .. }) => Reply::NotOwned,
+            Err(error) => failed(error),
+        };
+    }
+    for (suffix, field) in [
+        ("/awaiting", ResponseField::Awaiting),
+        ("/failures", ResponseField::Failures),
+    ] {
+        if let Some(conversation) = rest.strip_suffix(suffix) {
+            if !plain_id(conversation) {
+                return Reply::NotOwned;
+            }
+            return match read(
+                context,
+                &ConversationResponses,
+                &ConversationResponsesArgs {
+                    conversation: conversation.to_owned(),
+                    field,
+                },
+                None,
+            ) {
+                Ok(mut result) => answer(result.rows.pop().unwrap().0),
+                Err(OpError::NotFound { .. }) => Reply::NotOwned,
+                Err(error) => failed(error),
+            };
+        }
     }
     if !plain_id(rest) {
         return Reply::NotOwned;
