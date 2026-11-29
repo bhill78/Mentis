@@ -67,21 +67,6 @@ fn job(tx: &mut Txn<'_>, size: Size, tag: u32, k: u32) -> Result<Duration, Write
     Ok(tx.waited())
 }
 
-fn conversation_of(root: &Path) -> String {
-    rusqlite::Connection::open_with_flags(
-        root.join("corpus.db"),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap()
-    .query_row(
-        "SELECT conversation FROM operational WHERE conversation IS NOT NULL \
-         GROUP BY conversation ORDER BY COUNT(*) DESC LIMIT 1",
-        [],
-        |r| r.get(0),
-    )
-    .unwrap_or_else(|_| "ent-000000000000".into())
-}
-
 /// Readers beside the writers: a Conversation's last 50 acts, in one scope each time.
 fn readers(root: &Path, n: usize, stop: Arc<AtomicBool>) -> Vec<std::thread::JoinHandle<Vec<u64>>> {
     let reader = Arc::new(Brain::open(root).unwrap());
@@ -121,18 +106,6 @@ fn seconds() -> f64 {
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(4.0)
-}
-
-fn emit(line: String) {
-    println!("{line}");
-    if let Ok(path) = std::env::var("M2_STRESS_OUT") {
-        let mut f = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .unwrap();
-        writeln!(f, "{line}").unwrap();
-    }
 }
 
 fn summary(name: &str, mut v: Vec<u64>) -> String {
@@ -229,19 +202,6 @@ fn policy() -> &'static str {
     }
 }
 
-/// This process's CPU time (user + system), seconds; Linux only.
-fn cpu_seconds() -> Option<f64> {
-    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
-    let rest = stat.rsplit(')').next()?;
-    let f: Vec<&str> = rest.split_whitespace().collect();
-    let ticks: f64 = f.get(11)?.parse::<f64>().ok()? + f.get(12)?.parse::<f64>().ok()?;
-    Some(ticks / 100.0)
-}
-
-fn wal_bytes(root: &Path) -> u64 {
-    std::fs::metadata(root.join("corpus.db-wal")).map_or(0, |m| m.len())
-}
-
 fn checkpoint_fields(s: &WriterStats) -> String {
     format!(
         "\"checkpoints\": {{\"passive\": {}, \"escalated\": {}, \"escalation_held_off\": {}, \
@@ -333,13 +293,7 @@ fn long_reader() {
         let root = copy.root.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(5));
-            let c = rusqlite::Connection::open_with_flags(
-                root.join("corpus.db"),
-                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-            )
-            .unwrap();
-            c.execute_batch("BEGIN; SELECT COUNT(*) FROM operational;")
-                .unwrap();
+            let c = held_reader(&root);
             std::thread::sleep(Duration::from_secs(10));
             drop(c);
         })

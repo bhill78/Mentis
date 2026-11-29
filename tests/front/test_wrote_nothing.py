@@ -33,6 +33,8 @@ FILE_DOOR = re.compile(
 #: Every door in what ships, by file, with how many it may have and where its path comes from. A
 #: file may have fewer. A new one is a person's decision that its path can't be the database.
 FILE_DOORS = {
+    "mentis-record/src/write/checkpoint.rs": (1, "no file: the `extern \"C\"` WAL hook SQLite calls after each commit; the log's size is a `metadata` of the path `write/mod.rs` joins"),
+    "mentis-record/examples/write_sequence.rs": (1, "the ops file its command line names, read-only, for the parity proof"),
     "mentis-record/src/lock.rs": (2, "`.mentis.lock`, `root.join(OPEN_LOCK)`, and the writer's `.mentis.writer.lock`, `root.join(WRITER_LOCK)`, for locking only"),
     "mentis-record/src/deletions.rs": (3, "the deletion ledger beside the Brain, `<brain dir>.erasures.jsonl`, and its erase sets in `<brain dir>.erasures/` (listed, and each read), read-only"),
     "mentis-record/src/probe.rs": (3, "`ROW_H_PROBE_DIR`'s own files, with `row-h-probe`"),
@@ -76,6 +78,8 @@ NAMES_THE_DATABASE_IN = {"mentis-record/src/lib.rs", "mentis-record/src/open.rs"
 #: included; M2). The writer task's connection, opened read-write and never creating the database,
 #: and the one file whose pragmas may set the journal mode, as `Store.__init__` does.
 WRITER = "mentis-record/src/write/mod.rs"
+#: and the writer's checkpoints (`write/checkpoint.rs`), the one place that runs them
+WRITER_FILES = (WRITER, "mentis-record/src/write/checkpoint.rs")
 
 
 def state_of(brain) -> dict:
@@ -274,7 +278,7 @@ def door_violations(sources: dict[str, str], manifests: dict[str, str]) -> list[
         for found in SQLITE_DOOR.finditer(code):
             sqlite_doors.append((name, code[found.start():code.find(";", found.start())]))
         for found in WAYS_ROUND_THE_FLAGS.finditer(kept):
-            if name == WRITER and found.group(0) == "journal_mode":
+            if name in WRITER_FILES and found.group(0) in ("journal_mode", "wal_checkpoint"):
                 continue
             wrong.append(f"{name}: {found.group(0)}")
         for statement in re.findall(r"\buse\s[^;]*;", code):

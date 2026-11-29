@@ -709,24 +709,6 @@ fn a_writer_killed_mid_transaction_recovers_with_nothing_torn() {
     assert_record(&copy.root, &acked_all);
 }
 
-fn wal_bytes(root: &Path) -> u64 {
-    std::fs::metadata(root.join("corpus.db-wal"))
-        .map(|m| m.len())
-        .unwrap_or(0)
-}
-
-/// A reader of its own, not a read scope: it holds one snapshot for as long as it is told.
-fn held_reader(root: &Path) -> rusqlite::Connection {
-    let c = rusqlite::Connection::open_with_flags(
-        root.join("corpus.db"),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .unwrap();
-    c.execute_batch("BEGIN; SELECT COUNT(*) FROM operational;")
-        .unwrap();
-    c
-}
-
 /// (Step 3) Checkpoints come from commits: after a burst they run once commits go quiet, the log
 /// is all copied back, and an idle writer then runs none at all. Its close empties the log.
 #[test]

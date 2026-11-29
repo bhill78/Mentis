@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -375,4 +376,58 @@ pub fn pct(sorted: &[u64], p: f64) -> u64 {
     }
     let at = ((sorted.len() as f64 - 1.0) * p).round() as usize;
     sorted[at.min(sorted.len() - 1)]
+}
+
+/// The Conversation with the most acts, for readers to read.
+pub fn conversation_of(root: &Path) -> String {
+    rusqlite::Connection::open_with_flags(
+        root.join("corpus.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap()
+    .query_row(
+        "SELECT conversation FROM operational WHERE conversation IS NOT NULL \
+         GROUP BY conversation ORDER BY COUNT(*) DESC LIMIT 1",
+        [],
+        |r| r.get(0),
+    )
+    .unwrap_or_else(|_| "ent-000000000000".into())
+}
+
+/// One JSON line, printed and appended to `M2_STRESS_OUT` if it names a file.
+pub fn emit(line: String) {
+    println!("{line}");
+    if let Ok(path) = std::env::var("M2_STRESS_OUT") {
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
+        writeln!(f, "{line}").unwrap();
+    }
+}
+
+/// This process's CPU time (user + system), seconds; Linux only.
+pub fn cpu_seconds() -> Option<f64> {
+    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+    let rest = stat.rsplit(')').next()?;
+    let f: Vec<&str> = rest.split_whitespace().collect();
+    let ticks: f64 = f.get(11)?.parse::<f64>().ok()? + f.get(12)?.parse::<f64>().ok()?;
+    Some(ticks / 100.0)
+}
+
+pub fn wal_bytes(root: &Path) -> u64 {
+    std::fs::metadata(root.join("corpus.db-wal")).map_or(0, |m| m.len())
+}
+
+/// A reader of its own, not a read scope: it holds one snapshot until it is dropped.
+pub fn held_reader(root: &Path) -> Connection {
+    let c = Connection::open_with_flags(
+        root.join("corpus.db"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .unwrap();
+    c.execute_batch("BEGIN; SELECT COUNT(*) FROM operational;")
+        .unwrap();
+    c
 }
