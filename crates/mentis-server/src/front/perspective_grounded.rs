@@ -692,22 +692,139 @@ fn excerpt(words: &str, most: usize) -> String {
     if one.chars().count() > most { format!("{clipped}…") } else { clipped }
 }
 
-fn direct_lines(question: &str, rows: &[Json], summary: Option<&Json>) -> Vec<Json> {
+fn row_said(row: &Json) -> (Option<String>, Option<String>, String) {
+    let words = captured_text(row);
+    let lines = words.split('\n').collect::<Vec<_>>();
+    if lines.len() < 3 || !lines[1].trim().is_empty() {
+        return (None, None, words);
+    }
+    let link = lines[2].trim();
+    if !link.starts_with("https://") || link.split_whitespace().count() != 1 {
+        return (None, None, words);
+    }
+    let mut rest = lines[3..].to_vec();
+    if rest.first().is_some_and(|line| line.trim().is_empty()) { rest.remove(0); }
+    if let Some(at) = rest.iter().position(|line| line.trim() == "--")
+        && rest.get(at + 1).is_some_and(|line| line.trim().starts_with("Published:"))
+    { rest.truncate(at); }
+    let first = lines[0].trim();
+    (if first.is_empty() || first == link { None } else { Some(first.into()) },
+        Some(link.into()), rest.join("\n").trim().into())
+}
+
+fn publisher(row: &Json) -> Option<String> {
+    captured_text(row).lines().find_map(|line| line.trim().strip_prefix("Publisher:")
+        .map(str::trim).filter(|value| !value.is_empty()).map(str::to_owned))
+}
+
+fn unbylined(words: Option<String>, publisher: Option<String>) -> Option<String> {
+    let words = words?;
+    if let Some(publisher) = publisher {
+        let suffix = format!(" - {publisher}");
+        if let Some(plain) = words.strip_suffix(&suffix) { return Some(plain.trim_end().into()); }
+    }
+    Some(words)
+}
+
+fn squeezed(words: &str) -> String {
+    words.to_lowercase().chars().filter(|value| value.is_alphanumeric()).collect()
+}
+
+fn article(got: &Json) -> String {
+    let row = got.get("row").unwrap_or(&Json::Null);
+    let (headline, _link, material) = row_said(row);
+    let headline = unbylined(headline, publisher(row));
+    let words = excerpt(&material, 220);
+    let said = match (headline, words.is_empty()) {
+        (Some(headline), false) if {
+            let (a, b) = (squeezed(&headline), squeezed(&words));
+            !a.is_empty() && !b.is_empty() && !(a.contains(&b) || b.contains(&a))
+        } => format!("**{headline}.** {words}"),
+        (Some(headline), _) => headline,
+        (None, false) => words,
+        (None, true) => "No readable text was retained for this item.".into(),
+    };
+    format!("- {said}")
+}
+
+fn subject_candidates(words: &str) -> Vec<String> {
+    const LEADING: &str = "the a an this that these those is are was were it its new from for with on at to in of as by what how why when where who which and or but not here there";
+    let stops = LEADING.split_whitespace().collect::<HashSet<_>>();
+    let mut runs = Vec::new();
+    let mut run = Vec::new();
+    for raw in words.split_whitespace() {
+        let token = raw.trim_matches(|value: char| "\"'“”‘’.,:;!?()[]{}«»".contains(value));
+        if token.chars().next().is_some_and(char::is_uppercase) { run.push(token.to_owned()); }
+        else { if run.len() >= 2 { runs.push(run.clone()); } run.clear(); }
+    }
+    if run.len() >= 2 { runs.push(run); }
+    runs.into_iter().filter_map(|mut run| {
+        while run.first().is_some_and(|word| stops.contains(word.to_lowercase().as_str())) { run.remove(0); }
+        (run.len() >= 2).then(|| run.join(" "))
+    }).collect()
+}
+
+fn subjects(rows: &[Json]) -> Vec<String> {
+    let mut order = Vec::new();
+    let mut counts = HashMap::new();
+    for got in rows {
+        let (_, _, material) = row_said(got.get("row").unwrap_or(&Json::Null));
+        for phrase in subject_candidates(&material) {
+            if !counts.contains_key(&phrase) { order.push(phrase.clone()); }
+            *counts.entry(phrase).or_insert(0usize) += 1;
+        }
+    }
+    let positions = order.iter().enumerate().map(|(at, phrase)| (phrase.clone(), at))
+        .collect::<HashMap<_, _>>();
+    order.sort_by_key(|phrase| (std::cmp::Reverse(counts.get(phrase).copied().unwrap_or(0)),
+        positions.get(phrase).copied().unwrap_or(usize::MAX)));
+    order.into_iter().take(4).collect()
+}
+
+fn question_terms(question: &str) -> Vec<String> {
+    const COMMON: &str = "the and that this with have from were was for are not but all any can has had its into than then they them their there these those which while would should could when what where who whom why how about above after again against because been before being below between both during each few more most other over same some such only own too very will just does done here your ours mine theirs said says say like make made take taken give given well back much many one two three what's collected collection records record magnet";
+    let common = COMMON.split_whitespace().collect::<HashSet<_>>();
+    let mut out = Vec::new();
+    for raw in question.to_lowercase().replace('’', "'").split_whitespace() {
+        let word = raw.chars().filter(|value| value.is_alphanumeric() || matches!(value, '\'' | '-')).collect::<String>();
+        if word.len() >= 4 && !common.contains(word.as_str())
+            && !word.chars().next().is_some_and(|value| value.is_ascii_digit()) && !out.contains(&word)
+        { out.push(word); if out.len() == 8 { break; } }
+    }
+    out
+}
+
+fn direct_lines(question: &str, rows: &[Json], summary: Option<&Json>, page: &Json,
+    new_ids: &[String]) -> Vec<Json> {
     if let Some(context) = summary {
         let definition = context.get("definition").unwrap_or(&Json::Null);
+        let named = subjects(rows);
         let title = definition.get("identity").and_then(|value| value.get("name")).and_then(Json::as_str)
-            .or_else(|| definition.get("selection").and_then(|value| value.get("criteria")).and_then(Json::as_str))
-            .unwrap_or("Collected work");
-        let mut lines = vec![serde_json::json!({"text": format!("# {}", excerpt(title, 160)), "cites": []}),
-            serde_json::json!({"text": format!("This Magnet follows {title}."),
+            .or_else(|| definition.get("selection").and_then(|value| value.get("criteria")).and_then(Json::as_str));
+        let title = title.map(str::to_owned).or_else(|| (!named.is_empty()).then(|| named.iter().take(2)
+            .cloned().collect::<Vec<_>>().join(" / "))).unwrap_or_else(|| "Collected work".into());
+        let purpose = definition.get("selection").and_then(|value| value.get("criteria")).and_then(Json::as_str);
+        let mut lede = purpose.map(str::to_owned).unwrap_or_else(|| format!("This Magnet follows {title}."));
+        if !named.is_empty() { lede.push_str(&format!(" Its retained material includes {}.", named.join(", "))); }
+        let mut lines = vec![serde_json::json!({"text": format!("# {}", excerpt(&title, 160)), "cites": []}),
+            serde_json::json!({"text": lede,
                 "cites": rows.iter().take(6).filter_map(|got| got.get("row")?.get("id").cloned()).collect::<Vec<_>>() }),
             serde_json::json!({"text": "## Developments", "cites": []})];
-        for got in rows.iter().rev().take(6) {
+        let fresh = new_ids.iter().map(String::as_str).collect::<HashSet<_>>();
+        let mut top = rows.iter().collect::<Vec<_>>();
+        top.sort_by(|left, right| {
+            let key = |got: &&Json| (fresh.contains(got.get("row").and_then(|row| row.get("id"))
+                    .and_then(Json::as_str).unwrap_or("")),
+                got.get("row").and_then(|row| row.get("at")).and_then(Json::as_f64).unwrap_or(0.0));
+            key(right).partial_cmp(&key(left)).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        for got in top.into_iter().take(6) {
             let row = got.get("row").unwrap_or(&Json::Null);
-            let said = excerpt(&captured_text(row), 220);
-            let said = if said.is_empty() { "No readable text was retained for this item.".into() } else { said };
-            lines.push(serde_json::json!({"text": format!("- {said}"),
+            lines.push(serde_json::json!({"text": article(got),
                 "cites": [row.get("id").cloned().unwrap_or(Json::Null)]}));
+        }
+        if page.get("state").and_then(Json::as_str).is_some_and(|state| state != "ok") {
+            lines.push(serde_json::json!({"text": "Coverage is incomplete; these reports may not represent the full picture.", "cites": []}));
         }
         if let Some(interpretations) = context.get("interpretations").and_then(Json::as_array)
             && !interpretations.is_empty()
@@ -731,25 +848,33 @@ fn direct_lines(question: &str, rows: &[Json], summary: Option<&Json>) -> Vec<Js
         } else {
             lines.push(serde_json::json!({"text": "No substantive Conversation text was available in the frozen context.", "cites": []}));
         }
+        let truncated = context.get("interpretations").and_then(Json::as_array).into_iter().flatten()
+            .chain(context.get("conversation").and_then(|value| value.get("posts")).and_then(Json::as_array).into_iter().flatten())
+            .any(|item| item.get("truncated").and_then(Json::as_bool) == Some(true));
+        if context.get("omissions").and_then(Json::as_array).is_some_and(|items| !items.is_empty()) || truncated {
+            lines.push(serde_json::json!({"text": "Some context is missing or truncated; this account is limited to the frozen excerpts.", "cites": []}));
+        }
         return lines;
     }
-    let terms = question.split_whitespace().map(|raw| raw.to_lowercase().chars()
-        .filter(|value| value.is_alphanumeric() || matches!(value, '\'' | '-')).collect::<String>())
-        .filter(|word| word.len() >= 4).take(8).collect::<Vec<_>>();
-    let mut selected = rows.iter().filter(|got| {
-        let words = captured_text(got.get("row").unwrap_or(&Json::Null)).to_lowercase();
-        terms.iter().any(|term| words.contains(term))
-    }).take(6).collect::<Vec<_>>();
-    if terms.is_empty() { selected.clear(); }
-    if selected.is_empty() {
+    let terms = question_terms(question);
+    let mut scored = rows.iter().filter_map(|got| {
+        let row = got.get("row").unwrap_or(&Json::Null);
+        let (headline, _, material) = row_said(row);
+        let content = [headline.as_deref(), Some(material.as_str())].into_iter().flatten().collect::<Vec<_>>().join(" ");
+        let headline = unbylined(headline, publisher(row)).unwrap_or_else(|| material.clone());
+        let hits = terms.iter().filter(|term| content.to_lowercase().contains(term.as_str())).count();
+        (hits > 0).then(|| (hits, !subject_candidates(&headline).is_empty(), got))
+    }).collect::<Vec<_>>();
+    scored.sort_by(|left, right| right.0.cmp(&left.0).then(right.1.cmp(&left.1)).then_with(||
+        left.2.get("row").and_then(|row| row.get("id")).and_then(Json::as_str).unwrap_or("")
+            .cmp(right.2.get("row").and_then(|row| row.get("id")).and_then(Json::as_str).unwrap_or(""))));
+    if terms.is_empty() || scored.is_empty() {
         return vec![serde_json::json!({"text": "The available material does not establish an answer to this question.", "cites": []})];
     }
     let mut lines = vec![serde_json::json!({"text": "## Findings", "cites": []})];
-    for got in selected {
+    for (_, _, got) in scored.into_iter().take(6) {
         let row = got.get("row").unwrap_or(&Json::Null);
-        let said = excerpt(&captured_text(row), 220);
-        let said = if said.is_empty() { "No readable text was retained for this item.".into() } else { said };
-        lines.push(serde_json::json!({"text": format!("- {said}"),
+        lines.push(serde_json::json!({"text": article(got),
             "cites": [row.get("id").cloned().unwrap_or(Json::Null)]}));
     }
     lines
@@ -889,7 +1014,7 @@ pub fn direct_answer(
                 serde_json::json!({"batch": batch_ref, "new_count": 0})));
         }
     }
-    let mut lines = direct_lines(&question_text, &rows, context.as_ref());
+    let mut lines = direct_lines(&question_text, &rows, context.as_ref(), &page, &new_ids);
     let selections = direct_selections(batch_ref, &rows, &lines);
     let originals = perspective_evidence::originals(&[(batch_ref.into(), closure.object(batch_ref)
         .cloned().unwrap_or(Json::Null))], &Json::Array(selections))?;
@@ -909,9 +1034,10 @@ pub fn direct_answer(
                     .and_then(Json::as_str) == Some(id))
                 {
                     let row = got.get("row").unwrap_or(&Json::Null);
-                    let title = excerpt(&captured_text(row), 100);
+                    let (headline, url, material) = row_said(row);
+                    let title = headline.unwrap_or_else(|| excerpt(&material, 100));
                     citations.push(serde_json::json!({"n": n, "item": id,
-                        "title": if title.is_empty() { "Collected item" } else { &title }, "url": null}));
+                        "title": if title.is_empty() { "Collected item" } else { &title }, "url": url}));
                 } else if let Some(context) = &context {
                     if let Some(post) = context.get("conversation").and_then(|value| value.get("posts"))
                         .and_then(Json::as_array).into_iter().flatten()
