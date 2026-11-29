@@ -57,8 +57,10 @@ async fn python(hold: Duration, worker_calls: Arc<AtomicUsize>) -> SocketAddr {
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     body.len()
                 );
-                let _ = stream.write_all(head.as_bytes()).await;
-                let _ = stream.write_all(body).await;
+                let mut answer = head.into_bytes();
+                answer.extend_from_slice(body);
+                let _ = stream.write_all(&answer).await;
+                let _ = stream.shutdown().await;
             });
         }
     });
