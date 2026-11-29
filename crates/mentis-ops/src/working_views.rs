@@ -164,6 +164,82 @@ pub const RUN_ACTS_SINCE: &str = "SELECT seq, id, act, actor, execution, turn, c
      WHERE seq > ?1 AND act IN ('execution-started','result-returned','delivery-failed','result-recovered') \
      ORDER BY seq";
 
+/// Expectations recorded in one Conversation after a position. `+act` deliberately preserves the
+/// Conversation/sequence access path: a current-work view must never visit expectations belonging
+/// to unrelated Conversations merely because they share an act name.
+pub const CONVERSATION_WORK_SINCE: &str = "SELECT seq, id, turn FROM operational \
+     WHERE conversation = ?1 AND seq > ?2 AND +act = 'expectation-recorded' ORDER BY seq";
+
+/// The durable identity of one possible current-work item. Projection of its changing state is
+/// layered on this kept, write-ordered set; the set itself is enough to prove that a Conversation
+/// has never recorded work, without manufacturing an empty answer from a broad history scan.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordedWork {
+    pub seq: u64,
+    pub id: String,
+    pub turn: Option<String>,
+}
+
+/// Work ever recorded in one Conversation, kept incrementally at the operational position.
+///
+/// This is intentionally the substrate of CurrentWork rather than a claim that every recorded
+/// expectation is still outstanding. An empty view is a complete current answer; a non-empty view
+/// must be projected through the work-state rules before it can be presented as outstanding.
+#[derive(Debug, Default)]
+pub struct ConversationWork {
+    recorded: BTreeMap<u64, RecordedWork>,
+}
+
+impl ConversationWork {
+    pub fn recorded(&self) -> impl Iterator<Item = &RecordedWork> {
+        self.recorded.values()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.recorded.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.recorded.len()
+    }
+}
+
+impl View for ConversationWork {
+    type Scope = String;
+
+    fn empty(_scope: &Self::Scope) -> Self {
+        Self::default()
+    }
+
+    fn refresh(
+        &mut self,
+        conversation: &Self::Scope,
+        read: &mut dyn ReadScope,
+        since: u64,
+    ) -> Result<(), OpError> {
+        let mut rows = Vec::new();
+        read.query(
+            CONVERSATION_WORK_SINCE,
+            &[
+                Param::Text(conversation),
+                Param::Integer(i64::try_from(since).unwrap_or(i64::MAX)),
+            ],
+            &mut |row| {
+                rows.push(RecordedWork {
+                    seq: seq_of(row.value(0)?),
+                    id: text(row.value(1)?).unwrap_or_default(),
+                    turn: text(row.value(2)?),
+                });
+                Ok(Flow::Continue)
+            },
+        )?;
+        for work in rows {
+            self.recorded.insert(work.seq, work);
+        }
+        Ok(())
+    }
+}
+
 /// The record's open runs, everywhere: `Conversations.open_runs`, whose `closed_starts` it applies
 /// to each start and end as it comes. One statement per refresh, reading only what came after its
 /// position, by the primary key; nothing when nothing moved. The first build reads every start and
@@ -527,7 +603,18 @@ mod tests {
             };
             let seen: Vec<_> = self.rows.iter().filter(|r| r.0 <= self.position).collect();
             for (seq, id, act, execution, conversation, caused_by) in seen {
-                let row = if sql == STARTS_SINCE {
+                let row = if sql == CONVERSATION_WORK_SINCE {
+                    (*conversation == Some(txt(0))
+                        && *seq > int(1)
+                        && *act == "expectation-recorded")
+                        .then(|| {
+                            vec![
+                                Value::Integer(*seq as i64),
+                                Value::Text(id.as_bytes()),
+                                Value::Null,
+                            ]
+                        })
+                } else if sql == STARTS_SINCE {
                     (*conversation == Some(txt(0)) && *seq > int(1) && *act == RUN_START).then(
                         || {
                             vec![
@@ -639,5 +726,42 @@ mod tests {
         assert_eq!(open_ids(&registry, &mut scope, "c2"), ["opr-b"]);
         assert_eq!(registry.len(), 1);
         assert_eq!(open_ids(&registry, &mut scope, "c1"), ["opr-a"]);
+    }
+
+    #[test]
+    fn conversation_work_is_kept_by_scope_and_only_reads_new_expectations() {
+        let mut scope = Rows {
+            rows: vec![
+                (1, "exp-a", "expectation-recorded", "", Some("c1"), None),
+                (2, "said", "turn-said", "", Some("c1"), None),
+                (3, "exp-x", "expectation-recorded", "", Some("c2"), None),
+                (4, "exp-b", "expectation-recorded", "", Some("c1"), None),
+            ],
+            position: 2,
+            statements: 0,
+        };
+        let registry = Registry::<ConversationWork>::new(8);
+        let conversation = "c1".to_owned();
+        let ids = registry
+            .with(&conversation, &mut scope, |view, _| {
+                view.recorded()
+                    .map(|work| work.id.clone())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap();
+        assert_eq!(ids, ["exp-a"]);
+
+        scope.position = 4;
+        let ids = registry
+            .with(&conversation, &mut scope, |view, _| {
+                view.recorded()
+                    .map(|work| work.id.clone())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap();
+        assert_eq!(ids, ["exp-a", "exp-b"]);
+        let before = scope.statements;
+        registry.with(&conversation, &mut scope, |_, _| ()).unwrap();
+        assert_eq!(scope.statements, before, "nothing moved: nothing is read");
     }
 }
