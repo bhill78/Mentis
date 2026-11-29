@@ -7,8 +7,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use hmac::{Hmac, KeyInit, Mac};
 use mentis_record::{ReadClass, ReadScope, RecordError, RecordReader};
 use mentis_server::front::{self, Config, Running};
+use sha1::Sha1;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -161,6 +163,40 @@ fn cookie(answer: &str) -> String {
 
 fn json_body(answer: &str) -> serde_json::Value {
     serde_json::from_str(answer.split_once("\r\n\r\n").unwrap().1).unwrap()
+}
+
+fn totp(secret: &str) -> String {
+    let mut held = 0u32;
+    let mut bits = 0u32;
+    let mut key = Vec::new();
+    for byte in secret.bytes() {
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'2'..=b'7' => byte - b'2' + 26,
+            _ => panic!("bad base32 secret"),
+        };
+        held = (held << 5) | u32::from(value);
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            key.push((held >> bits) as u8);
+            held &= (1u32 << bits).saturating_sub(1);
+        }
+    }
+    let counter = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        / 30;
+    let mut mac = Hmac::<Sha1>::new_from_slice(&key).unwrap();
+    mac.update(&counter.to_be_bytes());
+    let bytes = mac.finalize().into_bytes();
+    let offset = usize::from(bytes[19] & 15);
+    let value = (u32::from(bytes[offset] & 0x7f) << 24)
+        | (u32::from(bytes[offset + 1]) << 16)
+        | (u32::from(bytes[offset + 2]) << 8)
+        | u32::from(bytes[offset + 3]);
+    format!("{:06}", value % 1_000_000)
 }
 
 fn status(answer: &str) -> &str {
@@ -517,5 +553,99 @@ async fn device_settings_and_passphrase_change_are_rust_owned() {
     )
     .await;
     assert!(status(&new_proof).contains("200"), "{new_proof}");
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mfa_enrolment_recovery_and_disable_are_rust_owned() {
+    let (python, seen) = stand_in().await;
+    let dir = scratch("rust-owner-mfa", "{}");
+    let file = dir.join("brain.owner-auth.json");
+    mentis_install::owner_auth::Credential::new(file)
+        .set_passphrase("the MFA settings passphrase")
+        .unwrap();
+    let front = up(config(&dir, python, Some(ORIGIN))).await.unwrap();
+    let login = post(
+        front,
+        "/api/owner/login",
+        r#"{"passphrase":"the MFA settings passphrase"}"#,
+        "",
+    )
+    .await;
+    let owner = cookie(&login);
+
+    let begun = post(
+        front,
+        "/api/owner/mfa/begin",
+        r#"{"passphrase":"the MFA settings passphrase"}"#,
+        &format!("Cookie: {owner}\r\n"),
+    )
+    .await;
+    assert!(status(&begun).contains("200"), "{begun}");
+    let begun = json_body(&begun);
+    let secret = begun["secret"].as_str().unwrap();
+    assert!(
+        begun["uri"]
+            .as_str()
+            .unwrap()
+            .starts_with("otpauth://totp/")
+    );
+    let confirmed = post(
+        front,
+        "/api/owner/mfa/confirm",
+        &serde_json::json!({"code": totp(secret)}).to_string(),
+        &format!("Cookie: {owner}\r\n"),
+    )
+    .await;
+    assert!(status(&confirmed).contains("200"), "{confirmed}");
+    let recovery = json_body(&confirmed)["recovery_codes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(recovery.len(), 10);
+
+    let security = ask(
+        front,
+        "/api/owner/security",
+        &format!("Cookie: {owner}\r\n"),
+    )
+    .await;
+    assert_eq!(json_body(&security)["mfa"]["enabled"], true);
+    let rotated = post(
+        front,
+        "/api/owner/mfa/recovery",
+        &serde_json::json!({
+            "passphrase": "the MFA settings passphrase",
+            "code": recovery[0]
+        })
+        .to_string(),
+        &format!("Cookie: {owner}\r\n"),
+    )
+    .await;
+    assert!(status(&rotated).contains("200"), "{rotated}");
+    let rotated = json_body(&rotated)["recovery_codes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(rotated.len(), 10);
+    let disabled = post(
+        front,
+        "/api/owner/mfa/disable",
+        &serde_json::json!({
+            "passphrase": "the MFA settings passphrase",
+            "code": rotated[0]
+        })
+        .to_string(),
+        &format!("Cookie: {owner}\r\n"),
+    )
+    .await;
+    assert!(status(&disabled).contains("200"), "{disabled}");
+    let security = ask(
+        front,
+        "/api/owner/security",
+        &format!("Cookie: {owner}\r\n"),
+    )
+    .await;
+    assert_eq!(json_body(&security)["mfa"]["enabled"], false);
     assert!(seen.lock().unwrap().is_empty());
 }

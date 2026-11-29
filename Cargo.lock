@@ -305,6 +305,7 @@ name = "mentis-server"
 version = "0.1.0"
 dependencies = [
  "getrandom",
+ "hmac",
  "libc",
  "mentis-extract",
  "mentis-install",
@@ -313,6 +314,7 @@ dependencies = [
  "mentis-record",
  "serde",
  "serde_json",
+ "sha1",
  "sha2",
  "tokio",
  "unicode-normalization",

@@ -24,6 +24,10 @@ const SETUP: &str = "/api/owner/setup";
 const SESSIONS_REVOKE: &str = "/api/owner/sessions/revoke";
 const SESSIONS_OTHERS: &str = "/api/owner/sessions/others";
 const PASSPHRASE: &str = "/api/owner/passphrase";
+const MFA_BEGIN: &str = "/api/owner/mfa/begin";
+const MFA_CONFIRM: &str = "/api/owner/mfa/confirm";
+const MFA_DISABLE: &str = "/api/owner/mfa/disable";
+const MFA_RECOVERY: &str = "/api/owner/mfa/recovery";
 const BODY_MOST: u64 = 64 * 1024;
 
 pub enum Ended {
@@ -39,7 +43,16 @@ pub fn owns(method: &str, path: &str) -> bool {
             LOGIN_PAGE | SETUP_PAGE | SESSION | SECURITY | SESSIONS
         ) | (
             "POST",
-            LOGIN | LOGOUT | SETUP | SESSIONS_REVOKE | SESSIONS_OTHERS | PASSPHRASE
+            LOGIN
+                | LOGOUT
+                | SETUP
+                | SESSIONS_REVOKE
+                | SESSIONS_OTHERS
+                | PASSPHRASE
+                | MFA_BEGIN
+                | MFA_CONFIRM
+                | MFA_DISABLE
+                | MFA_RECOVERY
         )
     )
 }
@@ -115,6 +128,12 @@ fn nonce() -> String {
         return format!("mentis-{}", std::process::id());
     }
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |value| value.as_secs())
 }
 
 fn page(title: &str, form: &str, script: &str, client_closes: bool) -> Written {
@@ -337,6 +356,7 @@ pub async fn answer(
     let exposed = shared.owner.is_some();
     let secure = shared.owner_cookie_secure;
     let mars = shared.mars.clone();
+    let enrollments = shared.owner_mfa.clone();
     let answer = tokio::task::spawn_blocking(move || {
         let field = |name: &str| body.get(name).and_then(Value::as_str).unwrap_or("");
         let credential = credential
@@ -559,6 +579,109 @@ pub async fn answer(
                 }
             }
         }
+        MFA_BEGIN => {
+            if trusted {
+                refused(
+                    "this installation trusts its local owner: there is no sign-in to change here",
+                    "OwnerAuthTrustedLocal",
+                    409,
+                    client_closes,
+                )
+            } else {
+                let holder = credential
+                    .sessions(presented.as_deref())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find(|row| row["current"] == true)
+                    .and_then(|row| row["id"].as_str().map(str::to_owned))
+                    .unwrap_or_else(|| "unknown".into());
+                match credential.mfa_begin(
+                    field("passphrase"),
+                    body.get("code").and_then(Value::as_str),
+                ) {
+                    Ok((secret, uri)) => {
+                        let mut pending = enrollments
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let at = now();
+                        pending.retain(|_, (_, expires)| *expires > at);
+                        pending.insert(
+                            holder,
+                            (secret.clone(), at + mentis_install::owner_auth::MFA_ENROLL_TTL_S),
+                        );
+                        json_answer(
+                            200,
+                            json!({"ok": true, "secret": secret, "uri": uri}),
+                            client_closes,
+                        )
+                    }
+                    Err(error) => {
+                        let second = error.0.contains("authenticator app");
+                        refused(
+                            error.0,
+                            if second {
+                                "OwnerSecondFactorRequired"
+                            } else {
+                                "OwnerAuthFailed"
+                            },
+                            401,
+                            client_closes,
+                        )
+                    }
+                }
+            }
+        }
+        MFA_CONFIRM => {
+            let holder = credential
+                .sessions(presented.as_deref())
+                .unwrap_or_default()
+                .into_iter()
+                .find(|row| row["current"] == true)
+                .and_then(|row| row["id"].as_str().map(str::to_owned))
+                .unwrap_or_else(|| "unknown".into());
+            let secret = {
+                let mut pending = enrollments
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let at = now();
+                pending.retain(|_, (_, expires)| *expires > at);
+                pending.get(&holder).map(|(secret, _)| secret.clone())
+            };
+            let Some(secret) = secret else {
+                return refused(
+                    "no enrolment is in progress here: begin again",
+                    "OwnerAuthFailed",
+                    401,
+                    client_closes,
+                );
+            };
+            match credential.mfa_confirm(&secret, field("code")) {
+                Ok(codes) => {
+                    enrollments
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .remove(&holder);
+                    json_answer(
+                        200,
+                        json!({"ok": true, "recovery_codes": codes}),
+                        client_closes,
+                    )
+                }
+                Err(error) => refused(error.0, "OwnerAuthFailed", 401, client_closes),
+            }
+        }
+        MFA_DISABLE => match credential.mfa_disable(field("passphrase"), field("code")) {
+            Ok(()) => json_answer(200, json!({"ok": true}), client_closes),
+            Err(error) => refused(error.0, "OwnerAuthFailed", 401, client_closes),
+        },
+        MFA_RECOVERY => match credential.mfa_recovery(field("passphrase"), field("code")) {
+            Ok(codes) => json_answer(
+                200,
+                json!({"ok": true, "recovery_codes": codes}),
+                client_closes,
+            ),
+            Err(error) => refused(error.0, "OwnerAuthFailed", 401, client_closes),
+        },
         _ => unreachable!(),
     }
     })

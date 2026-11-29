@@ -25,6 +25,7 @@ pub const SCRYPT_LEN: usize = 32;
 pub const SESSION_TTL_S: u64 = 14 * 24 * 3600;
 pub const MOST_SESSIONS: usize = 64;
 pub const SESSION_ID_LEN: usize = 16;
+pub const MFA_ENROLL_TTL_S: u64 = 600;
 
 const DEVICE_KINDS: &[&str] = &["cookie", "bearer"];
 const KEPT: &[&str] = &["scheduled", "bindings", "mfa", "node_pairing"];
@@ -81,7 +82,7 @@ impl Credential {
         json!({
             "available": document.is_some() && !self.trusted_local(),
             "enabled": mfa.is_some(),
-            "enrolled": mfa.and_then(|value| value["totp"].get("enrolled")).cloned(),
+            "enrolled": iso_value(mfa.and_then(|value| value["totp"].get("enrolled"))),
             "recovery_left": mfa.and_then(|value| value.get("recovery"))
                 .and_then(Value::as_array).map_or(0, Vec::len),
         })
@@ -511,6 +512,71 @@ impl Credential {
         Ok(ended)
     }
 
+    pub fn mfa_begin(
+        &self,
+        passphrase: &str,
+        code: Option<&str>,
+    ) -> Result<(String, String), Refused> {
+        self.prove(passphrase, code)?;
+        let secret = new_mfa_secret()?;
+        let account = format!(
+            "owner ({})",
+            self.install_id().as_deref().unwrap_or("this installation")
+        );
+        let label = percent(&format!("Mentis:{account}"));
+        let uri = format!(
+            "otpauth://totp/{label}?secret={secret}&issuer=Mentis&algorithm=SHA1&digits=6&period=30"
+        );
+        Ok((secret, uri))
+    }
+
+    pub fn mfa_confirm(&self, secret: &str, code: &str) -> Result<Vec<String>, Refused> {
+        let now = unix_seconds();
+        let step = matching_step(secret, code, now, None)?.ok_or_else(|| {
+            Refused("that code is not the one the authenticator shows now".into())
+        })?;
+        let mut document = self.read()?;
+        let codes = new_recovery_codes()?;
+        document["mfa"] = json!({
+            "totp": {"secret": secret, "algorithm": "SHA1", "digits": 6, "period": 30,
+                     "enrolled": now, "last_step": step},
+            "recovery": codes.iter().filter_map(|code| recovery_digest(code)).collect::<Vec<_>>()
+        });
+        self.write(&document)?;
+        Ok(codes)
+    }
+
+    pub fn mfa_disable(&self, passphrase: &str, code: &str) -> Result<(), Refused> {
+        if enrolled_mfa(&self.read()?).is_none() {
+            return Ok(());
+        }
+        self.prove(passphrase, Some(code))?;
+        let mut document = self.read()?;
+        document
+            .as_object_mut()
+            .ok_or_else(|| Refused("owner credential is not an object".into()))?
+            .remove("mfa");
+        self.write(&document)
+    }
+
+    pub fn mfa_recovery(&self, passphrase: &str, code: &str) -> Result<Vec<String>, Refused> {
+        if enrolled_mfa(&self.read()?).is_none() {
+            return Err(Refused(
+                "two-step sign-in is not on for this installation".into(),
+            ));
+        }
+        self.prove(passphrase, Some(code))?;
+        let mut document = self.read()?;
+        let codes = new_recovery_codes()?;
+        document["mfa"]["recovery"] = codes
+            .iter()
+            .filter_map(|code| recovery_digest(code))
+            .collect::<Vec<_>>()
+            .into();
+        self.write(&document)?;
+        Ok(codes)
+    }
+
     fn read(&self) -> Result<Value, Refused> {
         let bytes = fs::read(&self.path).map_err(|e| {
             Refused(format!(
@@ -706,6 +772,68 @@ fn recovery_digest(code: &str) -> Option<String> {
     Some(hex(&hash.finalize()))
 }
 
+fn new_mfa_secret() -> Result<String, Refused> {
+    let mut bytes = [0u8; 20];
+    getrandom::fill(&mut bytes)
+        .map_err(|e| Refused(format!("cannot obtain operating-system randomness: {e}")))?;
+    const ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    let mut held = 0u32;
+    let mut bits = 0u32;
+    let mut out = String::new();
+    for byte in bytes {
+        held = (held << 8) | u32::from(byte);
+        bits += 8;
+        while bits >= 5 {
+            bits -= 5;
+            out.push(ALPHABET[((held >> bits) & 31) as usize] as char);
+            held &= (1u32 << bits).saturating_sub(1);
+        }
+    }
+    if bits > 0 {
+        out.push(ALPHABET[((held << (5 - bits)) & 31) as usize] as char);
+    }
+    Ok(out)
+}
+
+fn new_recovery_codes() -> Result<Vec<String>, Refused> {
+    const ALPHABET: &[u8; 31] = b"abcdefghjkmnpqrstuvwxyz23456789";
+    let mut codes = Vec::with_capacity(10);
+    while codes.len() < 10 {
+        let mut raw = String::with_capacity(16);
+        while raw.len() < 16 {
+            let mut bytes = [0u8; 32];
+            getrandom::fill(&mut bytes)
+                .map_err(|e| Refused(format!("cannot obtain operating-system randomness: {e}")))?;
+            for byte in bytes.into_iter().filter(|byte| *byte < 248) {
+                raw.push(ALPHABET[usize::from(byte % 31)] as char);
+                if raw.len() == 16 {
+                    break;
+                }
+            }
+        }
+        codes.push(format!(
+            "{}-{}-{}-{}",
+            &raw[0..4],
+            &raw[4..8],
+            &raw[8..12],
+            &raw[12..16]
+        ));
+    }
+    Ok(codes)
+}
+
+fn percent(text: &str) -> String {
+    let mut out = String::new();
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
 pub fn credential_path(brain: &Path, named: Option<&Path>) -> PathBuf {
     if let Some(named) = named {
         return named.to_path_buf();
@@ -834,6 +962,44 @@ mod tests {
         assert_eq!(matching_step(secret, "287082", 59, None).unwrap(), Some(1));
         assert_eq!(matching_step(secret, "287082", 59, Some(1)).unwrap(), None);
         assert_eq!(matching_step(secret, "287 082", 59, None).unwrap(), Some(1));
+    }
+
+    #[test]
+    fn mfa_enrolment_keeps_only_a_confirmed_secret_and_rotates_recovery_codes() {
+        let dir =
+            std::env::temp_dir().join(format!("mentis-owner-mfa-enrol-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let credential = Credential::new(dir.join("owner.json"));
+        credential
+            .set_passphrase("a sufficiently long enrollment passphrase")
+            .unwrap();
+        let (secret, uri) = credential
+            .mfa_begin("a sufficiently long enrollment passphrase", None)
+            .unwrap();
+        assert_eq!(decode_base32(&secret).unwrap().len(), 20);
+        assert!(
+            uri.starts_with("otpauth://totp/Mentis%3Aowner%20%28"),
+            "{uri}"
+        );
+        assert!(!credential.mfa_state()["enabled"].as_bool().unwrap());
+
+        let code = hotp(&decode_base32(&secret).unwrap(), unix_seconds() / 30).unwrap();
+        let recovery = credential.mfa_confirm(&secret, &code).unwrap();
+        assert_eq!(recovery.len(), 10);
+        assert!(recovery.iter().all(|code| code.len() == 19));
+        assert_eq!(credential.mfa_state()["recovery_left"], 10);
+
+        let rotated = credential
+            .mfa_recovery("a sufficiently long enrollment passphrase", &recovery[0])
+            .unwrap();
+        assert_eq!(rotated.len(), 10);
+        assert_ne!(rotated, recovery);
+        credential
+            .mfa_disable("a sufficiently long enrollment passphrase", &rotated[0])
+            .unwrap();
+        assert!(!credential.mfa_state()["enabled"].as_bool().unwrap());
+        let _ = fs::remove_dir_all(dir);
     }
 }
 
