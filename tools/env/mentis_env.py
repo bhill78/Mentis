@@ -1409,13 +1409,17 @@ def observe(cfg: Config, name: str) -> dict:
     started = (launch or {}).get("started_with") or {}
     table = started.get("route_table")
     comp["route_table"] = {"from": table, "sha256": sha_file(table) if table and os.path.isfile(table) else None}
+    # MARS's parent: the front since M1 (it holds MARS and relays it to Python), the backend before
     mars = None
-    for kid in children(comp["backend"]["pid"] or 0):
-        if "mars" in (kid.get("name") or "").lower() and kid.get("exe"):
-            mars = kid
+    for parent in (comp["front"].get("pid") or 0, comp["backend"]["pid"] or 0):
+        for kid in children(parent) if parent else ():
+            if "mars" in (kid.get("name") or "").lower() and kid.get("exe"):
+                mars = kid
+        if mars:
+            break
     comp["mars"] = ({"from": mars["exe"], "sha256": sha_file(mars["exe"]), "pid": mars["pid"]} if mars
                     else {"from": None, "sha256": None,
-                          "note": "no MARS process under this backend (none started yet, or agents are off)"})
+                          "note": "no MARS process under this front or backend (none started yet, or agents are off)"})
 
     # which release is that? EVERY observation has to agree; anything that does not is the
     # reason no release is named, never a footnote under a release that is named anyway.
@@ -1428,7 +1432,7 @@ def observe(cfg: Config, name: str) -> dict:
     if not served_index or served_index != comp["frontend"]["disk_index_sha256"]:
         blocking.append("the page served could not be matched to the dist folder on disk")
     if env_agents and not comp["mars"]["sha256"]:
-        blocking.append("agents are on but no MARS process runs under this backend")
+        blocking.append("agents are on but no MARS process runs under this front or backend")
     if not env_agents and comp["mars"]["sha256"]:
         blocking.append("agents are off but a MARS process runs under this backend")
     matches, reasons = {}, {}
