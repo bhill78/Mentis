@@ -47,7 +47,7 @@ const STANDING: &str = "SELECT json_extract(detail,'$.perspective') FROM operati
 pub(super) const PRIOR_KEY: &str = "SELECT id,detail FROM operational INDEXED BY idx_operational_actor \
     WHERE actor=?1 AND act='operation-keyed' AND json_extract(detail,'$.op')=?2 ORDER BY seq";
 
-pub const STATEMENTS: [&str; 26] = [
+pub const STATEMENTS: [&str; 27] = [
     OWNER, DEFINITION, NODE_KIND, TOPIC_HOME, LAST_EVENT, LAST_TOPIC_EVENT, LAST_MAGNET_EVENT,
     STANDING, PRIOR_KEY, super::perspective_grounded::INTENT_EVENT,
     super::perspective_grounded::INTENT_BINDING,
@@ -57,6 +57,7 @@ pub const STATEMENTS: [&str; 26] = [
     super::perspective_grounded::QUESTION_EVENT, super::perspective_grounded::TOPIC_THROUGH,
     super::perspective_grounded::TOPIC_EVENTS, super::perspective_grounded::STANDING,
     super::perspective_grounded::START_FOR_REQUEST, super::perspective_grounded::RECEIPT_EVENT,
+    super::perspective_grounded::START_FOR_EXECUTION,
     super::perspective_grounded::STARTS_FOR_ACTOR,
     super::perspective_grounded::OFFERED_FOR_RUN,
     super::perspective_grounded::DELIVERIES_FOR_ACTOR,
@@ -534,6 +535,11 @@ fn validate(asked: &Asked, body: &Json) -> Result<(), Invalid> {
             if object.contains_key("declared_context") && !object.get("declared_context").is_some_and(Json::is_array) {
                 return Err(invalid("invalid-fields", "declared_context is a list"));
             }
+            if object.contains_key("execution")
+                && !object.get("execution").is_some_and(|value| value.is_null() || value.is_string())
+            {
+                return Err(invalid("invalid-fields", "execution is text or null"));
+            }
         }
         _ => {}
     }
@@ -574,11 +580,6 @@ pub async fn post(
             && body.get("continuation").and_then(Json::as_bool).is_none_or(|value| !value);
         if !native_slice { return Ended::NotOwned; }
     }
-    if matches!(asked, Asked::Reconcile) {
-        let native_slice = body.get("execution").is_none_or(Json::is_null)
-            && body.get("declared_context").and_then(Json::as_array).is_none_or(Vec::is_empty);
-        if !native_slice { return Ended::NotOwned; }
-    }
     let brain = body.get("brain").and_then(Json::as_str);
     if shared.brain_key.as_ref().ok().and_then(|value| value.as_deref()) != brain {
         buffer.drain(..length); *still_unread = false;
@@ -609,22 +610,29 @@ pub async fn post(
     let live_grant = if matches!(asked, Asked::Reconcile) {
         let mut run = None;
         if let Ok(mut scope) = shared.context.record.read_scope(ReadClass::Foreground) {
-            let identity = body.get("intent").and_then(Json::as_str).unwrap_or("");
-            let mut request = None;
-            let binding = scope.query(super::perspective_grounded::INTENT_BINDING, &[
-                Param::Text(&conversation), Param::Text(&mid),
-                Param::Text(topic_id.as_deref().unwrap_or("")), Param::Text(identity),
-            ], &mut |row| {
-                request = text_col(row, 0).and_then(|raw| serde_json::from_str::<Json>(&raw).ok())
-                    .and_then(|detail| detail.get("data")?.get("request")?.as_str().map(str::to_owned));
-                Ok(Flow::Stop)
-            });
-            if binding.is_ok() {
-                if let Some(request) = request {
-                    let _ = scope.query(super::perspective_grounded::START_FOR_REQUEST,
-                        &[Param::Text(&request)], &mut |row| {
-                            run = text_col(row, 0); Ok(Flow::Stop)
-                        });
+            if let Some(execution) = body.get("execution").and_then(Json::as_str) {
+                let _ = scope.query(super::perspective_grounded::START_FOR_EXECUTION,
+                    &[Param::Text(execution)], &mut |row| {
+                        run = text_col(row, 0); Ok(Flow::Stop)
+                    });
+            } else {
+                let identity = body.get("intent").and_then(Json::as_str).unwrap_or("");
+                let mut request = None;
+                let binding = scope.query(super::perspective_grounded::INTENT_BINDING, &[
+                    Param::Text(&conversation), Param::Text(&mid),
+                    Param::Text(topic_id.as_deref().unwrap_or("")), Param::Text(identity),
+                ], &mut |row| {
+                    request = text_col(row, 0).and_then(|raw| serde_json::from_str::<Json>(&raw).ok())
+                        .and_then(|detail| detail.get("data")?.get("request")?.as_str().map(str::to_owned));
+                    Ok(Flow::Stop)
+                });
+                if binding.is_ok() {
+                    if let Some(request) = request {
+                        let _ = scope.query(super::perspective_grounded::START_FOR_REQUEST,
+                            &[Param::Text(&request)], &mut |row| {
+                                run = text_col(row, 0); Ok(Flow::Stop)
+                            });
+                    }
                 }
             }
         }

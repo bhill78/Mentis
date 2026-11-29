@@ -45,6 +45,9 @@ pub const STANDING: &str = "SELECT json_extract(detail,'$.perspective') FROM ope
 pub const START_FOR_REQUEST: &str = "SELECT id,execution,actor,seq FROM operational \
     INDEXED BY idx_operational_caused_by WHERE caused_by=?1 AND act='execution-started' \
     ORDER BY seq DESC LIMIT 1";
+pub const START_FOR_EXECUTION: &str = "SELECT id FROM operational \
+    INDEXED BY idx_operational_execution WHERE execution=?1 AND act='execution-started' \
+    ORDER BY seq DESC LIMIT 1";
 pub const STARTS_FOR_ACTOR: &str = "SELECT id FROM operational INDEXED BY idx_operational_caused_by \
     WHERE caused_by=?1 AND act='execution-started' AND actor=?2 LIMIT 2";
 pub const OFFERED_FOR_RUN: &str = "SELECT detail FROM operational INDEXED BY idx_operational_execution \
@@ -389,14 +392,36 @@ pub fn reconcile(
     })?;
     let binding = binding.ok_or_else(|| refusal("request-not-bound",
         "bind the actual request before reconciling its delivered reach", Json::Null))?;
-    let request = binding.get("request").and_then(Json::as_str).unwrap_or("");
-    let mut start = None;
-    tx.query(START_FOR_REQUEST, &[Param::Text(request)], &mut |row| {
-        start = Some(serde_json::json!({"id": text(row, 0), "execution": text(row, 1),
-            "actor": text(row, 2), "seq": row.value(3).ok().and_then(|value| value.integer())}));
-        Ok(Flow::Stop)
-    })?;
+    let bound_request = binding.get("request").and_then(Json::as_str).unwrap_or("");
+    let explicit_execution = body.get("execution").and_then(Json::as_str);
+    let start = match crate::artifacts::perspective_run(tx, root, bound_request, explicit_execution) {
+        Ok(Ok(start)) => start.map(|start| serde_json::json!({"id": start.id,
+            "execution": start.execution, "actor": start.actor, "seq": start.seq,
+            "request": start.request})),
+        Ok(Err("not-work")) => return Err(refusal("work-reach-required",
+            "a Perspective's native continuation must retain work reach", Json::Null)),
+        Ok(Err(reason)) => return Err(refusal("late-execution", match reason {
+            "no-start" => "this execution has no actual recorded start",
+            "not-latest" => "this response is not from the request's latest execution",
+            _ => "this execution does not carry this intent's request or its native continuation",
+        }, Json::Null)),
+        Err(crate::artifacts::Stop::Forward(_)) =>
+            return Err(WriteError::Unsure { detail: NOT_OWNED.into() }),
+        Err(crate::artifacts::Stop::Write(error)) => return Err(error),
+    };
+    let request = start.as_ref().and_then(|value| value.get("request")).and_then(Json::as_str)
+        .unwrap_or(bound_request);
     let rows = receipt_rows(tx, conversation, mid, topic, identity)?;
+    let mut declared = match body.get("declared_context") {
+        Some(value) => perspective_evidence::references(Some(value), "declared_context")?,
+        None => Vec::new(),
+    };
+    for reference in rows.iter().filter_map(|detail| detail.get("data"))
+        .filter_map(|data| data.get("declared_context")).filter_map(Json::as_array)
+        .flatten().filter_map(Json::as_str)
+    {
+        if !declared.iter().any(|found| found == reference) { declared.push(reference.into()); }
+    }
     let purpose = body.get("purpose").and_then(Json::as_str).unwrap_or("");
     let (grant, source) = if let Some(start) = &start {
         let run = start.get("id").and_then(Json::as_str).unwrap_or("");
@@ -433,9 +458,10 @@ pub fn reconcile(
             }
             Err(crate::artifacts::Stop::Write(error)) => return Err(error),
         };
-        let required = _prepared.get("artifacts").and_then(Json::as_array).into_iter().flatten()
+        let mut required = _prepared.get("artifacts").and_then(Json::as_array).into_iter().flatten()
             .filter_map(|value| value.get("ref").and_then(Json::as_str).map(str::to_owned))
             .collect::<HashSet<_>>();
+        required.extend(declared.iter().cloned());
         let reachable = available.iter().filter_map(|value| value.get("ref").and_then(Json::as_str)
             .map(str::to_owned)).collect::<HashSet<_>>();
         missing = required.difference(&reachable).cloned().collect();
@@ -459,10 +485,31 @@ pub fn reconcile(
         let manifest = _prepared.get("manifest").cloned().unwrap_or(Json::Null);
         if let Some(reference) = manifest.get("ref").and_then(Json::as_str) {
             let mut closure = Closure::new(root, brain, mid, conversation, 0);
-            match closure.add(tx, reference, Some(&manifest), None) {
+            let closure_result = closure.add(tx, reference, Some(&manifest), None).and_then(|()| {
+                for reference in &declared { closure.add(tx, reference, None, None)?; }
+                Ok(())
+            });
+            match closure_result {
                 Ok(()) => closure_value = closure.summary(),
-                Err(error) => errors.push(serde_json::from_str(&error.to_string())
-                    .unwrap_or_else(|_| serde_json::json!({"code": "input-unreadable", "error": error.to_string()}))),
+                Err(error) => errors.push(serde_json::from_str(&error.to_string()).unwrap_or_else(|_|
+                    serde_json::json!({"code": "input-unreadable", "error": error.to_string()}))),
+            }
+        }
+        if request != bound_request {
+            let asked = match crate::artifacts::asked_with_refs(tx, root, request) {
+                Ok(value) => value.into_iter().collect::<HashSet<_>>(),
+                Err(crate::artifacts::Stop::Forward(_)) =>
+                    return Err(WriteError::Unsure { detail: NOT_OWNED.into() }),
+                Err(crate::artifacts::Stop::Write(error)) => return Err(error),
+            };
+            let mut absent = _prepared.get("artifacts").and_then(Json::as_array).into_iter().flatten()
+                .filter_map(|value| value.get("ref").and_then(Json::as_str))
+                .filter(|reference| !asked.contains(*reference)).map(str::to_owned).collect::<Vec<_>>();
+            absent.sort();
+            if !absent.is_empty() {
+                errors.push(serde_json::json!({"code": "continuation-parts-missing",
+                    "error": "the native hand-off must attach the immutable package as actual file parts",
+                    "missing": absent}));
             }
         }
         status = if missing.is_empty() && extra.is_empty() && errors.is_empty() {
@@ -474,7 +521,7 @@ pub fn reconcile(
         "execution": start.as_ref().and_then(|value| value.get("execution")).cloned().unwrap_or(Json::Null),
         "run": start.as_ref().and_then(|value| value.get("id")).cloned().unwrap_or(Json::Null),
         "status": status, "source": source, "purpose": purpose,
-        "grant": grant.as_ref().map(grant_json), "declared_context": [],
+        "grant": grant.as_ref().map(grant_json), "declared_context": declared,
         "required_unavailable": missing, "reachable_not_declared": extra,
         "available": available, "closure": closure_value, "errors": errors, "disclosure": DISCLOSURE
     });

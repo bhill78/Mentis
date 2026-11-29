@@ -92,10 +92,14 @@ bind_prepared = P.event(state, mid, ordinary["perspective"], "prepared", {
     written_by="unattributed-local-request")
 bind_intent = bind_prepared["post"]
 agent = state.cv.create_participant("@PerspectiveBind")
+declared = (P.hold(state, mid, {"format": P.FORMAT, "version": 1, "kind": "records",
+    "brain": brain, "magnet": mid, "perspective": ordinary["perspective"],
+    "dependencies": [], "events": []}, by, name="declared")
+    if mode == "started" else None)
 parts = [{"type": "text", "text": "What changed?"}] + [
     {"type": "file", "ref": item["ref"], "media_type": item["media_type"],
      "alt": "Perspective evidence"}
-    for item in (ordinary["question"], manifest, records)]
+    for item in (ordinary["question"], manifest, records, *([declared] if declared else []))]
 status, sent, _ = commands.write_post(state, {
     "conversation": definition["conversation"], "author": by, "text": "What changed?",
     "parts": parts, "op": "perspective-request:" + bind_intent,
@@ -107,16 +111,21 @@ status, sent, _ = commands.write_post(state, {
 assert status == 200, sent
 bind_request = sent["expectations"][0]
 started = None
-if mode == "started":
+if mode in ("started", "continuation"):
     command("bind", ordinary["perspective"], "bind-started", intent=bind_intent,
             request=bind_request)
     execution = "exe-" + uuid.uuid4().hex[:12]
     request_act = state.cv._act(bind_request)
+    actual_request = bind_request
+    if mode == "continuation":
+        actual_request = state.cv.record_act(actor=agent, act="expectation-recorded",
+            conversation=request_act["conversation"], turn=request_act["turn"],
+            caused_by=bind_request, detail={"reach": "work"})
     run = state.cv.record_act(actor=agent, act="execution-started",
         conversation=request_act["conversation"], turn=request_act["turn"],
-        execution=execution, caused_by=bind_request)
+        execution=execution, caused_by=actual_request)
     persona = state.cv.define_persona("Perspective fixture", "Do the bounded fixture work.")
-    grant = {"expectation": bind_request, "run": run, "delivered": [persona]}
+    grant = {"expectation": actual_request, "run": run, "delivered": [persona]}
     why = artifacts.available(state.corpus, state.cv, grant)
     state.cv.record_act(actor=agent, act=artifacts.MADE_AVAILABLE,
         conversation=request_act["conversation"], turn=request_act["turn"],
@@ -128,9 +137,9 @@ if mode == "started":
         "runtime": "codex", "mechanism": "dispatch", "at": time.time(),
         "material": {"text": "fixture"}, "behavioural_sources": [{
             "source_id": persona, "source_kind": "persona", "scope": "invocation:persona",
-            "supplied_as": "governance", "for_expectation": bind_request}],
+            "supplied_as": "governance", "for_expectation": actual_request}],
         "operation_ok": True})
-    started = {"execution": execution, "run": run}
+    started = {"execution": execution, "run": run, "request": actual_request}
 basis = E.summary_basis(state, mid)
 P.event(state, mid, standing["perspective"], "answered",
         {"basis": {"summary_context": basis}}, by,
@@ -150,5 +159,5 @@ print(json.dumps({"brain": brain, "magnet": mid,
                   "standing": standing_id, "ordinary": ordinary_id, "intent": intent,
                   "question": ordinary["question"]["ref"], "batch": batch["ref"],
                   "bind_intent": bind_intent, "bind_request": bind_request,
-                  "started": started,
+                  "started": started, "declared": declared,
                   "expected": expected}, sort_keys=True))

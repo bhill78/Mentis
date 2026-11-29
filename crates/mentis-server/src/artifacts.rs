@@ -1473,6 +1473,82 @@ fn reach_of(
     ))
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct PerspectiveRun {
+    pub(crate) request: String,
+    pub(crate) id: String,
+    pub(crate) execution: String,
+    pub(crate) actor: String,
+    pub(crate) seq: i64,
+}
+
+/// Python Perspective `_run_for`, composed from the artifact door's own lineage and reach rules.
+/// The inner refusal names the product distinction; an outer stop means Rust cannot prove parity.
+pub(crate) fn perspective_run(
+    tx: &mut Txn<'_>,
+    root: &Path,
+    bound: &str,
+    execution: Option<&str>,
+) -> R<Result<Option<PerspectiveRun>, &'static str>> {
+    let mut rec = Rec::new(tx, root);
+    let start = if let Some(execution) = execution.filter(|value| !value.is_empty()) {
+        let start = rec.of_execution(execution)?
+            .into_iter()
+            .rev()
+            .find(|act| act.is("execution-started"));
+        let Some(start) = start else { return Ok(Err("no-start")); };
+        Some(start)
+    } else {
+        rec.children(bound)?
+            .into_iter()
+            .rev()
+            .find(|act| act.is("execution-started"))
+    };
+    let Some(start) = start else { return Ok(Ok(None)); };
+    let Some(actual) = start.caused_by.clone().filter(|value| !value.is_empty()) else {
+        return Ok(Err("not-lineage"));
+    };
+    if execution.is_some() {
+        let mut current = rec.expectation(Some(&actual))?;
+        let mut seen = HashSet::new();
+        while let Some(row) = current {
+            if row.id == bound { break; }
+            if !seen.insert(row.id.clone()) { return Ok(Err("not-lineage")); }
+            current = handed_down_from(&mut rec, &row)?;
+        }
+        if current.as_ref().map(|row| row.id.as_str()) != Some(bound) {
+            return Ok(Err("not-lineage"));
+        }
+    }
+    let latest = rec.children(&actual)?.into_iter().rev()
+        .find(|act| act.is("execution-started"));
+    if latest.as_ref().map(|act| act.id.as_str()) != Some(start.id.as_str()) {
+        return Ok(Err("not-latest"));
+    }
+    if reach_of(&mut rec, Some(&actual))?.0 != Some(REACH_WORK) {
+        return Ok(Err("not-work"));
+    }
+    let Some(execution) = start.execution.clone().filter(|value| !value.is_empty()) else {
+        return Ok(Err("no-start"));
+    };
+    let Some(actor) = start.actor.clone().filter(|value| !value.is_empty()) else {
+        return Ok(Err("no-start"));
+    };
+    Ok(Ok(Some(PerspectiveRun {
+        request: actual, id: start.id, execution, actor, seq: start.seq,
+    })))
+}
+
+pub(crate) fn asked_with_refs(
+    tx: &mut Txn<'_>, root: &Path, request: &str,
+) -> R<Vec<String>> {
+    let mut rec = Rec::new(tx, root);
+    asked_with(&mut rec, request)?.into_iter().map(|why| {
+        why.get("ref").and_then(Py::as_str).map(str::to_owned)
+            .ok_or(Stop::Forward("an asked-with ref that isn't text"))
+    }).collect()
+}
+
 /// `artifacts.reachable` for a worker or organising grant: `Ok(why)` or `Err(why_not)`.
 fn reachable(rec: &mut Rec<'_, '_>, grant: &Grant, r: &str) -> R<Result<Py, String>> {
     if rec.is_bulk(r)? {
