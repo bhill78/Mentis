@@ -353,6 +353,10 @@ fn steps(ids: &Value) -> Vec<Value> {
                                "basis": [ids["runs"]["r1"]["turn"], c1], "op_key": "m2"}));
     step(&bare, op, json!({"kind": "note", "body": {"text": "session observation"},
                            "op_key": "m3"}));
+    step(&bare, op, json!({"kind": "outcome",
+                           "body": {"text": "tried the cache", "result": "partial",
+                                    "attempted": true},
+                           "outcome_of": s("workflow"), "in_context": c1, "op_key": "m4"}));
 
     // `record_request` by a hand-started session: a request of its own, with everything it may
     // say; under one it recorded (the owner's permission inherited, never widened), under another

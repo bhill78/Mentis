@@ -265,11 +265,8 @@ pub(crate) fn record_material(
     args: &Py,
     world: &mut World<'_>,
 ) -> R<Answer> {
-    if args.get("regarding").is_some_and(Py::truthy)
-        || args.get("outcome_of").is_some_and(Py::truthy)
-        || args.get("in_context").is_some_and(Py::truthy)
-    {
-        return fwd("contextual material or `regarding`");
+    if args.get("regarding").is_some_and(Py::truthy) {
+        return fwd("material with `regarding`");
     }
     let Some(Py::Str(kind)) = args.get("kind") else {
         return fwd("a material Kind Python words");
@@ -277,11 +274,6 @@ pub(crate) fn record_material(
     let Some(body @ Py::Dict(fields)) = args.get("body") else {
         return fwd("a material body Python validates");
     };
-    match fields.as_slice() {
-        [(name, Py::Str(text))] if name == "text" && !text.trim_matches(is_py_space).is_empty() => {
-        }
-        _ => return fwd("a material body beyond the common text form"),
-    }
     let Some((version, declared)) = definition(rec, kind)? else {
         return fwd("a material Kind the record doesn't define");
     };
@@ -290,6 +282,45 @@ pub(crate) fn record_material(
         Some("that" | "how")
     ) {
         return fwd("a Kind outside the material ladder");
+    }
+    let contextual = matches!(declared.get("fields"), Some(Py::List(names))
+        if names.iter().any(|field| field.as_str() == Some("result"))
+            && names.iter().any(|field| field.as_str() == Some("attempted")));
+    let mut context = Vec::new();
+    if contextual {
+        let valid_body = fields.len() == 3
+            && matches!(body.get("text"), Some(Py::Str(text))
+                if !text.trim_matches(is_py_space).is_empty())
+            && matches!(body.get("result"), Some(Py::Str(result))
+                if !result.trim_matches(is_py_space).is_empty())
+            && matches!(body.get("attempted"), Some(Py::Bool(_)));
+        let (Some(outcome_of), Some(in_context)) = (
+            args.get("outcome_of").and_then(Py::as_str).filter(|r| !r.is_empty()),
+            args.get("in_context").and_then(Py::as_str).filter(|r| !r.is_empty()),
+        ) else {
+            return fwd("a contextual outcome Python diagnoses");
+        };
+        if !valid_body || !rec.usable_basis(outcome_of)? || !rec.usable_basis(in_context)? {
+            return fwd("a contextual outcome Python diagnoses");
+        }
+        let Some(place) = rec.entry(in_context)? else {
+            return fwd("a contextual outcome Python diagnoses");
+        };
+        if !matches!(place.def_name.as_deref(), Some("contribution" | "conversation")) {
+            return fwd("a contextual outcome Python diagnoses");
+        }
+        context.push(("outcome-of", outcome_of.to_owned()));
+        context.push(("in-context", in_context.to_owned()));
+    } else {
+        match fields.as_slice() {
+            [(name, Py::Str(text))]
+                if name == "text" && !text.trim_matches(is_py_space).is_empty() => {}
+            _ => return fwd("a material body beyond the common text form"),
+        }
+        if args.get("outcome_of").is_some_and(Py::truthy)
+                || args.get("in_context").is_some_and(Py::truthy) {
+            return fwd("context links on non-contextual material");
+        }
     }
     let text_declared = matches!(declared.get("fields"), Some(Py::List(fields))
         if fields.iter().any(|field| field.as_str() == Some("text")));
@@ -317,6 +348,11 @@ pub(crate) fn record_material(
         }
     }
     for relation in [EXTRACTED_FROM, DERIVED_FROM] {
+        if !is_relation(rec, relation)? {
+            return fwd("a Brain whose ladder vocabulary Python diagnoses");
+        }
+    }
+    for (relation, _) in &context {
         if !is_relation(rec, relation)? {
             return fwd("a Brain whose ladder vocabulary Python diagnoses");
         }
@@ -369,6 +405,10 @@ pub(crate) fn record_material(
             &w.actor,
             &w.wrote,
         )?);
+    }
+    for (relation, reference) in context {
+        links.push(ladder_link(rec, world, &entry, &reference, relation,
+            Py::Dict(Vec::new()), &w.actor, &w.wrote)?);
     }
     let recorded = act(
         rec,

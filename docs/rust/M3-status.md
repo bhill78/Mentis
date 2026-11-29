@@ -189,8 +189,10 @@ one key record once; every forward writes nothing. `door_query_plans.rs` plans t
 **`record_material`, common form built** behind `MENTIS_RUST_WRITES=ladder_writes`
 (`ladder_writes.rs`): text-bodied `knowing: that|how` material for worker and session grants, with
 plain held basis references, the material entry, basis links, `material-recorded`, Persona
-provenance and optional `produced` edge in one keyed transaction. Contextual outcomes, richer
-bodies, artifact byte-range citations and `regarding` still forward before writing. The mirror
+provenance and optional `produced` edge in one keyed transaction. Session contextual outcomes with
+the declared `text`/`result`/boolean `attempted` body and held `outcome-of`/Turn-or-Conversation
+`in-context` are also native. Other richer bodies, a carried run's outcome placement, artifact
+byte-range citations and `regarding` still forward before writing. The mirror
 now carries additive `persona` identity provenance (older pushes default it to null). Parity in
 `tests/turns.rs`: 173 steps, response and every SQLite row equal; all forwarded cases leave the
 record unchanged. See `M5-record-material.md`.
