@@ -352,6 +352,7 @@ fn recall_cost_is_independent_of_tenfold_unrelated_history() {
         "quasarcluster",
         "quasarexperience",
         "quasarprovenance",
+        "quasarneighbour",
         "quasarrequested",
         "quasardeclined",
     ]
@@ -395,6 +396,7 @@ fn recall_cost_is_independent_of_tenfold_unrelated_history() {
         "equivalent adopted ranking",
         "equivalent experience ranking",
         "recording provenance",
+        "derived neighbourhood",
         "adoption requested",
         "adoption declined",
     ]

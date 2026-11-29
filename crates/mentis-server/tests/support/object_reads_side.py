@@ -98,6 +98,16 @@ def change(brain):
     ladder_writes.withdraw(
         cv, target=recorded_provenance, dispute=withdrawn_challenge,
         because="the concern was resolved", by=owner)
+    neighbourhood_parent = corpus.create_and_establish(
+        kind="lesson", body={"text": "Quasarneighbour begins with an adopted fact."},
+        attributed_to=owner)
+    neighbourhood_child = ladder_writes.record(
+        cv, kind="lesson", body={"text": "The investigation reached a useful conclusion."},
+        by=owner, basis=[neighbourhood_parent])["entry"]
+    neighbourhood_outcome = ladder_writes.record(
+        cv, kind="outcome", body={"text": "The conclusion worked in practice.",
+                                  "result": "worked", "attempted": True},
+        by=owner, outcome_of=neighbourhood_child, in_context=owed_home)["entry"]
     adoption_requested = ladder_writes.record(
         cv, kind="lesson", body={"text": "Quasarrequested remains under review."}, by=owner,
         basis=[owed_turn])["entry"]
@@ -206,6 +216,9 @@ def change(brain):
         "recorded_provenance": recorded_provenance,
         "provenance_outcomes": provenance_outcomes,
         "open_challenge": open_challenge, "withdrawn_challenge": withdrawn_challenge,
+        "neighbourhood_parent": neighbourhood_parent,
+        "neighbourhood_child": neighbourhood_child,
+        "neighbourhood_outcome": neighbourhood_outcome,
         "adoption_requested": adoption_requested, "adoption_declined": adoption_declined,
         "source": source, "attached": attached, "whole": whole, "holder": holder,
         "edited_holder": edited_holder, "deleted_holder": deleted_holder, "many": many,
@@ -513,6 +526,7 @@ def wire(brain):
           {"work": "quasarexperience", "conversation": w["owed_home"], "limit": 2},
           {"work": "quasarexperience", "conversation": w["owed_home"], "full": True},
           {"work": "quasarprovenance", "conversation": w["owed_home"]},
+          {"work": "quasarneighbour", "conversation": w["owed_home"]},
           {"work": "quasarrequested", "conversation": w["owed_home"]},
           {"work": "quasardeclined", "conversation": w["owed_home"]})
     asked("recall", "composition forwarded", {"work": "a durable record"},
