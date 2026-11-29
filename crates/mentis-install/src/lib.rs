@@ -13,9 +13,12 @@ use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitStatus};
 
+mod initialize;
 pub mod owner_auth;
 pub mod service;
 pub mod updater;
+
+pub use initialize::initialize_new_brain;
 
 pub const CONFIG_FORMAT: u32 = 1;
 pub const PACKAGE_FORMAT: u32 = 1;
