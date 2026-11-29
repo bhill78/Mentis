@@ -123,6 +123,7 @@ async fn up(name: &str, links: bool) -> Up {
     .unwrap();
     let config = Config {
         brain: dir.join("brain"),
+        workspace: dir.clone(),
         host: "127.0.0.1".into(),
         port: 0,
         upstream: "127.0.0.1:9".parse().unwrap(),

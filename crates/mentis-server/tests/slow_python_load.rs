@@ -123,6 +123,7 @@ async fn front(upstream: SocketAddr) -> SocketAddr {
     std::fs::write(scratch.join("dist/index.html"), "<index>").unwrap();
     let config = Config {
         brain: scratch.clone(),
+        workspace: scratch.clone(),
         host: "127.0.0.1".into(),
         port: 0,
         upstream,

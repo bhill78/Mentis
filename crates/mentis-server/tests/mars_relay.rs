@@ -90,6 +90,7 @@ async fn up(name: &str, mars: Vec<String>) -> Up {
     let dir = scratch(name);
     let config = Config {
         brain: dir.clone(),
+        workspace: dir.clone(),
         host: "127.0.0.1".into(),
         port: 0,
         upstream: "127.0.0.1:9".parse().unwrap(),
@@ -460,6 +461,7 @@ impl Killable {
             let running = runtime.block_on(async {
                 let config = Config {
                     brain: dir.clone(),
+                    workspace: dir.clone(),
                     host: "127.0.0.1".into(),
                     port,
                     upstream: "127.0.0.1:9".parse().unwrap(),

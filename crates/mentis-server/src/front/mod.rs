@@ -53,6 +53,8 @@ use snapshot::Snapshots;
 /// What the front is started with, by `contracts/launcher.md`'s step 4.
 pub struct Config {
     pub brain: PathBuf,
+    /// The server's configured workspace; a request's durable repository may narrow this.
+    pub workspace: PathBuf,
     pub host: String,
     pub port: u16,
     /// Python's private port, or for J6 and J7 the harness's recorder. Always loopback.
@@ -76,12 +78,13 @@ pub struct Config {
 }
 
 /// The words for a command line that isn't one.
-pub const USAGE: &str = "mentis-server <brain> --host <host> --port <port> --upstream http://127.0.0.1:<port> --dist <Fluid's dist> --mars <command> [--route-table <file>] [--lanes <spec>], with MENTIS_BOOT_SECRET in the environment";
+pub const USAGE: &str = "mentis-server <brain> --workspace <directory> --host <host> --port <port> --upstream http://127.0.0.1:<port> --dist <Fluid's dist> --mars <command> [--route-table <file>] [--lanes <spec>], with MENTIS_BOOT_SECRET in the environment";
 
 impl Config {
     /// Arguments after the program's name, and `MENTIS_BOOT_SECRET`'s value.
     pub fn from_args(args: &[String], secret: Option<String>) -> Result<Config, String> {
         let mut brain = None;
+        let mut workspace = None;
         let mut host = None;
         let mut port = None;
         let mut upstream = None;
@@ -97,6 +100,7 @@ impl Config {
             };
             match arg.as_str() {
                 "--host" => host = Some(value()?.clone()),
+                "--workspace" => workspace = Some(PathBuf::from(value()?)),
                 "--port" => {
                     let text = value()?;
                     port = Some(
@@ -134,6 +138,7 @@ impl Config {
             owner::public_origin(std::env::var(owner::PUBLIC_ORIGIN_ENV).ok().as_deref())?;
         Ok(Config {
             brain: brain.ok_or_else(|| needs("A Brain"))?,
+            workspace: workspace.ok_or_else(|| needs("--workspace"))?,
             host: host.unwrap_or_else(|| Ipv4Addr::LOCALHOST.to_string()),
             port: port.ok_or_else(|| needs("--port"))?,
             upstream: upstream.ok_or_else(|| needs("--upstream"))?,
@@ -182,6 +187,7 @@ async fn turned_on(flag: &mut watch::Receiver<bool>) {
 
 /// What every connection shares.
 pub struct Shared {
+    pub(crate) workspace: PathBuf,
     table: LiveRouteTable,
     context: Arc<Context>,
     mirror: Arc<Mirror>,
@@ -421,6 +427,7 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
     }
     let snapshots = Snapshots::held(mars.runs().clone(), record.clone());
     let shared = Arc::new(Shared {
+        workspace: config.workspace,
         table,
         context: Arc::new(Context {
             dist: config.dist,
@@ -549,6 +556,8 @@ mod tests {
 
     const WHOLE: &[&str] = &[
         r"C:\b",
+        "--workspace",
+        r"C:\w",
         "--host",
         "127.0.0.1",
         "--port",
