@@ -374,6 +374,43 @@ impl<'t, 's> Rec<'t, 's> {
         Ok(self.presented(id)?.map(|n| n.body))
     }
 
+    /// `flow_text(versions.presented(...).body.parts)`, with a missing or deleted entry absent.
+    /// Inline references contribute their displayed characters exactly as Python's editor text.
+    pub(crate) fn presented_flow_text(&mut self, id: &str) -> R<Option<String>> {
+        let Some(now) = self.presented(id)? else {
+            return Ok(None);
+        };
+        if now.deleted {
+            return Ok(None);
+        }
+        let parts = match &now.body {
+            Py::Dict(_) => match now.body.get("parts") {
+                None | Some(Py::None) => return Ok(Some(String::new())),
+                Some(Py::List(parts)) => parts,
+                Some(_) => return fwd("presented Turn parts that aren't a list"),
+            },
+            _ => return fwd("a presented Turn body that isn't an object"),
+        };
+        let mut text = String::new();
+        for part in parts {
+            let Some(kind) = part.get("type").and_then(Py::as_str) else {
+                continue;
+            };
+            if matches!(
+                kind,
+                "text" | "topic" | "turn" | "conversation" | "acquired" | "object"
+            ) && let Some(value) = part.get("text")
+            {
+                match value {
+                    Py::Str(value) => text.push_str(value),
+                    Py::None => {}
+                    _ => return fwd("a presented Turn part whose text isn't text"),
+                }
+            }
+        }
+        Ok(Some(text))
+    }
+
     fn acts_by(&mut self, sql: &'static str, key: &str) -> R<Vec<Act>> {
         let mut out = Vec::new();
         let mut odd = false;

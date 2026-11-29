@@ -4,9 +4,15 @@
 //! and atomically claims or resolves one still-unstarted delegation under caller-supplied policy.
 //! It starts nothing, schedules nothing and owns no timer or retry loop.
 
+use std::path::{Path, PathBuf};
+
 use mentis_record::pyjson::{self, Py};
 use mentis_record::write::{ActRecord, Appended, Txn, WriteError, Writer};
 use mentis_record::{Flow, Param, Value};
+
+use crate::artifacts::{Rec, Stop};
+use crate::outcomes::own_acts;
+use crate::session_work::{assigned_carrier, parked_over};
 
 pub const RECOVERED: &str = "delegation-recovered";
 pub const NOT_RECOVERED: &str = "delegation-not-recovered";
@@ -39,7 +45,167 @@ pub struct RecoveryDispatch {
     pub conversation: Option<String>,
     pub turn: Option<String>,
     pub delegating_execution: Option<String>,
+    pub parent: Option<String>,
     pub detail: Py,
+}
+
+/// The owner/record boundaries that must still permit a recovered start in the claim transaction.
+#[derive(Clone, Debug)]
+pub struct NativeRecoveryPolicy {
+    root: PathBuf,
+    delegation: String,
+    child: String,
+    participant: Option<String>,
+    turn: Option<String>,
+    delegating_execution: Option<String>,
+    parent: Option<String>,
+}
+
+impl NativeRecoveryPolicy {
+    pub fn from_dispatch(
+        root: impl AsRef<Path>,
+        dispatch: &RecoveryDispatch,
+    ) -> Result<Self, String> {
+        if dispatch.delegation.is_empty() || dispatch.child.is_empty() {
+            return Err("a recovery policy needs its delegation and child request".into());
+        }
+        Ok(Self {
+            root: root.as_ref().to_path_buf(),
+            delegation: dispatch.delegation.clone(),
+            child: dispatch.child.clone(),
+            participant: dispatch.participant.clone(),
+            turn: dispatch.turn.clone(),
+            delegating_execution: dispatch.delegating_execution.clone(),
+            parent: dispatch.parent.clone(),
+        })
+    }
+
+    /// Admit a claim only while none of the recorded recovery closures stands.
+    pub fn claim_check(self) -> RecoveryCheck {
+        Box::new(move |tx| match self.status(tx)? {
+            None => Ok(()),
+            Some(reason) => Err(refused(format!(
+                "the delegation is no longer recoverable: {reason}"
+            ))),
+        })
+    }
+
+    /// Resolve only if the same reason still stands in the resolution transaction.
+    pub fn end_check(self, expected: &'static str) -> RecoveryCheck {
+        Box::new(move |tx| match self.status(tx)? {
+            Some(reason) if reason == expected => Ok(()),
+            Some(reason) => Err(refused(format!(
+                "the recovery closure changed from {expected} to {reason}"
+            ))),
+            None => Err(refused(format!(
+                "the delegation is no longer closed by {expected}"
+            ))),
+        })
+    }
+
+    pub fn status(&self, tx: &mut Txn<'_>) -> Result<Option<&'static str>, WriteError> {
+        let mut rec = Rec::new(tx, &self.root);
+        let child = rec
+            .act(Some(&self.child))
+            .map_err(policy_read)?
+            .filter(|act| act.is("expectation-recorded"));
+        let Some(child) = child else {
+            return Ok(Some("no-words"));
+        };
+        let child_direct = rec.children(&self.child).map_err(policy_read)?;
+        if child_direct.iter().any(|act| {
+            act.is("expectation-met")
+                && act
+                    .detail_get("withdrawn")
+                    .ok()
+                    .flatten()
+                    .is_some_and(Py::truthy)
+        }) {
+            return Ok(Some("withdrawn"));
+        }
+        // Do not let a malformed withdrawal disappear through the predicate.
+        for act in child_direct.iter().filter(|act| act.is("expectation-met")) {
+            let _ = act.detail_get("withdrawn").map_err(policy_read)?;
+        }
+        if parked_over(&mut rec, &self.child)
+            .map_err(policy_read)?
+            .is_some()
+        {
+            return Ok(Some("owner-stopped-work"));
+        }
+        let child_own = own_acts(&mut rec, &self.child).map_err(policy_read)?;
+        if child_own.iter().any(|act| act.is("expectation-met")) {
+            return Ok(Some("met"));
+        }
+
+        let parent = match self.parent.as_deref() {
+            Some(id) => rec
+                .act(Some(id))
+                .map_err(policy_read)?
+                .filter(|act| act.is("expectation-recorded")),
+            None => None,
+        };
+        if let Some(parent) = &parent {
+            let own = own_acts(&mut rec, &parent.id).map_err(policy_read)?;
+            let withdrawn = own.iter().any(|act| {
+                act.is("expectation-met")
+                    && act
+                        .detail_get("withdrawn")
+                        .ok()
+                        .flatten()
+                        .is_some_and(Py::truthy)
+            });
+            for act in own.iter().filter(|act| act.is("expectation-met")) {
+                let _ = act.detail_get("withdrawn").map_err(policy_read)?;
+            }
+            if withdrawn || own.iter().any(|act| act.is("expectation-met")) {
+                return Ok(Some("parent-closed"));
+            }
+        }
+
+        if let Some(execution) = self.delegating_execution.as_deref() {
+            let starts: Vec<_> = rec
+                .of_execution(execution)
+                .map_err(policy_read)?
+                .into_iter()
+                .filter(|act| act.is("execution-started"))
+                .collect();
+            for start in &starts {
+                if rec
+                    .children(&start.id)
+                    .map_err(policy_read)?
+                    .iter()
+                    .any(|act| act.is("execution-stop-asked"))
+                {
+                    return Ok(Some("owner-stopped"));
+                }
+            }
+            if let Some(parent) = &parent
+                && follow_ups_unseen(&mut rec, parent, execution).map_err(policy_read)?
+            {
+                return Ok(Some("owner-said-since"));
+            }
+        }
+
+        let carrier = assigned_carrier(&mut rec, &child).map_err(policy_read)?.0;
+        if carrier != self.participant {
+            return Ok(Some("reassigned"));
+        }
+        let words = match self.turn.as_deref() {
+            Some(turn) => rec.presented_flow_text(turn).map_err(policy_read)?,
+            None => None,
+        };
+        if words.as_deref().is_none_or(|words| words.trim().is_empty()) {
+            return Ok(Some("no-words"));
+        }
+        drop(rec);
+        let delegation = stored(tx, &self.delegation)?
+            .ok_or_else(|| refused("the named work delegation does not exist"))?;
+        if standing(tx, &self.delegation, &delegation)?.attempts >= ATTEMPTS {
+            return Ok(Some("attempts"));
+        }
+        Ok(None)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -284,7 +450,66 @@ fn dispatch(id: String, delegation: StoredDelegation) -> RecoveryDispatch {
         conversation: delegation.conversation,
         turn: delegation.turn,
         delegating_execution: delegation.execution,
+        parent: delegation.parent,
         detail: delegation.detail,
+    }
+}
+
+fn follow_ups_unseen(
+    rec: &mut Rec<'_, '_>,
+    parent: &crate::artifacts::Act,
+    execution: &str,
+) -> Result<bool, Stop> {
+    let attached: Vec<_> = rec
+        .children(&parent.id)?
+        .into_iter()
+        .filter(|act| act.is("follow-up-attached"))
+        .collect();
+    if attached.is_empty() {
+        return Ok(false);
+    }
+    let own = own_acts(rec, &parent.id)?;
+    let began = own
+        .iter()
+        .filter(|act| act.is("execution-started") && act.execution.as_deref() == Some(execution))
+        .map(|act| act.seq)
+        .max();
+    let Some(began) = began else {
+        return Ok(false);
+    };
+    let mut given = Vec::new();
+    for mark in own
+        .iter()
+        .filter(|act| act.is("work-resumed") || act.is("follow-up-shown"))
+    {
+        if mark.seq < began
+            || (mark.is("follow-up-shown") && mark.execution.as_deref() == Some(execution))
+        {
+            match mark.detail_get("follow_ups")? {
+                None | Some(Py::None) => {}
+                Some(Py::List(items)) => {
+                    for item in items {
+                        match item {
+                            Py::Str(id) => given.push(id.clone()),
+                            _ => {
+                                return crate::artifacts::fwd("a shown follow-up that isn't an id");
+                            }
+                        }
+                    }
+                }
+                Some(_) => return crate::artifacts::fwd("shown follow-ups that aren't a list"),
+            }
+        }
+    }
+    Ok(attached.iter().any(|act| !given.contains(&act.id)))
+}
+
+fn policy_read(stop: Stop) -> WriteError {
+    match stop {
+        Stop::Write(error) => error,
+        Stop::Forward(detail) => refused(format!(
+            "native recovery could not confirm policy: {detail}"
+        )),
     }
 }
 

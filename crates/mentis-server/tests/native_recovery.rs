@@ -2,24 +2,29 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use mentis_record::pyjson::{Py, dict};
-use mentis_record::write::{ActRecord, WriteError, Writer, WriterConfig};
+use mentis_record::write::{ActRecord, EntryRecord, WriteError, Writer, WriterConfig};
 use mentis_record::{Flow, Param};
 use mentis_server::mars::recovery::{
-    ATTEMPTS, EndRecovery, NOT_RECOVERED, RECOVERED, RecoveryClaim, START_LIMIT, WINDOW_SECONDS,
-    pending,
+    ATTEMPTS, EndRecovery, NOT_RECOVERED, NativeRecoveryPolicy, RECOVERED, RecoveryClaim,
+    START_LIMIT, WINDOW_SECONDS, pending,
 };
 
 const NOW: f64 = 1_796_002_000.0;
+static NEXT_BRAIN: AtomicU64 = AtomicU64::new(0);
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
 }
 
 fn brain() -> PathBuf {
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("native-recovery-{}", std::process::id()));
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "native-recovery-{}-{}",
+        std::process::id(),
+        NEXT_BRAIN.fetch_add(1, Ordering::Relaxed)
+    ));
     let _ = std::fs::remove_dir_all(&root);
     let python = std::env::var_os("MENTIS_PARITY_PYTHON")
         .expect("MENTIS_PARITY_PYTHON names the corpus-creating oracle");
@@ -119,6 +124,53 @@ fn count(writer: &Writer, act: &str) -> i64 {
             Ok(count)
         })
         .unwrap()
+}
+
+fn turn(writer: &Writer, id: &str, words: &str) {
+    let id = id.to_owned();
+    let words = words.to_owned();
+    writer
+        .run(move |tx| {
+            tx.append_entry(&EntryRecord {
+                id,
+                family: "entity".into(),
+                def_name: Some("Turn".into()),
+                def_version: Some(1),
+                body: dict([(
+                    "parts",
+                    Py::List(vec![dict([
+                        ("type", Py::str("text")),
+                        ("text", Py::str(words)),
+                    ])]),
+                )]),
+                attributed_to: "ent-owner".into(),
+                written_by: None,
+                recorded_at: NOW - 20.0,
+                origin: None,
+                link_from: None,
+                link_to: None,
+                link_relation: None,
+                link_relation_version: None,
+            })
+        })
+        .unwrap();
+}
+
+fn request(writer: &Writer, id: &str, turn: &str, carrier: &str, parent: Option<&str>) {
+    writer
+        .append_act(ActRecord {
+            id: id.into(),
+            at: NOW - 19.0,
+            actor: "ent-owner".into(),
+            act: "expectation-recorded".into(),
+            conversation: Some("ent-conversation".into()),
+            turn: Some(turn.into()),
+            caused_by: parent.map(str::to_owned),
+            about: Some(Py::List(vec![Py::str(carrier)])),
+            detail: Some(dict([("expects", Py::str("result"))])),
+            ..ActRecord::default()
+        })
+        .unwrap();
 }
 
 #[test]
@@ -228,6 +280,177 @@ fn one_bounded_pass_claims_only_standing_delegations() {
         .unwrap_err()
         .contains("no longer pending")
     );
+
+    drop(writer);
+    task.join();
+}
+
+#[test]
+fn recovery_policy_rechecks_owner_words_and_assignment_in_the_write() {
+    let root = brain();
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    turn(&writer, "ent-delegation-turn", "draw the chart");
+    request(
+        &writer,
+        "opr-parent",
+        "ent-delegation-turn",
+        "ent-delegator",
+        None,
+    );
+    request(
+        &writer,
+        "opr-child",
+        "ent-delegation-turn",
+        "ent-helper",
+        Some("opr-parent"),
+    );
+    writer
+        .append_act(ActRecord {
+            id: "opr-parent-start".into(),
+            at: NOW - 18.0,
+            actor: "ent-delegator".into(),
+            act: "execution-started".into(),
+            conversation: Some("ent-conversation".into()),
+            turn: Some("ent-delegation-turn".into()),
+            execution: Some("execution-parent".into()),
+            caused_by: Some("opr-parent".into()),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    writer
+        .append_act(delegation("opr-policy-delegation", "opr-child", NOW - 10.0))
+        .unwrap();
+    let dispatch = pending(&writer, NOW).unwrap().remove(0).dispatch;
+
+    let status = |writer: &Writer| {
+        let policy = NativeRecoveryPolicy::from_dispatch(&root, &dispatch).unwrap();
+        writer
+            .run(move |tx| Ok(policy.status(tx)?.map(str::to_owned)))
+            .unwrap()
+    };
+    assert_eq!(
+        status(&writer),
+        None,
+        "the recorded delegation remains startable"
+    );
+
+    writer
+        .append_act(ActRecord {
+            id: "opr-follow-up".into(),
+            at: NOW - 9.0,
+            actor: "ent-owner".into(),
+            act: "follow-up-attached".into(),
+            conversation: Some("ent-conversation".into()),
+            turn: Some("ent-delegation-turn".into()),
+            caused_by: Some("opr-parent".into()),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    assert_eq!(status(&writer).as_deref(), Some("owner-said-since"));
+    writer
+        .append_act(ActRecord {
+            id: "opr-follow-up-shown".into(),
+            at: NOW - 8.0,
+            actor: "ent-delegator".into(),
+            act: "follow-up-shown".into(),
+            conversation: Some("ent-conversation".into()),
+            turn: Some("ent-delegation-turn".into()),
+            execution: Some("execution-parent".into()),
+            caused_by: Some("opr-parent-start".into()),
+            detail: Some(dict([(
+                "follow_ups",
+                Py::List(vec![Py::str("opr-follow-up")]),
+            )])),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    assert_eq!(
+        status(&writer),
+        None,
+        "the exact delegating run was shown the follow-up"
+    );
+
+    for attempt in 1..=ATTEMPTS {
+        RecoveryClaim {
+            writer: writer.clone(),
+            delegation: dispatch.delegation.clone(),
+            record: claim(
+                &format!("opr-policy-attempt-{attempt}"),
+                &dispatch.delegation,
+                &dispatch.child,
+                attempt,
+            ),
+            check: Box::new(|_| Ok(())),
+        }
+        .commit()
+        .unwrap();
+    }
+    assert_eq!(status(&writer).as_deref(), Some("attempts"));
+    EndRecovery {
+        writer: writer.clone(),
+        delegation: dispatch.delegation.clone(),
+        record: resolution(
+            "opr-policy-attempts-ended",
+            &dispatch.delegation,
+            &dispatch.child,
+        ),
+        check: NativeRecoveryPolicy::from_dispatch(&root, &dispatch)
+            .unwrap()
+            .end_check("attempts"),
+    }
+    .commit()
+    .unwrap();
+
+    writer
+        .append_act(delegation(
+            "opr-policy-delegation-two",
+            "opr-child",
+            NOW - 7.5,
+        ))
+        .unwrap();
+    let dispatch = pending(&writer, NOW)
+        .unwrap()
+        .into_iter()
+        .find(|pending| pending.dispatch.delegation == "opr-policy-delegation-two")
+        .unwrap()
+        .dispatch;
+
+    writer
+        .append_act(ActRecord {
+            id: "opr-reassigned".into(),
+            at: NOW - 7.0,
+            actor: "ent-owner".into(),
+            act: "expectation-assigned".into(),
+            conversation: Some("ent-conversation".into()),
+            turn: Some("ent-delegation-turn".into()),
+            caused_by: Some("opr-child".into()),
+            about: Some(Py::List(vec![Py::str("ent-other")])),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    assert_eq!(status(&writer).as_deref(), Some("reassigned"));
+
+    let refused = RecoveryClaim {
+        writer: writer.clone(),
+        delegation: dispatch.delegation.clone(),
+        record: claim("opr-policy-claim", &dispatch.delegation, &dispatch.child, 1),
+        check: NativeRecoveryPolicy::from_dispatch(&root, &dispatch)
+            .unwrap()
+            .claim_check(),
+    }
+    .commit()
+    .unwrap_err();
+    assert!(refused.contains("reassigned"), "{refused}");
+    EndRecovery {
+        writer: writer.clone(),
+        delegation: dispatch.delegation.clone(),
+        record: resolution("opr-policy-ended", &dispatch.delegation, &dispatch.child),
+        check: NativeRecoveryPolicy::from_dispatch(&root, &dispatch)
+            .unwrap()
+            .end_check("reassigned"),
+    }
+    .commit()
+    .unwrap();
 
     drop(writer);
     task.join();
