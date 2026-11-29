@@ -1,10 +1,10 @@
 use mentis_install::owner_auth::Credential;
-use mentis_install::{Configuration, Layout, Mode, Refused, install, start};
+use mentis_install::{Configuration, Layout, Mode, Refused, install, rollback, start, update};
 use mentis_record::Brain;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "mentis install --package DIR --root DIR --mode MODE [--portable] [--config DIR] [--data DIR] [--host HOST] [--port PORT] [--public-origin URL] [--server URL]\nmentis start --config FILE\nmentis show --config FILE\nmentis brain create --config FILE\nmentis owner set|token --config FILE --passphrase-env NAME";
+const USAGE: &str = "mentis install --package DIR --root DIR --mode MODE [--portable] [--config DIR] [--data DIR] [--host HOST] [--port PORT] [--public-origin URL] [--server URL]\nmentis update --package DIR --config FILE\nmentis rollback --config FILE\nmentis start --config FILE\nmentis show --config FILE\nmentis brain create --config FILE\nmentis owner set|token --config FILE --passphrase-env NAME";
 
 fn main() -> ExitCode {
     match run(std::env::args().skip(1).collect()) {
@@ -22,6 +22,13 @@ fn run(args: Vec<String>) -> Result<u8, Refused> {
     };
     match command {
         "install" => install_command(&args[1..]),
+        "update" => update_command(&args[1..]),
+        "rollback" => {
+            let config = Configuration::read(&one_path(&args[1..], "--config")?)?;
+            let changed = rollback(&config)?;
+            println!("{}", changed.current_version);
+            Ok(0)
+        }
         "start" => {
             let config = one_path(&args[1..], "--config")?;
             let status = start(&Configuration::read(&config)?)?;
@@ -40,6 +47,28 @@ fn run(args: Vec<String>) -> Result<u8, Refused> {
         "owner" => owner_command(&args[1..]),
         _ => Err(Refused(format!("unknown command {command:?}"))),
     }
+}
+
+fn update_command(args: &[String]) -> Result<u8, Refused> {
+    let mut package = None;
+    let mut config = None;
+    let mut at = 0;
+    while at < args.len() {
+        let flag = args[at].as_str();
+        let value = args
+            .get(at + 1)
+            .ok_or_else(|| Refused(format!("{flag} needs a value")))?;
+        match flag {
+            "--package" => package = Some(PathBuf::from(value)),
+            "--config" => config = Some(PathBuf::from(value)),
+            _ => return Err(Refused(format!("unknown update option {flag:?}"))),
+        }
+        at += 2;
+    }
+    let config = Configuration::read(&required(config, "--config")?)?;
+    let changed = update(&required(package, "--package")?, &config)?;
+    println!("{}", changed.current_version);
+    Ok(0)
 }
 
 fn brain_command(args: &[String]) -> Result<u8, Refused> {

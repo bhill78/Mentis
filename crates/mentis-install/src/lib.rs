@@ -19,6 +19,7 @@ pub const CONFIG_FORMAT: u32 = 1;
 pub const PACKAGE_FORMAT: u32 = 1;
 pub const CONFIG_NAME: &str = "mentis.json";
 pub const PACKAGE_NAME: &str = "MENTIS-PACKAGE.json";
+pub const UPDATE_STATE_NAME: &str = "update-state.json";
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -220,6 +221,21 @@ pub struct Package {
     pub files: BTreeMap<String, String>,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct UpdateState {
+    pub format: u32,
+    pub current_version: String,
+    pub previous_version: String,
+    pub previous_application: PathBuf,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Updated {
+    pub current_version: String,
+    pub previous_version: String,
+    pub previous_application: PathBuf,
+}
+
 impl Package {
     pub fn read(package_dir: &Path) -> Result<Self, Refused> {
         let path = package_dir.join(PACKAGE_NAME);
@@ -272,10 +288,122 @@ pub fn install(package_dir: &Path, config: &Configuration) -> Result<(), Refused
     }
     fs::create_dir_all(&config.layout.root)
         .map_err(|e| refused_io("create installation root", e))?;
-    let staged = config
-        .layout
-        .root
-        .join(format!(".app-installing-{}", std::process::id()));
+    let staged = stage_package(&package_dir, &package, &config.layout.root, "installing")?;
+    if let Err(error) = fs::rename(&staged, &config.layout.application) {
+        let _ = fs::remove_dir_all(&staged);
+        return Err(refused_io("install application", error));
+    }
+    config.write()
+}
+
+/// Verify and stage a release before changing the installed application, then retain the whole
+/// prior tree under `releases/`. The caller owns service stop/drain, backup and post-start health;
+/// this is the reversible filesystem step shared by Windows and Linux.
+pub fn update(package_dir: &Path, config: &Configuration) -> Result<Updated, Refused> {
+    let package_dir = absolute(package_dir.to_path_buf(), "package directory")?;
+    let package = Package::read(&package_dir)?;
+    package.verify(&package_dir)?;
+    let current = Package::read(&config.layout.application)?;
+    if current.version == package.version {
+        return Err(Refused(format!(
+            "release {} is already installed",
+            package.version
+        )));
+    }
+    let staged = stage_package(&package_dir, &package, &config.layout.root, "updating")?;
+    let releases = config.layout.root.join("releases");
+    fs::create_dir_all(&releases).map_err(|e| refused_io("create releases directory", e))?;
+    let previous = free_release_path(&releases, &current.version);
+    if let Err(error) = fs::rename(&config.layout.application, &previous) {
+        let _ = fs::remove_dir_all(&staged);
+        return Err(refused_io("retain previous application", error));
+    }
+    if let Err(error) = fs::rename(&staged, &config.layout.application) {
+        let restored = fs::rename(&previous, &config.layout.application);
+        let _ = fs::remove_dir_all(&staged);
+        return Err(Refused(format!(
+            "cannot activate release {}: {error}; previous application restored: {}",
+            package.version,
+            restored.is_ok()
+        )));
+    }
+    let state = UpdateState {
+        format: 1,
+        current_version: package.version.clone(),
+        previous_version: current.version.clone(),
+        previous_application: previous.clone(),
+    };
+    if let Err(error) = write_update_state(config, &state) {
+        let failed = free_release_path(&releases, &format!("failed-{}", package.version));
+        let moved_failed = fs::rename(&config.layout.application, &failed);
+        let restored = fs::rename(&previous, &config.layout.application);
+        return Err(Refused(format!(
+            "activated release but could not record rollback state ({error}); activation retained: {}; previous application restored: {}",
+            moved_failed.is_ok(),
+            restored.is_ok()
+        )));
+    }
+    Ok(Updated {
+        current_version: package.version,
+        previous_version: current.version,
+        previous_application: previous,
+    })
+}
+
+/// Switch back to the retained previous application. The release being left is retained too, so
+/// rollback is reversible and never deletes application bytes.
+pub fn rollback(config: &Configuration) -> Result<Updated, Refused> {
+    let path = config.layout.configuration.join(UPDATE_STATE_NAME);
+    let bytes = fs::read(&path).map_err(|e| refused_io("read update state", e))?;
+    let state: UpdateState = serde_json::from_slice(&bytes)
+        .map_err(|e| Refused(format!("update state {} is not valid: {e}", path.display())))?;
+    if state.format != 1 {
+        return Err(Refused(format!(
+            "update state format {} is not supported",
+            state.format
+        )));
+    }
+    let previous = Package::read(&state.previous_application)?;
+    previous.verify(&state.previous_application)?;
+    if previous.version != state.previous_version {
+        return Err(Refused(
+            "retained previous release has the wrong version".into(),
+        ));
+    }
+    let current = Package::read(&config.layout.application)?;
+    let releases = config.layout.root.join("releases");
+    fs::create_dir_all(&releases).map_err(|e| refused_io("create releases directory", e))?;
+    let left = free_release_path(&releases, &format!("rolled-back-{}", current.version));
+    fs::rename(&config.layout.application, &left)
+        .map_err(|e| refused_io("retain rolled-back application", e))?;
+    if let Err(error) = fs::rename(&state.previous_application, &config.layout.application) {
+        let restored = fs::rename(&left, &config.layout.application);
+        return Err(Refused(format!(
+            "cannot restore previous release: {error}; current application restored: {}",
+            restored.is_ok()
+        )));
+    }
+    let reversed = UpdateState {
+        format: 1,
+        current_version: previous.version.clone(),
+        previous_version: current.version.clone(),
+        previous_application: left.clone(),
+    };
+    write_update_state(config, &reversed)?;
+    Ok(Updated {
+        current_version: previous.version,
+        previous_version: current.version,
+        previous_application: left,
+    })
+}
+
+fn stage_package(
+    package_dir: &Path,
+    package: &Package,
+    root: &Path,
+    purpose: &str,
+) -> Result<PathBuf, Refused> {
+    let staged = root.join(format!(".app-{purpose}-{}", std::process::id()));
     if staged.exists() {
         return Err(Refused(format!(
             "staging directory {} already exists",
@@ -293,15 +421,50 @@ pub fn install(package_dir: &Path, config: &Configuration) -> Result<(), Refused
             }
             fs::copy(source, target)?;
         }
-        let manifest = serde_json::to_vec_pretty(&package).map_err(io::Error::other)?;
-        atomic_write(&staged.join(PACKAGE_NAME), &manifest)?;
-        fs::rename(&staged, &config.layout.application)
+        let manifest = serde_json::to_vec_pretty(package).map_err(io::Error::other)?;
+        atomic_write(&staged.join(PACKAGE_NAME), &manifest)
     })();
     if let Err(error) = copied {
         let _ = fs::remove_dir_all(&staged);
-        return Err(refused_io("install application", error));
+        return Err(refused_io("stage application", error));
     }
-    config.write()
+    Ok(staged)
+}
+
+fn write_update_state(config: &Configuration, state: &UpdateState) -> Result<(), Refused> {
+    let encoded = serde_json::to_vec_pretty(state)
+        .map_err(|e| Refused(format!("cannot encode update state: {e}")))?;
+    atomic_write(
+        &config.layout.configuration.join(UPDATE_STATE_NAME),
+        &encoded,
+    )
+    .map_err(|e| refused_io("write update state", e))
+}
+
+fn free_release_path(releases: &Path, version: &str) -> PathBuf {
+    let safe: String = version
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let base = releases.join(if safe.is_empty() { "release" } else { &safe });
+    if !base.exists() {
+        return base;
+    }
+    (1..)
+        .map(|n| {
+            releases.join(format!(
+                "{}-{n}",
+                base.file_name().unwrap().to_string_lossy()
+            ))
+        })
+        .find(|path| !path.exists())
+        .expect("an unused release suffix exists")
 }
 
 pub fn start(config: &Configuration) -> Result<ExitStatus, Refused> {

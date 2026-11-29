@@ -44,3 +44,11 @@ one at `data/brain`. Creation is implemented inside `mentis-record`, under the s
 as readers and writers. It writes the current schema ledger, the five chained migration-evidence
 acts, and the schema mirror in one transaction. It refuses an existing Brain or an interrupted
 restore and does not turn ordinary startup into an implicit creation path.
+
+`mentis update --package ... --config ...` verifies every package byte before changing the
+installation, stages the new application tree, retains the complete old tree under `releases/`,
+and records the reversible switch in `config/update-state.json`. `mentis rollback --config ...`
+verifies that retained tree and swaps back while retaining the release it leaves. Both operations
+leave configuration and Brain data untouched. These are the common offline activation primitives;
+the platform service wrapper still has to add drain/stop, Brain backup, restart and health checking
+before the packaging capability is ready for integration.

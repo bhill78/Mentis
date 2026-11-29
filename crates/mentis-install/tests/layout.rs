@@ -1,4 +1,4 @@
-use mentis_install::{Configuration, Layout, Mode, PACKAGE_NAME, install};
+use mentis_install::{Configuration, Layout, Mode, PACKAGE_NAME, install, rollback, update};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
@@ -13,6 +13,10 @@ fn clean(path: &Path) {
 }
 
 fn package(path: &Path) {
+    package_as(path, "test", b"server");
+}
+
+fn package_as(path: &Path, version: &str, contents: &[u8]) {
     fs::create_dir_all(path.join("bin")).unwrap();
     fs::write(
         path.join("bin").join(if cfg!(windows) {
@@ -20,7 +24,7 @@ fn package(path: &Path) {
         } else {
             "mentis-server"
         }),
-        b"server",
+        contents,
     )
     .unwrap();
     let name = if cfg!(windows) {
@@ -31,7 +35,7 @@ fn package(path: &Path) {
     let mut files: BTreeMap<&str, String> = BTreeMap::new();
     files.insert(
         name,
-        Sha256::digest(b"server")
+        Sha256::digest(contents)
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect(),
@@ -39,11 +43,115 @@ fn package(path: &Path) {
     fs::write(
         path.join(PACKAGE_NAME),
         serde_json::to_vec_pretty(&serde_json::json!({
-            "format": 1, "version": "test", "files": files
+            "format": 1, "version": version, "files": files
         }))
         .unwrap(),
     )
     .unwrap();
+}
+
+#[test]
+fn update_and_rollback_keep_every_release_and_never_touch_state() {
+    let top = absolute("update-rollback");
+    let first = top.join("first");
+    let second = top.join("second");
+    package_as(&first, "1.0.0", b"first server");
+    package_as(&second, "2.0.0", b"second server");
+    let layout = Layout::new(top.join("installed"), None, None, false).unwrap();
+    let config = Configuration::new(Mode::Standalone, layout, None, 8760, None, None).unwrap();
+    install(&first, &config).unwrap();
+    let brain_marker = config.layout.data.join("brain/kept");
+    fs::create_dir_all(brain_marker.parent().unwrap()).unwrap();
+    fs::write(&brain_marker, b"brain").unwrap();
+    let config_before = fs::read(config.layout.config_file()).unwrap();
+
+    let changed = update(&second, &config).unwrap();
+    assert_eq!(
+        (
+            changed.previous_version.as_str(),
+            changed.current_version.as_str()
+        ),
+        ("1.0.0", "2.0.0")
+    );
+    assert_eq!(
+        fs::read(
+            config
+                .layout
+                .application
+                .join("bin")
+                .join(if cfg!(windows) {
+                    "mentis-server.exe"
+                } else {
+                    "mentis-server"
+                })
+        )
+        .unwrap(),
+        b"second server"
+    );
+    assert!(changed.previous_application.is_dir());
+    assert_eq!(fs::read(&brain_marker).unwrap(), b"brain");
+    assert_eq!(
+        fs::read(config.layout.config_file()).unwrap(),
+        config_before
+    );
+
+    let reversed = rollback(&config).unwrap();
+    assert_eq!(
+        (
+            reversed.previous_version.as_str(),
+            reversed.current_version.as_str()
+        ),
+        ("2.0.0", "1.0.0")
+    );
+    assert_eq!(
+        fs::read(
+            config
+                .layout
+                .application
+                .join("bin")
+                .join(if cfg!(windows) {
+                    "mentis-server.exe"
+                } else {
+                    "mentis-server"
+                })
+        )
+        .unwrap(),
+        b"first server"
+    );
+    assert!(reversed.previous_application.is_dir());
+    assert_eq!(fs::read(&brain_marker).unwrap(), b"brain");
+    clean(&top);
+}
+
+#[test]
+fn a_damaged_update_changes_nothing() {
+    let top = absolute("update-damaged");
+    let first = top.join("first");
+    let second = top.join("second");
+    package_as(&first, "1", b"first");
+    package_as(&second, "2", b"second");
+    let layout = Layout::new(top.join("installed"), None, None, false).unwrap();
+    let config = Configuration::new(Mode::Standalone, layout, None, 8760, None, None).unwrap();
+    install(&first, &config).unwrap();
+    fs::write(
+        second.join("bin").join(if cfg!(windows) {
+            "mentis-server.exe"
+        } else {
+            "mentis-server"
+        }),
+        b"damaged",
+    )
+    .unwrap();
+    assert!(update(&second, &config).is_err());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(
+            &fs::read(config.layout.application.join(PACKAGE_NAME)).unwrap()
+        )
+        .unwrap()["version"],
+        "1"
+    );
+    assert!(!config.layout.root.join("releases").exists());
+    clean(&top);
 }
 
 #[test]
