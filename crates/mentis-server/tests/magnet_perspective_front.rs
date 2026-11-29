@@ -532,7 +532,14 @@ async fn first_extractively_written_standing_answer_stays_in_rust() {
 async fn fresh_extractive_question_records_its_revision_and_answer_in_rust() {
     let root = root().with_file_name(format!("perspective-direct-question-{}",
         std::process::id()));
+    let oracle_root = root.with_file_name(format!("perspective-direct-question-oracle-{}",
+        std::process::id()));
     let fixture = seed_mode(&root, Some("direct"));
+    let oracle_fixture = seed_mode(&oracle_root, Some("direct"));
+    let oracle_answer = direct_oracle(&oracle_root, oracle_fixture["magnet"].as_str().unwrap(),
+        oracle_fixture["ordinary"].as_str().unwrap(), &serde_json::json!({
+            "op": "direct-question-oracle-1", "text": "What changed now?",
+            "reason": "new evidence"}));
     let address = front(&root).await;
     let mid = fixture["magnet"].as_str().unwrap();
     let topic = fixture["ordinary"].as_str().unwrap();
@@ -543,6 +550,9 @@ async fn fresh_extractive_question_records_its_revision_and_answer_in_rust() {
     assert_eq!(status, 200, "{answer}");
     assert_eq!(answer["standing"], false);
     assert_eq!(answer["question"]["ref"], answer["event"]["data"]["question"]["ref"]);
+    for field in ["text", "lines", "citations", "support", "provenance", "method", "written_by"] {
+        assert_eq!(answer[field], oracle_answer[field], "field {field}");
+    }
     let (status, detail) = get(address, &base).await;
     assert_eq!(status, 200, "{detail}");
     assert_eq!(detail["current_question"]["text"], "What changed now?");
