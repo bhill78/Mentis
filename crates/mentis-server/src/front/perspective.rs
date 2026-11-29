@@ -47,11 +47,12 @@ const STANDING: &str = "SELECT json_extract(detail,'$.perspective') FROM operati
 pub(super) const PRIOR_KEY: &str = "SELECT id,detail FROM operational INDEXED BY idx_operational_actor \
     WHERE actor=?1 AND act='operation-keyed' AND json_extract(detail,'$.op')=?2 ORDER BY seq";
 
-pub const STATEMENTS: [&str; 14] = [
+pub const STATEMENTS: [&str; 15] = [
     OWNER, DEFINITION, NODE_KIND, TOPIC_HOME, LAST_EVENT, LAST_TOPIC_EVENT, LAST_MAGNET_EVENT,
     STANDING, PRIOR_KEY, super::perspective_grounded::INTENT_EVENT,
-    super::perspective_grounded::INTENT_BINDING, super::perspective_grounded::ADMISSION,
+    super::perspective_grounded::INTENT_BINDING,
     super::perspective_grounded::REQUEST_ACT, super::perspective_grounded::REQUEST_TURN,
+    super::perspective_evidence::ADMISSION, super::perspective_evidence::PURGED,
 ];
 
 pub enum Ended {

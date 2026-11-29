@@ -8,9 +8,9 @@ use std::path::Path;
 use mentis_record::write::{Txn, WriteError};
 use mentis_record::{Flow, Param, Row};
 use serde_json::{Map, Value as Json};
-use sha2::{Digest, Sha256};
 
 use super::perspective;
+use super::perspective_evidence::Closure;
 
 pub const INTENT_EVENT: &str = "SELECT seq,turn,detail FROM operational \
     INDEXED BY idx_operational_conversation WHERE conversation=?1 AND act='magnet-perspective-event' \
@@ -21,7 +21,6 @@ pub const INTENT_BINDING: &str = "SELECT detail FROM operational \
     AND json_extract(detail,'$.magnet')=?2 AND json_extract(detail,'$.perspective')=?3 \
     AND json_extract(detail,'$.event')='bound' AND json_extract(detail,'$.data.intent')=?4 \
     ORDER BY seq DESC LIMIT 1";
-pub const ADMISSION: &str = "SELECT family,body FROM entry WHERE id=?1";
 pub const REQUEST_ACT: &str =
     "SELECT act,actor,conversation,turn,detail FROM operational WHERE id=?1";
 pub const REQUEST_TURN: &str = "SELECT body,attributed_to,written_by FROM entry WHERE id=?1";
@@ -93,40 +92,17 @@ fn prepared(
         .get("ref")
         .and_then(Json::as_str)
         .ok_or_else(unreadable)?;
-    let mut family = None;
-    let mut admission = Json::Null;
-    tx.query(ADMISSION, &[Param::Text(reference)], &mut |found| {
-        family = text(found, 0);
-        admission = text(found, 1)
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or(Json::Null);
-        Ok(Flow::Stop)
-    })?;
-    let digest = admission
-        .get("locator")
-        .and_then(Json::as_str)
-        .and_then(|value| value.strip_prefix("sha256:"))
-        .filter(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        .ok_or_else(unreadable)?;
-    if family.as_deref() != Some("admission")
-        || admission.get("content").and_then(Json::as_str) != Some("held")
-        || admission.get("payload_type").and_then(Json::as_str) != Some("application/json")
-        || descriptor.get("digest").and_then(Json::as_str) != Some(digest)
+    let mut closure = Closure::new(root, brain, mid, 0);
+    closure
+        .add(tx, reference, Some(descriptor), None)
+        .map_err(|_| unreadable())?;
+    let verified = closure.descriptor(reference).ok_or_else(unreadable)?;
+    if verified.get("media_type").and_then(Json::as_str) != Some("application/json")
         || descriptor.get("media_type").and_then(Json::as_str) != Some("application/json")
     {
         return Err(unreadable());
     }
-    let bytes =
-        std::fs::read(perspective::artifact_path(root, digest)).map_err(|_| unreadable())?;
-    let actual: String = Sha256::digest(&bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    if descriptor.get("size").and_then(Json::as_u64) != Some(bytes.len() as u64) || actual != digest
-    {
-        return Err(unreadable());
-    }
-    let frozen: Json = serde_json::from_slice(&bytes).map_err(|_| unreadable())?;
+    let frozen = closure.object(reference).ok_or_else(unreadable)?;
     if frozen.get("format").and_then(Json::as_str) != Some("mentis.magnet-perspective")
         || frozen.get("version").and_then(Json::as_i64) != Some(1)
         || frozen.get("kind").and_then(Json::as_str) != Some("event")
