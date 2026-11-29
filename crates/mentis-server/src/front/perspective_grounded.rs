@@ -42,6 +42,15 @@ pub const STANDING: &str = "SELECT json_extract(detail,'$.perspective') FROM ope
     INDEXED BY idx_operational_conversation WHERE conversation=?1 AND act='magnet-perspective-event' \
     AND json_extract(detail,'$.magnet')=?2 AND json_extract(detail,'$.event')='created' \
     AND json_extract(detail,'$.data.standing') IS 1 ORDER BY seq LIMIT 1";
+pub const START_FOR_REQUEST: &str = "SELECT id FROM operational INDEXED BY idx_operational_caused_by \
+    WHERE caused_by=?1 AND act='execution-started' ORDER BY seq DESC LIMIT 1";
+pub const RECEIPT_EVENT: &str = "SELECT detail FROM operational \
+    INDEXED BY idx_operational_conversation WHERE conversation=?1 AND act='magnet-perspective-event' \
+    AND json_extract(detail,'$.magnet')=?2 AND json_extract(detail,'$.perspective')=?3 \
+    AND json_extract(detail,'$.event')='reconciled' AND json_extract(detail,'$.data.intent')=?4 \
+    ORDER BY seq DESC LIMIT 1";
+
+pub const NOT_OWNED: &str = "__perspective_grounded_not_owned__";
 
 fn text(row: &dyn Row, at: usize) -> Option<String> {
     row.value(at).ok()?.text().map(str::to_owned)
@@ -250,6 +259,56 @@ pub fn prepare(
     let row = perspective::event(tx, root, at, actor, conversation, mid, brain, Some(topic),
         "prepared", data, None)?;
     Ok(prepared_answer(&row, brain, mid, topic))
+}
+
+pub fn reconcile_pending(
+    tx: &mut Txn<'_>, root: &Path, at: f64, actor: &str, conversation: &str,
+    mid: &str, topic: &str, body: &Json,
+) -> Result<Json, WriteError> {
+    let brain = body.get("brain").and_then(Json::as_str).unwrap_or("");
+    let (intent, _prepared) = prepared(tx, root, brain, conversation, mid, topic,
+        body.get("intent").and_then(Json::as_str))?;
+    let identity = intent.get("post").and_then(Json::as_str).unwrap_or("");
+    let mut binding = None;
+    tx.query(INTENT_BINDING, &[
+        Param::Text(conversation), Param::Text(mid), Param::Text(topic), Param::Text(identity),
+    ], &mut |row| {
+        binding = text(row, 0).and_then(|raw| serde_json::from_str::<Json>(&raw).ok())
+            .and_then(|detail| detail.get("data").cloned());
+        Ok(Flow::Stop)
+    })?;
+    let binding = binding.ok_or_else(|| refusal("request-not-bound",
+        "bind the actual request before reconciling its delivered reach", Json::Null))?;
+    let request = binding.get("request").and_then(Json::as_str).unwrap_or("");
+    let mut started = false;
+    tx.query(START_FOR_REQUEST, &[Param::Text(request)], &mut |_row| {
+        started = true; Ok(Flow::Stop)
+    })?;
+    let mut prior = false;
+    tx.query(RECEIPT_EVENT, &[
+        Param::Text(conversation), Param::Text(mid), Param::Text(topic), Param::Text(identity),
+    ], &mut |_row| { prior = true; Ok(Flow::Stop) })?;
+    if started || prior {
+        return Err(WriteError::Unsure { detail: NOT_OWNED.into() });
+    }
+    let purpose = body.get("purpose").and_then(Json::as_str).unwrap_or("");
+    let data = serde_json::json!({
+        "intent": identity, "request": request, "execution": null, "run": null,
+        "status": "pending", "source": "not-started", "purpose": purpose, "grant": null,
+        "declared_context": [], "required_unavailable": [], "reachable_not_declared": [],
+        "available": [], "closure": null, "errors": [], "disclosure": DISCLOSURE
+    });
+    let receipt_value = package(brain, mid, "receipt", {
+        let mut values = data.as_object().cloned().unwrap_or_default();
+        values.insert("perspective".into(), Json::String(topic.into()));
+        Json::Object(values)
+    });
+    let receipt = perspective::hold(tx, root, at, actor, mid, &receipt_value, "receipt")?;
+    perspective::event(tx, root, at, actor, conversation, mid, brain, Some(topic),
+        "reconciled", data.clone(), Some(receipt.clone()))?;
+    let mut out = data.as_object().cloned().unwrap_or_default();
+    out.insert("receipt".into(), receipt);
+    Ok(Json::Object(out))
 }
 
 fn prepared(

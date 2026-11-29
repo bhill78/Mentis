@@ -47,7 +47,7 @@ const STANDING: &str = "SELECT json_extract(detail,'$.perspective') FROM operati
 pub(super) const PRIOR_KEY: &str = "SELECT id,detail FROM operational INDEXED BY idx_operational_actor \
     WHERE actor=?1 AND act='operation-keyed' AND json_extract(detail,'$.op')=?2 ORDER BY seq";
 
-pub const STATEMENTS: [&str; 20] = [
+pub const STATEMENTS: [&str; 22] = [
     OWNER, DEFINITION, NODE_KIND, TOPIC_HOME, LAST_EVENT, LAST_TOPIC_EVENT, LAST_MAGNET_EVENT,
     STANDING, PRIOR_KEY, super::perspective_grounded::INTENT_EVENT,
     super::perspective_grounded::INTENT_BINDING,
@@ -56,6 +56,7 @@ pub const STATEMENTS: [&str; 20] = [
     super::perspective_evidence::BATCH_EVENT,
     super::perspective_grounded::QUESTION_EVENT, super::perspective_grounded::TOPIC_THROUGH,
     super::perspective_grounded::TOPIC_EVENTS, super::perspective_grounded::STANDING,
+    super::perspective_grounded::START_FOR_REQUEST, super::perspective_grounded::RECEIPT_EVENT,
 ];
 
 pub enum Ended {
@@ -75,6 +76,7 @@ enum Asked {
     Resume,
     Prepare,
     Bind,
+    Reconcile,
 }
 
 fn now() -> f64 {
@@ -405,6 +407,8 @@ fn operation(
                     tx, root, at, actor, conversation, mid, topic_id, body),
                 Asked::Bind => super::perspective_grounded::bind(
                     tx, root, at, actor, conversation, mid, topic_id, body),
+                Asked::Reconcile => super::perspective_grounded::reconcile_pending(
+                    tx, root, at, actor, conversation, mid, topic_id, body),
                 Asked::Question => {
                     let words = body.get("text").and_then(Json::as_str).unwrap();
                     let value = serde_json::json!({"format": "mentis.magnet-perspective", "version": 1,
@@ -453,6 +457,7 @@ fn parse_path(path: &str) -> Option<(String, Option<String>, Asked)> {
         [mid, "perspectives", topic, "resume"] => Some(((*mid).into(), Some((*topic).into()), Asked::Resume)),
         [mid, "perspectives", topic, "prepare"] => Some(((*mid).into(), Some((*topic).into()), Asked::Prepare)),
         [mid, "perspectives", topic, "bind"] => Some(((*mid).into(), Some((*topic).into()), Asked::Bind)),
+        [mid, "perspectives", topic, "reconcile"] => Some(((*mid).into(), Some((*topic).into()), Asked::Reconcile)),
         [mid, "perspectives", topic, "branch"] => Some(((*mid).into(), None, Asked::Create { parent: Some((*topic).into()) })),
         _ => None,
     }
@@ -479,6 +484,7 @@ fn validate(asked: &Asked, body: &Json) -> Result<(), Invalid> {
         Asked::Retire | Asked::Resume => &["brain", "op", "reason"],
         Asked::Prepare => &["brain", "op", "question", "batches", "selections", "priors", "declared_context", "continuation"],
         Asked::Bind => &["brain", "op", "intent", "request"],
+        Asked::Reconcile => &["brain", "op", "intent", "execution", "declared_context", "purpose"],
     };
     if object.keys().any(|key| !allowed.contains(&key.as_str())) {
         return Err(invalid("invalid-fields", "this Perspective operation carries unsupported fields"));
@@ -511,6 +517,17 @@ fn validate(asked: &Asked, body: &Json) -> Result<(), Invalid> {
             }
             if object.contains_key("continuation") && !object.get("continuation").is_some_and(Json::is_boolean) {
                 return Err(invalid("invalid-continuation", "continuation is true or false"));
+            }
+        }
+        Asked::Reconcile => {
+            checked("intent", false)?;
+            if !matches!(object.get("purpose").and_then(Json::as_str),
+                Some("resume" | "attach" | "display" | "reuse"))
+            {
+                return Err(invalid("purpose-required", "reconcile for resume, attach, display or reuse"));
+            }
+            if object.contains_key("declared_context") && !object.get("declared_context").is_some_and(Json::is_array) {
+                return Err(invalid("invalid-fields", "declared_context is a list"));
             }
         }
         _ => {}
@@ -552,6 +569,11 @@ pub async fn post(
             && body.get("continuation").and_then(Json::as_bool).is_none_or(|value| !value);
         if !native_slice { return Ended::NotOwned; }
     }
+    if matches!(asked, Asked::Reconcile) {
+        let native_slice = body.get("execution").is_none_or(Json::is_null)
+            && body.get("declared_context").and_then(Json::as_array).is_none_or(Vec::is_empty);
+        if !native_slice { return Ended::NotOwned; }
+    }
     let brain = body.get("brain").and_then(Json::as_str);
     if shared.brain_key.as_ref().ok().and_then(|value| value.as_deref()) != brain {
         buffer.drain(..length); *still_unread = false;
@@ -587,13 +609,15 @@ pub async fn post(
             Asked::Challenge => "challenge", Asked::Retire => "retire", Asked::Resume => "resume",
             Asked::Prepare => "prepare",
             Asked::Bind => "bind",
+            Asked::Reconcile => "reconcile",
         }, "body": body});
     let request_py = match json_py(&request) { Ok(value) => value, Err(error) => return response(422, serde_json::json!({"refused": true, "error": error}), client_closes) };
     let wanted = mentis_record::write::opkeys::digest(&request_py);
     let op = format!("perspective:{}", body.get("op").and_then(Json::as_str).unwrap());
     let root = shared.mirror.brain().to_path_buf();
     let at = now();
-    buffer.drain(..length); *still_unread = false;
+    let defer_drain = matches!(asked, Asked::Reconcile);
+    if !defer_drain { buffer.drain(..length); *still_unread = false; }
     let result = writer.run(move |tx| {
         let actor = one_text(tx, OWNER, &[])?.ok_or_else(|| WriteError::Refused { detail: "this record names no owner".into() })?;
         if one_text(tx, NODE_KIND, &[Param::Text(&conversation)])?.as_deref() != Some("conversation") {
@@ -628,9 +652,17 @@ pub async fn post(
         Ok(out)
     });
     match result {
-        Ok(value) => response(200, value, client_closes),
-        Err(WriteError::WriterLockBusy | WriteError::QueueFull) => response(503, serde_json::json!({"error": "the record is busy"}), client_closes),
+        Err(WriteError::Unsure { detail }) if detail == super::perspective_grounded::NOT_OWNED => Ended::NotOwned,
+        Ok(value) => {
+            if defer_drain { buffer.drain(..length); *still_unread = false; }
+            response(200, value, client_closes)
+        }
+        Err(WriteError::WriterLockBusy | WriteError::QueueFull) => {
+            if defer_drain { buffer.drain(..length); *still_unread = false; }
+            response(503, serde_json::json!({"error": "the record is busy"}), client_closes)
+        }
         Err(error) => {
+            if defer_drain { buffer.drain(..length); *still_unread = false; }
             let detail = error.to_string();
             response(422, serde_json::from_str(&detail)
                 .unwrap_or_else(|_| serde_json::json!({"refused": true, "error": detail})), client_closes)

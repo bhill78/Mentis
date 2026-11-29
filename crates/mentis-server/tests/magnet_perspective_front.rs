@@ -271,6 +271,26 @@ async fn perspective_intent_binding_stays_in_rust_and_python_reads_it() {
     assert_eq!(read["binding"]["post"], bound["post"]);
     let python = intent_oracle(&root, mid, topic, intent);
     assert_eq!(python["intent"], read);
+
+    let reconcile_path = format!("/fluid/api/magnets/{mid}/perspectives/{topic}/reconcile");
+    let reconcile_body = serde_json::json!({"brain": fixture["brain"],
+        "op": "reconcile-pending-native-1", "intent": intent, "purpose": "display"});
+    let (status, pending) = post(address, &reconcile_path, &reconcile_body).await;
+    assert_eq!(status, 200, "{pending}");
+    assert_eq!(pending["status"], "pending");
+    assert_eq!(pending["source"], "not-started");
+    assert!(pending["execution"].is_null());
+    assert!(pending["run"].is_null());
+    assert!(pending["receipt"]["ref"].as_str().unwrap().starts_with("adm-"));
+    let (status, replayed) = post(address, &reconcile_path, &reconcile_body).await;
+    assert_eq!(status, 200, "{replayed}");
+    assert_eq!(replayed["receipt"], pending["receipt"]);
+    assert_eq!(replayed["replayed"], true);
+    let python = intent_oracle(&root, mid, topic, intent);
+    let reconciled = python["history"]["events"].as_array().unwrap().iter()
+        .find(|event| event["event"] == "reconciled").unwrap();
+    assert_eq!(reconciled["snapshot"], pending["receipt"]);
+    assert_eq!(reconciled["data"]["status"], "pending");
 }
 
 #[tokio::test(flavor = "multi_thread")]
