@@ -13,6 +13,7 @@ use mentis_record::{Flow, Param};
 use mentis_server::mars::admission;
 use mentis_server::mars::authority;
 use mentis_server::mars::durable::DurableStart;
+use mentis_server::mars::handoff;
 use mentis_server::mars::managed;
 use mentis_server::mars::policy::NativeStartPolicy;
 use mentis_server::mars::production;
@@ -223,9 +224,97 @@ fn native_handoff_derives_the_owner_selected_execution_mode() {
     let selected = authored.execution_mode.unwrap();
     assert_eq!(selected.mode, "unrestricted-host");
     assert_eq!(selected.ack.as_deref(), Some("unrestricted-host/v1"));
-    assert_eq!(selected.selected_by.as_deref(), Some(text(&seeded, "owner").as_str()));
+    assert_eq!(
+        selected.selected_by.as_deref(),
+        Some(text(&seeded, "owner").as_str())
+    );
     assert_eq!(selected.request, text(&seeded, "request"));
     assert!(selected.by_owner);
+    drop(writer);
+    task.join();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn production_handoff_composes_selection_and_start_only_from_the_request() {
+    let (root, seeded) = seed_brain(None);
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let grants = NativeGrants::default();
+    let offer = NodeOffer {
+        node: LOCAL.into(),
+        generation: 19,
+        facts: None,
+        backends: vec![json!({
+            "id": "codex",
+            "available": true,
+            "capabilities": ["call_mentis_tools"],
+            "contract": {"execution_modes": {
+                "default": "sandboxed",
+                "modes": {"sandboxed": {"state": "supported", "mechanism": "workspace-write"}}
+            }}
+        })],
+        capacity: json!({"codex": {"state": "available"}}),
+        backends_error: None,
+        capacity_error: None,
+    };
+    let prepared = handoff::compose(
+        &writer,
+        text(&seeded, "request"),
+        handoff::Environment {
+            root: &root,
+            workspace: &root,
+            offers: &[offer],
+            grants: &grants,
+            bridge: "mentis-mcp",
+            via: "http://127.0.0.1:8760",
+            project: None,
+            meta: Map::new(),
+            open_timeout: Duration::from_secs(20),
+            cleanup_timeout: Duration::from_secs(2),
+        },
+    )
+    .unwrap();
+    assert_eq!(prepared.authored.work, "Use this exact managed request.");
+    let lifecycle = prepared
+        .dispatch
+        .lifecycle(
+            writer.clone(),
+            Arc::new(Runs::new()),
+            &root,
+            Duration::from_secs(30),
+            production::PromptRequest {
+                prompt: prepared.authored.work,
+                turn_timeout: None,
+                admission: production::PromptAdmission::Managed {
+                    prepared_payloads: py(&json!({
+                        "full": "f".repeat(64),
+                        "continuation": null
+                    })),
+                    reservation_id: None,
+                },
+                on_update: Box::new(|_| {}),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        lifecycle.start.record.caused_by,
+        Some(text(&seeded, "request"))
+    );
+    assert_eq!(lifecycle.start.record.runtime.as_deref(), Some("codex"));
+    assert_eq!(
+        lifecycle
+            .start
+            .record
+            .detail
+            .as_ref()
+            .and_then(|detail| detail.get("dispatch_admission")),
+        Some(
+            &admission::read(&writer, &root, text(&seeded, "request"))
+                .unwrap()
+                .projection
+        )
+    );
+    drop(lifecycle);
     drop(writer);
     task.join();
     std::fs::remove_dir_all(root).unwrap();
