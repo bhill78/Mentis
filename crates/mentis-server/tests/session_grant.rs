@@ -190,7 +190,7 @@ fn rows(root: &Path) -> BTreeMap<String, Vec<String>> {
         .arg(
             "import sqlite3, sys, json\nc = sqlite3.connect(sys.argv[1])\nout = {}\n\
              for (t,) in c.execute(\"SELECT name FROM sqlite_master WHERE type='table'\"):\n\
-             \x20   out[t] = sorted(json.dumps(list(r)) for r in c.execute(f'SELECT * FROM \"{t}\"'))\n\
+             \x20   out[t] = sorted(json.dumps(list(r), default=lambda x: {'__bytes__': x.hex()}) for r in c.execute(f'SELECT * FROM \"{t}\"'))\n\
              print(json.dumps(out))",
         )
         .arg(root.join("corpus.db"))

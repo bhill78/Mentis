@@ -1,0 +1,855 @@
+//! The private Python-to-native hand-off during the M4 launch transition.
+
+use std::time::Duration;
+
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+use tokio::net::TcpStream;
+
+use super::answers::{self, Written};
+use super::door::read_body;
+use super::head::Head;
+use super::{Shared, say};
+use crate::mars::Cancellation;
+use crate::mars::handoff;
+use crate::mars::production::{self, PromptAdmission, PromptRequest};
+
+pub const PATH: &str = "/private/dispatch";
+pub const DRAIN_PATH: &str = "/api/server/drain";
+const BODY_MOST: u64 = 16 * 1024;
+const OPEN_TIMEOUT: Duration = Duration::from_secs(20);
+const CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
+const PERMISSION_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
+
+#[derive(Clone)]
+struct ReleaseLaunch {
+    mars: std::sync::Arc<crate::mars::Mars>,
+    control: crate::mars::control::Control,
+    drain: crate::mars::drain::Drain,
+    grants: super::native_grants::NativeGrants,
+    selection: crate::mars::selection::History,
+    root: std::path::PathBuf,
+    workspace: std::path::PathBuf,
+    bridge: String,
+    via: String,
+    process: String,
+}
+
+impl ReleaseLaunch {
+    fn from_shared(shared: &Shared) -> Self {
+        Self {
+            mars: shared.mars.clone(),
+            control: shared.native_control.clone(),
+            drain: shared.native_drain.clone(),
+            grants: shared.native_grants.clone(),
+            selection: shared.native_selection.clone(),
+            root: shared.mirror.brain().to_path_buf(),
+            workspace: shared.workspace.clone(),
+            bridge: shared.native_bridge.clone(),
+            via: shared.native_via.clone(),
+            process: shared.native_process.clone(),
+        }
+    }
+}
+
+pub(super) fn control_path(path: &str) -> bool {
+    path == DRAIN_PATH
+        || (path.starts_with("/api/work/") && path.ends_with("/stop"))
+        || (path.starts_with("/api/runs/") && path.ends_with("/stop"))
+}
+
+pub(super) async fn answer_control(
+    client: &mut TcpStream,
+    head: &Head,
+    path: &str,
+    buffer: &mut Vec<u8>,
+    still_unread: &mut bool,
+    shared: &Shared,
+) -> Written {
+    let length = head.content_length_if_framed();
+    if length > BODY_MOST {
+        return refuse(400, "a native stop body is one small JSON object");
+    }
+    let length = length as usize;
+    if head.get(crate::front::checks::GRANT_HEADER).is_some() {
+        return refuse(403, "a worker grant cannot stop owner work");
+    }
+    if head.get(crate::front::checks::CLIENT_HEADER) != Some("1") {
+        return refuse(403, "missing X-Mentis-Client");
+    }
+    if length > 0 {
+        let content_type = head
+            .get("Content-Type")
+            .unwrap_or("")
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim();
+        if !content_type.eq_ignore_ascii_case("application/json") {
+            return refuse(415, "a JSON route takes Content-Type: application/json");
+        }
+    }
+    if length > 0 && !read_body(client, buffer, length).await {
+        return refuse(400, "the native stop request ended before its body");
+    }
+    let body: Vec<u8> = buffer.drain(..length).collect();
+    *still_unread = false;
+    let body = if body.is_empty() {
+        Value::Object(Map::new())
+    } else {
+        match serde_json::from_slice::<Value>(&body) {
+            Ok(Value::Object(fields)) => Value::Object(fields),
+            _ => return refuse(400, "a native stop body is a JSON object"),
+        }
+    };
+    let Some(writer) = shared.writer() else {
+        return refuse(503, "the native stop owner could not open the Brain writer");
+    };
+    if path == DRAIN_PATH {
+        return answer_drain(&body, writer, shared).await;
+    }
+    if let Some(named) = head.get("X-Mentis-Brain") {
+        match brain_key(&writer, shared.mirror.brain()) {
+            Ok(expected) if named == expected => {}
+            Ok(_) => {
+                return refuse(
+                    409,
+                    "Nothing was recorded: this page was opened on another Brain than the one this server serves now. Reload the page to see this Brain's own requests; what you typed is still on the page.",
+                );
+            }
+            Err(_) => {
+                return refuse(
+                    409,
+                    "Nothing was recorded: the server could not confirm which Brain it serves. Try again in a moment.",
+                );
+            }
+        }
+    }
+    let Some(raw) = path.strip_suffix("/stop") else {
+        return refuse(404, "no native stop route");
+    };
+    let (kind, raw) = if let Some(raw) = raw.strip_prefix("/api/work/") {
+        ("work", raw)
+    } else if let Some(raw) = raw.strip_prefix("/api/runs/") {
+        ("run", raw)
+    } else {
+        return refuse(404, "no native stop route");
+    };
+    let Some(id) = percent_decode(raw) else {
+        return refuse(400, "the native stop path has invalid percent encoding");
+    };
+    if id.is_empty() || id.contains('/') {
+        return refuse(400, "the native stop path needs one record id");
+    }
+    let because = body
+        .get(if kind == "work" { "because" } else { "why" })
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let control = shared.native_control.clone();
+    let root = shared.mirror.brain().to_path_buf();
+    let result = tokio::task::spawn_blocking(move || {
+        if kind == "work" {
+            crate::mars::stop::NativeOwnerStop {
+                writer,
+                control,
+                root,
+                request: id,
+                at: epoch(),
+                because,
+                new_id: Box::new(fresh),
+            }
+            .commit()
+            .map(|stopped| {
+                json!({
+                    "ok": true,
+                    "request": stopped.request,
+                    "parked": stopped.parked,
+                    "requests_held": stopped.requests_held,
+                    "runs": stopped.runs.iter().map(|run| json!({
+                        "run": run.run, "request": run.request, "asked": run.asked
+                    })).collect::<Vec<_>>(),
+                    "evidence_error": stopped.evidence_error,
+                    "note": "stopped: nothing under this request starts, resumes or is delegated until the owner records a new request continuing it."
+                })
+            })
+        } else {
+            crate::mars::stop::NativeRunStop {
+                writer,
+                control,
+                root,
+                run: id,
+                at: epoch(),
+                because,
+                id: fresh("opr"),
+            }
+            .commit()
+            .map(|stopped| {
+                json!({
+                    "run": stopped.run,
+                    "asked": stopped.asked,
+                    "state": if stopped.asked { "stopping" } else { "not-held-here" },
+                    "asked_act": stopped.asked_act,
+                    "evidence_error": stopped.evidence_error,
+                    "note": "the session is asked to stop; the work it was doing is not marked done"
+                })
+            })
+        }
+    })
+    .await;
+    match result {
+        Ok(Ok(value)) => answers::send_json(200, &value.to_string(), false, true),
+        Ok(Err(error)) => refuse(400, &error),
+        Err(error) => {
+            say(&format!("native stop task panicked: {error}"));
+            refuse(500, "the native stop task failed")
+        }
+    }
+}
+
+async fn answer_drain(
+    body: &Value,
+    writer: mentis_record::write::Writer,
+    shared: &Shared,
+) -> Written {
+    let Some(fields) = body.as_object() else {
+        return refuse(400, "a native drain body is a JSON object");
+    };
+    let Some(on) = fields.get("on").and_then(Value::as_bool) else {
+        return refuse(
+            400,
+            "say {\"on\": true, \"reason\": \"...\"} to drain, or {\"on\": false} to take work again",
+        );
+    };
+    let reason = fields.get("reason").and_then(Value::as_str).unwrap_or("");
+    if on && reason.trim().is_empty() {
+        return refuse(400, "say why the server is draining (`reason`)");
+    }
+    let seconds = match fields.get("seconds") {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(number)) => match number.as_f64() {
+            Some(seconds) if seconds.is_finite() && seconds > 0.0 => {
+                Some(Duration::from_secs_f64(seconds))
+            }
+            _ => {
+                return refuse(
+                    400,
+                    "`seconds` is a positive number, at most 120 (600 with `stopping`)",
+                );
+            }
+        },
+        _ => {
+            return refuse(
+                400,
+                "`seconds` is a positive number, at most 120 (600 with `stopping`)",
+            );
+        }
+    };
+    let stopping = match fields.get("stopping") {
+        None => false,
+        Some(Value::Bool(value)) => *value,
+        _ => {
+            return refuse(
+                400,
+                "`stopping` is true or false, and only with `\"on\": true`",
+            );
+        }
+    };
+    if stopping && !on {
+        return refuse(
+            400,
+            "`stopping` is true or false, and only with `\"on\": true`",
+        );
+    }
+    let named = match fields.get("drain") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
+        _ => return refuse(400, "`drain` is the id a drain's own answer gave"),
+    };
+    let force = match fields.get("force") {
+        None => false,
+        Some(Value::Bool(value)) => *value,
+        _ => {
+            return refuse(
+                400,
+                "`force` is true or false, and only with `\"on\": false`",
+            );
+        }
+    };
+    if force && on {
+        return refuse(
+            400,
+            "`force` is true or false, and only with `\"on\": false`",
+        );
+    }
+    let reply = shared.native_drain.request(crate::mars::drain::Request {
+        on,
+        by: "the owner".into(),
+        reason: reason.trim().into(),
+        seconds,
+        stopping,
+        drain: named,
+        force,
+    });
+    let mut released = None;
+    if reply.expired.is_some() || reply.cleared.is_some() {
+        match release_held(
+            shared,
+            writer,
+            if reply.cleared.is_some() {
+                "was cleared"
+            } else {
+                "passed its bound"
+            },
+        )
+        .await
+        {
+            Ok(result) => {
+                released = Some(json!({
+                    "started": result.released.len(),
+                    "not_started": result.not_released.len(),
+                }));
+                for error in result.errors {
+                    say(&format!("native held-dispatch release: {error}"));
+                }
+            }
+            Err(error) => say(&format!("native held-dispatch release failed: {error}")),
+        }
+    }
+    let mut answer = Map::new();
+    answer.insert("ok".into(), Value::Bool(reply.ok));
+    answer.insert(
+        "draining".into(),
+        reply
+            .state
+            .draining
+            .as_ref()
+            .map(public_drain)
+            .unwrap_or(Value::Null),
+    );
+    answer.insert("held".into(), json!(reply.state.admitted));
+    answer.insert("at".into(), json!(epoch()));
+    answer.insert("bound_s".into(), json!(crate::mars::drain::BOUND.as_secs()));
+    answer.insert(
+        "stopping_bound_s".into(),
+        json!(crate::mars::drain::STOPPING_BOUND.as_secs()),
+    );
+    if let Some(drain) = reply.drain {
+        answer.insert("drain".into(), Value::String(drain));
+    }
+    if let Some(refused) = reply.refused {
+        answer.insert("refused".into(), Value::String(refused));
+    }
+    if !on {
+        answer.insert("cleared".into(), Value::Bool(reply.cleared.is_some()));
+        answer.insert(
+            "was".into(),
+            reply
+                .cleared
+                .as_ref()
+                .map(public_drain)
+                .unwrap_or(Value::Null),
+        );
+        answer.insert(
+            "released".into(),
+            released.unwrap_or_else(|| json!({"started": 0, "not_started": 0})),
+        );
+    }
+    answers::send_json(200, &Value::Object(answer).to_string(), false, true)
+}
+
+pub(super) fn public_drain(drain: &crate::mars::drain::DrainSnapshot) -> Value {
+    json!({
+        "since": drain.since,
+        "by": drain.by,
+        "reason": drain.reason,
+        "phase": match drain.phase {
+            crate::mars::drain::Phase::Draining => "draining",
+            crate::mars::drain::Phase::Stopping => "stopping",
+        },
+        "expires_at": drain.expires_at,
+        "lasts_s": drain.lasts.as_secs_f64(),
+        "extended": drain.extended,
+        "refused": drain.held_starts,
+        "refused_starts": [],
+        "holds": true,
+        "children_admitted": drain.children_admitted,
+    })
+}
+
+pub(super) async fn release_held(
+    shared: &Shared,
+    writer: mentis_record::write::Writer,
+    why: &'static str,
+) -> Result<crate::mars::holds::ReleasePass, String> {
+    release_held_with(writer, ReleaseLaunch::from_shared(shared), why).await
+}
+
+async fn release_held_with(
+    writer: mentis_record::write::Writer,
+    launch: ReleaseLaunch,
+    why: &'static str,
+) -> Result<crate::mars::holds::ReleasePass, String> {
+    let root = launch.root.clone();
+    let process = launch.process.clone();
+    let release_writer = writer.clone();
+    let pass = fresh("opr");
+    let (result, claims) = tokio::task::spawn_blocking(move || {
+        let mut claims = Vec::new();
+        let mut new_id = |prefix: &str| fresh(prefix);
+        let result = crate::mars::holds::run_pass(
+            &release_writer,
+            &root,
+            epoch(),
+            &pass,
+            &process,
+            why,
+            &mut new_id,
+            &mut |claim| {
+                claims.push(claim);
+                Ok(())
+            },
+        )?;
+        Ok::<_, String>((result, claims))
+    })
+    .await
+    .map_err(|error| format!("held-dispatch release task failed: {error}"))??;
+    for claimed in claims {
+        let resumed_from = claimed
+            .dispatch
+            .get("resumed_from")
+            .and_then(mentis_record::pyjson::Py::as_str)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
+        spawn(
+            writer.clone(),
+            claimed.expectation,
+            launch.clone(),
+            Vec::new(),
+            resumed_from,
+            format!("release {}", claimed.appended.id),
+        );
+    }
+    Ok(result)
+}
+
+pub(super) async fn answer(
+    client: &mut TcpStream,
+    head: &Head,
+    buffer: &mut Vec<u8>,
+    still_unread: &mut bool,
+    shared: &Shared,
+) -> Written {
+    let length = head.content_length_if_framed();
+    if length == 0 || length > BODY_MOST || head.has_value("Transfer-Encoding") {
+        return refuse(400, "a native dispatch hand-off is one small JSON body");
+    }
+    let length = length as usize;
+    if !read_body(client, buffer, length).await {
+        return refuse(400, "the native dispatch hand-off ended before its body");
+    }
+    let body: Vec<u8> = buffer.drain(..length).collect();
+    *still_unread = false;
+    let request = serde_json::from_slice::<Value>(&body).ok();
+    let expectation = request
+        .as_ref()
+        .and_then(|value| value.get("expectation"))
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    let Some(expectation) = expectation else {
+        return refuse(
+            400,
+            "a native dispatch hand-off names its durable expectation",
+        );
+    };
+    let resumed_from = match request.as_ref().and_then(|value| value.get("resumed_from")) {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
+        _ => return refuse(400, "resumed_from is absent or a durable act id"),
+    };
+    let Some(writer) = shared.writer() else {
+        return refuse(503, "the native dispatcher could not open the Brain writer");
+    };
+
+    let logged = expectation.clone();
+    spawn(
+        writer,
+        expectation,
+        ReleaseLaunch::from_shared(shared),
+        Vec::new(),
+        resumed_from,
+        logged,
+    );
+    answers::send_json(202, &json!({"accepted": true}).to_string(), false, true)
+}
+
+/// Native boot owns the one bounded recovery pass before it begins serving requests.
+pub(super) fn recover_startup(shared: &std::sync::Arc<Shared>) {
+    let Some(writer) = shared.writer() else {
+        say("native startup recovery could not open the Brain writer");
+        return;
+    };
+    let now = epoch();
+    match crate::mars::permissions::retire_unconsumable(&writer, now) {
+        Ok(retired) if !retired.is_empty() => say(&format!(
+            "native startup retired {} abandoned permission question(s)",
+            retired.len()
+        )),
+        Ok(_) => {}
+        Err(error) => say(&format!(
+            "native startup permission recovery failed: {error}"
+        )),
+    }
+
+    let release_pass = fresh("opr");
+    let root = shared.mirror.brain().to_path_buf();
+    let process = shared.native_process.clone();
+    let shared_for_release = shared.clone();
+    let release_writer = writer.clone();
+    let mut release_id = |prefix: &str| fresh(prefix);
+    let mut release = move |claimed: crate::mars::holds::Claimed| {
+        let resumed_from = claimed
+            .dispatch
+            .get("resumed_from")
+            .and_then(mentis_record::pyjson::Py::as_str)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
+        spawn_from_shared(
+            &shared_for_release,
+            release_writer.clone(),
+            claimed.expectation,
+            Vec::new(),
+            resumed_from,
+            format!("release {}", claimed.appended.id),
+        );
+        Ok(())
+    };
+    match crate::mars::holds::run_pass(
+        &writer,
+        &root,
+        now,
+        &release_pass,
+        &process,
+        "server started",
+        &mut release_id,
+        &mut release,
+    ) {
+        Ok(result)
+            if !result.released.is_empty()
+                || !result.not_released.is_empty()
+                || !result.errors.is_empty() =>
+        {
+            say(&format!(
+                "native startup held-dispatch release: {} started, {} closed, {} error(s)",
+                result.released.len(),
+                result.not_released.len(),
+                result.errors.len()
+            ));
+            for error in result.errors {
+                say(&format!("native startup held-dispatch release: {error}"));
+            }
+        }
+        Ok(_) => {}
+        Err(error) => say(&format!(
+            "native startup held-dispatch release failed: {error}"
+        )),
+    }
+
+    let pass = fresh("opr");
+    if pass.is_empty() {
+        say("native startup delegation recovery could not make a pass identity");
+        return;
+    }
+    let mut new_id = |prefix: &str| fresh(prefix);
+    let shared_for_start = shared.clone();
+    let recovery_writer = writer.clone();
+    let mut start = move |prepared: crate::mars::recovery::PreparedRecovery| {
+        let expectation = prepared.start.expectation.clone();
+        let child_of = prepared.claim.dispatch.parent.clone().into_iter().collect();
+        spawn_from_shared(
+            &shared_for_start,
+            recovery_writer.clone(),
+            expectation,
+            child_of,
+            None,
+            format!("recovery {}", prepared.claim.appended.id),
+        );
+        Ok(())
+    };
+    match crate::mars::recovery::run_pass(&writer, &root, now, &pass, &mut new_id, &mut start) {
+        Ok(result) => {
+            if !result.recovered.is_empty()
+                || !result.not_recovered.is_empty()
+                || !result.errors.is_empty()
+            {
+                say(&format!(
+                    "native startup delegation recovery: {} started, {} closed, {} error(s)",
+                    result.recovered.len(),
+                    result.not_recovered.len(),
+                    result.errors.len()
+                ));
+            }
+            for error in result.errors {
+                say(&format!("native startup delegation recovery: {error}"));
+            }
+        }
+        Err(error) => say(&format!(
+            "native startup delegation recovery failed: {error}"
+        )),
+    }
+    match crate::mars::completion::reconcile_pending(&writer) {
+        Ok(result) if !result.met.is_empty() || !result.updated.is_empty() => say(&format!(
+            "native startup completion reconciliation: {} met, {} updated",
+            result.met.len(),
+            result.updated.len()
+        )),
+        Ok(_) => {}
+        Err(error) => say(&error),
+    }
+    let completion_writer = writer.clone();
+    std::thread::spawn(move || {
+        let mut position = completion_writer.commit_position();
+        loop {
+            let _ = completion_writer
+                .wait_for_commit_after(position, std::time::Duration::from_secs(30));
+            match crate::mars::completion::reconcile_pending(&completion_writer) {
+                Ok(result) if !result.met.is_empty() || !result.updated.is_empty() => {
+                    say(&format!(
+                        "native completion reconciliation: {} met, {} updated",
+                        result.met.len(),
+                        result.updated.len()
+                    ))
+                }
+                Ok(_) => {}
+                Err(error) => say(&error),
+            }
+            position = completion_writer.commit_position();
+        }
+    });
+}
+
+fn spawn_from_shared(
+    shared: &std::sync::Arc<Shared>,
+    writer: mentis_record::write::Writer,
+    expectation: String,
+    child_of: Vec<String>,
+    resumed_from: Option<String>,
+    logged: String,
+) {
+    spawn(
+        writer,
+        expectation,
+        ReleaseLaunch::from_shared(shared),
+        child_of,
+        resumed_from,
+        logged,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn(
+    writer: mentis_record::write::Writer,
+    expectation: String,
+    launch: ReleaseLaunch,
+    child_of: Vec<String>,
+    resumed_from: Option<String>,
+    logged: String,
+) {
+    tokio::spawn(async move {
+        let result = perform(writer, expectation, launch, child_of, resumed_from).await;
+        if let Err(error) = result {
+            say(&format!("native dispatch {logged} refused: {error}"));
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn perform(
+    writer: mentis_record::write::Writer,
+    expectation: String,
+    launch: ReleaseLaunch,
+    child_of: Vec<String>,
+    resumed_from: Option<String>,
+) -> Result<(), String> {
+    if launch.drain.read().1.is_some() {
+        release_held_with(writer.clone(), launch.clone(), "passed its bound").await?;
+    }
+    let ReleaseLaunch {
+        mars,
+        control,
+        drain,
+        grants,
+        selection,
+        root,
+        workspace,
+        bridge,
+        via,
+        process,
+    } = launch;
+    let resumed = resumed_from.is_some();
+    let offers = mars.offers().await;
+    let prepared = handoff::compose(
+        &writer,
+        expectation,
+        handoff::Environment {
+            root: &root,
+            workspace: &workspace,
+            offers: &offers,
+            history: Some(&selection),
+            grants: &grants,
+            bridge: &bridge,
+            via: &via,
+            project: None,
+            meta: Map::new(),
+            open_timeout: OPEN_TIMEOUT,
+            cleanup_timeout: CLEANUP_TIMEOUT,
+            resumed_from: resumed_from.as_deref(),
+        },
+    )?;
+    let handoff::Prepared {
+        authored,
+        prompt,
+        dispatch,
+    } = prepared;
+    let admission = if authored.managed.is_some() {
+        PromptAdmission::Managed {
+            reservation_id: None,
+        }
+    } else {
+        PromptAdmission::Ordinary
+    };
+    let lifecycle = dispatch.lifecycle(
+        writer.clone(),
+        mars.runs().clone(),
+        &root,
+        PERMISSION_WAIT,
+        PromptRequest {
+            prompt: prompt.full,
+            continuation: prompt.continuation,
+            turn_timeout: None,
+            admission,
+            on_update: Box::new(|_| {}),
+        },
+    )?;
+    let outcome = lifecycle
+        .dispatch(
+            &mars,
+            &control,
+            &drain,
+            &child_of,
+            resumed,
+            Cancellation::default(),
+        )
+        .await?;
+    let expired = match outcome {
+        production::DispatchOutcome::Performed { outcome, expired } => {
+            if let Some(error) = outcome.record_error {
+                return Err(format!(
+                    "the run ended but its evidence did not commit: {error}"
+                ));
+            }
+            expired
+        }
+        production::DispatchOutcome::Held { expired, .. } => expired,
+    };
+    if expired.is_some() {
+        release_held_with(
+            writer,
+            ReleaseLaunch {
+                mars,
+                control,
+                drain,
+                grants,
+                selection,
+                root,
+                workspace,
+                bridge,
+                via,
+                process,
+            },
+            "passed its bound",
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+fn fresh(prefix: &str) -> String {
+    crate::session_grant::uuid4()
+        .map(|uuid| format!("{prefix}-{}", uuid.replace('-', "")))
+        .unwrap_or_default()
+}
+
+fn epoch() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |duration| duration.as_secs_f64())
+}
+
+fn percent_decode(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'%' {
+            let hi = hex(*bytes.get(at + 1)?)?;
+            let lo = hex(*bytes.get(at + 2)?)?;
+            out.push((hi << 4) | lo);
+            at += 3;
+        } else {
+            out.push(bytes[at]);
+            at += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn hex(value: u8) -> Option<u8> {
+    match value {
+        b'0'..=b'9' => Some(value - b'0'),
+        b'a'..=b'f' => Some(value - b'a' + 10),
+        b'A'..=b'F' => Some(value - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn brain_key(
+    writer: &mentis_record::write::Writer,
+    root: &std::path::Path,
+) -> Result<String, String> {
+    let last = writer
+        .run(|tx| {
+            let mut last = String::new();
+            tx.query(
+                "SELECT id FROM operational WHERE act = 'brain-restored' ORDER BY seq DESC LIMIT 1",
+                &[],
+                &mut |row| {
+                    last = row.value(0)?.text().unwrap_or("").to_owned();
+                    Ok(mentis_record::Flow::Stop)
+                },
+            )?;
+            Ok(last)
+        })
+        .map_err(|error| error.to_string())?;
+    let canonical = std::fs::canonicalize(root).map_err(|error| error.to_string())?;
+    let mut where_ = canonical.to_string_lossy().into_owned();
+    if cfg!(windows) {
+        if let Some(unc) = where_.strip_prefix(r"\\?\UNC\") {
+            where_ = format!(r"\\{unc}");
+        } else if let Some(plain) = where_.strip_prefix(r"\\?\") {
+            where_ = plain.to_owned();
+        }
+        where_ = where_.replace('/', "\\").to_lowercase();
+    }
+    let raw = format!("{}\0{where_}\0{last}", writer.corpus_id());
+    let digest: String = Sha256::digest(raw.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Ok(format!("{}@{}", writer.corpus_id(), &digest[..16]))
+}
+
+fn refuse(status: u16, error: &str) -> Written {
+    answers::send_json(status, &json!({"error": error}).to_string(), false, true)
+}

@@ -9,14 +9,28 @@
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use mentis_ops::overlay::ActiveExecution;
+use mentis_record::pyjson::Py;
+use mentis_record::write::{ActRecord, Writer, WriterConfig};
 use mentis_record::{ReadClass, ReadScope, RecordError, RecordReader};
 use mentis_server::front::{self, Config, Running, Shared};
+use mentis_server::mars::control::Control;
+use mentis_server::mars::coordinator;
+use mentis_server::mars::drain::{Admission, Drain};
+use mentis_server::mars::durable::DurableStart;
+use mentis_server::mars::evidence::{Boundary, EndIdentity};
 use mentis_server::mars::links::{self, Links};
 use mentis_server::mars::node::{self, NodeConfig, Stopped};
-use mentis_server::mars::{LOCAL, Mars};
+use mentis_server::mars::policy::NativeStartPolicy;
+use mentis_server::mars::{
+    Cancellation, DeliveryState, LOCAL, Mars, NativeErrorKind, NativeOpen, NativeOutcome,
+    PermissionDecision, Placement, PromptSpec, RunSpec,
+};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
@@ -109,6 +123,7 @@ async fn up(name: &str, links: bool) -> Up {
     .unwrap();
     let config = Config {
         brain: dir.join("brain"),
+        workspace: dir.clone(),
         host: "127.0.0.1".into(),
         port: 0,
         upstream: "127.0.0.1:9".parse().unwrap(),
@@ -379,6 +394,494 @@ async fn a_run_on_a_paired_node_is_relayed_and_its_cancel_reaches_the_node() {
     eventually("the link ends with the node", || mars.linked().is_empty()).await;
 }
 
+fn native_spec(placement: Placement, instance: &str) -> RunSpec {
+    RunSpec {
+        instance: instance.into(),
+        placement,
+        cwd: "/srv/work".into(),
+        mcp_servers: Vec::new(),
+        meta: serde_json::Map::new(),
+        open_timeout: Duration::from_secs(20),
+        cleanup_timeout: Duration::from_secs(2),
+    }
+}
+
+fn disposable_brain(root: &Path) {
+    let made = Command::new(python())
+        .current_dir(repo_root())
+        .env("PYTHONPATH", repo_root())
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .arg("-c")
+        .arg("import sys\nfrom mentis.api import create_corpus\ncreate_corpus(sys.argv[1]).close()")
+        .arg(root)
+        .output()
+        .unwrap();
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+}
+
+fn detail(names: &[&str]) -> Vec<(String, Py)> {
+    names
+        .iter()
+        .map(|name| ((*name).into(), Py::None))
+        .collect()
+}
+
+fn coordinated_start(node: &str) -> ActRecord {
+    let mut fields = detail(&[
+        "instance",
+        "authority",
+        "reused",
+        "continuity",
+        "requested_runtime",
+        "requested_model",
+        "selected_model",
+        "requested_effort",
+        "selected_effort",
+        "effective_model",
+        "provider",
+        "runtime_chosen_by_caller",
+        "runtime_source",
+        "runtime_binding",
+        "model_chosen_by_caller",
+        "selected_runtime",
+        "selection_inputs",
+        "selection_because",
+    ]);
+    for (key, value) in &mut fields {
+        match key.as_str() {
+            "instance" => *value = Py::str("coordinated-instance"),
+            "authority" => {
+                *value = Py::Dict(vec![
+                    ("scope".into(), Py::str("worker")),
+                    ("organising".into(), Py::List(Vec::new())),
+                ])
+            }
+            "selected_runtime" => *value = Py::str("mentis-test"),
+            _ => {}
+        }
+    }
+    fields.push(("node".into(), Py::str(node)));
+    ActRecord {
+        id: "opr-coordinated-start".into(),
+        at: 1_796_000_200.0,
+        actor: "ent-participant".into(),
+        act: "execution-started".into(),
+        conversation: Some("ent-conversation".into()),
+        turn: Some("ent-request-turn".into()),
+        execution: Some("coordinated-instance".into()),
+        runtime: Some("mentis-test".into()),
+        caused_by: Some("opr-work".into()),
+        detail: Some(Py::Dict(fields)),
+        ..ActRecord::default()
+    }
+}
+
+fn coordinated_end(identity: &EndIdentity, outcome: &NativeOutcome) -> ActRecord {
+    identity
+        .returned(
+            Boundary {
+                id: "opr-coordinated-end".into(),
+                at: 1_796_000_201.0,
+            },
+            "ent-reply-turn",
+            "dispatch-completion",
+            outcome,
+            None,
+        )
+        .unwrap()
+}
+
+fn prompt_spec(prompt: &str, timeout: Option<Duration>) -> PromptSpec {
+    PromptSpec {
+        prompt: prompt.into(),
+        reservation: Some(json!({"test": "reservation"})),
+        turn_timeout: timeout,
+        permission: Box::new(|_| PermissionDecision {
+            result: json!({"outcome": {"outcome": "cancelled"}}),
+            reason: "the execution-node test refuses permissions".into(),
+        }),
+        on_update: Box::new(|_| {}),
+        gate: Some(Box::new(|| Ok(()))),
+        on_delivery: Box::new(|_| {}),
+    }
+}
+
+async fn native_turn(
+    mars: &Mars,
+    spec: RunSpec,
+    prompt: &str,
+    timeout: Option<Duration>,
+    cancel: Cancellation,
+) -> NativeOutcome {
+    let NativeOpen::Ready(session) = mars.open(spec, cancel).await else {
+        panic!("native session did not open")
+    };
+    session.prompt(prompt_spec(prompt, timeout)).finish().await
+}
+
+/// M4's first transport slice has no relay client: Rust selects the remote node/runtime and owns
+/// the ACP turn itself. Choosing remote must not start the front's local MARS.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_native_turn_runs_on_the_chosen_remote_without_starting_local_mars() {
+    let front = up("native-run", true).await;
+    let (id, token) = paired(&front).await;
+    let (stop, side) = node_side(&front, &token, Duration::from_millis(50));
+    let mars = front.mars().clone();
+    eventually("the node links", || mars.linked() == [id.clone()]).await;
+
+    let placement = mars.place(&id, "mentis-test").await.unwrap();
+    let result = native_turn(
+        &mars,
+        native_spec(placement, "native-instance"),
+        "run",
+        Some(Duration::from_secs(20)),
+        Cancellation::default(),
+    )
+    .await;
+    assert_eq!(result.placement.node, id);
+    assert_eq!(result.placement.runtime, "mentis-test");
+    assert!(result.opened.as_ref().unwrap()["result"]["sessionId"].is_string());
+    assert_eq!(
+        result.answer.as_ref().unwrap()["result"]["stopReason"],
+        "end_turn"
+    );
+    assert_eq!(result.delivery.state, DeliveryState::Supplied);
+    assert!(result.updates.iter().any(|update| {
+        update.message["params"]["update"]["content"]["text"] == "hello from fake"
+    }));
+    assert_eq!(
+        mars.starts(),
+        0,
+        "remote execution did not start local MARS"
+    );
+    assert!(mars.runs().sessions_on(LOCAL).is_empty());
+    eventually("the native session closes", || {
+        mars.runs()
+            .sessions_on(&id)
+            .iter()
+            .all(|session| !session.open)
+    })
+    .await;
+
+    stop.send_replace(true);
+    assert_eq!(side.await.unwrap(), Stopped::Asked);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_coordinator_owns_remote_transport_start_end_and_live_order() {
+    let front = up("native-coordinated", true).await;
+    let (id, token) = paired(&front).await;
+    let (stop, side) = node_side(&front, &token, Duration::from_millis(50));
+    let mars = front.mars().clone();
+    eventually("the node links", || mars.linked() == [id.clone()]).await;
+
+    let root = front.dir.join("coordinated-brain");
+    disposable_brain(&root);
+    let (writer, writer_task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    writer
+        .append_act(ActRecord {
+            id: "opr-work".into(),
+            at: 1_796_000_190.0,
+            actor: "ent-owner".into(),
+            act: "expectation-recorded".into(),
+            conversation: Some("ent-conversation".into()),
+            turn: Some("ent-request-turn".into()),
+            detail: Some(Py::Dict(vec![("expects".into(), Py::str("result"))])),
+            ..ActRecord::default()
+        })
+        .unwrap();
+
+    let placement = mars.place(&id, "mentis-test").await.unwrap();
+    let cancellation = Cancellation::default();
+    let NativeOpen::Ready(session) = mars
+        .open(
+            native_spec(placement.clone(), "coordinated-instance"),
+            cancellation.clone(),
+        )
+        .await
+    else {
+        panic!("native session did not open")
+    };
+    let start_record = coordinated_start(&id);
+    let end_identity = EndIdentity::from_start(&start_record).unwrap();
+    let policy = NativeStartPolicy::from_start(&root, &start_record).unwrap();
+    let control = Control::default();
+    let controlled = control
+        .register("opr-coordinated-start", "opr-work", cancellation)
+        .unwrap();
+    let drain = Drain::default();
+    let admission = match drain.admit(Some("opr-work".into()), &[], false) {
+        Admission::Accepted(admission) => admission,
+        Admission::Held { .. } => unreachable!("a new drain admits work"),
+    };
+    let coordinated = coordinator::perform(
+        controlled,
+        admission,
+        session,
+        DurableStart {
+            writer: writer.clone(),
+            runs: mars.runs().clone(),
+            record: start_record,
+            active: ActiveExecution {
+                reference: "coordinated-instance".into(),
+                participant: "ent-participant".into(),
+                conversation: Some("ent-conversation".into()),
+                runtime: Some("mentis-test".into()),
+                persona: None,
+                for_expectation: Some("opr-work".into()),
+            },
+            placement,
+            check: policy.check(),
+            after_start: None,
+            on_refusal: None,
+            grant: None,
+        },
+        PromptSpec {
+            prompt: "run".into(),
+            reservation: Some(json!({"test": "coordinated"})),
+            turn_timeout: Some(Duration::from_secs(20)),
+            permission: Box::new(|_| PermissionDecision {
+                result: json!({"outcome": {"outcome": "cancelled"}}),
+                reason: "the coordinator test refuses permissions".into(),
+            }),
+            on_update: Box::new(|_| {}),
+            gate: None,
+            on_delivery: Box::new(|_| {}),
+        },
+        Box::new(move |outcome| Ok(coordinated_end(&end_identity, outcome))),
+    )
+    .await;
+    assert_eq!(coordinated.outcome.delivery.state, DeliveryState::Supplied);
+    assert!(coordinated.start.is_some(), "{coordinated:#?}");
+    assert!(coordinated.end.is_some(), "{coordinated:#?}");
+    assert!(coordinated.record_error.is_none(), "{coordinated:#?}");
+    assert_eq!(
+        drain.read().0.admitted,
+        0,
+        "the coordinator released drain ownership"
+    );
+    assert!(
+        control.active().is_empty(),
+        "the coordinator released stop control"
+    );
+    let observed = mars.runs().observed();
+    let ended = observed.1.get("opr-coordinated-start").unwrap();
+    assert_eq!(ended.ended_at, Some(1_796_000_201.0));
+    assert!(
+        observed
+            .0
+            .iter()
+            .all(|active| active.reference != "coordinated-instance")
+    );
+    assert_eq!(mars.starts(), 0, "the remote turn never started local MARS");
+
+    drop(writer);
+    writer_task.join();
+    stop.send_replace(true);
+    assert_eq!(side.await.unwrap(), Stopped::Asked);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn native_permissions_and_updates_are_explicit_and_retained() {
+    let front = up("native-callbacks", true).await;
+    let (id, token) = paired(&front).await;
+    let (stop, side) = node_side(&front, &token, Duration::from_millis(50));
+    let mars = front.mars().clone();
+    eventually("the node links", || mars.linked() == [id.clone()]).await;
+    let placement = mars.place(&id, "mentis-test").await.unwrap();
+    let NativeOpen::Ready(session) = mars
+        .open(
+            native_spec(placement, "native-permission-instance"),
+            Cancellation::default(),
+        )
+        .await
+    else {
+        panic!("native session did not open")
+    };
+    let permissions = Arc::new(AtomicUsize::new(0));
+    let updates = Arc::new(AtomicUsize::new(0));
+    let permission_count = permissions.clone();
+    let update_count = updates.clone();
+    let outcome = session
+        .prompt(PromptSpec {
+            prompt: "permission".into(),
+            reservation: Some(json!({"opkey": "permission-test"})),
+            turn_timeout: Some(Duration::from_secs(20)),
+            permission: Box::new(move |_| {
+                permission_count.fetch_add(1, Ordering::SeqCst);
+                PermissionDecision {
+                    result: json!({"outcome": {"outcome": "cancelled"}}),
+                    reason: "test policy denied this permission".into(),
+                }
+            }),
+            on_update: Box::new(move |_| {
+                update_count.fetch_add(1, Ordering::SeqCst);
+            }),
+            gate: Some(Box::new(|| Ok(()))),
+            on_delivery: Box::new(|_| panic!("audit observer unavailable")),
+        })
+        .finish()
+        .await;
+    assert_eq!(permissions.load(Ordering::SeqCst), 1);
+    assert!(updates.load(Ordering::SeqCst) >= 2);
+    assert!(outcome.updates.iter().any(|update| {
+        update.message["method"] == "_mentis/native_permission"
+            && update.message["params"]["reason"] == "test policy denied this permission"
+    }));
+    assert_eq!(
+        outcome.delivery.reservation.unwrap()["opkey"],
+        "permission-test"
+    );
+
+    stop.send_replace(true);
+    assert_eq!(side.await.unwrap(), Stopped::Asked);
+}
+
+/// Offers preserve the node dimension before a runtime is chosen. The local catalogue may fail,
+/// but it cannot erase the linked node's same-named runtime or capacity.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn offers_are_aggregated_by_node_and_place_a_runtime_after_its_node() {
+    let front = up("native-offers", true).await;
+    let (id, token) = paired(&front).await;
+    let (stop, side) = node_side(&front, &token, Duration::from_millis(50));
+    let mars = front.mars().clone();
+    eventually("the node links", || mars.linked() == [id.clone()]).await;
+
+    let offers = mars.offers().await;
+    assert_eq!(offers.first().unwrap().node, LOCAL);
+    let remote = offers.iter().find(|offer| offer.node == id).unwrap();
+    assert_eq!(remote.backends[0]["id"], "mentis-test");
+    assert_eq!(remote.capacity["mentis-test"]["node"], id);
+    assert_eq!(remote.place("mentis-test").unwrap().node, id);
+
+    stop.send_replace(true);
+    assert_eq!(side.await.unwrap(), Stopped::Asked);
+}
+
+/// A chosen node going away ends this turn as interrupted. Native dispatch neither retries nor
+/// starts local MARS as a fallback.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_native_turn_interrupted_on_its_node_does_not_fall_back_local() {
+    let front = up("native-cut", true).await;
+    let (id, token) = paired(&front).await;
+    let (_stop, _side) = node_side(&front, &token, Duration::from_millis(100));
+    let mars = front.mars().clone();
+    eventually("the node links", || mars.linked() == [id.clone()]).await;
+
+    let running = tokio::spawn({
+        let mars = mars.clone();
+        let placement = mars.place(&id, "mentis-test").await.unwrap();
+        let spec = native_spec(placement, "native-cut-instance");
+        async move { native_turn(&mars, spec, "slow", None, Cancellation::default()).await }
+    });
+    eventually("the remote session opens", || {
+        mars.runs()
+            .sessions_on(&id)
+            .iter()
+            .any(|session| session.open)
+    })
+    .await;
+    assert!(mars.cut_node(&id));
+    let result = running.await.unwrap();
+    assert_eq!(
+        result.answer.as_ref().unwrap()["error"]["data"]["mars"]["kind"],
+        "interrupted"
+    );
+    assert_eq!(
+        result.answer.as_ref().unwrap()["error"]["data"]["mentis/node"],
+        id
+    );
+    assert_eq!(result.error.unwrap().kind, NativeErrorKind::Interrupted);
+    assert_eq!(mars.starts(), 0, "interruption did not fall back to local");
+}
+
+/// Cancellation is an explicit transport outcome during a prompt; callers do not need to abort a
+/// task and lose the evidence accumulated before cancellation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancellation_handle_returns_evidence_and_closes_its_remote_session() {
+    let front = up("native-cancel", true).await;
+    let (id, token) = paired(&front).await;
+    let (stop, side) = node_side(&front, &token, Duration::from_millis(100));
+    let mars = front.mars().clone();
+    eventually("the node links", || mars.linked() == [id.clone()]).await;
+
+    let cancel = Cancellation::default();
+    let running = tokio::spawn({
+        let mars = mars.clone();
+        let placement = mars.place(&id, "mentis-test").await.unwrap();
+        let spec = native_spec(placement, "native-cancel-instance");
+        let cancel = cancel.clone();
+        async move { native_turn(&mars, spec, "slow", None, cancel).await }
+    });
+    eventually("the remote session opens", || {
+        mars.runs()
+            .sessions_on(&id)
+            .iter()
+            .any(|session| session.open)
+    })
+    .await;
+    cancel.cancel();
+    let outcome = running.await.unwrap();
+    assert_eq!(outcome.error.unwrap().kind, NativeErrorKind::Cancelled);
+    assert_eq!(
+        outcome.delivery.state,
+        DeliveryState::Supplied,
+        "the update acknowledged delivery before cancellation"
+    );
+    eventually("the cancelled native session closes", || {
+        mars.runs()
+            .sessions_on(&id)
+            .iter()
+            .all(|session| !session.open)
+            && mars.runs().running().is_empty()
+    })
+    .await;
+    assert_eq!(mars.starts(), 0);
+
+    stop.send_replace(true);
+    assert_eq!(side.await.unwrap(), Stopped::Asked);
+}
+
+/// A turn deadline is a bounded cancellation and takes the same cleanup path.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_native_turn_deadline_cancels_and_closes_its_remote_session() {
+    let front = up("native-deadline", true).await;
+    let (id, token) = paired(&front).await;
+    let (stop, side) = node_side(&front, &token, Duration::from_millis(100));
+    let mars = front.mars().clone();
+    eventually("the node links", || mars.linked() == [id.clone()]).await;
+
+    let placement = mars.place(&id, "mentis-test").await.unwrap();
+    let outcome = native_turn(
+        &mars,
+        native_spec(placement, "native-deadline-instance"),
+        "slow",
+        Some(Duration::from_secs(1)),
+        Cancellation::default(),
+    )
+    .await;
+    assert_eq!(outcome.error.unwrap().kind, NativeErrorKind::Timeout);
+    assert_eq!(
+        outcome.delivery.state,
+        DeliveryState::Supplied,
+        "the update acknowledged delivery before timeout"
+    );
+    eventually("the timed-out native session closes", || {
+        let sessions = mars.runs().sessions_on(&id);
+        !sessions.is_empty()
+            && sessions.iter().all(|session| !session.open)
+            && mars.runs().running().is_empty()
+    })
+    .await;
+
+    stop.send_replace(true);
+    assert_eq!(side.await.unwrap(), Stopped::Asked);
+}
+
 /// The link drops with a run in it: the run's prompt is answered `interrupted` (as Python reads
 /// one), its holder is told the node went, the front holds the session as interrupted, and the
 /// node redials; when it is back, clients are told it returned with recovery owed.
@@ -389,6 +892,7 @@ async fn a_dropped_link_marks_its_runs_interrupted_and_the_node_redials() {
     let (stop, side) = node_side(&front, &token, Duration::from_millis(100));
     let mars = front.mars().clone();
     eventually("the node links", || mars.linked() == [id.clone()]).await;
+    let old_placement = mars.place(&id, "mentis-test").await.unwrap();
     let mut client = Client::open(front.address).await;
     let session = client.slow_run_on(&id, "inst-cut", 21).await;
     let first = mars.known()[0].1.links;
@@ -433,6 +937,16 @@ async fn a_dropped_link_marks_its_runs_interrupted_and_the_node_redials() {
     );
     eventually("it is linked again", || mars.linked() == [id.clone()]).await;
     assert_eq!(mars.known()[0].1.links, first + 1);
+    let NativeOpen::Ended(stale) = mars
+        .open(
+            native_spec(old_placement, "stale-after-redial"),
+            Cancellation::default(),
+        )
+        .await
+    else {
+        panic!("an offer from the cut link executed on its replacement")
+    };
+    assert_eq!(stale.error.unwrap().kind, NativeErrorKind::StalePlacement);
     // A run on it works again.
     let again = client.slow_run_on(&id, "inst-again", 31).await;
     assert_ne!(again, "");

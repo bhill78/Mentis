@@ -669,6 +669,7 @@ async fn front_on(
 ) -> SocketAddr {
     let config = Config {
         brain: brain.to_path_buf(),
+        workspace: brain.to_path_buf(),
         host: "127.0.0.1".into(),
         port: 0,
         upstream,

@@ -1,0 +1,984 @@
+//! One pre-open owner for a native production run.
+//!
+//! The caller supplies authored/record-derived facts, not placement outcomes. This module chooses
+//! a node and runtime, resolves only that node's workspace and contract, completes the durable
+//! start, derives its door grant and MCP statement, and builds the exact MARS session input. A
+//! caller cannot accidentally select against one backend and open another.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use mentis_ops::overlay::ActiveExecution;
+use mentis_record::pyjson::{self, Py};
+use mentis_record::write::{ActRecord, Writer};
+use serde_json::{Map, Value};
+
+use crate::front::grants::Grant;
+use crate::front::native_grants::{self, NativeGrants};
+
+use super::durable::{DurableStart, StartCommit};
+use super::failure::{self, BeforeStartFailure, FailureIdentity};
+use super::managed;
+use super::mode;
+use super::permissions::{self, LivePolicy, RunIdentity};
+use super::policy::NativeStartPolicy;
+use super::runs::Runs;
+use super::selection;
+use super::start::{self, StartContext, StartDecision, StartIdentity};
+use super::workspace;
+use super::{
+    Cancellation, Mars, NativeOpen, NativeOutcome, NodeOffer, Placement, PromptSpec, RunSpec,
+    TimedUpdate,
+};
+
+pub enum GrantContext {
+    Ordinary,
+    Managed(Py),
+}
+
+enum AdmissionContext {
+    Ordinary,
+    Managed { frozen: Py, delivered: Vec<String> },
+}
+
+/// The payload facts computed for the exact prompt. Managed dispatch reserves their digests in the
+/// same transaction as its start; ordinary work must not carry a managed reservation by mistake.
+pub enum PromptAdmission {
+    Ordinary,
+    Managed { reservation_id: Option<String> },
+}
+
+pub struct PromptRequest {
+    pub prompt: String,
+    /// Sent only when MARS confirms that it loaded the requested runtime session.
+    pub continuation: Option<String>,
+    pub turn_timeout: Option<Duration>,
+    pub admission: PromptAdmission,
+    pub on_update: Box<dyn FnMut(&TimedUpdate) + Send>,
+}
+
+pub struct Request {
+    pub identity: StartIdentity,
+    pub decision: StartDecision,
+    pub context: StartContext,
+    pub selection: selection::Request,
+    pub declared_workspace: Option<String>,
+    pub local_workspace: Option<PathBuf>,
+    pub execution_mode: Option<mode::Selection>,
+    pub request_by_owner: bool,
+    pub grant: GrantContext,
+    pub delivered: Vec<String>,
+    pub bridge: String,
+    pub corpus: String,
+    pub record: String,
+    pub via: String,
+    pub project: Option<String>,
+    /// Other authoritative session metadata (`mars/consent`, `mars/limits`, tooling). This owner
+    /// overwrites `mars/options` and `mars/mcp`; neither may be injected by a caller.
+    pub meta: Map<String, Value>,
+    pub open_timeout: Duration,
+    pub cleanup_timeout: Duration,
+    pub continuity_previous: super::continuity::Previous,
+    pub resumed_from: bool,
+}
+
+pub struct PreparedDispatch {
+    start: ActRecord,
+    binding: Option<ActRecord>,
+    placement: Placement,
+    workspace: String,
+    grant: native_grants::Prepared,
+    run: RunSpec,
+    admission: AdmissionContext,
+    grant_record: Grant,
+    corpus: String,
+    continuity_previous: super::continuity::Previous,
+    resumed_from: bool,
+}
+
+/// Everything the production caller may open and perform. Its prompt has the concrete permission
+/// owner and exact managed delivery observer installed; its durable start owns the only gate.
+pub struct PreparedLifecycle {
+    pub run: RunSpec,
+    pub start: DurableStart,
+    pub prompt: PromptSpec,
+    continuation_prompt: Option<String>,
+    continuity: super::continuity::Decision,
+}
+
+pub enum DispatchOutcome {
+    Performed {
+        outcome: super::coordinator::CoordinatedOutcome,
+        expired: Option<super::drain::DrainSnapshot>,
+    },
+    Held {
+        hold: mentis_record::write::Appended,
+        expired: Option<super::drain::DrainSnapshot>,
+    },
+}
+
+impl PreparedLifecycle {
+    /// Admit this exact start against native drain state. A held start never opens MARS: its
+    /// record-authoritative check is consumed by the atomic durable hold and its prepared grant is
+    /// dropped inert. An accepted start keeps the admission guard through durable completion.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn dispatch(
+        self,
+        mars: &Mars,
+        control: &super::control::Control,
+        drain: &super::drain::Drain,
+        child_of: &[String],
+        resumed: bool,
+        cancellation: Cancellation,
+    ) -> Result<DispatchOutcome, String> {
+        let expectation = self.start.record.caused_by.clone();
+        match drain.admit(expectation, child_of, resumed) {
+            super::drain::Admission::Accepted(admission) => {
+                let expired = admission.expired.clone();
+                Ok(DispatchOutcome::Performed {
+                    outcome: self.perform(mars, control, admission, cancellation).await,
+                    expired,
+                })
+            }
+            super::drain::Admission::Held { drain, expired } => {
+                let record = hold_record(&self.start.record, &drain)?;
+                let DurableStart {
+                    writer,
+                    check,
+                    on_refusal,
+                    ..
+                } = self.start;
+                let held = super::holds::DurableHold {
+                    writer,
+                    drain,
+                    record,
+                    check,
+                }
+                .commit();
+                let hold = match held {
+                    Ok(hold) => hold,
+                    Err(error) => {
+                        if let Some(audit) = on_refusal
+                            && let Err(audit_error) = audit(&error)
+                        {
+                            return Err(format!("{error}; {audit_error}"));
+                        }
+                        return Err(error);
+                    }
+                };
+                Ok(DispatchOutcome::Held { hold, expired })
+            }
+        }
+    }
+
+    /// Open the exact selected node generation and hand the ready session to the durable
+    /// coordinator. Cancellation is registered before the first-send gate. A failure while opening
+    /// or registering is a durable before-start failure on the carried request.
+    async fn perform(
+        self,
+        mars: &Mars,
+        control: &super::control::Control,
+        admission: super::drain::Admitted,
+        cancellation: Cancellation,
+    ) -> super::coordinator::CoordinatedOutcome {
+        let start = self.start.record.clone();
+        let writer = self.start.writer.clone();
+        let run = start.id.clone();
+        let request = start.caused_by.clone().unwrap_or_default();
+        match mars.open(self.run, cancellation.clone()).await {
+            NativeOpen::Ready(session) => {
+                let resumed = session
+                    .evidence()
+                    .opened
+                    .as_ref()
+                    .and_then(|opened| opened.pointer("/result/_meta/mars~1resumed/resumed"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let mut prompt = self.prompt;
+                if resumed {
+                    let Some(continuation) = self.continuation_prompt else {
+                        let error = "MARS resumed a runtime session but native composition has no continuation payload".to_owned();
+                        let outcome = session.refuse(error.clone(), None).await;
+                        return before_start_outcome(writer, &start, outcome, error);
+                    };
+                    prompt.prompt = continuation;
+                }
+                let end = match super::completion::end_builder(
+                    writer.clone(),
+                    &start,
+                    Some(self.continuity.clone()),
+                ) {
+                    Ok(end) => end,
+                    Err(error) => {
+                        let outcome = session.refuse(error.clone(), None).await;
+                        return before_start_outcome(writer, &start, outcome, error);
+                    }
+                };
+                let controlled = match control.register(&run, &request, cancellation) {
+                    Ok(controlled) => controlled,
+                    Err(error) => {
+                        let outcome = session.refuse(error.clone(), None).await;
+                        return before_start_outcome(writer, &start, outcome, error);
+                    }
+                };
+                let mut coordinated = super::coordinator::perform(
+                    controlled, admission, session, self.start, prompt, end,
+                )
+                .await;
+                if coordinated.record_error.is_none()
+                    && let Some(end) = coordinated.end.as_ref()
+                    && let Err(error) =
+                        super::completion::claim_after_end(&writer, &start, &end.appended)
+                {
+                    coordinated.record_error = Some(error);
+                }
+                coordinated
+            }
+            NativeOpen::Ended(outcome) => {
+                let error = outcome
+                    .error
+                    .as_ref()
+                    .map(|error| format!("{:?}: {}", error.kind, error.message))
+                    .unwrap_or_else(|| "MARS ended while opening without an error".into());
+                before_start_outcome(writer, &start, outcome, error)
+            }
+        }
+    }
+}
+
+fn hold_record(
+    start: &ActRecord,
+    drain: &super::drain::DrainSnapshot,
+) -> Result<ActRecord, String> {
+    let request = start
+        .caused_by
+        .as_deref()
+        .filter(|request| !request.is_empty())
+        .ok_or("a held native dispatch needs its request")?;
+    let phase = match drain.phase {
+        super::drain::Phase::Draining => "draining",
+        super::drain::Phase::Stopping => "stopping",
+    };
+    Ok(ActRecord {
+        id: fresh_operation_id(),
+        at: now(),
+        actor: "mentis".into(),
+        act: super::holds::HELD.into(),
+        conversation: start.conversation.clone(),
+        turn: start.turn.clone(),
+        caused_by: Some(request.into()),
+        about: Some(Py::List(vec![Py::str(request)])),
+        because: Some(format!(
+            "held while the server is {phase}: {}",
+            drain.reason
+        )),
+        detail: Some(pyjson::dict([
+            ("stage", Py::str("server-draining")),
+            ("participant", Py::str(&start.actor)),
+            (
+                "drain",
+                pyjson::dict([
+                    ("since", Py::Float(drain.since)),
+                    ("by", Py::str(&drain.by)),
+                    ("reason", Py::str(&drain.reason)),
+                    ("phase", Py::str(phase)),
+                ]),
+            ),
+            ("dispatch", held_dispatch(start)),
+        ])),
+        ..ActRecord::default()
+    })
+}
+
+fn held_dispatch(start: &ActRecord) -> Py {
+    let detail = start.detail.as_ref();
+    let resumed_from = detail
+        .and_then(|detail| detail.get("dispatch_admission"))
+        .and_then(|admission| admission.get("resumed_from"))
+        .cloned()
+        .unwrap_or(Py::None);
+    pyjson::dict([
+        ("expectation", Py::opt_str(start.caused_by.as_deref())),
+        ("participant", Py::str(&start.actor)),
+        ("conversation", Py::opt_str(start.conversation.as_deref())),
+        ("turn", Py::opt_str(start.turn.as_deref())),
+        ("runtime", Py::opt_str(start.runtime.as_deref())),
+        ("resumed_from", resumed_from),
+        (
+            "workspace",
+            detail
+                .and_then(|detail| detail.get("workspace"))
+                .cloned()
+                .unwrap_or(Py::None),
+        ),
+        ("requested", requested(start)),
+    ])
+}
+
+fn before_start_outcome(
+    writer: Writer,
+    start: &ActRecord,
+    outcome: NativeOutcome,
+    error: String,
+) -> super::coordinator::CoordinatedOutcome {
+    let audit = failure::record(
+        FailureIdentity {
+            id: fresh_operation_id(),
+            at: now(),
+            participant: start.actor.clone(),
+            conversation: start.conversation.clone().unwrap_or_default(),
+            turn: start.turn.clone().unwrap_or_default(),
+            request: start.caused_by.clone().unwrap_or_default(),
+        },
+        "selection-or-summon",
+        &error,
+        requested(start),
+        None,
+        outcome
+            .error
+            .as_ref()
+            .and_then(|failure| failure.raw.as_ref())
+            .map_or_else(String::new, Value::to_string),
+    )
+    .and_then(|record| {
+        BeforeStartFailure::new(writer, start.caused_by.clone().unwrap_or_default(), record)
+            .commit()
+            .map(|_| ())
+    });
+    super::coordinator::CoordinatedOutcome {
+        outcome,
+        start: None,
+        end: None,
+        record_error: audit.err(),
+    }
+}
+
+impl PreparedDispatch {
+    /// Construct the only production permission callback from this exact decided start.
+    fn permissions(
+        &self,
+        writer: mentis_record::write::Writer,
+        root: impl AsRef<std::path::Path>,
+        wait: Duration,
+    ) -> Result<LivePolicy, String> {
+        LivePolicy::new(
+            writer,
+            root,
+            RunIdentity {
+                run: self.start.id.clone(),
+                at: self.start.at,
+                actor: self.start.actor.clone(),
+                conversation: self
+                    .start
+                    .conversation
+                    .clone()
+                    .ok_or("the composed start has no Conversation")?,
+                turn: self
+                    .start
+                    .turn
+                    .clone()
+                    .ok_or("the composed start has no Turn")?,
+                execution: self
+                    .start
+                    .execution
+                    .clone()
+                    .ok_or("the composed start has no execution")?,
+                runtime: self
+                    .start
+                    .runtime
+                    .clone()
+                    .ok_or("the composed start has no runtime")?,
+            },
+            Some(std::path::Path::new(&self.workspace)),
+            wait,
+        )
+    }
+
+    /// Bind the already-decided pre-open facts to the one durable lifecycle. This consumes the
+    /// dispatch so its grant, placement, admission hooks and RunSpec cannot be split across runs.
+    pub fn lifecycle(
+        mut self,
+        writer: Writer,
+        runs: Arc<Runs>,
+        root: impl AsRef<std::path::Path>,
+        permission_wait: Duration,
+        mut request: PromptRequest,
+    ) -> Result<PreparedLifecycle, String> {
+        let root = root.as_ref().to_path_buf();
+        let permission = self.permissions(writer.clone(), &root, permission_wait)?;
+        let (consent, consent_projection) = permissions::initial_consent(&writer, &self.start)?;
+        let continuity = super::continuity::decide(
+            &mut self.start,
+            &mut self.run.meta,
+            self.continuity_previous,
+            self.resumed_from,
+            &self.workspace,
+            &consent,
+        )?;
+        self.run.meta.insert(
+            "mars/consent".into(),
+            permissions::mars_consent(
+                &consent,
+                std::path::Path::new(&self.workspace),
+                &self.placement.runtime,
+            ),
+        );
+        super::prompt::add_consent(&mut request.prompt, &consent, &self.workspace);
+        if let Some(continuation) = request.continuation.as_mut() {
+            super::prompt::add_consent(continuation, &consent, &self.workspace);
+        }
+        let prepared_payloads =
+            super::prompt::payload_digests(&request.prompt, request.continuation.as_deref());
+        let policy =
+            NativeStartPolicy::from_start(&root, &self.start)?.with_consent(consent_projection);
+        let active = active_from(&self.start)?;
+
+        let (check, after_start, on_refusal, reservation, on_delivery) =
+            match (self.admission, request.admission) {
+                (AdmissionContext::Ordinary, PromptAdmission::Ordinary) => (
+                    policy.check(),
+                    None,
+                    None,
+                    None,
+                    Box::new(|_: &super::DeliveryEvidence| {}) as managed::DeliveryObserver,
+                ),
+                (
+                    AdmissionContext::Managed { frozen, delivered },
+                    PromptAdmission::Managed { reservation_id },
+                ) => {
+                    let hooks = managed::prepare(
+                        writer.clone(),
+                        &root,
+                        &self.corpus,
+                        &self.start,
+                        frozen,
+                        delivered,
+                        prepared_payloads,
+                        reservation_id,
+                        policy,
+                    )?;
+                    if hooks.grant != self.grant_record {
+                        return Err(String::from(
+                            "managed admission and the prepared grant do not describe one run",
+                        ));
+                    }
+                    (
+                        hooks.check,
+                        Some(hooks.after_start),
+                        Some(hooks.on_refusal),
+                        Some(hooks.reservation),
+                        hooks.on_delivery,
+                    )
+                }
+                _ => {
+                    return Err(
+                        "the prompt's managed admission does not match production composition"
+                            .into(),
+                    );
+                }
+            };
+        let after_start: Option<StartCommit> = match (self.binding, after_start) {
+            (None, hook) => hook,
+            (Some(binding), None) => Some(Box::new(move |tx| {
+                tx.append_act(&binding)?;
+                Ok(())
+            })),
+            (Some(binding), Some(hook)) => Some(Box::new(move |tx| {
+                tx.append_act(&binding)?;
+                hook(tx)
+            })),
+        };
+        let start = DurableStart {
+            writer,
+            runs,
+            record: self.start,
+            active,
+            placement: self.placement,
+            check,
+            after_start,
+            on_refusal,
+            grant: Some(self.grant),
+        };
+        let prompt = PromptSpec {
+            prompt: request.prompt,
+            reservation,
+            turn_timeout: request.turn_timeout,
+            permission: permission.callback(),
+            on_update: request.on_update,
+            gate: None,
+            on_delivery,
+        };
+        Ok(PreparedLifecycle {
+            run: self.run,
+            start,
+            prompt,
+            continuation_prompt: request.continuation,
+            continuity,
+        })
+    }
+}
+
+pub fn compose(
+    offers: &[NodeOffer],
+    grants: &NativeGrants,
+    request: Request,
+) -> Result<PreparedDispatch, String> {
+    compose_with_history(offers, grants, request, None)
+}
+
+pub fn compose_with_history(
+    offers: &[NodeOffer],
+    grants: &NativeGrants,
+    mut request: Request,
+    history: Option<&selection::History>,
+) -> Result<PreparedDispatch, String> {
+    if request.meta.contains_key("mars/options")
+        || request.meta.contains_key("mars/mcp")
+        || request.meta.contains_key("mars/consent")
+    {
+        return Err(
+            "native production composition owns mars/options, mars/mcp and mars/consent".into(),
+        );
+    }
+    let selected = match history {
+        Some(history) => history.select(offers, &request.selection)?,
+        None => selection::select(offers, &request.selection)?,
+    };
+    let offer = offers
+        .iter()
+        .find(|offer| {
+            offer.node == selected.placement.node
+                && offer.generation == selected.placement.generation
+        })
+        .ok_or("the selected execution-node generation is no longer offered")?;
+    let backend = offer
+        .backends
+        .iter()
+        .find(|backend| {
+            backend.get("id").and_then(Value::as_str) == Some(selected.placement.runtime.as_str())
+        })
+        .ok_or("the selected runtime is no longer offered on its node")?;
+    request.continuity_previous = request.continuity_previous.apply_contract(backend);
+    let workspace = workspace::resolve(
+        offer,
+        &selected.placement,
+        request.declared_workspace.as_deref(),
+        request.local_workspace.as_deref(),
+    )?;
+    let mode = mode::resolve(
+        &selected.placement.runtime,
+        backend.get("contract"),
+        request.execution_mode.as_ref(),
+        request.request_by_owner,
+    )?;
+
+    if !request.identity.runtime.is_empty()
+        && request.identity.runtime != selected.placement.runtime
+    {
+        return Err("the authored start runtime contradicts native selection".into());
+    }
+    request.identity.runtime = selected.placement.runtime.clone();
+    if request.decision.requested_runtime != request.selection.runtime {
+        return Err("the start and selection disagree about the requested runtime".into());
+    }
+    if request.decision.requested_model != request.selection.model
+        || request.decision.requested_effort != request.selection.effort
+    {
+        return Err("the start and selection disagree about the requested model or effort".into());
+    }
+    request.decision.selected_model = selected
+        .model
+        .as_ref()
+        .and_then(|model| model.model.clone());
+    request.decision.selected_effort = selected
+        .model
+        .as_ref()
+        .and_then(|model| model.selected_effort.clone());
+    request.decision.effective_model = selected
+        .model
+        .as_ref()
+        .and_then(|model| model.effective_model.clone());
+    request.decision.provider = backend
+        .get("provider")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    request.decision.runtime_chosen_by_caller = request.selection.runtime.is_some();
+    let binding = if selected.preferred_used {
+        request.decision.runtime_source = Some("participant-default".into());
+        if let Some(existing) = request.selection.preference_existing_binding.clone() {
+            request.decision.runtime_binding = Some(existing);
+            None
+        } else {
+            let declaration = request
+                .selection
+                .preference_basis
+                .as_deref()
+                .filter(|value| !value.is_empty())
+                .ok_or("a selected participant default has no declaration")?;
+            let binding =
+                runtime_binding(&request.identity, &selected.placement.runtime, declaration)?;
+            request.decision.runtime_binding = Some(binding.id.clone());
+            Some(binding)
+        }
+    } else {
+        if request.selection.preferred_runtime.is_some() {
+            request.decision.runtime_source = Some("auto".into());
+            request.decision.runtime_binding = None;
+        }
+        None
+    };
+    request.decision.model_chosen_by_caller = request.selection.model.is_some();
+    request.decision.selection_inputs = to_py(&selected)?;
+    request.decision.selection_because = selected.because.join("; ");
+    request.context.workspace = Some(workspace.clone());
+    request.context.node = Some(selected.placement.node.clone());
+    request.context.selection = Some(to_py(&selected)?);
+    request.context.execution_mode = Some(to_py(&mode.record)?);
+    let start = start::record(request.identity, request.decision, request.context)?;
+
+    let (grant_record, admission) = match request.grant {
+        GrantContext::Ordinary => (
+            native_grants::from_start(
+                &request.corpus,
+                &start,
+                native_grants::Scope::Recorded,
+                request.delivered,
+            )?,
+            AdmissionContext::Ordinary,
+        ),
+        GrantContext::Managed(frozen) => {
+            let delivered = request.delivered;
+            (
+                native_grants::managed_from_start(
+                    &request.corpus,
+                    &start,
+                    &frozen,
+                    delivered.clone(),
+                )?,
+                AdmissionContext::Managed { frozen, delivered },
+            )
+        }
+    };
+    let grant = grants.prepare(grant_record.clone())?;
+    let mcp = grant.mcp(
+        &request.bridge,
+        &request.record,
+        &request.via,
+        request.project.as_deref(),
+    )?;
+    let mut options = mode.options.as_object().cloned().unwrap_or_default();
+    if let Some(model) = selected
+        .model
+        .as_ref()
+        .and_then(|model| model.model.as_ref())
+    {
+        options.insert("model".into(), Value::String(model.clone()));
+    }
+    if let Some(effort) = selected
+        .model
+        .as_ref()
+        .and_then(|model| model.effort.as_ref())
+    {
+        options.insert("effort".into(), Value::String(effort.clone()));
+    }
+    request
+        .meta
+        .insert("mars/options".into(), Value::Object(options));
+    request.meta.insert("mars/mcp".into(), mcp.statement);
+    let run = RunSpec {
+        instance: start
+            .execution
+            .clone()
+            .expect("the complete start has an execution"),
+        placement: selected.placement.clone(),
+        cwd: workspace.clone(),
+        mcp_servers: mcp.servers,
+        meta: request.meta,
+        open_timeout: request.open_timeout,
+        cleanup_timeout: request.cleanup_timeout,
+    };
+    Ok(PreparedDispatch {
+        start,
+        binding,
+        placement: selected.placement.clone(),
+        workspace,
+        grant,
+        run,
+        admission,
+        grant_record,
+        corpus: request.corpus,
+        continuity_previous: request.continuity_previous,
+        resumed_from: request.resumed_from,
+    })
+}
+
+fn runtime_binding(
+    identity: &StartIdentity,
+    runtime: &str,
+    declaration: &str,
+) -> Result<ActRecord, String> {
+    if runtime.is_empty() || declaration.is_empty() {
+        return Err("a participant-default binding needs its runtime and declaration".into());
+    }
+    Ok(ActRecord {
+        id: fresh_operation_id(),
+        at: identity.at,
+        actor: identity.participant.clone(),
+        act: "runtime-bound".into(),
+        conversation: Some(identity.conversation.clone()),
+        turn: Some(identity.turn.clone()),
+        caused_by: Some(identity.request.clone()),
+        about: Some(Py::List(vec![Py::str(&identity.request)])),
+        because: Some(format!("bound to runtime {runtime} (participant-default)")),
+        detail: Some(pyjson::dict([
+            ("runtime", Py::str(runtime)),
+            ("source", Py::str("participant-default")),
+            ("declaration", Py::str(declaration)),
+        ])),
+        ..ActRecord::default()
+    })
+}
+
+fn active_from(start: &ActRecord) -> Result<ActiveExecution, String> {
+    let detail = match start.detail.as_ref() {
+        Some(Py::Dict(fields)) => fields,
+        _ => return Err("the composed start has no detail object".into()),
+    };
+    let persona = detail
+        .iter()
+        .find(|(key, _)| key == "persona")
+        .and_then(|(_, value)| value.as_str())
+        .map(str::to_owned);
+    Ok(ActiveExecution {
+        reference: start
+            .execution
+            .clone()
+            .ok_or("the composed start has no execution")?,
+        participant: start.actor.clone(),
+        conversation: start.conversation.clone(),
+        runtime: start.runtime.clone(),
+        persona,
+        for_expectation: start.caused_by.clone(),
+    })
+}
+
+fn requested(start: &ActRecord) -> Py {
+    let detail = start.detail.as_ref();
+    pyjson::dict([
+        (
+            "runtime",
+            detail
+                .and_then(|detail| detail.get("requested_runtime"))
+                .cloned()
+                .unwrap_or(Py::None),
+        ),
+        (
+            "model",
+            detail
+                .and_then(|detail| detail.get("requested_model"))
+                .cloned()
+                .unwrap_or(Py::None),
+        ),
+        (
+            "effort",
+            detail
+                .and_then(|detail| detail.get("requested_effort"))
+                .cloned()
+                .unwrap_or(Py::None),
+        ),
+        (
+            "requires",
+            detail
+                .and_then(|detail| detail.get("requires"))
+                .cloned()
+                .unwrap_or_else(|| Py::List(Vec::new())),
+        ),
+    ])
+}
+
+fn fresh_operation_id() -> String {
+    let uuid =
+        crate::session_grant::uuid4().unwrap_or_else(|_| format!("{:032x}", now().to_bits()));
+    format!("opr-{}", uuid.replace('-', ""))
+}
+
+fn now() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |since| since.as_secs_f64())
+}
+
+fn to_py(value: &impl serde::Serialize) -> Result<Py, String> {
+    let text = serde_json::to_string(value)
+        .map_err(|error| format!("native production evidence is not JSON: {error}"))?;
+    pyjson::loads(&text).ok_or_else(|| "native production evidence is not Python JSON".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mars::{LOCAL, NodeOffer};
+    use serde_json::json;
+
+    fn request(workspace: PathBuf) -> Request {
+        Request {
+            identity: StartIdentity {
+                id: "opr-native-production".into(),
+                at: 1_796_300_000.0,
+                participant: "ent-agent".into(),
+                conversation: "ent-conversation".into(),
+                turn: "ent-turn".into(),
+                request: "opr-request".into(),
+                execution: "exe-native-production".into(),
+                runtime: String::new(),
+                because: "native production selection".into(),
+            },
+            decision: StartDecision {
+                authority: pyjson::dict([
+                    ("scope", Py::str("worker")),
+                    ("organising", Py::List(Vec::new())),
+                ]),
+                reused: false,
+                continuity: Vec::new(),
+                requested_runtime: Some("claude".into()),
+                requested_model: None,
+                selected_model: None,
+                requested_effort: None,
+                selected_effort: None,
+                effective_model: None,
+                provider: None,
+                runtime_chosen_by_caller: true,
+                runtime_source: Some("request".into()),
+                runtime_binding: Some("opr-request".into()),
+                model_chosen_by_caller: false,
+                selection_inputs: pyjson::dict([]),
+                selection_because: "pending native selection".into(),
+            },
+            context: StartContext::default(),
+            selection: selection::Request {
+                runtime: Some("claude".into()),
+                ..selection::Request::default()
+            },
+            declared_workspace: None,
+            local_workspace: Some(workspace),
+            execution_mode: None,
+            request_by_owner: true,
+            grant: GrantContext::Ordinary,
+            delivered: vec!["ent-governance".into()],
+            bridge: "mentis-mcp".into(),
+            corpus: "corpus-native".into(),
+            record: "brain".into(),
+            via: "http://127.0.0.1:8760".into(),
+            project: None,
+            meta: Map::new(),
+            open_timeout: Duration::from_secs(20),
+            cleanup_timeout: Duration::from_secs(2),
+            continuity_previous: crate::mars::continuity::Previous::default(),
+            resumed_from: false,
+        }
+    }
+
+    fn offer() -> NodeOffer {
+        NodeOffer {
+            node: LOCAL.into(),
+            generation: 7,
+            facts: None,
+            backends: vec![json!({
+                "id": "claude",
+                "available": true,
+                "capabilities": ["call_mentis_tools"],
+                "contract": {"execution_modes": {
+                    "default": "sandboxed",
+                    "modes": {"sandboxed": {"state": "supported", "mechanism": "workspace-write"}}
+                }}
+            })],
+            capacity: json!({"claude": {"state": "available"}}),
+            backends_error: None,
+            capacity_error: None,
+        }
+    }
+
+    #[test]
+    fn one_owner_selects_and_builds_the_start_grant_mcp_and_open_spec() {
+        let workspace =
+            std::env::temp_dir().join(format!("mentis-native-production-{}", std::process::id()));
+        std::fs::create_dir_all(&workspace).unwrap();
+        let grants = NativeGrants::default();
+        let mut request = request(workspace.clone());
+        request.context.persona = Some("ent-persona".into());
+        let prepared = compose(&[offer()], &grants, request).unwrap();
+        assert_eq!(prepared.placement.node, LOCAL);
+        assert_eq!(prepared.placement.runtime, "claude");
+        assert_eq!(prepared.start.runtime.as_deref(), Some("claude"));
+        assert_eq!(prepared.run.placement, prepared.placement);
+        assert_eq!(prepared.run.cwd, prepared.workspace);
+        assert_eq!(prepared.run.mcp_servers.len(), 1);
+        assert_eq!(prepared.run.meta["mars/options"], json!({}));
+        assert!(prepared.run.meta["mars/mcp"].is_object());
+        assert_eq!(
+            active_from(&prepared.start).unwrap().persona.as_deref(),
+            Some("ent-persona")
+        );
+        let detail = prepared.start.detail.as_ref().unwrap();
+        assert_eq!(
+            detail.get("workspace").and_then(Py::as_str),
+            Some(prepared.workspace.as_str())
+        );
+        assert_eq!(
+            detail.get("selected_runtime").and_then(Py::as_str),
+            Some("claude")
+        );
+        drop(prepared);
+        std::fs::remove_dir_all(workspace).unwrap();
+    }
+
+    #[test]
+    fn before_start_evidence_keeps_the_authored_constraints() {
+        let workspace = std::env::temp_dir();
+        let grants = NativeGrants::default();
+        let mut request = request(workspace);
+        request.context.requires = vec!["call_mentis_tools".into()];
+        let prepared = compose(&[offer()], &grants, request).unwrap();
+        assert_eq!(
+            requested(&prepared.start),
+            pyjson::dict([
+                ("runtime", Py::str("claude")),
+                ("model", Py::None),
+                ("effort", Py::None),
+                ("requires", Py::List(vec![Py::str("call_mentis_tools")])),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_drain_hold_retains_the_exact_start_without_its_capability() {
+        let grants = NativeGrants::default();
+        let prepared = compose(&[offer()], &grants, request(std::env::temp_dir())).unwrap();
+        let drain = super::super::drain::DrainSnapshot {
+            id: "drain-native".into(),
+            since: 1_796_300_300.0,
+            by: "ent-owner".into(),
+            reason: "deployment".into(),
+            phase: super::super::drain::Phase::Stopping,
+            expires_at: 1_796_300_900.0,
+            lasts: Duration::from_secs(600),
+            extended: 0,
+            held_starts: 1,
+            children_admitted: 0,
+        };
+        let hold = hold_record(&prepared.start, &drain).unwrap();
+        assert_eq!(hold.act, super::super::holds::HELD);
+        assert_eq!(hold.caused_by, prepared.start.caused_by);
+        let dispatch = hold.detail.unwrap().get("dispatch").cloned().unwrap();
+        assert_eq!(dispatch.get("runtime").and_then(Py::as_str), Some("claude"));
+        assert_eq!(
+            dispatch.get("expectation").and_then(Py::as_str),
+            Some("opr-request")
+        );
+        assert!(
+            !dispatch.dumps().contains("capability"),
+            "an inert durable hold never stores its dropped door secret"
+        );
+    }
+}

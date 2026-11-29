@@ -28,9 +28,9 @@ mod txn;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -282,6 +282,10 @@ pub(crate) struct Counts {
     pub(crate) committed: AtomicU64,
     pub(crate) failed: AtomicU64,
     pub(crate) cancelled: AtomicU64,
+    /// Every committed job advances this condition. Record-dependent waiters sleep here instead
+    /// of polling SQLite; they still re-read the record after waking because the commit itself,
+    /// not this process-local hint, is authority.
+    pub(crate) changes: Arc<(Mutex<u64>, Condvar)>,
     pub(crate) checkpoints: Arc<checkpoint::CheckpointCounts>,
 }
 
@@ -531,6 +535,39 @@ impl Writer {
         }
     }
 
+    /// The process-local commit position used with [`Writer::wait_for_commit_after`]. It is only a
+    /// wake-up cursor; callers must read the record to learn what the commit meant.
+    pub fn commit_position(&self) -> u64 {
+        self.counts.committed.load(Ordering::Acquire)
+    }
+
+    /// Sleep until a job commits after `position`, or `limit` passes. No database lock is held and
+    /// failed/rolled-back jobs do not wake the waiter. Returns the current position when it moved.
+    pub fn wait_for_commit_after(&self, position: u64, limit: Duration) -> Option<u64> {
+        let deadline = Instant::now() + limit;
+        let (gate, changed) = &*self.counts.changes;
+        let mut guard = gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            let now = self.commit_position();
+            if now > position {
+                return Some(now);
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            let (next, timed) = changed
+                .wait_timeout(guard, left)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard = next;
+            if timed.timed_out() && self.commit_position() <= position {
+                return None;
+            }
+        }
+    }
+
     /// Queues one job: everything in it is one transaction (the atomic multi-write). It may read
     /// through [`Txn::query`] and append through `Txn`'s methods; returning `Err` rolls it all
     /// back. Refuses at once with [`WriteError::QueueFull`] when the queue is full.
@@ -560,7 +597,15 @@ impl Writer {
                 Err(WriteError::Cancelled) => &counts.cancelled,
                 Err(_) => &counts.failed,
             };
-            counter.fetch_add(1, Ordering::Relaxed);
+            counter.fetch_add(1, Ordering::Release);
+            if got.is_ok() {
+                let (gate, changed) = &*counts.changes;
+                let mut generation = gate
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                *generation = generation.wrapping_add(1);
+                changed.notify_all();
+            }
             let _ = answer.send(got);
         });
         // counted before it can start, so `queued` never goes below zero

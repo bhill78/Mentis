@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use mentis_ops::activity::{Activity, ActivityArgs};
-use mentis_ops::pyjson::{Py, loads};
+use mentis_ops::pyjson::loads;
 use mentis_ops::working::{Working, WorkingArgs, WorkingCount};
 
 use super::query::Query;
@@ -39,11 +39,12 @@ pub const ACTIVITY: Route = Route {
 /// What the full form is answered from, where this front may answer it; `None` is Python's.
 fn held(context: &Context) -> Option<WorkingArgs> {
     let runs = context.snapshots.runs();
-    let (draining, held) = runs.drain()?;
-    if !draining.is_null() {
+    let native = runs.native_drain_state();
+    let (draining, held) = native.clone().or_else(|| runs.drain())?;
+    if native.is_none() && !draining.is_null() {
         return None;
     }
-    let draining = loads(draining.text()).filter(|said| matches!(said, Py::None))?;
+    let draining = loads(draining.text())?;
     let (active, observed) = runs.observed();
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)

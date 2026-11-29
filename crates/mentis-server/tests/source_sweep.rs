@@ -938,6 +938,7 @@ async fn existing_folder_plan_and_sweep_stay_native_through_the_public_routes() 
         mars: vec!["no-mars-here".into()],
         lanes: None,
         public_origin: None,
+        workspace: root.clone(),
     };
     let running = mentis_server::front::start_with(config, Arc::new(reader))
         .await

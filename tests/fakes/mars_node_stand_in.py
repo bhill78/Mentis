@@ -23,6 +23,7 @@ class NodeAgent(ScriptedAgent):
     async def ext_method(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         if method == "mars/backends":
             return {"backends": [{"id": "mentis-test", "name": "Scripted test backend",
+                                  "available": True,
                                   "host": os.uname().nodename if hasattr(os, "uname") else ""}]}
         if method == "mars/capacity":
             return {"capacity": {"mentis-test": {"state": "available", "how": "stand-in"}}}

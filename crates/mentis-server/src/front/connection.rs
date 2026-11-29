@@ -288,6 +288,15 @@ async fn request(
             return (give(client, answer).await, "write".into());
         }
         if method == "POST"
+            && path == super::dispatch::PATH
+            && peer.ip().to_canonical().is_loopback()
+            && secrets_match(head.get(SECRET_HEADER).unwrap_or(""), &shared.secret)
+            && shared.native_dispatch()
+        {
+            let answer = super::dispatch::answer(client, &head, buffer, still_unread, shared).await;
+            return (give(client, answer).await, "native-dispatch".into());
+        }
+        if method == "POST"
             && path == crate::mars::RELAY_PATH
             && peer.ip().to_canonical().is_loopback()
             && secrets_match(head.get(SECRET_HEADER).unwrap_or(""), &shared.secret)
@@ -376,6 +385,46 @@ async fn request(
             }
             owner_http::Ended::ClientGone => (Next::End, "owner-auth:client gone".into()),
         };
+    }
+
+    if method == "POST" && shared.native_dispatch() && super::dispatch::control_path(&path) {
+        if let Some(why) = owner::origin_refusal(
+            &head,
+            shared.owner.is_some(),
+            shared.owner_public_origin.as_deref(),
+            |host| checks::host_allowed(Some(host), &shared.allowed_hosts),
+        ) {
+            let body = serde_json::json!({"error": why, "kind": "PermissionError"});
+            let answer = answers::send_json(403, &body.to_string(), body_unread, true);
+            return (give(client, answer).await, "refused".into());
+        }
+        if !shared.owner_write.admits_write(&head) {
+            let answer = answers::owner_required(body_unread);
+            return (give(client, answer).await, "refused".into());
+        }
+        if head.expects_continue() {
+            let _ = client.write_all(CONTINUE).await;
+        }
+        let answer =
+            super::dispatch::answer_control(client, &head, &path, buffer, still_unread, shared)
+                .await;
+        return (give(client, answer).await, "native-stop".into());
+    }
+
+    // Native live reads are observers of the bounded drain. A read that finds its deadline passed
+    // owns the one durable release pass before the working/activity projection is rendered.
+    if method == "GET"
+        && shared.native_dispatch()
+        && matches!(path.as_str(), "/api/working" | "/api/activity" | "/api/server")
+        && shared.native_drain.read().1.is_some()
+    {
+        if let Some(writer) = shared.writer() {
+            if let Err(error) =
+                super::dispatch::release_held(shared, writer, "passed its bound").await
+            {
+                say(&format!("native held-dispatch release failed: {error}"));
+            }
+        }
     }
 
     // The table decides on the path as sent, and a target Python would have to read for itself

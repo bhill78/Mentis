@@ -322,6 +322,39 @@ impl OwnerGate {
     }
 }
 
+/// Python `owner_auth.origin_refusal`, for state-changing routes the front owns.
+pub fn origin_refusal(
+    head: &Head,
+    exposed: bool,
+    public_origin: Option<&str>,
+    host_allowed: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let origin = head.get("Origin")?;
+    let value = origin.trim().to_ascii_lowercase();
+    if value == "null" {
+        return Some("Origin null is not this interface".into());
+    }
+    let Some((scheme, authority)) = value.split_once("://") else {
+        return Some(format!("Origin {origin:?} is not an origin"));
+    };
+    if !matches!(scheme, "http" | "https")
+        || authority.is_empty()
+        || authority.contains(['/', '?', '#', '@'])
+    {
+        return Some(format!("Origin {origin:?} is not an origin"));
+    }
+    if head
+        .get("Host")
+        .is_some_and(|host| authority == host.trim().to_ascii_lowercase())
+        || public_origin.is_some_and(|mine| value.trim_end_matches('/') == mine)
+        || (!exposed && host_allowed(authority))
+    {
+        None
+    } else {
+        Some(format!("Origin {origin:?} is not this server's"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -329,6 +362,10 @@ mod tests {
 
     fn head_with(lines: &str) -> Head {
         head::parse(format!("GET /api/conversations HTTP/1.1\r\n{lines}\r\n").into_bytes())
+    }
+
+    fn post_with(lines: &str) -> Head {
+        head::parse(format!("POST /api/work/x/stop HTTP/1.1\r\n{lines}\r\n").into_bytes())
     }
 
     fn token_digest(token: &str) -> String {
@@ -453,6 +490,34 @@ mod tests {
         assert!(!gate.admits(&head_with("Cookie: mentis_owner_abc=nope\r\n")));
         assert!(!gate.admits(&head_with("Authorization: Bearer \r\n")));
         assert!(!gate.admits(&head_with("X-Mentis-Worker: live-token\r\n")));
+    }
+
+    #[test]
+    fn native_owner_writes_keep_python_authentication_and_origin_rules() {
+        let trusted = OwnerGate::new(
+            file("write-trusted", r#"{"format":1,"mode":"trusted-local"}"#),
+            "loopback".into(),
+            false,
+        );
+        assert!(trusted.admits_write(&post_with("Host: localhost\r\n")));
+        let exposed = OwnerGate::new(trusted.file().to_owned(), "public".into(), true);
+        assert!(!exposed.admits_write(&post_with("Host: localhost\r\n")));
+
+        let same = post_with("Host: mentis.test\r\nOrigin: https://mentis.test\r\n");
+        assert_eq!(origin_refusal(&same, true, None, |_| false), None);
+        let public = post_with("Host: internal\r\nOrigin: https://mentis.test\r\n");
+        assert_eq!(
+            origin_refusal(&public, true, Some("https://mentis.test"), |_| false),
+            None
+        );
+        let foreign = post_with("Host: internal\r\nOrigin: https://elsewhere.test\r\n");
+        assert!(
+            origin_refusal(&foreign, true, Some("https://mentis.test"), |_| false)
+                .unwrap()
+                .contains("not this server")
+        );
+        let local_proxy = post_with("Host: localhost:8800\r\nOrigin: http://localhost:3000\r\n");
+        assert_eq!(origin_refusal(&local_proxy, false, None, |_| true), None);
     }
 
     #[test]

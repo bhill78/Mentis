@@ -50,8 +50,10 @@ def told(world, monkeypatch):
                          started_at=now, finished_at=now)
 
     script_every_backend(svc, stop)
-    monkeypatch.setattr(web, "dispatch_soon",
-                        lambda st, **kw: D.dispatch(world["state"], **kw))
+    def run(st, **kw):
+        return D.dispatch(world["state"], _oracle_resume_start=run, **kw)
+    monkeypatch.setattr(web, "dispatch_soon", run)
+    monkeypatch.setattr(web, "dispatch_oracle_soon", run)
     return seen
 
 
@@ -73,7 +75,7 @@ def _delegate(world, grant, to, work, **more):
     out = _operate(_surface(world["state"]), "delegate",
                    {"participant": to, "work": work, **more}, grant)
     spec = out["dispatch"]
-    web.dispatch_soon(world["state"], conversation=out["conversation"],
+    web.dispatch_oracle_soon(world["state"], conversation=out["conversation"],
                       turn=spec.get("turn") or out["turn"],
                       participant=spec["participant"], work=spec["work"],
                       persona=spec.get("persona"), runtime=spec.get("runtime"),

@@ -15,6 +15,7 @@ pub mod flights;
 pub mod forward;
 pub mod forwards;
 pub mod grants;
+pub mod native_grants;
 pub mod head;
 pub mod held;
 pub mod lanes;
@@ -30,6 +31,7 @@ pub mod snapshot;
 pub mod source;
 pub mod tail;
 pub mod write_door;
+mod dispatch;
 
 use std::io::Write as _;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -57,6 +59,8 @@ use snapshot::Snapshots;
 /// What the front is started with, by `contracts/launcher.md`'s step 4.
 pub struct Config {
     pub brain: PathBuf,
+    /// The server's configured workspace; a request's durable repository may narrow this.
+    pub workspace: PathBuf,
     pub host: String,
     pub port: u16,
     /// Python's private port, or for J6 and J7 the harness's recorder. Always loopback.
@@ -80,12 +84,13 @@ pub struct Config {
 }
 
 /// The words for a command line that isn't one.
-pub const USAGE: &str = "mentis-server <brain> --host <host> --port <port> --upstream http://127.0.0.1:<port> --dist <Fluid's dist> --mars <command> [--route-table <file>] [--lanes <spec>], with MENTIS_BOOT_SECRET in the environment";
+pub const USAGE: &str = "mentis-server <brain> --workspace <directory> --host <host> --port <port> --upstream http://127.0.0.1:<port> --dist <Fluid's dist> --mars <command> [--route-table <file>] [--lanes <spec>], with MENTIS_BOOT_SECRET in the environment";
 
 impl Config {
     /// Arguments after the program's name, and `MENTIS_BOOT_SECRET`'s value.
     pub fn from_args(args: &[String], secret: Option<String>) -> Result<Config, String> {
         let mut brain = None;
+        let mut workspace = None;
         let mut host = None;
         let mut port = None;
         let mut upstream = None;
@@ -103,6 +108,7 @@ impl Config {
             };
             match arg.as_str() {
                 "--host" => host = Some(value()?.clone()),
+                "--workspace" => workspace = Some(PathBuf::from(value()?)),
                 "--port" => {
                     let text = value()?;
                     port = Some(
@@ -140,6 +146,7 @@ impl Config {
             owner::public_origin(std::env::var(owner::PUBLIC_ORIGIN_ENV).ok().as_deref())?;
         Ok(Config {
             brain: brain.ok_or_else(|| needs("A Brain"))?,
+            workspace: workspace.ok_or_else(|| needs("--workspace"))?,
             host: host.unwrap_or_else(|| Ipv4Addr::LOCALHOST.to_string()),
             port: port.ok_or_else(|| needs("--port"))?,
             upstream: upstream.ok_or_else(|| needs("--upstream"))?,
@@ -188,9 +195,20 @@ async fn turned_on(flag: &mut watch::Receiver<bool>) {
 
 /// What every connection shares.
 pub struct Shared {
+    pub(crate) workspace: PathBuf,
+    pub(crate) native_bridge: String,
+    pub(crate) native_via: String,
     table: LiveRouteTable,
     context: Arc<Context>,
     mirror: Arc<Mirror>,
+    pub(crate) native_grants: native_grants::NativeGrants,
+    /// The one production switch: native dispatch owns every new hand-off only when this is true.
+    native_dispatch: bool,
+    /// Process-wide lifecycle ownership for Rust-dispatched runs.
+    pub(crate) native_control: crate::mars::control::Control,
+    pub(crate) native_drain: crate::mars::drain::Drain,
+    pub(crate) native_selection: crate::mars::selection::History,
+    pub(crate) native_process: String,
     /// Forwarded reads of the front's own routes: shared, and only so many at once.
     flights: Arc<Flights>,
     upstream: SocketAddr,
@@ -247,6 +265,11 @@ pub struct Shared {
 }
 
 impl Shared {
+    /// Whether this boot has selected the native production dispatcher.
+    pub fn native_dispatch(&self) -> bool {
+        self.native_dispatch
+    }
+
     /// Whether this front answers `family`'s writes itself.
     pub(super) fn writes(&self, family: &str) -> bool {
         self.rust_writes.iter().any(|f| f == family)
@@ -467,6 +490,8 @@ pub async fn start(config: Config) -> Result<Running, Refused> {
 
 /// Bind and get ready, or refuse. Nothing has been served when this returns an error.
 pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result<Running, Refused> {
+    let native_dispatch = dispatch_setting(std::env::var(crate::launch::DISPATCH_ENV).ok().as_deref())
+        .map_err(Refused)?;
     let table = LiveRouteTable::start(config.route_table.as_deref(), HANDLERS)
         .map_err(|why| Refused(why.to_string()))?;
     // A FRONT REACHED OVER A NETWORK NEVER TRUSTS ITS "LOCAL" OWNER, and gates every API read.
@@ -534,7 +559,35 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         mars.enable_links(links);
     }
     let snapshots = Snapshots::held(mars.runs().clone(), record.clone());
+    let native_via = config.public_origin.clone().unwrap_or_else(|| {
+        let host = if config.host.contains(':') && !config.host.starts_with('[') {
+            format!("[{}]", config.host)
+        } else {
+            config.host.clone()
+        };
+        format!("http://{host}:{}", address.port())
+    });
+    let native_bridge = std::env::current_exe()
+        .ok()
+        .map(|path| {
+            path.with_file_name(format!("mentis-mcp{}", std::env::consts::EXE_SUFFIX))
+                .to_string_lossy()
+                .into_owned()
+        })
+        .unwrap_or_else(|| "mentis-mcp".into());
+    let native_drain = if native_dispatch {
+        let drain_runs = mars.runs().clone();
+        crate::mars::drain::Drain::with_observer(move |state| {
+            let draining = state.draining.as_ref().map(dispatch::public_drain);
+            drain_runs.native_drain(draining.as_ref(), state.admitted);
+        })
+    } else {
+        crate::mars::drain::Drain::default()
+    };
     let shared = Arc::new(Shared {
+        workspace: config.workspace,
+        native_bridge,
+        native_via,
         table,
         context: Arc::new(Context {
             dist: config.dist,
@@ -550,6 +603,16 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
             config.secret.clone(),
             config.brain,
         )),
+        native_grants: native_grants::NativeGrants::default(),
+        native_dispatch,
+        native_control: crate::mars::control::Control::default(),
+        native_drain,
+        native_selection: crate::mars::selection::History::default(),
+        native_process: format!(
+            "{}-{}",
+            std::process::id(),
+            crate::session_grant::uuid4().unwrap_or_else(|_| "native".into())
+        ),
         flights: Arc::new(Flights::with_lanes(
             config.upstream,
             Arc::new(admission),
@@ -595,6 +658,10 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         "answering on {address}, forwarding to {}",
         shared.upstream
     ));
+    if shared.native_dispatch {
+        say("dispatch: native production owner");
+        dispatch::recover_startup(&shared);
+    }
     if let Some(gate) = &shared.owner {
         say(&format!(
             "reached over a network ({}): every API read needs an owner session ({})",
@@ -613,6 +680,17 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         listener,
         drain_limit: config.drain_limit,
     })
+}
+
+fn dispatch_setting(value: Option<&str>) -> Result<bool, String> {
+    match value.map(str::trim).filter(|value| !value.is_empty()) {
+        None => Ok(false),
+        Some("rust") => Ok(true),
+        Some(value) => Err(format!(
+            "{}={value:?} is not supported; use rust or leave it unset",
+            crate::launch::DISPATCH_ENV
+        )),
+    }
 }
 
 fn spawn_latency_log(shared: Arc<Shared>) -> tokio::task::JoinHandle<()> {
@@ -663,6 +741,8 @@ mod tests {
 
     const WHOLE: &[&str] = &[
         r"C:\b",
+        "--workspace",
+        r"C:\w",
         "--host",
         "127.0.0.1",
         "--port",
@@ -727,5 +807,14 @@ mod tests {
         assert!(!secrets_match("abd", "abc"));
         assert!(!secrets_match("ab", "abc"));
         assert!(!secrets_match("", "abc"));
+    }
+
+    #[test]
+    fn production_dispatch_has_one_explicit_switch() {
+        assert_eq!(dispatch_setting(None), Ok(false));
+        assert_eq!(dispatch_setting(Some("")), Ok(false));
+        assert_eq!(dispatch_setting(Some("rust")), Ok(true));
+        assert!(dispatch_setting(Some("python")).is_err());
+        assert!(dispatch_setting(Some("native")).is_err());
     }
 }

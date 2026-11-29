@@ -69,6 +69,7 @@ class Front:
                "MENTIS_WRITE_DOOR": "rust", **self.extra}
         self.proc = subprocess.Popen(
             [str(front_exe(self.probe)), str(self.root), "--host", "127.0.0.1",
+             "--workspace", str(self.root),
              "--port", str(self.port), "--upstream", f"http://127.0.0.1:{free_port()}",
              "--dist", self.dist, "--mars", "no-mars-here"],
             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)

@@ -1,0 +1,805 @@
+//! Live grants owned by the native dispatcher.
+//!
+//! Python's mirror remains only for compatibility sessions and dispatcher-oracle tests. Native
+//! runs do not enter it: their opaque token is prepared before MARS opens, activated only after
+//! the durable start commits, and revoked when the run stops. A served answer holds the grant
+//! through the socket tail, so revocation and the last accepted response byte are ordered.
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use mentis_record::pyjson::Py;
+use mentis_record::write::ActRecord;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use super::grants::{Grant, Identity};
+use super::tail::{Barrier, Refused};
+
+#[derive(Default)]
+struct State {
+    by_key: HashMap<String, Arc<Entry>>,
+    by_execution: HashMap<String, String>,
+}
+
+struct Entry {
+    grant: Grant,
+    live: Mutex<Live>,
+}
+
+#[derive(Default)]
+struct Live {
+    active: bool,
+    holds: usize,
+}
+
+/// The front-local grant table. It is deliberately not durable: its lifetime is the native run.
+#[derive(Clone, Default)]
+pub struct NativeGrants {
+    state: Arc<Mutex<State>>,
+}
+
+/// The only scope choices native production composition may make. Ordinary scope is read from the
+/// start's record-authoritative authority. Managed scope is a mechanical function of the verified
+/// Magnet id and whether its selector carries a Perspective.
+pub enum Scope<'a> {
+    Recorded,
+    Magnet { id: &'a str, synthesis: bool },
+}
+
+const MCP_POLICY_FILE: &str = "mcp-policy.json";
+const MCP_POLICY_FORMAT: &str = "mentis.mcp-policy";
+const MCP_POLICY_VERSION: u64 = 1;
+const DEFAULT_MENTIS_SERVERS: [&str; 5] = [
+    "127.0.0.1:8760",
+    "127.0.0.1:18760",
+    "127.0.0.1:8770",
+    "127.0.0.1:8773",
+    "127.0.0.1:8790",
+];
+
+/// The complete MCP input for one native MARS session: its only client server and the policy
+/// statement that excludes unintended user-level Mentis registrations.
+#[derive(Debug, PartialEq)]
+pub struct RunMcp {
+    pub servers: Vec<Value>,
+    pub statement: Value,
+}
+
+/// Build the exact door grant from a complete decided start. No caller supplies identity,
+/// operations, or a free-form scope.
+pub fn from_start(
+    corpus: &str,
+    start: &ActRecord,
+    scope: Scope<'_>,
+    delivered: Vec<String>,
+) -> Result<Grant, String> {
+    if corpus.is_empty() || start.act != "execution-started" || start.id.is_empty() {
+        return Err("a native grant needs its corpus and named execution-started".into());
+    }
+    let detail = object(start.detail.as_ref(), "execution-started detail")?;
+    let authority = object(field(detail, "authority"), "execution-started authority")?;
+    let recorded_scope = text(field(authority, "scope"), "authority.scope")?;
+    let operations = strings(field(authority, "organising"), "authority.organising")?;
+    if operations.iter().any(String::is_empty) || has_duplicates(&operations) {
+        return Err("execution-started authority has invalid organising operations".into());
+    }
+    let scope = match scope {
+        Scope::Recorded => recorded_scope.to_owned(),
+        Scope::Magnet { id, synthesis } => {
+            if id.is_empty() || id.chars().any(char::is_whitespace) {
+                return Err("a managed native grant needs its Magnet id".into());
+            }
+            format!(
+                "{}{}",
+                if synthesis {
+                    "magnet-synthesis:"
+                } else {
+                    "magnet:"
+                },
+                id
+            )
+        }
+    };
+    if delivered.iter().any(String::is_empty) || has_duplicates(&delivered) {
+        return Err("a native grant's delivered ids must be non-empty and unique".into());
+    }
+    Ok(Grant {
+        corpus: corpus.to_owned(),
+        scope,
+        operations: Some(operations),
+        identity: Some(Identity {
+            instance: Some(required(start.execution.as_deref(), "execution")?.into()),
+            participant: Some(required(Some(&start.actor), "participant")?.into()),
+            runtime: Some(required(start.runtime.as_deref(), "runtime")?.into()),
+            expectation: Some(required(start.caused_by.as_deref(), "expectation")?.into()),
+            conversation: Some(required(start.conversation.as_deref(), "Conversation")?.into()),
+            run: Some(start.id.clone()),
+            persona: optional_text(field(detail, "persona"), "persona")?.map(str::to_owned),
+            host: None,
+        }),
+        delivered: Some(delivered),
+    })
+}
+
+/// Build a managed grant from the frozen selector itself. In particular, a saved Perspective is
+/// synthesis and cannot be widened to an ordinary Magnet scope by a caller-shaped grant.
+pub fn managed_from_start(
+    corpus: &str,
+    start: &ActRecord,
+    frozen: &Py,
+    delivered: Vec<String>,
+) -> Result<Grant, String> {
+    let fields = object(Some(frozen), "managed context")?;
+    let magnet = text(field(fields, "magnet"), "managed context.magnet")?;
+    let selector = object(field(fields, "selector"), "managed context.selector")?;
+    let synthesis = !matches!(field(selector, "perspective"), None | Some(Py::None));
+    from_start(
+        corpus,
+        start,
+        Scope::Magnet {
+            id: magnet,
+            synthesis,
+        },
+        delivered,
+    )
+}
+
+/// An opaque token reserved for one execution but not yet accepted by the worker door.
+#[derive(Clone)]
+pub struct Prepared {
+    inner: Arc<PreparedInner>,
+}
+
+struct PreparedInner {
+    table: NativeGrants,
+    key: String,
+    execution: String,
+    token: String,
+}
+
+/// A currently active grant retained through one worker request.
+pub struct Granted {
+    pub grant: Grant,
+    entry: Arc<Entry>,
+}
+
+/// The tail hold. Revocation marks the entry inactive before a new hold can be obtained; a hold
+/// already obtained lives until the whole response is accepted or the connection is aborted.
+pub struct Hold {
+    entry: Arc<Entry>,
+}
+
+impl NativeGrants {
+    /// Reserve an OS-random token. The token cannot authorize anything until [`Prepared::activate`].
+    pub fn prepare(&self, grant: Grant) -> Result<Prepared, String> {
+        let execution = grant
+            .identity
+            .as_ref()
+            .and_then(|identity| identity.instance.as_deref())
+            .filter(|execution| !execution.is_empty())
+            .ok_or("a native grant needs its execution identity")?
+            .to_owned();
+        if grant.corpus.is_empty() || grant.scope.is_empty() {
+            return Err("a native grant needs its corpus and scope".into());
+        }
+        let token = crate::session_grant::token()
+            .map_err(|error| format!("could not mint a native run grant: {error}"))?;
+        let key = key_of(&token);
+        let entry = Arc::new(Entry {
+            grant,
+            live: Mutex::new(Live::default()),
+        });
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.by_execution.contains_key(&execution) {
+            return Err(format!("execution {execution} already has a native grant"));
+        }
+        if state.by_key.insert(key.clone(), entry).is_some() {
+            return Err("the OS repeated an opaque native grant token".into());
+        }
+        state.by_execution.insert(execution.clone(), key.clone());
+        Ok(Prepared {
+            inner: Arc::new(PreparedInner {
+                table: self.clone(),
+                key,
+                execution,
+                token,
+            }),
+        })
+    }
+
+    /// Look up only an active grant. The presented token itself is never retained as a table key.
+    pub fn serve(&self, key: &str) -> Option<Granted> {
+        let entry = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .by_key
+            .get(key)
+            .cloned()?;
+        let live = entry
+            .live
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !live.active {
+            return None;
+        }
+        drop(live);
+        Some(Granted {
+            grant: entry.grant.clone(),
+            entry,
+        })
+    }
+
+    fn remove(&self, key: &str, execution: &str) {
+        let entry = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let entry = state.by_key.remove(key);
+            if state
+                .by_execution
+                .get(execution)
+                .is_some_and(|held| held == key)
+            {
+                state.by_execution.remove(execution);
+            }
+            entry
+        };
+        if let Some(entry) = entry {
+            entry
+                .live
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .active = false;
+        }
+    }
+}
+
+impl Prepared {
+    pub fn token(&self) -> &str {
+        &self.inner.token
+    }
+
+    pub fn key(&self) -> &str {
+        &self.inner.key
+    }
+
+    /// The one Rust MCP bridge this run gives MARS. The opaque token appears only in the child
+    /// process argument; the execution key carries only its digest, as Python's `run_identity`.
+    pub fn mcp_server(
+        &self,
+        bridge: &str,
+        record: &str,
+        via: &str,
+        project: Option<&str>,
+    ) -> Result<Value, String> {
+        if bridge.is_empty() || record.is_empty() || via.is_empty() {
+            return Err("a native MCP bridge needs its executable, record and server".into());
+        }
+        let entry = self
+            .inner
+            .table
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .by_key
+            .get(&self.inner.key)
+            .cloned()
+            .ok_or("the prepared native grant was retired")?;
+        let mut args = vec![
+            "--record".to_owned(),
+            record.to_owned(),
+            "--via".to_owned(),
+            via.to_owned(),
+            "--capability".to_owned(),
+            self.inner.token.clone(),
+        ];
+        let permits = mentis_ops::rules::permitted::permitted(
+            Some(&entry.grant.scope),
+            entry.grant.operations.as_deref(),
+        );
+        if !permits.is_empty() {
+            args.extend(["--permits".into(), permits.join(",")]);
+        }
+        if let Some(project) = project.filter(|project| !project.is_empty()) {
+            args.extend(["--project".into(), project.into()]);
+        }
+        args.extend([
+            "--execution".into(),
+            format!("{}:{}", self.inner.execution, &self.inner.key[..16]),
+        ]);
+        Ok(json!({"name": "mentis", "command": bridge, "args": args, "env": []}))
+    }
+
+    /// Compose the bridge and the record-adjacent owner MCP policy as one session input. An
+    /// unreadable policy fails closed for user servers exactly as Python's `mcp_policy.statement`.
+    pub fn mcp(
+        &self,
+        bridge: &str,
+        record: &str,
+        via: &str,
+        project: Option<&str>,
+    ) -> Result<RunMcp, String> {
+        Ok(RunMcp {
+            servers: vec![self.mcp_server(bridge, record, via, project)?],
+            statement: mcp_statement(record, via, &self.inner.execution),
+        })
+    }
+
+    /// Make this exact prepared grant current. A second activation is refused.
+    pub fn activate(&self) -> Result<(), String> {
+        let entry = self
+            .inner
+            .table
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .by_key
+            .get(&self.inner.key)
+            .cloned()
+            .ok_or("the prepared native grant was retired")?;
+        let mut live = entry
+            .live
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if live.active {
+            return Err("the prepared native grant is already active".into());
+        }
+        live.active = true;
+        Ok(())
+    }
+
+    /// Retire the grant. Existing tail holds remain valid; no later request can acquire one.
+    pub fn revoke(&self) {
+        self.inner
+            .table
+            .remove(&self.inner.key, &self.inner.execution);
+    }
+}
+
+/// Python `mentis.execution.mcp_policy.statement`, including its fail-closed file handling.
+pub fn mcp_statement(record: &str, server: &str, execution: &str) -> Value {
+    let (user, servers, unreadable) = read_mcp_policy(record);
+    let mut intended = serde_json::Map::new();
+    if !record.is_empty() {
+        intended.insert("brain".into(), Value::String(record.into()));
+    }
+    if !server.is_empty() {
+        intended.insert("server".into(), Value::String(server.into()));
+    }
+    if !execution.is_empty() {
+        intended.insert("execution".into(), Value::String(execution.into()));
+    }
+    let mut out = serde_json::Map::from_iter([
+        ("user".into(), user),
+        ("intended".into(), Value::Object(intended)),
+        (
+            "mentis_servers".into(),
+            Value::Array(servers.into_iter().map(Value::String).collect()),
+        ),
+    ]);
+    if let Some(why) = unreadable {
+        out.insert("policy_unreadable".into(), Value::String(why));
+    }
+    Value::Object(out)
+}
+
+fn read_mcp_policy(record: &str) -> (Value, Vec<String>, Option<String>) {
+    let defaults = || {
+        DEFAULT_MENTIS_SERVERS
+            .iter()
+            .map(|server| (*server).to_owned())
+            .collect::<Vec<_>>()
+    };
+    let path = Path::new(record).join(MCP_POLICY_FILE);
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return (json!({"default": "allow"}), defaults(), None);
+        }
+        Err(error) => {
+            let kind = if path.is_dir() {
+                "IsADirectoryError"
+            } else if error.kind() == std::io::ErrorKind::PermissionDenied {
+                "PermissionError"
+            } else {
+                "OSError"
+            };
+            return closed_mcp_policy(
+                defaults(),
+                format!("mcp-policy.json could not be read ({kind})"),
+            );
+        }
+    };
+    let text = match std::str::from_utf8(&bytes) {
+        Ok(text) => text,
+        Err(_) => {
+            return closed_mcp_policy(
+                defaults(),
+                "mcp-policy.json could not be read (UnicodeDecodeError)".into(),
+            );
+        }
+    };
+    let value: Value = match serde_json::from_str(text) {
+        Ok(value) => value,
+        Err(_) => {
+            return closed_mcp_policy(
+                defaults(),
+                "mcp-policy.json could not be read (JSONDecodeError)".into(),
+            );
+        }
+    };
+    match parse_mcp_policy(&value, defaults()) {
+        Ok((user, servers)) => (user, servers, None),
+        Err(detail) => {
+            let why = format!("mcp-policy.json is not an MCP policy: {detail}");
+            closed_mcp_policy(defaults(), why)
+        }
+    }
+}
+
+fn closed_mcp_policy(defaults: Vec<String>, why: String) -> (Value, Vec<String>, Option<String>) {
+    (json!({"default": "deny"}), defaults, Some(why))
+}
+
+fn parse_mcp_policy(
+    value: &Value,
+    mut servers: Vec<String>,
+) -> Result<(Value, Vec<String>), String> {
+    let root = value
+        .as_object()
+        .ok_or_else(|| format!("it is not {MCP_POLICY_FORMAT} version {MCP_POLICY_VERSION}"))?;
+    let version_is_one = root.get("version").is_some_and(|version| match version {
+        Value::Bool(value) => *value,
+        Value::Number(value) => value.as_f64() == Some(MCP_POLICY_VERSION as f64),
+        _ => false,
+    });
+    if root.get("format").and_then(Value::as_str) != Some(MCP_POLICY_FORMAT) || !version_is_one {
+        return Err(format!(
+            "it is not {MCP_POLICY_FORMAT} version {MCP_POLICY_VERSION}"
+        ));
+    }
+    let unknown = root
+        .keys()
+        .filter(|key| {
+            !matches!(
+                key.as_str(),
+                "format" | "version" | "user_servers" | "mentis_servers"
+            )
+        })
+        .map(|key| format!("'{key}'"))
+        .collect::<Vec<_>>();
+    if !unknown.is_empty() {
+        return Err(format!("unknown keys [{}]", unknown.join(", ")));
+    }
+    let user = match root.get("user_servers") {
+        None | Some(Value::Null) => serde_json::Map::new(),
+        Some(Value::Object(user)) => user.clone(),
+        Some(_) => {
+            return Err("user_servers must be an object of default/allow/deny/other_brains".into());
+        }
+    };
+    for key in user.keys() {
+        if !matches!(key.as_str(), "default" | "allow" | "deny" | "other_brains") {
+            return Err("user_servers must be an object of default/allow/deny/other_brains".into());
+        }
+    }
+    let mode = user
+        .get("default")
+        .and_then(Value::as_str)
+        .unwrap_or("allow");
+    if !matches!(mode, "allow" | "deny") {
+        return Err("user_servers.default must be \"allow\" or \"deny\"".into());
+    }
+    let mut parsed_user =
+        serde_json::Map::from_iter([("default".into(), Value::String(mode.into()))]);
+    for key in ["allow", "deny", "other_brains"] {
+        let names = string_list(user.get(key), &format!("user_servers.{key}"))?;
+        if !names.is_empty() {
+            parsed_user.insert(
+                key.into(),
+                Value::Array(names.into_iter().map(Value::String).collect()),
+            );
+        }
+    }
+    for server in string_list(root.get("mentis_servers"), "mentis_servers")? {
+        if !servers.contains(&server) {
+            servers.push(server);
+        }
+    }
+    Ok((Value::Object(parsed_user), servers))
+}
+
+fn string_list(value: Option<&Value>, name: &str) -> Result<Vec<String>, String> {
+    match value {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(values)) => values
+            .iter()
+            .map(|value| {
+                value
+                    .as_str()
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned)
+                    .ok_or_else(|| format!("{name} must be a list of names"))
+            })
+            .collect(),
+        Some(_) => Err(format!("{name} must be a list of names")),
+    }
+}
+
+impl Drop for PreparedInner {
+    fn drop(&mut self) {
+        self.table.remove(&self.key, &self.execution);
+    }
+}
+
+impl Barrier for Granted {
+    type Hold = Hold;
+
+    fn check(&self) -> Result<Hold, Refused> {
+        let mut live = self
+            .entry
+            .live
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !live.active {
+            return Err(Refused::Forward("native grant retired"));
+        }
+        live.holds += 1;
+        Ok(Hold {
+            entry: Arc::clone(&self.entry),
+        })
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        let mut live = self
+            .entry
+            .live
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        live.holds = live.holds.saturating_sub(1);
+    }
+}
+
+fn key_of(token: &str) -> String {
+    Sha256::digest(token.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn object<'a>(value: Option<&'a Py>, name: &str) -> Result<&'a [(String, Py)], String> {
+    match value {
+        Some(Py::Dict(fields)) => Ok(fields),
+        _ => Err(format!("{name} must be an object")),
+    }
+}
+
+fn field<'a>(fields: &'a [(String, Py)], name: &str) -> Option<&'a Py> {
+    fields
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value)
+}
+
+fn text<'a>(value: Option<&'a Py>, name: &str) -> Result<&'a str, String> {
+    match value {
+        Some(Py::Str(value)) if !value.is_empty() => Ok(value),
+        _ => Err(format!("{name} must be non-empty text")),
+    }
+}
+
+fn optional_text<'a>(value: Option<&'a Py>, name: &str) -> Result<Option<&'a str>, String> {
+    match value {
+        None | Some(Py::None) => Ok(None),
+        Some(Py::Str(value)) if !value.is_empty() => Ok(Some(value)),
+        _ => Err(format!("{name} must be non-empty text when present")),
+    }
+}
+
+fn strings(value: Option<&Py>, name: &str) -> Result<Vec<String>, String> {
+    match value {
+        Some(Py::List(values)) => values
+            .iter()
+            .map(|value| match value {
+                Py::Str(value) => Ok(value.clone()),
+                _ => Err(format!("{name} must contain only text")),
+            })
+            .collect(),
+        _ => Err(format!("{name} must be a list")),
+    }
+}
+
+fn has_duplicates(values: &[String]) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    values.iter().any(|value| !seen.insert(value))
+}
+
+fn required<'a>(value: Option<&'a str>, name: &str) -> Result<&'a str, String> {
+    value
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| format!("a native grant needs its {name}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn grant(execution: &str) -> Grant {
+        Grant {
+            corpus: "brain".into(),
+            scope: "worker".into(),
+            operations: Some(vec!["respond".into()]),
+            identity: Some(Identity {
+                instance: Some(execution.into()),
+                participant: Some("ent-participant".into()),
+                runtime: Some("codex".into()),
+                expectation: Some("opr-request".into()),
+                conversation: Some("ent-conversation".into()),
+                run: Some("opr-run".into()),
+                persona: None,
+                host: None,
+            }),
+            delivered: Some(vec!["ent-governance".into()]),
+        }
+    }
+
+    fn start() -> ActRecord {
+        ActRecord {
+            id: "opr-run".into(),
+            actor: "ent-participant".into(),
+            act: "execution-started".into(),
+            conversation: Some("ent-conversation".into()),
+            execution: Some("execution-a".into()),
+            runtime: Some("codex".into()),
+            caused_by: Some("opr-request".into()),
+            detail: Some(Py::Dict(vec![(
+                "authority".into(),
+                Py::Dict(vec![
+                    ("scope".into(), Py::str("organising")),
+                    ("organising".into(), Py::List(vec![Py::str("respond")])),
+                ]),
+            )])),
+            ..ActRecord::default()
+        }
+    }
+
+    #[test]
+    fn grant_identity_and_operations_come_only_from_the_decided_start() {
+        let ordinary = from_start(
+            "brain",
+            &start(),
+            Scope::Recorded,
+            vec!["ent-governance".into()],
+        )
+        .unwrap();
+        let mut expected = grant("execution-a");
+        expected.scope = "organising".into();
+        assert_eq!(ordinary, expected);
+        let managed = from_start(
+            "brain",
+            &start(),
+            Scope::Magnet {
+                id: "mag-123",
+                synthesis: true,
+            },
+            Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(managed.scope, "magnet-synthesis:mag-123");
+        assert_eq!(managed.operations, Some(vec!["respond".into()]));
+
+        let mut malformed = start();
+        malformed.execution = None;
+        assert!(from_start("brain", &malformed, Scope::Recorded, Vec::new()).is_err());
+        assert!(
+            from_start(
+                "brain",
+                &start(),
+                Scope::Magnet {
+                    id: "bad id",
+                    synthesis: false,
+                },
+                Vec::new()
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn prepared_grant_is_the_native_bridge_capability_and_only_its_digest_is_identity() {
+        let table = NativeGrants::default();
+        let prepared = table.prepare(grant("execution-a")).unwrap();
+        let server = prepared
+            .mcp_server(
+                "/release/bin/mentis-mcp",
+                "C:/Brain",
+                "http://127.0.0.1:8760",
+                Some("C:/Work"),
+            )
+            .unwrap();
+        let args = server.get("args").and_then(Value::as_array).unwrap();
+        assert_eq!(server.get("name").and_then(Value::as_str), Some("mentis"));
+        assert_eq!(args[5].as_str(), Some(prepared.token()));
+        assert!(
+            args[7]
+                .as_str()
+                .unwrap()
+                .split(',')
+                .any(|op| op == "orient")
+        );
+        let identity = format!("execution-a:{}", &prepared.key()[..16]);
+        assert_eq!(args[11].as_str(), Some(identity.as_str()));
+        assert!(!server.to_string().contains(&prepared.key()[16..]));
+
+        let composed = prepared
+            .mcp(
+                "/release/bin/mentis-mcp",
+                "C:/Brain",
+                "http://127.0.0.1:8760",
+                Some("C:/Work"),
+            )
+            .unwrap();
+        assert_eq!(composed.servers, [server]);
+        assert_eq!(
+            composed.statement["intended"],
+            json!({
+                "brain": "C:/Brain",
+                "server": "http://127.0.0.1:8760",
+                "execution": "execution-a"
+            })
+        );
+    }
+
+    #[test]
+    fn prepared_is_inert_active_is_served_and_drop_retires() {
+        let table = NativeGrants::default();
+        let prepared = table.prepare(grant("execution-a")).unwrap();
+        let key = prepared.key().to_owned();
+        assert!(table.serve(prepared.key()).is_none());
+        prepared.activate().unwrap();
+        let served = table.serve(prepared.key()).unwrap();
+        assert_eq!(served.grant, grant("execution-a"));
+        drop(prepared);
+        assert!(table.serve(&key).is_none());
+        assert!(matches!(
+            served.check(),
+            Err(Refused::Forward("native grant retired"))
+        ));
+    }
+
+    #[test]
+    fn one_execution_has_one_live_or_prepared_grant() {
+        let table = NativeGrants::default();
+        let first = table.prepare(grant("execution-a")).unwrap();
+        assert!(matches!(
+            table.prepare(grant("execution-a")),
+            Err(error) if error.contains("already")
+        ));
+        drop(first);
+        assert!(table.prepare(grant("execution-a")).is_ok());
+    }
+
+    #[test]
+    fn a_tail_hold_survives_retirement_but_no_new_hold_starts() {
+        let table = NativeGrants::default();
+        let prepared = table.prepare(grant("execution-a")).unwrap();
+        let key = prepared.key().to_owned();
+        prepared.activate().unwrap();
+        let served = table.serve(&key).unwrap();
+        let hold = served.check().unwrap();
+        prepared.revoke();
+        assert!(table.serve(&key).is_none());
+        assert!(served.check().is_err());
+        drop(hold);
+    }
+}

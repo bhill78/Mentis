@@ -162,6 +162,7 @@ fn scratch(name: &str) -> PathBuf {
 fn config(scratch: &Path, upstream: SocketAddr, table: Option<PathBuf>) -> Config {
     Config {
         brain: scratch.to_path_buf(),
+        workspace: scratch.to_path_buf(),
         host: "127.0.0.1".into(),
         port: 0,
         upstream,

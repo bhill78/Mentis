@@ -338,7 +338,7 @@ def _record_asked(cv, run, why, cause=None, *, wait=True) -> None:
 HELD = "held"
 
 
-def restart_if_asked(st, run, dispatched: dict | None = None):
+def restart_if_asked(st, run, dispatched: dict | None = None, *, start=None):
     """After a run ended: if it was halted for stale rules, dispatch the same
     request again, fresh. Returns the dispatch keywords; `HELD` when it was
     halted but is not restarted (the cap, already restarted, running again);
@@ -356,8 +356,8 @@ def restart_if_asked(st, run, dispatched: dict | None = None):
     asked = [a for a in acts if a["act"] == RESTART_ASKED]
     if not asked or any(a["act"] == STOP_ASKED for a in acts):
         return None
-    start = cv._act(run) or {}
-    exp = start.get("caused_by")
+    begun = cv._act(run) or {}
+    exp = begun.get("caused_by")
     if not exp:
         return None
     own = cv._c.operational(caused_by=exp)
@@ -377,7 +377,7 @@ def restart_if_asked(st, run, dispatched: dict | None = None):
               and a["at"] >= time.time() - RESTART_WINDOW_S]
     if len(recent) >= RESTART_CAP:
         cv.record_act(actor=SYSTEM, act=RESTART_HELD,
-                      conversation=start.get("conversation"), turn=start.get("turn"),
+                      conversation=begun.get("conversation"), turn=begun.get("turn"),
                       caused_by=exp, about=[exp],
                       because=f"restarted {len(recent)} times within the hour after "
                               "its consent was narrowed; held for the owner to "
@@ -385,7 +385,7 @@ def restart_if_asked(st, run, dispatched: dict | None = None):
                       detail={"run": run, "restarts": [a["id"] for a in recent]})
         return HELD
     act = cv.record_act(actor=SYSTEM, act=RESTARTED,
-                        conversation=start.get("conversation"), turn=start.get("turn"),
+                        conversation=begun.get("conversation"), turn=begun.get("turn"),
                         caused_by=exp, about=[exp],
                         because="its previous session was stopped because the owner "
                                 "narrowed its consent; the work continues in a fresh "
@@ -406,26 +406,28 @@ def restart_if_asked(st, run, dispatched: dict | None = None):
         # new one under the new consent.
         kw = {k: v for k, v in dispatched.items()
               if k not in ("resumed_from", "triggered_at", "new_instance")}
-        shown = _shown_to(cv, exp, start)
+        shown = _shown_to(cv, exp, begun)
         kw["work"] = (notice + "\n\n" + (dispatched.get("work") or "")
                       + (("\n\nFollow-ups the owner gave while the stopped session "
                           "worked (already counted as given to this work):\n"
                           + "\n".join(shown)) if shown else ""))
         kw["because"] = f"restarted fresh after consent narrowed ({asked[-1]['id']})"
     else:
-        carrier = start.get("actor")
+        carrier = begun.get("actor")
         requires = D.recorded_requires(cv, exp)
         said = D.execution_scope(cv, exp)["constraints"]
         words = D.request_words(cv, exp) or ""
         persona = D.started_persona(cv, exp, carrier) or D.delegated_persona(cv, exp)
-        kw = dict(conversation=start.get("conversation"), turn=start.get("turn"),
+        kw = dict(conversation=begun.get("conversation"), turn=begun.get("turn"),
                   participant=carrier, persona=persona, expectation=exp,
                   requires=tuple(requires), model=said.get("model"),
                   effort=said.get("effort"), work=notice + "\n\n" + words,
                   question=words or None,
                   because=f"restarted fresh after consent narrowed ({asked[-1]['id']})")
-    import mentis.web as web
-    web.dispatch_soon(st, **kw)
+    if start is None:
+        from mentis.web import dispatch_soon
+        start = dispatch_soon
+    start(st, **kw)
     return kw
 
 

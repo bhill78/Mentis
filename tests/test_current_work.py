@@ -64,7 +64,7 @@ def test_every_kind_of_write_leaves_the_model_equal_to_a_full_projection(
     # a delegation: the child is under the run's request, not a trunk
     bob = _present(world, cid, "@Bob")
     out = _delegate(world, run["grant"], participant=bob, work="a part")
-    web.dispatch_soon(world["state"], conversation=out["conversation"],
+    web.dispatch_oracle_soon(world["state"], conversation=out["conversation"],
                       turn=out["turn"], participant=bob, work="a part",
                       expectation=out["expectation"])
     _, model = _same_as_full(cv, cid)

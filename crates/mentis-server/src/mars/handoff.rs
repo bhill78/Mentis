@@ -1,0 +1,239 @@
+//! Record-derived composition at the native production hand-off.
+//!
+//! The hand-off names one durable expectation. Launch infrastructure is supplied by the server,
+//! while every fact that can change placement, authority, workspace, or execution mode comes from
+//! [`super::admission`] and is fenced again by the durable start.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use mentis_record::pyjson::Py;
+use mentis_record::write::Writer;
+use serde_json::{Map, Value};
+
+use crate::front::native_grants::NativeGrants;
+
+use super::NodeOffer;
+use super::admission::{self, Authored};
+use super::production::{self, GrantContext, PreparedDispatch};
+use super::prompt;
+use super::selection;
+use super::start::{StartContext, StartDecision, StartIdentity};
+
+/// Server-owned launch inputs. None of these may choose policy or placement.
+pub struct Environment<'a> {
+    pub root: &'a Path,
+    pub workspace: &'a Path,
+    pub offers: &'a [NodeOffer],
+    pub history: Option<&'a selection::History>,
+    pub grants: &'a NativeGrants,
+    pub bridge: &'a str,
+    pub via: &'a str,
+    pub project: Option<&'a str>,
+    pub meta: Map<String, Value>,
+    pub open_timeout: Duration,
+    pub cleanup_timeout: Duration,
+    /// True only for the record's explicit resume path, never an inferred retry.
+    pub resumed_from: Option<&'a str>,
+}
+
+pub struct Prepared {
+    pub authored: Authored,
+    pub prompt: prompt::Composition,
+    pub dispatch: PreparedDispatch,
+}
+
+/// Compose a fresh native run from the request's current durable facts.
+pub fn compose(
+    writer: &Writer,
+    expectation: impl Into<String>,
+    environment: Environment<'_>,
+) -> Result<Prepared, String> {
+    let authored = admission::read(writer, environment.root, expectation)?;
+    if authored.resumed_from.as_deref() != environment.resumed_from {
+        return Err("the native continuation hand-off does not match the record's unconsumed work-resumed act".into());
+    }
+    let previous = super::continuity::previous(
+        writer,
+        &authored.expectation,
+        &authored.participant,
+        environment.offers,
+    )?;
+    let prompt = prompt::compose(&authored)?;
+    let run = fresh_id("opr")?;
+    let execution = crate::session_grant::uuid4()
+        .map_err(|error| format!("a native execution id could not be made: {error}"))?;
+    let declared_workspace = declared_workspace(authored.repository.as_ref())?;
+    let grant = authored
+        .managed
+        .clone()
+        .map_or(GrantContext::Ordinary, GrantContext::Managed);
+    let requirements = authored
+        .routing
+        .as_ref()
+        .and_then(|routing| routing.get("requirements"))
+        .cloned();
+    let recorded_default = (authored.runtime_source.as_deref() == Some("participant-default"))
+        .then(|| {
+            Some((
+                authored.runtime.clone()?,
+                authored.runtime_declaration.clone().unwrap_or_default(),
+                authored.runtime_binding.clone(),
+            ))
+        })
+        .flatten();
+    let fresh_default = authored.runtime_default.as_ref().and_then(|declared| {
+        Some((
+            declared.runtime.clone()?,
+            declared.declaration.clone(),
+            None,
+        ))
+    });
+    let mut preference = recorded_default.or(fresh_default);
+    if preference.as_ref().is_some_and(|(runtime, _, _)| {
+        authored.review_default_yields && authored.avoid_runtime.as_ref() == Some(runtime)
+    }) {
+        preference = None;
+    }
+    let fixed_runtime = if authored.runtime_source.as_deref() == Some("participant-default") {
+        None
+    } else {
+        authored.runtime.clone()
+    };
+    let yielded_recorded_default =
+        authored.runtime_source.as_deref() == Some("participant-default") && preference.is_none();
+    let initial_runtime_source = if yielded_recorded_default {
+        Some("auto".into())
+    } else {
+        authored.runtime_source.clone()
+    };
+    let initial_runtime_binding = if yielded_recorded_default {
+        None
+    } else {
+        authored.runtime_binding.clone()
+    };
+    let request = production::Request {
+        identity: StartIdentity {
+            id: run,
+            at: now(),
+            participant: authored.participant.clone(),
+            conversation: authored.conversation.clone(),
+            turn: authored.turn.clone(),
+            request: authored.expectation.clone(),
+            execution,
+            runtime: String::new(),
+            because: "native production accepted the durable request".into(),
+        },
+        decision: StartDecision {
+            authority: authored.authority.clone(),
+            reused: false,
+            continuity: Vec::new(),
+            requested_runtime: fixed_runtime.clone(),
+            requested_model: authored.model.clone(),
+            selected_model: None,
+            requested_effort: authored.effort.clone(),
+            selected_effort: None,
+            effective_model: None,
+            provider: None,
+            runtime_chosen_by_caller: fixed_runtime.is_some(),
+            runtime_source: initial_runtime_source,
+            runtime_binding: initial_runtime_binding,
+            model_chosen_by_caller: authored.model.is_some(),
+            selection_inputs: Py::Dict(Vec::new()),
+            selection_because: "pending native node and runtime selection".into(),
+        },
+        context: StartContext {
+            admission: Some(authored.projection.clone()),
+            persona: authored.persona.clone(),
+            requires: authored.requires.clone(),
+            routing: authored.routing.clone(),
+            requirements,
+            ..StartContext::default()
+        },
+        selection: selection::Request {
+            runtime: fixed_runtime,
+            avoid_runtime: authored.avoid_runtime.clone(),
+            preferred_runtime: preference.as_ref().map(|(runtime, _, _)| runtime.clone()),
+            preference_basis: preference
+                .as_ref()
+                .map(|(_, declaration, _)| declaration.clone()),
+            preference_existing_binding: preference.and_then(|(_, _, binding)| binding),
+            requires: authored.requires.clone(),
+            model: authored.model.clone(),
+            effort: authored.effort.clone(),
+            need: Some(authored.need.clone()),
+            standing: authored.standing.clone(),
+            holds: authored.quota_holds.clone(),
+            exploratory: authored.exploratory,
+            prefer: previous.placement.clone(),
+            ..selection::Request::default()
+        },
+        declared_workspace,
+        local_workspace: Some(PathBuf::from(environment.workspace)),
+        execution_mode: authored.execution_mode.clone(),
+        request_by_owner: authored.by_owner,
+        grant,
+        delivered: prompt.delivered.clone(),
+        bridge: environment.bridge.to_owned(),
+        corpus: serving_brain(&authored, writer)?,
+        record: environment.root.to_string_lossy().into_owned(),
+        via: environment.via.to_owned(),
+        project: environment.project.map(str::to_owned),
+        meta: environment.meta,
+        open_timeout: environment.open_timeout,
+        cleanup_timeout: environment.cleanup_timeout,
+        continuity_previous: previous,
+        resumed_from: environment.resumed_from.is_some(),
+    };
+    let dispatch = production::compose_with_history(
+        environment.offers,
+        environment.grants,
+        request,
+        environment.history,
+    )?;
+    Ok(Prepared {
+        authored,
+        prompt,
+        dispatch,
+    })
+}
+
+fn serving_brain(authored: &Authored, writer: &Writer) -> Result<String, String> {
+    match authored.managed.as_ref() {
+        Some(frozen) => frozen
+            .get("brain")
+            .and_then(Py::as_str)
+            .filter(|brain| !brain.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| "the managed request does not name its serving Brain".into()),
+        None => Ok(writer.corpus_id().to_owned()),
+    }
+}
+
+fn declared_workspace(repository: Option<&Py>) -> Result<Option<String>, String> {
+    let value = match repository {
+        None | Some(Py::None | Py::Bool(false)) => None,
+        Some(Py::Str(path)) => Some(path.clone()),
+        Some(Py::Dict(_)) => repository
+            .and_then(|value| value.get("path"))
+            .and_then(Py::as_str)
+            .map(str::to_owned),
+        Some(_) => None,
+    };
+    if value.as_deref() == Some("") {
+        return Err("the request declares an empty repository directory".into());
+    }
+    Ok(value)
+}
+
+fn fresh_id(prefix: &str) -> Result<String, String> {
+    let uuid = crate::session_grant::uuid4()
+        .map_err(|error| format!("a native record id could not be made: {error}"))?;
+    Ok(format!("{prefix}-{}", uuid.replace('-', "")))
+}
+
+fn now() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |duration| duration.as_secs_f64())
+}

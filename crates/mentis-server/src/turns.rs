@@ -139,7 +139,7 @@ pub const STATEMENTS: [&str; 4] = [DEFINITION, LINKS_FROM, OWNER, SEQ_OF];
 pub const INPUT_STATEMENTS: [&str; 1] = crate::inputs::STATEMENTS;
 
 /// `record_outcome`'s own (`outcomes.rs`).
-pub const OUTCOME_STATEMENTS: [&str; 3] = crate::outcomes::STATEMENTS;
+pub const OUTCOME_STATEMENTS: [&str; 4] = crate::outcomes::STATEMENTS;
 /// Material-ladder reads that run in the writer transaction.
 pub const LADDER_STATEMENTS: [&str; 3] = crate::ladder_writes::STATEMENTS;
 
@@ -834,7 +834,10 @@ fn owner_word(rec: &mut Rec<'_, '_>, request: &str, owner: &str) -> R<Option<(St
 
 /// `Conversations.authority_in_force(expectation)["operations"]`: what the request may organise
 /// at the writer's position, the owner's later word on it and on the work above it included.
-fn authority_in_force(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Vec<String>> {
+pub(crate) fn authority_in_force(
+    rec: &mut Rec<'_, '_>,
+    expectation: &str,
+) -> R<Vec<String>> {
     let (mut ops, _) = authority_of(rec, expectation)?;
     let Some(owner) = owner(rec)? else {
         return Ok(ops);
@@ -873,6 +876,53 @@ fn authority_in_force(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Vec<String>
         cur = a.caused_by;
     }
     Ok(ops)
+}
+
+/// `dispatch.authority_for`: the complete authority statement recorded on a native start.
+pub(crate) fn authority_for_start(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Py> {
+    let Some(exp) = rec.expectation(Some(expectation))? else {
+        return fwd("a native start whose request is not an expectation");
+    };
+    let grants: Vec<Act> = rec.children(expectation)?.into_iter()
+        .filter(|act| act.is(AUTHORITY_GRANTED) && act.actor == exp.actor).collect();
+    let (_, source) = authority_of(rec, expectation)?;
+    let (origin, granted_by, because, unresolved) = match grants.as_slice() {
+        [] => (None, None,
+            "no organising authority was recorded for this request, so it is ordinary work".to_owned(),
+            Vec::new()),
+        [grant] => {
+            let origin = match grant.detail_get("origin")? {
+                None | Some(Py::None) => None,
+                Some(Py::Str(value)) => Some(value.clone()),
+                Some(_) => return fwd("an authority origin that isn't text"),
+            };
+            (origin, Some(grant.id.clone()), grant.because.clone().unwrap_or_default(), Vec::new())
+        }
+        many => (None, None,
+            "several authority records for one request; which applies is a person's decision".to_owned(),
+            many.iter().map(|grant| grant.id.clone()).collect()),
+    };
+    const AUTHORITY: [&str; 7] = ["open_topic", "open_conversation", "summon_participant",
+        "propose_material", "respond", "write_source", "coordinate"];
+    let current = authority_in_force(rec, expectation)?;
+    let organising: Vec<String> = AUTHORITY.iter()
+        .filter(|operation| current.iter().any(|held| held == **operation))
+        .map(|operation| (*operation).to_owned()).collect();
+    let scope = if organising.is_empty() { "worker" } else { "organising" };
+    let permitted = mentis_ops::rules::permitted::permitted(Some(scope), Some(&organising));
+    let mut out = pyjson::dict([
+        ("scope", Py::str(scope)),
+        ("permitted", Py::List(permitted.into_iter().map(Py::str).collect())),
+        ("organising", Py::List(organising.iter().map(Py::str).collect())),
+        ("source", Py::opt_str(source.as_deref())),
+        ("origin", Py::opt_str(origin.as_deref())),
+        ("granted_by_act", Py::opt_str(granted_by.as_deref())),
+        ("because", Py::str(because)),
+    ]);
+    if !unresolved.is_empty() {
+        out.set("unresolved", Py::List(unresolved.iter().map(Py::str).collect()));
+    }
+    Ok(out)
 }
 
 /// The door's admission as `_authority_now` leaves the grant: `permitted(scope, operations)` with
