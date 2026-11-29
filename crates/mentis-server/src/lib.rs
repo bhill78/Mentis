@@ -58,6 +58,8 @@ pub const HANDLERS: &[&str] = &[
     "magnet-collection",
     "magnet-collection-history",
     "magnet-collection-new",
+    "magnet-perspectives",
+    "magnet-perspective",
     "stream-collection",
     "selection-collection",
     "fluid-participants",
