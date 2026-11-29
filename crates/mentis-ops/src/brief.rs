@@ -247,14 +247,18 @@ pub fn ordinary_outstanding(
     let mut delegated_children = HashMap::new();
     for state in &states {
         for delegation in &state.delegations {
-            let child = delegation.expectation.string()?.ok_or_else(|| OpError::NotOwned {
-                why: "brief CurrentWork delegation does not name a child request".into(),
-            })?;
-            let child_work = recorded_by_id.get(child.as_str()).ok_or_else(|| {
-                OpError::NotOwned {
-                    why: "brief CurrentWork delegation leaves the Conversation view".into(),
-                }
-            })?;
+            let child = delegation
+                .expectation
+                .string()?
+                .ok_or_else(|| OpError::NotOwned {
+                    why: "brief CurrentWork delegation does not name a child request".into(),
+                })?;
+            let child_work =
+                recorded_by_id
+                    .get(child.as_str())
+                    .ok_or_else(|| OpError::NotOwned {
+                        why: "brief CurrentWork delegation leaves the Conversation view".into(),
+                    })?;
             if child_work.caused_by.as_deref() != Some(state.expectation.as_str())
                 || delegated_children
                     .insert(child.clone(), state.expectation.clone())
