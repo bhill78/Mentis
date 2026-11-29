@@ -694,6 +694,20 @@ pub fn execution_bool(
     overlay.live_execution(state, &read_token(scope))?.as_bool()
 }
 
+/// Python's raw `live_execution` list for a view that exposes the execution references rather
+/// than their truth value. The read token is minted here, so the overlay and durable state are
+/// checked against the same still-held record scope.
+pub fn execution_refs(
+    overlay: &Overlay,
+    state: &ExpectationState,
+    scope: &mut dyn ReadScope,
+) -> Result<Vec<String>, OpError> {
+    Ok(overlay
+        .live_execution(state, &read_token(scope))?
+        .refs()?
+        .to_vec())
+}
+
 impl fmt::Debug for LiveExecution {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LiveExecution").finish_non_exhaustive()
