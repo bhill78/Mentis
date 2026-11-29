@@ -52,6 +52,7 @@ const NOTE: &str = "live executions are machine-local: this server sees the ones
      Participant existing is not an agent running.";
 
 /// What `/api/activity` is answered from besides the record.
+#[derive(Clone)]
 pub struct ActivityArgs {
     /// With `cv.active_executions()`, as the front holds them (`working.active`).
     pub working: WorkingArgs,

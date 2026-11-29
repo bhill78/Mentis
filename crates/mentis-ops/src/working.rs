@@ -532,6 +532,7 @@ pub const fn statements_for(rows: u32, deepest: u32) -> u32 {
 /// What the full `/api/working` is answered from besides the record: what the front holds of each
 /// run (MARS's child is the front's), the time it is asked at, the zone its times are worded in, and
 /// what the dispatcher said of its drain.
+#[derive(Clone)]
 pub struct WorkingArgs {
     pub runs: Arc<Registry<AllOpenRuns>>,
     pub observed: Arc<crate::overlay::RunObservations>,
