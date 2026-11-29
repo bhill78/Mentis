@@ -202,8 +202,11 @@ adoptable Kinds. Non-adoptable material returns Python's explicit `request: null
 adoptable material records the owner request atomically with the evidence. The ordinary
 `request_adoption(entry=...)` path is native too, for worker and hand-started-session grants, with
 its reason note, proposal link, owner-addressed Turn, decision expectation and act in one keyed
-transaction. Revision bodies and explicit/inferred replacement proposals still forward before
-writing. The session fallback Conversation is found through FTS5 and exact standing validation.
+transaction. An explicit `replaces` set is native: references are held, deduplicated, confined to a
+dispatched run's delivered material, linked as inert supersession proposals and carried unchanged in
+the owner request. This deliberately fixes the Python `propose_material` alias dropping that admitted
+argument. Revision bodies and inferred replacement proposals still forward before writing. The
+session fallback Conversation is found through FTS5 and exact standing validation.
 
 **`challenge`, common form built** behind the same `MENTIS_RUST_WRITES=ladder_writes` family:
 worker and session grants may challenge one held target with a nonblank reason and plain held

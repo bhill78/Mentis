@@ -432,6 +432,25 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&bare, op, json!({"entry": format!("id-{session_lesson_step:04}-0"),
                             "because": "the session observed it", "op_key": "ra3"}));
 
+    // Explicit predecessors are recorded as inert supersession proposals before the owner ask;
+    // duplicates keep their first position.
+    let op = "record_material";
+    let predecessor_step = step(&material, op, json!({
+        "kind": "lesson", "body": {"text": "measure cold caches"},
+        "basis": [c1.clone()], "op_key": "m5"
+    }));
+    let candidate_step = step(&material, op, json!({
+        "kind": "lesson", "body": {"text": "measure warm caches"},
+        "basis": [c1.clone()], "op_key": "m6"
+    }));
+    let predecessor = format!("id-{predecessor_step:04}-0");
+    let candidate = format!("id-{candidate_step:04}-0");
+    let mut replacement_worker = material.clone();
+    replacement_worker["delivered"] = json!([predecessor.clone()]);
+    step(&replacement_worker, "request_adoption", json!({
+        "entry": candidate, "because": "the warm result supersedes the cold result",
+        "replaces": [predecessor.clone(), predecessor], "op_key": "ra4"
+    }));
     // `open_conversation`: the established Conversation, opener membership and causal act are
     // one keyed write, for both carried organising work and a hand-started session.
     let op = "open_conversation";
@@ -764,7 +783,12 @@ fn grant_of(v: &Value) -> Grant {
         runtime: t("runtime"),
         expectation: t("expectation"),
         conversation: t("conversation"),
-        delivered: None,
+        delivered: v["delivered"].as_array().map(|items| {
+            items
+                .iter()
+                .map(|item| item.as_str().unwrap().to_owned())
+                .collect()
+        }),
         operations: v["operations"].as_array().map(|o| o.iter().map(|x| x.as_str().unwrap().to_owned()).collect()),
         run: t("run"),
         persona: t("persona"),
@@ -1065,6 +1089,101 @@ fn adoption_lookup_cost_is_independent_of_tenfold_unrelated_history() {
     assert_eq!(after, before, "unrelated history cannot change the existing request");
     eprintln!(
         "adoption lookup over +{} unrelated Turns: {:?} -> {:?}",
+        grown["turns"], small, large
+    );
+    assert!(
+        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+        "tenfold unrelated-history guard: {small:?} -> {large:?}"
+    );
+}
+
+#[test]
+fn propose_material_keeps_its_explicit_replacement_in_the_atomic_request() {
+    let (base, ids) = seeded("replacement-alias");
+    let grant = session_grant(&ids, "S-replacement-alias", None);
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let recorded = rust_answer(&writer, &w, &json!({
+        "grant": grant, "op": "record_material",
+        "args": {"kind": "lesson", "body": {"text": "measure cold caches"},
+                 "basis": [ids["c1"]], "op_key": "replacement-predecessor"},
+        "at": T0, "ids": (0..12).map(|n| format!("rp-{n}")).collect::<Vec<_>>()
+    }));
+    assert_eq!(recorded["status"], 200, "{recorded}");
+    let predecessor = recorded["body"]["entry"].as_str().unwrap().to_owned();
+    let proposed = rust_answer(&writer, &w, &json!({
+        "grant": grant, "op": "propose_material",
+        "args": {"kind": "lesson", "body": {"text": "measure warm caches"},
+                 "basis": [ids["c1"]], "because": "the warm result supersedes the cold one",
+                 "replaces": [predecessor], "op_key": "replacement-candidate"},
+        "at": T0 + 1.0, "ids": (0..20).map(|n| format!("rc-{n}")).collect::<Vec<_>>()
+    }));
+    assert_eq!(proposed["status"], 200, "{proposed}");
+    let candidate = proposed["body"]["entry"].as_str().unwrap();
+    let request = proposed["body"]["request"].as_str().unwrap();
+    drop(writer);
+    task.join();
+
+    let all = rows(&base);
+    let entries = &all["entry"];
+    assert!(entries.iter().any(|row| row.contains("proposes-to-supersede")
+        && row.contains(candidate) && row.contains(&predecessor)),
+        "the inert replacement proposal is recorded");
+    assert!(entries.iter().any(|row| row.contains(request) && row.contains("replaces")
+        && row.contains(&predecessor)), "the owner request carries the same predecessor");
+}
+
+#[test]
+fn replacement_adoption_cost_is_independent_of_tenfold_unrelated_history() {
+    let (base, ids) = seeded("replacement-tenfold");
+    let grant = session_grant(&ids, "S-replacement-cost", None);
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let material = |text: &str, key: &str, prefix: &str| {
+        rust_answer(&writer, &w, &json!({
+            "grant": grant, "op": "record_material",
+            "args": {"kind": "lesson", "body": {"text": text},
+                     "basis": [ids["c1"]], "op_key": key},
+            "at": T0, "ids": (0..12).map(|n| format!("{prefix}-{n}")).collect::<Vec<_>>()
+        }))
+    };
+    let predecessor = material("the cold result", "replacement-cold", "rcold");
+    let candidate = material("the warm result", "replacement-warm", "rwarm");
+    assert_eq!(predecessor["status"], 200, "{predecessor}");
+    assert_eq!(candidate["status"], 200, "{candidate}");
+    let predecessor = predecessor["body"]["entry"].as_str().unwrap().to_owned();
+    let candidate = candidate["body"]["entry"].as_str().unwrap().to_owned();
+    drop(writer);
+    task.join();
+
+    let small_root = base.with_file_name("replacement-small");
+    let large_root = base.with_file_name("replacement-large");
+    copy(&base, &small_root);
+    copy(&base, &large_root);
+    let probe = json!({
+        "grant": grant, "op": "request_adoption",
+        "args": {"entry": candidate, "because": "the warm result supersedes the cold one",
+                 "replaces": [predecessor]},
+        "at": T0 + 1.0, "ids": (0..16).map(|n| format!("rr-{n}")).collect::<Vec<_>>()
+    });
+    let run = |root: &Path| {
+        let w = window(root);
+        let (writer, task) = Writer::open(root, WriterConfig::default()).unwrap();
+        let started = Instant::now();
+        let answer = rust_answer(&writer, &w, &probe);
+        let elapsed = started.elapsed();
+        drop(writer);
+        task.join();
+        (answer, elapsed)
+    };
+    let (before, small) = run(&small_root);
+    assert_eq!(before["status"], 200, "{before}");
+    let grown = grow_unrelated(&large_root, 2_000);
+    assert_eq!(grown["turns"], 2_000);
+    let (after, large) = run(&large_root);
+    assert_eq!(after, before, "unrelated history cannot change the replacement request");
+    eprintln!(
+        "replacement adoption over +{} unrelated Turns: {:?} -> {:?}",
         grown["turns"], small, large
     );
     assert!(
