@@ -26,6 +26,12 @@
       "owner": "rust"
     },
     {
+      "id": "record-only-post-compat",
+      "method": "POST",
+      "path": "/fluid/api/posts",
+      "owner": "rust"
+    },
+    {
       "id": "conversation-collection",
       "method": "GET",
       "path": "/fluid/api/collections/conversation",

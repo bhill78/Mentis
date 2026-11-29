@@ -25,8 +25,33 @@ During the migration, Rust-owned capabilities run without Python and remaining c
 answer unavailable when no optional capability host is installed. The no-Python acceptance test keeps
 the exact remaining list until it is empty.
 
+### Current no-Python capability report
+
+The core acceptance path (start, open Quiet, read, plain-text Record-only post and read-back) is
+Rust-owned. `POST /fluid/api/posts` owns the exact `action: "record-only"` shape with plain text,
+an optional same-Conversation reply and Python-compatible operation-key replay. Rich parts,
+addressing, choices and work actions remain the named `record-only-post-shape` capability; without
+the compatibility host they answer a non-retryable 503 `CapabilityUnavailable`, never an absent or
+crashed Python process. The broad
+`python-capability-host-api` and `python-capability-host-fluid` rules are migration safety nets for
+unknown compatibility requests, not names for accepted operations. Any further accepted operation
+that reaches one must first receive its own named rule, so this report cannot silently become vague.
+
+The optional, isolated Python capability host currently provides exactly four operations. Omitting
+it does not prevent the core from starting or operating; only the dependent request reports
+unavailable:
+
+- `pdf-text`: mature PDF text extraction;
+- `source-web-survey`: web, RSS/Atom and web-search acquisition;
+- `source-local-survey`: mature Git and SQLite acquisition;
+- `source-git-check`: Git binding validation before Rust changes the per-instance sidecar.
+
+Their dependency and licensing details are in [Optional Source capabilities](sources/optional-capabilities.md).
+
 `mentis service install --config ...` installs the same launcher flow as a per-user systemd unit on
-Linux or a limited per-user Task Scheduler task on Windows. Both use `mentis service start|stop`;
+Linux or a limited per-user Task Scheduler launch entry on Windows. Windows keeps the entry inert
+until `mentis service start` explicitly runs it because Windows reserves logon-trigger creation for
+administrators. Both platforms use `mentis service start|stop`;
 the topology remains entirely in `mentis.json`. Linux replaces the launcher process with
 `mentis-server`, so systemd's stop signal reaches the Rust front directly and uses its bounded drain.
 Windows retains the installer product's per-user, no-administrator boundary. Neither platform

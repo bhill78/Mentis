@@ -461,16 +461,37 @@ mod tests {
         );
         assert_eq!(
             t.decide("POST", "/fluid/api/posts"),
-            Decision::Unavailable {
-                capability: "python-capability-host-fluid"
-            }
-        );
-        assert_eq!(
-            t.decide("POST", "/api/sources/plan"),
             Decision::Rust {
-                handler: "source-plan"
+                handler: "record-only-post"
             }
         );
+        for (method, path, handler) in [
+            ("POST", "/api/sources/plan", "source-plan"),
+            ("POST", "/api/sources/bind", "source-bind"),
+            ("POST", "/api/sources/unbind", "source-unbind"),
+            (
+                "GET",
+                "/fluid/api/magnets/ent-m/perspectives/ent-p/history",
+                "magnet-perspective-history",
+            ),
+            (
+                "POST",
+                "/fluid/api/magnets/ent-m/perspectives",
+                "magnet-perspective-create",
+            ),
+            (
+                "POST",
+                "/fluid/api/magnets/ent-m/perspectives/selected",
+                "magnet-perspective-selected",
+            ),
+            (
+                "POST",
+                "/fluid/api/magnets/ent-m/perspectives/ent-p/rename",
+                "magnet-perspective-write",
+            ),
+        ] {
+            assert_eq!(t.decide(method, path), Decision::Rust { handler }, "{path}");
+        }
         assert_eq!(t.decide("GET", "/"), Decision::Rust { handler: "static" });
     }
 
@@ -524,7 +545,9 @@ mod tests {
         }
         assert_eq!(
             t.decide("POST", "/fluid/api/posts"),
-            Decision::Python { rule: None }
+            Decision::Rust {
+                handler: "record-only-post-compat"
+            }
         );
     }
 
