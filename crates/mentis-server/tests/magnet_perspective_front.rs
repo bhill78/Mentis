@@ -56,6 +56,18 @@ fn intent_oracle(root: &Path, mid: &str, topic: &str, intent: &str) -> Json {
     serde_json::from_slice(&read.stdout).unwrap()
 }
 
+fn direct_oracle(root: &Path, mid: &str, topic: &str, body: &Json) -> Json {
+    let exe = std::env::var_os("MENTIS_PARITY_PYTHON").expect("MENTIS_PARITY_PYTHON");
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = std::process::Command::new(exe)
+        .arg(repo.join("crates/mentis-server/tests/support/perspective_direct_answer.py"))
+        .arg(root).arg(mid).arg(topic).arg(body.to_string()).current_dir(&repo)
+        .env("PYTHONPATH", &repo).env("PYTHONDONTWRITEBYTECODE", "1")
+        .output().unwrap();
+    assert!(read.status.success(), "{}", String::from_utf8_lossy(&read.stderr));
+    serde_json::from_slice(&read.stdout).unwrap()
+}
+
 async fn front(root: &Path) -> SocketAddr {
     std::fs::create_dir_all(root.join("dist")).unwrap();
     let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -456,7 +468,13 @@ async fn standing_summary_finalization_preserves_presentation_and_freshness_basi
 async fn first_extractively_written_standing_answer_stays_in_rust() {
     let root = root().with_file_name(format!("perspective-direct-answer-{}",
         std::process::id()));
+    let oracle_root = root.with_file_name(format!("perspective-direct-answer-oracle-{}",
+        std::process::id()));
     let fixture = seed_mode(&root, Some("direct"));
+    let oracle_fixture = seed_mode(&oracle_root, Some("direct"));
+    let oracle_answer = direct_oracle(&oracle_root, oracle_fixture["magnet"].as_str().unwrap(),
+        oracle_fixture["standing"].as_str().unwrap(),
+        &serde_json::json!({"op": "direct-answer-oracle-1"}));
     let address = front(&root).await;
     let mid = fixture["magnet"].as_str().unwrap();
     let topic = fixture["standing"].as_str().unwrap();
@@ -469,6 +487,9 @@ async fn first_extractively_written_standing_answer_stays_in_rust() {
         "outside_authorized": [], "outside_reads": [], "explored_outside": false}));
     assert!(answer["text"].as_str().unwrap().contains("## Developments"), "{answer}");
     assert!(answer["answer"]["ref"].as_str().unwrap().starts_with("adm-"));
+    for field in ["text", "lines", "citations", "support", "provenance", "method", "written_by"] {
+        assert_eq!(answer[field], oracle_answer[field], "field {field}");
+    }
     let (status, replayed) = post(address, &path, &body).await;
     assert_eq!(status, 200, "{replayed}");
     assert_eq!(replayed["answer"], answer["answer"]);
