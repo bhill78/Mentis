@@ -18,8 +18,12 @@ pub const DETAIL: Route = Route {
     door: Door::FluidGet,
     answer,
 };
+pub const HISTORY: Route = Route {
+    name: "magnet-perspective-history",
+    door: Door::FluidGet,
+    answer,
+};
 
-const ACT: &str = "magnet-perspective-event";
 const DISCLOSURE: &str = "Selected evidence is recorded. This Magnet's answers are grounded in its own collection: a run carrying one of its exchanges reads that Magnet's recorded collection batches, the posts of its own Conversation and the references the owner selected, and every other Brain record or acquired source is refused at the door (mentis.magnet.scope). A Perspective answer uses retained evidence; an evolving summary also freezes this Magnet's definition, Conversation and Perspective interpretations, with its cutoff and omissions; no authorization widens them. The owner may authorize one conversation exchange to reach a named outside source, and an answer that reached one says so in its provenance.";
 
 const NODE_KIND: &str = "SELECT def_name FROM entry WHERE id = ?1";
