@@ -448,6 +448,17 @@ fn decision_forms_on_a_turn_read_as_python_s() {
     assert!(pending_then_put >= 1);
 }
 
+/// A time Python wrote reads back as the same double (serde_json's `float_roundtrip`): without
+/// it, this one -- the "as at" of a run whose answer differed by the link recorded at that very
+/// instant -- read one ulp early.
+#[test]
+fn a_time_python_wrote_reads_as_the_same_double() {
+    for text in ["1795919696.0055861", "1795920675.9990225", "0.1", "1e-300", "1795873507.25"] {
+        let read: f64 = serde_json::from_str(text).unwrap();
+        assert_eq!(read.to_bits(), text.parse::<f64>().unwrap().to_bits(), "{text}");
+    }
+}
+
 #[test]
 fn standing_many_says_what_stands_says_now_and_as_at_a_time() {
     let (brain, answers) = world();
