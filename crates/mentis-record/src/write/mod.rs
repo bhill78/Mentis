@@ -470,6 +470,7 @@ impl Writer {
             checkpoints,
             config.checkpoint_bounds,
             Arc::clone(&counts.checkpoints),
+            db.clone(),
         );
         let (jobs, queue) = mpsc::sync_channel::<Job>(config.queue.max(1));
         let thread = std::thread::Builder::new()

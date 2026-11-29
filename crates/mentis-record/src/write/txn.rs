@@ -199,6 +199,8 @@ pub(crate) struct State {
     gated: bool,
     /// How long the current job waited for the writer lock and `BEGIN IMMEDIATE`.
     waited: Duration,
+    /// The Brain's database file, which a backup is never written over.
+    brain_db: PathBuf,
     /// A backup in progress (`write/backup.rs`), and where it goes.
     backup: Option<(super::backup::Run, PathBuf)>,
     /// When checkpoints run (`write/checkpoint.rs`).
@@ -220,8 +222,10 @@ impl State {
         checkpoints: super::checkpoint::Checkpointer,
         checkpoint_bounds: super::checkpoint::Bounds,
         checkpoint_counts: std::sync::Arc<super::checkpoint::CheckpointCounts>,
+        brain_db: PathBuf,
     ) -> State {
         State {
+            brain_db,
             backup: None,
             checkpoint_bounds,
             checkpoint_counts,
@@ -339,7 +343,7 @@ impl State {
                 detail: "a backup is already in progress".into(),
             });
         }
-        let run = super::backup::Run::begin(self.conn(), &self.root.join(crate::CORPUS_DB), &path)?;
+        let run = super::backup::Run::begin(self.conn(), &self.brain_db, &path)?;
         self.backup = Some((run, path));
         Ok(())
     }
