@@ -13,6 +13,8 @@ use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitStatus};
 
+pub mod owner_auth;
+
 pub const CONFIG_FORMAT: u32 = 1;
 pub const PACKAGE_FORMAT: u32 = 1;
 pub const CONFIG_NAME: &str = "mentis.json";
