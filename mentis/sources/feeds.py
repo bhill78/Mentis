@@ -68,6 +68,7 @@ subresources are fetched, and the feed and held-byte limits still apply.
 
 from __future__ import annotations
 
+import base64
 import copy
 import email.utils
 import hashlib
@@ -564,7 +565,8 @@ class _Feeds:
                 for q in options["queries"]]
 
     # -- the survey: read-only, shared by plan and sweep ----------------------
-    def _survey(self, corpus, scope, *, keep: bool, progress=None) -> dict:
+    def _survey(self, corpus, scope, *, keep: bool, progress=None,
+                capture: bool = False) -> dict:
         progress = progress or _Quiet()
         options = scope.get("options") or {}
         since = _when(options.get("since") + "T00:00:00+00:00") \
@@ -612,7 +614,8 @@ class _Feeds:
                     continue
                 data = _entry_body(line, entry, basis, how)
                 got = self._observed(
-                    corpus, key, data, keep=keep, withheld=withheld,
+                    corpus, key, data, keep=keep, capture=capture,
+                    withheld=withheld,
                     native={"label": entry["title"] or entry["link"] or key,
                             "title": entry["title"],
                             "link": entry["link"],
@@ -649,7 +652,7 @@ class _Feeds:
                 "examined": lambda obj: False,
                 "within": "", "read": read, "spent": budget.left()}
 
-    def _observed(self, corpus, key, data, *, keep, native,
+    def _observed(self, corpus, key, data, *, keep, capture=False, native,
                   withheld) -> dict | None:
         if len(data) > held.MAX_BYTES:
             withheld[key] = OVER_HELD_LIMIT
@@ -665,7 +668,9 @@ class _Feeds:
         return {"object": key, "state": "present", "retention": "held",
                 "digest": digest, "size": len(data),
                 "payload_type": "text/plain", "encoding": encoding_of(data),
-                "relations": [], "native": native}
+                "relations": [], "native": native,
+                **({"data_base64": base64.b64encode(data).decode("ascii")}
+                   if capture else {})}
 
     # -- what a plan and a sweep are ------------------------------------------
     def declare(self, corpus, cv, *, name, include=None, exclude=None,

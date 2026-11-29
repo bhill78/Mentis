@@ -5,6 +5,8 @@
 //! view, but cannot start Python work beside a running native operation for the same collection.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use mentis_record::{Flow, Param, ReadClass, Value};
@@ -27,6 +29,13 @@ pub enum Ended {
 }
 
 enum Asked {
+    Bind {
+        collection: String,
+        root: std::path::PathBuf,
+    },
+    Unbind {
+        collection: String,
+    },
     NewPlan {
         name: String,
         root: std::path::PathBuf,
@@ -61,6 +70,251 @@ fn now() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0.0, |value| value.as_secs_f64())
+}
+
+const DUE_SWEEP_BECAUSE: &str =
+    "its Magnet's collection was due on the schedule its configuration sets";
+
+fn not_refreshed(collection: &str, why: impl Into<String>) -> Json {
+    serde_json::json!({
+        "collection": collection, "refreshed": false, "why": why.into()
+    })
+}
+
+/// The due runner's only Source hook. It supplies no consent or binding decisions and reuses the
+/// ordinary filesystem plan and confirm path exactly once. A missing/non-native connector is clean
+/// unavailability for this pass, not a second acquisition implementation.
+pub(super) fn scheduled_refresh(
+    shared: &Shared,
+    collection: &str,
+    actor: &str,
+    gone: Arc<AtomicBool>,
+) -> Json {
+    struct DueProgress(Arc<AtomicBool>);
+    impl crate::source_filesystem::SurveyProgress for DueProgress {
+        fn folder(&self, _relative: &str) {}
+        fn read(&self, _bytes: usize) {}
+        fn check(&self) -> Result<(), String> {
+            (!self.0.load(Ordering::Relaxed))
+                .then_some(())
+                .ok_or_else(|| {
+                    "the scheduled Magnet pass ended before anything was recorded".into()
+                })
+        }
+    }
+    if gone.load(Ordering::Relaxed) {
+        return not_refreshed(collection, "the scheduled Magnet pass ended");
+    }
+    if !shared.owner_write.scheduled_allowed() {
+        return not_refreshed(collection, "the owner has revoked scheduled activity");
+    }
+    let record = shared.context.record.as_ref();
+    let brain = shared.mirror.brain();
+    let connector = match collection_connector(shared, collection) {
+        Some(connector) => connector,
+        None => return not_refreshed(collection, "not a declared collection"),
+    };
+    if matches!(connector.as_str(), "web" | "rss-atom" | "web-search") {
+        let progress = DueProgress(gone.clone());
+        let planned = match crate::source_service::plan_existing_web(
+            record,
+            &shared.source_plans,
+            now(),
+            collection,
+            Some(&progress),
+        ) {
+            Ok(planned) => planned,
+            Err(why) => return not_refreshed(collection, why),
+        };
+        let Some(confirm) = planned.get("confirm").and_then(Json::as_object) else {
+            return not_refreshed(collection, "that plan cannot be confirmed");
+        };
+        if confirm
+            .get("acknowledge_binding_change")
+            .and_then(Json::as_bool)
+            .unwrap_or(false)
+        {
+            return not_refreshed(
+                collection,
+                "its binding is new or changed, which only the owner acknowledges",
+            );
+        }
+        let Some(plan) = confirm.get("plan").and_then(Json::as_str) else {
+            return not_refreshed(collection, "that plan cannot be confirmed");
+        };
+        if gone.load(Ordering::Relaxed) {
+            return not_refreshed(collection, "the scheduled Magnet pass ended");
+        }
+        if !shared.owner_write.scheduled_allowed() {
+            return not_refreshed(collection, "the owner has revoked scheduled activity");
+        }
+        let Some(writer) = shared.writer() else {
+            return not_refreshed(collection, "the Source writer is unavailable");
+        };
+        let swept = match crate::source_service::sweep_existing_web_because(
+            record,
+            &writer,
+            brain,
+            &shared.source_plans,
+            now(),
+            collection,
+            plan,
+            actor,
+            Some(crate::magnet_due::DUE_WRITER),
+            false,
+            None,
+            DUE_SWEEP_BECAUSE,
+        ) {
+            Ok(swept) => swept,
+            Err(why) => return not_refreshed(collection, why),
+        };
+        return serde_json::json!({
+            "collection": collection,
+            "refreshed": true,
+            "sweep": swept.get("act").or_else(|| swept.get("sweep")).cloned().unwrap_or(Json::Null)
+        });
+    }
+    if matches!(connector.as_str(), "git" | "sqlite") {
+        let progress = DueProgress(gone.clone());
+        let planned = match crate::source_service::plan_existing_local(
+            record,
+            brain,
+            &shared.source_plans,
+            now(),
+            collection,
+            BTreeMap::new(),
+            BTreeMap::new(),
+            Some(&progress),
+        ) {
+            Ok(planned) => planned,
+            Err(why) => return not_refreshed(collection, why),
+        };
+        let Some(confirm) = planned.get("confirm").and_then(Json::as_object) else {
+            return not_refreshed(collection, "that plan cannot be confirmed");
+        };
+        if confirm
+            .get("acknowledge_binding_change")
+            .and_then(Json::as_bool)
+            .unwrap_or(false)
+        {
+            return not_refreshed(
+                collection,
+                "its binding is new or changed, which only the owner acknowledges",
+            );
+        }
+        if planned.get("can_confirm").and_then(Json::as_bool) == Some(false) {
+            return not_refreshed(collection, "its acquisition consent is incomplete");
+        }
+        let Some(plan) = confirm.get("plan").and_then(Json::as_str) else {
+            return not_refreshed(collection, "that plan cannot be confirmed");
+        };
+        if gone.load(Ordering::Relaxed) {
+            return not_refreshed(collection, "the scheduled Magnet pass ended");
+        }
+        if !shared.owner_write.scheduled_allowed() {
+            return not_refreshed(collection, "the owner has revoked scheduled activity");
+        }
+        let Some(writer) = shared.writer() else {
+            return not_refreshed(collection, "the Source writer is unavailable");
+        };
+        let swept = match crate::source_service::sweep_existing_local_because(
+            record,
+            &writer,
+            brain,
+            &shared.source_plans,
+            now(),
+            collection,
+            plan,
+            actor,
+            Some(crate::magnet_due::DUE_WRITER),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            false,
+            None,
+            DUE_SWEEP_BECAUSE,
+        ) {
+            Ok(swept) => swept,
+            Err(why) => return not_refreshed(collection, why),
+        };
+        return serde_json::json!({
+            "collection": collection,
+            "refreshed": true,
+            "sweep": swept.get("act").or_else(|| swept.get("sweep")).cloned().unwrap_or(Json::Null)
+        });
+    }
+    if connector != "filesystem" {
+        return not_refreshed(
+            collection,
+            format!("the {connector} Source capability is unavailable"),
+        );
+    }
+    match crate::source_bindings::binding(brain, record.corpus_id(), collection) {
+        Ok(Some(_)) => {}
+        Ok(None) => return not_refreshed(collection, "not bound on this machine"),
+        Err(why) => return not_refreshed(collection, why),
+    }
+    let planned = match crate::source_service::plan_existing(
+        record,
+        brain,
+        &shared.source_plans,
+        now(),
+        collection,
+        BTreeMap::new(),
+        BTreeMap::new(),
+        Some(&DueProgress(gone.clone())),
+    ) {
+        Ok(planned) => planned,
+        Err(why) => return not_refreshed(collection, why),
+    };
+    let Some(confirm) = planned.get("confirm").and_then(Json::as_object) else {
+        return not_refreshed(collection, "that plan cannot be confirmed");
+    };
+    if confirm
+        .get("acknowledge_binding_change")
+        .and_then(Json::as_bool)
+        .unwrap_or(false)
+    {
+        return not_refreshed(
+            collection,
+            "its binding is new or changed, which only the owner acknowledges",
+        );
+    }
+    let Some(plan) = confirm.get("plan").and_then(Json::as_str) else {
+        return not_refreshed(collection, "that plan cannot be confirmed");
+    };
+    if gone.load(Ordering::Relaxed) {
+        return not_refreshed(collection, "the scheduled Magnet pass ended");
+    }
+    if !shared.owner_write.scheduled_allowed() {
+        return not_refreshed(collection, "the owner has revoked scheduled activity");
+    }
+    let Some(writer) = shared.writer() else {
+        return not_refreshed(collection, "the Source writer is unavailable");
+    };
+    let swept = match crate::source_service::sweep_existing_because(
+        record,
+        &writer,
+        brain,
+        &shared.source_plans,
+        now(),
+        collection,
+        plan,
+        actor,
+        Some(crate::magnet_due::DUE_WRITER),
+        BTreeMap::new(),
+        BTreeMap::new(),
+        false,
+        None,
+        DUE_SWEEP_BECAUSE,
+    ) {
+        Ok(swept) => swept,
+        Err(why) => return not_refreshed(collection, why),
+    };
+    serde_json::json!({
+        "collection": collection,
+        "refreshed": true,
+        "sweep": swept.get("act").or_else(|| swept.get("sweep")).cloned().unwrap_or(Json::Null)
+    })
 }
 
 fn decisions(value: Option<&Json>) -> Option<BTreeMap<String, String>> {
@@ -126,6 +380,26 @@ fn asked(path: &str, body: &[u8]) -> Asked {
         .and_then(Json::as_str)
         .filter(|value| !value.is_empty())
         .map(str::to_owned);
+    if path == "/api/sources/bind"
+        && only(&fields, &["collection", "root", "remote"])
+        && fields.get("remote").is_none_or(Json::is_null)
+        && let Some(collection) = collection.clone()
+        && let Some(root) = fields
+            .get("root")
+            .and_then(Json::as_str)
+            .filter(|value| !value.is_empty())
+    {
+        return Asked::Bind {
+            collection,
+            root: root.into(),
+        };
+    }
+    if path == "/api/sources/unbind"
+        && only(&fields, &["collection"])
+        && let Some(collection) = collection.clone()
+    {
+        return Asked::Unbind { collection };
+    }
     if path == "/api/sources/plan"
         && only(&fields, &["draft", "wait"])
         && fields
@@ -308,20 +582,18 @@ fn asked(path: &str, body: &[u8]) -> Asked {
     Asked::Unsupported(collection)
 }
 
-fn collection_is_filesystem(shared: &Shared, collection: &str) -> Option<bool> {
+fn collection_connector(shared: &Shared, collection: &str) -> Option<String> {
     let mut read = shared
         .context
         .record
         .read_scope(ReadClass::Connector)
         .ok()?;
     let declaration = crate::source_records::declaration(&mut *read, collection).ok()?;
-    Some(
-        declaration
-            .as_ref()
-            .and_then(|value| value.detail.get("connector"))
-            .and_then(Json::as_str)
-            == Some("filesystem"),
-    )
+    declaration?
+        .detail
+        .get("connector")
+        .and_then(Json::as_str)
+        .map(str::to_owned)
 }
 
 fn actor_exists(shared: &Shared, actor: &str) -> Option<bool> {
@@ -476,17 +748,77 @@ pub async fn post(
     let asked = asked(path, &buffer[..length]);
     let corpus = shared.context.record.corpus_id().to_owned();
     match &asked {
+        Asked::Bind { collection, .. } => {
+            if !collection_connector(shared, collection)
+                .as_deref()
+                .is_some_and(|value| matches!(value, "filesystem" | "git" | "sqlite"))
+            {
+                return handoff(shared, Some(collection), client_closes);
+            }
+        }
+        Asked::Unbind { collection } => {
+            let connector = collection_connector(shared, collection);
+            let remote = crate::source_bindings::binding(
+                shared.mirror.brain(),
+                shared.context.record.corpus_id(),
+                collection,
+            )
+            .ok()
+            .flatten()
+            .is_some_and(|value| value.get("remote").is_some_and(|value| !value.is_null()));
+            if remote
+                || !connector
+                    .as_deref()
+                    .is_some_and(|value| matches!(value, "filesystem" | "git" | "sqlite"))
+            {
+                return handoff(shared, Some(collection), client_closes);
+            }
+        }
         Asked::Unsupported(collection) => {
             return handoff(shared, collection.as_deref(), client_closes);
         }
-        Asked::Plan { collection, .. } | Asked::Sweep { collection, .. }
-            if collection_is_filesystem(shared, collection) != Some(true) =>
-        {
-            return handoff(shared, Some(collection), client_closes);
+        Asked::Plan {
+            collection,
+            sensitive,
+            categories,
+            proposed,
+        } => {
+            let connector = collection_connector(shared, collection);
+            let owned = connector.as_deref() == Some("filesystem")
+                || connector.as_deref().is_some_and(|value| {
+                    matches!(value, "web" | "rss-atom" | "web-search" | "git" | "sqlite")
+                        && (matches!(value, "git" | "sqlite")
+                            || sensitive.is_empty() && categories.is_empty())
+                        && proposed.is_none()
+                });
+            if !owned {
+                return handoff(shared, Some(collection), client_closes);
+            }
         }
-        Asked::Sweep { actor, .. } | Asked::NewSweep { actor, .. }
-            if actor_exists(shared, actor) != Some(true) =>
-        {
+        Asked::Sweep {
+            collection,
+            actor,
+            sensitive,
+            categories,
+            revision,
+            ..
+        } => {
+            let connector = collection_connector(shared, collection);
+            let owned = connector.as_deref() == Some("filesystem")
+                || connector.as_deref().is_some_and(|value| {
+                    matches!(value, "web" | "rss-atom" | "web-search" | "git" | "sqlite")
+                        && (matches!(value, "git" | "sqlite")
+                            || sensitive.is_empty() && categories.is_empty())
+                        && revision.is_none()
+                });
+            if !owned {
+                return handoff(shared, Some(collection), client_closes);
+            }
+            if actor_exists(shared, actor) != Some(true) {
+                return Ended::NotOwned;
+            }
+        }
+        Asked::NewSweep { actor, .. } if actor_exists(shared, actor) != Some(true) => {
             return Ended::NotOwned;
         }
         _ => {}
@@ -523,6 +855,69 @@ pub async fn post(
     buffer.drain(..length);
     *still_unread = false;
     match asked {
+        Asked::Bind { collection, root } => {
+            let connector = collection_connector(shared, &collection)
+                .expect("an owned Source binding has a declared connector");
+            let kind = if connector == "sqlite" {
+                crate::source_bindings::Kind::File
+            } else {
+                crate::source_bindings::Kind::Folder
+            };
+            if connector == "git" {
+                let checked =
+                    match crate::source_bindings::checked_folder(shared.mirror.brain(), &root) {
+                        Ok(root) => root,
+                        Err(detail) => return Ended::Answered(refusal(&detail, client_closes)),
+                    };
+                let Some(root) = checked.to_str() else {
+                    return Ended::Answered(refusal(
+                        "the repository path is not Unicode",
+                        client_closes,
+                    ));
+                };
+                match crate::capability_host::source_git_check(root) {
+                    crate::capability_host::Answer::Available(value)
+                        if value.get("outcome").and_then(Json::as_str) == Some("checked") => {}
+                    crate::capability_host::Answer::Available(value) => {
+                        return Ended::Answered(refusal(
+                            value
+                                .get("why")
+                                .and_then(Json::as_str)
+                                .unwrap_or("the Git repository was refused"),
+                            client_closes,
+                        ));
+                    }
+                    crate::capability_host::Answer::Unavailable(detail) => {
+                        return Ended::Answered(refusal(
+                            &format!("the optional git capability is unavailable: {detail}"),
+                            client_closes,
+                        ));
+                    }
+                }
+            }
+            match crate::source_bindings::bind(
+                shared.mirror.brain(),
+                shared.context.record.corpus_id(),
+                &collection,
+                &connector,
+                &root,
+                kind,
+                Some("unattributed-local-request"),
+                None,
+            ) {
+                Ok(value) => answer(value, client_closes),
+                Err(detail) => Ended::Answered(refusal(&detail, client_closes)),
+            }
+        }
+        Asked::Unbind { collection } => match crate::source_bindings::unbind(
+            shared.mirror.brain(),
+            shared.context.record.corpus_id(),
+            &collection,
+            Some("unattributed-local-request"),
+        ) {
+            Ok(value) => answer(value, client_closes),
+            Err(detail) => Ended::Answered(refusal(&detail, client_closes)),
+        },
         Asked::NewPlan {
             name,
             root,
@@ -571,6 +966,8 @@ pub async fn post(
             categories,
             proposed,
         } => {
+            let connector = collection_connector(shared, &collection)
+                .expect("an owned Source plan has a declared connector");
             let record = shared.context.record.clone();
             let brain = shared.mirror.brain().to_path_buf();
             let plans = shared.source_plans.clone();
@@ -581,17 +978,38 @@ pub async fn post(
                 "plan",
                 Some("unattributed-local-request"),
                 move |progress| {
-                    crate::source_service::plan_existing_with_scope(
-                        record.as_ref(),
-                        &brain,
-                        &plans,
-                        now(),
-                        &collection,
-                        sensitive,
-                        categories,
-                        Some(&progress),
-                        proposed,
-                    )
+                    if connector == "filesystem" {
+                        crate::source_service::plan_existing_with_scope(
+                            record.as_ref(),
+                            &brain,
+                            &plans,
+                            now(),
+                            &collection,
+                            sensitive,
+                            categories,
+                            Some(&progress),
+                            proposed,
+                        )
+                    } else if matches!(connector.as_str(), "git" | "sqlite") {
+                        crate::source_service::plan_existing_local(
+                            record.as_ref(),
+                            &brain,
+                            &plans,
+                            now(),
+                            &collection,
+                            sensitive,
+                            categories,
+                            Some(&progress),
+                        )
+                    } else {
+                        crate::source_service::plan_existing_web(
+                            record.as_ref(),
+                            &plans,
+                            now(),
+                            &collection,
+                            Some(&progress),
+                        )
+                    }
                     .map_err(|detail| failure(&progress, detail))
                 },
             ) {
@@ -608,6 +1026,8 @@ pub async fn post(
             acknowledge_binding_change,
             revision,
         } => {
+            let connector = collection_connector(shared, &collection)
+                .expect("an owned Source sweep has a declared connector");
             let writer = writer.expect("a sweep acquired its writer before taking the body");
             let record = shared.context.record.clone();
             let brain = shared.mirror.brain().to_path_buf();
@@ -619,22 +1039,56 @@ pub async fn post(
                 "sweep",
                 Some("unattributed-local-request"),
                 move |progress| {
-                    crate::source_service::sweep_existing_with_revision(
-                        record.as_ref(),
-                        &writer,
-                        &brain,
-                        &plans,
-                        now(),
-                        &collection,
-                        &plan,
-                        &actor,
-                        Some("unattributed-local-request"),
-                        sensitive,
-                        categories,
-                        acknowledge_binding_change,
-                        Some(&progress),
-                        revision,
-                    )
+                    if connector == "filesystem" {
+                        crate::source_service::sweep_existing_with_revision(
+                            record.as_ref(),
+                            &writer,
+                            &brain,
+                            &plans,
+                            now(),
+                            &collection,
+                            &plan,
+                            &actor,
+                            Some("unattributed-local-request"),
+                            sensitive,
+                            categories,
+                            acknowledge_binding_change,
+                            Some(&progress),
+                            revision,
+                        )
+                    } else if matches!(connector.as_str(), "git" | "sqlite") {
+                        crate::source_service::sweep_existing_local_because(
+                            record.as_ref(),
+                            &writer,
+                            &brain,
+                            &plans,
+                            now(),
+                            &collection,
+                            &plan,
+                            &actor,
+                            Some("unattributed-local-request"),
+                            sensitive,
+                            categories,
+                            acknowledge_binding_change,
+                            Some(&progress),
+                            "a confirmed Bulk Source sweep",
+                        )
+                    } else {
+                        crate::source_service::sweep_existing_web_because(
+                            record.as_ref(),
+                            &writer,
+                            &brain,
+                            &plans,
+                            now(),
+                            &collection,
+                            &plan,
+                            &actor,
+                            Some("unattributed-local-request"),
+                            acknowledge_binding_change,
+                            Some(&progress),
+                            "a confirmed Bulk Source sweep",
+                        )
+                    }
                     .map_err(|detail| failure(&progress, detail))
                 },
             ) {

@@ -79,6 +79,8 @@ pub const ROUTES: &[Route] = &[
     source::REVISE_SWEEP,
     source::RUN,
     source::CANCEL,
+    source::BIND,
+    source::UNBIND,
 ];
 
 /// Routes whose work ends if the client leaves. A short read just finishes, and goes unread.

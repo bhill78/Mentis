@@ -35,6 +35,18 @@ pub const CANCEL: Route = Route {
     answer: not_a_get,
 };
 
+pub const BIND: Route = Route {
+    name: "source-bind",
+    door: Door::Api,
+    answer: not_a_get,
+};
+
+pub const UNBIND: Route = Route {
+    name: "source-unbind",
+    door: Door::Api,
+    answer: not_a_get,
+};
+
 fn not_a_get(_context: &Context, _ask: &Ask) -> Reply {
     Reply::NotOwned
 }

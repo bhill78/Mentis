@@ -13,6 +13,7 @@ pub mod launch;
 pub mod leases;
 pub mod live;
 pub mod logs;
+pub mod magnet_due;
 pub mod mars;
 pub mod object_worker_reads;
 #[cfg(test)]
@@ -26,6 +27,7 @@ pub mod session_work;
 pub mod suitability_writes;
 pub mod source_acquisition;
 pub mod source_bindings;
+pub mod source_capability;
 pub mod source_extraction;
 pub mod source_filesystem;
 pub mod source_records;
@@ -87,4 +89,6 @@ pub const HANDLERS: &[&str] = &[
     "source-revise-sweep",
     "source-run",
     "source-run-cancel",
+    "source-bind",
+    "source-unbind",
 ];
