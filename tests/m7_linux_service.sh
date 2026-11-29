@@ -41,10 +41,12 @@ MENTIS_M7_PASSPHRASE='service acceptance owner' \
 "$work/installed/app/bin/mentis" service install --config "$config" --name "$unit" >/dev/null
 "$work/installed/app/bin/mentis" service start --config "$config"
 
+ready=false
 for _ in $(seq 1 60); do
-    if curl -sS -o /dev/null "http://127.0.0.1:$port/"; then break; fi
+    if curl -sS -o /dev/null "http://127.0.0.1:$port/"; then ready=true; break; fi
     sleep 1
 done
+test "$ready" = true
 token=$(MENTIS_M7_PASSPHRASE='service acceptance owner' \
     "$work/installed/app/bin/mentis" owner token --config "$config" \
     --passphrase-env MENTIS_M7_PASSPHRASE)
