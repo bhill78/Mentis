@@ -13,7 +13,8 @@
 //!   [`BUSY_FRAMES`] are waiting, so the log stays bounded without waiting for a lull.
 //! - **Past [`HARD_FRAMES`]** (a reader held its snapshot while writes went on, so PASSIVE could not
 //!   get past it) the task escalates to TRUNCATE, waiting at most [`ESCALATE_WAIT`] for readers to
-//!   move on (a read scope ends within 2.5 s). A failed escalation is not retried until the log
+//!   move on (a read scope ends within 2.5 s). A failed escalation backs off, and is not retried
+//!   before 1 s (doubling to 30 s) unless the log
 //!   grows another quarter of the bound, so one long reader can't stall every commit.
 //! - The writer's close runs a final TRUNCATE.
 //!
@@ -35,11 +36,14 @@ pub const QUIET: Duration = Duration::from_millis(100);
 pub const BUSY_FRAMES: i64 = 4096;
 /// Frames past which the task escalates to TRUNCATE (~128 MB at 4 KiB pages).
 pub const HARD_FRAMES: i64 = 32768;
-/// The longest an escalation waits for readers, as its busy timeout.
-pub const ESCALATE_WAIT: Duration = Duration::from_millis(2500);
-/// After a quiet checkpoint that left every frame copied: a log file this large is truncated to
-/// give its space back, when nobody is reading (~64 MB).
-pub const TRUNCATE_IDLE_FRAMES: i64 = 16384;
+/// The longest an escalation waits for readers, as its busy timeout: it holds every write meanwhile,
+/// so it is short, and one a reader holds off backs off (1 s, doubling to 30 s).
+pub const ESCALATE_WAIT: Duration = Duration::from_millis(250);
+/// The final checkpoint's wait for readers, at close.
+pub const CLOSE_WAIT: Duration = Duration::from_millis(2500);
+/// After a quiet checkpoint that left every frame copied: a log file this large (bytes) is
+/// truncated to give its space back, when nobody is reading.
+pub const TRUNCATE_IDLE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// The frame counts the writer's checkpoints work to. [`Bounds::default`] is the production pair;
 /// tests make them small to reach them quickly.
@@ -100,8 +104,10 @@ pub(crate) struct Checkpointer {
     log: Arc<AtomicI64>,
     /// Frames of the log a checkpoint has copied back since the log last restarted.
     backfilled: i64,
-    /// The pending count at which an escalation last failed, and when.
-    failed_at: Option<(i64, Instant)>,
+    /// The pending count at which an escalation last failed, when, and how many in a row.
+    failed_at: Option<(i64, Instant, u32)>,
+    /// The log file, to give a large one's space back when it is all copied.
+    wal_path: std::path::PathBuf,
     /// Whether frames may be waiting: the quiet timer runs only then.
     dirty: bool,
     counts: Arc<CheckpointCounts>,
@@ -126,6 +132,7 @@ impl Checkpointer {
         policy: Policy,
         bounds: Bounds,
         counts: Arc<CheckpointCounts>,
+        wal_path: std::path::PathBuf,
     ) -> rusqlite::Result<Checkpointer> {
         let log = Arc::new(AtomicI64::new(0));
         if policy == Policy::Writer {
@@ -147,6 +154,7 @@ impl Checkpointer {
             log,
             backfilled: 0,
             failed_at: None,
+            wal_path,
             // a WAL left by a process that died is checkpointed at the first quiet moment
             dirty: policy == Policy::Writer,
             counts,
@@ -212,23 +220,33 @@ impl Checkpointer {
         if pending > 0 {
             self.dirty = true;
         }
-        let hard = self.bounds.hard_frames;
-        if pending >= hard {
-            let retry = match self.failed_at {
-                None => true,
-                Some((at, when)) => {
-                    pending >= at + hard / 4 || when.elapsed() >= Duration::from_secs(5)
-                }
-            };
-            if retry {
-                self.escalate(conn, pending);
-                return;
-            }
+        if self.maybe_escalate(conn, pending) {
+            return;
         }
         if pending >= self.bounds.busy_frames {
             self.counts.passive.fetch_add(1, Ordering::Relaxed);
             self.checkpoint(conn, "PASSIVE");
         }
+    }
+
+    /// Past the hard bound, an escalation, unless one a reader held off is still backing off.
+    /// Whether it tried.
+    fn maybe_escalate(&mut self, conn: &Connection, pending: i64) -> bool {
+        let hard = self.bounds.hard_frames;
+        if pending < hard {
+            return false;
+        }
+        let retry = match self.failed_at {
+            None => true,
+            Some((at, when, times)) => {
+                let backoff = Duration::from_secs((1u64 << times.min(5)).min(30));
+                pending >= at + hard / 4 || when.elapsed() >= backoff
+            }
+        };
+        if retry {
+            self.escalate(conn, pending);
+        }
+        retry
     }
 
     fn escalate(&mut self, conn: &Connection, pending: i64) {
@@ -243,7 +261,8 @@ impl Checkpointer {
             self.counts
                 .escalation_failed
                 .fetch_add(1, Ordering::Relaxed);
-            self.failed_at = Some((pending, Instant::now()));
+            let times = self.failed_at.map_or(0, |f| f.2 + 1);
+            self.failed_at = Some((pending, Instant::now(), times));
         }
     }
 
@@ -256,19 +275,16 @@ impl Checkpointer {
         self.counts.passive.fetch_add(1, Ordering::Relaxed);
         let all = self.checkpoint(conn, "PASSIVE");
         let log = self.log.load(Ordering::Relaxed);
-        if all
-            && self.backfilled >= log
-            && log >= TRUNCATE_IDLE_FRAMES.min(self.bounds.hard_frames / 2)
-        {
+        let big = TRUNCATE_IDLE_BYTES.min(self.bounds.hard_frames as u64 * 4096 / 2);
+        let file = std::fs::metadata(&self.wal_path).map_or(0, |m| m.len());
+        if all && self.backfilled >= log && file >= big {
             // never waits: with a reader there it simply doesn't happen now
             let _ = conn.busy_timeout(Duration::ZERO);
             self.checkpoint(conn, "TRUNCATE");
             let _ = conn.busy_timeout(crate::BUSY_TIMEOUT);
         }
         let pending = self.pending();
-        if pending >= self.bounds.hard_frames {
-            self.escalate(conn, pending);
-        }
+        self.maybe_escalate(conn, pending);
         // what a reader still pins waits for the next commit to arm the timer again
         self.dirty = false;
     }
@@ -276,7 +292,7 @@ impl Checkpointer {
     /// The writer is closing: everything back into the database, the log emptied.
     pub(crate) fn last(&mut self, conn: &Connection) {
         if self.policy == Policy::Writer {
-            let _ = conn.busy_timeout(ESCALATE_WAIT);
+            let _ = conn.busy_timeout(CLOSE_WAIT);
             self.checkpoint(conn, "TRUNCATE");
         }
     }

@@ -440,6 +440,7 @@ impl Writer {
             config.checkpoints,
             config.checkpoint_bounds,
             Arc::clone(&counts.checkpoints),
+            root.join(format!("{CORPUS_DB}-wal")),
         )
         .map_err(unwritable)?;
         let mut state = txn::State::new(
