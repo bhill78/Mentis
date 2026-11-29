@@ -245,6 +245,333 @@ fn media_type(path: &str) -> &'static str {
     }
 }
 
+fn markdown_body(text: &str) -> Vec<u8> {
+    let mut body = text.as_bytes().to_vec();
+    let mut opening: Option<(usize, &[u8])> = None;
+    let mut at = 0usize;
+    while at < body.len() {
+        let end = body[at..]
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map_or(body.len(), |offset| at + offset + 1);
+        let line_end = end - usize::from(end > at && body[end - 1] == b'\n');
+        let line = &text.as_bytes()[at..line_end];
+        if let Some((start, marker)) = opening {
+            if line.starts_with(marker) {
+                for byte in &mut body[start..end] {
+                    if *byte != b'\n' && *byte != b'\r' {
+                        *byte = b' ';
+                    }
+                }
+                opening = None;
+            }
+        } else if line.starts_with(b"```") {
+            opening = Some((at, b"```"));
+        } else if line.starts_with(b"~~~") {
+            opening = Some((at, b"~~~"));
+        }
+        at = end;
+    }
+    body
+}
+
+fn markdown_destination(body: &[u8], open: usize) -> Option<(String, usize)> {
+    if body.get(open) != Some(&b'(') {
+        return None;
+    }
+    let mut at = open + 1;
+    while body.get(at).is_some_and(u8::is_ascii_whitespace) {
+        at += 1;
+    }
+    let start = at;
+    if body.get(at) == Some(&b'<') {
+        at += 1;
+        while !matches!(body.get(at), None | Some(b'>') | Some(b'\n') | Some(b'\r')) {
+            at += 1;
+        }
+        if body.get(at) != Some(&b'>') {
+            return None;
+        }
+        at += 1;
+    } else {
+        while body
+            .get(at)
+            .is_some_and(|byte| *byte != b')' && !byte.is_ascii_whitespace())
+        {
+            at += 1;
+        }
+        if at == start {
+            return None;
+        }
+    }
+    let raw = std::str::from_utf8(&body[start..at]).ok()?.to_owned();
+    let before_space = at;
+    while body.get(at).is_some_and(u8::is_ascii_whitespace) {
+        at += 1;
+    }
+    if body.get(at) != Some(&b')') {
+        if at == before_space {
+            return None;
+        }
+        let close = match *body.get(at)? {
+            b'\'' => b'\'',
+            b'"' => b'"',
+            b'(' => b')',
+            _ => return None,
+        };
+        at += 1;
+        while !matches!(body.get(at), None | Some(b'\n') | Some(b'\r')) && body[at] != close {
+            at += 1;
+        }
+        if body.get(at) != Some(&close) {
+            return None;
+        }
+        at += 1;
+        while body.get(at).is_some_and(u8::is_ascii_whitespace) {
+            at += 1;
+        }
+    }
+    (body.get(at) == Some(&b')')).then_some((raw, at + 1))
+}
+
+fn markdown_inline(body: &[u8], start: usize, image: bool) -> Option<(String, usize)> {
+    let mut at = start + if image { 2 } else { 1 };
+    while at < body.len() {
+        match body[at] {
+            b'\\' => at = at.saturating_add(2),
+            b'\n' | b'\r' => return None,
+            b'!' if !image && body.get(at + 1) == Some(&b'[') => {
+                let (_, end) = markdown_inline(body, at, true)?;
+                at = end;
+            }
+            b']' => return markdown_destination(body, at + 1),
+            _ => at += 1,
+        }
+    }
+    None
+}
+
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0usize;
+    while at < bytes.len() {
+        if bytes[at] == b'%'
+            && at + 2 < bytes.len()
+            && let (Some(high), Some(low)) = (
+                (bytes[at + 1] as char).to_digit(16),
+                (bytes[at + 2] as char).to_digit(16),
+            )
+        {
+            out.push(((high << 4) | low) as u8);
+            at += 3;
+        } else {
+            out.push(bytes[at]);
+            at += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn normalized_join(source: &str, target: &str) -> String {
+    let base = source.rsplit_once('/').map_or("", |(base, _)| base);
+    let joined = if base.is_empty() {
+        target.to_owned()
+    } else {
+        format!("{base}/{target}")
+    };
+    let mut parts = Vec::new();
+    for part in joined.split('/') {
+        match part {
+            "" | "." => {}
+            ".." if parts.last().is_some_and(|part| *part != "..") => {
+                parts.pop();
+            }
+            _ => parts.push(part),
+        }
+    }
+    let normalized = parts.join("/");
+    nfc(if normalized.is_empty() {
+        "."
+    } else {
+        &normalized
+    })
+}
+
+fn resolved(source: &str, raw: &str, syntax: &str) -> Map<String, Json> {
+    if syntax == "wiki" {
+        return serde_json::json!({
+            "resolution": "not-resolved", "resolved": null,
+            "why": "a wiki link names a note, not a path; resolving it is not built"
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+    }
+    let mut target = raw.trim();
+    if target.starts_with('<') && target.ends_with('>') {
+        target = &target[1..target.len() - 1];
+    }
+    let scheme = target.find(':').is_some_and(|colon| {
+        let scheme = &target[..colon];
+        scheme
+            .chars()
+            .next()
+            .is_some_and(|char| char.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|char| char.is_ascii_alphanumeric() || matches!(char, '+' | '.' | '-'))
+            && !(colon == 1
+                && target
+                    .as_bytes()
+                    .get(2)
+                    .is_some_and(|byte| matches!(*byte, b'/' | b'\\')))
+    });
+    if scheme {
+        return serde_json::json!({"resolution": "external", "resolved": null})
+            .as_object()
+            .unwrap()
+            .clone();
+    }
+    let before_fragment = target.split(['#', '?']).next().unwrap_or_default();
+    let target = percent_decode(before_fragment).replace('\\', "/");
+    if target.is_empty() {
+        return serde_json::json!({"resolution": "same-document", "resolved": null})
+            .as_object()
+            .unwrap()
+            .clone();
+    }
+    if target.starts_with('/')
+        || (target.len() >= 2
+            && target.as_bytes()[0].is_ascii_alphabetic()
+            && target.as_bytes()[1] == b':')
+    {
+        return serde_json::json!({"resolution": "absolute", "resolved": null})
+            .as_object()
+            .unwrap()
+            .clone();
+    }
+    let joined = normalized_join(source, &target);
+    if joined == ".." || joined.starts_with("../") {
+        serde_json::json!({"resolution": "outside-collection", "resolved": null})
+            .as_object()
+            .unwrap()
+            .clone()
+    } else {
+        serde_json::json!({"resolution": "in-collection", "resolved": joined})
+            .as_object()
+            .unwrap()
+            .clone()
+    }
+}
+
+fn markdown_links(source: &str, text: &str) -> Vec<Json> {
+    let body = markdown_body(text);
+    let mut found: Vec<(usize, &'static str, &'static str, String)> = Vec::new();
+    let mut at = 0usize;
+    while at < body.len() {
+        if body[at] == b'!'
+            && body.get(at + 1) == Some(&b'[')
+            && let Some((raw, _)) = markdown_inline(&body, at, true)
+        {
+            found.push((at, "embeds", "inline", raw));
+        }
+        if body[at] == b'['
+            && (at == 0 || body[at - 1] != b'!')
+            && let Some((raw, _)) = markdown_inline(&body, at, false)
+        {
+            found.push((at, "links-to", "inline", raw));
+        }
+        if at == 0 || body[at - 1] == b'\n' {
+            let mut label = at;
+            while label < body.len() && label - at < 3 && body[label] == b' ' {
+                label += 1;
+            }
+            if body.get(label) == Some(&b'[')
+                && let Some(close) = body[label + 1..]
+                    .iter()
+                    .position(|byte| *byte == b']' || *byte == b'\n')
+                    .filter(|close| *close > 0 && body[label + 1 + close] == b']')
+            {
+                let mut colon = label + close + 2;
+                if body.get(colon) == Some(&b':') {
+                    colon += 1;
+                    while body.get(colon).is_some_and(u8::is_ascii_whitespace) {
+                        colon += 1;
+                    }
+                    let start = colon;
+                    if body.get(colon) == Some(&b'<') {
+                        colon += 1;
+                        while !matches!(body.get(colon), None | Some(b'>') | Some(b'\n')) {
+                            colon += 1;
+                        }
+                        if body.get(colon) == Some(&b'>') {
+                            colon += 1;
+                        } else {
+                            at += 1;
+                            continue;
+                        }
+                    } else {
+                        while body
+                            .get(colon)
+                            .is_some_and(|byte| !byte.is_ascii_whitespace())
+                        {
+                            colon += 1;
+                        }
+                    }
+                    if colon > start
+                        && let Ok(raw) = std::str::from_utf8(&body[start..colon])
+                    {
+                        found.push((at, "links-to", "reference", raw.to_owned()));
+                    }
+                }
+            }
+        }
+        if body[at] == b'[' && body.get(at + 1) == Some(&b'[') && (at == 0 || body[at - 1] != b'!')
+            || (body[at] == b'!'
+                && body.get(at + 1) == Some(&b'[')
+                && body.get(at + 2) == Some(&b'['))
+        {
+            let content = at + if body[at] == b'!' { 3 } else { 2 };
+            if let Some(close) = body[content..]
+                .windows(2)
+                .position(|pair| pair == b"]]")
+                .filter(|close| !body[content..content + close].contains(&b'\n'))
+            {
+                let raw = std::str::from_utf8(&body[content..content + close])
+                    .unwrap_or_default()
+                    .split(['|', '#'])
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned();
+                found.push((
+                    at,
+                    if body[at] == b'!' {
+                        "embeds"
+                    } else {
+                        "links-to"
+                    },
+                    "wiki",
+                    raw,
+                ));
+            }
+        }
+        at += 1;
+    }
+    found.sort_by_key(|item| item.0);
+    found
+        .into_iter()
+        .map(|(_, relation, syntax, raw)| {
+            let mut value = resolved(source, &raw, syntax);
+            value.insert("rel".into(), Json::String(relation.into()));
+            value.insert("syntax".into(), Json::String(syntax.into()));
+            value.insert("authored".into(), Json::String(raw));
+            value.insert("resolver".into(), Json::String("markdown-links/2".into()));
+            Json::Object(value)
+        })
+        .collect()
+}
+
 #[cfg(unix)]
 fn same_file(before: &std::fs::Metadata, after: &std::fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
@@ -540,11 +867,20 @@ pub fn survey(
             .ok()
             .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|time| time.as_nanos().min(u64::MAX as u128) as u64);
+        let encoded = encoding(&data);
+        let markdown = identity.to_ascii_lowercase();
+        let relations = if (markdown.ends_with(".md") || markdown.ends_with(".markdown"))
+            && encoded.get("text").and_then(Json::as_bool) == Some(true)
+        {
+            markdown_links(&identity, std::str::from_utf8(&data).unwrap_or_default())
+        } else {
+            Vec::new()
+        };
         out.observations.push(
             serde_json::json!({
                 "object": identity, "state": "present", "retention": "held",
                 "digest": digest, "size": data.len(), "payload_type": media_type(path.to_string_lossy().as_ref()),
-                "encoding": encoding(&data), "relations": [],
+                "encoding": encoded, "relations": relations,
                 "native": {"mtime_ns": modified, "media_type_from": "extension"}
             })
             .as_object().unwrap().clone(),
@@ -569,6 +905,35 @@ mod tests {
         assert!(selected(&scope, "docs/a.md"));
         assert!(!selected(&scope, "private/a.md"));
         assert!(wildcard("file[0-9].?", "file7.x"));
+    }
+
+    #[test]
+    fn markdown_relations_are_authored_and_resolved_without_reading_targets() {
+        let links = markdown_links(
+            "docs/readme.md",
+            "[![alt](img.png)](img.png)\n\
+             ![chart](../../outside.png \"title\")\n\
+             [site](https://example.test/a) [section](#part)\n\
+             [ref]: notes/a%20b.md\n\
+             [[Note|alias]] ![[pic.png#crop]]\n\
+             ```\n![ignored](secret.png)\n```",
+        );
+        assert_eq!(links.len(), 8);
+        assert_eq!(
+            links[0],
+            serde_json::json!({
+                "rel": "links-to", "syntax": "inline", "authored": "img.png",
+                "resolver": "markdown-links/2", "resolution": "in-collection",
+                "resolved": "docs/img.png"
+            })
+        );
+        assert_eq!(links[1]["rel"], "embeds");
+        assert_eq!(links[2]["resolution"], "outside-collection");
+        assert_eq!(links[3]["resolution"], "external");
+        assert_eq!(links[4]["resolution"], "same-document");
+        assert_eq!(links[5]["resolved"], "docs/notes/a b.md");
+        assert_eq!(links[6]["resolution"], "not-resolved");
+        assert_eq!(links[7]["rel"], "embeds");
     }
 
     #[test]
