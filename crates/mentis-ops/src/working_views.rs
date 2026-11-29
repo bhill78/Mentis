@@ -167,17 +167,21 @@ pub const RUN_ACTS_SINCE: &str = "SELECT seq, id, act, actor, execution, turn, c
 /// Expectations recorded in one Conversation after a position. `+act` deliberately preserves the
 /// Conversation/sequence access path: a current-work view must never visit expectations belonging
 /// to unrelated Conversations merely because they share an act name.
-pub const CONVERSATION_WORK_SINCE: &str = "SELECT seq, id, turn FROM operational \
+pub const CONVERSATION_WORK_SINCE: &str = "SELECT seq, id, at, actor, turn, caused_by, detail FROM operational \
      WHERE conversation = ?1 AND seq > ?2 AND +act = 'expectation-recorded' ORDER BY seq";
 
 /// The durable identity of one possible current-work item. Projection of its changing state is
 /// layered on this kept, write-ordered set; the set itself is enough to prove that a Conversation
 /// has never recorded work, without manufacturing an empty answer from a broad history scan.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RecordedWork {
     pub seq: u64,
     pub id: String,
+    pub at: f64,
+    pub actor: Option<String>,
     pub turn: Option<String>,
+    pub caused_by: Option<String>,
+    pub detail: Option<String>,
 }
 
 /// Work ever recorded in one Conversation, kept incrementally at the operational position.
@@ -193,6 +197,10 @@ pub struct ConversationWork {
 impl ConversationWork {
     pub fn recorded(&self) -> impl Iterator<Item = &RecordedWork> {
         self.recorded.values()
+    }
+
+    pub fn snapshot(&self) -> Vec<RecordedWork> {
+        self.recorded.values().cloned().collect()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -228,7 +236,15 @@ impl View for ConversationWork {
                 rows.push(RecordedWork {
                     seq: seq_of(row.value(0)?),
                     id: text(row.value(1)?).unwrap_or_default(),
-                    turn: text(row.value(2)?),
+                    at: match row.value(2)? {
+                        Value::Real(at) => at,
+                        Value::Integer(at) => at as f64,
+                        _ => 0.0,
+                    },
+                    actor: text(row.value(3)?),
+                    turn: text(row.value(4)?),
+                    caused_by: text(row.value(5)?),
+                    detail: text(row.value(6)?),
                 });
                 Ok(Flow::Continue)
             },
@@ -611,7 +627,11 @@ mod tests {
                             vec![
                                 Value::Integer(*seq as i64),
                                 Value::Text(id.as_bytes()),
+                                Value::Real(*seq as f64),
+                                Value::Text(b"ent-actor"),
                                 Value::Null,
+                                Value::Null,
+                                Value::Text(br#"{"expects":"result"}"#),
                             ]
                         })
                 } else if sql == STARTS_SINCE {

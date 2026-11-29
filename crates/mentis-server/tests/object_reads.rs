@@ -575,6 +575,36 @@ fn compact_brief_without_recorded_work_matches_python() {
 }
 
 #[test]
+fn compact_brief_projects_ordinary_pending_and_met_work() {
+    let brain = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "brief-work");
+    on_brain("change", &brain);
+    let made: Value =
+        serde_json::from_str(&side(&["brief-work", brain.to_str().unwrap()])).unwrap();
+    let conversation = made["conversation"].as_str().unwrap();
+    let participant = made["owner"].as_str().unwrap();
+    let expected = side(&[
+        "compact-brief",
+        brain.to_str().unwrap(),
+        conversation,
+        participant,
+    ]);
+    let record = Brain::open(&brain).unwrap();
+    let window = Window::new(&brain, &dist());
+    let registry =
+        mentis_ops::working_views::Registry::<mentis_ops::working_views::ConversationWork>::new(8);
+    let args = Map::from_iter([("conversation".to_owned(), json!(conversation))]);
+    let identity = object_worker_reads::ReadIdentity {
+        participant: Some(participant.to_owned()),
+    };
+    let got =
+        object_worker_reads::read_kept("brief", &args, &record, &window, &identity, &registry);
+    let Read::Body(got) = got else {
+        panic!("ordinary non-empty compact brief is native: {got:?}")
+    };
+    assert_eq!(String::from_utf8(got).unwrap(), expected.trim());
+}
+
+#[test]
 fn compact_brief_empty_work_is_independent_of_tenfold_unrelated_history() {
     let brain = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "brief-empty-work");
     on_brain("change", &brain);

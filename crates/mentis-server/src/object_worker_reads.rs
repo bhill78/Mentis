@@ -207,18 +207,14 @@ fn brief(
     // The kept view proves the empty case from this Conversation's indexed operational tail. Any
     // recorded candidate still forwards until its changing CurrentWork state is projected; it is
     // never silently treated as complete or absent.
-    let empty = work.with(&conversation.to_owned(), &mut *scope, |view, _| {
-        view.is_empty()
+    let recorded = work.with(&conversation.to_owned(), &mut *scope, |view, _| {
+        view.snapshot()
     })?;
-    if !empty {
-        return Err(forward(
-            "brief has recorded CurrentWork candidates not projected yet",
-        ));
-    }
+    let outstanding = mentis_ops::brief::ordinary_outstanding(&mut *scope, &recorded)?;
     let participant = identity.participant.as_deref().unwrap();
     let mut shared =
         mentis_ops::brief::durable_foundation(record, ReadClass::Agent, conversation, "brain")?;
-    shared.set("outstanding_work", Py::List(Vec::new()));
+    shared.set("outstanding_work", Py::List(outstanding));
     let mine =
         mentis_ops::brief::durable_agent(record, ReadClass::Agent, conversation, participant)?;
     let alias = mentis_ops::brief::participant_alias(&shared, participant)?;

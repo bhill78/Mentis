@@ -288,6 +288,34 @@ def grow_unrelated(brain, count):
     print(json.dumps({"conversations": conversations, "turns": turns}))
 
 
+def brief_work(brain):
+    """One bounded ordinary CurrentWork shape: owner work, agent work, and completed work."""
+    corpus, cv = python_side._open(brain)
+    owner = cv.resolve_participant("@r1-owner")
+    agent = cv.create_participant("@Brief-worker")
+    home = cv.open_conversation("Brief ordinary work")
+    cv.join(owner, home, attributed_to=owner)
+    cv.join(agent, home, attributed_to=owner)
+    owner_work = cv.expect(
+        cv.say(home, owner, _text("Owner decision still pending")),
+        of=owner, kind="result", by=owner, conversation=home,
+    )
+    agent_work = cv.expect(
+        cv.say(home, owner, _text("Implement the ordinary projection")),
+        of=agent, kind="result", by=owner, conversation=home,
+    )
+    completed = cv.expect(
+        cv.say(home, owner, _text("Already completed work")),
+        of=agent, kind="result", by=owner, conversation=home,
+    )
+    cv.record_act(actor=agent, act="expectation-met", caused_by=completed,
+                  conversation=home, detail={})
+    corpus.close()
+    print(json.dumps({"conversation": home, "owner": owner, "agent": agent,
+                      "owner_work": owner_work, "agent_work": agent_work,
+                      "completed": completed}))
+
+
 def foundation(brain, conversation):
     """The durable part of a brief, before CurrentWork is attached."""
     from mentis.core.orientation import foundation as compose
@@ -721,4 +749,5 @@ if __name__ == "__main__":
          "foundation": foundation,
          "prepared": prepared,
          "compact-brief": compact_brief,
+         "brief-work": brief_work,
          "sample": sample, "search-cost": search_cost}[what](*rest)
