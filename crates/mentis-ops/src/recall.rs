@@ -1,11 +1,13 @@
 //! The first record-owned slices of worker `recall`.
 //!
-//! A question with no indexed propositional overlap has complete empty knowledge tiers. Standing
-//! Workflow and Discipline applicability is selected from bounded FTS candidates, and simple
-//! current governing material placed on its Conversation or the whole Brain is composed too.
-//! Proving the knowledge negative through FTS, and reading placement through indexed scoped links,
-//! is independent of unrelated history. Anything richer forwards whole until the corresponding
-//! composition source is native; a partial composition must never look like an empty one.
+//! A question with no indexed propositional overlap has complete empty knowledge tiers. Equivalent
+//! plain matches whose ranking is provably newest-first supply adopted knowledge and link-free
+//! recorded experience with their independent visible bounds. Standing Workflow and Discipline
+//! applicability is selected from bounded FTS candidates, and simple current governing material
+//! placed on its Conversation or the whole Brain is composed too. Proving the knowledge negative
+//! through FTS, and reading placement through indexed scoped links, is independent of unrelated
+//! history. Anything richer forwards whole until the corresponding composition source is native;
+//! a partial composition must never look like an empty one.
 
 use std::collections::{HashMap, HashSet};
 
@@ -206,10 +208,12 @@ struct Relevant {
     withheld: Vec<Py>,
 }
 
-/// Classify the bounded FTS candidates. One-token questions with one plain adopted answer are
-/// complete here: ranking and both knowledge bounds cannot change their place. Richer
-/// propositional sets remain Python's. Workflow and Discipline applicability is complete too; its
-/// only selection facts are current standing and substring overlap with `about`.
+/// Classify the bounded FTS candidates. Plain propositions with identical matched content words
+/// and statement length have equal BM25 terms, making their order exactly newest-first. Link-free
+/// entries then have complete adopted or recorded-experience trailers and independent bounds.
+/// Other propositional ranks and linked trailers remain Python's. Workflow and Discipline
+/// applicability is complete too; its only selection facts are current standing and substring
+/// overlap with `about`.
 fn relevant(
     scope: &mut dyn ReadScope,
     said: &[String],
