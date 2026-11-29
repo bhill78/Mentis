@@ -78,6 +78,13 @@ pub const SUMMARY_QUESTION: &str = "SELECT detail FROM operational INDEXED BY id
     WHERE conversation=?1 AND act='magnet-perspective-event' AND json_extract(detail,'$.magnet')=?2 \
     AND json_extract(detail,'$.perspective')=?3 AND json_extract(detail,'$.event')='question' \
     ORDER BY seq DESC LIMIT 1";
+pub const LATEST_ACTIVATION: &str = "SELECT at,detail FROM operational INDEXED BY idx_operational_conversation \
+    WHERE conversation=?1 AND act='magnet-extracted' AND json_extract(detail,'$.magnet')=?2 \
+    ORDER BY seq DESC LIMIT 1";
+pub const LAST_ANSWER: &str = "SELECT 1 FROM operational INDEXED BY idx_operational_conversation \
+    WHERE conversation=?1 AND act='magnet-perspective-event' AND json_extract(detail,'$.magnet')=?2 \
+    AND json_extract(detail,'$.perspective')=?3 AND json_extract(detail,'$.event')='answered' \
+    ORDER BY seq DESC LIMIT 1";
 pub const RECEIPT_EVENT: &str = "SELECT detail FROM operational \
     INDEXED BY idx_operational_conversation WHERE conversation=?1 AND act='magnet-perspective-event' \
     AND json_extract(detail,'$.magnet')=?2 AND json_extract(detail,'$.perspective')=?3 \
@@ -638,6 +645,302 @@ pub fn prepare(
     let row = perspective::event(tx, root, at, actor, conversation, mid, brain, Some(topic),
         "prepared", Json::Object(data), None)?;
     Ok(prepared_answer(&row, brain, mid, topic))
+}
+
+fn captured_text(row: &Json) -> String {
+    let value = row.get("value").unwrap_or(&Json::Null);
+    if let Some(words) = value.get("text").and_then(Json::as_str) { return words.into(); }
+    value.get("parts").and_then(Json::as_array).into_iter().flatten()
+        .filter(|part| part.get("type").and_then(Json::as_str) == Some("text"))
+        .filter_map(|part| part.get("text").and_then(Json::as_str)).collect::<Vec<_>>().join("\n")
+}
+
+fn captured_rows(page: &Json) -> Vec<Json> {
+    let mut rows = Vec::new();
+    for source in page.get("sources").and_then(Json::as_array).into_iter().flatten() {
+        for row in source.get("results").and_then(Json::as_array).into_iter().flatten() {
+            if row.get("id").and_then(Json::as_str).is_some() {
+                rows.push(serde_json::json!({"row": row,
+                    "key": source.get("key").cloned().unwrap_or(Json::Null)}));
+            }
+        }
+    }
+    rows
+}
+
+fn excerpt(words: &str, most: usize) -> String {
+    let one = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    let clipped = one.chars().take(most).collect::<String>();
+    if one.chars().count() > most { format!("{clipped}…") } else { clipped }
+}
+
+fn direct_lines(question: &str, rows: &[Json], summary: Option<&Json>) -> Vec<Json> {
+    if let Some(context) = summary {
+        let definition = context.get("definition").unwrap_or(&Json::Null);
+        let title = definition.get("identity").and_then(|value| value.get("name")).and_then(Json::as_str)
+            .or_else(|| definition.get("selection").and_then(|value| value.get("criteria")).and_then(Json::as_str))
+            .unwrap_or("Collected work");
+        let mut lines = vec![serde_json::json!({"text": format!("# {}", excerpt(title, 160)), "cites": []}),
+            serde_json::json!({"text": format!("This Magnet follows {title}."),
+                "cites": rows.iter().take(6).filter_map(|got| got.get("row")?.get("id").cloned()).collect::<Vec<_>>() }),
+            serde_json::json!({"text": "## Developments", "cites": []})];
+        for got in rows.iter().rev().take(6) {
+            let row = got.get("row").unwrap_or(&Json::Null);
+            lines.push(serde_json::json!({"text": format!("- {}", excerpt(&captured_text(row), 220)),
+                "cites": [row.get("id").cloned().unwrap_or(Json::Null)]}));
+        }
+        if let Some(interpretations) = context.get("interpretations").and_then(Json::as_array)
+            && !interpretations.is_empty()
+        {
+            lines.push(serde_json::json!({"text": "## Perspective findings", "cites": []}));
+            for item in interpretations {
+                let asked = item.get("question").and_then(|value| value.get("text")).and_then(Json::as_str)
+                    .unwrap_or("Kept question");
+                lines.push(serde_json::json!({"text": format!("**{asked}** — The recorded answer says: “{}”",
+                    excerpt(item.get("text").and_then(Json::as_str).unwrap_or(""), 1100)), "cites": [],
+                    "context_cites": [item.get("answer").and_then(|value| value.get("ref")).cloned().unwrap_or(Json::Null)]}));
+            }
+        }
+        lines.push(serde_json::json!({"text": "## Where work left off", "cites": []}));
+        if let Some(post) = context.get("conversation").and_then(|value| value.get("posts"))
+            .and_then(Json::as_array).and_then(|posts| posts.last())
+        {
+            lines.push(serde_json::json!({"text": format!("The latest recorded discussion says: “{}”",
+                excerpt(post.get("text").and_then(Json::as_str).unwrap_or(""), 1100)), "cites": [],
+                "context_cites": [post.get("version").cloned().unwrap_or(Json::Null)]}));
+        } else {
+            lines.push(serde_json::json!({"text": "No substantive Conversation text was available in the frozen context.", "cites": []}));
+        }
+        return lines;
+    }
+    let terms = question.split_whitespace().map(|raw| raw.to_lowercase().chars()
+        .filter(|value| value.is_alphanumeric() || matches!(value, '\'' | '-')).collect::<String>())
+        .filter(|word| word.len() >= 4).take(8).collect::<Vec<_>>();
+    let mut selected = rows.iter().filter(|got| {
+        let words = captured_text(got.get("row").unwrap_or(&Json::Null)).to_lowercase();
+        terms.iter().any(|term| words.contains(term))
+    }).take(6).collect::<Vec<_>>();
+    if terms.is_empty() { selected.clear(); }
+    if selected.is_empty() {
+        return vec![serde_json::json!({"text": "The available material does not establish an answer to this question.", "cites": []})];
+    }
+    let mut lines = vec![serde_json::json!({"text": "## Findings", "cites": []})];
+    for got in selected {
+        let row = got.get("row").unwrap_or(&Json::Null);
+        lines.push(serde_json::json!({"text": format!("- {}", excerpt(&captured_text(row), 220)),
+            "cites": [row.get("id").cloned().unwrap_or(Json::Null)]}));
+    }
+    lines
+}
+
+fn direct_selections(batch: &str, rows: &[Json], lines: &[Json]) -> Vec<Json> {
+    let wanted = lines.iter().filter_map(|line| line.get("cites").and_then(Json::as_array))
+        .flatten().filter_map(Json::as_str).collect::<HashSet<_>>();
+    let mut out = Vec::new();
+    for got in rows {
+        let row = got.get("row").unwrap_or(&Json::Null);
+        let Some(id) = row.get("id").and_then(Json::as_str).filter(|id| wanted.contains(id)) else { continue; };
+        let base = serde_json::json!({"batch": batch, "source": got.get("key").cloned().unwrap_or(Json::Null),
+            "item": id, "version": row.get("version").cloned().unwrap_or(Json::Null), "stance": "supporting"});
+        let value = row.get("value").unwrap_or(&Json::Null);
+        if row.get("kind").and_then(Json::as_str) == Some("file")
+            && row.get("via").and_then(Json::as_str) == Some("held-source")
+        {
+            if value.get("offset").and_then(Json::as_i64).is_some() && value.get("end").and_then(Json::as_i64).is_some() {
+                let mut one = base.as_object().cloned().unwrap();
+                one.insert("start".into(), value.get("offset").cloned().unwrap());
+                one.insert("end".into(), value.get("end").cloned().unwrap()); out.push(Json::Object(one));
+            }
+        } else {
+            let parts = value.get("parts").and_then(Json::as_array).cloned().unwrap_or_else(||
+                value.get("text").and_then(Json::as_str).map(|text| vec![serde_json::json!({"type": "text", "text": text})]).unwrap_or_default());
+            for (part, held) in parts.iter().enumerate() {
+                if held.get("type").and_then(Json::as_str) == Some("text")
+                    && let Some(words) = held.get("text").and_then(Json::as_str)
+                {
+                    let mut one = base.as_object().cloned().unwrap();
+                    one.insert("part".into(), Json::from(part)); one.insert("start".into(), Json::from(0));
+                    one.insert("end".into(), Json::from(words.chars().count())); out.push(Json::Object(one));
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn direct_answer(
+    tx: &mut Txn<'_>, root: &Path, at: f64, actor: &str, conversation: &str,
+    mid: &str, topic: &str, body: &Json,
+) -> Result<Json, WriteError> {
+    if body.get("text").is_some() || body.get("regenerate").and_then(Json::as_bool) == Some(true) {
+        return Err(WriteError::Unsure { detail: NOT_OWNED.into() });
+    }
+    let mut prior = false;
+    tx.query(LAST_ANSWER, &[Param::Text(conversation), Param::Text(mid), Param::Text(topic)],
+        &mut |_row| { prior = true; Ok(Flow::Stop) })?;
+    if prior { return Err(WriteError::Unsure { detail: NOT_OWNED.into() }); }
+    let brain = body.get("brain").and_then(Json::as_str).unwrap_or("");
+    let mut question_event = None;
+    tx.query(SUMMARY_QUESTION, &[Param::Text(conversation), Param::Text(mid), Param::Text(topic)],
+        &mut |row| { question_event = text(row, 0).and_then(|raw| serde_json::from_str::<Json>(&raw).ok());
+            Ok(Flow::Stop) })?;
+    let question_event = question_event.ok_or_else(|| refusal("question-required",
+        "this Perspective has no saved question to answer", Json::Null))?;
+    let question = question_event.get("snapshot").cloned().unwrap_or(Json::Null);
+    let question_text = question_event.get("data").and_then(|data| data.get("text"))
+        .and_then(Json::as_str).unwrap_or("");
+    let mut activation = None;
+    tx.query(LATEST_ACTIVATION, &[Param::Text(conversation), Param::Text(mid)], &mut |row| {
+        activation = Some((row_number(row, 0), text(row, 1)
+            .and_then(|raw| serde_json::from_str::<Json>(&raw).ok()).unwrap_or(Json::Null)));
+        Ok(Flow::Stop)
+    })?;
+    let (collected_at, activation) = activation.ok_or_else(|| refusal("nothing-collected",
+        "this Magnet has collected nothing yet, so there is nothing to answer from. Collect first; an answer is never written from anything else.", Json::Null))?;
+    let batch = activation.get("artifact").cloned().unwrap_or(Json::Null);
+    let batch_ref = batch.get("ref").and_then(Json::as_str).unwrap_or("");
+    let mut closure = Closure::new(root, brain, mid, conversation, 2);
+    closure.add(tx, batch_ref, Some(&batch), None)?;
+    closure.add(tx, question.get("ref").and_then(Json::as_str).unwrap_or(""), Some(&question), None)?;
+    let page = closure.object(batch_ref).and_then(|value| value.get("page")).cloned()
+        .ok_or_else(|| refusal("collection-unreadable",
+            "this Magnet's retained collection cannot be read as the evidence it claims, and no live source was substituted",
+            Json::Null))?;
+    let rows = captured_rows(&page);
+    let mut standing = None;
+    tx.query(STANDING, &[Param::Text(conversation), Param::Text(mid)], &mut |row| {
+        standing = text(row, 0); Ok(Flow::Stop)
+    })?;
+    let is_summary = standing.as_deref() == Some(topic);
+    let mut context = None;
+    let mut context_desc = None;
+    if is_summary {
+        let raw_definition = perspective::definition_bytes(root, mid).ok_or_else(|| refusal(
+            "definition-unreadable", "the Magnet's exact current definition could not be frozen", Json::Null))?;
+        let mut value = summary_context(tx, root, brain, conversation, mid, topic, &raw_definition)?;
+        if let Some(basis) = value.get_mut("basis").and_then(Json::as_object_mut) {
+            basis.insert("batch".into(), Json::String(batch_ref.into()));
+            basis.insert("question".into(), question.get("ref").cloned().unwrap_or(Json::Null));
+            basis.insert("definition".into(), Json::String(sha2::Sha256::digest(&raw_definition)
+                .iter().map(|byte| format!("{byte:02x}")).collect()));
+        }
+        let held = perspective::hold(tx, root, at, actor, mid, &value, "summary-context")?;
+        closure.add(tx, held.get("ref").and_then(Json::as_str).unwrap_or(""), Some(&held), None)?;
+        context = Some(value); context_desc = Some(held);
+    }
+    let mut lines = direct_lines(question_text, &rows, context.as_ref());
+    let selections = direct_selections(batch_ref, &rows, &lines);
+    let originals = perspective_evidence::originals(&[(batch_ref.into(), closure.object(batch_ref)
+        .cloned().unwrap_or(Json::Null))], &Json::Array(selections))?;
+    let mut numbered = Vec::<String>::new();
+    let mut citations = Vec::new();
+    let mut blocks = Vec::new();
+    for line in &mut lines {
+        let ids = line.get("cites").and_then(Json::as_array).into_iter().flatten()
+            .chain(line.get("context_cites").and_then(Json::as_array).into_iter().flatten())
+            .filter_map(Json::as_str).collect::<Vec<_>>();
+        let mut markers = Vec::new();
+        for id in ids {
+            let number = if let Some(at) = numbered.iter().position(|held| held == id) { at + 1 } else {
+                numbered.push(id.into());
+                let n = numbered.len();
+                if let Some(got) = rows.iter().find(|got| got.get("row").and_then(|row| row.get("id"))
+                    .and_then(Json::as_str) == Some(id))
+                {
+                    let row = got.get("row").unwrap_or(&Json::Null);
+                    citations.push(serde_json::json!({"n": n, "item": id,
+                        "title": excerpt(&captured_text(row), 100), "url": null}));
+                } else if let Some(context) = &context {
+                    if let Some(post) = context.get("conversation").and_then(|value| value.get("posts"))
+                        .and_then(Json::as_array).into_iter().flatten()
+                        .find(|post| post.get("version").and_then(Json::as_str) == Some(id))
+                    {
+                        citations.push(serde_json::json!({"n": n, "item": id,
+                            "title": format!("Conversation: {}", excerpt(post.get("text").and_then(Json::as_str).unwrap_or(""), 100)),
+                            "kind": "conversation", "ref": post.get("post").cloned().unwrap_or(Json::Null),
+                            "version": id, "url": null}));
+                    } else if let Some(item) = context.get("interpretations").and_then(Json::as_array)
+                        .into_iter().flatten().find(|item| item.get("answer").and_then(|value| value.get("ref"))
+                            .and_then(Json::as_str) == Some(id))
+                    {
+                        citations.push(serde_json::json!({"n": n, "item": id,
+                            "title": item.get("question").and_then(|value| value.get("text")).cloned()
+                                .unwrap_or(Json::String("Perspective answer".into())),
+                            "kind": "interpretation", "ref": id,
+                            "perspective": item.get("perspective").cloned().unwrap_or(Json::Null), "url": null}));
+                    }
+                }
+                n
+            };
+            markers.push(format!("[{number}]"));
+        }
+        let text = line.get("text").and_then(Json::as_str).unwrap_or("");
+        let rendered = if markers.is_empty() { text.into() } else { format!("{text} {}", markers.join(" ")) };
+        line.as_object_mut().unwrap().insert("text".into(), Json::String(rendered.clone()));
+        if rendered.starts_with("- ") && blocks.last().is_some_and(|block: &String| block.starts_with("- ")) {
+            let last = blocks.last_mut().unwrap(); last.push('\n'); last.push_str(&rendered);
+        } else { blocks.push(rendered); }
+    }
+    let words = blocks.join("\n\n");
+    let support = if originals.is_empty() { "unsupported" } else { "supported" };
+    let omissions = page.get("sources").and_then(Json::as_array).into_iter().flatten().map(|source|
+        serde_json::json!({"batch": batch_ref, "page_state": page.get("state").cloned().unwrap_or(Json::Null),
+            "sources": [{"key": source.get("key").cloned().unwrap_or(Json::Null),
+                "status": source.get("status").cloned().unwrap_or(Json::Null),
+                "reason": source.get("reason").cloned().unwrap_or(Json::Null),
+                "kept": source.get("kept").cloned().unwrap_or(Json::Null)}]})).collect::<Vec<_>>();
+    let mut manifest_values = serde_json::json!({"perspective": topic, "synthesis": true,
+        "method": "mentis.magnet.synthesis/1", "question": question, "batches": [batch],
+        "priors": [], "reuse_receipts": [], "declared_context": [], "records": null,
+        "definition": null, "originals": originals, "support": support, "omissions": omissions,
+        "edges": closure.edges(), "direct": [batch_ref, question.get("ref").cloned().unwrap_or(Json::Null)],
+        "dependencies": closure.descriptors()}).as_object().cloned().unwrap();
+    if let (Some(context), Some(desc)) = (&context, &context_desc) {
+        manifest_values.insert("summary_context".into(), desc.clone());
+        manifest_values.insert("summary_basis".into(), context.get("basis").cloned().unwrap_or(Json::Null));
+    }
+    let manifest = package(brain, mid, "manifest", Json::Object(manifest_values));
+    let held_manifest = perspective::hold(tx, root, at, actor, mid, &manifest, "manifest")?;
+    let provenance = serde_json::json!({"grounded_in": "collection", "outside_authorized": [],
+        "outside_reads": [], "explored_outside": false});
+    let mut basis = serde_json::json!({"batch": batch_ref,
+        "digest": activation.get("artifact").and_then(|value| value.get("digest")).cloned().unwrap_or(Json::Null),
+        "collected_at": collected_at, "state": page.get("state").cloned().unwrap_or(Json::Null),
+        "rows": rows.len(), "new_count": null, "new": [], "since": null}).as_object().cloned().unwrap();
+    if let Some(context) = &context {
+        basis.insert("summary_context".into(), context.get("basis").cloned().unwrap_or(Json::Null));
+    }
+    let writer = if is_summary {
+        "Written by Mentis as an extractive account of the retained collection and frozen Magnet context; Perspective answers are quoted as interpretations."
+    } else {
+        "Written by Mentis from this Magnet's collected rows alone. The records it names are the records it read, quoted as they were captured; nothing outside this collection was read, and no authorization can widen it. It is not an agent's interpretation."
+    };
+    let mut answer_values = serde_json::json!({"perspective": topic, "synthesis": true,
+        "method": "mentis.magnet.synthesis/1", "question": question, "question_text": question_text,
+        "text": words, "lines": lines, "citations": citations, "manifest": held_manifest,
+        "originals": originals, "support": support, "provenance": provenance, "basis": basis,
+        "written_by": writer, "disclosure": DISCLOSURE, "dependencies": [held_manifest]}).as_object().cloned().unwrap();
+    if let Some(desc) = &context_desc { answer_values.insert("summary_context".into(), desc.clone()); }
+    if is_summary { answer_values.extend(presentation(&words).as_object().cloned().unwrap()); }
+    let answer_package = package(brain, mid, "answer", Json::Object(answer_values));
+    if closure.bytes() + held_manifest.get("size").and_then(Json::as_u64).unwrap_or(0) as usize
+        + serde_json::to_vec(&answer_package).map_or(MAX_BYTES + 1, |raw| raw.len()) > MAX_BYTES
+    {
+        return Err(refusal("byte-limit", "the complete summary package exceeds the 8 MiB limit", Json::Null));
+    }
+    let answer = perspective::hold(tx, root, at, actor, mid, &answer_package, "answer")?;
+    let mut data = serde_json::json!({"text": words, "lines": lines, "citations": citations,
+        "answer": answer, "manifest": held_manifest, "question": question, "provenance": provenance,
+        "basis": basis, "support": support, "method": "mentis.magnet.synthesis/1",
+        "written_by": writer}).as_object().cloned().unwrap();
+    if is_summary { data.extend(presentation(data.get("text").and_then(Json::as_str).unwrap_or(""))
+        .as_object().cloned().unwrap()); }
+    let event = perspective::event(tx, root, at, actor, conversation, mid, brain, Some(topic),
+        "answered", Json::Object(data.clone()), Some(answer.clone()))?;
+    data.insert("perspective".into(), Json::String(topic.into()));
+    data.insert("standing".into(), Json::Bool(is_summary));
+    data.insert("event".into(), event);
+    Ok(Json::Object(data))
 }
 
 fn grant_json(grant: &crate::artifacts::Grant) -> Json {

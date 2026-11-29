@@ -47,7 +47,7 @@ const STANDING: &str = "SELECT json_extract(detail,'$.perspective') FROM operati
 pub(super) const PRIOR_KEY: &str = "SELECT id,detail FROM operational INDEXED BY idx_operational_actor \
     WHERE actor=?1 AND act='operation-keyed' AND json_extract(detail,'$.op')=?2 ORDER BY seq";
 
-pub const STATEMENTS: [&str; 34] = [
+pub const STATEMENTS: [&str; 36] = [
     OWNER, DEFINITION, NODE_KIND, TOPIC_HOME, LAST_EVENT, LAST_TOPIC_EVENT, LAST_MAGNET_EVENT,
     STANDING, PRIOR_KEY, super::perspective_grounded::INTENT_EVENT,
     super::perspective_grounded::INTENT_BINDING,
@@ -69,6 +69,8 @@ pub const STATEMENTS: [&str; 34] = [
     super::perspective_grounded::SUMMARY_CURRENT_POST,
     super::perspective_grounded::SUMMARY_CUTOFF,
     super::perspective_grounded::SUMMARY_QUESTION,
+    super::perspective_grounded::LATEST_ACTIVATION,
+    super::perspective_grounded::LAST_ANSWER,
 ];
 
 pub enum Ended {
@@ -90,6 +92,7 @@ enum Asked {
     Bind,
     Reconcile,
     Finalize,
+    Answer,
 }
 
 fn now() -> f64 {
@@ -441,6 +444,8 @@ fn operation(
                     tx, root, at, actor, conversation, mid, topic_id, body, live_grant),
                 Asked::Finalize => super::perspective_grounded::finalize(
                     tx, root, at, actor, conversation, mid, topic_id, body, live_grant),
+                Asked::Answer => super::perspective_grounded::direct_answer(
+                    tx, root, at, actor, conversation, mid, topic_id, body),
                 Asked::Question => {
                     let words = body.get("text").and_then(Json::as_str).unwrap();
                     let value = serde_json::json!({"format": "mentis.magnet-perspective", "version": 1,
@@ -491,6 +496,7 @@ fn parse_path(path: &str) -> Option<(String, Option<String>, Asked)> {
         [mid, "perspectives", topic, "bind"] => Some(((*mid).into(), Some((*topic).into()), Asked::Bind)),
         [mid, "perspectives", topic, "reconcile"] => Some(((*mid).into(), Some((*topic).into()), Asked::Reconcile)),
         [mid, "perspectives", topic, "finalize"] => Some(((*mid).into(), Some((*topic).into()), Asked::Finalize)),
+        [mid, "perspectives", topic, "answer"] => Some(((*mid).into(), Some((*topic).into()), Asked::Answer)),
         [mid, "perspectives", topic, "branch"] => Some(((*mid).into(), None, Asked::Create { parent: Some((*topic).into()) })),
         _ => None,
     }
@@ -519,6 +525,7 @@ fn validate(asked: &Asked, body: &Json) -> Result<(), Invalid> {
         Asked::Bind => &["brain", "op", "intent", "request"],
         Asked::Reconcile => &["brain", "op", "intent", "execution", "declared_context", "purpose"],
         Asked::Finalize => &["brain", "op", "intent", "execution", "answer"],
+        Asked::Answer => &["brain", "op", "text", "reason", "regenerate"],
     };
     if object.keys().any(|key| !allowed.contains(&key.as_str())) {
         return Err(invalid("invalid-fields", "this Perspective operation carries unsupported fields"));
@@ -571,6 +578,12 @@ fn validate(asked: &Asked, body: &Json) -> Result<(), Invalid> {
         }
         Asked::Finalize => {
             for field in ["intent", "execution", "answer"] { checked(field, false)?; }
+        }
+        Asked::Answer => {
+            if object.contains_key("text") { checked("text", false)?; }
+            if object.contains_key("regenerate") && !object.get("regenerate").is_some_and(Json::is_boolean) {
+                return Err(invalid("invalid-regenerate", "regenerate is true or false"));
+            }
         }
         _ => {}
     }
@@ -668,13 +681,14 @@ pub async fn post(
             Asked::Bind => "bind",
             Asked::Reconcile => "reconcile",
             Asked::Finalize => "finalize",
+            Asked::Answer => "answer",
         }, "body": body});
     let request_py = match json_py(&request) { Ok(value) => value, Err(error) => return response(422, serde_json::json!({"refused": true, "error": error}), client_closes) };
     let wanted = mentis_record::write::opkeys::digest(&request_py);
     let op = format!("perspective:{}", body.get("op").and_then(Json::as_str).unwrap());
     let root = shared.mirror.brain().to_path_buf();
     let at = now();
-    let defer_drain = matches!(asked, Asked::Reconcile | Asked::Finalize);
+    let defer_drain = matches!(asked, Asked::Reconcile | Asked::Finalize | Asked::Answer);
     if !defer_drain { buffer.drain(..length); *still_unread = false; }
     let result = writer.run(move |tx| {
         let actor = one_text(tx, OWNER, &[])?.ok_or_else(|| WriteError::Refused { detail: "this record names no owner".into() })?;

@@ -453,6 +453,32 @@ async fn standing_summary_finalization_preserves_presentation_and_freshness_basi
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn first_extractively_written_standing_answer_stays_in_rust() {
+    let root = root().with_file_name(format!("perspective-direct-answer-{}",
+        std::process::id()));
+    let fixture = seed_mode(&root, Some("direct"));
+    let address = front(&root).await;
+    let mid = fixture["magnet"].as_str().unwrap();
+    let topic = fixture["standing"].as_str().unwrap();
+    let path = format!("/fluid/api/magnets/{mid}/perspectives/{topic}/answer");
+    let body = serde_json::json!({"brain": fixture["brain"], "op": "direct-answer-native-1"});
+    let (status, answer) = post(address, &path, &body).await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["standing"], true);
+    assert_eq!(answer["provenance"], serde_json::json!({"grounded_in": "collection",
+        "outside_authorized": [], "outside_reads": [], "explored_outside": false}));
+    assert!(answer["text"].as_str().unwrap().contains("## Developments"), "{answer}");
+    assert!(answer["answer"]["ref"].as_str().unwrap().starts_with("adm-"));
+    let (status, replayed) = post(address, &path, &body).await;
+    assert_eq!(status, 200, "{replayed}");
+    assert_eq!(replayed["answer"], answer["answer"]);
+    assert_eq!(replayed["replayed"], true);
+    let (status, detail) = get(address, &format!("/fluid/api/magnets/{mid}/perspectives/{topic}")).await;
+    assert_eq!(status, 200, "{detail}");
+    assert_eq!(detail["freshness"]["status"], "current", "{detail}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn started_perspective_reconciliation_uses_recorded_delivery_and_reuses_its_receipt() {
     let root = root().with_file_name(format!("perspective-reconcile-{}", std::process::id()));
     let fixture = seed_mode(&root, Some("started"));

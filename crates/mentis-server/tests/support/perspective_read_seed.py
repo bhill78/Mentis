@@ -206,9 +206,10 @@ if mode == "summary":
     summary_started = {"intent": summary_prepared["intent"], "execution": summary_execution,
                        "run": summary_run, "request": summary_request}
 basis = E.summary_basis(state, mid)
-P.event(state, mid, standing["perspective"], "answered",
-        {"basis": {"summary_context": basis}}, by,
-        written_by="unattributed-local-request")
+if mode != "direct":
+    P.event(state, mid, standing["perspective"], "answered",
+            {"basis": {"summary_context": basis}}, by,
+            written_by="unattributed-local-request")
 ordinary_id, standing_id = ordinary["perspective"], standing["perspective"]
 common = {"magnet": mid, "selected": P.selected(state, mid), "brain": brain,
           "disclosure": P.DISCLOSURE, "grounded_answers": P.GROUNDED_ANSWERS_ENABLED,
