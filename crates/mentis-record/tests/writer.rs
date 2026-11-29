@@ -43,7 +43,11 @@ fn count(root: &Path, sql: &str) -> i64 {
 }
 
 fn config(queue: usize, lock_wait: Duration) -> WriterConfig {
-    WriterConfig { queue, lock_wait }
+    WriterConfig {
+        queue,
+        lock_wait,
+        ..WriterConfig::default()
+    }
 }
 
 #[test]

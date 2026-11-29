@@ -18,6 +18,7 @@
 //!
 //! **No HTTP route uses this yet.** It is the API the later families call.
 
+mod checkpoint;
 mod guard;
 mod refs;
 mod txn;
@@ -37,6 +38,7 @@ use crate::lock::{NotTaken, OpenLock, WriterLockFile};
 use crate::pyjson::Py;
 use crate::{CORPUS_DB, OPEN_LOCK, OpenRefused, RESTORING};
 
+pub use checkpoint::Policy as CheckpointPolicy;
 pub use txn::Txn;
 
 /// The settings `Store.__init__` and `_configure` give a writable connection.
@@ -56,6 +58,8 @@ pub struct WriterConfig {
     /// How long a job waits for `.mentis.writer.lock` (W0's `Writer.wait`) before
     /// [`WriteError::WriterLockBusy`].
     pub lock_wait: Duration,
+    /// Who runs checkpoints (`write/checkpoint.rs`): the writer task between jobs, by default.
+    pub checkpoints: checkpoint::Policy,
 }
 
 impl Default for WriterConfig {
@@ -63,6 +67,7 @@ impl Default for WriterConfig {
         WriterConfig {
             queue: 256,
             lock_wait: Duration::from_secs(60),
+            checkpoints: checkpoint::Policy::Writer,
         }
     }
 }
@@ -271,6 +276,7 @@ pub(crate) struct Counts {
     pub(crate) committed: AtomicU64,
     pub(crate) failed: AtomicU64,
     pub(crate) cancelled: AtomicU64,
+    pub(crate) checkpoints: Arc<checkpoint::CheckpointCounts>,
 }
 
 /// A snapshot of [`Writer::stats`].
@@ -287,6 +293,16 @@ pub struct WriterStats {
     pub failed: u64,
     /// Given up by their submitter before committing.
     pub cancelled: u64,
+    /// PASSIVE checkpoints the writer ran (at a quiet moment, or between jobs past the busy bound).
+    pub checkpoints: u64,
+    /// TRUNCATE escalations past the hard bound that completed, and that a reader held off.
+    pub escalations: u64,
+    pub escalations_failed: u64,
+    /// Time spent in checkpoints, in all and at most once, microseconds.
+    pub checkpoint_micros_total: u64,
+    pub checkpoint_micros_max: u64,
+    /// Frames in the write-ahead log at the last commit.
+    pub wal_frames: u64,
 }
 
 impl WriterStats {
@@ -415,6 +431,13 @@ impl Writer {
                 |row| row.get(0),
             )
             .map_err(unwritable)?;
+        let counts = Arc::new(Counts::default());
+        let checkpoints = checkpoint::Checkpointer::install(
+            &conn,
+            config.checkpoints,
+            Arc::clone(&counts.checkpoints),
+        )
+        .map_err(unwritable)?;
         let mut state = txn::State::new(
             conn,
             root.to_path_buf(),
@@ -423,6 +446,7 @@ impl Writer {
             seen,
             writer_lock,
             config.lock_wait,
+            checkpoints,
         );
         let (jobs, queue) = mpsc::sync_channel::<Job>(config.queue.max(1));
         let thread = std::thread::Builder::new()
@@ -430,8 +454,26 @@ impl Writer {
             .spawn(move || {
                 // The OPEN lock is held for as long as the task runs, as a Store holds its own.
                 let _open_lock = open_lock;
-                for job in queue {
+                loop {
+                    // CHECKPOINTS FROM COMMITS, NEVER FROM A CLOCK: the quiet timer runs only
+                    // while frames a commit wrote are waiting; otherwise this blocks for work
+                    let job = if state.wants_quiet() {
+                        match queue.recv_timeout(checkpoint::QUIET) {
+                            Ok(job) => job,
+                            Err(mpsc::RecvTimeoutError::Timeout) => {
+                                state.quiet();
+                                continue;
+                            }
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        }
+                    } else {
+                        match queue.recv() {
+                            Ok(job) => job,
+                            Err(_) => break,
+                        }
+                    };
                     job(&mut state);
+                    state.after_job();
                 }
                 state.close();
             })
@@ -442,7 +484,7 @@ impl Writer {
             Writer {
                 jobs,
                 corpus_id,
-                counts: Arc::new(Counts::default()),
+                counts,
             },
             WriterTask {
                 thread: Some(thread),
@@ -466,6 +508,12 @@ impl Writer {
             committed: get(&c.committed),
             failed: get(&c.failed),
             cancelled: get(&c.cancelled),
+            checkpoints: get(&c.checkpoints.passive),
+            escalations: get(&c.checkpoints.escalated),
+            escalations_failed: get(&c.checkpoints.escalation_failed),
+            checkpoint_micros_total: get(&c.checkpoints.micros_total),
+            checkpoint_micros_max: get(&c.checkpoints.micros_max),
+            wal_frames: get(&c.checkpoints.log_frames),
         }
     }
 

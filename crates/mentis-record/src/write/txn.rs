@@ -199,6 +199,8 @@ pub(crate) struct State {
     gated: bool,
     /// How long the current job waited for the writer lock and `BEGIN IMMEDIATE`.
     waited: Duration,
+    /// When checkpoints run (`write/checkpoint.rs`).
+    checkpoints: super::checkpoint::Checkpointer,
 }
 
 impl State {
@@ -210,8 +212,10 @@ impl State {
         ledger_seen: crate::deletions::Signature,
         lock: WriterLockFile,
         lock_wait: Duration,
+        checkpoints: super::checkpoint::Checkpointer,
     ) -> State {
         State {
+            checkpoints,
             conn: Some(conn),
             root,
             corpus_id,
@@ -319,8 +323,28 @@ impl State {
         self.lock.release();
     }
 
+    pub(crate) fn wants_quiet(&self) -> bool {
+        self.conn.is_some() && self.checkpoints.wants_quiet()
+    }
+
+    pub(crate) fn quiet(&mut self) {
+        if let Some(conn) = self.conn.as_ref() {
+            self.checkpoints.quiet(conn);
+        }
+    }
+
+    pub(crate) fn after_job(&mut self) {
+        if let Some(conn) = self.conn.as_ref()
+            && conn.is_autocommit()
+        {
+            self.checkpoints.after_job(conn);
+        }
+    }
+
     pub(crate) fn close(&mut self) {
         if let Some(conn) = self.conn.take() {
+            self.checkpoints.last(&conn);
+            self.checkpoints.uninstall(&conn);
             let _ = conn.close();
         }
     }
