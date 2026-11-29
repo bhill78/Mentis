@@ -62,6 +62,45 @@ pub fn compose(
         .as_ref()
         .and_then(|routing| routing.get("requirements"))
         .cloned();
+    let recorded_default = (authored.runtime_source.as_deref() == Some("participant-default"))
+        .then(|| {
+            Some((
+                authored.runtime.clone()?,
+                authored.runtime_declaration.clone().unwrap_or_default(),
+                authored.runtime_binding.clone(),
+            ))
+        })
+        .flatten();
+    let fresh_default = authored.runtime_default.as_ref().and_then(|declared| {
+        Some((
+            declared.runtime.clone()?,
+            declared.declaration.clone(),
+            None,
+        ))
+    });
+    let mut preference = recorded_default.or(fresh_default);
+    if preference.as_ref().is_some_and(|(runtime, _, _)| {
+        authored.review_default_yields && authored.avoid_runtime.as_ref() == Some(runtime)
+    }) {
+        preference = None;
+    }
+    let fixed_runtime = if authored.runtime_source.as_deref() == Some("participant-default") {
+        None
+    } else {
+        authored.runtime.clone()
+    };
+    let yielded_recorded_default =
+        authored.runtime_source.as_deref() == Some("participant-default") && preference.is_none();
+    let initial_runtime_source = if yielded_recorded_default {
+        Some("auto".into())
+    } else {
+        authored.runtime_source.clone()
+    };
+    let initial_runtime_binding = if yielded_recorded_default {
+        None
+    } else {
+        authored.runtime_binding.clone()
+    };
     let request = production::Request {
         identity: StartIdentity {
             id: run,
@@ -78,16 +117,16 @@ pub fn compose(
             authority: authored.authority.clone(),
             reused: false,
             continuity: Vec::new(),
-            requested_runtime: authored.runtime.clone(),
+            requested_runtime: fixed_runtime.clone(),
             requested_model: authored.model.clone(),
             selected_model: None,
             requested_effort: authored.effort.clone(),
             selected_effort: None,
             effective_model: None,
             provider: None,
-            runtime_chosen_by_caller: authored.runtime.is_some(),
-            runtime_source: authored.runtime_source.clone(),
-            runtime_binding: authored.runtime_binding.clone(),
+            runtime_chosen_by_caller: fixed_runtime.is_some(),
+            runtime_source: initial_runtime_source,
+            runtime_binding: initial_runtime_binding,
             model_chosen_by_caller: authored.model.is_some(),
             selection_inputs: Py::Dict(Vec::new()),
             selection_because: "pending native node and runtime selection".into(),
@@ -101,8 +140,13 @@ pub fn compose(
             ..StartContext::default()
         },
         selection: selection::Request {
-            runtime: authored.runtime.clone(),
+            runtime: fixed_runtime,
             avoid_runtime: authored.avoid_runtime.clone(),
+            preferred_runtime: preference.as_ref().map(|(runtime, _, _)| runtime.clone()),
+            preference_basis: preference
+                .as_ref()
+                .map(|(_, declaration, _)| declaration.clone()),
+            preference_existing_binding: preference.and_then(|(_, _, binding)| binding),
             requires: authored.requires.clone(),
             model: authored.model.clone(),
             effort: authored.effort.clone(),

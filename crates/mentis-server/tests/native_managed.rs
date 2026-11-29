@@ -157,6 +157,22 @@ fn reservation_plan(writer: &Writer) -> Vec<String> {
         .unwrap()
 }
 
+fn runtime_defaults_plan(writer: &Writer) -> Vec<String> {
+    writer
+        .run(|tx| {
+            let sql: &'static str = Box::leak(
+                format!("EXPLAIN QUERY PLAN {}", admission::RUNTIME_DEFAULTS_READ).into_boxed_str(),
+            );
+            let mut plan = Vec::new();
+            tx.query(sql, &[], &mut |row| {
+                plan.push(row.value(3)?.text().unwrap_or("").to_owned());
+                Ok(Flow::Continue)
+            })?;
+            Ok(plan)
+        })
+        .unwrap()
+}
+
 #[test]
 fn native_handoff_derives_authored_facts_and_rechecks_them_at_send_one() {
     let (root, seeded) = seed_brain(None);
@@ -249,6 +265,17 @@ fn native_handoff_separates_review_from_the_recorded_author_runtime() {
         authored.avoid_runtime.as_deref()
     );
     assert_eq!(authored.avoid_runtime.as_deref(), Some("claude"));
+    assert_eq!(
+        authored
+            .runtime_default
+            .as_ref()
+            .unwrap()
+            .runtime
+            .as_deref(),
+        Some("claude")
+    );
+    assert_eq!(seeded["review_binding"]["runtime"], Value::Null);
+    assert_eq!(seeded["review_binding"]["source"], "auto");
 
     let grants = NativeGrants::default();
     let offer = NodeOffer {
@@ -314,6 +341,176 @@ fn native_handoff_separates_review_from_the_recorded_author_runtime() {
             .is_some_and(|because| because.contains("review separation avoided runtime claude"))
     );
     drop(lifecycle);
+    drop(writer);
+    task.join();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn native_handoff_binds_an_usable_participant_default_in_the_start_transaction() {
+    let (root, seeded) = seed_brain(Some("runtime-default"));
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let authored = admission::read(&writer, &root, text(&seeded, "request")).unwrap();
+    let declared = authored.runtime_default.as_ref().unwrap();
+    assert_eq!(seeded["runtime_default_noise"], 20);
+    let plan = runtime_defaults_plan(&writer);
+    assert!(
+        plan.iter()
+            .any(|line| line.contains("idx_entry_definition")),
+        "{plan:?}"
+    );
+    assert!(!plan.iter().any(|line| line == "SCAN entry"), "{plan:?}");
+    assert_eq!(
+        Some(declared.declaration.as_str()),
+        seeded["runtime_default"].as_str()
+    );
+    assert_eq!(
+        declared.runtime.as_deref(),
+        seeded["runtime_resolution"]["runtime"].as_str()
+    );
+    assert_eq!(
+        seeded["runtime_resolution"]["source"],
+        Value::String("participant-default".into())
+    );
+
+    let grants = NativeGrants::default();
+    let offer = NodeOffer {
+        node: LOCAL.into(),
+        generation: 21,
+        facts: None,
+        backends: vec![
+            json!({"id": "codex", "available": true}),
+            json!({"id": "claude", "available": true}),
+        ],
+        capacity: json!({
+            "codex": {"state": "available"},
+            "claude": {"state": "available"}
+        }),
+        backends_error: None,
+        capacity_error: None,
+    };
+    let prepared = handoff::compose(
+        &writer,
+        text(&seeded, "request"),
+        handoff::Environment {
+            root: &root,
+            workspace: &root,
+            offers: &[offer],
+            history: None,
+            grants: &grants,
+            bridge: "mentis-mcp",
+            via: "http://127.0.0.1:8760",
+            project: None,
+            meta: Map::new(),
+            open_timeout: Duration::from_secs(20),
+            cleanup_timeout: Duration::from_secs(2),
+        },
+    )
+    .unwrap();
+    let lifecycle = prepared
+        .dispatch
+        .lifecycle(
+            writer.clone(),
+            Arc::new(Runs::new()),
+            &root,
+            Duration::from_secs(30),
+            production::PromptRequest {
+                prompt: prepared.prompt.full,
+                turn_timeout: None,
+                admission: production::PromptAdmission::Managed {
+                    prepared_payloads: prepared.prompt.prepared_payloads,
+                    reservation_id: None,
+                },
+                on_update: Box::new(|_| {}),
+            },
+        )
+        .unwrap();
+    assert_eq!(lifecycle.start.placement.runtime, "claude");
+    let detail = lifecycle.start.record.detail.as_ref().unwrap();
+    assert_eq!(
+        detail.get("runtime_source").and_then(Py::as_str),
+        Some("participant-default")
+    );
+    assert!(
+        detail
+            .get("runtime_binding")
+            .and_then(Py::as_str)
+            .is_some_and(|id| !id.is_empty())
+    );
+    let (mut prompt, receipt) = lifecycle.start.prepare(lifecycle.prompt).unwrap();
+    prompt.gate.take().unwrap()().unwrap();
+    assert_eq!(count(&writer, "runtime-bound", None), 1);
+    assert_eq!(count(&writer, "execution-started", None), 1);
+    drop(receipt);
+    drop(prompt);
+
+    // A previously recorded participant default remains a preference. Once that runtime is
+    // exhausted, a later run falls through without writing a second binding.
+    let rebound = admission::read(&writer, &root, text(&seeded, "request")).unwrap();
+    assert_eq!(rebound.runtime.as_deref(), Some("claude"));
+    assert_eq!(
+        rebound.runtime_source.as_deref(),
+        Some("participant-default")
+    );
+    let second_offer = NodeOffer {
+        node: LOCAL.into(),
+        generation: 22,
+        facts: None,
+        backends: vec![
+            json!({"id": "codex", "available": true}),
+            json!({"id": "claude", "available": true}),
+        ],
+        capacity: json!({
+            "codex": {"state": "available"},
+            "claude": {"state": "exhausted"}
+        }),
+        backends_error: None,
+        capacity_error: None,
+    };
+    let second = handoff::compose(
+        &writer,
+        text(&seeded, "request"),
+        handoff::Environment {
+            root: &root,
+            workspace: &root,
+            offers: &[second_offer],
+            history: None,
+            grants: &grants,
+            bridge: "mentis-mcp",
+            via: "http://127.0.0.1:8760",
+            project: None,
+            meta: Map::new(),
+            open_timeout: Duration::from_secs(20),
+            cleanup_timeout: Duration::from_secs(2),
+        },
+    )
+    .unwrap();
+    let second = second
+        .dispatch
+        .lifecycle(
+            writer.clone(),
+            Arc::new(Runs::new()),
+            &root,
+            Duration::from_secs(30),
+            production::PromptRequest {
+                prompt: second.prompt.full,
+                turn_timeout: None,
+                admission: production::PromptAdmission::Managed {
+                    prepared_payloads: second.prompt.prepared_payloads,
+                    reservation_id: None,
+                },
+                on_update: Box::new(|_| {}),
+            },
+        )
+        .unwrap();
+    assert_eq!(second.start.placement.runtime, "codex");
+    let second_detail = second.start.record.detail.as_ref().unwrap();
+    assert_eq!(
+        second_detail.get("runtime_source").and_then(Py::as_str),
+        Some("auto")
+    );
+    assert_eq!(second_detail.get("runtime_binding"), Some(&Py::None));
+    drop(second);
     drop(writer);
     task.join();
     std::fs::remove_dir_all(root).unwrap();

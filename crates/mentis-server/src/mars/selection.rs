@@ -48,6 +48,12 @@ pub struct Request {
     pub requires: Vec<String>,
     /// Runtime that authored reviewed work.  Avoided only when another eligible runtime exists.
     pub avoid_runtime: Option<String>,
+    /// A Participant's standing default. It binds only when an eligible, non-exhausted placement
+    /// can take this work now; otherwise ordinary automatic selection continues.
+    pub preferred_runtime: Option<String>,
+    pub preference_basis: Option<String>,
+    /// Existing `runtime-bound` act when this is a previously resolved participant default.
+    pub preference_existing_binding: Option<String>,
     /// Exact prior placement for continuity.  A stale generation is intentionally ignored.
     pub prefer: Option<Placement>,
     /// Process-local selection ordinals, keyed by `node\0runtime`; lower is older.
@@ -65,6 +71,8 @@ pub struct Decision {
     /// Stable, bounded evidence suitable for `selection_inputs`.
     pub considered: Vec<Considered>,
     pub because: Vec<String>,
+    pub preferred_runtime: Option<String>,
+    pub preferred_used: bool,
     pub model: Option<model::Decision>,
 }
 
@@ -309,7 +317,10 @@ pub fn select(offers: &[NodeOffer], request: &Request) -> Result<Decision, Strin
                 .is_some_and(|asked| asked != runtime)
             {
                 exclude = Some("a different runtime was named".to_owned());
-            } else if request.runtime.is_none() && NAMED_ONLY.contains(&runtime) {
+            } else if request.runtime.is_none()
+                && request.preferred_runtime.as_deref() != Some(runtime)
+                && NAMED_ONLY.contains(&runtime)
+            {
                 exclude = Some("this runtime runs only when named".to_owned());
             } else if !eligibility(backend, &request.requires)? {
                 exclude = Some("the runtime does not meet every required capability".to_owned());
@@ -413,6 +424,26 @@ pub fn select(offers: &[NodeOffer], request: &Request) -> Result<Decision, Strin
         );
     } else {
         return Err("every eligible execution-node runtime is exhausted".into());
+    }
+
+    let mut preferred_used = false;
+    if let Some(preferred) = request.preferred_runtime.as_deref() {
+        let preferred_candidates: Vec<Candidate> = candidates
+            .iter()
+            .filter(|candidate| candidate.runtime == preferred)
+            .cloned()
+            .collect();
+        if preferred_candidates.is_empty() {
+            because.push(format!(
+                "participant default {preferred} could not take this work now; selection fell through"
+            ));
+        } else {
+            candidates = preferred_candidates;
+            preferred_used = true;
+            because.push(format!(
+                "participant default {preferred} is eligible and has capacity, so it binds"
+            ));
+        }
     }
 
     if let Some(avoid) = request.avoid_runtime.as_deref() {
@@ -519,6 +550,8 @@ pub fn select(offers: &[NodeOffer], request: &Request) -> Result<Decision, Strin
         },
         considered,
         because,
+        preferred_runtime: request.preferred_runtime.clone(),
+        preferred_used,
         model: chosen.model,
     })
 }
@@ -751,6 +784,67 @@ mod tests {
         .unwrap();
         assert_eq!(got.placement.runtime, "codex");
         assert!(got.because[0].contains("run as named"));
+    }
+
+    #[test]
+    fn an_exhausted_participant_default_falls_through_to_automatic_selection() {
+        let offers = vec![offer(
+            "node-a",
+            1,
+            json!([
+                {"id": "claude", "available": true},
+                {"id": "codex", "available": true}
+            ]),
+            json!({
+                "claude": {"state": "exhausted"},
+                "codex": {"state": "available"}
+            }),
+        )];
+        let got = select(
+            &offers,
+            &Request {
+                preferred_runtime: Some("claude".into()),
+                preference_basis: Some("ent-default".into()),
+                ..Request::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(got.placement.runtime, "codex");
+        assert!(!got.preferred_used);
+        assert!(got.because.iter().any(|why| why.contains("fell through")));
+    }
+
+    #[test]
+    fn a_retained_default_binds_before_declared_review_separation() {
+        let offers = vec![offer(
+            "node-a",
+            1,
+            json!([
+                {"id": "codex", "available": true},
+                {"id": "claude", "available": true}
+            ]),
+            json!({
+                "codex": {"state": "available"},
+                "claude": {"state": "available"}
+            }),
+        )];
+        let got = select(
+            &offers,
+            &Request {
+                avoid_runtime: Some("codex".into()),
+                preferred_runtime: Some("codex".into()),
+                preference_basis: Some("ent-default".into()),
+                ..Request::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(got.placement.runtime, "codex");
+        assert!(got.preferred_used);
+        assert!(
+            got.because
+                .iter()
+                .any(|why| why.contains("could not be avoided"))
+        );
     }
 
     #[test]

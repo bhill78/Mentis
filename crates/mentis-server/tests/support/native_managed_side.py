@@ -42,6 +42,18 @@ def seed(root: str) -> None:
     request_detail = {}
     reviewed_request = None
     reviewer = None
+    runtime_default = None
+    runtime_default_noise = 0
+    if mode in {"runtime-default", "review"}:
+        if mode == "runtime-default":
+            runtime_default_noise = 20
+            for n in range(runtime_default_noise):
+                corpus.create_and_establish(
+                    kind="runtime-default",
+                    body={"participant": f"ent-unrelated-{n}", "runtime": "codex"},
+                    attributed_to=owner,
+                )
+        runtime_default = cv.declare_runtime_default(agent, "claude", by=owner)
     if governed and mode == "governed":
         request_detail["governed"] = [governed]
     if mode == "execution-mode":
@@ -110,10 +122,27 @@ def seed(root: str) -> None:
         detail=request_detail or None,
     )
     review_signal = None
+    review_binding = None
     if mode == "review":
-        from mentis.web.dispatch import review_signal as oracle_review_signal
+        from mentis.web.dispatch import (
+            resolve_runtime,
+            review_signal as oracle_review_signal,
+            yield_to_review,
+            yields_to,
+        )
 
         review_signal = oracle_review_signal(cv, request, reviewer)
+        binding = resolve_runtime(cv, participant=agent, expectation=request)
+        review_binding = yield_to_review(
+            binding, yields_to(cv, reviewer, review_signal[1])
+        )
+    runtime_resolution = None
+    if mode == "runtime-default":
+        from mentis.web.dispatch import resolve_runtime
+
+        runtime_resolution = resolve_runtime(
+            cv, participant=agent, expectation=request
+        )
     magnet = "mag-a1c7e2f09b3d4e68"
     fixture = Path(__file__).parents[4] / "tests" / "fixtures" / "magnet-conformance" / "activation" / "artifacts" / "complete.bin"
     fixture_envelope = json.loads(fixture.read_bytes())
@@ -321,6 +350,10 @@ def seed(root: str) -> None:
                 "reviewed_request": reviewed_request,
                 "reviewer": reviewer,
                 "review_signal": review_signal,
+                "review_binding": review_binding,
+                "runtime_default": runtime_default,
+                "runtime_default_noise": runtime_default_noise,
+                "runtime_resolution": runtime_resolution,
                 "context": context,
             },
             ensure_ascii=False,

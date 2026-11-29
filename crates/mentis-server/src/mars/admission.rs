@@ -23,6 +23,14 @@ const REASSIGNED: &str = "work-reassigned";
 const RETRIED: &str = "work-retried";
 const RUNTIME_BOUND: &str = "runtime-bound";
 const ROUTED: &str = "agent-request-routed";
+pub const RUNTIME_DEFAULTS_READ: &str = "SELECT id, body, recorded_at FROM entry \
+     WHERE def_name = 'runtime-default' ORDER BY seq";
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RuntimeDefault {
+    pub declaration: String,
+    pub runtime: Option<String>,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Authored {
@@ -35,9 +43,12 @@ pub struct Authored {
     pub persona: Option<String>,
     pub review: bool,
     pub avoid_runtime: Option<String>,
+    pub review_default_yields: bool,
+    pub runtime_default: Option<RuntimeDefault>,
     pub runtime: Option<String>,
     pub runtime_source: Option<String>,
     pub runtime_binding: Option<String>,
+    pub runtime_declaration: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
     pub requires: Vec<String>,
@@ -166,9 +177,21 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
             unique.push(item);
         }
     }
-    let (runtime, runtime_source, runtime_binding) =
+    let (runtime, mut runtime_source, runtime_binding, runtime_declaration) =
         runtime_binding(&children, constraints.as_ref(), expectation)?;
-    let (review, avoid_runtime) = review_signal(&mut rec, persona.as_deref(), repository.as_ref())?;
+    let (review, avoid_runtime, review_default_yields) =
+        review_signal(&mut rec, persona.as_deref(), repository.as_ref())?;
+    let runtime_default = if runtime.is_none() {
+        runtime_default(&mut rec, &participant)?
+    } else {
+        None
+    };
+    if runtime_default
+        .as_ref()
+        .is_some_and(|declared| declared.runtime.is_none())
+    {
+        runtime_source = Some("declared-auto".into());
+    }
     let authority = authority_for_start(&mut rec, expectation).map_err(policy_read)?;
     let managed = managed_context(&mut rec, &turn)?;
     let execution_mode = execution_mode(&mut rec, expectation, owner.as_deref())?;
@@ -183,9 +206,12 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         persona.as_deref(),
         review,
         avoid_runtime.as_deref(),
+        review_default_yields,
+        runtime_default.as_ref(),
         runtime.as_deref(),
         runtime_source.as_deref(),
         runtime_binding.as_deref(),
+        runtime_declaration.as_deref(),
         model.as_deref(),
         effort.as_deref(),
         &unique,
@@ -208,9 +234,12 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         persona,
         review,
         avoid_runtime,
+        review_default_yields,
+        runtime_default,
         runtime,
         runtime_source,
         runtime_binding,
+        runtime_declaration,
         model,
         effort,
         requires: unique,
@@ -257,7 +286,7 @@ fn review_signal(
     rec: &mut Rec<'_, '_>,
     persona: Option<&str>,
     repository: Option<&Py>,
-) -> Result<(bool, Option<String>), WriteError> {
+) -> Result<(bool, Option<String>, bool), WriteError> {
     let worn = persona_name(rec, persona)?
         .to_lowercase()
         .contains("review");
@@ -267,10 +296,10 @@ fn review_signal(
         .and_then(Py::as_str)
         .filter(|value| !value.is_empty());
     if !worn && author.is_none() {
-        return Ok((false, None));
+        return Ok((false, None, false));
     }
     let Some(author) = author else {
-        return Ok((true, None));
+        return Ok((true, None, persona.is_none() || worn));
     };
     let mut seen = vec![author.to_owned()];
     let mut frontier = vec![author.to_owned()];
@@ -305,7 +334,7 @@ fn review_signal(
         }
     }
     let runtime = latest.and_then(|run| run.runtime);
-    Ok((true, runtime))
+    Ok((true, runtime, persona.is_none() || worn))
 }
 
 fn authoring_runs(rec: &mut Rec<'_, '_>, request: &str) -> Result<Vec<Act>, WriteError> {
@@ -346,11 +375,71 @@ fn persona_name(rec: &mut Rec<'_, '_>, persona: Option<&str>) -> Result<String, 
         .unwrap_or_default())
 }
 
+fn runtime_default(
+    rec: &mut Rec<'_, '_>,
+    participant: &str,
+) -> Result<Option<RuntimeDefault>, WriteError> {
+    let mut declarations = Vec::new();
+    let mut malformed = false;
+    rec.tx.query(RUNTIME_DEFAULTS_READ, &[], &mut |row| {
+        let id = row.value(0)?.text().map(str::to_owned);
+        let body = row.value(1)?.text().and_then(pyjson::loads);
+        let at = match row.value(2)? {
+            mentis_record::Value::Real(value) => Some(value),
+            mentis_record::Value::Integer(value) => Some(value as f64),
+            _ => None,
+        };
+        match (id, body, at) {
+            (Some(id), Some(body @ Py::Dict(_)), Some(at)) => {
+                if body.get("participant").and_then(Py::as_str) == Some(participant) {
+                    declarations.push((id, body, at));
+                }
+            }
+            _ => malformed = true,
+        }
+        Ok(Flow::Continue)
+    })?;
+    if malformed {
+        return Err(refused("a runtime-default declaration is unreadable"));
+    }
+    let ids: Vec<String> = declarations.iter().map(|(id, _, _)| id.clone()).collect();
+    let standing = standings(rec, &ids).map_err(policy_read)?;
+    let mut latest: Option<(String, Py, f64)> = None;
+    for (id, body, at) in declarations {
+        if !standing.get(&id).is_some_and(|state| state.0) {
+            continue;
+        }
+        if latest.as_ref().is_none_or(|(_, _, held)| at > *held) {
+            latest = Some((id, body, at));
+        }
+    }
+    let Some((declaration, body, _)) = latest else {
+        return Ok(None);
+    };
+    let runtime = match body.get("runtime") {
+        None | Some(Py::None) => None,
+        Some(Py::Str(value)) if !value.is_empty() => Some(value.clone()),
+        _ => return Err(refused("a runtime-default runtime is not text or null")),
+    };
+    Ok(Some(RuntimeDefault {
+        declaration,
+        runtime,
+    }))
+}
+
 fn runtime_binding(
     children: &[Act],
     constraints: Option<&Py>,
     expectation: &str,
-) -> Result<(Option<String>, Option<String>, Option<String>), WriteError> {
+) -> Result<
+    (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ),
+    WriteError,
+> {
     let retried = children
         .iter()
         .filter(|act| act.is(RETRIED))
@@ -374,11 +463,17 @@ fn runtime_binding(
             optional_field(Some(&moved.detail), "to_runtime")?,
             Some("reassigned".into()),
             Some(moved.id.clone()),
+            None,
         ));
     }
     if let Some(runtime) = optional_field(constraints, "runtime")? {
         let source = optional_field(constraints, "source")?.unwrap_or_else(|| "named".into());
-        return Ok((Some(runtime), Some(source), None));
+        return Ok((
+            Some(runtime),
+            Some(source),
+            Some(expectation.to_owned()),
+            optional_field(constraints, "declaration")?,
+        ));
     }
     if let Some(bound) = children
         .iter()
@@ -398,9 +493,10 @@ fn runtime_binding(
             optional_field(Some(&bound.detail), "runtime")?,
             optional_field(Some(&bound.detail), "source")?,
             Some(bound.id.clone()),
+            optional_field(Some(&bound.detail), "declaration")?,
         ));
     }
-    Ok((None, Some("auto".into()), None))
+    Ok((None, Some("auto".into()), None, None))
 }
 
 fn governing_components(
@@ -501,9 +597,12 @@ fn projection(
     persona: Option<&str>,
     review: bool,
     avoid_runtime: Option<&str>,
+    review_default_yields: bool,
+    runtime_default: Option<&RuntimeDefault>,
     runtime: Option<&str>,
     runtime_source: Option<&str>,
     runtime_binding: Option<&str>,
+    runtime_declaration: Option<&str>,
     model: Option<&str>,
     effort: Option<&str>,
     requires: &[String],
@@ -528,9 +627,20 @@ fn projection(
         ("persona", Py::opt_str(persona)),
         ("review", Py::Bool(review)),
         ("avoid_runtime", Py::opt_str(avoid_runtime)),
+        ("review_default_yields", Py::Bool(review_default_yields)),
+        (
+            "runtime_default",
+            runtime_default.map_or(Py::None, |declared| {
+                pyjson::dict([
+                    ("declaration", Py::str(&declared.declaration)),
+                    ("runtime", Py::opt_str(declared.runtime.as_deref())),
+                ])
+            }),
+        ),
         ("runtime", Py::opt_str(runtime)),
         ("runtime_source", Py::opt_str(runtime_source)),
         ("runtime_binding", Py::opt_str(runtime_binding)),
+        ("runtime_declaration", Py::opt_str(runtime_declaration)),
         ("model", Py::opt_str(model)),
         ("effort", Py::opt_str(effort)),
         ("requires", Py::List(requires.iter().map(Py::str).collect())),

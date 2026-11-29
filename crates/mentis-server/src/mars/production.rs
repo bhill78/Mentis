@@ -17,7 +17,7 @@ use serde_json::{Map, Value};
 use crate::front::grants::Grant;
 use crate::front::native_grants::{self, NativeGrants};
 
-use super::durable::DurableStart;
+use super::durable::{DurableStart, StartCommit};
 use super::failure::{self, BeforeStartFailure, FailureIdentity};
 use super::managed;
 use super::mode;
@@ -84,6 +84,7 @@ pub struct Request {
 
 pub struct PreparedDispatch {
     start: ActRecord,
+    binding: Option<ActRecord>,
     placement: Placement,
     workspace: String,
     grant: native_grants::Prepared,
@@ -425,6 +426,17 @@ impl PreparedDispatch {
                     );
                 }
             };
+        let after_start: Option<StartCommit> = match (self.binding, after_start) {
+            (None, hook) => hook,
+            (Some(binding), None) => Some(Box::new(move |tx| {
+                tx.append_act(&binding)?;
+                Ok(())
+            })),
+            (Some(binding), Some(hook)) => Some(Box::new(move |tx| {
+                tx.append_act(&binding)?;
+                hook(tx)
+            })),
+        };
         let start = DurableStart {
             writer,
             runs,
@@ -537,6 +549,30 @@ pub fn compose_with_history(
         .and_then(Value::as_str)
         .map(str::to_owned);
     request.decision.runtime_chosen_by_caller = request.selection.runtime.is_some();
+    let binding = if selected.preferred_used {
+        request.decision.runtime_source = Some("participant-default".into());
+        if let Some(existing) = request.selection.preference_existing_binding.clone() {
+            request.decision.runtime_binding = Some(existing);
+            None
+        } else {
+            let declaration = request
+                .selection
+                .preference_basis
+                .as_deref()
+                .filter(|value| !value.is_empty())
+                .ok_or("a selected participant default has no declaration")?;
+            let binding =
+                runtime_binding(&request.identity, &selected.placement.runtime, declaration)?;
+            request.decision.runtime_binding = Some(binding.id.clone());
+            Some(binding)
+        }
+    } else {
+        if request.selection.preferred_runtime.is_some() {
+            request.decision.runtime_source = Some("auto".into());
+            request.decision.runtime_binding = None;
+        }
+        None
+    };
     request.decision.model_chosen_by_caller = request.selection.model.is_some();
     request.decision.selection_inputs = to_py(&selected)?;
     request.decision.selection_because = selected.because.join("; ");
@@ -609,6 +645,7 @@ pub fn compose_with_history(
     };
     Ok(PreparedDispatch {
         start,
+        binding,
         placement: selected.placement.clone(),
         workspace,
         grant,
@@ -616,6 +653,33 @@ pub fn compose_with_history(
         admission,
         grant_record,
         corpus: request.corpus,
+    })
+}
+
+fn runtime_binding(
+    identity: &StartIdentity,
+    runtime: &str,
+    declaration: &str,
+) -> Result<ActRecord, String> {
+    if runtime.is_empty() || declaration.is_empty() {
+        return Err("a participant-default binding needs its runtime and declaration".into());
+    }
+    Ok(ActRecord {
+        id: fresh_operation_id(),
+        at: identity.at,
+        actor: identity.participant.clone(),
+        act: "runtime-bound".into(),
+        conversation: Some(identity.conversation.clone()),
+        turn: Some(identity.turn.clone()),
+        caused_by: Some(identity.request.clone()),
+        about: Some(Py::List(vec![Py::str(&identity.request)])),
+        because: Some(format!("bound to runtime {runtime} (participant-default)")),
+        detail: Some(pyjson::dict([
+            ("runtime", Py::str(runtime)),
+            ("source", Py::str("participant-default")),
+            ("declaration", Py::str(declaration)),
+        ])),
+        ..ActRecord::default()
     })
 }
 
