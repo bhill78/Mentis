@@ -1,0 +1,735 @@
+//! Body-aware ownership for existing, bound filesystem Source collections.
+//!
+//! Drafts, scope revisions, bounded subtrees and synchronous waits remain compatibility cases. Their
+//! bodies stay buffered and go to Python unchanged. An unsupported request hands off an ended Rust
+//! view, but cannot start Python work beside a running native operation for the same collection.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use mentis_record::{Flow, Param, ReadClass, Value};
+use serde_json::{Map, Value as Json};
+use tokio::net::TcpStream;
+
+use super::Shared;
+use super::answers::{self, Written};
+use super::door::read_body;
+use super::head::Head;
+
+pub const BODY_MOST: u64 = 65_536;
+const ACTOR: &str = "SELECT family FROM entry WHERE id = ?1";
+pub const STATEMENTS: [&str; 1] = [ACTOR];
+
+pub enum Ended {
+    Answered(Written),
+    NotOwned,
+    ClientGone,
+}
+
+enum Asked {
+    NewPlan {
+        name: String,
+        root: std::path::PathBuf,
+        scope: crate::source_filesystem::Scope,
+        sensitive: BTreeMap<String, String>,
+        categories: BTreeMap<String, String>,
+    },
+    Plan {
+        collection: String,
+        sensitive: BTreeMap<String, String>,
+        categories: BTreeMap<String, String>,
+        proposed: Option<crate::source_filesystem::Scope>,
+    },
+    Sweep {
+        collection: String,
+        plan: String,
+        actor: String,
+        sensitive: BTreeMap<String, String>,
+        categories: BTreeMap<String, String>,
+        acknowledge_binding_change: bool,
+        revision: Option<crate::source_service::Revision>,
+    },
+    NewSweep {
+        draft: String,
+        plan: String,
+        actor: String,
+    },
+    Unsupported(Option<String>),
+}
+
+fn now() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |value| value.as_secs_f64())
+}
+
+fn decisions(value: Option<&Json>) -> Option<BTreeMap<String, String>> {
+    match value {
+        None | Some(Json::Null) => Some(BTreeMap::new()),
+        Some(Json::Object(values)) => values
+            .iter()
+            .map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
+            .collect(),
+        _ => None,
+    }
+}
+
+fn only(fields: &Map<String, Json>, names: &[&str]) -> bool {
+    let names = names.iter().copied().collect::<BTreeSet<_>>();
+    fields.keys().all(|name| names.contains(name.as_str()))
+}
+
+fn patterns(value: Option<&Json>, defaults: &[&str]) -> Option<Vec<String>> {
+    let values = match value {
+        None | Some(Json::Null) => None,
+        Some(Json::Array(values)) => Some(
+            values
+                .iter()
+                .map(|value| value.as_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>()?,
+        ),
+        _ => return None,
+    };
+    crate::source_records::patterns(values.as_deref(), defaults).ok()
+}
+
+fn scope(value: Option<&Json>) -> Option<Option<crate::source_filesystem::Scope>> {
+    let Some(value) = value else {
+        return Some(None);
+    };
+    if value.is_null() {
+        return Some(None);
+    }
+    let fields = value.as_object()?;
+    if !only(fields, &["include", "exclude", "options"])
+        || fields.get("options").is_some_and(|value| {
+            !value.is_null() && value.as_object().is_none_or(|v| !v.is_empty())
+        })
+    {
+        return None;
+    }
+    Some(Some(crate::source_filesystem::Scope {
+        include: patterns(fields.get("include"), &["*"])?,
+        exclude: patterns(fields.get("exclude"), &[])?,
+    }))
+}
+
+fn asked(path: &str, body: &[u8]) -> Asked {
+    let Some(fields) = serde_json::from_slice::<Json>(body)
+        .ok()
+        .and_then(|value| value.as_object().cloned())
+    else {
+        return Asked::Unsupported(None);
+    };
+    let collection = fields
+        .get("collection")
+        .and_then(Json::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    if path == "/api/sources/plan"
+        && only(&fields, &["draft", "wait"])
+        && fields
+            .get("wait")
+            .is_none_or(|value| value.is_null() || value == false)
+        && let Some(draft) = fields.get("draft").and_then(Json::as_object)
+        && only(
+            draft,
+            &[
+                "connector",
+                "name",
+                "root",
+                "include",
+                "exclude",
+                "sensitive_decisions",
+                "category_decisions",
+                "decision_plan",
+                "options",
+            ],
+        )
+        && draft
+            .get("connector")
+            .is_none_or(|value| value.as_str() == Some("filesystem"))
+        && draft
+            .get("options")
+            .is_none_or(|value| value.is_null() || value.as_object().is_some_and(Map::is_empty))
+        && draft
+            .get("decision_plan")
+            .is_none_or(|value| value.is_null() || value.is_string())
+        && let Some(name) = draft.get("name").and_then(Json::as_str)
+        && let Some(root) = draft.get("root").and_then(Json::as_str)
+        && let Some(include) = patterns(draft.get("include"), &["*"])
+        && let Some(exclude) = patterns(draft.get("exclude"), &[])
+        && let Some(sensitive) = decisions(draft.get("sensitive_decisions"))
+        && let Some(categories) = decisions(draft.get("category_decisions"))
+    {
+        return Asked::NewPlan {
+            name: name.into(),
+            root: root.into(),
+            scope: crate::source_filesystem::Scope { include, exclude },
+            sensitive,
+            categories,
+        };
+    }
+    if path == "/api/sources/plan"
+        && only(
+            &fields,
+            &[
+                "collection",
+                "sensitive_decisions",
+                "category_decisions",
+                "decision_plan",
+                "wait",
+                "scope",
+            ],
+        )
+        && fields
+            .get("wait")
+            .is_none_or(|value| value.is_null() || value == false)
+        && fields
+            .get("decision_plan")
+            .is_none_or(|value| value.is_null() || value.is_string())
+        && let Some(collection) = collection.clone()
+        && let Some(sensitive) = decisions(fields.get("sensitive_decisions"))
+        && let Some(categories) = decisions(fields.get("category_decisions"))
+        && let Some(proposed) = scope(fields.get("scope"))
+    {
+        return Asked::Plan {
+            collection,
+            sensitive,
+            categories,
+            proposed,
+        };
+    }
+    let sweep_fields = [
+        "collection",
+        "plan",
+        "by",
+        "sensitive_decisions",
+        "category_decisions",
+        "acknowledge_binding_change",
+        "wait",
+    ];
+    let revise_fields = [
+        "collection",
+        "plan",
+        "by",
+        "sensitive_decisions",
+        "category_decisions",
+        "acknowledge_binding_change",
+        "wait",
+        "include",
+        "exclude",
+        "options",
+        "because",
+    ];
+    let revision = if path == "/api/sources/sweep" && only(&fields, &sweep_fields) {
+        Some(None)
+    } else if path == "/api/sources/revise-scope"
+        && only(&fields, &revise_fields)
+        && fields
+            .get("options")
+            .is_none_or(|value| value.is_null() || value.as_object().is_some_and(Map::is_empty))
+        && fields
+            .get("because")
+            .is_none_or(|value| value.is_null() || value.is_string())
+    {
+        patterns(fields.get("include"), &["*"]).and_then(|include| {
+            patterns(fields.get("exclude"), &[]).map(|exclude| {
+                Some(crate::source_service::Revision {
+                    scope: crate::source_filesystem::Scope { include, exclude },
+                    because: fields
+                        .get("because")
+                        .and_then(Json::as_str)
+                        .map(str::to_owned),
+                })
+            })
+        })
+    } else {
+        None
+    };
+    if revision.is_some()
+        && fields
+            .get("wait")
+            .is_none_or(|value| value.is_null() || value == false)
+        && fields
+            .get("acknowledge_binding_change")
+            .is_none_or(|value| value.is_boolean())
+        && let Some(collection) = collection.clone()
+        && let Some(plan) = fields
+            .get("plan")
+            .and_then(Json::as_str)
+            .filter(|value| !value.is_empty())
+        && let Some(actor) = fields
+            .get("by")
+            .and_then(Json::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        && let Some(sensitive) = decisions(fields.get("sensitive_decisions"))
+        && let Some(categories) = decisions(fields.get("category_decisions"))
+    {
+        return Asked::Sweep {
+            collection,
+            plan: plan.into(),
+            actor: actor.into(),
+            sensitive,
+            categories,
+            acknowledge_binding_change: fields
+                .get("acknowledge_binding_change")
+                .and_then(Json::as_bool)
+                .unwrap_or(false),
+            revision: revision.flatten(),
+        };
+    }
+    if path == "/api/sources/sweep"
+        && only(&fields, &["draft", "plan", "by", "wait"])
+        && fields
+            .get("wait")
+            .is_none_or(|value| value.is_null() || value == false)
+        && let Some(draft) = fields
+            .get("draft")
+            .and_then(Json::as_str)
+            .filter(|value| !value.is_empty())
+        && let Some(plan) = fields
+            .get("plan")
+            .and_then(Json::as_str)
+            .filter(|value| !value.is_empty())
+        && let Some(actor) = fields
+            .get("by")
+            .and_then(Json::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    {
+        return Asked::NewSweep {
+            draft: draft.into(),
+            plan: plan.into(),
+            actor: actor.into(),
+        };
+    }
+    Asked::Unsupported(collection)
+}
+
+fn collection_is_filesystem(shared: &Shared, collection: &str) -> Option<bool> {
+    let mut read = shared
+        .context
+        .record
+        .read_scope(ReadClass::Connector)
+        .ok()?;
+    let declaration = crate::source_records::declaration(&mut *read, collection).ok()?;
+    Some(
+        declaration
+            .as_ref()
+            .and_then(|value| value.detail.get("connector"))
+            .and_then(Json::as_str)
+            == Some("filesystem"),
+    )
+}
+
+fn actor_exists(shared: &Shared, actor: &str) -> Option<bool> {
+    let mut read = shared
+        .context
+        .record
+        .read_scope(ReadClass::Connector)
+        .ok()?;
+    let mut exists = false;
+    read.query(ACTOR, &[Param::Text(actor)], &mut |row| {
+        exists = matches!(row.value(0)?, Value::Text(_));
+        Ok(Flow::Stop)
+    })
+    .ok()?;
+    Some(exists)
+}
+
+fn refusal(detail: &str, client_closes: bool) -> Written {
+    answers::send_json(
+        200,
+        &serde_json::json!({"error": detail, "kind": "Refused", "refused": true}).to_string(),
+        false,
+        client_closes,
+    )
+}
+
+fn answer(value: Json, client_closes: bool) -> Ended {
+    Ended::Answered(answers::send_json(
+        200,
+        &value.to_string(),
+        false,
+        client_closes,
+    ))
+}
+
+fn failure(progress: &crate::source_runs::Progress, detail: String) -> crate::source_runs::Failure {
+    progress
+        .check()
+        .err()
+        .unwrap_or(crate::source_runs::Failure::Refused(detail))
+}
+
+fn handoff(shared: &Shared, collection: Option<&str>, client_closes: bool) -> Ended {
+    let Some(collection) = collection else {
+        return Ended::NotOwned;
+    };
+    match shared
+        .source_runs
+        .handoff(shared.context.record.corpus_id(), collection)
+    {
+        Ok(()) => Ended::NotOwned,
+        Err(detail) => Ended::Answered(refusal(&detail, client_closes)),
+    }
+}
+
+fn run_key<'a>(path: &'a str, suffix: &str) -> Option<&'a str> {
+    path.strip_prefix("/api/sources/")?
+        .strip_suffix(suffix)
+        .filter(|key| !key.is_empty() && !key.contains('/'))
+}
+
+pub fn get_run(shared: &Shared, path: &str, client_closes: bool) -> Ended {
+    let Some(key) = run_key(path, "/run") else {
+        return Ended::NotOwned;
+    };
+    match shared
+        .source_runs
+        .get(shared.context.record.corpus_id(), key)
+    {
+        Some(run) => answer(serde_json::json!({"run": run}), client_closes),
+        None => Ended::NotOwned,
+    }
+}
+
+pub async fn cancel(
+    client: &mut TcpStream,
+    head: &Head,
+    target: &str,
+    path: &str,
+    buffer: &mut Vec<u8>,
+    still_unread: &mut bool,
+    shared: &Shared,
+    client_closes: bool,
+) -> Ended {
+    let Some(key) = run_key(path, "/run/cancel") else {
+        return Ended::NotOwned;
+    };
+    if target != path
+        || !head.has_value("Content-Length")
+        || head.content_length() == 0
+        || head.content_length() > BODY_MOST
+        || head
+            .get("Content-Type")
+            .and_then(|value| value.split(';').next())
+            .is_none_or(|value| !value.trim().eq_ignore_ascii_case("application/json"))
+    {
+        return Ended::NotOwned;
+    }
+    let length = head.content_length() as usize;
+    if !read_body(client, buffer, length).await {
+        return Ended::ClientGone;
+    }
+    if !serde_json::from_slice::<Json>(&buffer[..length])
+        .ok()
+        .is_some_and(|value| value.as_object().is_some_and(Map::is_empty))
+    {
+        return Ended::NotOwned;
+    }
+    if shared
+        .source_runs
+        .get(shared.context.record.corpus_id(), key)
+        .is_none()
+    {
+        return Ended::NotOwned;
+    }
+    buffer.drain(..length);
+    *still_unread = false;
+    answer(
+        shared
+            .source_runs
+            .cancel(shared.context.record.corpus_id(), key),
+        client_closes,
+    )
+}
+
+/// Inspect without draining; a compatibility case can therefore be forwarded byte for byte.
+pub async fn post(
+    client: &mut TcpStream,
+    head: &Head,
+    target: &str,
+    path: &str,
+    buffer: &mut Vec<u8>,
+    still_unread: &mut bool,
+    shared: &Shared,
+    client_closes: bool,
+) -> Ended {
+    if target != path
+        || !head.has_value("Content-Length")
+        || head.content_length() == 0
+        || head.content_length() > BODY_MOST
+        || head
+            .get("Content-Type")
+            .and_then(|value| value.split(';').next())
+            .is_none_or(|value| !value.trim().eq_ignore_ascii_case("application/json"))
+    {
+        return Ended::NotOwned;
+    }
+    let length = head.content_length() as usize;
+    if !read_body(client, buffer, length).await {
+        return Ended::ClientGone;
+    }
+    let asked = asked(path, &buffer[..length]);
+    let corpus = shared.context.record.corpus_id().to_owned();
+    match &asked {
+        Asked::Unsupported(collection) => {
+            return handoff(shared, collection.as_deref(), client_closes);
+        }
+        Asked::Plan { collection, .. } | Asked::Sweep { collection, .. }
+            if collection_is_filesystem(shared, collection) != Some(true) =>
+        {
+            return handoff(shared, Some(collection), client_closes);
+        }
+        Asked::Sweep { actor, .. } | Asked::NewSweep { actor, .. }
+            if actor_exists(shared, actor) != Some(true) =>
+        {
+            return Ended::NotOwned;
+        }
+        _ => {}
+    }
+    if let Asked::Sweep {
+        collection, plan, ..
+    } = &asked
+        && shared
+            .source_plans
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .candidate(now(), &corpus, plan)
+            .is_err()
+    {
+        return handoff(shared, Some(collection), client_closes);
+    }
+    if let Asked::NewSweep { draft, plan, .. } = &asked
+        && shared
+            .source_plans
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .candidate(now(), &corpus, plan)
+            .is_err()
+    {
+        return handoff(shared, Some(draft), client_closes);
+    }
+    let writer = match &asked {
+        Asked::Sweep { .. } | Asked::NewSweep { .. } => match shared.writer() {
+            Some(writer) => Some(writer),
+            None => return Ended::NotOwned,
+        },
+        _ => None,
+    };
+    buffer.drain(..length);
+    *still_unread = false;
+    match asked {
+        Asked::NewPlan {
+            name,
+            root,
+            scope,
+            sensitive,
+            categories,
+        } => {
+            let record = shared.context.record.clone();
+            let brain = shared.mirror.brain().to_path_buf();
+            let plans = shared.source_plans.clone();
+            let key = format!(
+                "new-{}",
+                match crate::mars::links::random_hex(6) {
+                    Ok(value) => value,
+                    Err(detail) => return Ended::Answered(refusal(&detail, client_closes)),
+                }
+            );
+            match shared.source_runs.start(
+                &corpus,
+                &key,
+                "preview",
+                Some("unattributed-local-request"),
+                move |progress| {
+                    crate::source_service::plan_new(
+                        record.as_ref(),
+                        &brain,
+                        &plans,
+                        now(),
+                        &name,
+                        &root,
+                        scope,
+                        sensitive,
+                        categories,
+                        Some(&progress),
+                    )
+                    .map_err(|detail| failure(&progress, detail))
+                },
+            ) {
+                Ok(view) => answer(view, client_closes),
+                Err(detail) => Ended::Answered(refusal(&detail, client_closes)),
+            }
+        }
+        Asked::Plan {
+            collection,
+            sensitive,
+            categories,
+            proposed,
+        } => {
+            let record = shared.context.record.clone();
+            let brain = shared.mirror.brain().to_path_buf();
+            let plans = shared.source_plans.clone();
+            let key = collection.clone();
+            match shared.source_runs.start(
+                &corpus,
+                &key,
+                "plan",
+                Some("unattributed-local-request"),
+                move |progress| {
+                    crate::source_service::plan_existing_with_scope(
+                        record.as_ref(),
+                        &brain,
+                        &plans,
+                        now(),
+                        &collection,
+                        sensitive,
+                        categories,
+                        Some(&progress),
+                        proposed,
+                    )
+                    .map_err(|detail| failure(&progress, detail))
+                },
+            ) {
+                Ok(view) => answer(view, client_closes),
+                Err(detail) => Ended::Answered(refusal(&detail, client_closes)),
+            }
+        }
+        Asked::Sweep {
+            collection,
+            plan,
+            actor,
+            sensitive,
+            categories,
+            acknowledge_binding_change,
+            revision,
+        } => {
+            let writer = writer.expect("a sweep acquired its writer before taking the body");
+            let record = shared.context.record.clone();
+            let brain = shared.mirror.brain().to_path_buf();
+            let plans = shared.source_plans.clone();
+            let key = collection.clone();
+            match shared.source_runs.start(
+                &corpus,
+                &key,
+                "sweep",
+                Some("unattributed-local-request"),
+                move |progress| {
+                    crate::source_service::sweep_existing_with_revision(
+                        record.as_ref(),
+                        &writer,
+                        &brain,
+                        &plans,
+                        now(),
+                        &collection,
+                        &plan,
+                        &actor,
+                        Some("unattributed-local-request"),
+                        sensitive,
+                        categories,
+                        acknowledge_binding_change,
+                        Some(&progress),
+                        revision,
+                    )
+                    .map_err(|detail| failure(&progress, detail))
+                },
+            ) {
+                Ok(view) => answer(view, client_closes),
+                Err(detail) => Ended::Answered(refusal(&detail, client_closes)),
+            }
+        }
+        Asked::NewSweep { draft, plan, actor } => {
+            let writer = writer.expect("a sweep acquired its writer before taking the body");
+            let record = shared.context.record.clone();
+            let brain = shared.mirror.brain().to_path_buf();
+            let plans = shared.source_plans.clone();
+            let key = draft.clone();
+            match shared.source_runs.start(
+                &corpus,
+                &key,
+                "sweep",
+                Some("unattributed-local-request"),
+                move |progress| {
+                    crate::source_service::acquire_new(
+                        record.as_ref(),
+                        &writer,
+                        &brain,
+                        &plans,
+                        now(),
+                        &draft,
+                        &plan,
+                        &actor,
+                        Some("unattributed-local-request"),
+                        Some(&progress),
+                    )
+                    .map_err(|detail| failure(&progress, detail))
+                },
+            ) {
+                Ok(view) => answer(view, client_closes),
+                Err(detail) => Ended::Answered(refusal(&detail, client_closes)),
+            }
+        }
+        Asked::Unsupported(_) => Ended::NotOwned,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_existing_folder_shapes_are_owned() {
+        assert!(matches!(
+            asked(
+                "/api/sources/plan",
+                br#"{"collection":"col-a","sensitive_decisions":{"secret.env":"exclude"},"decision_plan":"old"}"#,
+            ),
+            Asked::Plan { .. }
+        ));
+        assert!(matches!(
+            asked(
+                "/api/sources/plan",
+                br#"{"collection":"col-a","scope":{"include":["*.md"],"exclude":[]}}"#,
+            ),
+            Asked::Plan {
+                proposed: Some(_),
+                ..
+            }
+        ));
+        assert!(matches!(
+            asked(
+                "/api/sources/sweep",
+                br#"{"collection":"col-a","plan":"plan-a","by":"ent-p","acknowledge_binding_change":true}"#,
+            ),
+            Asked::Sweep { .. }
+        ));
+        assert!(matches!(
+            asked(
+                "/api/sources/plan",
+                br#"{"draft":{"connector":"filesystem","name":"Notes","root":"C:\\Notes","include":["*"]}}"#,
+            ),
+            Asked::NewPlan { .. }
+        ));
+        assert!(matches!(
+            asked(
+                "/api/sources/sweep",
+                br#"{"draft":"draft-a","plan":"plan-a","by":"ent-p"}"#,
+            ),
+            Asked::NewSweep { .. }
+        ));
+        for body in [
+            br#"{"draft":{"connector":"git","root":"x"}}"#.as_slice(),
+            br#"{"collection":"col-a","within":"docs"}"#.as_slice(),
+            br#"{"collection":"col-a","wait":true}"#.as_slice(),
+        ] {
+            assert!(matches!(
+                asked("/api/sources/plan", body),
+                Asked::Unsupported(_)
+            ));
+        }
+    }
+}

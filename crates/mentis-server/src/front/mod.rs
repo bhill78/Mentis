@@ -22,6 +22,7 @@ pub mod latency;
 pub mod owner;
 mod probe;
 mod session_door;
+pub mod source;
 pub mod snapshot;
 pub mod tail;
 pub mod write_door;
@@ -226,6 +227,9 @@ pub struct Shared {
             )>,
         >,
     >,
+    /// Private Source previews and owner-started Source work. Neither has a timer or poller.
+    source_plans: Arc<std::sync::Mutex<crate::source_acquisition::Plans>>,
+    source_runs: Arc<crate::source_runs::Runs>,
 }
 
 impl Shared {
@@ -474,6 +478,10 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
             .filter(|f| !f.is_empty())
             .collect(),
         writer: std::sync::Mutex::new(None),
+        source_plans: Arc::new(std::sync::Mutex::new(
+            crate::source_acquisition::Plans::production(),
+        )),
+        source_runs: Arc::new(crate::source_runs::Runs::production()),
     });
     if let (Some(file), Some(digest)) = (&config.route_table, shared.table.started_on()) {
         say(&format!("route table {}: {digest}", file.display()));

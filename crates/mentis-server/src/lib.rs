@@ -2,27 +2,36 @@
 //! everything else to Python. `docs/rust/README.md` says who builds what.
 
 pub mod artifacts;
+pub mod capability_host;
 mod contribute;
 mod decisions;
-mod inputs;
-mod ladder_writes;
 pub mod front;
 pub mod handlers;
+mod inputs;
+mod ladder_writes;
 pub mod launch;
 pub mod leases;
 pub mod live;
 pub mod logs;
 pub mod mars;
-pub mod pressure;
 pub mod object_worker_reads;
 #[cfg(test)]
 mod oracle;
 mod outcomes;
+pub mod pressure;
 mod pyurl;
 pub mod route_table;
 pub mod session_grant;
 pub mod session_work;
 pub mod suitability_writes;
+pub mod source_acquisition;
+pub mod source_bindings;
+pub mod source_extraction;
+pub mod source_filesystem;
+pub mod source_records;
+pub mod source_runs;
+pub mod source_service;
+pub mod source_sweep;
 pub mod turns;
 pub mod worker_reads;
 pub mod zone;
@@ -73,4 +82,9 @@ pub const HANDLERS: &[&str] = &[
     "decisions",
     "working",
     "activity",
+    "source-plan",
+    "source-sweep",
+    "source-revise-sweep",
+    "source-run",
+    "source-run-cancel",
 ];
