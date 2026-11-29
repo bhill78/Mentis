@@ -104,6 +104,12 @@
       "owner": "rust"
     },
     {
+      "id": "magnet-perspective-intent",
+      "method": "GET",
+      "path": "/fluid/api/magnets/{}/perspectives/{}/intents/{}",
+      "owner": "rust"
+    },
+    {
       "id": "magnet-perspective-create",
       "method": "POST",
       "path": "/fluid/api/magnets/{}/perspectives",

@@ -66,6 +66,7 @@ pub const HANDLERS: &[&str] = &[
     "magnet-perspectives",
     "magnet-perspective",
     "magnet-perspective-history",
+    "magnet-perspective-intent",
     "magnet-perspective-create",
     "magnet-perspective-selected",
     "magnet-perspective-write",

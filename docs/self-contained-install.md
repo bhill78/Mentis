@@ -4,6 +4,15 @@ M7 replaces the platform-specific Python installers with the `mentis` Rust appli
 contain already-built `mentis`, `mentis-server`, and `mentis-mcp` binaries, Fluid's built assets, and
 the route table. Installing or running a package requires none of Python, Rust, Node.js, or Git.
 
+For an air-gapped Linux transfer, build those release binaries and Fluid once on a build machine,
+then run `python tools/build_offline_package.py --out DIST --version VERSION`. The resulting
+`mentis-offline-VERSION.tar.gz` and its `.sha256` sidecar are the transfer unit. After checking and
+extracting it, run the archive's `bin/mentis install --package EXTRACTED_DIR ...`. A later archive is
+the manual update unit and is applied with the installed `bin/mentis update --package
+EXTRACTED_DIR --config FILE`. Neither operation has a download path. `OFFLINE-CONTENTS.json` records
+the exact categories present and absent; `MENTIS-PACKAGE.json` records the SHA-256 of every byte the
+installer will copy. The same archive can be used for a clean install or a manual update.
+
 The installed layout has three explicit roots:
 
 - `app`: immutable packaged binaries and built web assets;
@@ -74,8 +83,11 @@ for unattended installers and test rigs; interactive first-run setup remains the
 For a configuration that owns a Brain, `mentis brain create --config ...` explicitly creates a new
 one at `data/brain`. Creation is implemented inside `mentis-record`, under the same maintenance lock
 as readers and writers. It writes the current schema ledger, the five chained migration-evidence
-acts, and the schema mirror in one transaction. It refuses an existing Brain or an interrupted
-restore and does not turn ordinary startup into an implicit creation path.
+acts, and the schema mirror in one transaction. The installed-product command then appends the
+minimal local vocabulary, the `@owner` Participant and a `Welcome` Conversation through the one
+Rust writer, so the new Brain can immediately accept a Record-only post and Find it; the full
+optional baseline and welcome tour remain separate content. It refuses an existing Brain or an
+interrupted restore and does not turn ordinary startup into an implicit creation path.
 
 An existing adopted Brain is advanced explicitly with `mentis brain migrate --config ...` (or
 `--brain ...` for an offline maintenance rig). The Rust runner holds the cross-language exclusive
