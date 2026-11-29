@@ -503,6 +503,13 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
         ("governed", args(json!({"kind": "rule", "q": "test"}))),
         ("find", args(json!({"q": "release"}))),
         ("find", args(json!({"q": conversation}))),
+        (
+            "recall",
+            args(json!({
+                "work": "quasarnomatchtoken",
+                "conversation": conversation
+            })),
+        ),
     ];
     for r in [&conversation, &turn, &participant, &act] {
         asked.push(("resolve", args(json!({"ref": r}))));

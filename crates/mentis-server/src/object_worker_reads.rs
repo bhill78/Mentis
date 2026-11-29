@@ -8,6 +8,7 @@
 
 use mentis_ops::find::{FindAsk, find};
 use mentis_ops::pyjson::Py;
+use mentis_ops::recall::{RecallArgs, recall};
 use mentis_ops::render_report::check_rendering;
 use mentis_ops::window::Window;
 use mentis_ops::{OpError, ReadClass};
@@ -52,7 +53,7 @@ fn find_args(args: &Map<String, Value>) -> Result<FindAsk, OpError> {
     })
 }
 
-fn recall_refusal(args: &Map<String, Value>) -> Result<Py, OpError> {
+fn recall_args(args: &Map<String, Value>) -> Result<Result<RecallArgs, Py>, OpError> {
     // `work = str(work or "").strip()`.  Rust owns only the spellings which need no Python
     // coercion; all other non-empty values continue to Python with the whole request.
     let work = match args.get("work") {
@@ -61,11 +62,11 @@ fn recall_refusal(args: &Map<String, Value>) -> Result<Py, OpError> {
         Some(_) => return Err(forward("recall work Python would coerce")),
     };
     if work.is_empty() {
-        return Ok(mentis_ops::pyjson::dict([
+        return Ok(Err(mentis_ops::pyjson::dict([
             ("refused", Py::Bool(true)),
             ("asked", Py::str("recall")),
             ("why_not", Py::str("recall needs a description of the work")),
-        ]));
+        ])));
     }
 
     // `int(limit)`, then the lower bound.  Positive values are a real composition request and
@@ -74,13 +75,40 @@ fn recall_refusal(args: &Map<String, Value>) -> Result<Py, OpError> {
         && let Some(limit) = limit.as_i64()
         && limit < 1
     {
-        return Ok(mentis_ops::pyjson::dict([
+        return Ok(Err(mentis_ops::pyjson::dict([
             ("refused", Py::Bool(true)),
             ("asked", Py::str("recall")),
             ("why_not", Py::str("`limit` is at least 1")),
-        ]));
+        ])));
     }
-    Err(forward("recall composition not moved yet"))
+    let limit = match args.get("limit") {
+        None | Some(Value::Null) => 12,
+        Some(Value::String(s)) if s.is_empty() => 12,
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(|| forward("recall limit Python would coerce"))?
+            .min(50),
+        Some(_) => return Err(forward("recall limit Python would coerce")),
+    };
+    let conversation = match args.get("conversation") {
+        Some(Value::String(cid)) if !cid.is_empty() => cid.trim().to_owned(),
+        _ => return Err(forward("brain-scope recall composition not moved yet")),
+    };
+    if args.get("persona").is_some_and(|value| !value.is_null()) {
+        return Err(forward("persona recall composition not moved yet"));
+    }
+    let full = match args.get("full") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(full)) => *full,
+        Some(_) => return Err(forward("recall full Python would coerce")),
+    };
+    Ok(Ok(RecallArgs {
+        work: work.to_owned(),
+        conversation,
+        full,
+        limit,
+    }))
 }
 
 fn answered(
@@ -92,7 +120,10 @@ fn answered(
     match op {
         "find" => find(record, ReadClass::Agent, &find_args(args)?),
         "check_rendering" => check_rendering(args, window, record, ReadClass::Agent),
-        "recall" => recall_refusal(args),
+        "recall" => match recall_args(args)? {
+            Err(refusal) => Ok(refusal),
+            Ok(args) => recall(record, ReadClass::Agent, args),
+        },
         _ => Err(forward("not one of these")),
     }
 }
@@ -148,14 +179,15 @@ mod tests {
             serde_json::json!({"work": "  "}),
         ] {
             assert_eq!(
-                recall_refusal(&map(args)).unwrap().dumps(),
+                recall_args(&map(args)).unwrap().unwrap_err().dumps(),
                 "{\"refused\": true, \"asked\": \"recall\", \"why_not\": \"recall needs a description of the work\"}"
             );
         }
         for limit in [0, -1, -20] {
             assert_eq!(
-                recall_refusal(&map(serde_json::json!({"work": "x", "limit": limit})))
+                recall_args(&map(serde_json::json!({"work": "x", "limit": limit})))
                     .unwrap()
+                    .unwrap_err()
                     .dumps(),
                 "{\"refused\": true, \"asked\": \"recall\", \"why_not\": \"`limit` is at least 1\"}"
             );
@@ -167,7 +199,7 @@ mod tests {
             serde_json::json!({"work": "x", "limit": "0"}),
             serde_json::json!({"work": "x", "limit": true}),
         ] {
-            assert!(recall_refusal(&map(valid_or_coerced)).is_err());
+            assert!(recall_args(&map(valid_or_coerced)).is_err());
         }
     }
 }

@@ -445,6 +445,11 @@ def wire(brain):
     asked("recall", "refused before composition", {}, {"work": None}, {"work": "  "},
           {"work": "a durable record", "limit": 0},
           {"work": "a durable record", "limit": -1})
+    asked("recall", "empty composition",
+          {"work": "quasarnomatchtoken", "conversation": w["owed_home"]},
+          {"work": "quasarnomatchtoken", "conversation": w["owed_home"], "limit": 2},
+          {"work": "quasarnomatchtoken", "conversation": w["owed_home"], "full": True},
+          {"work": "quasarnomatchtoken", "conversation": w["known"]})
     asked("recall", "composition forwarded", {"work": "a durable record"},
           {"work": "a durable record", "limit": 2}, {"work": 3},
           {"work": "a durable record", "limit": "2"})

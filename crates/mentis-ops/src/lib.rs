@@ -51,6 +51,7 @@ pub mod working_views;
 pub mod find;
 pub mod object_reads;
 pub mod post_search;
+pub mod recall;
 pub mod render_report;
 
 use std::fmt;

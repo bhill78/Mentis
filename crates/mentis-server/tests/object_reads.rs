@@ -222,6 +222,7 @@ fn every_read_is_python_s_bytes_or_forwarded() {
         ("references", "find"),
         ("find", "find"),
         ("recall", "refused before composition"),
+        ("recall", "empty composition"),
         ("check_rendering", "checked"),
         ("check_rendering", "too long"),
         ("check_rendering", "nothing given"),
@@ -331,6 +332,57 @@ fn find_cost_is_independent_of_tenfold_unrelated_history() {
     );
     eprintln!(
         "find over +{} unrelated Turns: {:?} -> {:?}",
+        grown["turns"], small, large
+    );
+    assert!(
+        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+        "tenfold unrelated-history guard: {small:?} -> {large:?}"
+    );
+}
+
+#[test]
+fn recall_cost_is_independent_of_tenfold_unrelated_history() {
+    let brain = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "recall-tenfold");
+    on_brain("change", &brain);
+    let world: Value =
+        serde_json::from_slice(&std::fs::read(brain.join("r5-1-world.json")).unwrap()).unwrap();
+    let conversation = world["owed_home"].as_str().unwrap();
+    let args = Map::from_iter([
+        ("work".to_owned(), json!("quasarnomatchtoken")),
+        ("conversation".to_owned(), json!(conversation)),
+    ]);
+    let small_root = brain.with_file_name("recall-small");
+    let large_root = brain.with_file_name("recall-large");
+    copy_dir(&brain, &small_root);
+    copy_dir(&brain, &large_root);
+
+    let run = |root: &Path| {
+        let context = context(root);
+        let mut best = Duration::MAX;
+        let mut answer = None;
+        for _ in 0..5 {
+            let started = Instant::now();
+            let got = object_worker_reads::read("recall", &args, &*context.record, &context.window);
+            best = best.min(started.elapsed());
+            answer = Some(match got {
+                Read::Body(body) => body,
+                other => panic!("recall not answered: {other:?}"),
+            });
+        }
+        (answer.unwrap(), best)
+    };
+    let (before, small) = run(&small_root);
+    let grown: Value = serde_json::from_str(&side(&[
+        "grow-unrelated",
+        large_root.to_str().unwrap(),
+        "2000",
+    ]))
+    .unwrap();
+    assert_eq!(grown["turns"], 2000);
+    let (after, large) = run(&large_root);
+    assert_eq!(after, before, "unrelated history cannot change recall");
+    eprintln!(
+        "recall over +{} unrelated Turns: {:?} -> {:?}",
         grown["turns"], small, large
     );
     assert!(
