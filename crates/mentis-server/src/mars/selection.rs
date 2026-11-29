@@ -1,0 +1,648 @@
+//! Pure node-then-runtime placement for native dispatch.
+//!
+//! MARS reports one catalogue and one capacity answer per execution node.  Those reports must not
+//! be flattened: the same runtime name can exist on several nodes with different credentials,
+//! capabilities and capacity.  This module first chooses an eligible node, then chooses a runtime
+//! from that node.  Model/effort suitability remains the next layer of selection.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::Value;
+
+use super::{NodeOffer, Placement};
+
+const KNOWN_CAPABILITIES: [&str; 18] = [
+    "build_ui",
+    "call_mentis_tools",
+    "deliver_at_start",
+    "deliver_to_live",
+    "discover",
+    "drive_browser",
+    "invoke_headless",
+    "isolate_from_machine_config",
+    "list_models",
+    "observe_actual_effort",
+    "observe_actual_model",
+    "observe_capacity",
+    "reach_local_models",
+    "request_effort",
+    "request_model",
+    "resume",
+    "session_identity",
+    "write_unattended",
+];
+
+/// Python's two requirements that may be tried when MARS has established neither support nor lack.
+const TRIABLE: [&str; 2] = ["build_ui", "drive_browser"];
+/// A runtime in this set participates only when the request names it.
+const NAMED_ONLY: [&str; 1] = ["gemini"];
+
+#[derive(Clone, Debug, Default)]
+pub struct Request {
+    /// An owner-fixed node.  A named node is never substituted.
+    pub node: Option<String>,
+    /// A fixed runtime.  It may still be placed on any eligible node unless `node` is fixed too.
+    pub runtime: Option<String>,
+    pub requires: Vec<String>,
+    /// Runtime that authored reviewed work.  Avoided only when another eligible runtime exists.
+    pub avoid_runtime: Option<String>,
+    /// Exact prior placement for continuity.  A stale generation is intentionally ignored.
+    pub prefer: Option<Placement>,
+    /// Process-local selection ordinals, keyed by `node\0runtime`; lower is older.
+    pub last_selected: BTreeMap<String, u64>,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct Decision {
+    pub placement: Placement,
+    /// Stable, bounded evidence suitable for `selection_inputs`.
+    pub considered: Vec<Considered>,
+    pub because: Vec<String>,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct Considered {
+    pub node: String,
+    pub runtime: String,
+    pub outcome: &'static str,
+    pub why: String,
+    pub capacity: &'static str,
+}
+
+#[derive(Clone, Debug)]
+struct Candidate {
+    node_order: usize,
+    runtime_order: usize,
+    generation: u64,
+    node: String,
+    runtime: String,
+    capacity: Capacity,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Capacity {
+    Available,
+    Unknown,
+    Exhausted,
+}
+
+impl Capacity {
+    fn word(self) -> &'static str {
+        match self {
+            Self::Available => "available",
+            Self::Unknown => "unknown",
+            Self::Exhausted => "exhausted",
+        }
+    }
+
+    fn rank(self) -> u8 {
+        match self {
+            Self::Available => 0,
+            Self::Unknown => 1,
+            Self::Exhausted => 2,
+        }
+    }
+}
+
+fn text_set(value: Option<&Value>) -> BTreeSet<&str> {
+    value
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect()
+}
+
+fn eligibility(backend: &Value, requires: &[String]) -> Result<bool, String> {
+    let runtime = backend
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or("(unnamed)");
+    let mut declared = text_set(backend.get("capabilities"));
+    let mcp = backend
+        .get("supports")
+        .and_then(|v| v.get("mcp"))
+        .and_then(Value::as_array);
+    if mcp.is_some_and(|items| items.iter().any(|item| item.as_str() == Some("stdio"))) {
+        declared.insert("call_mentis_tools");
+    }
+    let lacks = backend.get("lacks");
+    for need in requires {
+        if declared.contains(need.as_str()) {
+            continue;
+        }
+        let known_lack = match lacks {
+            Some(Value::Object(items)) => items.contains_key(need),
+            Some(Value::Array(items)) => items.iter().any(|item| item.as_str() == Some(need)),
+            _ => false,
+        };
+        if known_lack {
+            return Ok(false);
+        }
+        if !KNOWN_CAPABILITIES.contains(&need.as_str()) {
+            return Err(format!(
+                "{need:?} is not a capability any runtime can declare"
+            ));
+        }
+        if !TRIABLE.contains(&need.as_str()) {
+            return Ok(false);
+        }
+    }
+    if runtime.is_empty() {
+        return Err("MARS advertised a runtime with no id".into());
+    }
+    Ok(true)
+}
+
+fn capacity(offer: &NodeOffer, runtime: &str) -> Capacity {
+    let reading = offer.capacity.get(runtime);
+    match reading.and_then(|v| v.get("state")).and_then(Value::as_str) {
+        Some("exhausted") => Capacity::Exhausted,
+        Some("available") => Capacity::Available,
+        _ => capacity_windows(reading),
+    }
+}
+
+/// The quota part of Python's `_report_view` before model placement. A shared full window
+/// exhausts every model. With only grouped windows, the runtime is exhausted only when every
+/// reported group is full; otherwise a model in an open group remains placeable.
+fn capacity_windows(reading: Option<&Value>) -> Capacity {
+    let Some(windows) = reading
+        .and_then(|value| value.get("windows"))
+        .and_then(Value::as_array)
+    else {
+        return Capacity::Unknown;
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |duration| duration.as_secs_f64());
+    let live: Vec<(&Value, f64)> = windows
+        .iter()
+        .filter_map(|window| {
+            let used = window.get("usedFraction").and_then(Value::as_f64)?;
+            if !(0.0..=1.0).contains(&used) {
+                return None;
+            }
+            if window
+                .get("resetsAt")
+                .and_then(Value::as_f64)
+                .is_some_and(|reset| reset <= now)
+            {
+                return None;
+            }
+            Some((window, used))
+        })
+        .collect();
+    if live.is_empty() {
+        return Capacity::Unknown;
+    }
+
+    let shared: Vec<f64> = live
+        .iter()
+        .filter(|(window, _)| window.get("group").is_none_or(Value::is_null))
+        .map(|(_, used)| *used)
+        .collect();
+    if shared.iter().any(|used| *used >= 1.0) {
+        return Capacity::Exhausted;
+    }
+    if !shared.is_empty() {
+        return Capacity::Available;
+    }
+
+    let mut groups: BTreeMap<&str, bool> = BTreeMap::new();
+    for (window, used) in &live {
+        if let Some(group) = window.get("group").and_then(Value::as_str) {
+            groups
+                .entry(group)
+                .and_modify(|full| *full |= *used >= 1.0)
+                .or_insert(*used >= 1.0);
+        }
+    }
+    if !groups.is_empty() && groups.values().all(|full| *full) {
+        Capacity::Exhausted
+    } else {
+        Capacity::Available
+    }
+}
+
+fn key(candidate: &Candidate) -> String {
+    format!("{}\0{}", candidate.node, candidate.runtime)
+}
+
+fn same_placement(candidate: &Candidate, placement: &Placement) -> bool {
+    candidate.node == placement.node
+        && candidate.runtime == placement.runtime
+        && candidate.generation == placement.generation
+}
+
+/// Choose an execution node and only then a runtime from that node.
+///
+/// Catalogue availability is authoritative.  Capacity excludes automatic choices but cannot
+/// override an explicit runtime/node request; when every placement for a named runtime is
+/// exhausted, the oldest one is retained and the disclosure is recorded.
+pub fn select(offers: &[NodeOffer], request: &Request) -> Result<Decision, String> {
+    let mut considered = Vec::new();
+    let mut candidates = Vec::new();
+    for (node_order, offer) in offers.iter().enumerate() {
+        if request
+            .node
+            .as_deref()
+            .is_some_and(|node| node != offer.node)
+        {
+            continue;
+        }
+        for (runtime_order, backend) in offer.backends.iter().enumerate() {
+            let Some(runtime) = backend.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            let cap = capacity(offer, runtime);
+            let mut exclude = None;
+            if backend.get("available") != Some(&Value::Bool(true)) {
+                exclude = Some("MARS lists it unavailable".to_owned());
+            } else if request
+                .runtime
+                .as_deref()
+                .is_some_and(|asked| asked != runtime)
+            {
+                exclude = Some("a different runtime was named".to_owned());
+            } else if request.runtime.is_none() && NAMED_ONLY.contains(&runtime) {
+                exclude = Some("this runtime runs only when named".to_owned());
+            } else if !eligibility(backend, &request.requires)? {
+                exclude = Some("the runtime does not meet every required capability".to_owned());
+            }
+            if let Some(why) = exclude {
+                considered.push(Considered {
+                    node: offer.node.clone(),
+                    runtime: runtime.to_owned(),
+                    outcome: "excluded",
+                    why,
+                    capacity: cap.word(),
+                });
+                continue;
+            }
+            candidates.push(Candidate {
+                node_order,
+                runtime_order,
+                generation: offer.generation,
+                node: offer.node.clone(),
+                runtime: runtime.to_owned(),
+                capacity: cap,
+            });
+        }
+    }
+
+    if candidates.is_empty() {
+        return Err(match (&request.node, &request.runtime) {
+            (Some(node), Some(runtime)) => {
+                format!("execution node {node} offers no eligible available runtime {runtime}")
+            }
+            (Some(node), None) => format!("execution node {node} offers no eligible runtime"),
+            (None, Some(runtime)) => {
+                format!("no execution node offers eligible available runtime {runtime}")
+            }
+            (None, None) => "no execution node offers an eligible available runtime".into(),
+        });
+    }
+
+    let mut because = Vec::new();
+    let open: Vec<Candidate> = candidates
+        .iter()
+        .filter(|candidate| candidate.capacity != Capacity::Exhausted)
+        .cloned()
+        .collect();
+    if !open.is_empty() {
+        candidates = open;
+    } else if request.runtime.is_some() {
+        because.push(
+            "every placement of the named runtime is exhausted; run as named, not substituted"
+                .into(),
+        );
+    } else {
+        return Err("every eligible execution-node runtime is exhausted".into());
+    }
+
+    if let Some(avoid) = request.avoid_runtime.as_deref() {
+        let separate: Vec<Candidate> = candidates
+            .iter()
+            .filter(|candidate| candidate.runtime != avoid)
+            .cloned()
+            .collect();
+        if !separate.is_empty() {
+            candidates = separate;
+            because.push(format!(
+                "review separation avoided runtime {avoid}, which authored the reviewed work"
+            ));
+        } else {
+            because.push(format!(
+                "review runtime {avoid} could not be avoided; no other eligible placement exists"
+            ));
+        }
+    }
+
+    let chosen = if let Some(prefer) = request.prefer.as_ref() {
+        if let Some(candidate) = candidates
+            .iter()
+            .find(|candidate| same_placement(candidate, prefer))
+        {
+            because.push(format!(
+                "continued on execution node {} runtime {}",
+                candidate.node, candidate.runtime
+            ));
+            candidate.clone()
+        } else {
+            choose_node_then_runtime(&candidates, request, &mut because)
+        }
+    } else {
+        choose_node_then_runtime(&candidates, request, &mut because)
+    };
+
+    for candidate in candidates {
+        considered.push(Considered {
+            node: candidate.node.clone(),
+            runtime: candidate.runtime.clone(),
+            outcome: if candidate.node == chosen.node && candidate.runtime == chosen.runtime {
+                "selected"
+            } else {
+                "deferred"
+            },
+            why: if candidate.node == chosen.node && candidate.runtime == chosen.runtime {
+                "chosen by native node-then-runtime placement".into()
+            } else {
+                "another eligible placement was chosen".into()
+            },
+            capacity: candidate.capacity.word(),
+        });
+    }
+    Ok(Decision {
+        placement: Placement {
+            node: chosen.node,
+            runtime: chosen.runtime,
+            generation: chosen.generation,
+        },
+        considered,
+        because,
+    })
+}
+
+fn choose_node_then_runtime(
+    candidates: &[Candidate],
+    request: &Request,
+    because: &mut Vec<String>,
+) -> Candidate {
+    let selected_at = |candidate: &Candidate| {
+        request
+            .last_selected
+            .get(&key(candidate))
+            .copied()
+            .unwrap_or(0)
+    };
+    let mut nodes: Vec<&str> = candidates
+        .iter()
+        .map(|candidate| candidate.node.as_str())
+        .collect();
+    nodes.sort_unstable();
+    nodes.dedup();
+    nodes.sort_by_key(|node| {
+        candidates
+            .iter()
+            .filter(|candidate| candidate.node == *node)
+            .map(|candidate| {
+                (
+                    candidate.capacity.rank(),
+                    selected_at(candidate),
+                    candidate.node_order,
+                )
+            })
+            .min()
+            .unwrap_or((u8::MAX, u64::MAX, usize::MAX))
+    });
+    let node = nodes[0];
+    because.push(format!("execution node {node} chosen before its runtime"));
+
+    let mut on_node: Vec<Candidate> = candidates
+        .iter()
+        .filter(|candidate| candidate.node == node)
+        .cloned()
+        .collect();
+    on_node.sort_by_key(|candidate| {
+        (
+            candidate.capacity.rank(),
+            selected_at(candidate),
+            candidate.runtime_order,
+        )
+    });
+    let chosen = on_node.remove(0);
+    because.push(format!(
+        "runtime {} chosen on execution node {} by capacity, least-recent selection, then catalogue order",
+        chosen.runtime, chosen.node
+    ));
+    chosen
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn offer(node: &str, generation: u64, backends: Value, capacity: Value) -> NodeOffer {
+        NodeOffer {
+            node: node.into(),
+            generation,
+            facts: None,
+            backends: backends.as_array().unwrap().clone(),
+            capacity,
+            backends_error: None,
+            capacity_error: None,
+        }
+    }
+
+    #[test]
+    fn a_server_without_a_runtime_selects_a_linked_node_then_its_runtime() {
+        let offers = vec![
+            offer("local", 1, json!([]), json!({})),
+            offer(
+                "node-devbox",
+                2,
+                json!([{"id": "codex", "available": true,
+                        "capabilities": ["write_unattended"]}]),
+                json!({"codex": {"state": "available"}}),
+            ),
+        ];
+        let got = select(
+            &offers,
+            &Request {
+                requires: vec!["write_unattended".into()],
+                ..Request::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(got.placement.node, "node-devbox");
+        assert_eq!(got.placement.runtime, "codex");
+        assert!(got.because[0].contains("chosen before"));
+    }
+
+    #[test]
+    fn capacity_and_capabilities_are_scoped_to_each_node() {
+        let offers = vec![
+            offer(
+                "node-a",
+                1,
+                json!([{"id": "codex", "available": true,
+                        "lacks": {"write_unattended": "measured"}}]),
+                json!({"codex": {"state": "available"}}),
+            ),
+            offer(
+                "node-b",
+                2,
+                json!([{"id": "codex", "available": true,
+                        "capabilities": ["write_unattended"]}]),
+                json!({"codex": {"state": "available"}}),
+            ),
+        ];
+        let got = select(
+            &offers,
+            &Request {
+                runtime: Some("codex".into()),
+                requires: vec!["write_unattended".into()],
+                ..Request::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(got.placement.node, "node-b");
+        assert!(
+            got.considered
+                .iter()
+                .any(|row| row.node == "node-a" && row.outcome == "excluded")
+        );
+    }
+
+    #[test]
+    fn exact_continuity_follows_review_and_capacity_gates() {
+        let offers = vec![
+            offer(
+                "node-a",
+                7,
+                json!([{"id": "claude", "available": true},
+                        {"id": "codex", "available": true}]),
+                json!({"claude": {"state": "available"},
+                       "codex": {"state": "available"}}),
+            ),
+            offer(
+                "node-b",
+                8,
+                json!([{"id": "codex", "available": true}]),
+                json!({"codex": {"state": "available"}}),
+            ),
+        ];
+        let preferred = Placement {
+            node: "node-b".into(),
+            runtime: "codex".into(),
+            generation: 8,
+        };
+        assert_eq!(
+            select(
+                &offers,
+                &Request {
+                    prefer: Some(preferred.clone()),
+                    ..Request::default()
+                }
+            )
+            .unwrap()
+            .placement,
+            preferred
+        );
+        let review = select(
+            &offers,
+            &Request {
+                prefer: Some(preferred),
+                avoid_runtime: Some("codex".into()),
+                ..Request::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(review.placement.runtime, "claude");
+    }
+
+    #[test]
+    fn automatic_exhaustion_refuses_but_a_named_runtime_is_not_substituted() {
+        let offers = vec![offer(
+            "node-a",
+            1,
+            json!([{"id": "codex", "available": true}]),
+            json!({"codex": {"state": "exhausted"}}),
+        )];
+        assert!(
+            select(&offers, &Request::default())
+                .unwrap_err()
+                .contains("exhausted")
+        );
+        let got = select(
+            &offers,
+            &Request {
+                runtime: Some("codex".into()),
+                ..Request::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(got.placement.runtime, "codex");
+        assert!(got.because[0].contains("run as named"));
+    }
+
+    #[test]
+    fn real_mars_quota_windows_are_judged_per_node() {
+        let future = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs_f64()
+            + 3600.0;
+        let offers = vec![
+            offer(
+                "node-full",
+                1,
+                json!([{"id": "codex", "available": true}]),
+                json!({"codex": {"windows": [{"usedFraction": 1.0,
+                    "resetsAt": future, "group": null}]}}),
+            ),
+            offer(
+                "node-open",
+                2,
+                json!([{"id": "codex", "available": true}]),
+                json!({"codex": {"windows": [{"usedFraction": 0.4,
+                    "resetsAt": future, "group": null}]}}),
+            ),
+        ];
+        let got = select(&offers, &Request::default()).unwrap();
+        assert_eq!(got.placement.node, "node-open");
+
+        let grouped = offer(
+            "node-groups",
+            3,
+            json!([{"id": "antigravity", "available": true}]),
+            json!({"antigravity": {"windows": [
+                {"usedFraction": 1.0, "resetsAt": future, "group": "pro"},
+                {"usedFraction": 0.2, "resetsAt": future, "group": "flash"}
+            ]}}),
+        );
+        assert_eq!(capacity(&grouped, "antigravity"), Capacity::Available);
+    }
+
+    #[test]
+    fn an_explicit_node_is_never_silently_substituted() {
+        let offers = vec![offer(
+            "node-a",
+            1,
+            json!([{"id": "codex", "available": true}]),
+            json!({"codex": {"state": "available"}}),
+        )];
+        let error = select(
+            &offers,
+            &Request {
+                node: Some("node-b".into()),
+                ..Request::default()
+            },
+        )
+        .unwrap_err();
+        assert!(error.contains("node-b"));
+    }
+}

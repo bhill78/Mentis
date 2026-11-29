@@ -46,6 +46,7 @@ pub mod policy;
 pub mod reply;
 pub mod recovery;
 pub mod runs;
+pub mod selection;
 pub mod start;
 pub mod stop;
 
