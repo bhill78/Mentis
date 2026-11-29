@@ -103,6 +103,73 @@ pub(super) fn scheduled_refresh(
     }
     let record = shared.context.record.as_ref();
     let brain = shared.mirror.brain();
+    let connector = match collection_connector(shared, collection) {
+        Some(connector) => connector,
+        None => return not_refreshed(collection, "not a declared collection"),
+    };
+    if matches!(connector.as_str(), "web" | "rss-atom" | "web-search") {
+        let planned = match crate::source_service::plan_existing_web(
+            record,
+            &shared.source_plans,
+            now(),
+            collection,
+        ) {
+            Ok(planned) => planned,
+            Err(why) => return not_refreshed(collection, why),
+        };
+        let Some(confirm) = planned.get("confirm").and_then(Json::as_object) else {
+            return not_refreshed(collection, "that plan cannot be confirmed");
+        };
+        if confirm
+            .get("acknowledge_binding_change")
+            .and_then(Json::as_bool)
+            .unwrap_or(false)
+        {
+            return not_refreshed(
+                collection,
+                "its binding is new or changed, which only the owner acknowledges",
+            );
+        }
+        let Some(plan) = confirm.get("plan").and_then(Json::as_str) else {
+            return not_refreshed(collection, "that plan cannot be confirmed");
+        };
+        if gone.load(Ordering::Relaxed) {
+            return not_refreshed(collection, "the scheduled Magnet pass ended");
+        }
+        if !shared.owner_write.scheduled_allowed() {
+            return not_refreshed(collection, "the owner has revoked scheduled activity");
+        }
+        let Some(writer) = shared.writer() else {
+            return not_refreshed(collection, "the Source writer is unavailable");
+        };
+        let swept = match crate::source_service::sweep_existing_web_because(
+            record,
+            &writer,
+            brain,
+            &shared.source_plans,
+            now(),
+            collection,
+            plan,
+            actor,
+            Some(crate::magnet_due::DUE_WRITER),
+            false,
+            DUE_SWEEP_BECAUSE,
+        ) {
+            Ok(swept) => swept,
+            Err(why) => return not_refreshed(collection, why),
+        };
+        return serde_json::json!({
+            "collection": collection,
+            "refreshed": true,
+            "sweep": swept.get("act").or_else(|| swept.get("sweep")).cloned().unwrap_or(Json::Null)
+        });
+    }
+    if connector != "filesystem" {
+        return not_refreshed(
+            collection,
+            format!("the {connector} Source capability is unavailable"),
+        );
+    }
     match crate::source_bindings::binding(brain, record.corpus_id(), collection) {
         Ok(Some(_)) => {}
         Ok(None) => return not_refreshed(collection, "not bound on this machine"),
@@ -417,20 +484,22 @@ fn asked(path: &str, body: &[u8]) -> Asked {
     Asked::Unsupported(collection)
 }
 
-fn collection_is_filesystem(shared: &Shared, collection: &str) -> Option<bool> {
+fn collection_connector(shared: &Shared, collection: &str) -> Option<String> {
     let mut read = shared
         .context
         .record
         .read_scope(ReadClass::Connector)
         .ok()?;
     let declaration = crate::source_records::declaration(&mut *read, collection).ok()?;
-    Some(
-        declaration
-            .as_ref()
-            .and_then(|value| value.detail.get("connector"))
-            .and_then(Json::as_str)
-            == Some("filesystem"),
-    )
+    declaration?
+        .detail
+        .get("connector")
+        .and_then(Json::as_str)
+        .map(str::to_owned)
+}
+
+fn collection_is_filesystem(shared: &Shared, collection: &str) -> Option<bool> {
+    collection_connector(shared, collection).map(|connector| connector == "filesystem")
 }
 
 fn actor_exists(shared: &Shared, actor: &str) -> Option<bool> {

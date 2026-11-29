@@ -17,6 +17,19 @@ use crate::{source_bindings, source_filesystem, source_records, source_sweep};
 
 pub const DISCOVERED_MOST: usize = 100_000;
 pub const STAGE_DISK_HEADROOM: u64 = 1024 * 1024 * 1024;
+pub const PUBLIC_WEB_BINDING: &str = "net-public-web";
+
+fn web_connector(value: &str) -> bool {
+    matches!(value, "web" | "rss-atom" | "web-search")
+}
+
+fn web_resolver(connector: &str) -> &'static str {
+    if connector == "web" {
+        "web-page/1"
+    } else {
+        "feed-entry/1"
+    }
+}
 
 fn source_cache(brain: &Path) -> PathBuf {
     std::env::var_os("MENTIS_SOURCE_CACHE")
@@ -270,6 +283,299 @@ fn scope_json(
             effective.revision.clone().map_or(Json::Null, Json::String)
         }, "options": effective.options
     })
+}
+
+/// Preview an existing public-web collection through the isolated optional capability host. The
+/// host acquires only; Rust owns prior comparison, private plan retention and every later write.
+pub fn plan_existing_web(
+    record: &dyn RecordReader,
+    plans: &Mutex<Plans>,
+    now: f64,
+    collection: &str,
+) -> Result<Json, String> {
+    let corpus = record.corpus_id();
+    let mut read = record
+        .read_scope(ReadClass::Connector)
+        .map_err(|error| error.to_string())?;
+    let declaration = source_records::declaration(&mut *read, collection)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("{collection:?} is not a declared collection"))?;
+    let connector = declaration
+        .detail
+        .get("connector")
+        .and_then(Json::as_str)
+        .filter(|value| web_connector(value))
+        .ok_or_else(|| "this optional preview handles public-web collections only".to_string())?
+        .to_owned();
+    let effective = source_records::effective_scope(&mut *read, collection)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("{collection:?} has no effective scope"))?;
+    let source = format!("{connector}:{collection}");
+    let prior = source_sweep::latest(&mut *read, &source).map_err(|error| error.to_string())?;
+    let (last_binding, swept) =
+        source_sweep::last_binding(&mut *read, collection).map_err(|error| error.to_string())?;
+    drop(read);
+
+    let scope = serde_json::json!({
+        "include": effective.include, "exclude": effective.exclude,
+        "options": effective.options
+    });
+    let (survey, at, requirements) = match crate::source_capability::survey(&connector, &scope) {
+        crate::source_capability::Outcome::Survey {
+            survey,
+            at,
+            requirements,
+        } => (survey, at, requirements),
+        crate::source_capability::Outcome::Refused(why) => return Err(why),
+        crate::source_capability::Outcome::Unavailable(why) => {
+            return Err(format!(
+                "the optional {connector} capability is unavailable: {why}"
+            ));
+        }
+    };
+    let basis_scope = serde_json::json!({
+        "include": effective.include, "exclude": effective.exclude,
+        "options": effective.options, "act": effective.act,
+        "declaration": effective.declaration, "revision": effective.revision,
+        "capability_at": at, "capability_requirements": requirements
+    });
+    let basis = Basis {
+        corpus: corpus.into(),
+        source,
+        collection: collection.into(),
+        declaration: effective.declaration.clone(),
+        binding: PUBLIC_WEB_BINDING.into(),
+        scope_act: effective.act.clone(),
+        scope: basis_scope,
+    };
+    let binding_changed = if swept {
+        last_binding.as_deref() != Some(PUBLIC_WEB_BINDING)
+    } else {
+        !prior.is_empty()
+    };
+    let plan = plans
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remember(now, basis, Json::Object(Map::new()), survey, &prior)?;
+    let mut answer = plan
+        .preview(binding_changed)
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    for field in [
+        "sensitive_files",
+        "sensitive_decisions",
+        "can_confirm",
+        "categories",
+        "category_decisions",
+        "category_note",
+        "not_selected",
+    ] {
+        answer.remove(field);
+    }
+    answer.insert("collection".into(), Json::String(collection.into()));
+    answer.insert(
+        "name".into(),
+        declaration
+            .detail
+            .get("name")
+            .cloned()
+            .unwrap_or(Json::Null),
+    );
+    answer.insert(
+        "scope".into(),
+        serde_json::json!({
+            "include": effective.include, "exclude": effective.exclude,
+            "options": effective.options, "act": effective.act,
+            "revision": effective.revision
+        }),
+    );
+    answer.insert(
+        "at".into(),
+        plan.basis
+            .scope
+            .get("capability_at")
+            .cloned()
+            .unwrap_or(Json::Null),
+    );
+    answer.insert(
+        "confirm".into(),
+        serde_json::json!({
+            "plan": plan.id, "acknowledge_binding_change": binding_changed
+        }),
+    );
+    if binding_changed {
+        answer.insert(
+            "binding_note".into(),
+            Json::String(format!(
+                "this collection's binding is new or changed since its last sweep. A binding certifies nothing about the {connector} Source: check these differences against what was recorded before confirming, and confirm with acknowledge_binding_change."
+            )),
+        );
+    }
+    Ok(Json::Object(answer))
+}
+
+/// Confirm an existing optional public-web survey through the generic Rust Source writer.
+#[allow(clippy::too_many_arguments)]
+pub fn sweep_existing_web_because(
+    record: &dyn RecordReader,
+    writer: &Writer,
+    brain: &Path,
+    plans: &Mutex<Plans>,
+    now: f64,
+    collection: &str,
+    plan_id: &str,
+    actor: &str,
+    written_by: Option<&str>,
+    acknowledge_binding_change: bool,
+    because: &str,
+) -> Result<Json, String> {
+    let corpus = record.corpus_id();
+    let mut read = record
+        .read_scope(ReadClass::Connector)
+        .map_err(|error| error.to_string())?;
+    let declaration = source_records::declaration(&mut *read, collection)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("{collection:?} is not a declared collection"))?;
+    let connector = declaration
+        .detail
+        .get("connector")
+        .and_then(Json::as_str)
+        .filter(|value| web_connector(value))
+        .ok_or_else(|| "this optional sweep handles public-web collections only".to_string())?
+        .to_owned();
+    let effective = source_records::effective_scope(&mut *read, collection)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("{collection:?} has no effective scope"))?;
+    let source = format!("{connector}:{collection}");
+    let prior = source_sweep::latest(&mut *read, &source).map_err(|error| error.to_string())?;
+    let (last_binding, swept) =
+        source_sweep::last_binding(&mut *read, collection).map_err(|error| error.to_string())?;
+    drop(read);
+    let plan = {
+        let mut plans = plans
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let candidate = plans.candidate(now, corpus, plan_id)?;
+        if candidate.basis.source != source
+            || candidate.basis.collection != collection
+            || candidate.basis.declaration != effective.declaration
+            || candidate.basis.binding != PUBLIC_WEB_BINDING
+            || candidate.basis.scope_act != effective.act
+        {
+            return Err(
+                "the binding, declaration or scope changed since the preview; Plan again.".into(),
+            );
+        }
+        plans.checked(
+            now,
+            corpus,
+            plan_id,
+            &candidate.basis,
+            &Json::Object(Map::new()),
+            &prior,
+        )?
+    };
+    let binding_changed = if swept {
+        last_binding.as_deref() != Some(PUBLIC_WEB_BINDING)
+    } else {
+        !prior.is_empty()
+    };
+    if binding_changed && !acknowledge_binding_change {
+        return Err("this is the first sweep under a new or changed binding. Nothing is recorded until the previewed differences are confirmed with acknowledge_binding_change.".into());
+    }
+    crate::source_acquisition::retain(brain, &plan.survey)?;
+    let mut detail = Map::new();
+    detail.insert("plan".into(), Json::String(plan.id.clone()));
+    detail.insert("binding".into(), Json::String(PUBLIC_WEB_BINDING.into()));
+    detail.insert("binding_changed".into(), Json::Bool(binding_changed));
+    detail.insert(
+        "previous_binding".into(),
+        last_binding.map_or(Json::Null, Json::String),
+    );
+    detail.insert(
+        "declaration".into(),
+        Json::String(effective.declaration.clone()),
+    );
+    detail.insert(
+        "resolver".into(),
+        Json::String(web_resolver(&connector).into()),
+    );
+    detail.insert(
+        "at".into(),
+        plan.basis
+            .scope
+            .get("capability_at")
+            .cloned()
+            .unwrap_or(Json::Null),
+    );
+    detail.insert(
+        "not_acquired".into(),
+        Json::Array(
+            plan.survey
+                .withheld
+                .iter()
+                .map(|(path, reason)| serde_json::json!({"path": path, "reason": reason}))
+                .collect(),
+        ),
+    );
+    detail.insert("refused".into(), Json::Array(plan.survey.refused.clone()));
+    detail.insert(
+        "unexamined".into(),
+        Json::Array(plan.survey.unexamined.clone()),
+    );
+    detail.insert(
+        "visible_not_selected".into(),
+        Json::from(plan.survey.visible.len()),
+    );
+
+    let root = brain.to_path_buf();
+    let collection_owned = collection.to_owned();
+    let actor = actor.to_owned();
+    let written_by = written_by.map(str::to_owned);
+    let plan_for_job = plan.clone();
+    let because = because.to_owned();
+    let applied = writer
+        .run(move |tx| {
+            let current_scope = source_records::current_scope_act(tx, &collection_owned)?;
+            if current_scope.as_ref().map(|(act, _)| act.as_str())
+                != Some(plan_for_job.basis.scope_act.as_str())
+            {
+                return Err(WriteError::Refused {
+                    detail: "this collection's scope was revised since the preview; Plan again."
+                        .into(),
+                });
+            }
+            let current_prior = source_sweep::latest_in_txn(tx, &plan_for_job.basis.source)?;
+            if !plan_for_job.matches_prior(&current_prior) {
+                return Err(WriteError::Refused {
+                    detail: "the Source record changed since the preview; Plan again.".into(),
+                });
+            }
+            crate::source_acquisition::apply_because(
+                tx,
+                &root,
+                now,
+                &plan_for_job.basis.source,
+                &collection_owned,
+                &plan_for_job.survey,
+                &serde_json::json!({
+                    "declaration": plan_for_job.basis.declaration,
+                    "revision": current_scope.and_then(|(_, revision)| revision),
+                    "within": null
+                }),
+                detail,
+                &actor,
+                written_by.as_deref(),
+                &because,
+            )
+        })
+        .map_err(|error| error.to_string())?;
+    plans
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .finish(corpus, plan_id);
+    Ok(sweep_result(&applied))
 }
 
 /// Preview one already-declared and bound filesystem collection.
