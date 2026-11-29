@@ -46,7 +46,9 @@ unavailable:
 Their dependency and licensing details are in [Optional Source capabilities](sources/optional-capabilities.md).
 
 `mentis service install --config ...` installs the same launcher flow as a per-user systemd unit on
-Linux or a limited per-user Task Scheduler task on Windows. Both use `mentis service start|stop`;
+Linux or a limited per-user Task Scheduler launch entry on Windows. Windows keeps the entry inert
+until `mentis service start` explicitly runs it because Windows reserves logon-trigger creation for
+administrators. Both platforms use `mentis service start|stop`;
 the topology remains entirely in `mentis.json`. Linux replaces the launcher process with
 `mentis-server`, so systemd's stop signal reaches the Rust front directly and uses its bounded drain.
 Windows retains the installer product's per-user, no-administrator boundary. Neither platform

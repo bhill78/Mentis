@@ -8,7 +8,7 @@ $ErrorActionPreference = 'Stop'
 
 $testRoot = Join-Path $env:TEMP ("mentis-m7-windows-{0}" -f $PID)
 $serviceName = "mentis-m7-test-$PID"
-$taskName = "Mentis\$serviceName"
+$taskName = $serviceName
 $oldPath = $env:PATH
 
 function Invoke-Mentis([string[]]$Arguments) {
@@ -18,8 +18,8 @@ function Invoke-Mentis([string[]]$Arguments) {
 
 function Remove-TestState {
     $env:PATH = $oldPath
-    & schtasks.exe /End /TN $taskName 2>$null | Out-Null
-    & schtasks.exe /Delete /TN $taskName /F 2>$null | Out-Null
+    try { & schtasks.exe /End /TN $taskName 2>$null | Out-Null } catch {}
+    try { & schtasks.exe /Delete /TN $taskName /F 2>$null | Out-Null } catch {}
     $full = [IO.Path]::GetFullPath($testRoot)
     $temp = [IO.Path]::GetFullPath($env:TEMP).TrimEnd('\') + '\'
     if ($full.StartsWith($temp, [StringComparison]::OrdinalIgnoreCase) -and
@@ -84,8 +84,14 @@ try {
     } catch [Net.WebException] {
         $response = $_.Exception.Response
         if ([int]$response.StatusCode -ne 503) { throw }
-        $reader = [IO.StreamReader]::new($response.GetResponseStream())
-        $body = $reader.ReadToEnd() | ConvertFrom-Json
+        # Windows PowerShell's web cmdlet normally consumes an error response while constructing
+        # ErrorDetails. Use that preserved body first; direct .NET callers leave the stream intact.
+        $raw = $_.ErrorDetails.Message
+        if ([string]::IsNullOrWhiteSpace($raw)) {
+            $reader = [IO.StreamReader]::new($response.GetResponseStream())
+            $raw = $reader.ReadToEnd()
+        }
+        $body = $raw | ConvertFrom-Json
         if ($body.kind -ne 'CapabilityUnavailable' -or $body.capability -ne 'record-only-post') {
             throw "unexpected unavailable response: $($body | ConvertTo-Json -Compress)"
         }
@@ -93,6 +99,9 @@ try {
     Invoke-Mentis -Arguments @('service','stop','--config',$config)
     $query = & schtasks.exe /Query /TN $taskName /FO LIST
     if ($LASTEXITCODE -ne 0 -or ($query -join "`n") -match 'Running') { throw 'scheduled task did not stop' }
+    if (Test-Path (Join-Path $testRoot 'installed\config\service-runtime.json')) {
+        throw 'Windows service runtime state remained after stop'
+    }
 } finally {
     Remove-TestState
 }
