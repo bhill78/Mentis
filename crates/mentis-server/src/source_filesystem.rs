@@ -28,6 +28,22 @@ pub struct Bounds {
     pub staged_bytes: usize,
 }
 
+pub trait SurveyProgress {
+    fn folder(&self, relative: &str);
+    fn read(&self, bytes: usize);
+    fn check(&self) -> Result<(), String>;
+}
+
+pub struct NoProgress;
+
+impl SurveyProgress for NoProgress {
+    fn folder(&self, _relative: &str) {}
+    fn read(&self, _bytes: usize) {}
+    fn check(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Survey {
     pub observations: Vec<Map<String, Json>>,
@@ -701,6 +717,26 @@ pub fn survey(
     category_decisions: &BTreeMap<String, String>,
     bounds: Bounds,
 ) -> Result<Survey, String> {
+    survey_with_progress(
+        root,
+        scope,
+        prior,
+        sensitive,
+        category_decisions,
+        bounds,
+        &NoProgress,
+    )
+}
+
+pub fn survey_with_progress(
+    root: &Path,
+    scope: &Scope,
+    prior: &BTreeMap<String, Prior>,
+    sensitive: &BTreeMap<String, String>,
+    category_decisions: &BTreeMap<String, String>,
+    bounds: Bounds,
+    progress: &dyn SurveyProgress,
+) -> Result<Survey, String> {
     if category_decisions.iter().any(|(category, choice)| {
         !matches!(category.as_str(), "logs" | "build")
             || !matches!(choice.as_str(), "include" | "exclude")
@@ -735,6 +771,8 @@ pub fn survey(
     let mut boundaries = Vec::new();
     let mut unselected: BTreeMap<(Option<String>, Option<String>), usize> = BTreeMap::new();
     while let Some((relative, directory)) = stack.pop() {
+        progress.check()?;
+        progress.folder(&relative);
         let metadata = std::fs::symlink_metadata(&directory).map_err(|error| error.to_string())?;
         if metadata.file_type().is_symlink() {
             out.unexamined
@@ -764,6 +802,7 @@ pub fn survey(
             .map_err(|error| error.to_string())?;
         entries.sort_by_key(std::fs::DirEntry::file_name);
         for entry in entries {
+            progress.check()?;
             entries_seen = entries_seen.saturating_add(1);
             if entries_seen > bounds.files {
                 return Err(format!(
@@ -951,6 +990,7 @@ pub fn survey(
                 continue;
             }
         };
+        progress.read(data.len());
         staged = staged.saturating_add(data.len());
         if staged > bounds.staged_bytes {
             return Err(format!(
@@ -1116,6 +1156,7 @@ pub fn survey(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn star_crosses_folders_and_exclude_wins_at_ancestors() {
@@ -1324,6 +1365,46 @@ mod tests {
             )
             .unwrap_err()
             .contains("2 discovered entries")
+        );
+    }
+
+    #[test]
+    fn a_cancel_checkpoint_stops_the_walk_before_more_files_are_read() {
+        struct Stop(AtomicUsize);
+        impl SurveyProgress for Stop {
+            fn folder(&self, _relative: &str) {}
+            fn read(&self, _bytes: usize) {}
+            fn check(&self) -> Result<(), String> {
+                (self.0.fetch_add(1, Ordering::Relaxed) == 0)
+                    .then_some(())
+                    .ok_or_else(|| "cancelled by the owner before anything was recorded".into())
+            }
+        }
+        let root = std::env::temp_dir().join(format!(
+            "mentis-fs-cancel-{}",
+            crate::mars::links::random_hex(6).unwrap()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("one.txt"), b"one").unwrap();
+        std::fs::write(root.join("two.txt"), b"two").unwrap();
+        assert!(
+            survey_with_progress(
+                &root,
+                &Scope {
+                    include: vec!["*".into()],
+                    exclude: vec![],
+                },
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                Bounds {
+                    files: 10,
+                    staged_bytes: 10,
+                },
+                &Stop(AtomicUsize::new(0)),
+            )
+            .unwrap_err()
+            .contains("cancelled by the owner")
         );
     }
 }

@@ -269,6 +269,7 @@ fn existing_bound_folder_gets_a_native_indexed_preview() {
         &collection,
         BTreeMap::new(),
         BTreeMap::new(),
+        None,
     )
     .unwrap();
     assert_eq!(preview["collection"], collection);
@@ -291,6 +292,7 @@ fn existing_bound_folder_gets_a_native_indexed_preview() {
         BTreeMap::new(),
         BTreeMap::new(),
         false,
+        None,
     )
     .unwrap();
     assert_eq!(swept["admitted"].as_array().unwrap().len(), 1);
@@ -307,6 +309,7 @@ fn existing_bound_folder_gets_a_native_indexed_preview() {
         &collection,
         BTreeMap::new(),
         BTreeMap::new(),
+        None,
     )
     .unwrap();
     let mut scope = reader.read_scope(ReadClass::Connector).unwrap();
@@ -347,6 +350,7 @@ fn existing_bound_folder_gets_a_native_indexed_preview() {
             BTreeMap::new(),
             BTreeMap::new(),
             false,
+            None,
         )
         .unwrap_err()
         .contains("scope changed")

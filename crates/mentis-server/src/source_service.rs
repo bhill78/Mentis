@@ -53,6 +53,7 @@ pub fn plan_existing(
     collection: &str,
     sensitive: BTreeMap<String, String>,
     categories: BTreeMap<String, String>,
+    progress: Option<&dyn source_filesystem::SurveyProgress>,
 ) -> Result<Json, String> {
     let corpus = record.corpus_id();
     let mut read = record
@@ -74,7 +75,7 @@ pub fn plan_existing(
     drop(read);
 
     let (binding, root) = binding(brain, corpus, collection)?;
-    let survey = source_filesystem::survey(
+    let survey = source_filesystem::survey_with_progress(
         &root,
         &source_filesystem::Scope {
             include: effective.include.clone(),
@@ -87,6 +88,7 @@ pub fn plan_existing(
             files: DISCOVERED_MOST,
             staged_bytes: STAGED_BYTES_MOST,
         },
+        progress.unwrap_or(&source_filesystem::NoProgress),
     )?;
     let final_scope = survey
         .scope()
@@ -181,6 +183,7 @@ pub fn sweep_existing(
     sensitive: BTreeMap<String, String>,
     categories: BTreeMap<String, String>,
     acknowledge_binding_change: bool,
+    progress: Option<&crate::source_runs::Progress>,
 ) -> Result<Json, String> {
     let corpus = record.corpus_id();
     let mut read = record
@@ -226,7 +229,21 @@ pub fn sweep_existing(
     if binding_changed && !acknowledge_binding_change {
         return Err("this is the first sweep under a new or changed binding. A binding does not certify that the folder holds the same material, so nothing is recorded until the previewed differences are confirmed with acknowledge_binding_change.".into());
     }
+    if let Some(progress) = progress {
+        progress.check().map_err(|failure| match failure {
+            crate::source_runs::Failure::Cancelled(detail)
+            | crate::source_runs::Failure::Refused(detail)
+            | crate::source_runs::Failure::Failed(detail) => detail,
+        })?;
+    }
     crate::source_acquisition::retain(brain, &plan.survey)?;
+    if let Some(progress) = progress {
+        progress.check().map_err(|failure| match failure {
+            crate::source_runs::Failure::Cancelled(detail)
+            | crate::source_runs::Failure::Refused(detail)
+            | crate::source_runs::Failure::Failed(detail) => detail,
+        })?;
+    }
 
     let mut detail = Map::new();
     detail.insert("plan".into(), Json::String(plan.id.clone()));

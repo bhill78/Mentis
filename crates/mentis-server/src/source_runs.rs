@@ -108,6 +108,20 @@ impl Progress {
     }
 }
 
+impl crate::source_filesystem::SurveyProgress for Progress {
+    fn folder(&self, relative: &str) {
+        Self::folder(self, relative);
+    }
+
+    fn read(&self, bytes: usize) {
+        Self::read(self, bytes);
+    }
+
+    fn check(&self) -> Result<(), String> {
+        Self::check(self).map_err(|failure| failure.detail().into())
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Limits {
     pub ephemeral_ttl_s: f64,
