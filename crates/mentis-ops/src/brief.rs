@@ -391,8 +391,7 @@ pub fn ordinary_outstanding(
         let child_needs_owner = delegated_children.iter().any(|(child, parent)| {
             parent == &work.id
                 && by_id.get(child.as_str()).is_some_and(|child| {
-                    child.expected_of.as_deref() == Some(owner.as_str())
-                        && !child.response_present
+                    child.expected_of.as_deref() == Some(owner.as_str()) && !child.response_present
                 })
         });
         let needs_owner = (state.expected_of.as_deref() == Some(owner.as_str())
