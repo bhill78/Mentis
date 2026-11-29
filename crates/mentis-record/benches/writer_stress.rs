@@ -556,10 +556,126 @@ fn python_beside() {
     }
 }
 
+/// What a reader asks, timed apart: a Conversation's last 50 acts (light), every participation link
+/// (an index walk, as the lists' reads do), and every entry's body length (a whole-table read, as a
+/// slow view's is).
+const PACED_READS: [(&str, &str); 3] = [
+    (
+        "acts",
+        "SELECT id, act, detail FROM operational WHERE conversation = ?1 ORDER BY seq DESC LIMIT 50",
+    ),
+    (
+        "links",
+        "SELECT link_from, link_to FROM entry WHERE link_relation = 'participates-in'",
+    ),
+    ("scan", "SELECT count(*), sum(length(body)) FROM entry"),
+];
+
+/// Readers through the front's own reader (`read_scope`, its scope limit and all), each asking the
+/// three [`PACED_READS`] in turn: (read, microseconds from asking for a scope to its last row, or
+/// `None` when it ran out of its scope's time).
+fn paced_readers(
+    root: &Path,
+    n: usize,
+    stop: Arc<AtomicBool>,
+) -> Vec<std::thread::JoinHandle<Vec<(usize, Option<u64>)>>> {
+    let reader = Arc::new(Brain::open(root).unwrap());
+    let conv = Arc::new(conversation_of(root));
+    (0..n)
+        .map(|t| {
+            let (reader, stop, conv) = (Arc::clone(&reader), Arc::clone(&stop), Arc::clone(&conv));
+            std::thread::spawn(move || {
+                let mut took = Vec::new();
+                let mut at = t;
+                while !stop.load(Ordering::Relaxed) {
+                    let which = at % PACED_READS.len();
+                    at += 1;
+                    let asked = Instant::now();
+                    let Ok(mut scope) = reader.read_scope(ReadClass::Foreground) else {
+                        continue;
+                    };
+                    let (_, sql) = PACED_READS[which];
+                    let params: &[Param<'_>] = if which == 0 { &[Param::Text(&conv)] } else { &[] };
+                    let got = scope.query(sql, params, &mut |_| Ok(Flow::Continue));
+                    drop(scope);
+                    let us = asked.elapsed().as_micros() as u64;
+                    took.push((which, got.is_ok().then_some(us)));
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                took
+            })
+        })
+        .collect()
+}
+
+/// `M2_STRESS_ONLY=paced` (`M2_STRESS_POLICY` inline or writer): the load harness's shape, not the
+/// writer's limit. One submitter writing a group every `M2_STRESS_PACE_MS` (default 100) while
+/// `M2_STRESS_READERS` (default 6) readers ask light, index and whole-table reads: each read's
+/// latency, and how many ran out of their scope's time, beside the checkpoints' counts.
+fn paced() {
+    let copy = copy("bench-paced");
+    let secs = seconds();
+    let pace = Duration::from_millis(
+        std::env::var("M2_STRESS_PACE_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(100),
+    );
+    let n = std::env::var("M2_STRESS_READERS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(6);
+    let (writer, task) = Writer::open(&copy.root, config()).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let rs = paced_readers(&copy.root, n, Arc::clone(&stop));
+    let until = Instant::now() + Duration::from_secs_f64(secs);
+    let (mut lat, mut k, mut wal_max) = (Vec::new(), 0u32, 0u64);
+    while Instant::now() < until {
+        let asked = Instant::now();
+        if writer.run(move |tx| job(tx, Size::Group, 0x90, k)).is_ok() {
+            lat.push(asked.elapsed().as_micros() as u64);
+        }
+        k += 1;
+        wal_max = wal_max.max(wal_bytes(&copy.root));
+        std::thread::sleep(pace.saturating_sub(asked.elapsed()));
+    }
+    stop.store(true, Ordering::Relaxed);
+    let reads: Vec<(usize, Option<u64>)> = rs.into_iter().flat_map(|h| h.join().unwrap()).collect();
+    let stats = writer.stats();
+    drop(writer);
+    task.join();
+    let mut fields = Vec::new();
+    for (which, (name, _)) in PACED_READS.iter().enumerate() {
+        let done: Vec<u64> = reads
+            .iter()
+            .filter(|(w, _)| *w == which)
+            .filter_map(|(_, us)| *us)
+            .collect();
+        let expired = reads
+            .iter()
+            .filter(|(w, us)| *w == which && us.is_none())
+            .count();
+        fields.push(format!("{}, \"{name}_expired\": {expired}", summary(name, done)));
+    }
+    emit(format!(
+        "{{\"point\": \"paced\", \"policy\": \"{}\", \"pace_ms\": {}, \"readers\": {n}, \"commits\": {}, {}, {}, \"wal_mb_max\": {:.1}, {}}}",
+        policy(),
+        pace.as_millis(),
+        lat.len(),
+        summary("write_us", lat),
+        fields.join(", "),
+        wal_max as f64 / 1e6,
+        checkpoint_fields(&stats),
+    ));
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("child") {
         return child(&args[1..]);
+    }
+    if std::env::var("M2_STRESS_ONLY").as_deref() == Ok("paced") {
+        return paced();
     }
     if std::env::var("M2_STRESS_ONLY").as_deref() == Ok("tail") {
         return tail();
