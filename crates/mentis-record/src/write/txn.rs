@@ -436,6 +436,13 @@ impl Txn<'_> {
         self.state.guard.check(conn, &row)
     }
 
+    /// `Conversations.ensure_writable(*ids)`: `Err(WriteError::NotWritable)` when one of these is,
+    /// or belongs to, a Conversation in Trash or deleted. Nothing is written either way.
+    pub fn ensure_writable(&mut self, ids: &[&str]) -> Result<(), WriteError> {
+        let conn = self.state.conn.as_ref().expect("open");
+        self.state.guard.ensure_writable(conn, ids)
+    }
+
     /// `Store.append_entry`.
     pub fn append_entry(&mut self, rec: &EntryRecord) -> Result<Appended, WriteError> {
         Ok(self.append_entries(std::slice::from_ref(rec))?.remove(0))

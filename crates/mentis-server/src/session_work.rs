@@ -12,13 +12,16 @@
 use mentis_record::pyjson::{self, Py};
 use mentis_record::{Flow, Param};
 
-use crate::artifacts::{Act, Grant, R, Rec, fwd, is_finding, repr, standings, text_arg};
+use crate::artifacts::{
+    Act, Grant, R, Rec, fwd, is_finding, repr, spelled_arg, standings, text_arg,
+};
 use crate::contribute::{alias, authorization};
 use crate::leases::{Answer, is_py_space, plain_refusal, structured};
 use crate::turns::{
-    EXPECTATION, FollowUp, World, act, follow_up_checked, follow_up_for, line_up, owner, rendering,
-    say, who,
+    EXPECTATION, FollowUp, SUPERSEDES, World, act, follow_up_checked, follow_up_for, line_up,
+    links_from, owner, rendering, say, who,
 };
+use mentis_record::write::WriteError;
 
 /// `stage.WORK_PARKED`.
 const WORK_PARKED: &str = "work-parked";
@@ -153,7 +156,7 @@ pub(crate) fn under_not_taken(args: &Py, op: &str) -> R<Option<Answer>> {
 
 /// A Persona or Workflow named to govern the request: it must be one, and stand.
 fn governing(rec: &mut Rec<'_, '_>, args: &Py, kind: &str, word: &str) -> R<Result<Option<String>, Answer>> {
-    let named = text_arg(args, kind)?;
+    let named = spelled_arg(args, kind)?;
     if named.is_empty() {
         return Ok(Ok(None));
     }
@@ -172,6 +175,76 @@ fn governing(rec: &mut Rec<'_, '_>, args: &Py, kind: &str, word: &str) -> R<Resu
     Ok(Ok(Some(named)))
 }
 
+/// `cv.ensure_writable(conversation)`'s refusal as the route answers it: 409, the refusal's words,
+/// `refused: true`, `kind: ConversationNotWritable`.
+pub(crate) fn not_writable(rec: &mut Rec<'_, '_>, conversation: &str) -> R<Option<Answer>> {
+    match rec.tx.ensure_writable(&[conversation]) {
+        Ok(()) => Ok(None),
+        Err(WriteError::NotWritable {
+            code,
+            conversation,
+            error,
+            ..
+        }) => Ok(Some(Answer {
+            status: 409,
+            body: pyjson::dict([
+                ("error", Py::str(error)),
+                ("code", Py::str(code)),
+                ("conversation", Py::str(conversation)),
+                ("refused", Py::Bool(true)),
+                ("kind", Py::str("ConversationNotWritable")),
+            ]),
+        })),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// `cv.version_refusal(conversation)` raised from `say`, as the route answers it: 400, its words,
+/// `kind: Refused`. The root is `corpus.history(eid)[0]`: back along the newest superseding link
+/// of each version.
+fn a_version(rec: &mut Rec<'_, '_>, conversation: &str) -> R<Option<Answer>> {
+    let Some(e) = rec.entry(conversation)? else {
+        return Ok(None);
+    };
+    if e.family.as_deref() != Some("entry") || e.def_name.as_deref() != Some("conversation") {
+        return Ok(None);
+    }
+    if links_from(rec, conversation, SUPERSEDES)?.is_empty() {
+        return Ok(None);
+    }
+    let mut root = conversation.to_owned();
+    let mut seen = vec![root.clone()];
+    loop {
+        let mut older = None;
+        for (link, to) in links_from(rec, &root, SUPERSEDES)? {
+            if !rec.links_to(&link, SUPERSEDES)?.is_empty() {
+                return fwd("a version line with a superseded link (history's own walk)");
+            }
+            older = Some(to);
+        }
+        match older {
+            Some(o) if !seen.contains(&o) => {
+                seen.push(o.clone());
+                root = o;
+            }
+            _ => break,
+        }
+    }
+    Ok(Some(Answer {
+        status: 400,
+        body: pyjson::dict([
+            (
+                "error",
+                Py::str(format!(
+                    "{conversation} is a later version of conversation {root} (its name), not a \
+                     conversation of its own; name {root} instead"
+                )),
+            ),
+            ("kind", Py::str("Refused")),
+        ]),
+    }))
+}
+
 /// The `record_request` branch, and `_operate`'s `rendering` of its Turn.
 pub(crate) fn record_request(
     rec: &mut Rec<'_, '_>,
@@ -187,20 +260,20 @@ pub(crate) fn record_request(
         return Ok(refused);
     }
     // `_named_conversation`.
-    let asked = text_arg(args, "conversation")?;
+    let asked = spelled_arg(args, "conversation")?;
     if asked.is_empty() || !is_kind(rec, &asked, "conversation")? {
         return Ok(plain_refusal(format!(
             "{} is not a Conversation in this record",
             repr(&asked)?
         )));
     }
-    let said = text_arg(args, "text")?;
+    let said = spelled_arg(args, "text")?;
     if said.is_empty() {
         return Ok(plain_refusal("a recorded request needs its text".into()));
     }
-    let note = text_arg(args, "requester_note")?;
-    let repository = text_arg(args, "repository")?;
-    let branch = text_arg(args, "branch")?;
+    let note = spelled_arg(args, "requester_note")?;
+    let repository = spelled_arg(args, "repository")?;
+    let branch = spelled_arg(args, "branch")?;
     let mut lines = vec![said.clone()];
     if !note.is_empty() {
         lines.push(format!("Requester note: {note}"));
@@ -244,7 +317,7 @@ pub(crate) fn record_request(
         Ok(f) => f,
         Err(why) => return Ok(plain_refusal(why)),
     };
-    let parent = text_arg(args, "parent")?;
+    let parent = spelled_arg(args, "parent")?;
     let parent = Some(parent).filter(|p| !p.is_empty());
     if let Some(p) = parent.as_deref() {
         // NOTHING NEW IS RECORDED UNDER WORK THE OWNER STOPPED, read in the write's transaction.
@@ -283,7 +356,7 @@ pub(crate) fn record_request(
         Ok(w) => w,
         Err(refused) => return Ok(refused),
     };
-    let runtime = text_arg(args, "runtime")?;
+    let runtime = spelled_arg(args, "runtime")?;
     let mut detail = pyjson::dict([
         ("expects", Py::str("result")),
         ("manual_session", Py::Bool(true)),
@@ -316,6 +389,14 @@ pub(crate) fn record_request(
     }
     if !branch.is_empty() {
         detail.set("branch", Py::str(&branch));
+    }
+    // `say`'s own refusals, asked before it writes: the Conversation in Trash or deleted
+    // (`ensure_writable`, 409), then a later version of one (`version_refusal`, 400 at the route).
+    if let Some(refused) = not_writable(rec, &asked)? {
+        return Ok(refused);
+    }
+    if let Some(refused) = a_version(rec, &asked)? {
+        return Ok(refused);
     }
     let text = lines.join("\n\n");
     let parts = vec![pyjson::dict([("type", Py::str("text")), ("text", Py::str(&text))])];

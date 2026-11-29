@@ -402,6 +402,14 @@ fn steps(ids: &Value) -> Vec<Value> {
     r["under"] = json!(s("s_req"));
     step(&cli, op, r);
     step(&bare, op, json!({"conversation": c1, "text": "unkeyed request"}));
+    // What was transitional: a Conversation in Trash (409, `ensure_writable`'s words), a later
+    // version of one (400, `version_refusal`'s), and values that aren't text, spelled by `str()`.
+    step(&cli, op, json!({"conversation": s("c2"), "text": "binned", "op_key": "q28"}));
+    step(&cli, op, json!({"conversation": s("renamed"), "text": "a version", "op_key": "q29"}));
+    step(&cli, op, json!({"conversation": c1, "text": ["a", "list", 7, 1.5, null, true,
+        {"k": "v"}], "requester_note": 1e16, "repository": -0.5, "branch": 12345678901234567890u64,
+        "runtime": {"name": "x"}, "op_key": "q30"}));
+    step(&cli, op, json!({"conversation": 5, "text": "x", "op_key": "q31"}));
 
     // `take_up` by a hand-started session: what the owner's permission or choice covers, under a
     // request the session carries (recorded, taken up, or granted by the owner); refused for what
@@ -1146,14 +1154,11 @@ fn what_rust_forwards_it_leaves_unwritten() {
     ] {
         cases.push((cli.clone(), args));
     }
-    // `record_request`: a Conversation in Trash, a later version of one, words `str()` spells.
-    for args in [
-        json!({"conversation": s("c2"), "text": "binned", "op_key": "j1"}),
-        json!({"conversation": s("renamed"), "text": "a version", "op_key": "j2"}),
-        json!({"conversation": c1.clone(), "text": ["a", "list"], "op_key": "j3"}),
-    ] {
-        cases.push((cli.clone(), args));
-    }
+    // `record_request`: words `str()` spells that `repr` can't quote.
+    cases.push((
+        cli.clone(),
+        json!({"conversation": c1.clone(), "text": ["\u{e9}t\u{e9}"], "op_key": "j1"}),
+    ));
     // `take_up`: a `because` `str()` spells, an `expectation` it spells.
     for args in [
         json!({"expectation": s("t_free"), "under": s("s_req"), "because": 7, "op_key": "k1"}),

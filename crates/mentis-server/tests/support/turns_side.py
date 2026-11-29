@@ -312,6 +312,15 @@ def door(surface, corpus, op, args, grant):
         if exc.structured and exc.op is None:
             exc.op = op
         return {"status": 403, "body": refusal.body(exc)}
+    except Exception as exc:                                   # noqa: BLE001
+        # The route's own last answer (`web.Handler`): a Conversation in Trash or deleted is 409
+        # with its refusal; anything else a POST raises is 400 with its words and kind.
+        from mentis.conversation.erasure import status_of
+        said = getattr(exc, "refusal", None)
+        if status_of(said, 0) == 409:
+            return {"status": 409, "body": json.loads(json.dumps(
+                {**said, "refused": True, "kind": "ConversationNotWritable"}, default=str))}
+        return {"status": 400, "body": {"error": str(exc), "kind": type(exc).__name__}}
 
 
 def run(root, steps_file):

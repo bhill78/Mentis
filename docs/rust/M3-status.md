@@ -195,12 +195,21 @@ repository, branch), `manual-session-request-recorded`, and the rendering.
   Rust job is one transaction, so its one check is both.
 - *Refused in Python's words:* `under`, no Conversation, no text, `authorized_by`, `follow_up`
   (`follow_up_value`'s `ValueError`), a Persona or Workflow that isn't one or doesn't stand.
-- *Forwarded with nothing written:* a Conversation in Trash or a later version of one, a value
-  `str()` would spell, a depth too large to hold.
+- *Answered as the route answers `say`'s own refusals, before anything is written:* a
+  Conversation in Trash or deleted, 409 with `ensure_writable`'s refusal (`code`, `conversation`,
+  `refused: true`, `kind: ConversationNotWritable`; the writer's guard asked first by
+  `Txn::ensure_writable`), and a later version of one, 400 with `version_refusal`'s words
+  (`kind: Refused`, its root by `corpus.history`'s walk). *A value that isn't text* is spelled as
+  `str()` spells it (`artifacts::py_str`: `None`, `True`, digits, a float's repr, `inf`, lists and
+  dicts by `repr`) in every argument `record_request` reads with `str(...).strip()`.
+- *Forwarded with nothing written:* a value whose `repr` holds text outside printable ASCII (its
+  escapes are `repr`'s), a version line whose superseding link is itself superseded, a depth too
+  large to hold.
 - Parity in `tests/turns.rs` (89 steps): 11 served (parents of its own, of another session,
   retried after a park; the inherited permission narrowed, never widened), a replay, 18 refusals;
   16 concurrent sends of one key recorded once; 3 forwards write nothing. `door_query_plans.rs`:
-  57 of 57.
+  57 of 57. Since: in Trash (409), a later version (400), a list, a float, a large int, an object
+  and `None` spelled by `str()`, a number for a Conversation; 1 forward writes nothing.
 
 **`take_up`, built** behind `MENTIS_RUST_WRITES=take_up` (`session_work.rs`), session only:
 discovered work assigned to the session (`expectation-assigned`, `taken_up`), nothing dispatched,
@@ -296,7 +305,7 @@ not in what a resend gets (`opkeys.writing` records the answer before either, as
   `door_query_plans.rs`: 64 of 64 (the record's challenges by `idx_entry_definition`, the links
   closing one, a carrier's deliveries).
 
-**Remaining, in order:** `record_request`'s transitional forwards, `contribute`'s `finding`/`problem` (M5). After those,
+**Remaining, in order:** `contribute`'s `finding`/`problem` (M5). After those,
 the claim path of `respond` and `record_outcome`'s claims short of met (completion's
 `continuation`/`reconcile` and `knowledge.considered`), and the learning hook's evaluations and
 `dispatches` (M4).

@@ -185,6 +185,25 @@ impl Guard {
         Ok(None)
     }
 
+    /// `Conversations.ensure_writable(*ids)`: the refusal for the first of these that is, or belongs
+    /// to, a Conversation in Trash or deleted (`what` is `"write"`), asked before anything is
+    /// written, as the domain asks it first.
+    pub(crate) fn ensure_writable(&mut self, conn: &Connection, ids: &[&str]) -> Result<(), WriteError> {
+        if self.erasing {
+            return Ok(());
+        }
+        let guarded = self.guarded(conn)?;
+        if guarded.is_empty() {
+            return Ok(());
+        }
+        for x in ids.iter().filter(|x| !x.is_empty()) {
+            if let Some(cid) = Self::home(conn, x, &guarded)? {
+                return Err(refuse(&cid, guarded[&cid], "write"));
+            }
+        }
+        Ok(())
+    }
+
     /// `Guard.__call__` for one row.
     pub(crate) fn check(&mut self, conn: &Connection, row: &Guarded<'_>) -> Result<(), WriteError> {
         if self.erasing {

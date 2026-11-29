@@ -1665,6 +1665,49 @@ pub(crate) fn text_arg(args: &Py, name: &str) -> R<String> {
     }
 }
 
+/// `repr(value)` of a value `json.loads` gives: `None`, `True`, digits, a float's repr, a quoted
+/// string (`repr` of text it can spell, else a forward), a list's and a dict's items in order.
+pub(crate) fn py_repr(v: &Py) -> R<String> {
+    Ok(match v {
+        Py::None => "None".to_owned(),
+        Py::Bool(true) => "True".to_owned(),
+        Py::Bool(false) => "False".to_owned(),
+        Py::Int(digits) => digits.clone(),
+        Py::Float(f) if f.is_nan() => "nan".to_owned(),
+        Py::Float(f) if f.is_infinite() => if *f > 0.0 { "inf" } else { "-inf" }.to_owned(),
+        Py::Float(f) => pyjson::float_repr(*f),
+        Py::Str(s) => repr(s)?,
+        Py::List(items) => {
+            let said: Vec<String> = items.iter().map(py_repr).collect::<R<_>>()?;
+            format!("[{}]", said.join(", "))
+        }
+        Py::Dict(items) => {
+            let mut said = Vec::with_capacity(items.len());
+            for (k, item) in items {
+                said.push(format!("{}: {}", repr(k)?, py_repr(item)?));
+            }
+            format!("{{{}}}", said.join(", "))
+        }
+    })
+}
+
+/// `str(value)`.
+pub(crate) fn py_str(v: &Py) -> R<String> {
+    match v {
+        Py::Str(s) => Ok(s.clone()),
+        other => py_repr(other),
+    }
+}
+
+/// `str(args.get(name) or "").strip()`, a value that isn't text spelled as Python spells it.
+pub(crate) fn spelled_arg(args: &Py, name: &str) -> R<String> {
+    match args.get(name) {
+        None => Ok(String::new()),
+        Some(v) if !v.truthy() => Ok(String::new()),
+        Some(v) => Ok(py_str(v)?.trim_matches(is_py_space).to_owned()),
+    }
+}
+
 /// `_operate`'s checks before any op branch, for a grant this answers: `under` is a session's only.
 pub(crate) fn under_refused(args: &Py, op: &str) -> R<Option<Answer>> {
     if text_arg(args, "under")?.is_empty() {
