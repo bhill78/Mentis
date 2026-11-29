@@ -753,11 +753,12 @@ fn checkpoints_follow_commits_and_an_idle_writer_runs_none() {
     assert_record(&copy.root, &[]);
 }
 
-/// (Step 3) A reader holding its snapshot keeps PASSIVE from copying past it, so the log grows; past
-/// the hard bound the writer escalates, and once the reader lets go the log is emptied and its
-/// file truncated. Readers were never blocked.
+/// (Step 3) A reader holding its snapshot keeps PASSIVE from copying past it, so the log grows,
+/// and the checkpointer measures how long the reader held it back. Once the reader lets go,
+/// PASSIVE catches up while writes go on, and the file is truncated. Writes and readers were
+/// never stopped by any of it.
 #[test]
-fn a_long_reader_cannot_grow_the_log_without_bound() {
+fn a_long_reader_is_measured_and_its_log_is_taken_back() {
     let copy = copy("ckpt-reader");
     let bounds = CheckpointBounds {
         busy_frames: 256,
@@ -774,9 +775,12 @@ fn a_long_reader_cannot_grow_the_log_without_bound() {
     let reader = held_reader(&copy.root);
     let mut grew = 0;
     let mut k = 0u32;
+    let mut slowest = Duration::ZERO;
     let began = Instant::now();
     while began.elapsed() < Duration::from_secs(6) {
+        let asked = Instant::now();
         writer.run(move |tx| write_group(tx, 0x72, k, 27)).unwrap();
+        slowest = slowest.max(asked.elapsed());
         k += 1;
         grew = grew.max(wal_bytes(&copy.root));
         // the held reader still reads, while all this goes on
@@ -787,35 +791,28 @@ fn a_long_reader_cannot_grow_the_log_without_bound() {
     }
     let held = writer.stats();
     assert!(
-        held.escalations_failed > 0,
-        "the escalation never met the held reader"
+        held.pinned_ms_max >= 4000,
+        "the reader's 6 s hold was measured as {} ms",
+        held.pinned_ms_max
     );
     drop(reader);
     for j in 0..50u32 {
         writer.run(move |tx| write_group(tx, 0x73, j, 27)).unwrap();
     }
-    std::thread::sleep(Duration::from_millis(500));
+    std::thread::sleep(Duration::from_millis(600));
     let after = writer.stats();
     eprintln!(
-        "held {held:?}
-after {after:?}
-wal now {} grew {grew}",
-        wal_bytes(&copy.root)
+        "long reader: {k} jobs in 6 s, the slowest {slowest:?}; log grew to {} MB with the          reader held ({} ms measured); after it let go {} MB, truncations {}",
+        grew / 1_000_000,
+        held.pinned_ms_max,
+        wal_bytes(&copy.root) / 1_000_000,
+        after.truncations
     );
     assert!(
-        after.escalations > held.escalations || wal_bytes(&copy.root) < grew,
-        "the log was not taken back once the reader let go"
+        after.truncations > held.truncations,
+        "the file was not given back"
     );
-    let page = 4096 + 24;
-    eprintln!(
-        "long reader: log grew to {} MB with the reader held; after it let go {} MB; \
-         escalations {} done, {} held off",
-        grew / 1_000_000,
-        wal_bytes(&copy.root) / 1_000_000,
-        after.escalations,
-        after.escalations_failed
-    );
-    assert!(wal_bytes(&copy.root) <= (bounds.hard_frames as u64) * page * 2);
+    assert!(wal_bytes(&copy.root) < grew / 4);
     drop(writer);
     task.join();
     assert_record(&copy.root, &[]);

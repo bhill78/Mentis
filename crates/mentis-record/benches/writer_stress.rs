@@ -211,11 +211,12 @@ fn policy() -> &'static str {
 
 fn checkpoint_fields(s: &WriterStats) -> String {
     format!(
-        "\"checkpoints\": {{\"passive\": {}, \"escalated\": {}, \"escalation_held_off\": {}, \
+        "\"checkpoints\": {{\"passive\": {}, \"truncated\": {}, \"truncate_held_off\": {}, \"pinned_ms_max\": {}, \
          \"ms_total\": {:.1}, \"ms_max\": {:.1}}}",
         s.checkpoints,
-        s.escalations,
-        s.escalations_failed,
+        s.truncations,
+        s.truncations_held_off,
+        s.pinned_ms_max,
         s.checkpoint_micros_total as f64 / 1000.0,
         s.checkpoint_micros_max as f64 / 1000.0
     )

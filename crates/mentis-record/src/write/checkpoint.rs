@@ -1,51 +1,59 @@
-//! Checkpoints, run by the writer task between jobs rather than inside a commit.
+//! Checkpoints, run beside the writer rather than by it.
 //!
 //! SQLite's own policy (`wal_autocheckpoint`, 1000 frames) runs a PASSIVE checkpoint inside the
 //! COMMIT that crosses the threshold, so that commit, and every job queued behind it, waits for the
 //! checkpoint's copy and sync (`writer-stress.md`: stalls of 0.1-1.4 s on the VM's disk). Here:
 //!
-//! - `wal_autocheckpoint` is off on the writer connection, and a WAL hook counts the frames each
-//!   commit leaves in the log. It costs one store per commit.
-//! - **When commits go quiet** (no job arrives within [`QUIET`] of the last one), the task runs a
-//!   PASSIVE checkpoint. The timer exists only while frames are waiting: an idle writer blocks on
-//!   its queue and does nothing at all.
-//! - **Under sustained writes** that never go quiet, a PASSIVE checkpoint runs between two jobs once
-//!   [`BUSY_FRAMES`] are waiting, so the log stays bounded without waiting for a lull.
-//! - **Past [`HARD_FRAMES`]** (a reader held its snapshot while writes went on, so PASSIVE could not
-//!   get past it) the task escalates to TRUNCATE, waiting at most [`ESCALATE_WAIT`] for readers to
-//!   move on (a read scope ends within 2.5 s). A failed escalation backs off: it is not tried
-//!   again for 1 s, then 2, 4 ... to 30 s, so one long reader can't stall every commit.
-//! - The writer's close runs a final TRUNCATE.
+//! - **On the writer connection:** `wal_autocheckpoint` is off, and a WAL hook tells the
+//!   checkpointer after each commit how many frames the log holds. That costs one lock and one
+//!   notify per commit.
+//! - **On a checkpoint connection of its own** (`query_only`, so it can't write a row; opened and
+//!   closed by the writer's lifecycle), one thread the writer starts and stops runs every
+//!   checkpoint. PASSIVE runs concurrently with commits: it copies frames back while the writer
+//!   goes on appending, and never waits for or blocks readers. It runs:
+//!   - once [`BUSY_FRAMES`] are waiting, while commits keep coming;
+//!   - when commits go quiet ([`QUIET`] after the last).
+//!   The thread sleeps on a condition the hook signals, and waits with a timeout only while frames
+//!   are waiting: an idle writer costs no CPU.
+//! - **The log restarts by itself.** Once a PASSIVE has copied everything and no reader holds an
+//!   older snapshot, the writer's next commit starts the log from the beginning; that needs no
+//!   exclusion. After a long reader the catch-up is the same: PASSIVE copies while writes go on.
+//! - **TRUNCATE is only for the file's size.** It needs a moment with no writer and no reader, so
+//!   it is tried only when everything is copied and the file has grown past [`TRUNCATE_BYTES`],
+//!   with a busy wait of [`TRUNCATE_WAIT`], backing off 1 s, then doubling to 30 s, when it can't.
+//! - **Unchanged:** the writer's close runs a final TRUNCATE on the writer connection. Every
+//!   checkpoint is SQLite's own, so a process killed in the middle of one leaves a database SQLite
+//!   recovers on the next open; `synchronous` is unchanged.
 //!
-//! Every checkpoint is SQLite's own, on the one write connection, so a process killed in the middle
-//! of one leaves a database SQLite recovers on the next open, and `synchronous` is unchanged.
-//! PASSIVE never blocks readers or waits for them. TRUNCATE waits for readers but blocks none.
+//! It also measures **how long a reader held the log back**: when a PASSIVE stops short of the log's
+//! end, the oldest frame it couldn't copy was committed at a time this thread saw. A completed
+//! PASSIVE has no pin, so the age of that frame is a reader's snapshot hold (within one checkpoint
+//! interval).
 
+use std::collections::VecDeque;
 use std::ffi::{c_char, c_int, c_void};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 
 /// How long after the last commit the writer counts as quiet.
 pub const QUIET: Duration = Duration::from_millis(100);
-/// Frames waiting that make a checkpoint run between jobs even while jobs keep coming (~4 MB at
-/// 4 KiB pages; 4096 was measured too, and its larger copies gave longer stalls).
+/// Frames waiting that start a PASSIVE while commits keep coming (~4 MB at 4 KiB pages).
 pub const BUSY_FRAMES: i64 = 1024;
-/// Frames past which the task escalates to TRUNCATE (~128 MB at 4 KiB pages).
+/// A log file past this many frames is a growth worth reporting as unbounded.
 pub const HARD_FRAMES: i64 = 32768;
-/// The longest an escalation waits for readers, as its busy timeout: it holds every write meanwhile,
-/// so it is short, and one a reader holds off backs off (1 s, doubling to 30 s).
-pub const ESCALATE_WAIT: Duration = Duration::from_millis(250);
+/// A log file this large is truncated once everything in it is copied back.
+pub const TRUNCATE_BYTES: u64 = 64 * 1024 * 1024;
+/// The longest a TRUNCATE waits for the writer and readers. It holds the next commit meanwhile.
+pub const TRUNCATE_WAIT: Duration = Duration::from_millis(50);
 /// The final checkpoint's wait for readers, at close.
 pub const CLOSE_WAIT: Duration = Duration::from_millis(2500);
-/// After a quiet checkpoint that left every frame copied: a log file this large (bytes) is
-/// truncated to give its space back, when nobody is reading.
-pub const TRUNCATE_IDLE_BYTES: u64 = 64 * 1024 * 1024;
 
-/// The frame counts the writer's checkpoints work to. [`Bounds::default`] is the production pair;
-/// tests make them small to reach them quickly.
+/// The frame counts the checkpoints work to. [`Bounds::default`] is the production pair; tests make
+/// them small to reach them quickly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bounds {
     pub busy_frames: i64,
@@ -75,237 +83,271 @@ pub enum Policy {
 #[derive(Default)]
 pub(crate) struct CheckpointCounts {
     pub(crate) passive: AtomicU64,
-    pub(crate) escalated: AtomicU64,
-    pub(crate) escalation_failed: AtomicU64,
+    pub(crate) truncated: AtomicU64,
+    pub(crate) truncate_held_off: AtomicU64,
     pub(crate) micros_total: AtomicU64,
     pub(crate) micros_max: AtomicU64,
     /// Frames in the log at the last commit (the WAL hook's count).
     pub(crate) log_frames: AtomicU64,
+    /// The longest a reader's snapshot held the log back, milliseconds.
+    pub(crate) pinned_ms_max: AtomicU64,
 }
 
-/// The WAL hook: the log's frame count after each commit. Registering it replaces
-/// `wal_autocheckpoint`, which is also switched off by name first.
+/// What the hook tells the checkpoint thread.
+#[derive(Default)]
+struct Signal {
+    log: i64,
+    commits: u64,
+    stop: bool,
+}
+
+#[derive(Default)]
+struct Shared {
+    signal: Mutex<Signal>,
+    wake: Condvar,
+}
+
+/// The WAL hook, after each commit on the writer connection.
 unsafe extern "C" fn on_commit(
     ctx: *mut c_void,
     _db: *mut rusqlite::ffi::sqlite3,
     _name: *const c_char,
     frames: c_int,
 ) -> c_int {
-    // SAFETY: `ctx` is the `AtomicI64` the `Checkpointer` keeps alive for the connection's life.
-    unsafe { (*(ctx as *const AtomicI64)).store(i64::from(frames), Ordering::Relaxed) };
+    // SAFETY: `ctx` is the `Shared` the `Checkpointer` keeps alive until it removes the hook.
+    let shared = unsafe { &*(ctx as *const Shared) };
+    if let Ok(mut s) = shared.signal.lock() {
+        s.log = i64::from(frames);
+        s.commits += 1;
+    }
+    shared.wake.notify_one();
     rusqlite::ffi::SQLITE_OK
 }
 
 pub(crate) struct Checkpointer {
     policy: Policy,
-    bounds: Bounds,
-    /// Frames in the log, as the hook last said.
-    log: Arc<AtomicI64>,
-    /// Frames of the log a checkpoint has copied back since the log last restarted.
-    backfilled: i64,
-    /// The pending count at which an escalation last failed, when, and how many in a row.
-    failed_at: Option<(i64, Instant, u32)>,
-    /// The log file, to give a large one's space back when it is all copied.
-    wal_path: std::path::PathBuf,
-    /// Whether frames may be waiting: the quiet timer runs only then.
-    dirty: bool,
-    /// The log size before which no busy-bound checkpoint runs again.
-    next_busy: i64,
-    counts: Arc<CheckpointCounts>,
+    shared: Arc<Shared>,
+    thread: Option<JoinHandle<()>>,
 }
 
 /// One `PRAGMA wal_checkpoint(...)`'s answer: (busy, log frames, frames checkpointed).
-fn run(conn: &Connection, mode: &str) -> Option<(i64, i64, i64)> {
-    let sql = match mode {
-        "TRUNCATE" => "PRAGMA wal_checkpoint(TRUNCATE)",
-        "RESTART" => "PRAGMA wal_checkpoint(RESTART)",
-        _ => "PRAGMA wal_checkpoint(PASSIVE)",
+fn run(conn: &Connection, truncate: bool, counts: &CheckpointCounts) -> Option<(i64, i64, i64)> {
+    let sql = if truncate {
+        "PRAGMA wal_checkpoint(TRUNCATE)"
+    } else {
+        "PRAGMA wal_checkpoint(PASSIVE)"
     };
-    conn.query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-        .ok()
+    let began = Instant::now();
+    let got = conn
+        .query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .ok();
+    let us = began.elapsed().as_micros() as u64;
+    counts.micros_total.fetch_add(us, Ordering::Relaxed);
+    counts.micros_max.fetch_max(us, Ordering::Relaxed);
+    got
+}
+
+/// The checkpoint thread's own state.
+struct Worker {
+    conn: Connection,
+    bounds: Bounds,
+    counts: Arc<CheckpointCounts>,
+    wal_path: std::path::PathBuf,
+    /// (when this thread saw it, frames in the log then): to date the frames a reader pins.
+    seen: VecDeque<(Instant, i64)>,
+    last_log: i64,
+    backfilled: i64,
+    truncate_failed: Option<(Instant, u32)>,
+}
+
+impl Worker {
+    fn note(&mut self, log: i64) {
+        if log < self.last_log {
+            // the log restarted from its beginning
+            self.seen.clear();
+            self.backfilled = 0;
+        }
+        if log > self.last_log || self.seen.is_empty() {
+            self.seen.push_back((Instant::now(), log));
+            if self.seen.len() > 4096 {
+                self.seen.pop_front();
+            }
+        }
+        self.last_log = log;
+        self.counts
+            .log_frames
+            .store(log.max(0) as u64, Ordering::Relaxed);
+    }
+
+    fn passive(&mut self) {
+        self.counts.passive.fetch_add(1, Ordering::Relaxed);
+        let Some((_, log, done)) = run(&self.conn, false, &self.counts) else {
+            return;
+        };
+        if log < 0 || done < 0 {
+            return;
+        }
+        self.backfilled = done;
+        if done < log {
+            // the oldest frame it could not copy: when was it written?
+            if let Some((at, _)) = self.seen.iter().find(|(_, frames)| *frames > done) {
+                let ms = at.elapsed().as_millis() as u64;
+                self.counts.pinned_ms_max.fetch_max(ms, Ordering::Relaxed);
+            }
+        } else {
+            self.seen.retain(|(_, frames)| *frames > done);
+        }
+    }
+
+    /// Everything copied, and the file big: give the space back, without waiting long.
+    fn maybe_truncate(&mut self) {
+        if self.backfilled < self.last_log {
+            return;
+        }
+        let file = std::fs::metadata(&self.wal_path).map_or(0, |m| m.len());
+        let big = TRUNCATE_BYTES.min(self.bounds.hard_frames as u64 * 4096);
+        if file < big {
+            return;
+        }
+        if let Some((when, times)) = self.truncate_failed
+            && when.elapsed() < Duration::from_secs((1u64 << times.min(5)).min(30))
+        {
+            return;
+        }
+        match run(&self.conn, true, &self.counts) {
+            Some((0, _, _)) => {
+                self.counts.truncated.fetch_add(1, Ordering::Relaxed);
+                self.truncate_failed = None;
+                self.seen.clear();
+                self.backfilled = 0;
+                self.last_log = 0;
+            }
+            _ => {
+                self.counts
+                    .truncate_held_off
+                    .fetch_add(1, Ordering::Relaxed);
+                let times = self.truncate_failed.map_or(0, |f| f.1 + 1);
+                self.truncate_failed = Some((Instant::now(), times));
+            }
+        }
+    }
+
+    fn serve(mut self, shared: Arc<Shared>) {
+        // a log a killed process left is copied back at the first quiet moment
+        let mut dirty = true;
+        let mut seen_commits = 0u64;
+        loop {
+            let (log, commits, quiet) = {
+                let mut s = shared.signal.lock().unwrap_or_else(|p| p.into_inner());
+                let mut quiet = false;
+                while !s.stop && s.commits == seen_commits {
+                    if dirty {
+                        let (next, timed) = shared
+                            .wake
+                            .wait_timeout(s, QUIET)
+                            .unwrap_or_else(|p| p.into_inner());
+                        s = next;
+                        if timed.timed_out() && s.commits == seen_commits {
+                            quiet = true;
+                            break;
+                        }
+                    } else {
+                        s = shared.wake.wait(s).unwrap_or_else(|p| p.into_inner());
+                    }
+                }
+                if s.stop {
+                    return;
+                }
+                (s.log, s.commits, quiet)
+            };
+            if quiet {
+                self.passive();
+                self.maybe_truncate();
+                dirty = false;
+                continue;
+            }
+            seen_commits = commits;
+            self.note(log);
+            dirty = true;
+            if log - self.backfilled >= self.bounds.busy_frames {
+                self.passive();
+                self.maybe_truncate();
+            }
+        }
+    }
 }
 
 impl Checkpointer {
-    /// Switches SQLite's own checkpoints off on `conn` and counts commits' frames, under
-    /// [`Policy::Writer`]; changes nothing under [`Policy::Inline`].
+    /// Under [`Policy::Writer`]: switches SQLite's own checkpoints off on the writer connection,
+    /// hooks its commits, and starts the checkpoint thread on `own` (a `query_only` connection of
+    /// its own). Under [`Policy::Inline`] changes nothing and starts nothing.
     pub(crate) fn install(
-        conn: &Connection,
+        writer: &Connection,
+        own: Option<Connection>,
         policy: Policy,
         bounds: Bounds,
         counts: Arc<CheckpointCounts>,
         wal_path: std::path::PathBuf,
     ) -> rusqlite::Result<Checkpointer> {
-        let log = Arc::new(AtomicI64::new(0));
-        if policy == Policy::Writer {
-            conn.execute_batch("PRAGMA wal_autocheckpoint=0;")?;
-            // SAFETY: the handle is the open connection; the context outlives it because the
-            // checkpointer holding `log` lives in the writer's state beside the connection, and
-            // the hook is cleared before the connection closes.
+        let shared = Arc::new(Shared::default());
+        let mut thread = None;
+        if policy == Policy::Writer
+            && let Some(conn) = own
+        {
+            writer.execute_batch("PRAGMA wal_autocheckpoint=0;")?;
+            conn.execute_batch("PRAGMA query_only=ON;")?;
+            conn.busy_timeout(TRUNCATE_WAIT)?;
+            // SAFETY: the handle is the open writer connection; the context outlives the hook,
+            // which `uninstall` removes before the connection closes.
             unsafe {
                 rusqlite::ffi::sqlite3_wal_hook(
-                    conn.handle(),
+                    writer.handle(),
                     Some(on_commit),
-                    Arc::as_ptr(&log) as *mut c_void,
+                    Arc::as_ptr(&shared) as *mut c_void,
                 );
             }
+            let worker = Worker {
+                conn,
+                bounds,
+                counts,
+                wal_path,
+                seen: VecDeque::new(),
+                last_log: 0,
+                backfilled: 0,
+                truncate_failed: None,
+            };
+            let for_thread = Arc::clone(&shared);
+            thread = Some(
+                std::thread::Builder::new()
+                    .name("mentis-checkpointer".into())
+                    .spawn(move || worker.serve(for_thread))
+                    .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?,
+            );
         }
         Ok(Checkpointer {
             policy,
-            bounds,
-            log,
-            backfilled: 0,
-            failed_at: None,
-            wal_path,
-            next_busy: 0,
-            // a WAL left by a process that died is checkpointed at the first quiet moment
-            dirty: policy == Policy::Writer,
-            counts,
+            shared,
+            thread,
         })
     }
 
-    /// Before the connection closes: the hook's context goes with this.
-    pub(crate) fn uninstall(&self, conn: &Connection) {
+    /// The writer is closing: the checkpoint thread stops, the hook goes, and the writer
+    /// connection runs the final TRUNCATE.
+    pub(crate) fn last(&mut self, writer: &Connection) {
+        if let Some(thread) = self.thread.take() {
+            if let Ok(mut s) = self.shared.signal.lock() {
+                s.stop = true;
+            }
+            self.shared.wake.notify_one();
+            let _ = thread.join();
+        }
         if self.policy == Policy::Writer {
             // SAFETY: as in `install`; a null callback removes the hook.
             unsafe {
-                rusqlite::ffi::sqlite3_wal_hook(conn.handle(), None, std::ptr::null_mut());
+                rusqlite::ffi::sqlite3_wal_hook(writer.handle(), None, std::ptr::null_mut());
             }
-        }
-    }
-
-    /// Frames written since the log last restarted that no checkpoint has copied back.
-    fn pending(&mut self) -> i64 {
-        let log = self.log.load(Ordering::Relaxed);
-        if log < self.next_busy - self.bounds.busy_frames {
-            self.next_busy = 0; // the log restarted
-        }
-        self.counts
-            .log_frames
-            .store(log.max(0) as u64, Ordering::Relaxed);
-        if log < self.backfilled {
-            // the log restarted from its beginning: everything before was copied back
-            self.backfilled = 0;
-        }
-        log - self.backfilled
-    }
-
-    /// Whether the writer should wait for a quiet moment rather than block on its queue.
-    pub(crate) fn wants_quiet(&self) -> bool {
-        self.policy == Policy::Writer && self.dirty
-    }
-
-    fn checkpoint(&mut self, conn: &Connection, mode: &'static str) -> bool {
-        let began = Instant::now();
-        let got = run(conn, mode);
-        let us = began.elapsed().as_micros() as u64;
-        self.counts.micros_total.fetch_add(us, Ordering::Relaxed);
-        self.counts.micros_max.fetch_max(us, Ordering::Relaxed);
-        match got {
-            Some((busy, log, done)) => {
-                if log >= 0 && done >= 0 {
-                    self.log.store(log, Ordering::Relaxed);
-                    self.backfilled = done;
-                }
-                if mode == "TRUNCATE" && busy == 0 {
-                    self.log.store(0, Ordering::Relaxed);
-                    self.backfilled = 0;
-                }
-                busy == 0
-            }
-            None => false,
-        }
-    }
-
-    /// After each job: bound the log under sustained writes, and escalate past the hard bound.
-    pub(crate) fn after_job(&mut self, conn: &Connection) {
-        if self.policy != Policy::Writer {
-            return;
-        }
-        let pending = self.pending();
-        if pending > 0 {
-            self.dirty = true;
-        }
-        if self.maybe_escalate(conn, pending) {
-            return;
-        }
-        let log = self.log.load(Ordering::Relaxed);
-        if pending >= self.bounds.busy_frames && log >= self.next_busy {
-            self.counts.passive.fetch_add(1, Ordering::Relaxed);
-            self.checkpoint(conn, "PASSIVE");
-            // one a reader kept from copying everything is not run again for nothing: only once
-            // another busy bound's worth of frames has come
-            self.next_busy = if self.backfilled >= self.log.load(Ordering::Relaxed) {
-                0
-            } else {
-                log + self.bounds.busy_frames
-            };
-        }
-    }
-
-    /// Past the hard bound, an escalation, unless one a reader held off is still backing off.
-    /// Whether it tried.
-    fn maybe_escalate(&mut self, conn: &Connection, pending: i64) -> bool {
-        let hard = self.bounds.hard_frames;
-        if pending < hard {
-            return false;
-        }
-        let retry = match self.failed_at {
-            None => true,
-            Some((_, when, times)) => {
-                when.elapsed() >= Duration::from_secs((1u64 << times.min(5)).min(30))
-            }
-        };
-        if retry {
-            self.escalate(conn, pending);
-        }
-        retry
-    }
-
-    fn escalate(&mut self, conn: &Connection, pending: i64) {
-        let _ = conn.busy_timeout(ESCALATE_WAIT);
-        let done = self.checkpoint(conn, "TRUNCATE");
-        let _ = conn.busy_timeout(crate::BUSY_TIMEOUT);
-        if done {
-            self.counts.escalated.fetch_add(1, Ordering::Relaxed);
-            self.failed_at = None;
-            self.dirty = false;
-        } else {
-            self.counts
-                .escalation_failed
-                .fetch_add(1, Ordering::Relaxed);
-            let times = self.failed_at.map_or(0, |f| f.2 + 1);
-            self.failed_at = Some((pending, Instant::now(), times));
-        }
-    }
-
-    /// Commits have gone quiet: copy the log back, and give a large log file's space back if
-    /// nobody is reading.
-    pub(crate) fn quiet(&mut self, conn: &Connection) {
-        if self.policy != Policy::Writer {
-            return;
-        }
-        self.counts.passive.fetch_add(1, Ordering::Relaxed);
-        let all = self.checkpoint(conn, "PASSIVE");
-        let log = self.log.load(Ordering::Relaxed);
-        let big = TRUNCATE_IDLE_BYTES.min(self.bounds.hard_frames as u64 * 4096 / 2);
-        let file = std::fs::metadata(&self.wal_path).map_or(0, |m| m.len());
-        if all && self.backfilled >= log && file >= big {
-            // never waits: with a reader there it simply doesn't happen now
-            let _ = conn.busy_timeout(Duration::ZERO);
-            self.checkpoint(conn, "TRUNCATE");
-            let _ = conn.busy_timeout(crate::BUSY_TIMEOUT);
-        }
-        let pending = self.pending();
-        self.maybe_escalate(conn, pending);
-        // what a reader still pins waits for the next commit to arm the timer again
-        self.dirty = false;
-    }
-
-    /// The writer is closing: everything back into the database, the log emptied.
-    pub(crate) fn last(&mut self, conn: &Connection) {
-        if self.policy == Policy::Writer {
-            let _ = conn.busy_timeout(CLOSE_WAIT);
-            self.checkpoint(conn, "TRUNCATE");
+            let _ = writer.busy_timeout(CLOSE_WAIT);
+            let _ = writer.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
         }
     }
 }

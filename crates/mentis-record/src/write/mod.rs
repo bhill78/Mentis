@@ -58,7 +58,7 @@ pub struct WriterConfig {
     /// How long a job waits for `.mentis.writer.lock` (W0's `Writer.wait`) before
     /// [`WriteError::WriterLockBusy`].
     pub lock_wait: Duration,
-    /// Who runs checkpoints (`write/checkpoint.rs`): the writer task between jobs, by default.
+    /// Who runs checkpoints (`write/checkpoint.rs`): a checkpoint thread of the writer's, by default.
     pub checkpoints: checkpoint::Policy,
     /// The frame counts those checkpoints work to.
     pub checkpoint_bounds: checkpoint::Bounds,
@@ -296,11 +296,14 @@ pub struct WriterStats {
     pub failed: u64,
     /// Given up by their submitter before committing.
     pub cancelled: u64,
-    /// PASSIVE checkpoints the writer ran (at a quiet moment, or between jobs past the busy bound).
+    /// PASSIVE checkpoints the checkpoint thread ran (when commits went quiet, or past the busy
+    /// bound while they kept coming).
     pub checkpoints: u64,
-    /// TRUNCATE escalations past the hard bound that completed, and that a reader held off.
-    pub escalations: u64,
-    pub escalations_failed: u64,
+    /// TRUNCATEs that gave a large log file's space back, and those a reader or the writer held off.
+    pub truncations: u64,
+    pub truncations_held_off: u64,
+    /// The longest a reader's snapshot held the log back, milliseconds (`checkpoint.rs`).
+    pub pinned_ms_max: u64,
     /// Time spent in checkpoints, in all and at most once, microseconds.
     pub checkpoint_micros_total: u64,
     pub checkpoint_micros_max: u64,
@@ -435,8 +438,16 @@ impl Writer {
             )
             .map_err(unwritable)?;
         let counts = Arc::new(Counts::default());
+        // THE CHECKPOINT CONNECTION: `query_only`, so it can't write a row; its thread
+        // copies the log back while the writer goes on (`write/checkpoint.rs`)
+        let own = if config.checkpoints == checkpoint::Policy::Writer {
+            Some(Connection::open_with_flags(&db, WRITE_FLAGS).map_err(unwritable)?)
+        } else {
+            None
+        };
         let checkpoints = checkpoint::Checkpointer::install(
             &conn,
+            own,
             config.checkpoints,
             config.checkpoint_bounds,
             Arc::clone(&counts.checkpoints),
@@ -459,26 +470,8 @@ impl Writer {
             .spawn(move || {
                 // The OPEN lock is held for as long as the task runs, as a Store holds its own.
                 let _open_lock = open_lock;
-                loop {
-                    // CHECKPOINTS FROM COMMITS, NEVER FROM A CLOCK: the quiet timer runs only
-                    // while frames a commit wrote are waiting; otherwise this blocks for work
-                    let job = if state.wants_quiet() {
-                        match queue.recv_timeout(checkpoint::QUIET) {
-                            Ok(job) => job,
-                            Err(mpsc::RecvTimeoutError::Timeout) => {
-                                state.quiet();
-                                continue;
-                            }
-                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                        }
-                    } else {
-                        match queue.recv() {
-                            Ok(job) => job,
-                            Err(_) => break,
-                        }
-                    };
+                for job in queue {
                     job(&mut state);
-                    state.after_job();
                 }
                 state.close();
             })
@@ -514,8 +507,9 @@ impl Writer {
             failed: get(&c.failed),
             cancelled: get(&c.cancelled),
             checkpoints: get(&c.checkpoints.passive),
-            escalations: get(&c.checkpoints.escalated),
-            escalations_failed: get(&c.checkpoints.escalation_failed),
+            truncations: get(&c.checkpoints.truncated),
+            truncations_held_off: get(&c.checkpoints.truncate_held_off),
+            pinned_ms_max: get(&c.checkpoints.pinned_ms_max),
             checkpoint_micros_total: get(&c.checkpoints.micros_total),
             checkpoint_micros_max: get(&c.checkpoints.micros_max),
             wal_frames: get(&c.checkpoints.log_frames),

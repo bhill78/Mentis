@@ -301,13 +301,15 @@ def door_violations(sources: dict[str, str], manifests: dict[str, str]) -> list[
 
     # Two connections are opened, in the crate that may: the readers' with the contract's flags,
     # and the one writer's with its own.
-    if [name for name, _ in sqlite_doors] != ["mentis-record/src/open.rs", WRITER]:
+    # The writer's two: its write connection, and its checkpoint connection (`query_only`).
+    if [name for name, _ in sqlite_doors] != ["mentis-record/src/open.rs", WRITER, WRITER]:
         wrong.append(f"not the reader's and the writer's ways to open a connection: {sqlite_doors}")
     else:
         if not re.search(r"open_with_flags\s*\(\s*[^,]+,\s*OPEN_FLAGS\s*,?\s*\)", sqlite_doors[0][1]):
             wrong.append(f"a connection opened other than with OPEN_FLAGS: {sqlite_doors[0][1]}")
-        if not re.search(r"open_with_flags\s*\(\s*[^,]+,\s*WRITE_FLAGS\s*,?\s*\)", sqlite_doors[1][1]):
-            wrong.append(f"the writer opened other than with WRITE_FLAGS: {sqlite_doors[1][1]}")
+        for door in sqlite_doors[1:]:
+            if not re.search(r"open_with_flags\s*\(\s*[^,]+,\s*WRITE_FLAGS\s*,?\s*\)", door[1]):
+                wrong.append(f"the writer opened other than with WRITE_FLAGS: {door[1]}")
         writing = re.search(r"const WRITE_FLAGS[^;]*;", _strip(sources[WRITER])[1])
         if not writing or "SQLITE_OPEN_READ_WRITE" not in writing.group(0) or re.search(
                 r"CREATE|URI|MEMORY", writing.group(0)):
@@ -389,8 +391,10 @@ def _planted(sources: dict[str, str]) -> dict[str, dict[str, str]]:
             sources, WRITER, ".union(OpenFlags::SQLITE_OPEN_NO_MUTEX)",
             ".union(OpenFlags::SQLITE_OPEN_CREATE).union(OpenFlags::SQLITE_OPEN_NO_MUTEX)"),
         "the writer opening by other flags": _with(
-            sources, WRITER, "Connection::open_with_flags(&db, WRITE_FLAGS)",
-            "Connection::open_with_flags(&db, OpenFlags::default())"),
+            sources, WRITER, "Connection::open_with_flags(&db, WRITE_FLAGS).map_err(unwritable)?;
+        conn",
+            "Connection::open_with_flags(&db, OpenFlags::default()).map_err(unwritable)?;
+        conn"),
         "a journal mode set outside the writer": {
             **sources, helper: 'const J: &str = "PRAGMA journal_mode=DELETE";'},
         "a second connection in the crate": _with(
