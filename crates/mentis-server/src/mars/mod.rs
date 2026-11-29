@@ -50,6 +50,7 @@ pub mod permissions;
 pub mod policy;
 pub mod prompt;
 pub mod production;
+pub mod quota;
 pub mod recovery;
 pub mod reply;
 pub mod runs;

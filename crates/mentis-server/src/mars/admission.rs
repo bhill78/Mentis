@@ -5,6 +5,7 @@
 //! the `execution-started` transaction.  This is deliberately before node/runtime selection.
 
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use mentis_record::pyjson::{self, Py};
 use mentis_record::write::{Txn, WriteError, Writer};
@@ -16,7 +17,7 @@ use crate::artifacts::{Act, Rec, Stop, standings};
 use crate::session_work::{assigned_carrier, governed_named};
 use crate::turns::{authority_for_start, owner};
 
-use super::{mode, model};
+use super::{mode, model, quota};
 
 const ASSIGNED: &str = "expectation-assigned";
 const REASSIGNED: &str = "work-reassigned";
@@ -62,6 +63,7 @@ pub struct Authored {
     pub need: model::Need,
     pub exploratory: bool,
     pub standing: Vec<Value>,
+    pub quota_holds: Vec<quota::Hold>,
     pub authority: Py,
     /// Exact non-secret record projection installed on the proposed start and re-read at send 1.
     pub projection: Py,
@@ -197,6 +199,7 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
     let execution_mode = execution_mode(&mut rec, expectation, owner.as_deref())?;
     let governing = governing_components(&mut rec, &conversation, persona.as_deref(), &governed)?;
     let standing = model::standing(rec.tx)?;
+    let quota_holds = quota::read(rec.tx, now())?;
     let projection = projection(
         expectation,
         &conversation,
@@ -222,6 +225,7 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         repository.as_ref(),
         execution_mode.as_ref(),
         managed.as_ref(),
+        &quota_holds,
         &authority,
     );
     Ok(Authored {
@@ -253,6 +257,7 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         need,
         exploratory,
         standing,
+        quota_holds,
         authority,
         projection,
     })
@@ -613,6 +618,7 @@ fn projection(
     repository: Option<&Py>,
     execution_mode: Option<&mode::Selection>,
     managed: Option<&Py>,
+    quota_holds: &[quota::Hold],
     authority: &Py,
 ) -> Py {
     pyjson::dict([
@@ -683,8 +689,31 @@ fn projection(
             }),
         ),
         ("managed_context", managed.cloned().unwrap_or(Py::None)),
+        (
+            "quota_holds",
+            Py::List(
+                quota_holds
+                    .iter()
+                    .map(|hold| {
+                        pyjson::dict([
+                            ("runtime", Py::str(&hold.runtime)),
+                            ("model", Py::opt_str(hold.model.as_deref())),
+                            ("until", Py::Float(hold.until)),
+                            ("since", Py::Float(hold.since)),
+                            ("basis", Py::str(&hold.basis)),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
         ("authority", authority.clone()),
     ])
+}
+
+fn now() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |duration| duration.as_secs_f64())
 }
 
 /// Python's `execution.mode.of_request`: a request's own selection, or the selection of the

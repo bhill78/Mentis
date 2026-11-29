@@ -133,6 +133,7 @@ mod tests {
             },
             exploratory: false,
             standing: Vec::new(),
+            quota_holds: Vec::new(),
             authority: Py::Dict(Vec::new()),
             projection: Py::Dict(Vec::new()),
         }

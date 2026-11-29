@@ -62,6 +62,7 @@ pub struct Request {
     pub effort: Option<String>,
     pub need: Option<model::Need>,
     pub standing: Vec<Value>,
+    pub holds: Vec<super::quota::Hold>,
     pub exploratory: bool,
 }
 
@@ -322,6 +323,17 @@ pub fn select(offers: &[NodeOffer], request: &Request) -> Result<Decision, Strin
                 && NAMED_ONLY.contains(&runtime)
             {
                 exclude = Some("this runtime runs only when named".to_owned());
+            } else if request.runtime.is_none()
+                && request.holds.iter().any(|hold| {
+                    hold.runtime == runtime
+                        && (hold.model.is_none()
+                            || request
+                                .model
+                                .as_ref()
+                                .is_some_and(|model| hold.model.as_ref() == Some(model)))
+                })
+            {
+                exclude = Some("a recorded quota failure holds this runtime or named model".into());
             } else if !eligibility(backend, &request.requires)? {
                 exclude = Some("the runtime does not meet every required capability".to_owned());
             }
@@ -355,7 +367,18 @@ pub fn select(offers: &[NodeOffer], request: &Request) -> Result<Decision, Strin
                     });
                     continue;
                 }
-                match model::select(
+                let held_models: Vec<String> =
+                    if request.runtime.is_none() && request.model.is_none() {
+                        request
+                            .holds
+                            .iter()
+                            .filter(|hold| hold.runtime == runtime)
+                            .filter_map(|hold| hold.model.clone())
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                match model::select_with_holds(
                     backend,
                     &request.standing,
                     &model::Request {
@@ -365,6 +388,7 @@ pub fn select(offers: &[NodeOffer], request: &Request) -> Result<Decision, Strin
                         runtime_named: request.runtime.as_deref() == Some(runtime),
                         exploratory: request.exploratory,
                     },
+                    &held_models,
                 ) {
                     Ok(decision) => Some(decision),
                     Err(error) if request.runtime.as_deref() == Some(runtime) => {
@@ -883,6 +907,40 @@ mod tests {
             ]}}),
         );
         assert_eq!(capacity(&grouped, "antigravity"), Capacity::Available);
+    }
+
+    #[test]
+    fn a_recorded_quota_hold_never_substitutes_an_explicit_runtime() {
+        let offers = vec![offer(
+            "node-a",
+            1,
+            json!([
+                {"id": "claude", "available": true},
+                {"id": "codex", "available": true}
+            ]),
+            json!({
+                "claude": {"state": "available"},
+                "codex": {"state": "available"}
+            }),
+        )];
+        let held = super::super::quota::Hold {
+            runtime: "claude".into(),
+            model: None,
+            until: f64::MAX,
+            since: 1.0,
+            basis: "opr-rate-limit".into(),
+            why: "held".into(),
+        };
+        let got = select(
+            &offers,
+            &Request {
+                runtime: Some("claude".into()),
+                holds: vec![held],
+                ..Request::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(got.placement.runtime, "claude");
     }
 
     #[test]

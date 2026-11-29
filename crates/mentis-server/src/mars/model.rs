@@ -788,6 +788,15 @@ pub fn select(
     statements: &[Value],
     request: &Request,
 ) -> Result<Decision, String> {
+    select_with_holds(backend, statements, request, &[])
+}
+
+pub fn select_with_holds(
+    backend: &Value,
+    statements: &[Value],
+    request: &Request,
+    held_models: &[String],
+) -> Result<Decision, String> {
     request.need.validate()?;
     let runtime = backend
         .get("id")
@@ -799,7 +808,7 @@ pub fn select(
     if effort_conflicts(backend, request.model.as_deref(), request.effort.as_deref()) {
         return Err("the named model and effort conflict on the selected runtime; refused, and nothing was substituted".into());
     }
-    let rows = judged(
+    let mut rows = judged(
         backend,
         statements,
         &request.need,
@@ -837,12 +846,20 @@ pub fn select(
         ));
     }
 
+    let models_existed = rows.iter().any(|row| row.candidate.model.is_some());
+    rows.retain(|row| {
+        row.candidate
+            .model
+            .as_ref()
+            .is_none_or(|model| !held_models.contains(model))
+    });
+
     let forced = request
         .need
         .sources
         .iter()
         .any(|source| matches!(source.as_str(), "review" | "authority_sensitive"));
-    let models_exist = rows.iter().any(|row| row.candidate.model.is_some());
+    let models_exist = models_existed;
     let unknown =
         |row: &&Judged| row.candidate.model.is_some() && row.verdict == "unknown" && row.usable;
     let (picked, attempt, exploratory, why): (Option<&Judged>, _, _, &str) = if request.exploratory
@@ -1111,6 +1128,32 @@ mod tests {
         let rows = judged(&backend, &[statement], &need(), None, None).unwrap();
         assert!(rows.iter().all(|row| !row.usable));
         assert!(established_route(&rows).is_none());
+    }
+
+    #[test]
+    fn a_model_quota_hold_keeps_an_eligible_sibling_available() {
+        let backend = json!({"id":"r", "modelCatalogue":{"models":[
+            {"id":"held", "status":"listed", "efforts":["medium"]},
+            {"id":"open", "status":"listed", "efforts":["medium"]}
+        ]}});
+        let statements = vec![json!({
+            "id":"s", "source":"owner", "pattern":"*", "runtimes":["r"],
+            "reasoning_max":"substantial", "open":false
+        })];
+        let got = select_with_holds(
+            &backend,
+            &statements,
+            &Request {
+                need: need(),
+                model: None,
+                effort: None,
+                runtime_named: false,
+                exploratory: false,
+            },
+            &["held".into()],
+        )
+        .unwrap();
+        assert_eq!(got.model.as_deref(), Some("open"));
     }
 
     #[test]

@@ -173,6 +173,22 @@ fn runtime_defaults_plan(writer: &Writer) -> Vec<String> {
         .unwrap()
 }
 
+fn quota_plan(writer: &Writer) -> Vec<String> {
+    writer
+        .run(|tx| {
+            let sql: &'static str = Box::leak(
+                format!("EXPLAIN QUERY PLAN {}", mentis_server::mars::quota::READ).into_boxed_str(),
+            );
+            let mut plan = Vec::new();
+            tx.query(sql, &[Param::Real(0.0)], &mut |row| {
+                plan.push(row.value(3)?.text().unwrap_or("").to_owned());
+                Ok(Flow::Continue)
+            })?;
+            Ok(plan)
+        })
+        .unwrap()
+}
+
 #[test]
 fn native_handoff_derives_authored_facts_and_rechecks_them_at_send_one() {
     let (root, seeded) = seed_brain(None);
@@ -511,6 +527,105 @@ fn native_handoff_binds_an_usable_participant_default_in_the_start_transaction()
     );
     assert_eq!(second_detail.get("runtime_binding"), Some(&Py::None));
     drop(second);
+    drop(writer);
+    task.join();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn native_handoff_matches_python_quota_holds_and_avoids_a_held_runtime() {
+    let (root, seeded) = seed_brain(Some("quota"));
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let authored = admission::read(&writer, &root, text(&seeded, "request")).unwrap();
+    assert_eq!(seeded["quota_noise"], 100);
+    let mut rust: Vec<(String, Option<String>, String, i64)> = authored
+        .quota_holds
+        .iter()
+        .map(|hold| {
+            (
+                hold.runtime.clone(),
+                hold.model.clone(),
+                hold.basis.clone(),
+                hold.until as i64,
+            )
+        })
+        .collect();
+    rust.sort();
+    let mut python = Vec::new();
+    for (runtime, hold) in seeded["quota_holds"].as_object().unwrap() {
+        for scope in hold["scopes"].as_array().unwrap() {
+            python.push((
+                runtime.clone(),
+                scope["model"].as_str().map(str::to_owned),
+                scope["basis"].as_str().unwrap().to_owned(),
+                scope["until"].as_f64().unwrap() as i64,
+            ));
+        }
+    }
+    python.sort();
+    assert_eq!(rust, python);
+    assert_eq!(rust.len(), 2);
+    let plan = quota_plan(&writer);
+    assert!(
+        plan.iter().any(|line| line.contains("idx_operational_act")),
+        "{plan:?}"
+    );
+    assert!(!plan.iter().any(|line| line == "SCAN a"), "{plan:?}");
+
+    let grants = NativeGrants::default();
+    let offer = NodeOffer {
+        node: LOCAL.into(),
+        generation: 23,
+        facts: None,
+        backends: vec![
+            json!({"id": "claude", "available": true}),
+            json!({"id": "codex", "available": true}),
+        ],
+        capacity: json!({
+            "claude": {"state": "available"},
+            "codex": {"state": "available"}
+        }),
+        backends_error: None,
+        capacity_error: None,
+    };
+    let prepared = handoff::compose(
+        &writer,
+        text(&seeded, "request"),
+        handoff::Environment {
+            root: &root,
+            workspace: &root,
+            offers: &[offer],
+            history: None,
+            grants: &grants,
+            bridge: "mentis-mcp",
+            via: "http://127.0.0.1:8760",
+            project: None,
+            meta: Map::new(),
+            open_timeout: Duration::from_secs(20),
+            cleanup_timeout: Duration::from_secs(2),
+        },
+    )
+    .unwrap();
+    let lifecycle = prepared
+        .dispatch
+        .lifecycle(
+            writer.clone(),
+            Arc::new(Runs::new()),
+            &root,
+            Duration::from_secs(30),
+            production::PromptRequest {
+                prompt: prepared.prompt.full,
+                turn_timeout: None,
+                admission: production::PromptAdmission::Managed {
+                    prepared_payloads: prepared.prompt.prepared_payloads,
+                    reservation_id: None,
+                },
+                on_update: Box::new(|_| {}),
+            },
+        )
+        .unwrap();
+    assert_eq!(lifecycle.start.placement.runtime, "codex");
+    drop(lifecycle);
     drop(writer);
     task.join();
     std::fs::remove_dir_all(root).unwrap();

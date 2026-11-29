@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -54,6 +55,78 @@ def seed(root: str) -> None:
                     attributed_to=owner,
                 )
         runtime_default = cv.declare_runtime_default(agent, "claude", by=owner)
+    quota_holds = None
+    quota_noise = 0
+    if mode == "quota":
+        reset = time.time() + 3600
+        quota_noise = 100
+        for n in range(quota_noise):
+            cv.record_act(
+                actor=owner,
+                act="fixture-unrelated",
+                conversation=conversation,
+                turn=turn,
+                detail={"n": n},
+            )
+
+        def quota_failure(runtime, model, suffix):
+            start = cv.record_act(
+                actor=agent,
+                act="execution-started",
+                conversation=conversation,
+                turn=turn,
+                execution=f"exe-quota-{suffix}",
+                runtime=runtime,
+                caused_by=f"opr-quota-request-{suffix}",
+                detail={"effective_model": model} if model else {},
+            )
+            failed = cv.record_act(
+                actor=agent,
+                act="delivery-failed",
+                conversation=conversation,
+                turn=turn,
+                execution=f"exe-quota-{suffix}",
+                runtime=runtime,
+                caused_by=start,
+                detail={"runtime_evidence": {
+                    "error_kind": "rate_limited",
+                    "resets_at": reset,
+                }},
+            )
+            return start, failed
+
+        quota_failure("codex", "held-model", "held")
+        _, cleared_failure = quota_failure("codex", "cleared-model", "cleared")
+        quota_failure("claude", None, "runtime")
+        time.sleep(0.01)
+        success_start = cv.record_act(
+            actor=agent,
+            act="execution-started",
+            conversation=conversation,
+            turn=turn,
+            execution="exe-quota-success",
+            runtime="codex",
+            caused_by="opr-quota-request-success",
+            detail={"effective_model": "cleared-model"},
+        )
+        cv.record_act(
+            actor=agent,
+            act="result-returned",
+            conversation=conversation,
+            turn=turn,
+            execution="exe-quota-success",
+            runtime="codex",
+            caused_by=success_start,
+            detail={"terminal": "reported_done"},
+        )
+        from mentis.web.quota import quota_holds as oracle_quota_holds
+
+        quota_holds = oracle_quota_holds(cv)
+        assert all(
+            scope["basis"] != cleared_failure
+            for hold in quota_holds.values()
+            for scope in hold["scopes"]
+        )
     if governed and mode == "governed":
         request_detail["governed"] = [governed]
     if mode == "execution-mode":
@@ -354,6 +427,8 @@ def seed(root: str) -> None:
                 "runtime_default": runtime_default,
                 "runtime_default_noise": runtime_default_noise,
                 "runtime_resolution": runtime_resolution,
+                "quota_holds": quota_holds,
+                "quota_noise": quota_noise,
                 "context": context,
             },
             ensure_ascii=False,

@@ -152,6 +152,7 @@ pub fn compose(
             effort: authored.effort.clone(),
             need: Some(authored.need.clone()),
             standing: authored.standing.clone(),
+            holds: authored.quota_holds.clone(),
             exploratory: authored.exploratory,
             ..selection::Request::default()
         },
