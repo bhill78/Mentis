@@ -474,6 +474,10 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_server::source_records::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }
+    // A sweep replays only its source's Admissions through the partial source index.
+    for sql in mentis_server::source_sweep::STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
     // And the op key's look, which every keyed write asks, and `contribute` asks of the Brain's
     // Contributions Conversation (`opkeys::find`).
     statements
