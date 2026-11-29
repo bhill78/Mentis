@@ -10,8 +10,7 @@ use mentis_ops::overlay::ActiveExecution;
 use mentis_record::pyjson::Py;
 use mentis_record::write::{ActRecord, WriteError, Writer, WriterConfig};
 use mentis_record::{Flow, Param};
-use mentis_server::front::grants::{Grant, Identity};
-use mentis_server::front::native_grants::NativeGrants;
+use mentis_server::front::native_grants::{self, NativeGrants, Scope};
 use mentis_server::mars::authority;
 use mentis_server::mars::durable::DurableStart;
 use mentis_server::mars::failure::{self, BeforeStartFailure, FailureIdentity};
@@ -190,21 +189,15 @@ fn durable_gate_orders_transaction_transport_and_live_projection() {
     let policy = NativeStartPolicy::from_start(&root, &start_record).unwrap();
     let grants = NativeGrants::default();
     let prepared = grants
-        .prepare(Grant {
-            corpus: root.to_string_lossy().into_owned(),
-            scope: "worker".into(),
-            operations: Some(Vec::new()),
-            identity: Some(Identity {
-                instance: Some(instance.into()),
-                participant: Some("ent-participant".into()),
-                runtime: Some("codex".into()),
-                expectation: Some("opr-work".into()),
-                conversation: Some("ent-conversation".into()),
-                run: Some(run.into()),
-                host: None,
-            }),
-            delivered: Some(Vec::new()),
-        })
+        .prepare(
+            native_grants::from_start(
+                &root.to_string_lossy(),
+                &start_record,
+                Scope::Recorded,
+                Vec::new(),
+            )
+            .unwrap(),
+        )
         .unwrap();
     let grant_key = prepared.key().to_owned();
 

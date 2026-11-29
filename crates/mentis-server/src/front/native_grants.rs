@@ -8,9 +8,11 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use mentis_record::pyjson::Py;
+use mentis_record::write::ActRecord;
 use sha2::{Digest, Sha256};
 
-use super::grants::Grant;
+use super::grants::{Grant, Identity};
 use super::tail::{Barrier, Refused};
 
 #[derive(Default)]
@@ -34,6 +36,69 @@ struct Live {
 #[derive(Clone, Default)]
 pub struct NativeGrants {
     state: Arc<Mutex<State>>,
+}
+
+/// The only scope choices native production composition may make. Ordinary scope is read from the
+/// start's record-authoritative authority. Managed scope is a mechanical function of the verified
+/// Magnet id and whether its selector carries a Perspective.
+pub enum Scope<'a> {
+    Recorded,
+    Magnet { id: &'a str, synthesis: bool },
+}
+
+/// Build the exact door grant from a complete decided start. No caller supplies identity,
+/// operations, or a free-form scope.
+pub fn from_start(
+    corpus: &str,
+    start: &ActRecord,
+    scope: Scope<'_>,
+    delivered: Vec<String>,
+) -> Result<Grant, String> {
+    if corpus.is_empty() || start.act != "execution-started" || start.id.is_empty() {
+        return Err("a native grant needs its corpus and named execution-started".into());
+    }
+    let detail = object(start.detail.as_ref(), "execution-started detail")?;
+    let authority = object(field(detail, "authority"), "execution-started authority")?;
+    let recorded_scope = text(field(authority, "scope"), "authority.scope")?;
+    let operations = strings(field(authority, "organising"), "authority.organising")?;
+    if operations.iter().any(String::is_empty) || has_duplicates(&operations) {
+        return Err("execution-started authority has invalid organising operations".into());
+    }
+    let scope = match scope {
+        Scope::Recorded => recorded_scope.to_owned(),
+        Scope::Magnet { id, synthesis } => {
+            if id.is_empty() || id.chars().any(char::is_whitespace) {
+                return Err("a managed native grant needs its Magnet id".into());
+            }
+            format!(
+                "{}{}",
+                if synthesis {
+                    "magnet-synthesis:"
+                } else {
+                    "magnet:"
+                },
+                id
+            )
+        }
+    };
+    if delivered.iter().any(String::is_empty) || has_duplicates(&delivered) {
+        return Err("a native grant's delivered ids must be non-empty and unique".into());
+    }
+    Ok(Grant {
+        corpus: corpus.to_owned(),
+        scope,
+        operations: Some(operations),
+        identity: Some(Identity {
+            instance: Some(required(start.execution.as_deref(), "execution")?.into()),
+            participant: Some(required(Some(&start.actor), "participant")?.into()),
+            runtime: Some(required(start.runtime.as_deref(), "runtime")?.into()),
+            expectation: Some(required(start.caused_by.as_deref(), "expectation")?.into()),
+            conversation: Some(required(start.conversation.as_deref(), "Conversation")?.into()),
+            run: Some(start.id.clone()),
+            host: None,
+        }),
+        delivered: Some(delivered),
+    })
 }
 
 /// An opaque token reserved for one execution but not yet accepted by the worker door.
@@ -234,10 +299,54 @@ fn key_of(token: &str) -> String {
         .collect()
 }
 
+fn object<'a>(value: Option<&'a Py>, name: &str) -> Result<&'a [(String, Py)], String> {
+    match value {
+        Some(Py::Dict(fields)) => Ok(fields),
+        _ => Err(format!("{name} must be an object")),
+    }
+}
+
+fn field<'a>(fields: &'a [(String, Py)], name: &str) -> Option<&'a Py> {
+    fields
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value)
+}
+
+fn text<'a>(value: Option<&'a Py>, name: &str) -> Result<&'a str, String> {
+    match value {
+        Some(Py::Str(value)) if !value.is_empty() => Ok(value),
+        _ => Err(format!("{name} must be non-empty text")),
+    }
+}
+
+fn strings(value: Option<&Py>, name: &str) -> Result<Vec<String>, String> {
+    match value {
+        Some(Py::List(values)) => values
+            .iter()
+            .map(|value| match value {
+                Py::Str(value) => Ok(value.clone()),
+                _ => Err(format!("{name} must contain only text")),
+            })
+            .collect(),
+        _ => Err(format!("{name} must be a list")),
+    }
+}
+
+fn has_duplicates(values: &[String]) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    values.iter().any(|value| !seen.insert(value))
+}
+
+fn required<'a>(value: Option<&'a str>, name: &str) -> Result<&'a str, String> {
+    value
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| format!("a native grant needs its {name}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::front::grants::Identity;
 
     fn grant(execution: &str) -> Grant {
         Grant {
@@ -255,6 +364,68 @@ mod tests {
             }),
             delivered: Some(vec!["ent-governance".into()]),
         }
+    }
+
+    fn start() -> ActRecord {
+        ActRecord {
+            id: "opr-run".into(),
+            actor: "ent-participant".into(),
+            act: "execution-started".into(),
+            conversation: Some("ent-conversation".into()),
+            execution: Some("execution-a".into()),
+            runtime: Some("codex".into()),
+            caused_by: Some("opr-request".into()),
+            detail: Some(Py::Dict(vec![(
+                "authority".into(),
+                Py::Dict(vec![
+                    ("scope".into(), Py::str("organising")),
+                    ("organising".into(), Py::List(vec![Py::str("respond")])),
+                ]),
+            )])),
+            ..ActRecord::default()
+        }
+    }
+
+    #[test]
+    fn grant_identity_and_operations_come_only_from_the_decided_start() {
+        let ordinary = from_start(
+            "brain",
+            &start(),
+            Scope::Recorded,
+            vec!["ent-governance".into()],
+        )
+        .unwrap();
+        let mut expected = grant("execution-a");
+        expected.scope = "organising".into();
+        assert_eq!(ordinary, expected);
+        let managed = from_start(
+            "brain",
+            &start(),
+            Scope::Magnet {
+                id: "mag-123",
+                synthesis: true,
+            },
+            Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(managed.scope, "magnet-synthesis:mag-123");
+        assert_eq!(managed.operations, Some(vec!["respond".into()]));
+
+        let mut malformed = start();
+        malformed.execution = None;
+        assert!(from_start("brain", &malformed, Scope::Recorded, Vec::new()).is_err());
+        assert!(
+            from_start(
+                "brain",
+                &start(),
+                Scope::Magnet {
+                    id: "bad id",
+                    synthesis: false,
+                },
+                Vec::new()
+            )
+            .is_err()
+        );
     }
 
     #[test]
