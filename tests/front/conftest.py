@@ -43,8 +43,9 @@ def build_seed(dest: pathlib.Path) -> dict:
 @pytest.fixture(scope="module")
 def brain_seed(tmp_path_factory) -> pathlib.Path:
     """A new BRAIN-SEED, per module, which must be what the manifest says, then brought to this
-    commit's schema. PY_COMMIT writes it at schema 2; this commit reads 3
-    (`0003-operational-act-index`, additive, `min_reader` 2, so PY-ALONE still opens it). Migrated
+    commit's schema. PY_COMMIT writes it at schema 2; this commit reads 4
+    (`0003-operational-act-index` and `0004-entry-fts` are additive, `min_reader` 2, so PY-ALONE
+    still opens it). Migrated
     once here, every copy of it -- PAIR's, PY-ALONE's and those a test's own Python opens -- starts
     from one record at one position, rather than PAIR's alone gaining the migration's act."""
     dest = tmp_path_factory.mktemp("seed") / "brain"

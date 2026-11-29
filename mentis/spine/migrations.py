@@ -591,8 +591,106 @@ ACT_INDEX = Migration(
     procedure="create idx_operational_act on operational(act, seq)",
     apply=_act_index)
 
+# 0004-entry-fts. Broad retrieval is an index lookup, never a walk of every
+# entry or Turn.  The virtual table is deliberately contentful rather than an
+# external-content view: the record is append-only, while attested erasure
+# must remove the old words from the index.  Its triggers run inside the same
+# SQLite transaction as whichever (Rust or rollback Python) writer appends the
+# record.  The in-conversation link follows a Turn in the same append batch,
+# so its trigger fills the scope after the Turn row exists.
+_FTS_TABLE = (
+    """CREATE VIRTUAL TABLE entry_fts USING fts5(
+    ref UNINDEXED,
+    family UNINDEXED,
+    kind UNINDEXED,
+    conversation UNINDEXED,
+    title,
+    text,
+    tokenize = 'unicode61 remove_diacritics 2'
+)""",
+)
+
+# Values, not JSON member names.  Searching for "parts" must not find every
+# Turn merely because its body has a parts member.  title is separate so a
+# query can progressively prefer names before prose.
+_FTS_VALUES = """COALESCE((
+    SELECT group_concat(CAST(j.atom AS TEXT), ' ')
+    FROM json_tree(CASE WHEN json_valid({body}) THEN {body} ELSE '{{}}' END) j
+    WHERE j.type = 'text'
+), '')"""
+_FTS_TITLE = """CASE WHEN json_valid({body}) THEN COALESCE(
+    json_extract({body}, '$.name'),
+    json_extract({body}, '$.alias'),
+    json_extract({body}, '$.title'),
+    json_extract({body}, '$.label'),
+    ''
+) ELSE '' END"""
+
+_FTS_INSERT = """INSERT INTO entry_fts(
+    rowid, ref, family, kind, conversation, title, text)
+SELECT e.seq, e.id, e.family, COALESCE(e.def_name, ''),
+       (SELECT h.link_to FROM entry h
+        WHERE h.link_from = e.id AND h.link_relation = 'in-conversation'
+        ORDER BY h.seq LIMIT 1),
+       {title}, {text}
+FROM entry e""".format(title=_FTS_TITLE.format(body="e.body"),
+                         text=_FTS_VALUES.format(body="e.body"))
+
+_FTS_TRIGGERS = (
+    """CREATE TRIGGER entry_fts_insert AFTER INSERT ON entry BEGIN
+    INSERT INTO entry_fts(rowid, ref, family, kind, conversation, title, text)
+    VALUES (
+        NEW.seq, NEW.id, NEW.family, COALESCE(NEW.def_name, ''), NULL,
+        CASE WHEN json_valid(NEW.body) THEN COALESCE(
+            json_extract(NEW.body, '$.name'),
+            json_extract(NEW.body, '$.alias'),
+            json_extract(NEW.body, '$.title'),
+            json_extract(NEW.body, '$.label'), '') ELSE '' END,
+        COALESCE((SELECT group_concat(CAST(j.atom AS TEXT), ' ')
+                  FROM json_tree(CASE WHEN json_valid(NEW.body)
+                                      THEN NEW.body ELSE '{}' END) j
+                  WHERE j.type = 'text'), '')
+    );
+    UPDATE entry_fts SET conversation = NEW.link_to
+     WHERE NEW.link_relation = 'in-conversation' AND ref = NEW.link_from;
+END""",
+    """CREATE TRIGGER entry_fts_erasure AFTER UPDATE OF body ON entry BEGIN
+    UPDATE entry_fts SET
+        title = CASE WHEN json_extract(NEW.body, '$.erased') IS NOT NULL THEN ''
+                     WHEN json_valid(NEW.body) THEN COALESCE(
+                         json_extract(NEW.body, '$.name'),
+                         json_extract(NEW.body, '$.alias'),
+                         json_extract(NEW.body, '$.title'),
+                         json_extract(NEW.body, '$.label'), '') ELSE '' END,
+        text = CASE WHEN json_extract(NEW.body, '$.erased') IS NOT NULL THEN ''
+                    ELSE COALESCE((
+                        SELECT group_concat(CAST(j.atom AS TEXT), ' ')
+                        FROM json_tree(CASE WHEN json_valid(NEW.body)
+                                            THEN NEW.body ELSE '{}' END) j
+                        WHERE j.type = 'text'), '') END
+     WHERE rowid = NEW.seq;
+END""",
+)
+
+
+def _entry_fts(ctx: "MigrationContext") -> None:
+    for stmt in _FTS_TABLE + (_FTS_INSERT,) + _FTS_TRIGGERS:
+        ctx.execute(stmt)
+
+
+ENTRY_FTS = Migration(
+    id="0004-entry-fts", from_version=3, to_version=4,
+    kind="additive", min_reader=2,
+    statements=_FTS_TABLE + (_FTS_INSERT,) + _FTS_TRIGGERS,
+    procedure=("create the contentful entry_fts FTS5 table; fill one row per "
+               "entry from its JSON text values and current in-conversation "
+               "scope; create triggers that index every append, attach scope "
+               "when its link is appended, and blank content on attested "
+               "erasure, all in the record writer's transaction"),
+    apply=_entry_fts)
+
 #: THE ordered list. One per version, contiguous from 0. There is no other.
-MIGRATIONS: tuple[Migration, ...] = (ADOPT, ERASURE, ACT_INDEX)
+MIGRATIONS: tuple[Migration, ...] = (ADOPT, ERASURE, ACT_INDEX, ENTRY_FTS)
 
 
 def migrations() -> tuple[Migration, ...]:
@@ -612,13 +710,15 @@ PROTECTED_TRIGGERS = tuple(sorted(
 #: the triggers a Brain whose ledger records 0002-erasure must also have
 ERASURE_TRIGGERS = ("erasure_attested", "erasure_no_delete",
                     "erasure_no_replace", "erasure_no_update")
+FTS_TRIGGERS = ("entry_fts_insert", "entry_fts_erasure")
 
 
 def required_triggers(ledger) -> tuple:
     """The append-only triggers a Brain with this ledger must have."""
     ids = {r["id"] for r in (ledger or ())}
-    return PROTECTED_TRIGGERS + (ERASURE_TRIGGERS if ERASURE.id in ids
-                                 else ())
+    return (PROTECTED_TRIGGERS
+            + (ERASURE_TRIGGERS if ERASURE.id in ids else ())
+            + (FTS_TRIGGERS if ENTRY_FTS.id in ids else ()))
 
 
 # -- derived indexes ------------------------------------------------------------
@@ -978,6 +1078,9 @@ def inspect(conn: sqlite3.Connection, ms=None) -> Status:
     missing = [n for n in required_triggers(rows) if n not in _triggers(conn)]
     if missing:
         st.problems.append("append-only triggers missing: " + ", ".join(missing))
+    ids = {r["id"] for r in rows}
+    if ENTRY_FTS.id in ids and "entry_fts" not in tables:
+        st.problems.append("derived full-text index missing: entry_fts")
 
     if uv != mirror(version):
         if uv == LEGACY_USER_VERSION:

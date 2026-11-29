@@ -32,6 +32,12 @@ pub const LEDGER: &[(&str, &str)] = &[
         "0003-operational-act-index",
         "2099ed22f94cfa79ffedd53dd7f1f91fd6d6105df1097a33f398fd38e0e8e133",
     ),
+    // FTS5 over entry JSON values, maintained by triggers in the appending/erasure transaction.
+    // Additive, min_reader 2: older readers ignore it and their appends still fire its triggers.
+    (
+        "0004-entry-fts",
+        "ad81809fdd802989a38d627c17b54005c4383a3bbf595c8eea99e1aeef5d18c9",
+    ),
 ];
 
 /// The schema version this build reads to: the last of [`LEDGER`]. A Brain at a later version is

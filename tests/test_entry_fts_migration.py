@@ -1,0 +1,92 @@
+"""M5's broad-retrieval index is additive, complete, and transactionally maintained."""
+
+from __future__ import annotations
+
+import sqlite3
+
+from mentis.spine import migrations as M
+from mentis.spine.store import Store
+
+
+def _entry(ref: str, words: str) -> dict:
+    return {
+        "id": ref,
+        "family": "entry",
+        "definition": {"name": "contribution", "version": 1},
+        "body": {"parts": [{"type": "text", "text": words}]},
+        "attributed_to": "owner",
+        "written_by": "test",
+        "recorded_at": 1.0,
+    }
+
+
+def _matches(root, query: str) -> list[tuple]:
+    db = sqlite3.connect(f"file:{root / 'corpus.db'}?mode=ro", uri=True)
+    try:
+        return db.execute(
+            "SELECT ref, conversation FROM entry_fts WHERE entry_fts MATCH ? ORDER BY rowid",
+            (query,),
+        ).fetchall()
+    finally:
+        db.close()
+
+
+def test_backfill_and_later_appends_are_in_the_same_index(tmp_path):
+    root = tmp_path / "brain"
+    M.create_brain(str(root), ms=(M.ADOPT, M.ERASURE, M.ACT_INDEX))
+    # This is the shape a rollback writer sees before 0004. Maintenance mode
+    # is used only to exercise that older schema without this release's open
+    # gate asking us to migrate it first.
+    store = Store(str(root), access="write", _maintenance=True)
+    store.append_entry(_entry("ent-000000000001", "before migration"))
+    store.close()
+
+    assert M.apply(str(root))["applied"] == ["0004-entry-fts"]
+    assert _matches(root, '"before migration"') == [("ent-000000000001", None)]
+
+    # The link follows the Turn, as it does in one writer job. Both triggers
+    # therefore run within that same transaction and the indexed scope is set.
+    store = Store(str(root), access="write")
+    with store.write():
+        store.append_entry(_entry("ent-000000000002", "after migration"))
+        store.append_entry({
+            "id": "ent-000000000003",
+            "family": "link",
+            "definition": {"name": "in-conversation", "version": 1},
+            "body": {},
+            "attributed_to": "owner",
+            "written_by": "test",
+            "recorded_at": 2.0,
+            "link": {
+                "from": "ent-000000000002",
+                "to": "ent-000000000004",
+                "relation": "in-conversation",
+                "relation_version": 1,
+            },
+        })
+    store.close()
+    assert _matches(root, '"after migration"') == [
+        ("ent-000000000002", "ent-000000000004")
+    ]
+
+
+def test_json_member_names_are_not_searchable_content(tmp_path):
+    root = tmp_path / "brain"
+    M.create_brain(str(root))
+    store = Store(str(root), access="write")
+    store.append_entry(_entry("ent-000000000001", "ordinary words"))
+    store.close()
+    assert _matches(root, "ordinary")
+    assert _matches(root, "parts") == []
+
+
+def test_missing_fts_or_maintenance_trigger_is_not_open(tmp_path):
+    root = tmp_path / "brain"
+    M.create_brain(str(root))
+    db = sqlite3.connect(root / "corpus.db")
+    db.execute("DROP TRIGGER entry_fts_insert")
+    db.commit()
+    db.close()
+    st = M.status_of(str(root))
+    assert st.state == M.NEEDS_ATTENTION
+    assert any("entry_fts_insert" in problem for problem in st.problems)
