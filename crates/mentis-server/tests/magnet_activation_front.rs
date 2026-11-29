@@ -774,6 +774,17 @@ fn conversation_source(id: &str) -> String {
     format!(r#"{{"kind": "conversation", "conversation": "{id}"}}"#)
 }
 
+fn scheduled_definition_text(source: &str, conversation: &str) -> String {
+    format!(
+        "{{\n \"id\": \"{MAGNET}\", \"conversation\": \"{conversation}\", \"sources\": [{source}], \"selection\": {{\"informationTypes\": [\"post\"]}},\n \
+         \"collection\": {{\"mode\": \"scheduled\", \"schedule\": \"PT5M\"}}, \"synthesis\": {{\"mode\": \"manual\"}},\n \
+         \"notifications\": {{\"newItems\": false, \"changes\": false, \"failures\": false}},\n \
+         \"presentation\": {{\"renderer\": \"disc\"}}, \"activation\": {{\"mode\": \"manual\"}},\n \
+         \"processing\": {{\"operations\": [{{\"op\": \"extract\", \"name\": \"due page\"}}]}},\n \
+         \"schema_version\": 1\n}}"
+    )
+}
+
 /// `ready` for that text. As Python sends it: not ASCII-escaped.
 fn ready_wire(raw: &str) -> Vec<u8> {
     let mut value = pyjson::loads(raw).unwrap();
@@ -1769,6 +1780,91 @@ async fn a_fresh_trusted_local_activation_commits_wholly_in_rust() {
             .position(),
         before
     );
+    assert!(stand_in.heard().is_empty());
+    let _ = std::fs::remove_file(credential);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_serving_front_runs_one_due_activation_in_rust() {
+    let brain = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "activation-due");
+    let author = first_participant(&brain);
+    let source = biggest_conversation(&brain);
+    let magnet_conversation = source.clone();
+    let raw = scheduled_definition_text(&conversation_source(&source), &magnet_conversation);
+    assert!(MagnetDefinition::parse(MAGNET, &raw).is_ok());
+    let folder = brain.join("presentation").join("magnets");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(format!("{MAGNET}.json")), raw).unwrap();
+    let credential = brain.parent().unwrap().join(format!(
+        "{}.owner-auth.json",
+        brain.file_name().unwrap().to_string_lossy()
+    ));
+    std::fs::write(
+        &credential,
+        r#"{"format":1,"install":"native","mode":"trusted-local","sessions":[]}"#,
+    )
+    .unwrap();
+    let (writer, task) =
+        mentis_record::write::Writer::open(&brain, mentis_record::write::WriterConfig::default())
+            .unwrap();
+    let seed_author = author.clone();
+    let seed_conversation = magnet_conversation.clone();
+    writer
+        .run(move |tx| {
+            tx.append_act(&mentis_record::write::ActRecord {
+                id: "opr-dueauthor0001".into(),
+                at: 1_795_000_000.0,
+                actor: seed_author,
+                act: "magnet-extracted".into(),
+                conversation: Some(seed_conversation),
+                detail: Some(dict([("magnet", Py::str(MAGNET))])),
+                ..Default::default()
+            })
+        })
+        .unwrap();
+    drop(writer);
+    task.join();
+
+    let stand_in = python(scripted(|heard| {
+        panic!("scheduled Rust activation reached Python: {heard:?}")
+    }))
+    .await;
+    let reader = Brain::open(&brain).unwrap();
+    let _front = front_on(&brain, stand_in.address, None, Arc::new(reader)).await;
+    let mut found = None;
+    for _ in 0..300 {
+        let reader = Brain::open(&brain).unwrap();
+        let mut scope = reader.read_scope(ReadClass::Connector).unwrap();
+        scope
+            .query(
+                "SELECT because, detail FROM operational INDEXED BY idx_operational_conversation \
+                 WHERE conversation = ?1 AND act = 'magnet-extracted' \
+                 AND json_extract(detail, '$.magnet') = ?2 ORDER BY seq DESC LIMIT 1",
+                &[Param::Text(&magnet_conversation), Param::Text(MAGNET)],
+                &mut |row| {
+                    let because = row.value(0)?.text().map(str::to_owned);
+                    let detail = row.value(1)?.text().map(str::to_owned);
+                    if because.as_deref()
+                        == Some(
+                            "its Magnet's collection was due on the schedule its configuration sets",
+                        )
+                    {
+                        found = detail;
+                    }
+                    Ok(Flow::Stop)
+                },
+            )
+            .unwrap();
+        drop(scope);
+        drop(reader);
+        if found.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let detail: Json =
+        serde_json::from_str(found.as_deref().expect("the immediate due pass")).unwrap();
+    assert_eq!(detail["magnet"], MAGNET);
     assert!(stand_in.heard().is_empty());
     let _ = std::fs::remove_file(credential);
 }

@@ -649,6 +649,10 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_server::front::source::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }
+    // Scheduled Magnet discovery: latest author by Magnet Conversation, then due key by actor.
+    for sql in mentis_server::magnet_due::STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
     // And the op key's look, which every keyed write asks, and `contribute` asks of the Brain's
     // Contributions Conversation (`opkeys::find`).
     statements

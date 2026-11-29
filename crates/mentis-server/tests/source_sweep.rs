@@ -277,6 +277,277 @@ fn native_folder_survey_is_retained_recorded_and_optionally_extracted() {
 }
 
 #[test]
+fn optional_web_survey_is_verified_retained_and_recorded_only_by_rust() {
+    if std::env::var_os("MENTIS_CAPABILITY_HOST").is_none() {
+        return;
+    }
+    let root = brain();
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let options = serde_json::json!({
+        "urls": ["https://e.example/"], "depth": 0
+    })
+    .as_object()
+    .unwrap()
+    .clone();
+    let (collection, _) = writer
+        .run(move |tx| {
+            source_records::append_declaration(
+                tx,
+                1_795_000_250.25,
+                "ent-owner",
+                Some("unattributed-local-request"),
+                "Optional web",
+                "web",
+                &["*".into()],
+                &[],
+                Some(&options),
+            )
+        })
+        .unwrap();
+    let reader = Brain::open(&root).unwrap();
+    let plans = Mutex::new(source_acquisition::Plans::production());
+    let planned =
+        source_service::plan_existing_web(&reader, &plans, 1_795_000_251.25, &collection, None)
+            .unwrap();
+    assert_eq!(planned["counts"]["new"], 1, "{planned}");
+    assert_eq!(planned["at"]["pages"], 1);
+    let plan = planned["plan"].as_str().unwrap();
+    let swept = source_service::sweep_existing_web_because(
+        &reader,
+        &writer,
+        &root,
+        &plans,
+        1_795_000_252.25,
+        &collection,
+        plan,
+        "ent-owner",
+        Some("unattributed-local-request"),
+        false,
+        None,
+        "a confirmed Bulk Source sweep",
+    )
+    .unwrap();
+    assert_eq!(
+        swept["admitted_by_action"]["new"],
+        serde_json::json!(["example/one"])
+    );
+    let mut scope = reader.read_scope(ReadClass::Connector).unwrap();
+    let latest = source_sweep::latest(&mut *scope, &format!("web:{collection}")).unwrap();
+    let digest = latest["example/one"].observation["digest"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        std::fs::read(
+            root.join("artifacts")
+                .join("sha256")
+                .join(&digest[..2])
+                .join(digest)
+        )
+        .unwrap(),
+        b"optional web source\n"
+    );
+    drop(scope);
+
+    let planned =
+        source_service::plan_existing_web(&reader, &plans, 1_795_000_253.25, &collection, None)
+            .unwrap();
+    assert_eq!(planned["unchanged"], 1, "{planned}");
+    let scheduled = source_service::sweep_existing_web_because(
+        &reader,
+        &writer,
+        &root,
+        &plans,
+        1_795_000_254.25,
+        &collection,
+        planned["plan"].as_str().unwrap(),
+        "ent-owner",
+        Some("scheduled:magnet-due"),
+        false,
+        None,
+        "its Magnet's collection was due on the schedule its configuration sets",
+    )
+    .unwrap();
+    let mut scope = reader.read_scope(ReadClass::Connector).unwrap();
+    let mut provenance = None;
+    scope
+        .query(
+            "SELECT because, detail FROM operational WHERE id = ?1",
+            &[Param::Text(scheduled["act"].as_str().unwrap())],
+            &mut |row| {
+                provenance = Some((
+                    row.value(0)?.text().map(str::to_owned),
+                    row.value(1)?.text().map(str::to_owned),
+                ));
+                Ok(Flow::Stop)
+            },
+        )
+        .unwrap();
+    let (because, detail) = provenance.unwrap();
+    assert_eq!(
+        because.as_deref(),
+        Some("its Magnet's collection was due on the schedule its configuration sets")
+    );
+    let detail: Json = serde_json::from_str(detail.as_deref().unwrap()).unwrap();
+    assert_eq!(detail["written_by"], "scheduled:magnet-due");
+    drop(scope);
+    drop(reader);
+    drop(writer);
+    task.join();
+}
+
+#[test]
+fn optional_git_survey_uses_the_instance_binding_and_records_git_provenance() {
+    if std::env::var_os("MENTIS_CAPABILITY_HOST").is_none() {
+        return;
+    }
+    let root = brain();
+    let repository = root.parent().unwrap().join(format!(
+        "optional-git-{}-{}",
+        std::process::id(),
+        root.file_name().unwrap().to_string_lossy()
+    ));
+    let _ = std::fs::remove_dir_all(&repository);
+    std::fs::create_dir_all(&repository).unwrap();
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let options = serde_json::json!({"ref": "main", "commits": 0})
+        .as_object()
+        .unwrap()
+        .clone();
+    let (collection, _) = writer
+        .run(move |tx| {
+            source_records::append_declaration(
+                tx,
+                1_795_000_260.25,
+                "ent-owner",
+                Some("unattributed-local-request"),
+                "Optional Git",
+                "git",
+                &["*".into()],
+                &[],
+                Some(&options),
+            )
+        })
+        .unwrap();
+    let reader = Brain::open(&root).unwrap();
+    let corpus = reader.corpus_id().to_owned();
+    source_bindings::bind(
+        &root,
+        &corpus,
+        &collection,
+        "git",
+        &repository,
+        source_bindings::Kind::Folder,
+        Some("unattributed-local-request"),
+        None,
+    )
+    .unwrap();
+    let plans = Mutex::new(source_acquisition::Plans::production());
+    let planned = source_service::plan_existing_local(
+        &reader,
+        &root,
+        &plans,
+        1_795_000_261.25,
+        &collection,
+        BTreeMap::new(),
+        BTreeMap::new(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(planned["counts"]["new"], 1, "{planned}");
+    assert_eq!(planned["at"]["head"], "def");
+    let swept = source_service::sweep_existing_local_because(
+        &reader,
+        &writer,
+        &root,
+        &plans,
+        1_795_000_262.25,
+        &collection,
+        planned["plan"].as_str().unwrap(),
+        "ent-owner",
+        Some("unattributed-local-request"),
+        BTreeMap::new(),
+        BTreeMap::new(),
+        false,
+        None,
+        "a confirmed Bulk Source sweep",
+    )
+    .unwrap();
+    assert_eq!(
+        swept["admitted_by_action"]["new"],
+        serde_json::json!(["note.txt"])
+    );
+    let mut scope = reader.read_scope(ReadClass::Connector).unwrap();
+    let latest = source_sweep::latest(&mut *scope, &format!("git:{collection}")).unwrap();
+    assert_eq!(latest["note.txt"].observation["connector"], "git");
+    drop(scope);
+    drop(reader);
+    drop(writer);
+    task.join();
+}
+
+#[test]
+fn optional_sqlite_preview_counts_rows_and_preserves_relational_metadata() {
+    if std::env::var_os("MENTIS_CAPABILITY_HOST").is_none() {
+        return;
+    }
+    let root = brain();
+    let database = root.parent().unwrap().join(format!(
+        "optional-sqlite-{}-{}.db",
+        std::process::id(),
+        root.file_name().unwrap().to_string_lossy()
+    ));
+    std::fs::write(&database, b"fixture").unwrap();
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let (collection, _) = writer
+        .run(|tx| {
+            source_records::append_declaration(
+                tx,
+                1_795_000_270.25,
+                "ent-owner",
+                Some("unattributed-local-request"),
+                "Optional SQLite",
+                "sqlite",
+                &["*".into()],
+                &[],
+                Some(&Map::new()),
+            )
+        })
+        .unwrap();
+    let reader = Brain::open(&root).unwrap();
+    let corpus = reader.corpus_id().to_owned();
+    source_bindings::bind(
+        &root,
+        &corpus,
+        &collection,
+        "sqlite",
+        &database,
+        source_bindings::Kind::File,
+        Some("unattributed-local-request"),
+        None,
+    )
+    .unwrap();
+    let plans = Mutex::new(source_acquisition::Plans::production());
+    let planned = source_service::plan_existing_local(
+        &reader,
+        &root,
+        &plans,
+        1_795_000_271.25,
+        &collection,
+        BTreeMap::new(),
+        BTreeMap::new(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(planned["counts"]["new"], 3, "{planned}");
+    assert_eq!(planned["counts"]["schema_new"], 1, "{planned}");
+    assert_eq!(planned["coverage"]["items"], "complete");
+    assert_eq!(planned["capture_semantics"], "a deterministic SQLite test capture");
+    drop(reader);
+    drop(writer);
+    task.join();
+}
+
+#[test]
 fn a_failed_new_draft_keeps_neither_declaration_nor_active_binding() {
     let root = brain();
     let folder = root.parent().unwrap().join(format!(
@@ -451,6 +722,64 @@ fn existing_bound_folder_gets_a_native_indexed_preview() {
         serde_json::json!(["note.md"])
     );
     assert!(plans.lock().unwrap().is_empty());
+    std::fs::write(folder.join("note.md"), b"scheduled change").unwrap();
+    let scheduled_plan = source_service::plan_existing(
+        &reader,
+        &root,
+        &plans,
+        1_795_000_302.5,
+        &collection,
+        BTreeMap::new(),
+        BTreeMap::new(),
+        None,
+    )
+    .unwrap();
+    let scheduled = source_service::sweep_existing_because(
+        &reader,
+        &writer,
+        &root,
+        &plans,
+        1_795_000_302.75,
+        &collection,
+        scheduled_plan["plan"].as_str().unwrap(),
+        "ent-owner",
+        Some("scheduled:magnet-due"),
+        BTreeMap::new(),
+        BTreeMap::new(),
+        false,
+        None,
+        "its Magnet's collection was due on the schedule its configuration sets",
+    )
+    .unwrap();
+    assert_eq!(
+        scheduled["admitted_by_action"]["changed"],
+        serde_json::json!(["note.md"])
+    );
+    let mut scope = reader.read_scope(ReadClass::Connector).unwrap();
+    let mut provenance = None;
+    scope
+        .query(
+            "SELECT because, detail FROM operational WHERE id = ?1",
+            &[Param::Text(scheduled["act"].as_str().unwrap())],
+            &mut |row| {
+                provenance = Some((
+                    row.value(0)?.text().map(str::to_owned),
+                    row.value(1)?.text().map(str::to_owned),
+                ));
+                Ok(Flow::Stop)
+            },
+        )
+        .unwrap();
+    let (because, detail) = provenance.unwrap();
+    assert_eq!(
+        because.as_deref(),
+        Some("its Magnet's collection was due on the schedule its configuration sets")
+    );
+    assert_eq!(
+        serde_json::from_str::<Json>(detail.as_deref().unwrap()).unwrap()["written_by"],
+        "scheduled:magnet-due"
+    );
+    drop(scope);
     let stale = source_service::plan_existing(
         &reader,
         &root,
@@ -524,9 +853,9 @@ async fn existing_folder_plan_and_sweep_stay_native_through_the_public_routes() 
     std::fs::write(folder.join("note.txt"), b"native source route").unwrap();
 
     let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
-    let (collection, _) = writer
+    let ((collection, _), (web_collection, _)) = writer
         .run(|tx| {
-            source_records::append_declaration(
+            let folder = source_records::append_declaration(
                 tx,
                 1_795_000_400.25,
                 "ent-owner",
@@ -536,7 +865,25 @@ async fn existing_folder_plan_and_sweep_stay_native_through_the_public_routes() 
                 &["*".into()],
                 &[],
                 None,
-            )
+            )?;
+            let options = serde_json::json!({
+                "urls": ["https://e.example/"], "depth": 0
+            })
+            .as_object()
+            .unwrap()
+            .clone();
+            let web = source_records::append_declaration(
+                tx,
+                1_795_000_401.25,
+                "ent-owner",
+                Some("unattributed-local-request"),
+                "Optional web route",
+                "web",
+                &["*".into()],
+                &[],
+                Some(&options),
+            )?;
+            Ok((folder, web))
         })
         .unwrap();
     source_bindings::bind(
@@ -634,6 +981,37 @@ async fn existing_folder_plan_and_sweep_stay_native_through_the_public_routes() 
         serde_json::json!(["note.txt"])
     );
 
+    if std::env::var_os("MENTIS_CAPABILITY_HOST").is_some() {
+        let initial = http(
+            address,
+            "POST",
+            "/api/sources/plan",
+            &serde_json::json!({"collection": web_collection}).to_string(),
+        )
+        .await;
+        let planned = run_to_end(address, &web_collection, initial).await;
+        assert_eq!(planned["state"], "done", "{planned}");
+        assert_eq!(planned["result"]["counts"]["new"], 1);
+        let plan = planned["result"]["plan"].as_str().unwrap();
+        let initial = http(
+            address,
+            "POST",
+            "/api/sources/sweep",
+            &serde_json::json!({
+                "collection": web_collection, "plan": plan, "by": actor,
+                "acknowledge_binding_change": false
+            })
+            .to_string(),
+        )
+        .await;
+        let swept = run_to_end(address, &web_collection, initial).await;
+        assert_eq!(swept["state"], "done", "{swept}");
+        assert_eq!(
+            swept["result"]["admitted_by_action"]["new"],
+            serde_json::json!(["example/one"])
+        );
+    }
+
     let initial = http(
         address,
         "POST",
@@ -723,6 +1101,34 @@ async fn existing_folder_plan_and_sweep_stay_native_through_the_public_routes() 
             .is_some()
     );
     drop(scope);
+    drop(reader);
+
+    let unbound = http(
+        address,
+        "POST",
+        "/api/sources/unbind",
+        &serde_json::json!({"collection": new_collection}).to_string(),
+    )
+    .await;
+    assert_eq!(unbound["unbound"], true, "{unbound}");
+    let rebound = http(
+        address,
+        "POST",
+        "/api/sources/bind",
+        &serde_json::json!({"collection": new_collection, "root": new_folder}).to_string(),
+    )
+    .await;
+    assert!(rebound["binding"].as_str().unwrap().starts_with("bnd-"));
+    let reader = Brain::open(&root).unwrap();
+    assert_eq!(
+        source_bindings::binding(&root, reader.corpus_id(), new_collection)
+            .unwrap()
+            .unwrap()["root"],
+        std::fs::canonicalize(&new_folder)
+            .unwrap()
+            .to_string_lossy()
+            .as_ref()
+    );
     drop(reader);
 
     let unsupported = serde_json::json!({
