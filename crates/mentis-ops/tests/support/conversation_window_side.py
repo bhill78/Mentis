@@ -2,8 +2,11 @@
 
 A has `H` older Turns and B has `10 * H`, then both get the same newest content: roots, nested
 replies, folded agent work (follow-ups of a run and a Magnet's bookkeeping), an edited and a deleted
-Turn, a filed reply, replies to and from another Conversation, an attachment Python annotates, and a
-thread bigger than a reply page.
+Turn, a filed reply, replies to and from another Conversation, a Turn whose parts Python annotates
+(files held, missing and corrupt, a ref to no artifact, a ref to something that isn't one), anchored
+replies (a version anchor, and a text range of a version since edited), a chain of agent work
+deeper than a walk reads under a drawn follow-up, a Topic of several Turns (filed replies whose
+parents are and aren't filed, a folded follow-up among them), and a thread bigger than a reply page.
 C has A's history and A's newest content with ten times A's folded roots interleaved among its
 newest drawn roots (`EXTRA` more, about half a run's follow-ups and half a Magnet's bookkeeping), as the
 newest window of a big Conversation is on TEST.
@@ -12,14 +15,20 @@ newest window of a big Conversation is on TEST.
 Conversations (Turns, replies, acts and folded agent work), touching nothing of A, B or C.
 
 Printed: each Turn's light view (`_turn_view` + `_placed`, as the conversation read and the thread
-read build them), the fields form, `batch=<N>`'s first and last, the roots, and the big threads.
+read build them), the fields form, `batch=<N>`'s first and last, the roots, and the big threads; and
+for each Conversation's Topic, its units, each of their views as the focused read places them
+(`in_scope` the Topic's Turns), and `batch=<N>&topic=`'s first, last, older and newer.
 """
 import json
+import os
 import sys
 from types import SimpleNamespace
 
-from mentis.conversation import versions
-from mentis.web import _placed, _reply_chain, _routes, _subtree, _threads_of, _turn_view
+from mentis import artifacts
+from mentis.conversation import anchors, versions
+from mentis.spine import held as held_store
+from mentis.web import (_placed, _reply_chain, _routes, _scope_units, _subtree, _threads_of,
+                        _turn_view)
 from mentis.web.fixture import build
 
 import mentis.api as api
@@ -85,6 +94,19 @@ def conversation(name, older):
     return c
 
 
+def admitted(data, name, keep=True):
+    """An Admission of these bytes, held (or, `keep` False, their file gone: held-but-missing)."""
+    digest, _ = held_store.put(corpus.root, data)
+    adm = artifacts.admit_generated(corpus, digest, len(data), source="window-test",
+                                    door="window-test", name=name, media_type="text/plain",
+                                    actor=owner)
+    if not keep:
+        gone = held_store.path(corpus.root, digest)
+        os.chmod(gone, 0o644)
+        os.remove(gone)
+    return adm
+
+
 def newest(c, extra=0):
     """The same content, newest in every Conversation; `extra` more folded roots among the newest."""
     topic = cv.open_topic(c, "Plans", attributed_to=owner)
@@ -93,24 +115,58 @@ def newest(c, extra=0):
     b = cv.say(c, vera, text("reply to the reply"), replies_to=a)
     deep = cv.say(c, owner, text("deeper"), replies_to=b)
     cv.assign_topic(a, topic, attributed_to=owner)
+    cv.assign_topic(deep, topic, attributed_to=owner)
     edited = cv.say(c, owner, text("before the edit"))
+    # A text range of the first version, which the edit leaves behind: its likeness is counted.
+    ranged = anchors.create_anchor(cv, {"version": edited, "type": "text-range", "part": 0,
+                                        "start": 0, "end": 6, "unit": "codepoint",
+                                        "expected_excerpt": "before"}, by=owner)["anchor"]
     versions.edit(cv, edited, by=owner, text="after the edit")
+    whole = anchors.create_anchor(cv, {"version": r1, "type": "version"}, by=nadia)["anchor"]
+    cv.say(c, nadia, [{"type": "text", "text": "on this version"},
+                      {"type": "anchor", "ref": whole}], replies_to=r1)
+    cv.say(c, vera, [{"type": "anchor", "ref": ranged}, {"type": "text", "text": "this word"}],
+           replies_to=edited)
+    cv.assign_topic(edited, topic, attributed_to=owner)
     gone = cv.say(c, owner, text("to be deleted"))
     versions.delete(cv, gone, by=owner, because="not needed")
     cv.say(c, nadia, text("answers a Turn elsewhere"), replies_to=far)
     cv.say(elsewhere, vera, text("answers from elsewhere"), replies_to=r1)
-    held = cv.say(c, owner, [{"type": "text", "text": "see"},
-                             {"type": "image", "ref": "sha256:" + "0" * 64, "name": "x.png"}])
+    corrupt = admitted(f"to be corrupted in {c}".encode(), "c.txt")
+    spoiled = held_store.path(corpus.root, artifacts.describe(corpus, corrupt,
+                                                              verify=False)["digest"])
+    os.chmod(spoiled, 0o644)
+    spoiled.write_bytes(b"not what was held")
+    held = cv.say(c, owner, [
+        {"type": "text", "text": "see"},
+        {"type": "image", "ref": "sha256:" + "0" * 64, "name": "x.png"},
+        {"type": "file", "ref": admitted(f"held in {c}".encode(), "a.txt"), "alt": "a.txt"},
+        {"type": "file", "ref": admitted(f"never held in {c}".encode(), "m.txt", keep=False)},
+        {"type": "file", "ref": corrupt, "artifact": "replaced in place"},
+        {"type": "link", "ref": admitted(f"linked in {c}".encode(), "l.txt")},
+        {"type": "file", "ref": r1},
+        {"type": "file", "ref": 7},
+    ])
     big = cv.say(c, owner, text("a big thread"))
+    cv.assign_topic(big, topic, attributed_to=owner)
     prev = big
     for i in range(30):
         prev = cv.say(c, nadia if i % 2 else vera, text(f"big {i}"),
                       replies_to=prev if i % 3 == 0 else big)
+        if i in (0, 4, 9):
+            cv.assign_topic(prev, topic, attributed_to=owner)
     # A run's follow-ups nobody was addressed by: agent work, folded. One has a reply that isn't.
     for i in range(4):
-        cv.say(c, nadia, text(f"agent follow-up {i}"), written_by="exe-fold")
+        fu = cv.say(c, nadia, text(f"agent follow-up {i}"), written_by="exe-fold")
+        if i == 2:
+            cv.assign_topic(fu, topic, attributed_to=owner)
     f = cv.say(c, nadia, text("agent follow-up with a reply"), written_by="exe-fold")
     cv.say(c, vera, text("a reply to it"), replies_to=f)
+    # Agent work ten deep under it: a walk from one of them alone reads further than a walk from
+    # all of them, so each is classified as it would be alone.
+    prev = f
+    for i in range(10):
+        prev = cv.say(c, nadia, text(f"agent chain {i}"), written_by="exe-fold", replies_to=prev)
     # A Magnet's bookkeeping, under the owner: folded.
     m = cv.say(c, owner, text("one page extracted"))
     cv.record_act(actor=owner, act="magnet-extracted", conversation=c, turn=m)
@@ -123,7 +179,7 @@ def newest(c, extra=0):
                 cv.say(c, nadia, text(f"agent follow-up {i}.{j}"), written_by="exe-fold")
         cv.say(c, owner if i % 2 else vera, text(f"newest root {i}"))
     return {"big": big, "deep": deep, "held": held, "edited": edited, "gone": gone,
-            "r1": r1, "mechanics": m}
+            "r1": r1, "mechanics": m, "topic": topic, "chained": f}
 
 
 def light(cid, since):
@@ -145,6 +201,24 @@ def light(cid, since):
     return views, roots, {t: [x["turn"] for x in under.get(t, [])] for t in roots}
 
 
+def focused(cid, topic):
+    """The focused read's units, and each one's light view as it places them."""
+    rows = cv.turns(cid)
+    chain = _reply_chain(corpus, [r["turn"] for r in rows])
+    root_of, _ = _threads_of(rows, chain)
+    under = _subtree(rows, chain)
+    numbers = {r["turn"]: r["number"] for r in rows}
+    wanted = set(x["id"] for x in cv.topic_contributions(topic))
+    units, unit = _scope_units(rows, wanted, root_of)
+    assert unit == "turn"
+    views = {}
+    for r in units:
+        v = _placed(_turn_view(st, r["entry"], r["number"]), r["turn"], root_of=root_of,
+                    chain=chain, under=under, in_scope=wanted, numbers=numbers)
+        views[r["turn"]] = {k: v[k] for k in LIGHT}
+    return [r["turn"] for r in units], views
+
+
 a = conversation("Window", H)
 a_ids = newest(a)
 b = conversation("Window", 10 * H)
@@ -152,7 +226,7 @@ b_ids = newest(b)
 c = conversation("Window", H)
 c_ids = newest(c, EXTRA)
 out = {"a": a, "b": b, "c": c, "extra": EXTRA, "ids": {a: a_ids, b: b_ids, c: c_ids}, "views": {}, "roots": {}, "under": {},
-       "fields": {}, "batch": {}}
+       "fields": {}, "batch": {}, "topic": {}}
 for cid, since in ((a, 0), (b, 10 * H), (c, H)):
     views, roots, under = light(cid, since)
     out["views"].update(views)
@@ -163,5 +237,12 @@ for cid, since in ((a, 0), (b, 10 * H), (c, H)):
     full = _routes(st, f"/api/conversations/{cid}", {"batch": [str(N)]}, {}, "GET")
     out["batch"][cid] = {k: full["batch"][k] for k in ("first", "last", "older", "units_total")}
     out["batch"][cid]["turns_total"] = full["turns_total"]
+    topic = out["ids"][cid]["topic"]
+    units, views = focused(cid, topic)
+    got = _routes(st, f"/api/conversations/{cid}", {"batch": [str(N)], "topic": [topic]}, {},
+                  "GET")
+    out["topic"][cid] = {"units": units, "views": views,
+                         "batch": {k: got["batch"][k] for k in
+                                   ("first", "last", "older", "newer", "units_total")}}
 print(json.dumps(out))
 corpus.close()

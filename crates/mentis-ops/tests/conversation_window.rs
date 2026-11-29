@@ -2,20 +2,24 @@
 //! `_turn_view` + `_placed` for that Turn, key by key; the window pages through every root and every
 //! reply exactly once; and a Conversation with ten times the history and the same newest content
 //! costs the same statements and the same bytes. Ten times the folded roots among the same drawn
-//! ones cost only their stubs, and ten times the history elsewhere in the Brain costs nothing.
+//! ones cost only their stubs, and ten times the history elsewhere in the Brain costs nothing. Parts
+//! Python annotates (held, missing and corrupt files, anchors) are annotated here, so nothing of
+//! the world is pending. A Topic in force pages by its Turns, as Python's focused read does, at a
+//! cost that follows the Topic's window too.
 
 #[path = "../../mentis-rules/tests/support/mod.rs"]
 mod support;
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use mentis_ops::conversation_window::{ConversationWindow, ConversationWindowArgs, Mode};
 use mentis_ops::pyjson::Py;
 use mentis_ops::views::{ConversationFields, ConversationFieldsArgs};
-use mentis_ops::window::classify;
-use mentis_ops::{ReadOp, ReadRequest};
+use mentis_ops::window::{Window, classify};
+use mentis_ops::{OpError, ReadOp, ReadRequest};
 use mentis_record::{Brain, BrainOpener, ReadClass, RecordReader};
 use serde_json::Value;
 
@@ -54,6 +58,9 @@ fn side_script() -> PathBuf {
     support::repo_root().join("crates/mentis-ops/tests/support/conversation_window_side.py")
 }
 
+/// The front's window over the test Brain: what finishes an answer (hashes its held files).
+static WINDOW: OnceLock<Window> = OnceLock::new();
+
 fn world() -> (PathBuf, Value) {
     let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("conversation-window-{}", std::process::id()));
@@ -74,6 +81,7 @@ fn world() -> (PathBuf, Value) {
         String::from_utf8_lossy(&done.stderr)
     );
     eprintln!("Python wrote and answered in {:?}", started.elapsed());
+    assert!(WINDOW.set(Window::new(&root, &root)).is_ok());
     (root, serde_json::from_slice(&done.stdout).unwrap())
 }
 
@@ -100,34 +108,46 @@ fn ask(
     size: usize,
     replies: usize,
 ) -> Asked {
+    focused(brain, conversation, None, mode, size, replies).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// The window, read and then finished with no scope held, as the front reads it.
+fn focused(
+    brain: &dyn RecordReader,
+    conversation: &str,
+    topic: Option<&str>,
+    mode: Mode,
+    size: usize,
+    replies: usize,
+) -> Result<Asked, OpError> {
     let mut scope = brain.read_scope(ReadClass::Foreground).unwrap();
     let before = scope.statements();
     let started = Instant::now();
-    let read = ConversationWindow
-        .read(
-            scope.as_mut(),
-            &request(ConversationWindowArgs {
-                conversation: conversation.to_owned(),
-                mode: mode.clone(),
-                size,
-                replies,
-            }),
-        )
-        .unwrap_or_else(|e| panic!("{mode:?}: {e}"));
-    let elapsed = started.elapsed();
+    let mut read = ConversationWindow.read(
+        scope.as_mut(),
+        &request(ConversationWindowArgs {
+            conversation: conversation.to_owned(),
+            mode: mode.clone(),
+            size,
+            replies,
+            topic: topic.map(str::to_owned),
+        }),
+    )?;
     let statements = scope.statements() - before;
+    drop(scope);
+    let row = read.rows.pop().unwrap().0.finish(WINDOW.get().unwrap());
+    let elapsed = started.elapsed();
     assert!(
         statements <= ConversationWindow::BUDGET.statements,
         "{mode:?}: {statements} statements"
     );
-    let row = read.rows.into_iter().next().unwrap().0;
     let json = serde_json::from_str(&row.dumps()).unwrap();
-    Asked {
+    Ok(Asked {
         row,
         json,
         statements,
         elapsed,
-    }
+    })
 }
 
 /// Bytes of the answer's folded stubs, each as it is written into the answer.
@@ -169,18 +189,18 @@ fn s(v: &Value) -> &str {
     v.as_str().unwrap_or_else(|| panic!("not text: {v}"))
 }
 
-/// Each light view is Python's, key by key; each stub is the root's own; nothing is shown twice;
-/// what is pending is only what Python annotates; and the Conversation's fields are the fields
-/// form's, byte for byte. Answers the ids it showed, each kind apart.
+/// Each light view is Python's, key by key (as the focused read places it, with a Topic in force);
+/// each stub is the root's own; nothing is shown twice; nothing is pending; and the Conversation's
+/// fields are the fields form's, byte for byte. Answers the ids it showed, each kind apart.
 fn check(brain: &dyn RecordReader, py: &Value, cid: &str, asked: &Asked, why: &str) -> Shown {
-    let views = &py["views"];
-    let held: BTreeSet<&str> = py["ids"]
-        .as_object()
-        .unwrap()
-        .values()
-        .map(|ids| s(&ids["held"]))
-        .collect();
     let answer = &asked.json;
+    let views = match answer["window"].get("topic") {
+        None => &py["views"],
+        Some(topic) => {
+            assert_eq!(*topic, py["ids"][cid]["topic"], "{why}: the Topic");
+            &py["topic"][cid]["views"]
+        }
+    };
     let mut shown = Shown::default();
     for turn in answer["turns"].as_array().unwrap() {
         let id = s(&turn["id"]);
@@ -199,11 +219,8 @@ fn check(brain: &dyn RecordReader, py: &Value, cid: &str, asked: &Asked, why: &s
         assert!(shown.all.insert(id.to_owned()), "{why}: {id} twice");
         shown.viewed.push(id.to_owned());
     }
-    for id in answer["pending"].as_array().unwrap() {
-        let id = s(id);
-        assert!(held.contains(id), "{why}: {id} is pending");
-        assert!(shown.all.insert(id.to_owned()), "{why}: {id} twice");
-        shown.viewed.push(id.to_owned());
+    if let Some(id) = answer["pending"].as_array().unwrap().first() {
+        panic!("{why}: {id} is pending");
     }
     for stub in answer["folded"].as_array().unwrap() {
         let id = s(&stub["id"]);
@@ -273,9 +290,17 @@ struct Shown {
 /// a number as its distance from the newest Turn.
 fn normalised(value: &Value, total: i64, ids: &mut HashMap<String, usize>, key: &str) -> Value {
     match value {
-        Value::String(text) if text.starts_with("ent-") => {
+        Value::String(text)
+            if text.starts_with("ent-")
+                || text.starts_with("adm-")
+                || (text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit())) =>
+        {
             let next = ids.len();
             Value::String(format!("id{}", ids.entry(text.clone()).or_insert(next)))
+        }
+        Value::String(text) if text.starts_with("/api/artifacts/") => {
+            let next = ids.len();
+            Value::String(format!("url{}", ids.entry(text.clone()).or_insert(next)))
         }
         Value::Number(n) if n.is_f64() => Value::Null,
         Value::Number(n)
@@ -322,17 +347,67 @@ fn the_window_is_pythons_view_of_each_turn_and_its_cost_follows_the_window() {
         window["first"].as_i64().unwrap() - 1
     );
     assert!(shown.folded.len() >= 5, "{:?}", shown.folded);
-    assert!(
-        shown.viewed.iter().any(|id| id == s(&ids["held"])),
-        "the attachment is in the window"
+    // Its parts are annotated as Python annotates them: what stands behind each file, read now.
+    let held = recent.json["turns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == ids["held"])
+        .expect("the attachments are in the window");
+    let states: Vec<&str> = held["parts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p["artifact"]["state"].as_str())
+        .collect();
+    assert_eq!(
+        states,
+        ["held", "held-but-missing", "held-but-corrupt", "held"],
+        "{held}"
     );
-    assert!(
-        recent.json["pending"]
-            .as_array()
-            .unwrap()
-            .contains(&ids["held"]),
-        "and pending"
+    // And the anchored replies their anchors: a range of a version since edited, and a whole
+    // version (in the thread of root one).
+    let r1_thread = ask(
+        &brain,
+        &a,
+        Mode::Thread {
+            root: s(&ids["r1"]).to_owned(),
+            skip: 0,
+        },
+        N,
+        64,
     );
+    check(&brain, &py, &a, &r1_thread, "root one's thread");
+    let anchored: Vec<Value> = [&recent, &r1_thread]
+        .iter()
+        .flat_map(|asked| asked.json["turns"].as_array().unwrap())
+        .flat_map(|t| t["parts"].as_array().unwrap())
+        .filter_map(|p| p.get("anchor_view").cloned())
+        .collect();
+    for kind in ["text-range", "version"] {
+        assert!(
+            anchored.iter().any(|v| v["selector"]["type"] == kind),
+            "{kind}: {anchored:?}"
+        );
+    }
+    assert!(
+        anchored
+            .iter()
+            .any(|v| v["likeness_in_current"]["occurrences"] == 0),
+        "{anchored:?}"
+    );
+    // The agent chain under the drawn follow-up: each link classified as it is alone.
+    let chain = ask(
+        &brain,
+        &a,
+        Mode::Thread {
+            root: s(&ids["chained"]).to_owned(),
+            skip: 0,
+        },
+        N,
+        64,
+    );
+    check(&brain, &py, &a, &chain, "chain");
     for (turn, key) in [(&ids["edited"], "revision"), (&ids["gone"], "deleted")] {
         let view = recent.json["turns"]
             .as_array()
@@ -454,11 +529,105 @@ fn the_window_is_pythons_view_of_each_turn_and_its_cost_follows_the_window() {
         .iter()
         .map(|t| s(&t["id"]))
         .collect();
-    assert_eq!(
-        listed,
-        [&named[0], &named[1], &named[3]].map(String::as_str)
-    );
+    assert_eq!(listed, named.iter().map(String::as_str).collect::<Vec<_>>());
     assert_eq!(shown.viewed.len(), 4);
+
+    // A Topic in force: its Turns are the units, flat, and each is placed in the Topic's scope.
+    let topic = s(&ids["topic"]).to_owned();
+    let units: Vec<&str> = py["topic"][&a]["units"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(s)
+        .collect();
+    let on = focused(&brain, &a, Some(&topic), Mode::Recent, N, 5).unwrap();
+    let shown = check(&brain, &py, &a, &on, "topic");
+    let window = &on.json["window"];
+    for key in ["first", "last", "older", "newer", "units_total"] {
+        assert_eq!(window[key], py["topic"][&a]["batch"][key], "topic's {key}");
+    }
+    assert!(
+        !shown.folded.is_empty(),
+        "a folded unit: {:?}",
+        shown.folded
+    );
+    assert!(
+        shown.viewed.iter().all(|id| units.contains(&id.as_str())),
+        "only the Topic's"
+    );
+    assert!(
+        on.json["turns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t.get("reply_page").is_none()),
+        "nothing under a unit"
+    );
+    let scoped: BTreeSet<String> = on.json["turns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["parent_in_scope"].to_string())
+        .collect();
+    assert_eq!(
+        scoped.len(),
+        3,
+        "filed replies whose parents are and aren't filed: {scoped:?}"
+    );
+    for forward in [false, true] {
+        let mut seen: Vec<String> = Vec::new();
+        let mut at: Option<i64> = None;
+        loop {
+            let mode = match (forward, at) {
+                (false, None) => Mode::Recent,
+                (false, Some(first)) => Mode::Before(first as u64),
+                (true, None) => Mode::After(0),
+                (true, Some(last)) => Mode::After(last as u64),
+            };
+            let page = focused(&brain, &a, Some(&topic), mode, 2, 64).unwrap();
+            let shown = check(&brain, &py, &a, &page, "topic paging");
+            let window = &page.json["window"];
+            let edge = if forward {
+                &window["last"]
+            } else {
+                &window["first"]
+            };
+            let Some(edge) = edge.as_i64() else {
+                break;
+            };
+            seen.extend(shown.viewed.iter().chain(&shown.folded).cloned());
+            at = Some(edge);
+        }
+        seen.sort_by_key(|id| py["topic"][&a]["views"][id.as_str()]["number"].as_i64());
+        assert_eq!(seen, units, "topic, forward: {forward}");
+    }
+    let deep_number = py["views"][deep]["number"].as_u64().unwrap();
+    let around = focused(&brain, &a, Some(&topic), Mode::Around(deep_number), 3, 0).unwrap();
+    let shown = check(&brain, &py, &a, &around, "topic around");
+    assert!(
+        shown.viewed.iter().any(|v| v == deep),
+        "around shows {deep}"
+    );
+    let b1_number = py["views"][s(&ids["r1"])]["number"].as_u64().unwrap();
+    for (mode, what) in [
+        (Mode::Around(b1_number), "around a Turn the Topic hasn't"),
+        (
+            Mode::Thread {
+                root: big.to_owned(),
+                skip: 0,
+            },
+            "a thread under a Topic",
+        ),
+        (Mode::Ids(vec![deep.to_owned()]), "ids under a Topic"),
+    ] {
+        assert!(
+            matches!(
+                focused(&brain, &a, Some(&topic), mode, N, 5),
+                Err(OpError::NotOwned { .. })
+            ),
+            "{what} goes on to Python"
+        );
+    }
 
     // Tenfold: the same newest content after ten times the history.
     let big_b = ask(&brain, &b, Mode::Recent, N, 5);
@@ -490,6 +659,32 @@ fn the_window_is_pythons_view_of_each_turn_and_its_cost_follows_the_window() {
         big_b.row.dumps().len() as i64,
     );
     assert!((lb - la).abs() * 50 <= la, "bytes: {la} and {lb}");
+    // And with the Topic in force: the same statements and the same answer.
+    let topic_b = s(&py["ids"][&b]["topic"]).to_owned();
+    let on_b = focused(&brain, &b, Some(&topic_b), Mode::Recent, N, 5).unwrap();
+    check(&brain, &py, &b, &on_b, "tenfold topic");
+    eprintln!(
+        "topic window, {N} units: A {} statements, {} bytes, {:?}; B {} statements, {} bytes, {:?}",
+        on.statements,
+        on.row.dumps().len(),
+        on.elapsed,
+        on_b.statements,
+        on_b.row.dumps().len(),
+        on_b.elapsed,
+    );
+    assert_eq!(on.statements, on_b.statements, "topic statements");
+    // `older` and `newer` count the Topic's Turns, not numbers: the same in both.
+    let (mut ja, mut jb) = (on.json.clone(), on_b.json.clone());
+    assert_eq!(ja["window"]["older"], jb["window"]["older"]);
+    ja["window"]["older"] = Value::Null;
+    jb["window"]["older"] = Value::Null;
+    assert_eq!(
+        normalised(&ja, ta, &mut HashMap::new(), ""),
+        normalised(&jb, tb, &mut HashMap::new(), ""),
+        "the same focused answer, past what history changes"
+    );
+    let (fa, fb) = (on.row.dumps().len() as i64, on_b.row.dumps().len() as i64);
+    assert!((fb - fa).abs() * 50 <= fa, "topic bytes: {fa} and {fb}");
 
     // Fold density: C is A with ten times A's folded roots interleaved among its newest drawn
     // roots, as the newest window of a big Conversation is on TEST. The window draws the same roots
