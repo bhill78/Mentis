@@ -89,6 +89,10 @@ def conversation(name, older):
     c = cv.open_conversation(name, about="window test")
     for p in (owner, nadia, vera):
         cv.join(p, c)
+    cv.instruct_conversation(c, "Keep the read bounded.", about="performance",
+                             attributed_to=owner)
+    cv.place(w["personas"]["Designer"], c, by=owner,
+             because="design work here uses the Designer behaviour")
     for i in range(older):
         cv.say(c, owner if i % 3 else nadia, text(f"older {i}"))
     return c
@@ -228,7 +232,7 @@ b_ids = newest(b)
 c = conversation("Window", H)
 c_ids = newest(c, EXTRA)
 out = {"a": a, "b": b, "c": c, "extra": EXTRA, "ids": {a: a_ids, b: b_ids, c: c_ids}, "views": {}, "roots": {}, "under": {},
-       "fields": {}, "batch": {}, "topic": {},
+       "fields": {}, "batch": {}, "topic": {}, "instructions": {},
        "origin": {a: anchors.origin(cv, a),
                   a_ids["child"]: anchors.origin(cv, a_ids["child"]),
                   b_ids["child"]: anchors.origin(cv, b_ids["child"])}}
@@ -240,6 +244,7 @@ for cid, since in ((a, 0), (b, 10 * H), (c, H)):
     out["fields"][cid] = _routes(st, f"/api/conversations/{cid}",
                                  {"fields": ["name,about,participants,topics"]}, {}, "GET")
     full = _routes(st, f"/api/conversations/{cid}", {"batch": [str(N)]}, {}, "GET")
+    out["instructions"][cid] = full["instructions"]
     out["batch"][cid] = {k: full["batch"][k] for k in ("first", "last", "older", "units_total")}
     out["batch"][cid]["turns_total"] = full["turns_total"]
     topic = out["ids"][cid]["topic"]

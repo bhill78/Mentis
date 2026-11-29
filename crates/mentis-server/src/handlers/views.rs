@@ -1,6 +1,7 @@
 //! R4.2's owner-side durable views.
 
 use mentis_ops::annotations::ConversationOrigin;
+use mentis_ops::conversation_live::ConversationInstructions;
 use mentis_ops::conversation_secondary::{self, ConversationSecondary, ConversationSecondaryArgs};
 use mentis_ops::conversation_secondary::{TurnFields, TurnFieldsArgs};
 use mentis_ops::conversation_window::{self, ConversationWindow, ConversationWindowArgs, Mode};
@@ -314,6 +315,21 @@ fn conversation_fields(context: &Context, ask: &Ask) -> Reply {
         }
         return match read(context, &ConversationOrigin, &conversation.to_owned(), None) {
             Ok(mut result) => answer(result.rows.pop().unwrap().0),
+            Err(error) => failed(error),
+        };
+    }
+    if let Some(conversation) = rest.strip_suffix("/instructions") {
+        if !plain_id(conversation) {
+            return Reply::NotOwned;
+        }
+        return match read(
+            context,
+            &ConversationInstructions,
+            &conversation.to_owned(),
+            None,
+        ) {
+            Ok(mut result) => answer(result.rows.pop().unwrap().0),
+            Err(OpError::NotFound { .. }) => Reply::NotOwned,
             Err(error) => failed(error),
         };
     }

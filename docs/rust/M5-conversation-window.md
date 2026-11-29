@@ -108,6 +108,14 @@ and uses the child Conversation's recorded opening reason when erasure blanked t
 Conversation opened from nothing answers `origin: null`. Its cost follows that one lineage and is
 independent of either Conversation's unrelated history.
 
+`instructions` likewise has its own Rust-owned record read:
+`GET /api/conversations/<cid>/instructions`. It reads only active `scoped-to` placements at that
+Conversation, then asks each placed material's current Kind declaration whether it directs work.
+Its `text` is rendered through the same `text`/`behaviour`, declared-field and form-label rules as
+Python's full Conversation form. A body shape Rust cannot render exactly forwards whole. The read
+does not inspect the Conversation's Turns, and its statement cost is unchanged by unrelated or
+older Conversation history.
+
 ## Secondary
 
     GET /api/conversations/<cid>?window=secondary&ids=<turn>,<turn>,...&fields=name   (at most 64)

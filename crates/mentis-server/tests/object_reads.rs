@@ -204,6 +204,7 @@ fn every_read_is_python_s_bytes_or_forwarded() {
     };
     // A read that always forwards doesn't pass here.
     for (name, sort) in [
+        ("conversation-fields", "instructions"),
         ("turns", "fields"),
         ("document", "held"),
         ("document", "no bytes"),

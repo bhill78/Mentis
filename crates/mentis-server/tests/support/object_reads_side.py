@@ -58,6 +58,8 @@ def change(brain):
     owner = cv.resolve_participant("@r1-owner")
     known = python_side._named(corpus, "conversation", "R1 known conversation")
     second = python_side._named(corpus, "conversation", "R1 second conversation")
+    cv.instruct_conversation(known, "Keep this fixture's reads bounded.",
+                             about="Rust parity", attributed_to=owner)
 
     # -- what a search and a find read ---------------------------------------------------------------
     for words in ("KELVIN and kelvin in one", "Kelvin with the sign", "ſo long, İstanbul ı",
@@ -328,6 +330,19 @@ def wire(brain):
                 f"ids={turn}&fields=returned_with,addressees",
                 f"ids={turn},{turn}&fields=expectations,expectations")
     turns_route("fields refused", f"ids={turn}&fields=", f"ids={turn}&fields=unknown")
+
+    # -- /api/conversations/<id>/instructions ------------------------------------------------------
+    # The dedicated M5 route is new; its value is Python's exact full-form piece.
+    from mentis.web import _routes
+    full = _routes(st, f"/api/conversations/{known}", {"batch": ["1"]}, {}, "GET")
+    cases.append({
+        "route": "conversation-fields",
+        "path": f"/api/conversations/{known}/instructions",
+        "query": "",
+        "sort": "instructions",
+        "status": 200,
+        "body": json.dumps({"conversation": known, "instructions": full["instructions"]}),
+    })
 
     # -- /fluid/api/search ---------------------------------------------------------------------------
     needles = ["longphrase " * 25 + "longphrase", "longphrase " * 22 + "long", "needle", "NEEDLE", "kelvin", "KELVIN", "so", "SO", "i", "istanbul", "caf", "two  spaces",
