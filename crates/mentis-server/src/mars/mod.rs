@@ -48,6 +48,7 @@ pub mod model;
 pub mod node;
 pub mod permissions;
 pub mod policy;
+pub mod prompt;
 pub mod production;
 pub mod recovery;
 pub mod reply;

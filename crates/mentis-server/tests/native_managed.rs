@@ -274,22 +274,24 @@ fn production_handoff_composes_selection_and_start_only_from_the_request() {
         },
     )
     .unwrap();
-    assert_eq!(prepared.authored.work, "Use this exact managed request.");
-    let lifecycle = prepared
-        .dispatch
+    let handoff::Prepared {
+        authored,
+        prompt,
+        dispatch,
+    } = prepared;
+    assert_eq!(authored.work, "Use this exact managed request.");
+    assert!(prompt.full.contains("# Managed request context"));
+    let lifecycle = dispatch
         .lifecycle(
             writer.clone(),
             Arc::new(Runs::new()),
             &root,
             Duration::from_secs(30),
             production::PromptRequest {
-                prompt: prepared.authored.work,
+                prompt: prompt.full,
                 turn_timeout: None,
                 admission: production::PromptAdmission::Managed {
-                    prepared_payloads: py(&json!({
-                        "full": "f".repeat(64),
-                        "continuation": null
-                    })),
+                    prepared_payloads: prompt.prepared_payloads,
                     reservation_id: None,
                 },
                 on_update: Box::new(|_| {}),

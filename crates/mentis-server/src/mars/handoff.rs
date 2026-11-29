@@ -16,6 +16,7 @@ use crate::front::native_grants::NativeGrants;
 use super::NodeOffer;
 use super::admission::{self, Authored};
 use super::production::{self, GrantContext, PreparedDispatch};
+use super::prompt;
 use super::selection;
 use super::start::{StartContext, StartDecision, StartIdentity};
 
@@ -35,6 +36,7 @@ pub struct Environment<'a> {
 
 pub struct Prepared {
     pub authored: Authored,
+    pub prompt: prompt::Composition,
     pub dispatch: PreparedDispatch,
 }
 
@@ -45,6 +47,7 @@ pub fn compose(
     environment: Environment<'_>,
 ) -> Result<Prepared, String> {
     let authored = admission::read(writer, environment.root, expectation)?;
+    let prompt = prompt::compose(&authored)?;
     let run = fresh_id("opr")?;
     let execution = crate::session_grant::uuid4()
         .map_err(|error| format!("a native execution id could not be made: {error}"))?;
@@ -111,9 +114,7 @@ pub fn compose(
         execution_mode: authored.execution_mode.clone(),
         request_by_owner: authored.by_owner,
         grant,
-        // Governing material is added by the native prompt composition boundary. Until that
-        // boundary has established ids, an empty set is the only non-authoritative value.
-        delivered: Vec::new(),
+        delivered: prompt.delivered.clone(),
         bridge: environment.bridge.to_owned(),
         corpus: serving_brain(&authored, writer)?,
         record: environment.root.to_string_lossy().into_owned(),
@@ -124,7 +125,11 @@ pub fn compose(
         cleanup_timeout: environment.cleanup_timeout,
     };
     let dispatch = production::compose(environment.offers, environment.grants, request)?;
-    Ok(Prepared { authored, dispatch })
+    Ok(Prepared {
+        authored,
+        prompt,
+        dispatch,
+    })
 }
 
 fn serving_brain(authored: &Authored, writer: &Writer) -> Result<String, String> {
