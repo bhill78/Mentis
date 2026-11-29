@@ -802,7 +802,10 @@ fn owner_word(rec: &mut Rec<'_, '_>, request: &str, owner: &str) -> R<Option<(St
 
 /// `Conversations.authority_in_force(expectation)["operations"]`: what the request may organise
 /// at the writer's position, the owner's later word on it and on the work above it included.
-fn authority_in_force(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Vec<String>> {
+pub(crate) fn authority_in_force(
+    rec: &mut Rec<'_, '_>,
+    expectation: &str,
+) -> R<Vec<String>> {
     let (mut ops, _) = authority_of(rec, expectation)?;
     let Some(owner) = owner(rec)? else {
         return Ok(ops);

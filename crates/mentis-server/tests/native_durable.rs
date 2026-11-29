@@ -11,6 +11,7 @@ use mentis_record::pyjson::Py;
 use mentis_record::write::{ActRecord, WriteError, Writer, WriterConfig};
 use mentis_record::{Flow, Param};
 use mentis_server::mars::durable::DurableStart;
+use mentis_server::mars::policy::NativeStartPolicy;
 use mentis_server::mars::runs::Runs;
 use mentis_server::mars::{
     DeliveryEvidence, DeliveryState, PermissionDecision, Placement, PromptSpec,
@@ -80,6 +81,12 @@ fn start_detail(instance: &str) -> Py {
     for (key, value) in &mut detail {
         match key.as_str() {
             "instance" => *value = Py::str(instance),
+            "authority" => {
+                *value = Py::Dict(vec![
+                    ("scope".into(), Py::str("worker")),
+                    ("organising".into(), Py::List(Vec::new())),
+                ])
+            }
             "selected_runtime" => *value = Py::str("codex"),
             _ => {}
         }
@@ -109,18 +116,18 @@ fn end_detail() -> Py {
     ])
 }
 
-fn active(instance: &str) -> ActiveExecution {
+fn active(instance: &str, expectation: &str) -> ActiveExecution {
     ActiveExecution {
         reference: instance.into(),
         participant: "ent-participant".into(),
         conversation: Some("ent-conversation".into()),
         runtime: Some("codex".into()),
         persona: None,
-        for_expectation: Some("opr-work".into()),
+        for_expectation: Some(expectation.into()),
     }
 }
 
-fn start(run: &str, instance: &str) -> ActRecord {
+fn start(run: &str, instance: &str, expectation: &str) -> ActRecord {
     ActRecord {
         id: run.into(),
         at: 1_796_000_100.0,
@@ -130,7 +137,7 @@ fn start(run: &str, instance: &str) -> ActRecord {
         turn: Some("ent-request-turn".into()),
         execution: Some(instance.into()),
         runtime: Some("codex".into()),
-        caused_by: Some("opr-work".into()),
+        caused_by: Some(expectation.into()),
         detail: Some(start_detail(instance)),
         ..ActRecord::default()
     }
@@ -169,6 +176,21 @@ fn count(writer: &Writer, act: &str) -> i64 {
         .unwrap()
 }
 
+fn expectation(writer: &Writer, id: &str, turn: &str) {
+    writer
+        .append_act(ActRecord {
+            id: id.into(),
+            at: 1_796_000_090.0,
+            actor: "ent-owner".into(),
+            act: "expectation-recorded".into(),
+            conversation: Some("ent-conversation".into()),
+            turn: Some(turn.into()),
+            detail: Some(Py::Dict(vec![("expects".into(), Py::str("result"))])),
+            ..ActRecord::default()
+        })
+        .unwrap();
+}
+
 #[test]
 fn durable_gate_orders_transaction_transport_and_live_projection() {
     let root = brain();
@@ -178,18 +200,22 @@ fn durable_gate_orders_transaction_transport_and_live_projection() {
     let checked_in_gate = Arc::clone(&checked);
     let run = "opr-native-start";
     let instance = "exe-native";
+    expectation(&writer, "opr-work", "ent-request-turn");
+    let start_record = start(run, instance, "opr-work");
+    let policy = NativeStartPolicy::from_start(&root, &start_record).unwrap();
 
     let durable = DurableStart {
         writer: writer.clone(),
         runs: Arc::clone(&runs),
-        record: start(run, instance),
-        active: active(instance),
+        record: start_record,
+        active: active(instance, "opr-work"),
         placement: Placement {
             node: "local".into(),
             runtime: "codex".into(),
             generation: 1,
         },
         check: Box::new(move |tx| {
+            policy.admit(tx)?;
             let mut rows = 0;
             tx.query(
                 "SELECT COUNT(*) FROM operational WHERE id = 'opr-native-start'",
@@ -256,30 +282,95 @@ fn durable_gate_orders_transaction_transport_and_live_projection() {
         Some(1_796_000_101.0)
     );
 
+    writer
+        .append_act(ActRecord {
+            id: "opr-work-parked".into(),
+            at: 1_796_000_102.0,
+            actor: "ent-owner".into(),
+            act: "work-parked".into(),
+            caused_by: Some("opr-work".into()),
+            because: Some("stop here".into()),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    let refused_start = start("opr-refused-start", "exe-refused", "opr-work");
+    let refused_policy = NativeStartPolicy::from_start(&root, &refused_start).unwrap();
     let refused = DurableStart {
         writer: writer.clone(),
         runs: Arc::clone(&runs),
-        record: start("opr-refused-start", "exe-refused"),
-        active: active("exe-refused"),
+        record: refused_start,
+        active: active("exe-refused", "opr-work"),
         placement: Placement {
             node: "local".into(),
             runtime: "codex".into(),
             generation: 1,
         },
-        check: Box::new(|_| {
-            Err(WriteError::Refused {
-                detail: "authority changed".into(),
-            })
-        }),
+        check: refused_policy.check(),
     };
     let (mut prompt, refused_receipt) = refused.prepare(prompt_spec()).unwrap();
     assert!(
         prompt.gate.take().unwrap()()
             .unwrap_err()
-            .contains("authority changed")
+            .contains("owner stopped")
     );
     assert!(refused_receipt.started().is_none());
     assert!(runs.observed().1.get("opr-refused-start").is_none());
+    assert_eq!(count(&writer, "execution-started"), 1);
+
+    expectation(&writer, "opr-withdrawn", "ent-request-turn");
+    writer
+        .append_act(ActRecord {
+            id: "opr-withdrawal".into(),
+            at: 1_796_000_103.0,
+            actor: "ent-owner".into(),
+            act: "expectation-met".into(),
+            caused_by: Some("opr-withdrawn".into()),
+            detail: Some(Py::Dict(vec![("withdrawn".into(), Py::Bool(true))])),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    let withdrawn = start("opr-withdrawn-start", "exe-withdrawn", "opr-withdrawn");
+    let policy = NativeStartPolicy::from_start(&root, &withdrawn).unwrap();
+    let error = writer.run(move |tx| policy.admit(tx)).unwrap_err();
+    assert!(error.to_string().contains("withdrawn"), "{error}");
+
+    expectation(&writer, "opr-authority", "ent-request-turn");
+    writer
+        .append_act(ActRecord {
+            id: "opr-authority-grant".into(),
+            at: 1_796_000_104.0,
+            actor: "ent-owner".into(),
+            act: "authority-granted".into(),
+            caused_by: Some("opr-authority".into()),
+            detail: Some(Py::Dict(vec![
+                ("operations".into(), Py::List(vec![Py::str("coordinate")])),
+                ("source".into(), Py::str("explicit")),
+            ])),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    let changed = start("opr-authority-start", "exe-authority", "opr-authority");
+    let policy = NativeStartPolicy::from_start(&root, &changed).unwrap();
+    let error = writer.run(move |tx| policy.admit(tx)).unwrap_err();
+    assert!(error.to_string().contains("authority changed"), "{error}");
+
+    expectation(&writer, "opr-routed", "ent-request-turn");
+    writer
+        .append_act(ActRecord {
+            id: "opr-route".into(),
+            at: 1_796_000_105.0,
+            actor: "ent-owner".into(),
+            act: "agent-request-routed".into(),
+            conversation: Some("ent-conversation".into()),
+            turn: Some("ent-request-turn".into()),
+            detail: Some(Py::Dict(Vec::new())),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    let routed = start("opr-routed-start", "exe-routed", "opr-routed");
+    let policy = NativeStartPolicy::from_start(&root, &routed).unwrap();
+    let error = writer.run(move |tx| policy.admit(tx)).unwrap_err();
+    assert!(error.to_string().contains("managed-context"), "{error}");
     assert_eq!(count(&writer, "execution-started"), 1);
 
     drop(refused_receipt);
