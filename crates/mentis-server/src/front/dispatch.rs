@@ -598,6 +598,35 @@ pub(super) fn recover_startup(shared: &std::sync::Arc<Shared>) {
             "native startup delegation recovery failed: {error}"
         )),
     }
+    match crate::mars::completion::reconcile_pending(&writer) {
+        Ok(result) if !result.met.is_empty() || !result.updated.is_empty() => say(&format!(
+            "native startup completion reconciliation: {} met, {} updated",
+            result.met.len(),
+            result.updated.len()
+        )),
+        Ok(_) => {}
+        Err(error) => say(&error),
+    }
+    let completion_writer = writer.clone();
+    std::thread::spawn(move || {
+        let mut position = completion_writer.commit_position();
+        loop {
+            let _ = completion_writer
+                .wait_for_commit_after(position, std::time::Duration::from_secs(30));
+            match crate::mars::completion::reconcile_pending(&completion_writer) {
+                Ok(result) if !result.met.is_empty() || !result.updated.is_empty() => {
+                    say(&format!(
+                        "native completion reconciliation: {} met, {} updated",
+                        result.met.len(),
+                        result.updated.len()
+                    ))
+                }
+                Ok(_) => {}
+                Err(error) => say(&error),
+            }
+            position = completion_writer.commit_position();
+        }
+    });
 }
 
 fn spawn_from_shared(

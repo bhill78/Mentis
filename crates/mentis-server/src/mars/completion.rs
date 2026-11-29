@@ -15,6 +15,14 @@ use super::evidence::{Boundary, EndIdentity};
 use super::reply::{NativeReply, ReplyIds};
 use super::{DeliveryState, NativeOutcome};
 
+const PENDING_PASS_LIMIT: usize = 100;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReconciledPending {
+    pub met: Vec<String>,
+    pub updated: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Answered {
     turn: String,
@@ -213,10 +221,7 @@ pub fn claim_after_end(
                     }
                     Err(crate::artifacts::Stop::Forward(why)) => detail.set(
                         "outcome_unclaimed",
-                        pyjson::dict([
-                            ("kind", Py::str("bad-approval")),
-                            ("why", Py::str(why)),
-                        ]),
+                        pyjson::dict([("kind", Py::str("bad-approval")), ("why", Py::str(why))]),
                     ),
                     Err(crate::artifacts::Stop::Write(error)) => return Err(error),
                 }
@@ -266,7 +271,10 @@ pub fn claim_after_end(
                 let (reasons, notes) =
                     crate::outcomes::native_reasons(&mut rec, &exp, &claim_act, &end)
                         .map_err(write_stop)?;
-                if reasons.is_empty() && !already_met {
+                if already_met {
+                    return Ok(Some(appended));
+                }
+                if reasons.is_empty() {
                     rec.tx.append_act(&ActRecord {
                         id: fresh("opr"),
                         at: now,
@@ -314,6 +322,185 @@ pub fn claim_after_end(
             Ok(Some(appended))
         })
         .map_err(|error| format!("the native outcome claim was not committed: {error}"))
+}
+
+/// Re-evaluate the bounded newest native pending claims after record facts change. The claim,
+/// request, exact run and end are all reopened inside the writer transaction; a review verdict or
+/// owner answer cannot race between the decision and its durable consequence.
+pub fn reconcile_pending(writer: &Writer) -> Result<ReconciledPending, String> {
+    writer
+        .run(move |tx| {
+            let mut candidates = Vec::new();
+            tx.query(
+                "SELECT caused_by, detail FROM operational WHERE act = 'outcome-pending' \
+                 ORDER BY seq DESC LIMIT 100",
+                &[],
+                &mut |row| {
+                    let expectation = row.value(0)?.text().map(str::to_owned);
+                    let claim = row
+                        .value(1)?
+                        .text()
+                        .and_then(pyjson::loads)
+                        .as_ref()
+                        .and_then(|detail| detail.get("claim"))
+                        .and_then(Py::as_str)
+                        .map(str::to_owned);
+                    if let (Some(expectation), Some(claim)) = (expectation, claim)
+                        && !candidates.iter().any(|(held_exp, held_claim)| {
+                            held_exp == &expectation && held_claim == &claim
+                        })
+                    {
+                        candidates.push((expectation, claim));
+                    }
+                    Ok(Flow::Continue)
+                },
+            )?;
+            debug_assert!(candidates.len() <= PENDING_PASS_LIMIT);
+            let root = std::path::Path::new("");
+            let mut rec = crate::artifacts::Rec::new(tx, root);
+            let mut result = ReconciledPending::default();
+            for (expectation, claim_id) in candidates {
+                let Some(exp) = rec.expectation(Some(&expectation)).map_err(write_stop)? else {
+                    continue;
+                };
+                let Some(claim) = rec.act(Some(&claim_id)).map_err(write_stop)? else {
+                    continue;
+                };
+                if !claim.is("outcome-claimed")
+                    || claim
+                        .detail_get("result")
+                        .map_err(write_stop)?
+                        .and_then(Py::as_str)
+                        != Some("met")
+                {
+                    continue;
+                }
+                let own = crate::outcomes::own_acts(&mut rec, &expectation).map_err(write_stop)?;
+                if own.iter().any(|act| act.is("expectation-met")) {
+                    continue;
+                }
+                let Some(execution) = claim.execution.as_deref() else {
+                    continue;
+                };
+                let Some(start) = own
+                    .iter()
+                    .filter(|act| {
+                        act.is("execution-started")
+                            && act.execution.as_deref() == Some(execution)
+                            && act.seq < claim.seq
+                    })
+                    .max_by_key(|act| act.seq)
+                    .cloned()
+                else {
+                    continue;
+                };
+                let Some(end) = rec
+                    .children(&start.id)
+                    .map_err(write_stop)?
+                    .into_iter()
+                    .filter(|act| {
+                        matches!(
+                            act.act.as_str(),
+                            "result-returned" | "result-recovered" | "delivery-failed"
+                        )
+                    })
+                    .max_by_key(|act| act.seq)
+                else {
+                    continue;
+                };
+                if end
+                    .detail_get("response_owner")
+                    .map_err(write_stop)?
+                    .and_then(Py::as_str)
+                    != Some("dispatch-completion")
+                {
+                    continue;
+                }
+                let (reasons, notes) =
+                    crate::outcomes::native_reasons(&mut rec, &exp, &claim, &end)
+                        .map_err(write_stop)?;
+                if reasons.is_empty() {
+                    let id = fresh("opr");
+                    rec.tx.append_act(&ActRecord {
+                        id: id.clone(),
+                        at: now(),
+                        actor: claim.actor.clone().unwrap_or_else(|| "mentis".into()),
+                        act: "expectation-met".into(),
+                        conversation: claim.conversation.clone(),
+                        turn: claim
+                            .detail_get("reply_turn")
+                            .map_err(write_stop)?
+                            .and_then(Py::as_str)
+                            .map(str::to_owned),
+                        execution: claim.execution.clone(),
+                        runtime: claim.runtime.clone(),
+                        caused_by: Some(expectation.clone()),
+                        about: Some(Py::List(vec![Py::str(&claim_id)])),
+                        because: Some(
+                            claim
+                                .because
+                                .clone()
+                                .unwrap_or_else(|| "claimed met and reconciled".into())
+                                .chars()
+                                .take(400)
+                                .collect(),
+                        ),
+                        detail: Some(pyjson::dict([
+                            ("claimed_by", Py::opt_str(claim.execution.as_deref())),
+                            ("reconciled_from", Py::str(&claim_id)),
+                            ("reconciled_by", Py::str("mentis")),
+                            ("via", Py::str("pending-reconciliation")),
+                            ("notes", Py::List(notes.iter().map(Py::str).collect())),
+                        ])),
+                    })?;
+                    result.met.push(id);
+                    rec.forget();
+                    continue;
+                }
+                let latest = own
+                    .iter()
+                    .filter(|act| {
+                        act.is("outcome-pending")
+                            && act.detail_get("claim").ok().flatten().and_then(Py::as_str)
+                                == Some(&claim_id)
+                    })
+                    .max_by_key(|act| act.seq);
+                let unchanged = latest
+                    .and_then(|act| act.detail_get("reasons").ok().flatten())
+                    .is_some_and(|held| {
+                        held == &Py::List(reasons.iter().map(Py::str).collect::<Vec<_>>())
+                    });
+                if unchanged {
+                    continue;
+                }
+                let id = fresh("opr");
+                rec.tx.append_act(&ActRecord {
+                    id: id.clone(),
+                    at: now(),
+                    actor: "mentis".into(),
+                    act: crate::outcomes::PENDING.into(),
+                    conversation: claim.conversation.clone(),
+                    turn: claim
+                        .detail_get("reply_turn")
+                        .map_err(write_stop)?
+                        .and_then(Py::as_str)
+                        .map(str::to_owned),
+                    caused_by: Some(expectation),
+                    about: Some(Py::List(vec![Py::str(&claim_id)])),
+                    because: Some(format!("claimed met; pending: {}", reasons[0])),
+                    detail: Some(pyjson::dict([
+                        ("claim", Py::str(claim_id)),
+                        ("reasons", Py::List(reasons.iter().map(Py::str).collect())),
+                        ("notes", Py::List(notes.iter().map(Py::str).collect())),
+                    ])),
+                    ..ActRecord::default()
+                })?;
+                result.updated.push(id);
+                rec.forget();
+            }
+            Ok(result)
+        })
+        .map_err(|error| format!("native pending completion reconciliation failed: {error}"))
 }
 
 fn write_stop(stop: crate::artifacts::Stop) -> mentis_record::write::WriteError {

@@ -174,6 +174,24 @@ fn act_kind_plan(writer: &Writer) -> Vec<String> {
         .unwrap()
 }
 
+fn pending_completion_plan(writer: &Writer) -> Vec<String> {
+    writer
+        .run(|tx| {
+            let mut plan = Vec::new();
+            tx.query(
+                "EXPLAIN QUERY PLAN SELECT caused_by, detail FROM operational \
+                 WHERE act = 'outcome-pending' ORDER BY seq DESC LIMIT 100",
+                &[],
+                &mut |row| {
+                    plan.push(row.value(3)?.text().unwrap_or("").to_owned());
+                    Ok(Flow::Continue)
+                },
+            )?;
+            Ok(plan)
+        })
+        .unwrap()
+}
+
 fn runtime_defaults_plan(writer: &Writer) -> Vec<String> {
     writer
         .run(|tx| {
@@ -1114,11 +1132,21 @@ fn native_partial_claim_records_only_a_durable_continuation_source() {
 }
 
 #[test]
-fn independent_review_pass_can_verify_a_clean_claim_after_a_runtime_refusal() {
+fn later_independent_review_pass_reconciles_a_pending_native_claim() {
     let (root, seeded) = seed_brain(None);
     let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
     let plan = act_kind_plan(&writer);
-    assert!(plan.iter().any(|line| line.contains("idx_operational_act")), "{plan:?}");
+    assert!(
+        plan.iter().any(|line| line.contains("idx_operational_act")),
+        "{plan:?}"
+    );
+    let pending_plan = pending_completion_plan(&writer);
+    assert!(
+        pending_plan
+            .iter()
+            .any(|line| line.contains("idx_operational_act")),
+        "{pending_plan:?}"
+    );
     for index in 0..100 {
         writer
             .append_act(ActRecord {
@@ -1131,6 +1159,7 @@ fn independent_review_pass_can_verify_a_clean_claim_after_a_runtime_refusal() {
             .unwrap();
     }
     assert_eq!(act_kind_plan(&writer), plan);
+    assert_eq!(pending_completion_plan(&writer), pending_plan);
     let proposed = start(
         &writer,
         &root,
@@ -1159,19 +1188,6 @@ fn independent_review_pass_can_verify_a_clean_claim_after_a_runtime_refusal() {
             ..ActRecord::default()
         })
         .unwrap();
-    writer
-        .append_act(ActRecord {
-            id: "opr-native-review-pass".into(),
-            at: 1_796_300_209.0,
-            actor: "ent-reviewer".into(),
-            act: "review-verdict".into(),
-            conversation: proposed.conversation.clone(),
-            caused_by: Some("opr-native-review-request".into()),
-            about: Some(Py::List(vec![Py::str("opr-native-review-request")])),
-            detail: Some(pyjson::dict([("verdict", Py::str("pass"))])),
-            ..ActRecord::default()
-        })
-        .unwrap();
     let returned = writer
         .append_act(ActRecord {
             id: "opr-native-reviewed-end".into(),
@@ -1187,7 +1203,9 @@ fn independent_review_pass_can_verify_a_clean_claim_after_a_runtime_refusal() {
                 ("response_owner", Py::str("dispatch-completion")),
                 (
                     "collected_text",
-                    Py::str("Done.\n\n```outcome\nresult: met\nsummary: independently checked\n```"),
+                    Py::str(
+                        "Done.\n\n```outcome\nresult: met\nsummary: independently checked\n```",
+                    ),
                 ),
                 (
                     "runtime_evidence",
@@ -1206,8 +1224,32 @@ fn independent_review_pass_can_verify_a_clean_claim_after_a_runtime_refusal() {
     mentis_server::mars::completion::claim_after_end(&writer, &proposed, &returned)
         .unwrap()
         .expect("the claim is committed");
-    assert_eq!(count(&writer, "outcome-pending", None), 0);
+    assert_eq!(count(&writer, "outcome-pending", None), 1);
+    assert_eq!(count(&writer, "expectation-met", None), 0);
+    writer
+        .append_act(ActRecord {
+            id: "opr-native-review-pass".into(),
+            at: 1_796_300_213.0,
+            actor: "ent-reviewer".into(),
+            act: "review-verdict".into(),
+            conversation: proposed.conversation.clone(),
+            caused_by: Some("opr-native-review-request".into()),
+            about: Some(Py::List(vec![Py::str("opr-native-review-request")])),
+            detail: Some(pyjson::dict([("verdict", Py::str("pass"))])),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    let reconciled = mentis_server::mars::completion::reconcile_pending(&writer).unwrap();
+    assert_eq!(reconciled.met.len(), 1);
+    assert!(reconciled.updated.is_empty());
     assert_eq!(count(&writer, "expectation-met", None), 1);
+    assert!(
+        mentis_server::mars::completion::reconcile_pending(&writer)
+            .unwrap()
+            .met
+            .is_empty(),
+        "the reconciliation is idempotent"
+    );
     drop(writer);
     task.join();
     std::fs::remove_dir_all(root).unwrap();
