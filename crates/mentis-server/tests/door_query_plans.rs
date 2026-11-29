@@ -520,7 +520,13 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     let mut answered = BTreeMap::<&str, (u32, u32)>::new();
     for (op, a) in &asked {
         let got = if object_worker_reads::MOVED.contains(op) {
-            object_worker_reads::read(op, a, &reader, &window)
+            object_worker_reads::read(
+                op,
+                a,
+                &reader,
+                &window,
+                &object_worker_reads::ReadIdentity::default(),
+            )
         } else {
             worker_reads::read(op, a, &reader, 1_764_340_000.0)
         };

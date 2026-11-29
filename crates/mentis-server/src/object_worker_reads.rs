@@ -24,6 +24,15 @@ use crate::worker_reads::Read;
 /// composition forwards whole; a native partial answer must never hide material from the caller.
 pub const MOVED: [&str; 3] = ["find", "check_rendering", "recall"];
 
+/// Identity already checked by the front door for this read.
+///
+/// This is deliberately separate from tool arguments: reads such as `brief` are composed for the
+/// Participant the admitted grant names, never for a Participant supplied by the caller.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReadIdentity {
+    pub participant: Option<String>,
+}
+
 /// `worker.PAGE`: `int(args.get("limit") or PAGE)`.
 const PAGE: usize = 40;
 
@@ -116,6 +125,7 @@ fn answered(
     args: &Map<String, Value>,
     record: &dyn RecordReader,
     window: &Window,
+    _identity: &ReadIdentity,
 ) -> Result<Py, OpError> {
     match op {
         "find" => find(record, ReadClass::Agent, &find_args(args)?),
@@ -134,9 +144,10 @@ pub fn read(
     args: &Map<String, Value>,
     record: &dyn RecordReader,
     window: &Window,
+    identity: &ReadIdentity,
 ) -> Read {
     let got = crate::pressure::patiently(crate::pressure::patience(), || {
-        answered(op, args, record, window)
+        answered(op, args, record, window, identity)
     });
     match got {
         Ok(value) => Read::Body(value.dumps().into_bytes()),

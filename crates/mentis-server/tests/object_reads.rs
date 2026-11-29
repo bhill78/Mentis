@@ -26,6 +26,10 @@ use mentis_server::object_worker_reads;
 use mentis_server::worker_reads::Read;
 use serde_json::{Map, Value, json};
 
+const NO_IDENTITY: object_worker_reads::ReadIdentity = object_worker_reads::ReadIdentity {
+    participant: None,
+};
+
 fn dist() -> PathBuf {
     support::fixtures()
         .join("py-b8e324c")
@@ -131,7 +135,13 @@ fn every_read_is_python_s_bytes_or_forwarded() {
         } else {
             let op = case["op"].as_str().unwrap();
             let args: Map<String, Value> = case["args"].as_object().unwrap().clone();
-            let got = match object_worker_reads::read(op, &args, &*context.record, &context.window)
+            let got = match object_worker_reads::read(
+                op,
+                &args,
+                &*context.record,
+                &context.window,
+                &NO_IDENTITY,
+            )
             {
                 Read::Body(body) => {
                     Some((200, String::from_utf8(body).expect("an answer is UTF-8")))
@@ -373,7 +383,13 @@ fn recall_cost_is_independent_of_tenfold_unrelated_history() {
         let mut answer = None;
         for _ in 0..5 {
             let started = Instant::now();
-            let got = object_worker_reads::read("recall", &args, &*context.record, &context.window);
+            let got = object_worker_reads::read(
+                "recall",
+                &args,
+                &*context.record,
+                &context.window,
+                &NO_IDENTITY,
+            );
             best = best.min(started.elapsed());
             answer = Some(match got {
                 Read::Body(body) => body,
@@ -507,7 +523,13 @@ fn a_brain_with_a_source_declared_forwards_every_find() {
         let mut args = Map::new();
         args.insert("q".to_owned(), json!(q));
         assert_eq!(
-            object_worker_reads::read("find", &args, &*context.record, &context.window),
+            object_worker_reads::read(
+                "find",
+                &args,
+                &*context.record,
+                &context.window,
+                &NO_IDENTITY,
+            ),
             Read::NotOwned,
             "{q}"
         );
@@ -561,7 +583,13 @@ fn a_missing_bundle_forwards_what_needs_it_and_answers_what_does_not() {
     let mut args = Map::new();
     args.insert("text".to_owned(), json!("plain words"));
     assert_eq!(
-        object_worker_reads::read("check_rendering", &args, &*context.record, &context.window),
+        object_worker_reads::read(
+            "check_rendering",
+            &args,
+            &*context.record,
+            &context.window,
+            &NO_IDENTITY,
+        ),
         Read::NotOwned
     );
     let w = &world["world"];
@@ -674,7 +702,13 @@ fn a_real_brain_copy_says_the_same() {
         } else {
             let op = case["op"].as_str().unwrap();
             let args = case["args"].as_object().unwrap();
-            let got = match object_worker_reads::read(op, args, &*context.record, &context.window) {
+            let got = match object_worker_reads::read(
+                op,
+                args,
+                &*context.record,
+                &context.window,
+                &NO_IDENTITY,
+            ) {
                 Read::Body(body) => Some(String::from_utf8(body).unwrap()),
                 Read::NotOwned | Read::Unavailable | Read::Busy => None,
             };
