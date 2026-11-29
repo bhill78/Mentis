@@ -46,9 +46,11 @@ pub const QUIET: Duration = Duration::from_millis(100);
 pub const BUSY_FRAMES: i64 = 1024;
 /// A log file past this many frames is a growth worth reporting as unbounded.
 pub const HARD_FRAMES: i64 = 32768;
-/// How many hard bounds of log the checkpoint thread may fall behind before the writer waits and
-/// helps it (~1 GB at the default bound): the log's bound under writes the disk can't keep up with.
+/// How many hard bounds of log the checkpoint thread may fall behind before the writer slows down
+/// (~1 GB at the default bound): the log's bound under writes the disk can't copy back as fast.
 pub const BACKPRESSURE: i64 = 8;
+/// The most a job is slowed by back-pressure.
+pub const THROTTLE: Duration = Duration::from_millis(20);
 /// A log file this large is truncated once everything in it is copied back.
 pub const TRUNCATE_BYTES: u64 = 64 * 1024 * 1024;
 /// The longest a TRUNCATE waits for the writer and readers. It holds the next commit meanwhile.
@@ -392,8 +394,9 @@ impl Checkpointer {
     ///
     /// - past four busy bounds, when the checkpoint thread is idle and has copied all but half a
     ///   bound, the writer copies that short remainder (a few hundred frames);
-    /// - only past [`BACKPRESSURE`] hard bounds of uncopied log does it wait for the thread and
-    ///   copy the rest: back-pressure, when the disk can't copy back as fast as the writer writes.
+    /// - past [`BACKPRESSURE`] hard bounds of uncopied log (the disk can't copy back as fast as the
+    ///   writer writes) each job is slowed by up to [`THROTTLE`], so the writer settles at the
+    ///   pace the checkpoint keeps; never one long stall.
     ///
     /// Either way its next commit restarts the log from the beginning.
     pub(crate) fn after_job(&self, writer: &Connection, bounds: Bounds, counts: &CheckpointCounts) {
@@ -432,13 +435,14 @@ impl Checkpointer {
         if backlog >= bounds.hard_frames * BACKPRESSURE
             && !self.shared.pinned.load(Ordering::Relaxed)
         {
+            // BACK-PRESSURE, A LITTLE AT A TIME: the writer slows, by up to THROTTLE per job as
+            // the backlog grows past the bound, until the thread's copying keeps pace. Never one
+            // long stall to copy the backlog itself.
             counts.backpressure.fetch_add(1, Ordering::Relaxed);
-            finish(
-                self.shared
-                    .running
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner()),
-            );
+            let over = (backlog - bounds.hard_frames * BACKPRESSURE) as f64
+                / (bounds.hard_frames * BACKPRESSURE) as f64;
+            std::thread::sleep(THROTTLE.mul_f64(over.clamp(0.1, 1.0)));
+            return;
         } else if log >= bounds.busy_frames * 4 && backlog <= bounds.busy_frames / 2 {
             match self.shared.running.try_lock() {
                 Ok(running) => finish(running),
