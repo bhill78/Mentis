@@ -28,6 +28,7 @@ pub mod source_extraction;
 pub mod source_filesystem;
 pub mod source_records;
 pub mod source_runs;
+pub mod source_service;
 pub mod source_sweep;
 pub mod turns;
 pub mod worker_reads;

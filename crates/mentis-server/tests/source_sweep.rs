@@ -1,10 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use mentis_record::write::{Writer, WriterConfig};
 use mentis_record::{Brain, BrainOpener, Flow, Param, ReadClass, RecordReader};
-use mentis_server::{source_acquisition, source_filesystem, source_sweep};
+use mentis_server::{
+    source_acquisition, source_bindings, source_filesystem, source_records, source_service,
+    source_sweep,
+};
 use serde_json::{Map, Value as Json};
 use sha2::{Digest, Sha256};
 
@@ -213,4 +217,67 @@ fn native_folder_survey_is_retained_recorded_and_optionally_extracted() {
     assert!(extracted[0].result.is_ok());
     drop(writer);
     task.join();
+}
+
+#[test]
+fn existing_bound_folder_gets_a_native_indexed_preview() {
+    let root = brain();
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "source-service-input-{}-{}",
+        std::process::id(),
+        root.file_name().unwrap().to_string_lossy()
+    ));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("note.md"), b"[another](other.md)").unwrap();
+
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let (collection, declaration) = writer
+        .run(|tx| {
+            source_records::append_declaration(
+                tx,
+                1_795_000_300.25,
+                "ent-owner",
+                Some("unattributed-local-request"),
+                "Notes",
+                "filesystem",
+                &["*".into()],
+                &[],
+                None,
+            )
+        })
+        .unwrap();
+    source_bindings::bind(
+        &root,
+        writer.corpus_id(),
+        &collection,
+        "filesystem",
+        &folder,
+        source_bindings::Kind::Folder,
+        Some("unattributed-local-request"),
+        None,
+    )
+    .unwrap();
+    drop(writer);
+    task.join();
+
+    let reader = Brain::open(&root).unwrap();
+    let plans = Mutex::new(source_acquisition::Plans::production());
+    let preview = source_service::plan_existing(
+        &reader,
+        &root,
+        &plans,
+        1_795_000_301.25,
+        &collection,
+        BTreeMap::new(),
+        BTreeMap::new(),
+    )
+    .unwrap();
+    assert_eq!(preview["collection"], collection);
+    assert_eq!(preview["name"], "Notes");
+    assert_eq!(preview["scope"]["declaration"], declaration);
+    assert_eq!(preview["counts"]["new"], 1);
+    assert_eq!(preview["links"]["links_to"], 1);
+    assert_eq!(preview["binding_changed"], false);
+    assert_eq!(plans.lock().unwrap().len(), 1);
 }

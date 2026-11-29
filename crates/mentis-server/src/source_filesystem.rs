@@ -47,6 +47,10 @@ pub struct Survey {
 }
 
 impl Survey {
+    pub fn scope(&self) -> Option<&Scope> {
+        self.scope.as_ref()
+    }
+
     pub fn examined(&self, object: &str) -> bool {
         self.scope.as_ref().is_some_and(|scope| {
             selected(scope, object)

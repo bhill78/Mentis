@@ -19,8 +19,11 @@ pub const LATEST: &str = "SELECT id, body FROM entry INDEXED BY idx_entry_admiss
 
 const DEFINITION_VERSION: &str = "SELECT def_version FROM entry WHERE family = 'definition' \
     AND def_name = ?1 ORDER BY def_version DESC, seq LIMIT 1";
+const LAST_SWEEP: &str = "SELECT detail FROM operational INDEXED BY idx_operational_act \
+    WHERE act = 'source-swept' AND json_extract(detail, '$.collection') = ?1 \
+    ORDER BY seq DESC LIMIT 1";
 
-pub const STATEMENTS: [&str; 2] = [LATEST, DEFINITION_VERSION];
+pub const STATEMENTS: [&str; 3] = [LATEST, DEFINITION_VERSION, LAST_SWEEP];
 
 const STABLE: [&str; 7] = [
     "state",
@@ -111,6 +114,27 @@ pub fn latest(
         Ok(Flow::Continue)
     })?;
     Ok(out)
+}
+
+/// The last binding a completed sweep recorded, and whether any sweep exists for the collection.
+pub fn last_binding(
+    scope: &mut dyn ReadScope,
+    collection: &str,
+) -> Result<(Option<String>, bool), RecordError> {
+    let mut answer = (None, false);
+    scope.query(LAST_SWEEP, &[Param::Text(collection)], &mut |row| {
+        let binding = text(row, 0)?
+            .and_then(|value| serde_json::from_str::<Json>(&value).ok())
+            .and_then(|value| {
+                value
+                    .get("binding")
+                    .and_then(Json::as_str)
+                    .map(str::to_owned)
+            });
+        answer = (binding, true);
+        Ok(Flow::Stop)
+    })?;
+    Ok(answer)
 }
 
 fn latest_in_txn(tx: &mut Txn<'_>, source: &str) -> Result<BTreeMap<String, Prior>, WriteError> {
