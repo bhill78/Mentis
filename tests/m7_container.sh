@@ -37,9 +37,11 @@ while [ "$i" -lt 60 ]; do
     case "$logs" in
         *"answering on"*)
             address=$(docker port "$name" 8760/tcp | sed -n '1s/.*://p')
-            if curl -fsS -H 'X-Mentis-Client: 1' "http://127.0.0.1:$address/api/pulse" >/dev/null; then
-                exit 0
-            fi
+            status=$(curl -sS -o /dev/null -w '%{http_code}' \
+                -H 'X-Mentis-Client: 1' "http://127.0.0.1:$address/api/pulse" || true)
+            # A published container connection arrives through its bridge, not loopback. Until the
+            # Rust owner-auth acceptance below logs in, 401 is the correct exposed-server boundary.
+            case "$status" in 200|401) exit 0 ;; esac
             ;;
     esac
     i=$((i + 1))
