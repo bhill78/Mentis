@@ -26,6 +26,7 @@ mod session_door;
 pub mod snapshot;
 pub mod tail;
 pub mod write_door;
+mod dispatch;
 
 use std::io::Write as _;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -188,6 +189,8 @@ async fn turned_on(flag: &mut watch::Receiver<bool>) {
 /// What every connection shares.
 pub struct Shared {
     pub(crate) workspace: PathBuf,
+    pub(crate) native_bridge: String,
+    pub(crate) native_via: String,
     table: LiveRouteTable,
     context: Arc<Context>,
     mirror: Arc<Mirror>,
@@ -426,8 +429,26 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         mars.enable_links(links);
     }
     let snapshots = Snapshots::held(mars.runs().clone(), record.clone());
+    let native_via = config.public_origin.clone().unwrap_or_else(|| {
+        let host = if config.host.contains(':') && !config.host.starts_with('[') {
+            format!("[{}]", config.host)
+        } else {
+            config.host.clone()
+        };
+        format!("http://{host}:{}", config.port)
+    });
+    let native_bridge = std::env::current_exe()
+        .ok()
+        .map(|path| {
+            path.with_file_name(format!("mentis-mcp{}", std::env::consts::EXE_SUFFIX))
+                .to_string_lossy()
+                .into_owned()
+        })
+        .unwrap_or_else(|| "mentis-mcp".into());
     let shared = Arc::new(Shared {
         workspace: config.workspace,
+        native_bridge,
+        native_via,
         table,
         context: Arc::new(Context {
             dist: config.dist,

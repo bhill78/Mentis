@@ -286,6 +286,15 @@ async fn request(
             return (give(client, answer).await, "write".into());
         }
         if method == "POST"
+            && path == super::dispatch::PATH
+            && peer.ip().to_canonical().is_loopback()
+            && secrets_match(head.get(SECRET_HEADER).unwrap_or(""), &shared.secret)
+            && shared.native_dispatch()
+        {
+            let answer = super::dispatch::answer(client, &head, buffer, still_unread, shared).await;
+            return (give(client, answer).await, "native-dispatch".into());
+        }
+        if method == "POST"
             && path == crate::mars::RELAY_PATH
             && peer.ip().to_canonical().is_loopback()
             && secrets_match(head.get(SECRET_HEADER).unwrap_or(""), &shared.secret)

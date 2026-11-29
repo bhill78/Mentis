@@ -53,9 +53,11 @@ from __future__ import annotations
 import re
 import collections
 import contextlib
+import json
 import threading
 import time
 import traceback
+import urllib.request
 
 import os
 
@@ -4488,6 +4490,9 @@ def dispatch_soon(st, **kw) -> None:
 
     A thread, not a worker system. Nothing is queued, retried or scheduled.
     """
+    if os.environ.get("MENTIS_DISPATCH") == "rust":
+        _native_dispatch_soon(st, kw.get("expectation"))
+        return
     # WHEN IT WAS ASKED FOR, the first of a run's timing spans (WS-P).
     kw.setdefault("triggered_at", time.time())
     # WHAT THIS PROCESS IS DISPATCHING NOW, by request: from the hand-off until
@@ -4561,6 +4566,27 @@ def dispatch_soon(st, **kw) -> None:
         if mine:
             release()
         raise
+
+
+def _native_dispatch_soon(st, expectation) -> None:
+    """Hand one already-durable request to the Rust owner selected at launch."""
+    if not expectation:
+        raise ValueError("a native dispatch hand-off needs its durable expectation")
+    from mentis.web import BOOT_SECRET_HEADER, _Handler
+
+    front = getattr(_Handler, "front_at", None) or getattr(st, "answers_at", None)
+    secret = getattr(_Handler, "boot_secret", None)
+    if not front or not secret:
+        raise RuntimeError("native dispatch needs the launcher's front address and boot secret")
+    request = urllib.request.Request(
+        front.rstrip("/") + "/private/dispatch",
+        data=json.dumps({"expectation": expectation}).encode("utf-8"),
+        headers={"Content-Type": "application/json", BOOT_SECRET_HEADER: secret},
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=5) as response:
+        if response.status != 202:
+            raise RuntimeError(f"native dispatch hand-off answered {response.status}")
 
 
 #: Guards every server's `dispatching` count (`dispatch_soon`): its creation
