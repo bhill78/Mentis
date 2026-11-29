@@ -347,6 +347,49 @@ fn optional_web_survey_is_verified_retained_and_recorded_only_by_rust() {
         b"optional web source\n"
     );
     drop(scope);
+
+    let planned =
+        source_service::plan_existing_web(&reader, &plans, 1_795_000_253.25, &collection, None)
+            .unwrap();
+    assert_eq!(planned["unchanged"], 1, "{planned}");
+    let scheduled = source_service::sweep_existing_web_because(
+        &reader,
+        &writer,
+        &root,
+        &plans,
+        1_795_000_254.25,
+        &collection,
+        planned["plan"].as_str().unwrap(),
+        "ent-owner",
+        Some("scheduled:magnet-due"),
+        false,
+        None,
+        "its Magnet's collection was due on the schedule its configuration sets",
+    )
+    .unwrap();
+    let mut scope = reader.read_scope(ReadClass::Connector).unwrap();
+    let mut provenance = None;
+    scope
+        .query(
+            "SELECT because, detail FROM operational WHERE id = ?1",
+            &[Param::Text(scheduled["act"].as_str().unwrap())],
+            &mut |row| {
+                provenance = Some((
+                    row.value(0)?.text().map(str::to_owned),
+                    row.value(1)?.text().map(str::to_owned),
+                ));
+                Ok(Flow::Stop)
+            },
+        )
+        .unwrap();
+    let (because, detail) = provenance.unwrap();
+    assert_eq!(
+        because.as_deref(),
+        Some("its Magnet's collection was due on the schedule its configuration sets")
+    );
+    let detail: Json = serde_json::from_str(detail.as_deref().unwrap()).unwrap();
+    assert_eq!(detail["written_by"], "scheduled:magnet-due");
+    drop(scope);
     drop(reader);
     drop(writer);
     task.join();

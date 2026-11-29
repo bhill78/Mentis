@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::Value as Json;
+use serde_json::{Map, Value as Json};
 use sha2::{Digest, Sha256};
 
 use crate::capability_host::{self, Answer};
@@ -201,11 +201,21 @@ fn verified(connector: &str, scope: &Json, answer: Answer) -> Outcome {
     let Some(unexamined) = result.get("unexamined").and_then(Json::as_array).cloned() else {
         return unavailable("the optional Source survey has malformed unexamined facts");
     };
-    let at = serde_json::json!({
-        "read": result.get("read").cloned().unwrap_or_else(|| Json::Array(Vec::new())),
-        "spent": result.get("spent").cloned().unwrap_or(Json::Null),
-        "pages": result.get("pages").cloned().unwrap_or(Json::Null),
-    });
+    let mut at = Map::new();
+    at.insert(
+        "read".into(),
+        result
+            .get("read")
+            .cloned()
+            .unwrap_or_else(|| Json::Array(Vec::new())),
+    );
+    at.insert(
+        "spent".into(),
+        result.get("spent").cloned().unwrap_or(Json::Null),
+    );
+    if let Some(pages) = result.get("pages") {
+        at.insert("pages".into(), pages.clone());
+    }
     Outcome::Survey {
         survey: Survey::from_capability(
             observations,
@@ -215,7 +225,7 @@ fn verified(connector: &str, scope: &Json, answer: Answer) -> Outcome {
             refused,
             unexamined,
         ),
-        at,
+        at: Json::Object(at),
         requirements: requirements.clone(),
     }
 }
