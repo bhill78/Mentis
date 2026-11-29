@@ -142,6 +142,8 @@ pub const INPUT_STATEMENTS: [&str; 1] = crate::inputs::STATEMENTS;
 
 /// `record_outcome`'s own (`outcomes.rs`).
 pub const OUTCOME_STATEMENTS: [&str; 4] = crate::outcomes::STATEMENTS;
+/// Review-pass reconciliation uses the same indexed completion reads as `record_outcome`.
+pub const REVIEW_STATEMENTS: [&str; 4] = crate::outcomes::STATEMENTS;
 /// Material-ladder reads that run in the writer transaction.
 pub const LADDER_STATEMENTS: [&str; 3] = crate::ladder_writes::STATEMENTS;
 

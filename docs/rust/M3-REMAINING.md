@@ -81,6 +81,12 @@ writer families**, and **23 still-Python names**.  The 22 writer names are not t
 retirement claim yet: their explicitly forwarded compatibility shapes remain part of
 the work.
 
+Progress after the inventory commit: `record_verdict` is now Rust-owned by the
+`review_evidence` family.  Its M2-writer transaction includes native review-pass
+completion reconciliation, and its keyed parity fixture compares the answer and every
+database byte with the Python oracle.  The remaining baseline count is therefore 22
+still-Python names.
+
 ## M4 blockers that are now removed
 
 M3 originally left any operation that could start, continue, wait for, review, or
