@@ -148,6 +148,14 @@ async fn perspective_lifecycle_writes_and_replays_stay_in_rust() {
         &format!("{path}/{topic}/rename"),
         &serde_json::json!({"brain": brain, "op": "rename-1", "name": "Changes"})).await;
     assert_eq!(status, 200, "{renamed}");
+    let (status, questioned) = post(address,
+        &format!("{path}/{topic}/question"),
+        &serde_json::json!({"brain": brain, "op": "question-1", "text": "What changed since then?", "reason": "new evidence"})).await;
+    assert_eq!(status, 200, "{questioned}");
+    let (status, challenged) = post(address,
+        &format!("{path}/{topic}/challenge"),
+        &serde_json::json!({"brain": brain, "op": "challenge-1", "text": "Check the premise"})).await;
+    assert_eq!(status, 200, "{challenged}");
     let (status, selected) = post(address,
         &format!("{path}/selected"),
         &serde_json::json!({"brain": brain, "op": "select-1", "perspective": topic})).await;
@@ -156,13 +164,48 @@ async fn perspective_lifecycle_writes_and_replays_stay_in_rust() {
         &format!("{path}/{topic}/retire"),
         &serde_json::json!({"brain": brain, "op": "retire-1", "reason": "done"})).await;
     assert_eq!(status, 200, "{retired}");
+    let (status, resumed) = post(address,
+        &format!("{path}/{topic}/resume"),
+        &serde_json::json!({"brain": brain, "op": "resume-1", "reason": "more work"})).await;
+    assert_eq!(status, 200, "{resumed}");
+    let (status, branch) = post(address,
+        &format!("{path}/{topic}/branch"),
+        &serde_json::json!({"brain": brain, "op": "branch-1", "name": "Branch", "question": "What else changed?"})).await;
+    assert_eq!(status, 200, "{branch}");
+    assert_ne!(branch["perspective"], topic);
+
+    let standing_create = serde_json::json!({"brain": brain, "op": "standing-1", "name": "Summary",
+        "question": "What has this Magnet gathered?", "standing": true});
+    let (status, standing) = post(address, &path, &standing_create).await;
+    assert_eq!(status, 200, "{standing}");
+    let standing_topic = standing["perspective"].as_str().unwrap();
+    let (status, standing_renamed) = post(address,
+        &format!("{path}/{standing_topic}/rename"),
+        &serde_json::json!({"brain": brain, "op": "standing-rename", "name": "Current summary"})).await;
+    assert_eq!(status, 200, "{standing_renamed}");
+    let mut standing_again = standing_create.clone();
+    standing_again["op"] = Json::String("standing-2".into());
+    let (status, existing) = post(address, &path, &standing_again).await;
+    assert_eq!(status, 200, "{existing}");
+    assert_eq!(existing["perspective"], standing_topic);
+    assert_eq!(existing["existing"], true);
+    assert_eq!(existing["event"]["event"], "rename");
+
+    let (status, invalid_text) = post(address, &path,
+        &serde_json::json!({"brain": brain, "op": "bad-text", "name": " ", "question": "valid"})).await;
+    assert_eq!(status, 422, "{invalid_text}");
+    assert_eq!(invalid_text["code"], "invalid-text");
+    let (status, operation_required) = post(address, &path,
+        &serde_json::json!({"brain": brain, "op": "", "name": "valid", "question": "valid"})).await;
+    assert_eq!(status, 422, "{operation_required}");
+    assert_eq!(operation_required["code"], "operation-required");
 
     let (status, detail) = get(address, &format!("{path}/{topic}")).await;
     assert_eq!(status, 200, "{detail}");
     assert_eq!(detail["name"], "Changes");
-    assert_eq!(detail["retired"], true);
+    assert_eq!(detail["retired"], false);
     assert!(detail["selected"].is_null());
-    assert_eq!(detail["current_question"]["text"], "What changed?");
+    assert_eq!(detail["current_question"]["text"], "What changed since then?");
     let expected = oracle(&root, mid, topic);
     assert_eq!(detail, expected["detail"]);
     let (status, listing) = get(address, &path).await;

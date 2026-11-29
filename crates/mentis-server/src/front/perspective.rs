@@ -32,6 +32,10 @@ const LAST_EVENT: &str = "SELECT seq,turn,detail FROM operational \
     INDEXED BY idx_operational_conversation WHERE conversation=?1 AND act='magnet-perspective-event' \
     AND json_extract(detail,'$.magnet')=?2 AND json_extract(detail,'$.perspective') IS ?3 \
     AND json_extract(detail,'$.event')=?4 ORDER BY seq DESC LIMIT 1";
+const LAST_TOPIC_EVENT: &str = "SELECT seq,turn,detail FROM operational \
+    INDEXED BY idx_operational_conversation WHERE conversation=?1 AND act='magnet-perspective-event' \
+    AND json_extract(detail,'$.magnet')=?2 AND json_extract(detail,'$.perspective') IS ?3 \
+    ORDER BY seq DESC LIMIT 1";
 const LAST_MAGNET_EVENT: &str = "SELECT seq,turn,detail FROM operational \
     INDEXED BY idx_operational_conversation WHERE conversation=?1 AND act='magnet-perspective-event' \
     AND json_extract(detail,'$.magnet')=?2 AND json_extract(detail,'$.event')=?3 \
@@ -43,8 +47,9 @@ const STANDING: &str = "SELECT json_extract(detail,'$.perspective') FROM operati
 const PRIOR_KEY: &str = "SELECT id,detail FROM operational INDEXED BY idx_operational_actor \
     WHERE actor=?1 AND act='operation-keyed' AND json_extract(detail,'$.op')=?2 ORDER BY seq";
 
-pub const STATEMENTS: [&str; 8] = [
-    OWNER, DEFINITION, NODE_KIND, TOPIC_HOME, LAST_EVENT, LAST_MAGNET_EVENT, STANDING, PRIOR_KEY,
+pub const STATEMENTS: [&str; 9] = [
+    OWNER, DEFINITION, NODE_KIND, TOPIC_HOME, LAST_EVENT, LAST_TOPIC_EVENT, LAST_MAGNET_EVENT,
+    STANDING, PRIOR_KEY,
 ];
 
 pub enum Ended {
@@ -197,6 +202,12 @@ fn event(
     if let Some(topic) = topic {
         append_link(tx, at, &turn, topic, "about-topic", "about this topic", actor)?;
     }
+    tx.append_act(&ActRecord {
+        id: super::door::new_id("opr"), at, actor: actor.into(), act: "turn-said".into(),
+        conversation: Some(conversation.into()), turn: Some(turn.clone()),
+        detail: Some(pyjson::dict([("action", Py::str("record-only"))])),
+        ..ActRecord::default()
+    })?;
     let id = super::door::new_id("opr");
     let appended = tx.append_act(&ActRecord {
         id, at, actor: actor.into(), act: PERSPECTIVE_ACT.into(),
@@ -228,6 +239,25 @@ fn last_event(
         let turn = text_col(row, 1).unwrap_or_default();
         let mut value: Map<String, Json> = text_col(row, 2).and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
         value.insert("seq".into(), Json::from(seq)); value.insert("post".into(), Json::String(turn));
+        found = Some((seq, Json::Object(value)));
+        Ok(Flow::Stop)
+    })?;
+    Ok(found)
+}
+
+fn last_topic_event(
+    tx: &mut Txn<'_>, conversation: &str, mid: &str, topic: Option<&str>,
+) -> Result<Option<(i64, Json)>, WriteError> {
+    let mut found = None;
+    tx.query(LAST_TOPIC_EVENT, &[
+        Param::Text(conversation), Param::Text(mid), topic.map(Param::Text).unwrap_or(Param::Null),
+    ], &mut |row| {
+        let seq = row.value(0)?.integer().unwrap_or(0);
+        let turn = text_col(row, 1).unwrap_or_default();
+        let mut value: Map<String, Json> = text_col(row, 2)
+            .and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
+        value.insert("seq".into(), Json::from(seq));
+        value.insert("post".into(), Json::String(turn));
         found = Some((seq, Json::Object(value)));
         Ok(Flow::Stop)
     })?;
@@ -268,7 +298,7 @@ fn operation(
             {
                 let question = last_event(tx, conversation, mid, Some(&existing), "question")?
                     .and_then(|(_, row)| row.get("snapshot").cloned()).unwrap_or(Json::Null);
-                let event = last_event(tx, conversation, mid, Some(&existing), "question")?
+                let event = last_topic_event(tx, conversation, mid, Some(&existing))?
                     .map(|(_, row)| row).unwrap_or(Json::Null);
                 return Ok(serde_json::json!({"perspective": existing, "question": question,
                     "event": event, "standing": true, "existing": true}));
@@ -373,8 +403,18 @@ fn parse_path(path: &str) -> Option<(String, Option<String>, Asked)> {
     }
 }
 
-fn validate(asked: &Asked, body: &Json) -> Result<(), String> {
-    let object = body.as_object().ok_or_else(|| "a Perspective operation is a JSON object".to_string())?;
+struct Invalid {
+    code: &'static str,
+    error: String,
+}
+
+fn invalid(code: &'static str, error: impl Into<String>) -> Invalid {
+    Invalid { code, error: error.into() }
+}
+
+fn validate(asked: &Asked, body: &Json) -> Result<(), Invalid> {
+    let object = body.as_object()
+        .ok_or_else(|| invalid("invalid-fields", "a Perspective operation is a JSON object"))?;
     let allowed: &[&str] = match asked {
         Asked::Create { .. } => &["brain", "op", "name", "question", "reason", "standing"],
         Asked::Selected => &["brain", "op", "perspective"],
@@ -384,15 +424,17 @@ fn validate(asked: &Asked, body: &Json) -> Result<(), String> {
         Asked::Retire | Asked::Resume => &["brain", "op", "reason"],
     };
     if object.keys().any(|key| !allowed.contains(&key.as_str())) {
-        return Err("this Perspective operation carries unsupported fields".into());
+        return Err(invalid("invalid-fields", "this Perspective operation carries unsupported fields"));
     }
-    let op = object.get("op").and_then(Json::as_str).filter(|value| !value.trim().is_empty() && value.len() <= 160)
-        .ok_or_else(|| "op is a nonempty operation key of at most 160 characters".to_string())?;
+    let op = object.get("op").and_then(Json::as_str)
+        .filter(|value| !value.trim().is_empty() && value.len() <= 160)
+        .ok_or_else(|| invalid("operation-required", "op is a nonempty operation key of at most 160 characters"))?;
     let _ = op;
     let checked = |field: &str, empty: bool| -> Result<(), String> {
         let value = object.get(field).and_then(Json::as_str)
             .filter(|value| value.len() <= TEXT_MAX && (empty || !value.trim().is_empty()));
-        value.map(|_| ()).ok_or_else(|| format!("{field} must be text of at most {TEXT_MAX} characters"))
+        value.map(|_| ()).ok_or_else(|| invalid("invalid-text",
+            format!("{field} must be text of at most {TEXT_MAX} characters")))
     };
     match asked {
         Asked::Create { .. } => { checked("name", false)?; checked("question", false)?; }
@@ -401,7 +443,7 @@ fn validate(asked: &Asked, body: &Json) -> Result<(), String> {
         _ => {}
     }
     if object.contains_key("reason") && !object.get("reason").is_some_and(|value| value.is_null() || value.as_str().is_some_and(|value| value.len() <= TEXT_MAX)) {
-        return Err(format!("reason must be text of at most {TEXT_MAX} characters"));
+        return Err(invalid("invalid-text", format!("reason must be text of at most {TEXT_MAX} characters")));
     }
     Ok(())
 }
@@ -429,7 +471,7 @@ pub async fn post(
     }
     if let Err(error) = validate(&asked, &body) {
         buffer.drain(..length); *still_unread = false;
-        return response(422, serde_json::json!({"refused": true, "code": "invalid-fields", "error": error}), client_closes);
+        return response(422, serde_json::json!({"refused": true, "code": error.code, "error": error.error}), client_closes);
     }
     let brain = body.get("brain").and_then(Json::as_str);
     if shared.brain_key.as_ref().ok().and_then(|value| value.as_deref()) != brain {
