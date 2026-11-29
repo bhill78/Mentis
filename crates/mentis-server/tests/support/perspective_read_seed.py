@@ -8,6 +8,7 @@ from mentis.conversation.owner import _owner
 from mentis.fluid.inspect import brain_key
 from mentis.magnet import perspectives as P
 from mentis.magnet import perspectives_evidence as E
+from mentis.magnet import perspectives_work as W
 from mentis.web import _State, fixture
 
 root = pathlib.Path(sys.argv[1])
@@ -40,6 +41,27 @@ ordinary = command("create", None, "ordinary-create", name="Inquiry",
                    question="What changed?")
 command("rename", ordinary["perspective"], "ordinary-rename", name="Changes")
 command("selected", None, "ordinary-selected", perspective=ordinary["perspective"])
+manifest = P.hold(state, mid, {"format": P.FORMAT, "version": 1, "kind": "manifest",
+    "brain": brain, "magnet": mid, "dependencies": []}, by, name="manifest")
+records = P.hold(state, mid, {"format": P.FORMAT, "version": 1, "kind": "records",
+    "brain": brain, "magnet": mid, "perspective": ordinary["perspective"],
+    "dependencies": [], "events": []}, by, name="records")
+prepared = P.event(state, mid, ordinary["perspective"], "prepared", {
+    "question": ordinary["question"], "manifest": manifest, "records": records,
+    "artifacts": [ordinary["question"], manifest, records],
+    "closure": {"count": 3, "bytes": (ordinary["question"]["size"] +
+        manifest["size"] + records["size"])}, "text": "What changed?"}, by,
+    written_by="unattributed-local-request")
+intent = prepared["post"]
+P.event(state, mid, ordinary["perspective"], "bound",
+    {"intent": intent, "request": "opr-request", "post": "ent-request"}, by,
+    written_by="unattributed-local-request")
+answer = P.hold(state, mid, {"format": P.FORMAT, "version": 1, "kind": "answer",
+    "brain": brain, "magnet": mid, "perspective": ordinary["perspective"],
+    "intent": intent, "text": "It changed."}, by, name="answer")
+P.event(state, mid, ordinary["perspective"], "answered",
+    {"intent": intent, "answer": answer, "text": "It changed."}, by,
+    written_by="unattributed-local-request")
 basis = E.summary_basis(state, mid)
 P.event(state, mid, standing["perspective"], "answered",
         {"basis": {"summary_context": basis}}, by,
@@ -53,7 +75,8 @@ expected = {
     "ordinary": {**common, **P.state(state, mid, ordinary_id, detail=True)},
     "standing": {**common, **P.state(state, mid, standing_id, detail=True)},
     "history": P.history(state, mid, ordinary_id, limit="2"),
+    "intent": W.intent_read(state, mid, ordinary_id, intent),
 }
 print(json.dumps({"brain": brain, "magnet": mid,
-                  "standing": standing_id, "ordinary": ordinary_id,
+                  "standing": standing_id, "ordinary": ordinary_id, "intent": intent,
                   "expected": expected}, sort_keys=True))

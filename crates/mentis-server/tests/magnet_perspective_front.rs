@@ -98,6 +98,7 @@ async fn perspective_listing_detail_history_and_summary_freshness_stay_in_rust()
     let mid = fixture["magnet"].as_str().unwrap();
     let ordinary = fixture["ordinary"].as_str().unwrap();
     let standing = fixture["standing"].as_str().unwrap();
+    let intent = fixture["intent"].as_str().unwrap();
 
     let (status, listing) = get(address, &format!("/fluid/api/magnets/{mid}/perspectives?limit=1")).await;
     assert_eq!(status, 200, "{listing}");
@@ -123,6 +124,13 @@ async fn perspective_listing_detail_history_and_summary_freshness_stay_in_rust()
     assert_eq!(history, fixture["expected"]["history"]);
     assert_eq!(history["events"].as_array().unwrap().len(), 2);
     assert!(history["next"].is_string(), "{history}");
+
+    let (status, prepared) = get(address,
+        &format!("/fluid/api/magnets/{mid}/perspectives/{ordinary}/intents/{intent}")).await;
+    assert_eq!(status, 200, "{prepared}");
+    assert_eq!(prepared, fixture["expected"]["intent"]);
+    assert_eq!(prepared["prepared"]["intent"], intent);
+    assert_eq!(prepared["answers"].as_array().unwrap().len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

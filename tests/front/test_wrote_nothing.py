@@ -55,8 +55,9 @@ FILE_DOORS = {
         2, "a validated `presentation/magnets/<id>.json` definition and an admitted held artifact "
            "at `artifacts/sha256/<2>/<digest>`, both under the Brain and read-only"),
     "mentis-server/src/handlers/magnet_perspective.rs": (
-        2, "a validated `presentation/magnets/<id>.json` definition under the Brain, read-only, "
-           "for indexed Perspective reads and summary freshness"),
+        3, "a validated `presentation/magnets/<id>.json` definition and a digest-verified held "
+           "Perspective intent snapshot, both under the Brain and read-only, for indexed reads, "
+           "summary freshness and immutable intent reconstruction"),
     "mentis-server/src/front/perspective.rs": (
         1, "a validated `presentation/magnets/<id>.json` definition under the Brain, read-only, "
            "before an owner-authorized Perspective lifecycle write"),

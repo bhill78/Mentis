@@ -23,6 +23,11 @@ pub const HISTORY: Route = Route {
     door: Door::FluidGet,
     answer,
 };
+pub const INTENT: Route = Route {
+    name: "magnet-perspective-intent",
+    door: Door::FluidGet,
+    answer,
+};
 pub const CREATE: Route = Route {
     name: "magnet-perspective-create",
     door: Door::FluidPost,
@@ -114,11 +119,25 @@ const SUMMARY_ANSWERS: &str = "SELECT seq,turn,detail FROM operational e \
 const ADMISSION: &str = "SELECT family, body FROM entry WHERE id = ?1";
 const PURGED: &str = "SELECT 1 FROM entry INDEXED BY idx_entry_link_to \
     WHERE link_to = ?1 AND link_relation = 'purged' LIMIT 1";
+const INTENT_EVENT: &str = "SELECT seq,turn,detail FROM operational \
+    INDEXED BY idx_operational_conversation WHERE conversation=?1 AND act='magnet-perspective-event' \
+    AND json_extract(detail,'$.magnet')=?2 AND json_extract(detail,'$.perspective')=?3 \
+    AND json_extract(detail,'$.event')='prepared' AND turn=?4 ORDER BY seq DESC LIMIT 1";
+const INTENT_BINDING: &str = "SELECT detail FROM operational \
+    INDEXED BY idx_operational_conversation WHERE conversation=?1 AND act='magnet-perspective-event' \
+    AND json_extract(detail,'$.magnet')=?2 AND json_extract(detail,'$.perspective')=?3 \
+    AND json_extract(detail,'$.event')='bound' AND json_extract(detail,'$.data.intent')=?4 \
+    ORDER BY seq DESC LIMIT 1";
+const INTENT_ANSWERS: &str = "SELECT detail FROM operational \
+    INDEXED BY idx_operational_conversation WHERE conversation=?1 AND act='magnet-perspective-event' \
+    AND json_extract(detail,'$.magnet')=?2 AND json_extract(detail,'$.perspective')=?3 \
+    AND json_extract(detail,'$.event')='answered' AND json_extract(detail,'$.data.intent')=?4 \
+    ORDER BY seq LIMIT 101";
 
-pub const STATEMENTS: [&str; 15] = [
+pub const STATEMENTS: [&str; 18] = [
     NODE_KIND, TOPIC_HOME, CREATED_PAGE, EVENT_PAGE, LAST_TOPIC_EVENT, LAST_MAGNET_EVENT, TOP_EVENT,
     TOPIC_COUNT, STANDING, SUMMARY_RECORD, SUMMARY_EVENTS, LATEST_EXTRACTED, SUMMARY_ANSWERS,
-    ADMISSION, PURGED,
+    ADMISSION, PURGED, INTENT_EVENT, INTENT_BINDING, INTENT_ANSWERS,
 ];
 
 #[derive(Clone, Debug)]
@@ -367,6 +386,106 @@ fn freshness(scope: &mut dyn ReadScope, root: &std::path::Path, conversation: &s
     Ok(serde_json::json!({"status": status, "reasons": reasons, "current": current}))
 }
 
+fn artifact_json(
+    scope: &mut dyn ReadScope, root: &std::path::Path, descriptor: &Json,
+) -> Result<Json, Reply> {
+    let reference = descriptor.get("ref").and_then(Json::as_str)
+        .ok_or_else(|| refused("intent-unreadable", "the durable intent record no longer verifies"))?;
+    let mut family = None;
+    let mut body = Json::Null;
+    scope.query(ADMISSION, &[Param::Text(reference)], &mut |row| {
+        family = text(row, 0);
+        body = text(row, 1).and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or(Json::Null);
+        Ok(Flow::Stop)
+    }).map_err(|error| refused("intent-unreadable", &error.to_string()))?;
+    let digest = body.get("locator").and_then(Json::as_str)
+        .and_then(|value| value.strip_prefix("sha256:"))
+        .filter(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .ok_or_else(|| refused("intent-unreadable", "the durable intent record no longer verifies"))?;
+    if family.as_deref() != Some("admission") || body.get("content").and_then(Json::as_str) != Some("held")
+        || descriptor.get("digest").and_then(Json::as_str) != Some(digest)
+    {
+        return Err(refused("intent-unreadable", "the durable intent record no longer verifies"));
+    }
+    let raw = std::fs::read(root.join("artifacts").join("sha256").join(&digest[..2]).join(digest))
+        .map_err(|_| refused("intent-unreadable", "the durable intent record no longer verifies"))?;
+    if descriptor.get("size").and_then(Json::as_u64) != Some(raw.len() as u64)
+        || format!("{:x}", Sha256::digest(&raw)) != digest
+    {
+        return Err(refused("intent-unreadable", "the durable intent record no longer verifies"));
+    }
+    serde_json::from_slice(&raw)
+        .map_err(|_| refused("intent-unreadable", "the durable intent record no longer verifies"))
+}
+
+fn prepared(row: &Event, brain: Json, mid: &str, topic_id: &str) -> Result<Json, Reply> {
+    let data = row.value.get("data").and_then(Json::as_object)
+        .ok_or_else(|| refused("intent-unreadable", "the durable intent record no longer verifies"))?;
+    let artifacts = data.get("artifacts").and_then(Json::as_array)
+        .ok_or_else(|| refused("intent-unreadable", "the durable intent record no longer verifies"))?;
+    let required = ["question", "manifest", "records", "closure", "text"];
+    if required.iter().any(|key| !data.contains_key(*key)) {
+        return Err(refused("intent-unreadable", "the durable intent record no longer verifies"));
+    }
+    let parts = artifacts.iter().map(|artifact| serde_json::json!({
+        "type": "file", "ref": artifact.get("ref").cloned().unwrap_or(Json::Null),
+        "media_type": artifact.get("media_type").cloned().unwrap_or(Json::Null),
+        "alt": "Perspective evidence"
+    })).collect::<Vec<_>>();
+    let mut out = serde_json::json!({
+        "intent": row.value.get("post").cloned().unwrap_or(Json::Null), "magnet": mid,
+        "perspective": topic_id, "brain": brain, "question": data["question"],
+        "manifest": data["manifest"], "records": data["records"], "artifacts": artifacts,
+        "closure": data["closure"], "reach": "work",
+        "request_op": format!("perspective-request:{}", row.value.get("post").and_then(Json::as_str).unwrap_or("")),
+        "text": data["text"], "parts": parts, "disclosure": DISCLOSURE
+    }).as_object().cloned().unwrap();
+    for key in ["summary_context", "summary_basis", "requestInstructions"] {
+        if let Some(value) = data.get(key) { out.insert(key.into(), value.clone()); }
+    }
+    Ok(Json::Object(out))
+}
+
+fn intent_read(
+    scope: &mut dyn ReadScope, root: &std::path::Path, conversation: &str, brain: &str,
+    mid: &str, topic_id: &str, identity: &str,
+) -> Result<Json, Reply> {
+    topic(scope, conversation, mid, topic_id)?;
+    let row = one_event(scope, INTENT_EVENT, &[
+        Param::Text(conversation), Param::Text(mid), Param::Text(topic_id), Param::Text(identity)
+    ]).map_err(|error| refused("unreadable", &error))?
+        .ok_or_else(|| refused("wrong-intent", "this is not a prepared immutable intent of this Perspective"))?;
+    let snapshot = row.value.get("snapshot")
+        .ok_or_else(|| refused("intent-unreadable", "the durable intent record no longer verifies"))?;
+    let frozen = artifact_json(scope, root, snapshot)?;
+    if frozen.get("kind").and_then(Json::as_str) != Some("event")
+        || frozen.get("perspective").and_then(Json::as_str) != Some(topic_id)
+        || frozen.get("data") != row.value.get("data")
+    {
+        return Err(refused("intent-unreadable", "the durable intent record no longer verifies"));
+    }
+    let prepared = prepared(&row, frozen.get("brain").cloned().unwrap_or(Json::Null), mid, topic_id)?;
+    let mut binding = Json::Null;
+    scope.query(INTENT_BINDING, &[
+        Param::Text(conversation), Param::Text(mid), Param::Text(topic_id), Param::Text(identity)
+    ], &mut |found| {
+        binding = text(found, 0).and_then(|raw| serde_json::from_str::<Json>(&raw).ok())
+            .and_then(|detail| detail.get("data").cloned()).unwrap_or(Json::Null);
+        Ok(Flow::Stop)
+    }).map_err(|error| refused("unreadable", &error.to_string()))?;
+    let mut answers = Vec::new();
+    scope.query(INTENT_ANSWERS, &[
+        Param::Text(conversation), Param::Text(mid), Param::Text(topic_id), Param::Text(identity)
+    ], &mut |found| {
+        if let Some(answer) = text(found, 0).and_then(|raw| serde_json::from_str::<Json>(&raw).ok())
+            .and_then(|detail| detail.get("data")?.get("answer").cloned())
+        { answers.push(answer); }
+        Ok(Flow::Continue)
+    }).map_err(|error| refused("unreadable", &error.to_string()))?;
+    Ok(serde_json::json!({"brain": brain, "magnet": mid, "perspective": topic_id,
+        "grounded_answers": true, "prepared": prepared, "binding": binding, "answers": answers}))
+}
+
 fn limit(raw: Option<&str>) -> Result<usize, Reply> {
     let raw = raw.unwrap_or("20");
     let value = raw.parse::<usize>().ok().filter(|value| value.to_string() == raw && (1..=100).contains(value));
@@ -422,7 +541,10 @@ fn answer(context: &Context, ask: &Ask) -> Reply {
     let parts = tail.split('/').collect::<Vec<_>>();
     if parts.len() < 2 || parts[1] != "perspectives" { return Reply::NotOwned; }
     let mid = parts[0];
-    if parts.len() > 4 || (parts.len() == 4 && parts[3] != "history") { return Reply::NotOwned; }
+    let is_intent = parts.len() == 5 && parts[3] == "intents";
+    if (!is_intent && parts.len() > 4) || (parts.len() == 4 && parts[3] != "history") {
+        return Reply::NotOwned;
+    }
     let mut scope = match context.record.read_scope(ReadClass::Foreground) {
         Ok(scope) => scope,
         Err(error) => return refused("unreadable", &error.to_string()),
@@ -432,7 +554,10 @@ fn answer(context: &Context, ask: &Ask) -> Reply {
         Ok(Some(value)) => value, _ => return refused("unreadable", "this Brain has no stable instance identity"),
     };
     let standing_topic = match standing(&mut *scope, &conversation, mid) { Ok(value) => value, Err(reply) => return reply };
-    let result = if parts.len() == 2 {
+    let result = if is_intent {
+        intent_read(&mut *scope, context.window.root(), &conversation, &brain,
+            mid, parts[2], parts[4])
+    } else if parts.len() == 2 {
         let limit = match limit(query.first("limit")) { Ok(value) => value, Err(reply) => return reply };
         let high = match one_i64(&mut *scope, TOP_EVENT, &[
             Param::Text(&conversation), Param::Text(mid), Param::Null, Param::Text("created")
