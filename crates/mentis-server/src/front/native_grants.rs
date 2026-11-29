@@ -37,7 +37,12 @@ pub struct NativeGrants {
 }
 
 /// An opaque token reserved for one execution but not yet accepted by the worker door.
+#[derive(Clone)]
 pub struct Prepared {
+    inner: Arc<PreparedInner>,
+}
+
+struct PreparedInner {
     table: NativeGrants,
     key: String,
     execution: String,
@@ -88,10 +93,12 @@ impl NativeGrants {
         }
         state.by_execution.insert(execution.clone(), key.clone());
         Ok(Prepared {
-            table: self.clone(),
-            key,
-            execution,
-            token,
+            inner: Arc::new(PreparedInner {
+                table: self.clone(),
+                key,
+                execution,
+                token,
+            }),
         })
     }
 
@@ -146,22 +153,23 @@ impl NativeGrants {
 
 impl Prepared {
     pub fn token(&self) -> &str {
-        &self.token
+        &self.inner.token
     }
 
     pub fn key(&self) -> &str {
-        &self.key
+        &self.inner.key
     }
 
     /// Make this exact prepared grant current. A second activation is refused.
     pub fn activate(&self) -> Result<(), String> {
         let entry = self
+            .inner
             .table
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .by_key
-            .get(&self.key)
+            .get(&self.inner.key)
             .cloned()
             .ok_or("the prepared native grant was retired")?;
         let mut live = entry
@@ -177,11 +185,13 @@ impl Prepared {
 
     /// Retire the grant. Existing tail holds remain valid; no later request can acquire one.
     pub fn revoke(&self) {
-        self.table.remove(&self.key, &self.execution);
+        self.inner
+            .table
+            .remove(&self.inner.key, &self.inner.execution);
     }
 }
 
-impl Drop for Prepared {
+impl Drop for PreparedInner {
     fn drop(&mut self) {
         self.table.remove(&self.key, &self.execution);
     }

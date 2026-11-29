@@ -269,6 +269,7 @@ fn accepted_snapshot_start_reservation_and_acknowledgement_are_one_boundary() {
         check: hooks.check,
         after_start: Some(hooks.after_start),
         on_refusal: Some(hooks.on_refusal),
+        grant: None,
     }
     .prepare(prompt_spec(hooks.on_delivery, reservation.clone()))
     .unwrap();
@@ -371,6 +372,7 @@ fn accepted_snapshot_start_reservation_and_acknowledgement_are_one_boundary() {
         check: hooks.check,
         after_start: Some(hooks.after_start),
         on_refusal: Some(hooks.on_refusal),
+        grant: None,
     }
     .prepare(prompt_spec(hooks.on_delivery, hooks.reservation))
     .unwrap();
@@ -424,6 +426,7 @@ fn an_edit_after_the_frozen_route_refuses_and_commits_neither_start_nor_reservat
         check: hooks.check,
         after_start: Some(hooks.after_start),
         on_refusal: Some(hooks.on_refusal),
+        grant: None,
     }
     .prepare(prompt_spec(hooks.on_delivery, hooks.reservation))
     .unwrap();

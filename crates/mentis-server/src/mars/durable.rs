@@ -114,6 +114,9 @@ pub struct DurableStart {
     pub check: StartCheck,
     pub after_start: Option<StartCommit>,
     pub on_refusal: Option<StartRefusal>,
+    /// A front-owned run grant prepared before MARS opens. It is inert until this durable start
+    /// commits, then remains live through the receipt's lifetime.
+    pub grant: Option<crate::front::native_grants::Prepared>,
 }
 
 /// What remains after the prompt owns the gate. It records the end and then advances live state.
@@ -126,6 +129,7 @@ pub struct DurableReceipt {
     actor: String,
     conversation: String,
     state: Arc<Mutex<GateState>>,
+    _grant: Option<crate::front::native_grants::Prepared>,
 }
 
 #[derive(Clone, Debug)]
@@ -171,6 +175,8 @@ impl DurableStart {
         let check = self.check;
         let after_start = self.after_start;
         let on_refusal = self.on_refusal;
+        let grant = self.grant;
+        let gate_grant = grant.clone();
         prompt.gate = Some(Box::new(move || {
             let start_record = record.clone();
             let committed = match writer.run(move |tx| {
@@ -196,6 +202,14 @@ impl DurableStart {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             held.start = Some(committed);
+            if let Some(grant) = gate_grant
+                && let Err(error) = grant.activate()
+            {
+                held.error = Some(error.clone());
+                return Err(format!(
+                    "the durable start committed but its native grant did not activate: {error}"
+                ));
+            }
             match runs.native_started(NativeRun {
                 run: record.id,
                 instance: record.execution.expect("validated"),
@@ -236,6 +250,7 @@ impl DurableStart {
                 actor,
                 conversation,
                 state,
+                _grant: grant,
             },
         ))
     }

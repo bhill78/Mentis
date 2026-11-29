@@ -10,6 +10,8 @@ use mentis_ops::overlay::ActiveExecution;
 use mentis_record::pyjson::Py;
 use mentis_record::write::{ActRecord, WriteError, Writer, WriterConfig};
 use mentis_record::{Flow, Param};
+use mentis_server::front::grants::{Grant, Identity};
+use mentis_server::front::native_grants::NativeGrants;
 use mentis_server::mars::authority;
 use mentis_server::mars::durable::DurableStart;
 use mentis_server::mars::failure::{self, BeforeStartFailure, FailureIdentity};
@@ -186,6 +188,25 @@ fn durable_gate_orders_transaction_transport_and_live_projection() {
     expectation(&writer, "opr-work", "ent-request-turn");
     let start_record = start(&writer, &root, run, instance, "opr-work");
     let policy = NativeStartPolicy::from_start(&root, &start_record).unwrap();
+    let grants = NativeGrants::default();
+    let prepared = grants
+        .prepare(Grant {
+            corpus: root.to_string_lossy().into_owned(),
+            scope: "worker".into(),
+            operations: Some(Vec::new()),
+            identity: Some(Identity {
+                instance: Some(instance.into()),
+                participant: Some("ent-participant".into()),
+                runtime: Some("codex".into()),
+                expectation: Some("opr-work".into()),
+                conversation: Some("ent-conversation".into()),
+                run: Some(run.into()),
+                host: None,
+            }),
+            delivered: Some(Vec::new()),
+        })
+        .unwrap();
+    let grant_key = prepared.key().to_owned();
 
     let durable = DurableStart {
         writer: writer.clone(),
@@ -218,10 +239,13 @@ fn durable_gate_orders_transaction_transport_and_live_projection() {
         }),
         after_start: None,
         on_refusal: None,
+        grant: Some(prepared),
     };
     let (mut prompt, receipt) = durable.prepare(prompt_spec()).unwrap();
+    assert!(grants.serve(&grant_key).is_none());
     assert!(runs.observed().1.get(run).is_none());
     prompt.gate.take().unwrap()().unwrap();
+    assert!(grants.serve(&grant_key).is_some());
     assert!(checked.load(Ordering::SeqCst));
     assert_eq!(count(&writer, "execution-started"), 1);
     assert!(receipt.started().is_some());
@@ -261,6 +285,7 @@ fn durable_gate_orders_transaction_transport_and_live_projection() {
             ..ActRecord::default()
         })
         .unwrap();
+    assert!(grants.serve(&grant_key).is_none());
     assert!(ended.live_error.is_none());
     assert_eq!(count(&writer, "result-returned"), 1);
     let after_end = runs.observed();
@@ -302,6 +327,7 @@ fn durable_gate_orders_transaction_transport_and_live_projection() {
         check: refused_policy.check(),
         after_start: None,
         on_refusal: None,
+        grant: None,
     };
     let (mut prompt, refused_receipt) = refused.prepare(prompt_spec()).unwrap();
     assert!(

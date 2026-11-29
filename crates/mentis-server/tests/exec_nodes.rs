@@ -636,6 +636,7 @@ async fn one_coordinator_owns_remote_transport_start_end_and_live_order() {
             check: policy.check(),
             after_start: None,
             on_refusal: None,
+            grant: None,
         },
         PromptSpec {
             prompt: "run".into(),

@@ -185,6 +185,7 @@ pub struct Shared {
     table: LiveRouteTable,
     context: Arc<Context>,
     mirror: Arc<Mirror>,
+    pub(crate) native_grants: native_grants::NativeGrants,
     /// Forwarded reads of the front's own routes: shared, and only so many at once.
     flights: Arc<Flights>,
     upstream: SocketAddr,
@@ -422,6 +423,7 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
             config.secret.clone(),
             config.brain,
         )),
+        native_grants: native_grants::NativeGrants::default(),
         flights: Arc::new(Flights::with_lanes(
             config.upstream,
             Arc::new(admission),
