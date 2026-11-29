@@ -26,7 +26,7 @@ import pytest
 from tests.front import request_forms
 from tests.front.pair import (CLIENT, PORT, PY_PORT, SPARE_PORTS, Answer, Pair, advance, ask,
                               conversation_named, exchange, memory, non_loopback_address, post_json,
-                              request, rows)
+                              request, rows, wait_gone)
 from tools.r1 import common, py_alone
 
 ALLOWED_ENTRY = "listed.example"
@@ -271,21 +271,93 @@ def test_head_is_python_s_501_with_a_length_and_no_body(py, pair):
 # -- Parser, 62: where the front and Python could read one request two ways. R1-acceptance.md, A ----
 #
 # `tests/front/request_forms.py` says what each is, by Python's own parse. A private form must get
-# the front's words: this pair's Python holds the secret and would answer `/private/live` with a
-# snapshot, so a front that forwarded the proof shows up here as `boot_id`.
+# the front's words. Python behind a front answers no `/private/live` any more (M1), so its 404 reads
+# as the front's own: what says the front forwarded nothing is positive, `_Watched` standing between
+# the two and seeing no request carrying the target reach Python.
 
 
-def assert_the_front_s_own_404(raw: bytes, data: bytes) -> None:
-    assert b"boot_id" not in raw, f"Python was reached with the proof: {data!r}"
+class _Watched:
+    """Byte for byte between the front and Python, keeping everything the front sent up."""
+
+    def __init__(self, python_port: int):
+        self.python_port = python_port
+        self._lock = threading.Lock()
+        self._sent: list[bytearray] = []
+        self._server = socket.create_server(("127.0.0.1", 0))
+        self.url = f"http://127.0.0.1:{self._server.getsockname()[1]}"
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self) -> None:
+        while True:
+            try:
+                down, _ = self._server.accept()
+            except OSError:
+                return
+            try:
+                up = socket.create_connection(("127.0.0.1", self.python_port))
+            except OSError:
+                down.close()
+                continue
+            sent = bytearray()
+            with self._lock:
+                self._sent.append(sent)
+            threading.Thread(target=self._pump, args=(down, up, sent), daemon=True).start()
+            threading.Thread(target=self._pump, args=(up, down, None), daemon=True).start()
+
+    def _pump(self, source, sink, kept) -> None:
+        try:
+            while chunk := source.recv(1 << 16):
+                if kept is not None:
+                    with self._lock:
+                        kept.extend(chunk)
+                sink.sendall(chunk)
+        except OSError:
+            pass
+        finally:
+            for end in (source, sink):
+                with contextlib.suppress(OSError):
+                    end.shutdown(socket.SHUT_RDWR)
+
+    def reached_python(self, data: bytes) -> bool:
+        """Whether a request whose first line is `data`'s went up."""
+        line = data.split(b"\r\n", 1)[0]
+        with self._lock:
+            return any(line in bytes(sent) for sent in self._sent)
+
+    def close(self) -> None:
+        self._server.close()
+
+
+@pytest.fixture(scope="module")
+def watched(pair):
+    """The pair's front, restarted to reach Python through `_Watched`, and back when done."""
+    between = _Watched(pair.private_port)
+    _front_again(pair, between.url)
+    try:
+        yield between
+    finally:
+        _front_again(pair, None)
+        between.close()
+
+
+def _front_again(pair, upstream: str | None) -> None:
+    front = pair.front_pid
+    assert pair.stop_front().status == 200
+    assert wait_gone(front, 60), "the front didn't stop"
+    pair.restart_front(upstream)
+
+
+def assert_the_front_s_own_404(raw: bytes, data: bytes, watched: _Watched) -> None:
+    assert not watched.reached_python(data), f"Python was reached with the proof: {data!r}"
     got = Answer(raw)
     assert got.status_line == "HTTP/1.1 404 Not Found", got
     assert got.json == {"error": "no such semantic surface"}, got
 
 
 @pytest.mark.parametrize("target", request_forms.PRIVATE_TARGETS, ids=ascii)
-def test_a_target_python_reads_as_private_is_the_front_s(pair, target):
+def test_a_target_python_reads_as_private_is_the_front_s(pair, watched, target):
     data = request("GET", target)
-    assert_the_front_s_own_404(exchange(pair.port, data), data)
+    assert_the_front_s_own_404(exchange(pair.port, data), data, watched)
 
 
 @pytest.mark.parametrize("target", request_forms.ELSEWHERE_TARGETS, ids=ascii)

@@ -11,6 +11,7 @@ pub mod launch;
 pub mod leases;
 pub mod live;
 pub mod logs;
+pub mod mars;
 pub mod object_worker_reads;
 mod outcomes;
 mod pyurl;
@@ -18,6 +19,7 @@ pub mod route_table;
 pub mod session_work;
 pub mod turns;
 pub mod worker_reads;
+pub mod zone;
 
 /// The handlers this build has. A route table can name no others. One line each.
 #[rustfmt::skip]
@@ -60,4 +62,6 @@ pub const HANDLERS: &[&str] = &[
     "turns",
     "thread-view",
     "decisions",
+    "working",
+    "activity",
 ];

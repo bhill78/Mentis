@@ -68,6 +68,14 @@ pub struct RunObservation {
     pub activity_at: Option<f64>,
     /// Whether MARS's `running()` holds this run's instance.
     pub running: bool,
+    /// The run's runtime-native workers as its feed holds them (`RunFeed.workers`), in
+    /// `json.dumps`' text. Only the front that holds MARS has them.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub workers: Option<Stored>,
 }
 
 /// `run_observations`: the map by run, in Python's order, which a sorted map wouldn't keep.
@@ -778,6 +786,7 @@ mod tests {
             activity: None,
             activity_at: None,
             running: true,
+            workers: None,
         }
     }
 

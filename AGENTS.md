@@ -74,6 +74,12 @@ Approved by the owner (O7; the third in round 4). Keep each bounded exactly as d
   will not start (owner Stop on the delegating run, withdrawn or met work, an unread
   follow-up, a reassignment, over the limit) it resolves in the record, once. Tests:
   `tests/test_delegation_recovery.py`.
+  **Also once when the front holding MARS comes back** (owner, 2026-11-28, M1): MARS is the
+  front's child, so a front that stops ends every run in it. Each run Python held records its
+  end as `interrupted` (`terminal: "interrupted"`, its work stays open), and when Python's relay
+  reaches a front again, this pass and the release of held starts below run once, with every
+  bound unchanged (`web.after_front_restart`; tests: `tests/test_front_restart_recovery.py`,
+  `crates/mentis-server/tests/mars_relay.rs`, a killed front).
 - **Release of starts held for a deployment** (owner, 2026-11-28, graceful draining;
   `mentis.web.dispatch.release_held`). While a server drains (`mentis.web.drain`), child work of
   the runs it carries starts, and every other dispatch is recorded as held (`dispatch-held`).

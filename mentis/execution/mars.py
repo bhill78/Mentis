@@ -31,6 +31,13 @@ from acp.schema import (
 from . import RunEvent, RunResult, RunSpec, send
 from .send import SendBoundary
 
+#: WHERE THE FRONT RELAYS MARS (M1), when this process runs behind one: `POST <path>` with the
+#: boot secret, upgraded to the same newline-delimited ACP `mars stdio` speaks.
+RELAY_UPGRADE = "mentis-acp"
+#: Where `session/new` names the instance a run is performed on, for the front's run state. The
+#: front strips it before MARS sees it.
+INSTANCE_META = "mentis/instance"
+
 log = logging.getLogger(__name__)
 
 _STREAM_LIMIT = 16 * 1024 * 1024
@@ -198,14 +205,29 @@ PRECANCEL_S = 300.0
 class MarsExecution:
     """Run Mentis work through a lazily started ``mars stdio`` process."""
 
-    def __init__(self, command: list[str], *, startup_s: float = 60) -> None:
-        if not command:
+    def __init__(self, command: list[str], *, startup_s: float = 60,
+                 relay: tuple[str, str] | None = None) -> None:
+        """`relay` is (url, boot secret) when a front is MARS's parent (M1): then this
+        connects to the front's relay rather than starting `command`, and the front holds
+        live run state. INTERIM UNTIL M4, when dispatch moves to the front."""
+        if not command and relay is None:
             raise ValueError("MARS command must not be empty")
         if startup_s <= 0:
             raise ValueError("startup_s must be positive")
 
         self.command = list(command)
         self.startup_s = float(startup_s)
+        self.relay = relay
+        #: Whether runs reach MARS through a front's relay (the service tells it live state).
+        self.relayed = relay is not None
+        #: The dispatcher's live state, last given (`tell_live`), and whether a send is due.
+        self._live_text: str | None = None
+        self._live_due = False
+        #: () -> None, called once (off the event loop) each time the relay is reached again
+        #: after a link was lost: a front that stopped took MARS and its runs with it, and the
+        #: caller runs what recovery it has (`web.after_front_restart`). Set by the web layer.
+        self.on_relinked: Callable[[], None] | None = None
+        self._linked_once = False
 
         # State read by caller threads.
         self._lock = threading.RLock()
@@ -335,6 +357,36 @@ class MarsExecution:
         with self._lock:
             return set(self._running)
 
+    def tell_live(self, text: str) -> None:
+        """THE DISPATCHER'S LIVE STATE, for the front holding MARS (`_mentis/live`): sent on the
+        relay connection, the newest only. Returns at once; never raises. Nothing without a
+        relay."""
+        if self.relay is None:
+            return
+        with self._lock:
+            self._live_text = text
+            if self._live_due or self._closed:
+                return
+            self._live_due = True
+        try:
+            loop = self._ensure_thread()
+            asyncio.run_coroutine_threadsafe(self._send_live(), loop)
+        except Exception:                                 # noqa: BLE001
+            with self._lock:
+                self._live_due = False
+
+    async def _send_live(self) -> None:
+        with self._lock:
+            self._live_due = False
+            text = self._live_text
+        if text is None:
+            return
+        try:
+            conn = await self._ensure_connection()
+            await conn.ext_notification("mentis/live", {"text": text})
+        except Exception as exc:                          # noqa: BLE001
+            log.debug("could not tell the front the live state: %s", exc)
+
     def close(self) -> None:
         with self._lock:
             if self._closed:
@@ -451,23 +503,29 @@ class MarsExecution:
             # makes exactly one fresh start attempt; a failed start is not recursively
             # retried until another public call arrives.
             await self._drop_connection()
-            command = self._resolved_command()
             self._stderr_tail.clear()
-            try:
-                proc = await asyncio.create_subprocess_exec(
-                    *command,
-                    stdin=asyncio.subprocess.PIPE,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                    limit=_STREAM_LIMIT,
-                )
-            except OSError as exc:
-                raise RuntimeError(f"could not start MARS: {exc}") from exc
+            if self.relay is not None:
+                # BEHIND A FRONT (M1): MARS is the front's child; this asks the front's relay,
+                # once, as a start is attempted once.
+                proc = await self._open_relay()
+            else:
+                command = self._resolved_command()
+                try:
+                    proc = await asyncio.create_subprocess_exec(
+                        *command,
+                        stdin=asyncio.subprocess.PIPE,
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.PIPE,
+                        limit=_STREAM_LIMIT,
+                    )
+                except OSError as exc:
+                    raise RuntimeError(f"could not start MARS: {exc}") from exc
 
             assert proc.stdin is not None and proc.stdout is not None
             self._proc = proc
             self.generation += 1
-            self._stderr_task = asyncio.create_task(self._drain_stderr(proc))
+            if self.relay is None:
+                self._stderr_task = asyncio.create_task(self._drain_stderr(proc))
             conn = connect_to_agent(
                 self._client, proc.stdin, proc.stdout, use_unstable_protocol=True
             )
@@ -488,7 +546,71 @@ class MarsExecution:
                 if isinstance(exc, asyncio.CancelledError):
                     raise
                 raise RuntimeError(f"MARS initialization failed: {exc}{detail}") from exc
+            if self.relay is not None:
+                # A NEW RELAY CONNECTION starts with the front knowing nothing of this
+                # dispatcher: what it holds live is told again, before anything else is asked.
+                with self._lock:
+                    text = self._live_text
+                if text is not None:
+                    with contextlib.suppress(Exception):
+                        await conn.ext_notification("mentis/live", {"text": text})
+                # REACHED AGAIN AFTER A LOST LINK: the front (and MARS with it) was gone.
+                # Once per new link, off the loop: recovery may take a record transaction.
+                again, self._linked_once = self._linked_once, True
+                if again and self.on_relinked is not None:
+                    asyncio.get_running_loop().run_in_executor(
+                        self._permission_pool(), self._relinked)
             return conn
+
+    def _relinked(self) -> None:
+        try:
+            self.on_relinked()
+        except Exception:                                 # noqa: BLE001
+            log.warning("recovery after the front restarted failed", exc_info=True)
+
+    def _link_lost(self, conn: Any) -> bool:
+        """Behind a front: whether the relay this run used has gone (the front stopped)."""
+        if self.relay is None or conn is None:
+            return False
+        proc = self._proc
+        return conn is not self._conn or proc is None or proc.returncode is not None
+
+    @staticmethod
+    def _interrupted(result: RunResult) -> None:
+        result.error_kind = "interrupted"
+        result.error = ("the front holding MARS stopped while this run was in it: the run is "
+                        "over, and the work it was doing stays open")
+
+    async def _open_relay(self) -> "_Relayed":
+        """The front's relay (`POST <path>`, `Upgrade: mentis-acp`), switched, as a process
+        `_ensure_connection` can hold: ACP is spoken on it exactly as on `mars stdio`."""
+        from urllib.parse import urlsplit
+        url, secret = self.relay
+        where = urlsplit(url)
+        host, port, path = where.hostname or "127.0.0.1", where.port or 80, where.path
+        try:
+            reader, writer = await asyncio.wait_for(
+                asyncio.open_connection(host, port, limit=_STREAM_LIMIT), self.startup_s)
+        except (OSError, asyncio.TimeoutError) as exc:
+            raise RuntimeError(f"could not reach MARS through the front at {url}: {exc}") from exc
+        writer.write((f"POST {path} HTTP/1.1\r\nHost: {host}:{port}\r\n"
+                      f"X-Mentis-Boot-Secret: {secret}\r\nUpgrade: {RELAY_UPGRADE}\r\n"
+                      "Connection: Upgrade\r\nContent-Length: 0\r\n\r\n").encode("latin-1"))
+        try:
+            await writer.drain()
+            head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), self.startup_s)
+        except Exception as exc:                          # noqa: BLE001
+            writer.close()
+            raise RuntimeError(f"the front at {url} did not answer the MARS relay: {exc}") from exc
+        status = head.split(b"\r\n", 1)[0].decode("latin-1", "replace")
+        if status.split(" ")[1:2] != ["101"]:
+            said = b""
+            with contextlib.suppress(Exception):
+                said = await asyncio.wait_for(reader.read(2000), 1)
+            writer.close()
+            raise RuntimeError(f"the front refused the MARS relay: {status} "
+                               f"{said.decode('utf-8', 'replace')}".rstrip())
+        return _Relayed(reader, writer)
 
     async def _drain_stderr(self, proc: asyncio.subprocess.Process) -> None:
         assert proc.stderr is not None
@@ -636,6 +758,9 @@ class MarsExecution:
                 cwd=spec.workspace,
                 mcp_servers=mcp_servers,
                 **{
+                    # WHICH HANDLE THIS RUN IS ON, for the front that holds live state (M1);
+                    # it never reaches MARS.
+                    **({INSTANCE_META: spec.run_id} if self.relay is not None else {}),
                     "mars/backend": spec.backend,
                     "mars/options": dict(spec.options),
                     "mars/limits": dict(spec.limits),
@@ -773,6 +898,8 @@ class MarsExecution:
         except asyncio.CancelledError as exc:
             result.error_kind = "backend_unavailable"
             result.error = "MARS execution closed"
+            if self._link_lost(conn):
+                self._interrupted(result)
             # BYTES IN FLIGHT WHEN THE LOOP WENT: not called delivered, and
             # not called failed either -- nobody knows (`execution.send`).
             if boundary is not None:
@@ -792,6 +919,10 @@ class MarsExecution:
             result.backend_exit_code, result.stderr_tail = self._death(mars_data)
             if conn is not None and isinstance(exc, (ConnectionError, BrokenPipeError, EOFError)):
                 await self._mark_connection_failed(conn)
+            # CUT OFF WITH THE FRONT (M1): the front is MARS's parent, so its end ended the run.
+            # Said as that, so the run's end is `interrupted`, never a failure of the work.
+            if self._link_lost(conn) and not isinstance(exc, RequestError):
+                self._interrupted(result)
         finally:
             if session_id is not None and conn is not None:
                 with contextlib.suppress(Exception):
@@ -1209,6 +1340,32 @@ class MarsExecution:
         else:
             tail = None
         return code, tail
+
+
+class _Relayed:
+    """The front's relay connection where `_ensure_connection` holds a process: `stdin` is
+    what is written, and it has "exited" once either end has closed."""
+
+    def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        self.stdout = reader
+        self.stdin = writer
+        self.stderr = None
+
+    @property
+    def returncode(self) -> int | None:
+        if self.stdout.at_eof() or self.stdin.is_closing():
+            return 0
+        return None
+
+    async def wait(self) -> int:
+        self.stdin.close()
+        with contextlib.suppress(Exception):
+            await self.stdin.wait_closed()
+        return 0
+
+    def kill(self) -> None:
+        with contextlib.suppress(Exception):
+            self.stdin.transport.abort()
 
 
 def _refused_words(d: dict[str, Any]) -> str:

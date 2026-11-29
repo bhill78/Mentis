@@ -57,13 +57,11 @@ async fn python() -> (SocketAddr, Arc<Mutex<Seen>>) {
     let gil = Arc::new(tokio::sync::Mutex::new(()));
     let it = seen.clone();
     tokio::spawn(async move {
-        let mut generation = 0u64;
         loop {
             let Ok((mut stream, _)) = listener.accept().await else {
                 return;
             };
             let (seen, gil) = (it.clone(), gil.clone());
-            generation += 1;
             tokio::spawn(async move {
                 let mut got = Vec::new();
                 let mut chunk = [0; 8192];
@@ -87,15 +85,7 @@ async fn python() -> (SocketAddr, Arc<Mutex<Seen>>) {
                     *seen.lock().unwrap().by_path.entry(family).or_default() += 1;
                     let (status, body) = {
                         let _held = gil.lock().await;
-                        if path == "/private/live" {
-                            tokio::time::sleep(LIGHT).await;
-                            (
-                                200,
-                                format!(
-                                    r#"{{"schema":1,"boot_id":"b","generation":{generation},"live_hash":"h","taken_at":1.0,"fields":{{"live_now":[],"run_marks":[]}}}}"#
-                                ),
-                            )
-                        } else if path.starts_with("/private/") {
+                        if path.starts_with("/private/") {
                             tokio::time::sleep(LIGHT).await;
                             (404, "{}".to_owned())
                         } else {
@@ -140,6 +130,8 @@ async fn front(upstream: SocketAddr) -> SocketAddr {
         route_table: None,
         secret: SECRET.into(),
         drain_limit: Duration::from_secs(5),
+        mars: vec!["no-mars-here".into()],
+        lanes: None,
     };
     let running: Running = match front::start_with(config, Arc::new(NoRecord)).await {
         Ok(running) => running,
@@ -198,7 +190,7 @@ async fn twenty_clients_polling_through_a_slow_python() {
             }
         }));
     }
-    // A Fluid tab's pulse, which is what keeps the live snapshot polled.
+    // A Fluid tab's pulse, which the front answers from its own live state.
     let pulses = tokio::spawn(async move {
         while Instant::now() < until {
             let _ = ask(front, "/api/pulse").await;

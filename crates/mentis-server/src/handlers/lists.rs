@@ -115,6 +115,8 @@ fn conversations(context: &Context, mode: ConversationMode, limit: Option<u32>) 
     let args = ConversationsArgs {
         mode,
         overlay: live.overlay.clone(),
+        runs: context.runs.clone(),
+        needs_you: context.needs_you.clone(),
     };
     if !activity {
         return run_live(context, &ConversationsOp, args, limit, false, Some(&live));
@@ -147,6 +149,8 @@ fn fluid_conversations(context: &Context, ask: &Ask) -> Reply {
         let args = ConversationsArgs {
             mode: ConversationMode::Tombstones,
             overlay: live.overlay.clone(),
+            runs: context.runs.clone(),
+            needs_you: context.needs_you.clone(),
         };
         return run_live(context, &ConversationsOp, args, None, true, Some(&live));
     }

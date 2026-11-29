@@ -425,6 +425,9 @@ fn state(expectation: &Act, batch: &Batch<'_>) -> Result<ExpectationState, OpErr
             said.push(act.detail_object()?.get_or_null("reply"));
         }
         said
+    } else if responder.is_none() {
+        // no responder: no reply is from them, whatever the Turn
+        Vec::new()
     } else {
         // `turn=None` asks for every reply link in the record, which is what an expectation with
         // no Turn has always been compared with. That read is Python's.
@@ -556,8 +559,17 @@ fn state(expectation: &Act, batch: &Batch<'_>) -> Result<ExpectationState, OpErr
 /// `_expectation_states(rows, open_only=False)` of these ids, in the order asked. An id that isn't
 /// an expectation is left out, where Python raises at it: what that means is the route's to say.
 fn states(scope: &mut dyn ReadScope, ids: &[String]) -> Result<Vec<ExpectationState>, OpError> {
+    Ok(states_and_under(scope, ids)?.0)
+}
+
+/// [`states`], with every act it read under the expectations (in write order), for a reader that
+/// walks their own acts too (`_child_state`).
+pub(crate) fn states_and_under(
+    scope: &mut dyn ReadScope,
+    ids: &[String],
+) -> Result<(Vec<ExpectationState>, Vec<Act>), OpError> {
     if ids.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
     let asked = mentis_rules::id_list(ids.iter().map(String::as_str));
     let acts = forms::read_acts(scope, forms::BY_ID, &asked)?;
@@ -567,7 +579,7 @@ fn states(scope: &mut dyn ReadScope, ids: &[String]) -> Result<Vec<ExpectationSt
         .map(|act| (act.id.as_str(), act))
         .collect();
     if found.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
 
     let roots = mentis_rules::id_list(found.keys().copied());
@@ -619,5 +631,6 @@ fn states(scope: &mut dyn ReadScope, ids: &[String]) -> Result<Vec<ExpectationSt
             out.push(state(act, &batch)?);
         }
     }
-    Ok(out)
+    drop(batch);
+    Ok((out, under))
 }

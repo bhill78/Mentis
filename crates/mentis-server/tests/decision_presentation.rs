@@ -121,6 +121,8 @@ async fn grouped_list_and_inspection_keep_the_python_fallback() {
             route_table: None,
             secret: "presentation-fixture".into(),
             drain_limit: Duration::from_secs(1),
+            mars: vec!["no-mars-here".into()],
+            lanes: None,
         },
         Arc::new(reader),
     )

@@ -347,3 +347,35 @@ class FakeExecution:
 
     def close(self) -> None:
         pass
+
+
+# ---- live state, told to the front (M1) ------------------------------------------------------
+#
+# THE FRONT HOLDS LIVE RUN STATE (M1): MARS is its child and every ACP message passes through it, so
+# it sees each run's events itself. What only the dispatcher knows -- the runs it opened and their
+# dispatch marks, its instance handles, the live executions -- it is told, whole, whenever that
+# changes (`MentisService.live_dispatch`). INTERIM UNTIL M4, when dispatch itself moves to Rust.
+# A process not behind a front registers no listener, and this costs it a loop over nothing.
+
+_LIVE_LISTENERS: list = []
+
+
+def on_live_change(listener) -> None:
+    """Call `listener()` after every change of what the dispatcher holds live."""
+    _LIVE_LISTENERS.append(listener)
+
+
+def off_live_change(listener) -> None:
+    try:
+        _LIVE_LISTENERS.remove(listener)
+    except ValueError:
+        pass
+
+
+def live_changed() -> None:
+    """What the dispatcher holds live has changed: tell whoever listens. Never raises."""
+    for listener in tuple(_LIVE_LISTENERS):
+        try:
+            listener()
+        except Exception:                                 # noqa: BLE001
+            pass

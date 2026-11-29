@@ -7,15 +7,20 @@
 //! that route has always shaped it. R2 and R3 build on this signature without talking to each
 //! other, so it only gains: new variants of `#[non_exhaustive]` enums and new optional fields.
 
+pub mod activity;
 pub mod acts;
 pub mod annotations;
+pub mod asked;
 pub mod capabilities;
 pub mod changes;
+pub mod consent;
 pub mod decision_presentation;
+pub mod delegated;
 pub mod expectation_states;
 pub mod forms;
 pub mod governed;
 pub mod history;
+pub mod hostpath;
 pub mod kinds;
 pub mod lists;
 pub mod magnet;
@@ -36,6 +41,8 @@ pub mod turn_line;
 pub mod views;
 pub mod vocabulary;
 pub mod window;
+pub mod working;
+pub mod working_views;
 
 // R5.1: references and object reads.
 pub mod find;

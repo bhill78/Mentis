@@ -1,6 +1,6 @@
-"""The two fields `/private/live` adds for R4 to R6, from their real producers on real classes:
-`Conversations.active_execution_rows` and `MentisService.run_observations`, and the one rule for
-the byte cap (`docs/rust/contracts/live-snapshot.md`).
+"""The live rows a front's reads join, from their real producers on real classes:
+`Conversations.active_execution_rows` and `MentisService.run_observations`, and what the dispatcher
+tells a front holding MARS (`MentisService.live_dispatch`, M1), which replaced `/private/live`.
 
 What Rust makes of them is `crates/mentis-server/tests/live_seam.rs`, against these same producers.
 """
@@ -16,8 +16,7 @@ import pytest
 
 from mentis.conversation import Execution
 from mentis.core.run_feed import RunFeed
-from mentis.web import (_LIVE_FIELDS_MOST, _added_live_fields, _live_answer,
-                        _LiveSnapshots, _State, fixture)
+from mentis.web import _State, fixture
 
 
 @pytest.fixture()
@@ -282,124 +281,48 @@ def test_end_consent_and_tooling_landing_during_the_copy_change_nothing_it_encod
         other.join(timeout=10)
 
 
-# -- the envelope and the byte rule ---------------------------------------------------------------
+# -- what the dispatcher tells the front ------------------------------------------------------------
 
 
-def _answer(st, snapshots=None):
-    return json.loads(_live_answer(snapshots or _LiveSnapshots(), st.agents, st.cv))
+def _told(st) -> dict:
+    return json.loads(st.agents.live_dispatch())
 
 
-def test_the_fields_are_added_to_the_envelope_and_nothing_of_it_changes(st):
+def test_the_dispatcher_tells_the_live_executions_and_each_held_run_s_dispatch_marks(st):
     me, where = _who(st), _conversation(st)
     st.cv.begin_execution(participant=me, conversation=where, for_expectation="opr-e")
     _open_run(st, "opr-1")
-    snapshots = _LiveSnapshots()
-    bare = snapshots.take(st.agents)
-    got = _answer(st, snapshots)
-    assert list(got) == ["schema", "boot_id", "generation", "live_hash", "taken_at", "fields"]
-    assert list(got["fields"]) == ["live_now", "run_marks", "active_executions", "run_observations"]
-    assert got["fields"]["live_now"] == json.loads(json.dumps(bare["fields"]["live_now"]))
-    assert got["fields"]["active_executions"] == st.cv.active_execution_rows()
-    assert got["fields"]["run_observations"] == json.loads(json.dumps(st.agents.run_observations()))
-    assert (got["generation"], got["live_hash"]) == (bare["generation"], bare["live_hash"])
+    st.agents._runs["opr-1"]["permissions"]["form-1"] = {"form": "form-1", "asked_at": 1.5}
+    told = _told(st)
+    assert told["active"] == st.cv.active_execution_rows()
+    assert len(told["active"]) == 1
+    [run] = [row for row in told["runs"] if row["run"] == "opr-1"]
+    assert run["instance"] == "inst-1"
+    assert run["permissions"] == [{"form": "form-1", "asked_at": 1.5}]
+    observed = json.loads(json.dumps(st.agents.run_observations()))["opr-1"]
+    for member in ("run", "instance", "opened_at", "performing_since", "ended_at", "stop",
+                   "outcome", "permissions"):
+        assert run[member] == observed[member], member
+    assert "last_event" not in run and "activity" not in run, "what MARS says, the front observes"
 
 
-def test_a_change_only_the_added_fields_see_moves_neither_generation_nor_hash(st):
-    me, where = _who(st), _conversation(st)
+def test_a_change_only_the_live_executions_see_is_told_too(st):
     _open_run(st, "opr-1")
-    snapshots = _LiveSnapshots()
-    before = _answer(st, snapshots)
-    st.cv.begin_execution(participant=me, conversation=where)
-    st.agents._runs["opr-1"]["consent_applied"] = {"mode": "client"}
-    after = _answer(st, snapshots)
-    assert len(after["fields"]["active_executions"]) == 1
-    assert after["fields"]["run_observations"]["opr-1"]["consent_applied"] == {"mode": "client"}
-    assert (after["generation"], after["live_hash"]) == (before["generation"], before["live_hash"])
-    _open_run(st, "opr-2")
-    moved = _answer(st, snapshots)
-    assert moved["generation"] > after["generation"], "a run_marks change still does"
+    before = _told(st)
+    st.cv.begin_execution(participant=_who(st), conversation=_conversation(st))
+    after = _told(st)
+    assert len(after["active"]) == len(before["active"]) + 1
+    assert after["runs"] == before["runs"]
 
 
-def _populated(st, count, *, asking=False):
-    """`count` active on each side, the gate's matched population: the real classes and their real
-    shapes, with JSON-shaped tooling sized so 1,000 runs encode to about the gate's 685 KB. `asking`
-    puts a waiting question on each run as well, which the gate's case didn't."""
-    me, where = _who(st), _conversation(st)
-    for n in range(count):
-        st.cv.begin_execution(participant=me, conversation=where, persona=f"ent-persona{n:06d}",
-                              runtime="claude", for_expectation=f"opr-{n:012d}")
-        run = f"opr-run{n:09d}"
-        st.agents.agents_open_run(f"inst-{n:012d}", run)
-        o = st.agents._runs[run]
-        o.update(performing_since=1793562000.5, consent_applied={"mode": "client", "n": n},
-                 last_event={"kind": "tool_call", "at": 1793562001.25, "what": "Run npm test"},
-                 tooling={"mcp": ["mentis"], "tools": ["read", "edit", "bash"], "version": "0.97.0",
-                          "note": "x" * 150})
-        if asking:
-            o["permissions"][f"form-{n}"] = {
-                "form": f"form-{n}", "decision": f"opr-d{n}", "title": "Run npm test",
-                "summary": "Run npm test", "kind": "execute", "asked_at": 1793562002.5,
-                "options": ["Allow", "Deny"], "conversation": where, "post": f"ent-p{n}"}
-        o["feed"].activity, o["feed"].activity_at = "Run npm test", 1793562003.5
-
-
-def test_in_the_matched_1000_active_case_neither_field_is_over_and_the_total_loses_the_second(st):
-    _populated(st, 1000)
-    active = json.dumps(st.cv.active_execution_rows())
-    runs = json.dumps(st.agents.run_observations())
-    assert len(active) < _LIVE_FIELDS_MOST and len(runs) < _LIVE_FIELDS_MOST, "neither alone"
-    assert len(active) + len(runs) > _LIVE_FIELDS_MOST, "and together they are"
-
-    added = _added_live_fields(st.agents, st.cv)
-    assert [name for name, _ in added] == ["active_executions"]
-    assert sum(len(text) for _, text in added) <= _LIVE_FIELDS_MOST
-    fields = _answer(st)["fields"]
-    assert len(fields["active_executions"]) == 1000
-    assert "run_observations" not in fields
-
-
-def test_with_every_run_asking_run_observations_is_over_alone_and_the_outcome_is_the_same(st):
-    _populated(st, 1000, asking=True)
-    assert len(json.dumps(st.agents.run_observations())) > _LIVE_FIELDS_MOST
-    assert [name for name, _ in _added_live_fields(st.agents, st.cv)] == ["active_executions"]
-
-
-def test_a_fixed_rule_whichever_field_is_large(st, monkeypatch):
-    big, small = {"x": "y" * (_LIVE_FIELDS_MOST + 1)}, {"x": "y"}
-
-    def with_sizes(active, runs):
-        monkeypatch.setattr(st.cv, "active_execution_rows", lambda: active)
-        monkeypatch.setattr(st.agents, "run_observations", lambda: runs)
-        return [name for name, _ in _added_live_fields(st.agents, st.cv)]
-
-    assert with_sizes(small, small) == ["active_executions", "run_observations"]
-    assert with_sizes(big, small) == ["run_observations"], "the first alone over goes, and adds nothing"
-    assert with_sizes(small, big) == ["active_executions"]
-    assert with_sizes(big, big) == []
-    half = {"x": "y" * (_LIVE_FIELDS_MOST // 2)}
-    assert with_sizes(half, half) == ["active_executions"], "neither over, the total over"
-    exact = "y" * (_LIVE_FIELDS_MOST - len(json.dumps({"x": ""})))
-    assert with_sizes({"x": exact}, {}) == ["active_executions"], "up to the cap, inclusive"
-
-
-@pytest.mark.parametrize("tooling", [float("nan"), float("inf"), object(), {"a": {1, 2}}, b"bytes"],
-                         ids=["nan", "inf", "object", "set", "bytes"])
-def test_tooling_that_can_t_be_json_loses_its_field_and_never_the_envelope(st, tooling):
-    me, where = _who(st), _conversation(st)
-    st.cv.begin_execution(participant=me, conversation=where)
-    _open_run(st, "opr-1")
-    st.agents._runs["opr-1"]["tooling"] = tooling
-    got = _answer(st)
-    assert "run_observations" not in got["fields"]
-    assert len(got["fields"]["active_executions"]) == 1
-    assert isinstance(got["live_hash"], str)
-
-
-def test_a_producer_that_raises_loses_its_field_and_never_the_envelope(st, monkeypatch):
+def test_a_live_executions_reader_that_raises_tells_none_and_keeps_the_runs(st, monkeypatch):
     def fails():
         raise RuntimeError("no")
-    monkeypatch.setattr(st.agents, "run_observations", fails)
-    assert list(_answer(st)["fields"]) == ["live_now", "run_marks", "active_executions"]
+    _open_run(st, "opr-1")
+    monkeypatch.setattr(st.agents, "active_rows", fails)
+    told = _told(st)
+    assert told["active"] == []
+    assert [row["run"] for row in told["runs"]] == ["opr-1"]
 
 
 def test_tooling_as_a_real_run_returns_it_is_carried(st):
@@ -410,5 +333,6 @@ def test_tooling_as_a_real_run_returns_it_is_carried(st):
                        consent_applied={"mode": "x"}, started_at=1.0, finished_at=2.0)
     o = st.agents._runs["opr-1"]
     o["consent_applied"], o["tooling"] = result.consent_applied, result.tooling
-    fields = _answer(st)["fields"]
-    assert fields["run_observations"]["opr-1"]["tooling"] == {"a": [1, {"b": None}]}
+    [run] = _told(st)["runs"]
+    assert run["tooling"] == {"a": [1, {"b": None}]}
+    assert run["consent_applied"] == {"mode": "x"}

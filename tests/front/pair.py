@@ -452,7 +452,7 @@ class Pair:
         command = [self.state["front"]["executable"], str(self.brain), "--host", host,
                    "--port", str(port),
                    "--upstream", upstream or f"http://127.0.0.1:{self.private_port}",
-                   "--dist", dist[dist.index("--dist") + 1]]
+                   "--dist", dist[dist.index("--dist") + 1], "--mars", self.mars]
         with open(self.run_dir / "second-front.log", "ab") as log:
             front = subprocess.Popen(command, env={**self._environment(),
                                                    "MENTIS_BOOT_SECRET": self.secret},

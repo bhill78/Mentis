@@ -78,6 +78,12 @@ before anything is pushed to any of them, and each push is recorded as it happen
 `main` that is checked out in a worktree is never moved by the tool: that is its owner's
 `git merge --ff-only`.
 
+**Every restart of the front ends runs (M1).** The front is MARS's parent, so a front-only
+restart ends every active run, as a full one does. `stop` therefore takes the same gate as a
+switch: refused with runs held, drained first with `--wait-for-runs SECONDS`, and ended only with
+`--interrupt-runs` and `--owner-approved` words. `docs/cutover/deploy-front.ps1` refuses with a run
+active unless `-InterruptRuns` is given; to wait instead, deploy through this tool.
+
 **Runs in flight, and draining.** Runs are counted when a switch is prepared. At the last moment
 before anything is stopped the server is asked to **drain** (`POST /api/server/drain`, the
 owner's route: trusted-local mode, or `MENTIS_OWNER_TOKEN`): from that moment it starts no new

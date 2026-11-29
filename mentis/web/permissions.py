@@ -1075,6 +1075,8 @@ def _ask_owner(st, cv, run, request, obs, op, consent, start, *, workspace=None,
                      "options": list(labels),
                      "conversation": start.get("conversation"),
                      "post": got.get("post")}
+    from mentis.execution import live_changed
+    live_changed()
     # THE CLOCK STARTED WHEN MARS ASKED (`asked_at`, set on the event loop),
     # not when a thread was free to wait: MARS gives up at 1800 s whatever.
     asked = request.get("asked_at") or time.time()
@@ -1166,6 +1168,7 @@ def _ask_owner(st, cv, run, request, obs, op, consent, start, *, workspace=None,
         return None
     finally:
         waiting.pop(form, None)
+        live_changed()
         with _WAITS_LOCK:
             _WAITS.pop(form, None)
         checked.set()

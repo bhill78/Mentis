@@ -113,8 +113,8 @@ The first five rows are what R2 owns (`route-table.default.json`, `handlers/wind
 | GET | `/api/work`, `/api/owed` | live | yes | r3 R6.2 |
 | GET | `/fluid/api/home/work`, `/fluid/api/home/activity`, `/fluid/api/home/briefing`, `/fluid/api/work`, `/fluid/api/runs` | live | yes | r3 R6 |
 | GET | `/api/context` | composition | yes | r3 R6 |
-| GET | `/api/working` | live | yes | r3 R6 |
-| GET | `/api/activity` | live | yes | P1.0 R6 |
+| GET | `/api/working` | live; `?count=1` durable, Rust-owned (M1, from the open-runs working view); the full form Rust-owned on a `--mars` front the dispatcher has told it is not draining, forwarding a run held here (its workers) and a request that may wait on delegated work (`_delegated`) | yes | r3 R6 |
+| GET | `/api/activity` | live; Rust-owned (M1) by the full `/api/working`'s rule, whose rows it carries, and forwarding what that forwards | yes | P1.0 R6 |
 | GET | `/api/conversations/<id>?fields=` | durable selected fields | I | P1.0 R4.2; full Conversation remains behind `CurrentWork` |
 | GET | `/api/conversations/<id>` full form; `?batch=0` unchecked | composition, live | I; `batch=0` no | P1.0 R7 unless defect 1 moves `CurrentWork` earlier |
 | GET | `/api/conversations/<id>/work` | live | yes | P1.0 **delete, not move**: 6,102 statements and no consumer found in `apps/fluid-web` (census). Confirm no external consumer first |

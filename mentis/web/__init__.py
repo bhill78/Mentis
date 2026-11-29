@@ -155,6 +155,13 @@ class _State:
         # covers the task's workspaces (docs/run-consent.md section 5).
         if hasattr(self.agents, "run_consent"):
             self.agents.run_consent = lambda run, ws: mars_consent(self.cv, run, ws)
+        # WHAT THE FRONT HOLDING MARS IS TOLD BESIDE THE RUNS (`live_dispatch`, M1): the live
+        # executions, and whether this server drains.
+        if hasattr(self.agents, "active_rows"):
+            self.agents.active_rows = lambda: self.cv.active_execution_rows()
+        if hasattr(self.agents, "drain_state"):
+            from mentis.web import drain as _drain_of
+            self.agents.drain_state = lambda: _drain_of.peek(self)
         if hasattr(self.agents, "run_options"):
             self.agents.run_options = (lambda run, ws, runtime:
                                        runtime_options(self.cv, run, ws, runtime,
@@ -294,79 +301,9 @@ def _peer_gone(sock) -> bool:
 
 
 def _live_hash(live) -> str:
-    """The live half of a pulse token. `/api/pulse` and `/private/live` both
-    say it, so what Python alone answers and what the front is told can't
-    drift, and only Python computes it: this is Python's `repr`."""
+    """The live half of Python's own pulse token: this is Python's `repr`. A front
+    holding MARS (M1) says its own, which is only ever compared with its own."""
     return hashlib.sha256(repr(live).encode()).hexdigest()[:12]
-
-
-class _LiveSnapshots:
-    """`GET /private/live` (`docs/rust/contracts/live-snapshot.md`). Run state
-    lives only in this process, and this is how the front learns it. It reads no
-    record, so a long write can't hold it up, and it is never used for authority
-    or a write decision."""
-
-    def __init__(self):
-        self.boot_id = secrets.token_hex(8)
-        self._lock = threading.Lock()
-        self._generation = 0
-        self._last = None
-
-    def take(self, agents) -> dict:
-        with self._lock:
-            live = (agents.live_now(), agents.run_marks())
-            if live != self._last:
-                self._generation += 1
-                self._last = live
-            return {"schema": 1, "boot_id": self.boot_id,
-                    "generation": self._generation,
-                    "live_hash": _live_hash(live), "taken_at": time.time(),
-                    "fields": {"live_now": live[0], "run_marks": live[1]}}
-
-
-#: The most the added fields of one snapshot encode to, together: the snapshot
-#: contract's 750 KiB total.
-_LIVE_FIELDS_MOST = 750 * 1024
-
-
-def _added_live_fields(agents, cv) -> list[tuple[str, str]]:
-    """The fields added for R4 to R6, encoded, as (name, JSON text), holding no
-    lock here: each producer takes its own and lets it go.
-
-    ONE RULE FOR THE BYTE CAP (`contracts/live-snapshot.md`): in this fixed
-    order, a field that would take the running total past the cap is omitted
-    and adds nothing to the total. So a field over it alone goes the same way,
-    and an over-cap pair loses `run_observations` and keeps the field Turn views
-    and the live counts need.
-
-    A field that can't be encoded strictly is omitted too: `_send`'s `default=str`
-    would turn a value MARS returned into words nobody asked for, and a NaN into
-    JSON the front can't read. An omitted field forwards the routes that need it;
-    nothing about it can cost the poll."""
-    out, total = [], 0
-    for name, produce in (("active_executions", cv.active_execution_rows),
-                          ("run_observations", agents.run_observations)):
-        try:
-            text = json.dumps(produce(), allow_nan=False)
-        except Exception:                                 # noqa: BLE001
-            continue
-        if total + len(text) <= _LIVE_FIELDS_MOST:
-            total += len(text)
-            out.append((name, text))
-    return out
-
-
-def _live_answer(snapshots, agents, cv) -> bytes:
-    """`GET /private/live`'s body. The added fields are spliced in as encoded
-    rather than encoded a second time, and neither moves `generation` or
-    `live_hash`. `fields` is the envelope's last member, so its text ends `}}`."""
-    body = json.dumps(snapshots.take(agents), default=str)
-    added = "".join(f", {json.dumps(name)}: {text}"
-                    for name, text in _added_live_fields(agents, cv))
-    return f"{body[:-2]}{added}}}}}".encode()
-
-
-_LIVE_SNAPSHOTS = _LiveSnapshots()
 
 
 def _running(st):
@@ -7220,7 +7157,7 @@ class _Handler(BaseHTTPRequestHandler):
         from mentis.magnet import activation
         activating = activation.private_step(path)
         mirrored = self.state.agents.authority.mirror is not None
-        known = activating or path == "/private/live" or (
+        known = activating or (
             mirrored and path in ("/private/grants", "/private/grants/position"))
         if not known or method != ("POST" if activating else "GET"):
             self._send(404, {"error": "no such semantic surface"})
@@ -7230,9 +7167,6 @@ class _Handler(BaseHTTPRequestHandler):
                              "kind": "PermissionError"})
         elif activating:
             self._activate_privately(*activating)
-        elif path == "/private/live":
-            self._send(200, raw=_live_answer(_LIVE_SNAPSHOTS, self.state.agents,
-                                             self.state.cv))
         elif path == "/private/grants":
             self._send(200, self.state.agents.authority.mirror_pull())
         else:
@@ -8488,6 +8422,34 @@ class _Server(ThreadingHTTPServer):
             self._stopper.join()
 
 
+def after_front_restart(st) -> dict:
+    """THE FRONT HOLDING MARS STOPPED AND IS BACK (M1): MARS and every run in it ended with it.
+    The runs this process held have each recorded their end as `interrupted` (their dispatch
+    threads saw the run cut off), so nothing is left looking open. What is resumable goes on
+    through the SAME bounded passes a server start runs, once per return of the front: starts
+    held for a deployment (`dispatch.release_held`, which claims a hold at most once per process)
+    and delegations recorded and never started (`dispatch.recover_delegations`, with its window,
+    limit and attempts over all starts). Both resolve in the record what the owner stopped,
+    withdrew or met, and start nothing for it. No timer: it runs because the relay was reached."""
+    from mentis.web.dispatch import dispatch_soon, recover_delegations, release_held
+    out = {}
+    try:
+        out["held"] = release_held(st, start=dispatch_soon,
+                                   why="the front holding MARS started again")
+    except Exception as e:                                 # noqa: BLE001
+        out["held"] = {"error": f"{type(e).__name__}: {e}"}
+    try:
+        out["delegations"] = recover_delegations(st, start=dispatch_soon)
+    except Exception as e:                                 # noqa: BLE001
+        out["delegations"] = {"error": f"{type(e).__name__}: {e}"}
+    print(f"the front holding MARS started again: {out}")
+    return out
+
+
+#: Where the front that holds MARS relays it (M1): set by `mentis-launch`.
+MARS_RELAY_ENV = "MENTIS_MARS_RELAY"
+
+
 def mars_command(given: str | None) -> str:
     """The MARS command a server runs agents through: `--mars`, else
     `MENTIS_MARS_COMMAND`, else `mars stdio` (found on PATH by MARS's own
@@ -8533,14 +8495,24 @@ def serve(corpus_path, *, host="127.0.0.1", port=8790, demo_activity=False,
     lock = brainlock.serve(corpus_path, port=port, token=token,
                            boot_id=mirrored.boot_id if mirrored else None)
     command = mars_command(mars)
+    # BEHIND A FRONT THAT HOLDS MARS (M1, `mentis-launch`): runs reach MARS through the front's
+    # relay, never a `mars stdio` of this process's own. Taken out of the environment like the
+    # secret, so nothing this process starts holds it.
+    relay = os.environ.pop(MARS_RELAY_ENV, None) or None
     try:
         if execution is None:
-            execution = mars_execution(command)
+            execution = mars_execution(
+                command, relay=((relay, _Handler.boot_secret)
+                                if relay and _Handler.boot_secret else None))
         _Handler.state = _State(corpus_path, workspace,
                                 answers_at=answers,
                                 writable=writable, execution=execution)
         # Before any request can mint a grant, so no change goes unpushed.
         _Handler.state.agents.authority.mirror = mirrored
+        # BEHIND A FRONT THAT HOLDS MARS: when the relay is reached again after the front
+        # stopped, the same bounded recovery a start runs, once (`after_front_restart`).
+        if relay and hasattr(execution, "on_relinked"):
+            execution.on_relinked = lambda: after_front_restart(_Handler.state)
         # MARS'S CATALOGUE AND CAPACITY, PRIMED NOW AND KEPT CURRENT WHILE
         # IDLE (WS-P), so no dispatch waits on either (`keep_current`).
         keep = getattr(_Handler.state.agents, "keep_current", None)

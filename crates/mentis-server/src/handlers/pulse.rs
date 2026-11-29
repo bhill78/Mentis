@@ -35,7 +35,7 @@ fn answer(context: &Context, ask: &Ask) -> Reply {
         limit: None,
         deadline: Instant::now() + READ_SCOPE_LIMIT,
     };
-    // Asked before the read, so a pulse that turned polling on is told what was held then.
+    // Asked before the read: the live half is the front's own, and always fresh.
     let seen = context.snapshots.asked();
     match mentis_ops::run(&Pulse, &*context.record, ReadClass::Foreground, &request) {
         Err(error) => from_error(error),

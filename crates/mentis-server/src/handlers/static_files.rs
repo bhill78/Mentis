@@ -239,14 +239,17 @@ mod tests {
         let context = Context {
             dist: dist("api"),
             record: std::sync::Arc::new(NoRecord),
-            snapshots: std::sync::Arc::new(crate::front::snapshot::Snapshots::new(
-                "127.0.0.1:9".parse().unwrap(),
-                "s".into(),
-            )),
+            snapshots: std::sync::Arc::new(
+                crate::front::snapshot::Snapshots::held_without_record_for_server_test(
+                    std::sync::Arc::new(crate::mars::runs::Runs::new()),
+                ),
+            ),
             window: std::sync::Arc::new(mentis_ops::window::Window::new(
                 std::path::Path::new("no-brain"),
                 std::path::Path::new("no-dist"),
             )),
+            runs: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
+            needs_you: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
         };
         let ask = |path: &str| Ask {
             gone: std::sync::Arc::default(),

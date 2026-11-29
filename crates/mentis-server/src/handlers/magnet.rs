@@ -214,11 +214,14 @@ mod tests {
         let context = Context {
             dist: root.join("no-dist"),
             record: Arc::new(Full),
-            snapshots: Arc::new(crate::front::snapshot::Snapshots::new(
-                "127.0.0.1:9".parse().unwrap(),
-                "s".into(),
-            )),
+            snapshots: Arc::new(
+                crate::front::snapshot::Snapshots::held_without_record_for_server_test(Arc::new(
+                    crate::mars::runs::Runs::new(),
+                )),
+            ),
             window: Arc::new(Window::new(root, &root.join("no-dist"))),
+            runs: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
+            needs_you: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
         };
         answer(
             &context,

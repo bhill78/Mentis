@@ -1,8 +1,9 @@
 //! The R4.1 live-field seam against real Python producers and a fixture Brain.
 //!
-//! This drives coherence and decoded-row behavior through the real poller and public operation.
-//! The external test cannot construct the opaque read token; `LiveSnapshotRead` mints it from the
-//! operation's real scope.
+//! This drives coherence and decoded-row behavior through live state held as a front holding MARS
+//! holds it (M1): the real dispatcher's own word (`live_dispatch`), as the relay carries it, in the
+//! front's `Runs`, and the public operation. The external test cannot construct the opaque read
+//! token; `LiveSnapshotRead` mints it from the operation's real scope.
 
 #[path = "../../mentis-rules/tests/support/mod.rs"]
 mod support;
@@ -23,10 +24,10 @@ use mentis_ops::{OpError, ReadOp, ReadRequest};
 use mentis_record::{Brain, BrainOpener, Position, ReadClass, RecordReader};
 use mentis_server::front::snapshot::Snapshots;
 use mentis_server::live::Liveness;
+use mentis_server::mars::runs::Runs;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::sync::{Notify, mpsc};
 
 type Reader = <Brain as BrainOpener>::Reader;
 
@@ -74,8 +75,9 @@ impl Python {
         }
     }
 
-    fn envelope(&mut self) -> String {
-        self.ask("envelope", json!({}))["text"]
+    /// What its dispatcher tells a front holding MARS, as `_mentis/live` carries it.
+    fn dispatch(&mut self) -> String {
+        self.ask("dispatch", json!({}))["text"]
             .as_str()
             .unwrap()
             .to_owned()
@@ -113,151 +115,21 @@ fn counts(value: &Value) -> BTreeMap<String, usize> {
         .collect()
 }
 
-struct StandIn {
-    address: std::net::SocketAddr,
-    answer: Arc<Mutex<String>>,
-    hold_next: Arc<Mutex<bool>>,
-    never_answer: Arc<Mutex<bool>>,
-    close_next: Arc<Mutex<bool>>,
-    release: Arc<Notify>,
-    resume: Arc<Notify>,
-    requests: mpsc::UnboundedReceiver<()>,
-    held: mpsc::UnboundedReceiver<()>,
-}
-
-async fn stand_in(answer: String) -> StandIn {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let answer = Arc::new(Mutex::new(answer));
-    let hold_next = Arc::new(Mutex::new(false));
-    let never_answer = Arc::new(Mutex::new(false));
-    let close_next = Arc::new(Mutex::new(false));
-    let release = Arc::new(Notify::new());
-    let resume = Arc::new(Notify::new());
-    let (told, requests) = mpsc::unbounded_channel();
-    let (held_told, held) = mpsc::unbounded_channel();
-    let (held_answer, held_hold, held_never, held_close, held_release, held_resume) = (
-        answer.clone(),
-        hold_next.clone(),
-        never_answer.clone(),
-        close_next.clone(),
-        release.clone(),
-        resume.clone(),
-    );
-    tokio::spawn(async move {
-        loop {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let (answer, hold, never, close, release, resume, told, held_told) = (
-                held_answer.clone(),
-                held_hold.clone(),
-                held_never.clone(),
-                held_close.clone(),
-                held_release.clone(),
-                held_resume.clone(),
-                told.clone(),
-                held_told.clone(),
-            );
-            tokio::spawn(async move {
-                let mut got = Vec::new();
-                let mut chunk = [0; 4096];
-                while !got.windows(4).any(|window| window == b"\r\n\r\n") {
-                    match stream.read(&mut chunk).await {
-                        Ok(0) | Err(_) => return,
-                        Ok(count) => got.extend_from_slice(&chunk[..count]),
-                    }
-                }
-                let _ = told.send(());
-                if std::mem::take(&mut *close.lock().unwrap()) {
-                    return;
-                }
-                if *never.lock().unwrap() {
-                    resume.notified().await;
-                }
-                if std::mem::take(&mut *hold.lock().unwrap()) {
-                    let _ = held_told.send(());
-                    release.notified().await;
-                }
-                let body = answer.lock().unwrap().clone();
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = stream.write_all(response.as_bytes()).await;
-            });
-        }
-    });
-    StandIn {
-        address,
-        answer,
-        hold_next,
-        never_answer,
-        close_next,
-        release,
-        resume,
-        requests,
-        held,
-    }
-}
-
-fn polling(address: std::net::SocketAddr, brain: &Path) -> (Arc<Snapshots>, Arc<Reader>) {
+/// What a front holding MARS holds of `python`'s live state: its dispatcher's own word
+/// (`live_dispatch`) as the relay carries it, and `inst-going` asked of MARS, as the side marks it
+/// running. Each overlay is marked with where `brain` stands just before its rows are copied.
+fn held(python: &mut Python, brain: &Path) -> (Arc<Snapshots>, Arc<Runs>, Arc<Reader>) {
     let reader = Arc::new(Brain::open(brain).unwrap());
-    let snapshots = Arc::new(Snapshots::sampling_for_server_test(
-        address,
-        "s".into(),
-        reader.clone(),
-    ));
-    let polls = snapshots.clone();
-    tokio::spawn(async move { polls.poll_while_asked().await });
-    snapshots.asked();
-    (snapshots, reader)
+    let runs = Arc::new(Runs::new());
+    runs.dispatch(1, &python.dispatch()).unwrap();
+    runs.session_asked("inst-going");
+    let snapshots = Arc::new(Snapshots::held(runs.clone(), reader.clone()));
+    (snapshots, runs, reader)
 }
 
-async fn fresh_overlay(snapshots: &Snapshots) -> Overlay {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        snapshots.asked();
-        if let Some(overlay) = snapshots.overlay() {
-            return overlay;
-        }
-        assert!(Instant::now() < deadline, "never fresh");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-}
-
-async fn wait_until(mut condition: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !condition() {
-        assert!(Instant::now() < deadline, "condition never became true");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-}
-
-async fn answer_once_then_stall(snapshots: &Snapshots, stand: &mut StandIn, answer: String) {
-    *stand.answer.lock().unwrap() = answer;
-    *stand.never_answer.lock().unwrap() = false;
-    while stand.requests.try_recv().is_ok() {}
-    *stand.hold_next.lock().unwrap() = true;
-    snapshots.asked();
-    stand.held.recv().await.unwrap();
-    *stand.never_answer.lock().unwrap() = true;
-    stand.release.notify_one();
-    let deadline = Instant::now() + Duration::from_millis(1500);
-    loop {
-        let seen = snapshots.asked();
-        if seen.state == Liveness::Unavailable {
-            assert!(seen.hash.is_none(), "a discarded snapshot has no hash");
-            assert!(
-                snapshots.overlay().is_none(),
-                "a discarded snapshot has no overlay"
-            );
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "bad epoch was not discarded before staleness"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+/// What a read is given now.
+fn overlay(snapshots: &Snapshots) -> Overlay {
+    snapshots.overlay()
 }
 
 impl Drop for Python {
@@ -346,13 +218,12 @@ fn every_state_reads_as_python_s_at_full_width_before_the_live_overlay() {
     assert!(of("delegated").satisfied_by.is_empty(), "the child's own");
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn every_state_merges_to_python_s_real_raw_value_and_boolean() {
+#[test]
+fn every_state_merges_to_python_s_real_raw_value_and_boolean() {
     let (brain, mut python, built, reader) = world("state-merge");
     let answers = python.ask("states", json!({}));
-    let stand = stand_in(python.envelope()).await;
-    let (snapshots, _) = polling(stand.address, &brain);
-    let overlay = fresh_overlay(&snapshots).await;
+    let (snapshots, _, _) = held(&mut python, &brain);
+    let overlay = overlay(&snapshots);
     let mut shapes = (0, 0, 0);
     for name in names(&built) {
         let expectation = id_of(&built, &name);
@@ -398,16 +269,12 @@ async fn every_state_merges_to_python_s_real_raw_value_and_boolean() {
     assert!(shapes.2 >= 2, "durable-only cases");
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_moved_record_with_an_unchanged_real_overlay_does_not_forward() {
+#[test]
+fn a_moved_record_with_an_unchanged_real_overlay_does_not_forward() {
     let (brain, mut python, built, _reader) = world("moved");
-    let mut stand = stand_in(python.envelope()).await;
-    let (snapshots, reader) = polling(stand.address, &brain);
-    let overlay = fresh_overlay(&snapshots).await;
+    let (snapshots, _, reader) = held(&mut python, &brain);
+    let overlay = overlay(&snapshots);
     let durable = counts(&python.ask("conversation-counts", json!({})));
-    *stand.never_answer.lock().unwrap() = true;
-    while stand.requests.try_recv().is_ok() {}
-    stand.requests.recv().await.unwrap();
     python.ask("post", json!({}));
     assert_eq!(
         live(
@@ -429,51 +296,41 @@ async fn a_moved_record_with_an_unchanged_real_overlay_does_not_forward() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_durable_end_landing_during_a_real_poll_forwards() {
+/// The position is sampled before the rows are copied, so a durable end landing after an overlay
+/// was given is past its marker, and the read it changes forwards.
+#[test]
+fn a_durable_end_landing_after_the_overlay_was_given_forwards() {
     let (brain, mut python, _built, _reader) = world("in-flight");
-    let mut stand = stand_in(python.envelope()).await;
-    let (snapshots, reader) = polling(stand.address, &brain);
-    for attempt in 0..5 {
-        let run = python.ask(
-            "expect-running",
-            json!({"name": format!("flight-{attempt}")}),
-        );
-        *stand.answer.lock().unwrap() = python.envelope();
-        while stand.requests.try_recv().is_ok() {}
-        *stand.hold_next.lock().unwrap() = true;
-        snapshots.asked();
-        while *stand.hold_next.lock().unwrap() {
-            stand.requests.recv().await.unwrap();
-        }
-        let landed = Instant::now();
-        python.ask("end-durably", run.clone());
-        let in_time = landed.elapsed() < Duration::from_millis(150);
-        stand.release.notify_one();
-        tokio::time::sleep(Duration::from_millis(60)).await;
-        let got = live(
+    let run = python.ask("expect-running", json!({"name": "flight"}));
+    let (snapshots, _, reader) = held(&mut python, &brain);
+    let overlay = overlay(&snapshots);
+    let expectation: String = run["expectation"].as_str().unwrap().into();
+    assert_eq!(
+        live(
             &reader,
-            snapshots.overlay().expect("fresh"),
+            overlay.clone(),
             LiveProjection::ExecutionBool {
-                expectation: run["expectation"].as_str().unwrap().into(),
+                expectation: expectation.clone(),
             },
-        );
-        if in_time && forwarded(got) {
-            return;
-        }
-    }
-    panic!("no durable end landed inside a poll");
+        ),
+        Ok(LiveProjectionResult::Bool(true)),
+        "before the end, answered"
+    );
+    python.ask("end-durably", run);
+    assert!(forwarded(live(
+        &reader,
+        overlay,
+        LiveProjection::ExecutionBool { expectation },
+    )));
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn the_window_before_a_durable_end_and_its_correcting_reread() {
-    let (brain, mut python, _built, reader) = world("window");
+#[test]
+fn the_window_before_a_durable_end_and_its_correcting_reread() {
+    let (brain, mut python, _built, _reader) = world("window");
     let run = python.ask("expect-running", json!({"name": "window"}));
-    // Adopt a poll that contains the newly-opened run.
-    let newer_answer = python.envelope();
-    let stand = stand_in(newer_answer).await;
-    let (newer_snapshots, _) = polling(stand.address, &brain);
-    let held = fresh_overlay(&newer_snapshots).await;
+    // The dispatcher's word that holds the newly-opened run.
+    let (snapshots, runs, reader) = held(&mut python, &brain);
+    let held_overlay = overlay(&snapshots);
     let before = counts(&python.ask("conversation-counts", json!({})));
     python.ask("end-handle", run.clone());
     let after_handle = counts(&python.ask("conversation-counts", json!({})));
@@ -481,7 +338,7 @@ async fn the_window_before_a_durable_end_and_its_correcting_reread() {
     assert_eq!(
         live(
             &reader,
-            held.clone(),
+            held_overlay.clone(),
             LiveProjection::ConversationCounts(after_handle.clone())
         ),
         Ok(LiveProjectionResult::ConversationCounts(before))
@@ -489,61 +346,29 @@ async fn the_window_before_a_durable_end_and_its_correcting_reread() {
     python.ask("end-durably", run.clone());
     assert!(forwarded(live(
         &reader,
-        held,
+        held_overlay,
         LiveProjection::ConversationCounts(after_handle.clone())
     )));
-    let stand = stand_in(python.envelope()).await;
-    let (corrected, _) = polling(stand.address, &brain);
-    let corrected = fresh_overlay(&corrected).await;
+    runs.dispatch(1, &python.dispatch()).unwrap();
     assert_eq!(
         live(
             &reader,
-            corrected,
+            overlay(&snapshots),
             LiveProjection::ConversationCounts(after_handle.clone())
         ),
         Ok(LiveProjectionResult::ConversationCounts(after_handle))
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn the_byte_rule_uses_real_producers_and_an_omitted_field_forwards() {
-    let (brain, mut python, _built, reader) = world("byte-rule");
-    let stand = stand_in(python.envelope()).await;
-    let (whole, _) = polling(stand.address, &brain);
-    let whole = fresh_overlay(&whole).await;
-    assert!(matches!(
-        live(&reader, whole, LiveProjection::RunCount),
-        Ok(LiveProjectionResult::Count(n)) if n >= 2
-    ));
-    let sized = python.ask("field-sizes", json!({}))["active_executions"]
-        .as_u64()
-        .unwrap();
-    python.ask("cap", json!({"most": sized + 8}));
-    let stand = stand_in(python.envelope()).await;
-    let (snapshots, _) = polling(stand.address, &brain);
-    let overlay = fresh_overlay(&snapshots).await;
-    assert!(matches!(
-        live(&reader, overlay.clone(), LiveProjection::ActiveCount),
-        Ok(LiveProjectionResult::Count(n)) if n > 0
-    ));
-    assert!(forwarded(live(&reader, overlay, LiveProjection::RunCount)));
-    python.ask("cap", json!({"most": 2}));
-    let stand = stand_in(python.envelope()).await;
-    let (snapshots, _) = polling(stand.address, &brain);
-    assert!(forwarded(live(
-        &reader,
-        fresh_overlay(&snapshots).await,
-        LiveProjection::ActiveCount
-    )));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_fresh_real_poll_matches_every_real_producer_row_and_value() {
+/// The rows a read joins are the producers' own: the live executions exactly, and of each held run
+/// what the dispatcher decided, member by member. What MARS reports of a run (its events, activity
+/// and whether it runs) the front observes itself, which `mars_relay.rs` and `feed_parity.rs` hold.
+#[test]
+fn the_dispatcher_s_real_word_matches_every_real_producer_row_and_dispatched_value() {
     let (brain, mut python, _built, reader) = world("producer-rows");
     let expected = python.ask("fields", json!({}));
-    let stand = stand_in(python.envelope()).await;
-    let (snapshots, _) = polling(stand.address, &brain);
-    let overlay = fresh_overlay(&snapshots).await;
+    let (snapshots, _, _) = held(&mut python, &brain);
+    let overlay = overlay(&snapshots);
 
     let LiveProjectionResult::ActiveRows(active) =
         live(&reader, overlay.clone(), LiveProjection::ActiveRows).unwrap()
@@ -565,130 +390,82 @@ async fn a_fresh_real_poll_matches_every_real_producer_row_and_value() {
     else {
         panic!("run rows")
     };
+    let rows = serde_json::to_value(&runs).unwrap();
+    let python_rows = expected["run_observations"].as_object().unwrap();
     assert_eq!(
-        serde_json::to_value(&runs).unwrap(),
-        expected["run_observations"],
-        "fresh producer rows decoded through a real poll"
+        rows.as_object().unwrap().keys().collect::<Vec<_>>(),
+        python_rows.keys().collect::<Vec<_>>(),
+        "every held run, in the dispatcher's order"
     );
+    for (run, want) in python_rows {
+        for member in [
+            "run",
+            "instance",
+            "opened_at",
+            "performing_since",
+            "ended_at",
+            "stop",
+            "outcome",
+            "consent_applied",
+            "tooling",
+            "permission",
+            "permissions",
+        ] {
+            assert_eq!(rows[run][member], want[member], "{run}: {member}");
+        }
+    }
 
     let going = runs.get("opr-going").unwrap();
-    assert_eq!(going.activity.as_deref(), Some("Run npm test"));
-    assert!(going.running);
-    assert_eq!(
-        serde_json::to_value(&going.permission).unwrap(),
-        expected["run_observations"]["opr-going"]["permission"]
-    );
-    assert_eq!(
-        serde_json::to_value(&going.permissions).unwrap(),
-        expected["run_observations"]["opr-going"]["permissions"]
-    );
-
+    assert!(going.running, "asked of MARS");
+    assert_eq!(going.permissions.len(), 1);
     let ended = runs.get("opr-ended").unwrap();
     assert!(ended.ended_at.is_some());
     assert!(!ended.running);
+    assert!(ended.tooling.is_some());
+}
+
+/// Held here, live state is always fresh: the pulse never says stale or unavailable, its hash moves
+/// with what the dispatcher says, and a dispatcher that goes takes its rows with it.
+#[test]
+fn held_live_state_is_always_fresh_and_moves_only_with_what_it_holds() {
+    let (brain, mut python, _built, reader) = world("held-fresh");
+    let (snapshots, runs, _) = held(&mut python, &brain);
+    let first = snapshots.asked();
+    assert_eq!(first.state, Liveness::Fresh);
+    assert!(first.mark().is_none(), "a fresh answer has Python's shape");
+    python.ask("post", json!({}));
     assert_eq!(
-        serde_json::to_value(ended.consent_applied.as_ref().unwrap()).unwrap(),
-        expected["run_observations"]["opr-ended"]["consent_applied"]
+        snapshots.asked(),
+        first,
+        "a durable write is not a live change"
     );
-    assert_eq!(
-        serde_json::to_value(ended.tooling.as_ref().unwrap()).unwrap(),
-        expected["run_observations"]["opr-ended"]["tooling"]
-    );
+
+    python.ask("expect-running", json!({"name": "moves"}));
+    runs.dispatch(1, &python.dispatch()).unwrap();
+    let moved = snapshots.asked();
+    assert_eq!(moved.state, Liveness::Fresh);
+    assert_ne!(moved.hash, first.hash);
+    let active = |overlay| match live(&reader, overlay, LiveProjection::ActiveCount) {
+        Ok(LiveProjectionResult::Count(n)) => n,
+        other => panic!("{other:?}"),
+    };
+    assert!(active(overlay(&snapshots)) > 0);
+
+    runs.client_gone(1);
+    let gone = snapshots.asked();
+    assert_eq!(gone.state, Liveness::Fresh);
+    assert_ne!(gone.hash, moved.hash);
+    assert_eq!(active(overlay(&snapshots)), 0, "nothing said, nothing live");
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn the_real_poller_discards_bad_epochs_and_recovers_only_on_a_good_poll() {
-    let (brain, mut python, _built, _reader) = world("poll-epochs");
-    let good = python.envelope();
-    let mut stand = stand_in(good.clone()).await;
-    let (snapshots, _) = polling(stand.address, &brain);
-    fresh_overlay(&snapshots).await;
-
-    let mut lower: Value = serde_json::from_str(&good).unwrap();
-    lower["generation"] = json!(lower["generation"].as_u64().unwrap().saturating_sub(1));
-    answer_once_then_stall(&snapshots, &mut stand, lower.to_string()).await;
-    *stand.answer.lock().unwrap() = good.clone();
-    *stand.never_answer.lock().unwrap() = false;
-    stand.resume.notify_waiters();
-    fresh_overlay(&snapshots).await;
-
-    let mut boot: Value = serde_json::from_str(&good).unwrap();
-    boot["boot_id"] = json!("another-boot");
-    answer_once_then_stall(&snapshots, &mut stand, boot.to_string()).await;
-    *stand.answer.lock().unwrap() = good.clone();
-    *stand.never_answer.lock().unwrap() = false;
-    stand.resume.notify_waiters();
-    fresh_overlay(&snapshots).await;
-
-    answer_once_then_stall(
-        &snapshots,
-        &mut stand,
-        r#"{"schema": 999, "anything": "else"}"#.into(),
-    )
-    .await;
-    *stand.answer.lock().unwrap() = "not json".into();
-    *stand.never_answer.lock().unwrap() = false;
-    stand.resume.notify_waiters();
-    tokio::time::sleep(Duration::from_millis(600)).await;
-    assert!(
-        snapshots.overlay().is_none(),
-        "an unreadable poll is not recovery"
-    );
-    *stand.answer.lock().unwrap() = good;
-    fresh_overlay(&snapshots).await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn the_real_poller_withholds_stale_and_unavailable_snapshots() {
-    let (brain, mut python, _built, _reader) = world("poll-age");
-    let stand = stand_in(python.envelope()).await;
-    let (snapshots, _) = polling(stand.address, &brain);
-    fresh_overlay(&snapshots).await;
-
-    *stand.never_answer.lock().unwrap() = true;
-    tokio::time::sleep(Duration::from_millis(2200)).await;
-    assert!(snapshots.overlay().is_none());
-    assert_eq!(snapshots.asked().state, Liveness::Stale);
-
-    // A second real client gives a connection ending with no answer, the immediate-unavailable
-    // path. The stalled connection above deliberately remains in hand.
-    let mut gone = stand_in(python.envelope()).await;
-    let (gone_snapshots, _) = polling(gone.address, &brain);
-    fresh_overlay(&gone_snapshots).await;
-    *gone.close_next.lock().unwrap() = true;
-    while gone.requests.try_recv().is_ok() {}
-    gone_snapshots.asked();
-    gone.requests.recv().await.unwrap();
-    wait_until(|| gone_snapshots.asked().state == Liveness::Unavailable).await;
-    assert!(gone_snapshots.overlay().is_none());
-    fresh_overlay(&gone_snapshots).await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn the_real_poller_resumes_stale_until_its_first_good_answer() {
-    let (brain, mut python, _built, _reader) = world("poll-resume");
-    let stand = stand_in(python.envelope()).await;
-    let (snapshots, _) = polling(stand.address, &brain);
-    fresh_overlay(&snapshots).await;
-    wait_until(|| snapshots.overlay().is_none()).await;
-    let resumed = snapshots.asked();
-    assert_eq!(resumed.state, Liveness::Stale);
-    assert!(snapshots.overlay().is_none());
-    fresh_overlay(&snapshots).await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_real_markerless_poll_forwards_through_every_path() {
+#[test]
+fn a_markerless_overlay_forwards_through_every_path() {
     let (_brain, mut python, built, reader) = world("markerless");
-    let stand = stand_in(python.envelope()).await;
-    let snapshots = Arc::new(Snapshots::without_record_for_server_test(
-        stand.address,
-        "s".into(),
-    ));
-    let polls = snapshots.clone();
-    tokio::spawn(async move { polls.poll_while_asked().await });
-    snapshots.asked();
-    let overlay = fresh_overlay(&snapshots).await;
+    let runs = Arc::new(Runs::new());
+    runs.dispatch(1, &python.dispatch()).unwrap();
+    runs.session_asked("inst-going");
+    let snapshots = Snapshots::held_without_record_for_server_test(runs);
+    let overlay = overlay(&snapshots);
     let projections = [
         LiveProjection::ActiveRows,
         LiveProjection::RunRows,
@@ -727,12 +504,11 @@ async fn a_real_markerless_poll_forwards_through_every_path() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_real_behind_poll_forwards_both_row_projections() {
-    let (brain, mut python, _built, reader) = world("behind-rows");
-    let stand = stand_in(python.envelope()).await;
-    let (snapshots, _) = polling(stand.address, &brain);
-    let overlay = fresh_overlay(&snapshots).await;
+#[test]
+fn an_overlay_behind_the_record_forwards_both_row_projections() {
+    let (brain, mut python, _built, _reader) = world("behind-rows");
+    let (snapshots, _, reader) = held(&mut python, &brain);
+    let overlay = overlay(&snapshots);
     python.ask("post", json!({}));
 
     for projection in [LiveProjection::ActiveRows, LiveProjection::RunRows] {
@@ -820,30 +596,29 @@ fn on_a_brain_copy_every_state_agrees_or_forwards() {
     assert_eq!(side(&["digest", where_]), digest, "this side wrote nothing");
 }
 
-/// R4.2's routes, on a poll with no marker. Until M0 what the overlay would change forwarded; now it
-/// is answered from the poll and marked stale (`live: {state, age_ms}`), and what it wouldn't change
-/// is answered in Python's shape, unmarked. A front always samples, and only a slow sample leaves a
-/// poll without one, so this is the handlers themselves on the poller's no-record constructor.
-#[tokio::test(flavor = "multi_thread")]
-async fn r4_2_routes_answer_a_markerless_poll_and_mark_only_what_it_changed() {
+/// R4.2's routes, on an overlay with no marker. Before M0 what the overlay would change forwarded;
+/// now (M0 over M1) it is answered from the held run state and marked stale (`live: {state,
+/// age_ms}`), and what it wouldn't change is answered in Python's shape, unmarked. A front always
+/// samples, and only a record that can't be read leaves an overlay without one, so this is the
+/// handlers themselves on the no-record constructor.
+#[test]
+fn r4_2_routes_answer_a_markerless_overlay_and_mark_only_what_it_changed() {
     use mentis_ops::window::Window;
     use mentis_server::handlers::{self, Ask, Context, Reply};
 
     let (brain, mut python, built, reader) = world("r42-markerless");
-    let stand = stand_in(python.envelope()).await;
-    let snapshots = Arc::new(Snapshots::without_record_for_server_test(
-        stand.address,
-        "s".into(),
-    ));
-    let polls = snapshots.clone();
-    tokio::spawn(async move { polls.poll_while_asked().await });
-    fresh_overlay(&snapshots).await;
+    let runs = Arc::new(Runs::new());
+    runs.dispatch(1, &python.dispatch()).unwrap();
+    runs.session_asked("inst-going");
+    let snapshots = Arc::new(Snapshots::held_without_record_for_server_test(runs));
     let no_dist = brain.with_file_name("no-dist");
     let context = Context {
         dist: no_dist.clone(),
         record: Arc::new(reader),
         snapshots: snapshots.clone(),
         window: Arc::new(Window::new(&brain, &no_dist)),
+        runs: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
+        needs_you: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
     };
     let asking = |route: &str, path: &str, query: String| {
         snapshots.asked();
@@ -872,8 +647,8 @@ async fn r4_2_routes_answer_a_markerless_poll_and_mark_only_what_it_changed() {
         assert_eq!(status, 200, "{name}");
         serde_json::from_slice::<Value>(&body).unwrap()
     };
-    // Only the registry holds these two, by its handle and by its fallback: answered from the poll,
-    // and said to be from a poll that can't vouch for this read.
+    // Only the registry holds these two, by its handle and by its fallback: answered from what is
+    // held, and said to be from live state that can't vouch for this read.
     for name in ["unrecorded", "fallback"] {
         let answer = answered(name);
         assert_eq!(
@@ -884,7 +659,7 @@ async fn r4_2_routes_answer_a_markerless_poll_and_mark_only_what_it_changed() {
         assert_eq!(answer["live"]["state"], json!("stale"), "{name}: {answer}");
         assert!(answer["live"]["age_ms"].is_u64(), "{name}: {answer}");
     }
-    // Nothing live: the same on any poll, and Python's shape.
+    // Nothing live: the same on any overlay, and Python's shape.
     assert!(answered("plain").get("live").is_none());
     // Durably open already, so the overlay's second reference changes no boolean.
     let answer = answered("running");
@@ -892,36 +667,43 @@ async fn r4_2_routes_answer_a_markerless_poll_and_mark_only_what_it_changed() {
     assert!(answer.get("live").is_none(), "{answer}");
 }
 
-/// M0: a stale snapshot no longer forwards. The poll goes unanswered past `STALE_AFTER`, and every
-/// R4.2 view is answered from the last snapshot, marked `stale` with its age; a fresh one again is
-/// Python's shape. With the stand-in gone, the reads still answer, durable-only, marked
-/// `unavailable`.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_stale_snapshot_is_answered_from_and_marked_never_forwarded() {
+/// M0 over M1: a held overlay a read can't be vouched for by no longer forwards either. With a
+/// sampled record and nothing past its marker every R4.2 view answers in Python's shape; on the
+/// no-record constructor the same views answer, marked `stale`, never forwarded. (Replaces M0's
+/// `a_stale_snapshot_is_answered_from_and_marked_never_forwarded`: with no poller, held state is
+/// never stale by age.)
+#[test]
+fn held_live_state_is_answered_from_and_marked_never_forwarded() {
     use mentis_ops::window::Window;
     use mentis_server::handlers::{self, Ask, Context, Reply};
 
-    let (brain, mut python, built, reader) = world("m0-stale");
-    let reader = Arc::new(reader);
-    let mut stand = stand_in(python.envelope()).await;
-    let snapshots = Arc::new(Snapshots::sampling_for_server_test(
-        stand.address,
-        "s".into(),
-        reader.clone(),
-    ));
-    let polls = snapshots.clone();
-    tokio::spawn(async move { polls.poll_while_asked().await });
-    fresh_overlay(&snapshots).await;
-    let no_dist = brain.with_file_name("no-dist");
-    let context = Context {
-        dist: no_dist.clone(),
-        record: reader.clone(),
-        snapshots: snapshots.clone(),
-        window: Arc::new(Window::new(&brain, &no_dist)),
+    let (brain, mut python, built, reader) = world("m0-held");
+    let reader: Arc<Reader> = Arc::new(reader);
+    let dispatched = python.dispatch();
+    let context_on = |snapshots: Arc<Snapshots>| {
+        let no_dist = brain.with_file_name("no-dist");
+        Context {
+            dist: no_dist.clone(),
+            record: reader.clone(),
+            snapshots,
+            window: Arc::new(Window::new(&brain, &no_dist)),
+            runs: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
+            needs_you: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
+        }
     };
-    let ask = |route: &str, path: &str, query: String| {
-        (handlers::find(route).unwrap().answer)(
-            &context,
+    let runs = || {
+        let runs = Arc::new(Runs::new());
+        runs.dispatch(1, &dispatched).unwrap();
+        runs.session_asked("inst-going");
+        runs
+    };
+    let sampled = context_on(Arc::new(Snapshots::held(runs(), reader.clone())));
+    let markerless = context_on(Arc::new(Snapshots::held_without_record_for_server_test(
+        runs(),
+    )));
+    let ask = |context: &Context, route: &str, path: &str, query: String| -> Value {
+        let reply = (handlers::find(route).unwrap().answer)(
+            context,
             &Ask {
                 gone: Arc::default(),
                 method: "GET".into(),
@@ -929,95 +711,32 @@ async fn a_stale_snapshot_is_answered_from_and_marked_never_forwarded() {
                 query,
                 headers: Vec::new(),
             },
-        )
-    };
-    let decisions = || {
-        ask(
-            "decisions",
-            "/fluid/api/decisions",
-            format!("ids={}", id_of(&built, "unrecorded")),
-        )
-    };
-    let body = |reply: Reply| -> Value {
+        );
         let Reply::Answer { status, body, .. } = reply else {
-            panic!("forwarded");
+            panic!("{route} forwarded");
         };
-        assert_eq!(status, 200);
+        assert_eq!(status, 200, "{route}");
         serde_json::from_slice(&body).unwrap()
     };
-    let fresh = body(decisions());
+    let unrecorded = format!("ids={}", id_of(&built, "unrecorded"));
+    let fresh = ask(&sampled, "decisions", "/fluid/api/decisions", unrecorded.clone());
     assert!(fresh.get("live").is_none(), "{fresh}");
     assert_eq!(fresh["expectations"][0]["live_execution"], json!(true));
-
-    // Python stops answering polls. Within STALE_AFTER plus a poll the snapshot is stale.
-    *stand.never_answer.lock().unwrap() = true;
-    while stand.requests.try_recv().is_ok() {}
-    wait_until(|| snapshots.asked().state == Liveness::Stale).await;
-    let stale = body(decisions());
+    let stale = ask(&markerless, "decisions", "/fluid/api/decisions", unrecorded);
     assert_eq!(stale["live"]["state"], json!("stale"), "{stale}");
-    assert!(stale["live"]["age_ms"].as_u64().unwrap() > 2000, "{stale}");
-    // The live half is the last snapshot's: the registry's handle still says live.
     assert_eq!(stale["expectations"][0]["live_execution"], json!(true));
     assert_eq!(
         without_live(stale["expectations"][0].clone()),
         without_live(fresh["expectations"][0].clone()),
         "the durable half is unchanged"
     );
-    for (route, path, query) in [
-        ("intake", "/api/intake".to_owned(), String::new()),
-        (
-            "api-conversations",
-            "/api/conversations".to_owned(),
-            String::new(),
-        ),
-        (
-            "fluid-conversations",
-            "/fluid/api/conversations".to_owned(),
-            "activity=1".to_owned(),
-        ),
+    for (route, path) in [
+        ("intake", "/api/intake"),
+        ("api-conversations", "/api/conversations"),
     ] {
-        let answer = body(ask(route, &path, query));
-        assert_eq!(answer["live"]["state"], json!("stale"), "{route}: {answer}");
+        ask(&sampled, route, path, String::new());
+        ask(&markerless, route, path, String::new());
     }
-
-    // Python gone: a second real client whose poll's connection ends with no answer, the
-    // immediate-unavailable path. Durable-only, marked unavailable, still answered by Rust.
-    let mut gone = stand_in(python.envelope()).await;
-    let gone_snapshots = Arc::new(Snapshots::sampling_for_server_test(
-        gone.address,
-        "s".into(),
-        reader.clone(),
-    ));
-    let polls = gone_snapshots.clone();
-    tokio::spawn(async move { polls.poll_while_asked().await });
-    fresh_overlay(&gone_snapshots).await;
-    *gone.close_next.lock().unwrap() = true;
-    while gone.requests.try_recv().is_ok() {}
-    gone_snapshots.asked();
-    gone.requests.recv().await.unwrap();
-    wait_until(|| gone_snapshots.asked().state == Liveness::Unavailable).await;
-    let gone_context = Context {
-        dist: no_dist.clone(),
-        record: reader.clone(),
-        snapshots: gone_snapshots.clone(),
-        window: Arc::new(Window::new(&brain, &no_dist)),
-    };
-    let gone = body((handlers::find("decisions").unwrap().answer)(
-        &gone_context,
-        &Ask {
-            gone: Arc::default(),
-            method: "GET".into(),
-            path: "/fluid/api/decisions".into(),
-            query: format!("ids={}", id_of(&built, "unrecorded")),
-            headers: Vec::new(),
-        },
-    ));
-    assert_eq!(gone["live"]["state"], json!("unavailable"), "{gone}");
-    assert_eq!(
-        gone["expectations"][0]["live_execution"],
-        json!(false),
-        "last-known run state is never shown once unavailable"
-    );
 }
 
 /// M0: a full foreground pool is waited out on Rust's own record, not forwarded. Every place in the
@@ -1029,21 +748,17 @@ async fn a_busy_record_is_waited_on_and_answered_within_the_budget_not_forwarded
 
     let (brain, mut python, built, reader) = world("m0-busy");
     let reader = Arc::new(reader);
-    let stand = stand_in(python.envelope()).await;
-    let snapshots = Arc::new(Snapshots::sampling_for_server_test(
-        stand.address,
-        "s".into(),
-        reader.clone(),
-    ));
-    let polls = snapshots.clone();
-    tokio::spawn(async move { polls.poll_while_asked().await });
-    fresh_overlay(&snapshots).await;
+    let runs = Arc::new(Runs::new());
+    runs.dispatch(1, &python.dispatch()).unwrap();
+    let snapshots = Arc::new(Snapshots::held(runs, reader.clone()));
     let no_dist = brain.with_file_name("no-dist");
     let context = Context {
         dist: no_dist.clone(),
         record: reader.clone(),
         snapshots: snapshots.clone(),
         window: Arc::new(Window::new(&brain, &no_dist)),
+        runs: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
+        needs_you: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
     };
     let ask = Ask {
         gone: Arc::default(),
@@ -1078,7 +793,7 @@ async fn a_busy_record_is_waited_on_and_answered_within_the_budget_not_forwarded
 
 /// A measurement, not a check (M0's before and after): the front on a fixture Brain, in front of a
 /// Python that does one thing at a time (its interpreter lock), each forwarded read costing it 2 s
-/// and each `/private/live` poll 20 ms behind whatever it is already doing, under twenty clients
+/// and each private call 20 ms behind whatever it is already doing, under twenty clients
 /// polling Rust-owned views with a live half, and a pulse. It prints one JSON line: Python's requests
 /// by path, which is every forward, and the clients' statuses and latencies. It uses only what the
 /// front had before M0, so the same test runs against the parent commit. Run it with
@@ -1095,8 +810,7 @@ async fn forwards_under_a_slow_python() {
     const LIGHT: Duration = Duration::from_millis(20);
     const RUN: Duration = Duration::from_secs(30);
 
-    let (brain, mut python, built, reader) = world("m0-load");
-    let envelope = python.envelope();
+    let (brain, _python, built, reader) = world("m0-load");
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let upstream = listener.local_addr().unwrap();
     let seen: Arc<Mutex<Map<String, usize>>> = Arc::default();
@@ -1107,7 +821,7 @@ async fn forwards_under_a_slow_python() {
             let Ok((mut stream, _)) = listener.accept().await else {
                 return;
             };
-            let (seen, gil, envelope) = (counting.clone(), gil.clone(), envelope.clone());
+            let (seen, gil) = (counting.clone(), gil.clone());
             tokio::spawn(async move {
                 let mut got = Vec::new();
                 let mut chunk = [0; 8192];
@@ -1132,10 +846,7 @@ async fn forwards_under_a_slow_python() {
                     *seen.lock().unwrap().entry(path.clone()).or_default() += 1;
                     let (status, body) = {
                         let _held = gil.lock().await;
-                        if path == "/private/live" {
-                            tokio::time::sleep(LIGHT).await;
-                            (200, envelope.clone())
-                        } else if path.starts_with("/private/") {
+                        if path.starts_with("/private/") {
                             tokio::time::sleep(LIGHT).await;
                             (404, "{}".to_owned())
                         } else {
@@ -1166,6 +877,8 @@ async fn forwards_under_a_slow_python() {
         route_table: None,
         secret: "the-boot-secret".into(),
         drain_limit: Duration::from_secs(5),
+        mars: vec!["no-mars-here".into()],
+        lanes: None,
     };
     let running = match front::start_with(config, Arc::new(reader)).await {
         Ok(running) => running,

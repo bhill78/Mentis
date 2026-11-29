@@ -5,8 +5,10 @@
 //! **Why.** A route the front owns forwards when it can't answer for itself, most often because the
 //! live snapshot is stale (`contracts/live-snapshot.md`). That happens when Python is slow, so every
 //! client polling a view sends Python its heaviest reads exactly when it has least to spare. Here
-//! identical reads in flight share one request to Python and its answer, and at most
-//! [`MOST_FORWARDED_READS`] distinct ones go to Python at once.
+//! identical reads in flight share one request to Python and its answer, and how many distinct
+//! ones go to Python at once is decided by the requester's admission lane ([`super::lanes`], M1):
+//! an interactive read has at most [`MOST_FORWARDED_READS`] at once, as the single cap had before,
+//! and agents, background work and external consumers each have their own budget beside it.
 //!
 //! **What is never shared.** Only a `GET` with no body, no `Expect` and no worker grant, whose
 //! answer is framed by its length, is shared, and only with requests whose target and headers (the
@@ -22,19 +24,21 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::{Semaphore, oneshot, watch};
+use tokio::sync::{oneshot, watch};
 use tokio::task::AbortHandle;
 
 use super::answers::PythonGone;
 use super::checks::GRANT_HEADER;
 use super::forward::{answer_head_end, read_answer_head};
 use super::head::{Head, Line};
+use super::lanes::{Lane, Lanes};
 
-/// The most forwarded reads of the front's own routes in Python's hands at once. Python answers
-/// them on a thread each, under one interpreter lock, so more at once finishes none sooner.
-pub const MOST_FORWARDED_READS: usize = 4;
-/// How long a read waits for one of those places before it is told Mentis is busy.
-pub const WAIT_FOR_A_PLACE: Duration = Duration::from_secs(3);
+/// The most interactive forwarded reads of the front's own routes in Python's hands at once (the
+/// interactive lane's budget). Python answers them on a thread each, under one interpreter lock,
+/// so more at once finishes none sooner.
+pub const MOST_FORWARDED_READS: usize = Lane::Interactive.budget().most;
+/// How long an interactive read waits for one of those places before it is told Mentis is busy.
+pub const WAIT_FOR_A_PLACE: Duration = Lane::Interactive.budget().wait;
 /// What the busy answer's `Retry-After` says, in seconds.
 pub const RETRY_AFTER_S: u64 = 2;
 /// The longest a shared read waits for Python's whole answer once it has a place. Past it, it
@@ -142,7 +146,7 @@ struct Inner {
 pub struct Flights {
     upstream: SocketAddr,
     give_up: Duration,
-    places: Arc<Semaphore>,
+    lanes: Arc<Lanes>,
     inner: Mutex<Inner>,
 }
 
@@ -193,16 +197,30 @@ impl Inner {
 
 impl Flights {
     pub fn new(upstream: SocketAddr) -> Self {
-        Self::with_limits(upstream, MOST_FORWARDED_READS, SHARED_READ_GIVE_UP)
+        Self::with_lanes(upstream, Arc::new(Lanes::default()), SHARED_READ_GIVE_UP)
     }
 
+    /// `places` interactive places alone, as the single cap was: for tests.
     pub fn with_limits(upstream: SocketAddr, places: usize, give_up: Duration) -> Self {
+        Self::with_lanes(
+            upstream,
+            Arc::new(Lanes::interactive_only(places, WAIT_FOR_A_PLACE)),
+            give_up,
+        )
+    }
+
+    pub fn with_lanes(upstream: SocketAddr, lanes: Arc<Lanes>, give_up: Duration) -> Self {
         Self {
             upstream,
             give_up,
-            places: Arc::new(Semaphore::new(places)),
+            lanes,
             inner: Mutex::new(Inner::default()),
         }
+    }
+
+    /// The admission this decides by.
+    pub fn lanes(&self) -> &Arc<Lanes> {
+        &self.lanes
     }
 
     fn locked(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -231,6 +249,18 @@ impl Flights {
         request: Vec<u8>,
         client: &TcpStream,
     ) -> Option<Got> {
+        self.read_in(Lane::Interactive, key, request, client).await
+    }
+
+    /// [`Flights::read`], admitted in `lane`. A read that joins one in flight takes no place of its
+    /// own, whichever lane sent the first.
+    pub async fn read_in(
+        self: &Arc<Self>,
+        lane: Lane,
+        key: String,
+        request: Vec<u8>,
+        client: &TcpStream,
+    ) -> Option<Got> {
         let (mut landed, waiting, mut handed) = {
             let mut inner = self.locked();
             let can_join = inner.others_in_hand == 0;
@@ -253,7 +283,7 @@ impl Flights {
                     let flights = self.clone();
                     // Held until it is in the table, so it can't land before it is there.
                     let task = tokio::spawn(async move {
-                        let came = fly(&flights, &request, hand).await;
+                        let came = fly(&flights, lane, &request, hand).await;
                         let mut inner = flights.locked();
                         let _ = send.send(Some(came));
                         if inner.flying.contains_key(&id) {
@@ -304,9 +334,13 @@ pub async fn client_left(client: &TcpStream) {
 
 /// One request to Python, once a place is free, read whole within the flights' give-up. An answer
 /// that can't be shared is handed, as far as it has come, to the request that sent it.
-async fn fly(flights: &Flights, request: &[u8], hand: oneshot::Sender<Handoff>) -> Landed {
-    let Ok(Ok(_place)) = tokio::time::timeout(WAIT_FOR_A_PLACE, flights.places.acquire()).await
-    else {
+async fn fly(
+    flights: &Flights,
+    lane: Lane,
+    request: &[u8],
+    hand: oneshot::Sender<Handoff>,
+) -> Landed {
+    let Some(_place) = flights.lanes.admit(lane).await else {
         return Landed::Busy;
     };
     let asked = ask(flights.upstream, request);

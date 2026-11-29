@@ -16,6 +16,7 @@ pub mod forward;
 pub mod grants;
 pub mod head;
 pub mod held;
+pub mod lanes;
 pub mod latency;
 mod probe;
 pub mod snapshot;
@@ -57,10 +58,17 @@ pub struct Config {
     pub secret: String,
     /// [`DRAIN_LIMIT`], but for tests that need a stop to end within them.
     pub drain_limit: Duration,
+    /// `--mars <command>` (M1), required: the front is MARS's parent and holds live run state, and
+    /// Python reaches MARS through the relay at [`crate::mars::RELAY_PATH`]. MARS is started only
+    /// when a relay client connects, so a front nobody relays to never runs it.
+    pub mars: Vec<String>,
+    /// `--lanes <spec>`, else `MENTIS_LANES`: the admission lanes' limits, over their defaults
+    /// (`lanes::Lanes::parse`). `None` is the defaults.
+    pub lanes: Option<String>,
 }
 
 /// The words for a command line that isn't one.
-pub const USAGE: &str = "mentis-server <brain> --host <host> --port <port> --upstream http://127.0.0.1:<port> --dist <Fluid's dist> [--route-table <file>], with MENTIS_BOOT_SECRET in the environment";
+pub const USAGE: &str = "mentis-server <brain> --host <host> --port <port> --upstream http://127.0.0.1:<port> --dist <Fluid's dist> --mars <command> [--route-table <file>] [--lanes <spec>], with MENTIS_BOOT_SECRET in the environment";
 
 impl Config {
     /// Arguments after the program's name, and `MENTIS_BOOT_SECRET`'s value.
@@ -71,6 +79,8 @@ impl Config {
         let mut upstream = None;
         let mut dist = None;
         let mut route_table = None;
+        let mut mars = None;
+        let mut lanes = std::env::var("MENTIS_LANES").ok().filter(|spec| !spec.trim().is_empty());
         let mut args = args.iter();
         while let Some(arg) = args.next() {
             let mut value = || {
@@ -89,6 +99,18 @@ impl Config {
                 "--upstream" => upstream = Some(parse_upstream(value()?)?),
                 "--dist" => dist = Some(PathBuf::from(value()?)),
                 "--route-table" => route_table = Some(PathBuf::from(value()?)),
+                "--lanes" => {
+                    let spec = value()?;
+                    lanes::Lanes::parse(spec)?;
+                    lanes = Some(spec.clone());
+                }
+                "--mars" => {
+                    let words = crate::mars::command_words(value()?);
+                    if words.is_empty() {
+                        return Err(format!("--mars needs a command. {USAGE}"));
+                    }
+                    mars = Some(words);
+                }
                 other if other.starts_with("--") => {
                     return Err(format!("{other} is not an argument. {USAGE}"));
                 }
@@ -109,6 +131,8 @@ impl Config {
             route_table,
             secret,
             drain_limit: DRAIN_LIMIT,
+            mars: mars.ok_or_else(|| needs("--mars"))?,
+            lanes,
         })
     }
 }
@@ -158,6 +182,8 @@ pub struct Shared {
     latency: Latency,
     /// The one activation that may hold a page or an artifact: taken, never waited for.
     activating: Semaphore,
+    /// MARS: this front is its parent (M1).
+    pub(crate) mars: Arc<crate::mars::Mars>,
     stop_requested: watch::Sender<bool>,
     listener_gone: watch::Sender<bool>,
     in_flight: AtomicUsize,
@@ -211,6 +237,11 @@ impl Drop for InFlight<'_> {
 }
 
 impl Shared {
+    /// MARS: this front is its parent (M1).
+    pub fn mars(&self) -> &Arc<crate::mars::Mars> {
+        &self.mars
+    }
+
     fn begin(&self) -> InFlight<'_> {
         self.in_flight.fetch_add(1, Ordering::SeqCst);
         InFlight(self)
@@ -259,8 +290,6 @@ impl Running {
             ..
         } = self;
         let log = spawn_latency_log(shared.clone());
-        let snapshots = shared.context.snapshots.clone();
-        let polls = tokio::spawn(async move { snapshots.poll_while_asked().await });
         let mirror = shared.mirror.clone();
         let mirroring = tokio::spawn(async move { mirror.run().await });
         spawn_reread(shared.clone());
@@ -288,7 +317,6 @@ impl Running {
             say("stopping: the drain limit passed with calls still in hand; they are cut");
         }
         log.abort();
-        polls.abort();
         mirroring.abort();
         for line in shared.latency.lines_if_changed() {
             say(&line);
@@ -323,29 +351,41 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
     let (stop_requested, _) = watch::channel(false);
     let (listener_gone, _) = watch::channel(false);
     let window = Arc::new(Window::new(&config.brain, &config.dist));
+    let admission = match config.lanes.as_deref() {
+        Some(spec) => lanes::Lanes::parse(spec).map_err(Refused)?,
+        None => lanes::Lanes::default(),
+    };
+    let mars = Arc::new(crate::mars::Mars::new(
+        config.mars,
+        Arc::new(crate::mars::runs::Runs::new()),
+    ));
+    let snapshots = Snapshots::held(mars.runs().clone(), record.clone());
     let shared = Arc::new(Shared {
         table,
         context: Arc::new(Context {
             dist: config.dist,
-            snapshots: Arc::new(Snapshots::sampling(
-                config.upstream,
-                config.secret.clone(),
-                record.clone(),
-            )),
+            snapshots: Arc::new(snapshots),
             record,
             window,
+            runs: Arc::new(mentis_ops::working_views::Registry::new(1)),
+            needs_you: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
         }),
         mirror: Arc::new(Mirror::new(
             config.upstream,
             config.secret.clone(),
             config.brain,
         )),
-        flights: Arc::new(Flights::new(config.upstream)),
+        flights: Arc::new(Flights::with_lanes(
+            config.upstream,
+            Arc::new(admission),
+            flights::SHARED_READ_GIVE_UP,
+        )),
         upstream: config.upstream,
         secret: config.secret,
         allowed_hosts: AllowedHosts::from_env(),
         latency: Latency::default(),
         activating: Semaphore::new(1),
+        mars,
         stop_requested,
         listener_gone,
         in_flight: AtomicUsize::new(0),
@@ -430,6 +470,8 @@ mod tests {
         "http://127.0.0.1:18861",
         "--dist",
         r"C:\d",
+        "--mars",
+        "mars stdio",
     ];
 
     #[test]
@@ -442,6 +484,7 @@ mod tests {
         assert!(config.upstream.ip().is_loopback());
         assert_eq!(config.drain_limit, DRAIN_LIMIT);
         assert!(config.route_table.is_none());
+        assert_eq!(config.mars, ["mars", "stdio"]);
     }
 
     fn refused(words: &[&str], secret: Option<&str>) -> String {
@@ -459,6 +502,8 @@ mod tests {
         assert!(refused(&["--what", "x"], Some("s")).contains("not an argument"));
         assert!(refused(&[r"C:\b", r"C:\c"], Some("s")).contains("one Brain too many"));
         assert!(refused(&["--port", "x"], Some("s")).contains("not a port"));
+        let without_mars = &WHOLE[..WHOLE.len() - 2];
+        assert!(refused(without_mars, Some("s")).contains("--mars is needed"));
     }
 
     #[test]

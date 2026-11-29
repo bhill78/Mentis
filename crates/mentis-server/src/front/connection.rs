@@ -22,9 +22,10 @@ use super::flights::{self, Got, Landed};
 use super::forward::{self, Body, Forwarded};
 use super::grants::GRANTS_PATH;
 use super::head::{self, Head, HeadEnd, Line, Reads, Refusal, python_reads};
+use super::lanes::Lane;
 use super::latency::unnamed_route;
 use super::probe;
-use super::{Shared, secrets_match};
+use super::{Shared, say, secrets_match};
 use crate::handlers::{self, Ask, Reply};
 use crate::launch::{SECRET_HEADER, STOP_PATH};
 use crate::route_table::Decision;
@@ -38,6 +39,8 @@ const READ_AHEAD: usize = 16 * 1024;
 enum Next {
     Another,
     End,
+    /// `POST /private/mars` was taken: the connection is MARS's relay from here (M1).
+    Relay(Arc<crate::mars::Link>),
     /// Past `SEND_BOUND`, with `SO_LINGER` 0 set: the socket closes, and only then does this go.
     Aborted(Box<AbortedHold>),
 }
@@ -54,7 +57,7 @@ pub async fn serve(mut client: TcpStream, peer: SocketAddr, shared: Arc<Shared>)
         else {
             return;
         };
-        let _in_flight = shared.begin();
+        let in_flight = shared.begin();
         let mut still_unread = false;
         let next = match found {
             HeadEnd::RequestLineTooLong => {
@@ -83,6 +86,22 @@ pub async fn serve(mut client: TcpStream, peer: SocketAddr, shared: Arc<Shared>)
         };
         match next {
             Next::Another => {}
+            Next::Relay(link) => {
+                // A relay lasts as long as Python's connection: a stop doesn't wait for it.
+                drop(in_flight);
+                let mars = shared.mars.clone();
+                let switched = format!(
+                    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: {}\r\nConnection: Upgrade\r\n\r\n",
+                    crate::mars::UPGRADE
+                );
+                if client.write_all(switched.as_bytes()).await.is_err() {
+                    return;
+                }
+                let already = std::mem::take(&mut buffer);
+                let (reader, writer) = client.into_split();
+                mars.relay(link, reader, writer, already).await;
+                return;
+            }
             Next::Aborted(aborted) => {
                 // The close is the reset, and it comes before the locks go.
                 drop(client);
@@ -214,6 +233,24 @@ async fn request(
             let answer = super::write_door::serve(client, &head, buffer, still_unread, door).await;
             return (give(client, answer).await, "write".into());
         }
+        if method == "POST"
+            && path == crate::mars::RELAY_PATH
+            && peer.ip().to_canonical().is_loopback()
+            && secrets_match(head.get(SECRET_HEADER).unwrap_or(""), &shared.secret)
+            && head
+                .get("Upgrade")
+                .is_some_and(|asked| asked.eq_ignore_ascii_case(crate::mars::UPGRADE))
+            && head.content_length_if_framed() == 0
+        {
+            return match shared.mars.link().await {
+                Ok(link) => (Next::Relay(link), "mars-relay".into()),
+                Err(why) => {
+                    say(&format!("relay refused: {why}"));
+                    let body = format!("{{\"error\": {}}}", answers::json_string(&why));
+                    (give(client, answers::send_json(503, &body, true, true)).await, "private".into())
+                }
+            };
+        }
         let answer = private(&head, &method, &path, peer, body_unread, shared).await;
         let has_te = head.has_value("Transfer-Encoding");
         if head.expects_continue() {
@@ -287,6 +324,12 @@ async fn request(
             Door::Aborted(aborted) => (Next::Aborted(aborted), format!("{filed}:aborted")),
             Door::Forward(why) => {
                 probe::trace(0, &format!("door-forward:{why}"));
+                // In the agents' lane: a place in Python's hands, or a sure "nothing was done".
+                let Some(_place) = shared.flights.lanes().admit(Lane::Agent).await else {
+                    discard(client, buffer, &head, still_unread).await;
+                    let answer = answers::busy_for_agent(flights::RETRY_AFTER_S);
+                    return (give(client, answer).await, format!("{filed}:busy"));
+                };
                 let next = send_on(
                     client,
                     peer,
@@ -572,7 +615,8 @@ async fn send_on_shared(
         return (next, "forwarded");
     };
     let request = forward::for_python(head, &peer_ip, &shared.secret);
-    match shared.flights.read(key, request, client).await {
+    let lane = Lane::of(head, target.split('?').next().unwrap_or(target));
+    match shared.flights.read_in(lane, key, request, client).await {
         None => (Next::End, "forwarded:client gone"),
         Some(Got::Yours(python, got)) => {
             let next = match forward::relay_handed(client, python, got, client_closes).await {
@@ -592,7 +636,7 @@ async fn send_on_shared(
         }
         Some(Got::Shared(Landed::Busy)) => (
             give(client, answers::busy(flights::RETRY_AFTER_S)).await,
-            "busy",
+            lane.busy_label(),
         ),
         Some(Got::Shared(Landed::Gone(why))) => {
             (give(client, answers::python_gone(why)).await, "forwarded")

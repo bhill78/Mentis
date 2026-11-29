@@ -2,7 +2,7 @@
 Replace the Rust front beside a running Python. docs/rust/contracts/launcher.md, "Deploying".
 
     powershell -File docs\cutover\deploy-front.ps1 -Front <binary> [-RunDir <dir>] [-YesWhenIdle]
-        [-Launcher <mentis-launch.exe>]
+        [-InterruptRuns] [-Launcher <mentis-launch.exe>]
 
 -RunDir is the launcher's, by default %LOCALAPPDATA%\Mentis\run\8760. -Launcher is by default
 mentis-launch.exe beside -Front. -YesWhenIdle is the owner's standing yes for an accepted front-only
@@ -11,12 +11,17 @@ the same. Whether a release is accepted isn't something this can know: whoever r
 that. Exit 3 means nothing was changed, unless it says the front is down.
 
 It never restarts Python. A release that needs that isn't front-only, and goes back to the owner.
-Processes survive; a run may be affected (docs/rust-front-restart.md).
+
+M1: THE FRONT IS MARS'S PARENT, so replacing it ENDS EVERY ACTIVE RUN. With a run active, or a list
+that can't be read, it refuses and changes nothing, unless -InterruptRuns says the owner has decided
+to end them (and then it still asks). To wait for runs instead, deploy through
+`tools/env/mentis_env.py ... --wait-for-runs SECONDS`, which drains first.
 #>
 param(
   [Parameter(Mandatory = $true)][string]$Front,
   [string]$RunDir = '',
   [switch]$YesWhenIdle,
+  [switch]$InterruptRuns,
   [string]$Launcher = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -38,7 +43,13 @@ $newDigest = Get-Digest $Front
 
 # Steps 1 to 4. Asked again whenever the list shows a run nobody has been asked about, however late
 # it appears, or says more are open than were when somebody last said yes.
-$question = 'Replace the front? A call in the gap fails, and a run may change course. Yes or no:'
+$question = 'Replace the front? A call in the gap fails, and every active run ends. Yes or no:'
+function Stop-Unless-Interrupting([string]$Why) {
+  if (-not $InterruptRuns) {
+    Write-Output "Nothing was changed: $Why, and replacing the front ends every active run (it is MARS's parent). Wait for them through tools/env/mentis_env.py --wait-for-runs SECONDS, or pass -InterruptRuns with the owner's decision to end them."
+    exit 3
+  }
+}
 function Stop-Unless-Yes {
   if (-not (Read-Yes $question)) {
     Write-Output 'Nothing was changed.'
@@ -52,6 +63,7 @@ while ($true) {
   $listed = Get-ActiveRuns $address
   if (-not $listed.Readable) {
     Write-Output "Active runs could not be read: $($listed.Why)"
+    Stop-Unless-Interrupting 'active runs could not be read'
     Stop-Unless-Yes
     break
   }
@@ -59,6 +71,7 @@ while ($true) {
   if ($unasked.Count -gt 0 -or $listed.Open -gt $mostOpenAnswered) {
     Write-Output "Active runs on ${address}: $($listed.Open)"
     $listed.Lines | ForEach-Object { Write-Output $_ }
+    Stop-Unless-Interrupting "$($listed.Open) run(s) are active"
     Stop-Unless-Yes
     $listed.Ids | ForEach-Object { $answeredFor[$_] = $true }
     $mostOpenAnswered = $listed.Open

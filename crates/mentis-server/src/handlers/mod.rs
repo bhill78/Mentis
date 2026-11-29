@@ -22,6 +22,7 @@ mod topics;
 mod views;
 mod window;
 mod worker;
+mod working;
 
 pub use r41::READ_PATIENCE;
 
@@ -66,6 +67,8 @@ pub const ROUTES: &[Route] = &[
     views::TURNS,
     views::THREAD_VIEW,
     views::DECISIONS,
+    working::ROUTE,
+    working::ACTIVITY,
 ];
 
 /// Routes whose work ends if the client leaves. A short read just finishes, and goes unread.
@@ -130,6 +133,12 @@ pub struct Context {
     pub snapshots: Arc<Snapshots>,
     /// The post window's engines, and the readings of immutable versions.
     pub window: Arc<Window>,
+    /// The record's open runs, kept by position and shared by every read that needs them
+    /// (`mentis_ops::working_views`).
+    pub runs: Arc<mentis_ops::working_views::Registry<mentis_ops::working_views::AllOpenRuns>>,
+    /// Who carries each request, kept by position, for the owner's needs-you
+    /// (`mentis_ops::needs_you::OwnerAsks`).
+    pub needs_you: Arc<mentis_ops::working_views::Registry<mentis_ops::needs_you::OwnerAsks>>,
 }
 
 /// One request, as a handler sees it. Text is Latin-1 decoded, as Python's is.

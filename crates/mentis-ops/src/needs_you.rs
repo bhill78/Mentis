@@ -4,6 +4,13 @@
 //! present (`home.asking_owner`). As in `Conversations.expectations`, the carriers are read first,
 //! all at once, and only what the owner carries is read in full. With no owner named Python says
 //! "unknown", and that wording is left to it: a Brain with no owner forwards.
+//!
+//! **Who carries what is a working view** ([`OwnerAsks`], scoped by the owner): it keeps every
+//! request's carrier by `_carriers`' rule, reading only the requests and assignments recorded since
+//! its position, by the primary key. An answer then reads in full only what the owner carries, by
+//! id; it never reads every request in the record again. Whether the owner is still asked
+//! (responses, withdrawals, forms) is read at the current position for those requests, never from
+//! the view.
 
 use std::collections::{HashMap, HashSet};
 
@@ -15,12 +22,22 @@ use crate::lists::{flow_text, loaded, not_owned, refused};
 use crate::pyjson::{Py, dict};
 use crate::window::collections::PyRow;
 use crate::window::reads::{self, ABOUT_TOPIC};
+use crate::working_views::{Registry, View};
 use crate::{Budget, OpError, ReadAnswer, ReadOp, ReadRequest, python};
 
-const EXPECTATIONS: &str = concat!(
+/// The requests and assignments after a position, by the primary key: `SEARCH ... (rowid>?)`.
+pub const CARRYING_SINCE: &str = concat!(
     "SELECT seq, ",
     crate::act_columns!(),
-    " FROM operational WHERE act='expectation-recorded' ORDER BY seq"
+    " FROM operational WHERE seq > ?1 \
+     AND act IN ('expectation-recorded','expectation-assigned') ORDER BY seq"
+);
+/// These requests, in write order, by the unique `id`.
+pub const EXPECTATIONS_NAMED: &str = concat!(
+    "SELECT seq, ",
+    crate::act_columns!(),
+    " FROM operational WHERE id IN (SELECT value FROM json_each(?1)) \
+     AND act='expectation-recorded' ORDER BY seq"
 );
 /// These asks' assignments, in write order, through the cause's index: `_read_carriers`.
 const ASSIGNED: &str = concat!(
@@ -42,9 +59,125 @@ pub enum NeedsYouMode {
     Asks { ids: Vec<String> },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct NeedsYouArgs {
     pub mode: NeedsYouMode,
+    /// Who carries each request, kept by position and shared by every reader of one owner.
+    pub views: std::sync::Arc<Registry<OwnerAsks>>,
+}
+
+impl NeedsYouArgs {
+    /// With a view of its own, built for this one read: what a caller holding no registry gets.
+    pub fn new(mode: NeedsYouMode) -> Self {
+        Self {
+            mode,
+            views: std::sync::Arc::new(Registry::new(1)),
+        }
+    }
+}
+
+/// One request's carrier, as `_carriers` decides it.
+#[derive(Debug, Default)]
+struct Carried {
+    /// Its own write position, once its `expectation-recorded` act is read.
+    seq: Option<u64>,
+    /// Its own `about[0]`.
+    own: Option<String>,
+    /// The latest assignment naming somebody, by `at` and then write order: `(at, about[0])`.
+    assigned: Option<(f64, Option<String>)>,
+}
+
+/// The requests one owner carries now, by `_carriers`' rule over the whole record, kept by
+/// position. The first build reads every request and assignment once per process (or per
+/// eviction), the explicit exception, said when it happens; after that, only what came since.
+/// Holds a few ids per request, never an act.
+#[derive(Debug)]
+pub struct OwnerAsks {
+    owner: String,
+    carried: HashMap<String, Carried>,
+}
+
+impl OwnerAsks {
+    /// The owner's requests' ids, in write order.
+    pub fn mine(&self) -> Vec<String> {
+        let mut out: Vec<(u64, &String)> = self
+            .carried
+            .iter()
+            .filter_map(|(id, c)| {
+                let seq = c.seq?;
+                let carrier = match &c.assigned {
+                    Some((_, carrier)) => carrier.as_deref(),
+                    None => c.own.as_deref(),
+                };
+                (carrier == Some(self.owner.as_str())).then_some((seq, id))
+            })
+            .collect();
+        out.sort();
+        out.into_iter().map(|(_, id)| id.clone()).collect()
+    }
+}
+
+impl View for OwnerAsks {
+    type Scope = String;
+
+    fn empty(owner: &String) -> Self {
+        Self {
+            owner: owner.clone(),
+            carried: HashMap::new(),
+        }
+    }
+
+    fn refresh(
+        &mut self,
+        _owner: &String,
+        read: &mut dyn ReadScope,
+        since: u64,
+    ) -> Result<(), OpError> {
+        if since == 0 {
+            eprintln!(
+                "working view: building who carries each request from every request and \
+                 assignment (once)"
+            );
+        }
+        let mut acts = Vec::new();
+        read.query(
+            CARRYING_SINCE,
+            &[Param::Integer(i64::try_from(since).unwrap_or(i64::MAX))],
+            &mut |row| {
+                acts.push((
+                    row.value(0)?.integer().unwrap_or_default(),
+                    Act::read(row, 1)?,
+                ));
+                Ok(Flow::Continue)
+            },
+        )?;
+        // Applying an act twice (a refresh that failed half way is read again) changes nothing.
+        for (seq, act) in acts {
+            if act.is("expectation-recorded") {
+                let own = if act.about_items()?.is_empty() {
+                    None
+                } else {
+                    crate::forms::first_about(&act)?
+                };
+                let held = self.carried.entry(act.id.clone()).or_default();
+                held.seq = Some(u64::try_from(seq).unwrap_or(0));
+                held.own = own;
+                continue;
+            }
+            if act.about_items()?.is_empty() {
+                continue;
+            }
+            let carrier = crate::forms::first_about(&act)?;
+            let held = self
+                .carried
+                .entry(act.caused_by.clone().unwrap_or_default())
+                .or_default();
+            if held.assigned.as_ref().is_none_or(|(at, _)| act.at >= *at) {
+                held.assigned = Some((act.at, carrier));
+            }
+        }
+        Ok(())
+    }
 }
 
 pub struct NeedsYou;
@@ -73,9 +206,14 @@ fn detail(act: &Act, name: &str) -> Result<Py, OpError> {
         .map(|v| v.unwrap_or(Py::None))
 }
 
-fn read_expectations(scope: &mut dyn ReadScope) -> Result<Vec<Asked>, OpError> {
+/// These requests, read in full, in write order.
+fn named_expectations(scope: &mut dyn ReadScope, ids: &[String]) -> Result<Vec<Asked>, OpError> {
     let mut out = Vec::new();
-    scope.query(EXPECTATIONS, &[], &mut |row| {
+    if ids.is_empty() {
+        return Ok(out);
+    }
+    let list = mentis_rules::id_list(ids.iter().map(String::as_str));
+    scope.query(EXPECTATIONS_NAMED, &[Param::Text(&list)], &mut |row| {
         out.push(Asked {
             seq: row.value(0)?.integer().unwrap_or_default(),
             act: Act::read(row, 1)?,
@@ -83,6 +221,16 @@ fn read_expectations(scope: &mut dyn ReadScope) -> Result<Vec<Asked>, OpError> {
         Ok(Flow::Continue)
     })?;
     Ok(out)
+}
+
+/// What the owner carries now, read in full: the view says which, the record says what.
+fn carried_by_owner(
+    scope: &mut dyn ReadScope,
+    views: &Registry<OwnerAsks>,
+    owner: &str,
+) -> Result<Vec<Asked>, OpError> {
+    let mine = views.with(&owner.to_owned(), scope, |view, _| view.mine())?;
+    named_expectations(scope, &mine)
 }
 
 /// `_carriers`: of the assignments an expectation caused that name somebody, in write order, the
@@ -140,22 +288,14 @@ fn states(
         .collect())
 }
 
-/// `asking_owner`: what asks the owner now, with its state, newest first.
+/// `asking_owner`: of the requests the owner carries (`mine`, from [`OwnerAsks`]), what asks the
+/// owner now, with its state, newest first.
 fn asking<'a>(
     scope: &mut dyn ReadScope,
     owner: &str,
-    asks: &'a [Asked],
+    mine: &'a [Asked],
 ) -> Result<(Vec<&'a Asked>, HashMap<String, ExpectationState>), OpError> {
-    let acts: Vec<&Act> = asks.iter().map(|a| &a.act).collect();
-    let carried = carriers(scope, &acts)?;
-    let mine: Vec<&Asked> = asks
-        .iter()
-        .filter(|a| {
-            carried
-                .get(&a.act.id)
-                .is_some_and(|carrier| carrier.as_deref() == Some(owner))
-        })
-        .collect();
+    let mine: Vec<&Asked> = mine.iter().collect();
     let state = states(scope, &mine)?;
     let mut out: Vec<&Asked> = mine
         .into_iter()
@@ -179,6 +319,7 @@ fn asking<'a>(
 /// count, by the same rule. Only what they carry is read in full.
 pub(crate) fn counts_by_conversation(
     scope: &mut dyn ReadScope,
+    views: &Registry<OwnerAsks>,
     conversations: &[String],
 ) -> Result<HashMap<String, usize>, OpError> {
     if conversations.is_empty() {
@@ -186,7 +327,7 @@ pub(crate) fn counts_by_conversation(
     }
     let owner = owner_or_python(scope)?;
     let wanted: HashSet<&str> = conversations.iter().map(String::as_str).collect();
-    let mut asks = read_expectations(scope)?;
+    let mut asks = carried_by_owner(scope, views, &owner)?;
     asks.retain(|ask| {
         ask.act
             .conversation
@@ -767,7 +908,7 @@ impl ReadOp for NeedsYou {
             }
         }
         let owner = owner_or_python(scope)?;
-        let asks = read_expectations(scope)?;
+        let asks = carried_by_owner(scope, &request.args.views, &owner)?;
         let (open, mut state) = asking(scope, &owner, &asks)?;
         let answer = match &request.args.mode {
             NeedsYouMode::Page { before } => page(
@@ -784,8 +925,10 @@ impl ReadOp for NeedsYou {
                         .into_iter()
                         .map(|act| (act.id.clone(), act))
                         .collect();
+                // Whoever carries them: read by id, not out of what the owner carries.
+                let named = named_expectations(scope, ids)?;
                 let by_id: HashMap<&str, &Asked> =
-                    asks.iter().map(|a| (a.act.id.as_str(), a)).collect();
+                    named.iter().map(|a| (a.act.id.as_str(), a)).collect();
                 let mut seen = HashSet::new();
                 let wanted: Vec<&Asked> = ids
                     .iter()

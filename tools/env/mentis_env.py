@@ -2708,10 +2708,50 @@ def cmd_start(cfg: Config, a) -> int:
 
 
 def cmd_stop(cfg: Config, a) -> int:
+    """Stop an environment. THE SAME RUN GATE AS A SWITCH (M1: the front is MARS's parent, so
+    stopping it ends every run, a front-only stop included): with runs held it refuses, unless
+    `--wait-for-runs SECONDS` drains to quiet first (child work continues, new work is held and
+    resumes on the next start) or `--interrupt-runs` with the owner's words ends them."""
     env = cfg.env(a.environment)
-    if env["role"] == "production" and not (a.owner_approved or "").strip():
+    approved = (a.owner_approved or "").strip()
+    if env["role"] == "production" and not approved:
         raise Refused(f"{a.environment} is production: --owner-approved carries the owner's own words")
-    print("\n".join(stop_env(cfg, env)))
+    interrupt = bool(getattr(a, "interrupt_runs", False))
+    wait_s = 0.0 if interrupt else max(0.0, float(getattr(a, "wait_for_runs", 0.0) or 0))
+    drain = None
+    if _answering(env):
+        runs = _open_runs(env)
+        if (runs is None or runs) and not interrupt and not wait_s:
+            raise Refused(f"{a.environment}: " + ("could not read whether runs are in flight" if runs is None
+                                                  else f"{runs} run(s) are in flight and a stop ends them")
+                          + ". Nothing was stopped: pass --wait-for-runs SECONDS to drain and wait for "
+                            "them, or --interrupt-runs AND --owner-approved with the owner's words")
+        if interrupt and (runs is None or runs) and not approved:
+            raise Refused(f"{a.environment}: --interrupt-runs would end "
+                          + ("work that could not be counted" if runs is None else f"{runs} run(s)")
+                          + ". That needs --owner-approved with the owner's words. Nothing was stopped")
+        if not interrupt:
+            drain = drain_to_quiet(env, f"stop of {a.environment}", wait_s)
+            if not drain["used"]:
+                runs = _open_runs(env)
+                if runs is None or runs:
+                    raise Refused(f"{a.environment}: " + ("could not read whether runs are in flight"
+                                                          if runs is None else f"{runs} run(s) are in flight")
+                                  + f". Nothing was stopped (no drain was available: {drain['why']})")
+                drain = None
+            else:
+                try:
+                    drain.update(drain_for_the_stop(env, f"stop of {a.environment}", drain["id"]))
+                except BaseException:
+                    _drain_clear(env, drain["id"])
+                    raise
+    try:
+        said = stop_env(cfg, env)
+    except Refused:
+        if drain:
+            _drain_clear(env, drain["id"])
+        raise
+    print("\n".join(said))
     return 0
 
 
@@ -2812,6 +2852,8 @@ def main(argv=None) -> int:
     st = sub.add_parser("stop")
     st.add_argument("environment")
     st.add_argument("--owner-approved")
+    st.add_argument("--interrupt-runs", action="store_true")
+    st.add_argument("--wait-for-runs", type=float, default=0.0, metavar="SECONDS")
     rec = sub.add_parser("record")
     rec.add_argument("release")
     rec.add_argument("gate", choices=GATES)

@@ -18,6 +18,7 @@ reported (`RunResult`) onto the `WorkOutcome` callers already read.
 
 from __future__ import annotations
 
+import json
 import math
 import sys
 import threading
@@ -202,8 +203,58 @@ class MentisService:
         self._record: str | None = None
         self._answers_at: str | None = None
         self._writable: tuple[str, ...] = ()
+        #: () -> `Conversations.active_execution_rows()`, for the front's live state. Set by the
+        #: web layer beside the policy.
+        self.active_rows = None
+        #: () -> `web.drain.peek`: whether this server drains, and the dispatches it has admitted
+        #: and not finished, for the front's `/api/working`. Set by the web layer beside it.
+        self.drain_state = None
         if corpus_path:
             self.corpus_attach(corpus_path)
+        if getattr(self.execution, "relayed", False):
+            # BEHIND A FRONT THAT HOLDS MARS (M1): every change of what this dispatcher holds
+            # live is told to it (`live_dispatch`). Interim until M4.
+            from mentis.execution import on_live_change
+            on_live_change(self._push_live)
+
+    #: What a held run's dispatch marks are, for the front (`live_dispatch`). Its events --
+    #: `last_event`, `activity` -- and whether MARS runs it, the front observes itself.
+    _DISPATCHED = ("run", "instance", "opened_at", "performing_since", "ended_at", "stop",
+                   "outcome", "consent_applied", "tooling")
+
+    def live_dispatch(self) -> str:
+        """WHAT ONLY THE DISPATCHER KNOWS OF LIVE STATE, as one `json.dumps` (M1, interim
+        until M4): its instance handles (`live_now`), each held run's dispatch marks with its
+        waiting permissions, in `_runs`' order, and the live executions. Copied under the
+        service's lock alone, as `run_observations` copies."""
+        with self._lock:
+            instances = sorted((i, inst.liveness.value) for i, inst in self._live.items())
+            runs = []
+            for o in self._runs.values():
+                row = {k: o[k] for k in self._DISPATCHED if k in o}
+                row["permissions"] = list(dict(o.get("permissions") or {}).values())
+                runs.append(row)
+        try:
+            active = list(self.active_rows()) if self.active_rows is not None else []
+        except Exception:                                 # noqa: BLE001
+            active = []
+        # NOT TAKING NEW WORK (`web.drain`), and what is admitted: `/api/working`'s two members
+        # no record moves. Absent when they could not be read, so the front forwards rather than
+        # say "not draining".
+        drain = {}
+        try:
+            if self.drain_state is not None:
+                got = self.drain_state()
+                drain = {"draining": got["draining"], "dispatches_held": got["dispatches_held"]}
+        except Exception:                                 # noqa: BLE001
+            drain = {}
+        return json.dumps({"instances": instances, "runs": runs, "active": active, **drain},
+                          default=str, allow_nan=False)
+
+    def _push_live(self) -> None:
+        tell = getattr(self.execution, "tell_live", None)
+        if tell is not None:
+            tell(self.live_dispatch())
 
     # -- corpus -------------------------------------------------------------
 
@@ -2400,6 +2451,7 @@ class MentisService:
                         continue
                     claimed = replace(got, liveness=Liveness.BUSY)
                     self._live[candidate] = claimed
+                    _live_changed()
                 self._notes().append("continued: the same execution handle; "
                                      "MARS opens a session for each run")
                 return claimed
@@ -2421,11 +2473,13 @@ class MentisService:
         )
         with self._lock:
             self._live[inst.instance_id] = inst
+        _live_changed()
         try:
             corpus.record_instance(inst)
         except Exception:
             with self._lock:
                 self._live.pop(inst.instance_id, None)
+            _live_changed()
             raise
         self._notes().append("started fresh")
         return inst
@@ -2443,6 +2497,7 @@ class MentisService:
                                "permissions": {}}
             self._run_of[instance_id] = run
             self._prune_runs()
+        _live_changed()
 
     def agents_end_run(self, run: str) -> None:
         """This process no longer holds `run`, however it ended."""
@@ -2453,6 +2508,7 @@ class MentisService:
                 if self._run_of.get(obs["instance"]) == run:
                     self._run_of.pop(obs["instance"], None)
             self._prune_runs()
+        _live_changed()
 
     #: How many ENDED run observations are kept.
     _ENDED_KEPT = 32
@@ -2488,9 +2544,10 @@ class MentisService:
                  "consent_applied", "tooling")
 
     def run_observations(self) -> dict[str, dict]:
-        """`agents_runs`, for `/private/live`'s `run_observations` field
-        (`docs/rust/R4-R6-live-fields.md`): the same answer, holding one lock
-        at a time.
+        """`agents_runs`, as the rows a front's reads join (`run_observations`,
+        `docs/rust/R4-R6-live-fields.md`): the same answer, holding one lock
+        at a time. A front holding MARS (M1) builds these rows itself; this is
+        Python's own, which the seam tests hold the front's to.
 
         MARS's `running()` is read first, under MARS's lock alone. The named
         members are then copied under the service's lock alone, with the
@@ -2582,6 +2639,7 @@ class MentisService:
                 obs["stop"] = obs.get("stop") or {"by": by, "why": why,
                                                   "at": time.time(),
                                                   "held": True}
+                _live_changed()
                 return True
         # A RUN THAT HAS BEGUN: cancelled where the execution can -- before its
         # prompt while it is still about to perform (`MarsExecution.precancel`),
@@ -2593,6 +2651,7 @@ class MentisService:
             with self._lock:
                 obs["stop"] = obs.get("stop") or {"by": by, "why": why,
                                                   "at": time.time()}
+            _live_changed()
         return asked
 
     def mcp_servers_for(self, instance_id: str, workspace: str | None) -> tuple:
@@ -2675,11 +2734,13 @@ class MentisService:
                 raise RuntimeNotPresent(f"instance {instance_id} is not live here")
             inst = replace(inst, liveness=Liveness.BUSY)
             self._live[instance_id] = inst
+        _live_changed()
         if self._record:
             self.authority._grant(instance_id, self._record)
         obs = self._runs.get(run) if run else None
         if obs is not None:
             obs["performing_since"] = time.time()
+        _live_changed()
         # A DEADLINE IS MARS's `hard_s` (MARS contract §3.4: `startup_s`, `idle_s`,
         # `hard_s`, `permission_s`, `cancel_grace_s`, `session_ttl_s`; any other key is
         # refused -32602). It was sent as `timeout_s`, which MARS refused, so every run
@@ -2789,6 +2850,7 @@ class MentisService:
         finally:
             if gate is not None:
                 gate.__exit__(None, None, None)
+        _live_changed()
         if held_stop:
             # NOTHING WAS SENT: what `expect` armed for this run is let go, so
             # nothing is held for its handle's next run (found by review).
@@ -2826,6 +2888,7 @@ class MentisService:
             self.authority.revoke(instance_id)
             if obs is not None:
                 obs["ended_at"] = time.time()
+            _live_changed()
         # EXACTLY ONE TERMINAL DELIVERY REPORT, AND NEVER A FALSE ONE
         # (`execution.send`). The execution reports what became of bytes it
         # handed over; a run that never got that far -- a stop held on it, a
@@ -2854,6 +2917,7 @@ class MentisService:
                               "stopped": bool(obs.get("stop")),
                               "session_ended": res.error_kind in (
                                   "cancel_forced", "cleanup_failed")}
+            _live_changed()
         outcome, updated = _outcome_of(inst, res)
         # PERMISSION ANSWERS WRITTEN BEFORE THE RUN'S END, and what compiled
         # rules let it do without asking (`web.permissions.end_of_run`).
@@ -2867,6 +2931,7 @@ class MentisService:
             held = self._live.get(instance_id) is not None
             if held:
                 self._live[instance_id] = updated
+        _live_changed()
         # RELEASE IS FINAL: a run that ends after its handle was let go is
         # still reported -- the work happened -- but what is recorded says
         # GONE, so the latest observation never contradicts the release.
@@ -2918,6 +2983,7 @@ class MentisService:
         corpus = require(self._corpus)
         with self._lock:
             inst = self._live.pop(instance_id, None)
+        _live_changed()
         self.authority.revoke(instance_id)
         if inst is None:
             return ReleaseResult(instance_id=instance_id, released=True,
@@ -3061,6 +3127,7 @@ def _opened_into(obs):
     def opened(applied):
         obs["consent_applied"] = applied
         obs["session_opened_at"] = time.time()
+        _live_changed()
     return opened
 
 
@@ -3084,7 +3151,11 @@ def _outcome_of(inst: Instance, res: RunResult) -> tuple[WorkOutcome, Instance]:
     that is decided by the record, not by how a turn ended.
     """
     timed_out = bool(res.error_kind and "timeout" in res.error_kind)
-    if res.error_kind or res.error:
+    if res.error_kind == "interrupted":
+        # CUT OFF WITH THE PROCESS THAT RAN IT (the front holding MARS stopped): the run is
+        # over and its work stays open, as `Conversations.interrupt_run` says of one.
+        terminal = "interrupted"
+    elif res.error_kind or res.error:
         terminal = "stopped_at_deadline" if timed_out else "failed"
     elif res.stop_reason == "end_turn":
         terminal = REPORTED_DONE
@@ -3290,7 +3361,13 @@ def mars_argv(command: str | list[str] | None) -> list[str]:
     return shlex.split(command)
 
 
-def mars_execution(command: str | None) -> Execution:
+def _live_changed() -> None:
+    from mentis.execution import live_changed
+    live_changed()
+
+
+def mars_execution(command: str | None, *,
+                   relay: tuple[str, str] | None = None) -> Execution:
     """`mentis.execution.mars.MarsExecution(command)`, imported BY NAME and
     lazily, so this package works before that module exists. Without it, or
     if it cannot start, an Execution that says why no agent can run."""
@@ -3302,7 +3379,7 @@ def mars_execution(command: str | None) -> Execution:
             f"MARS is not available: mentis.execution.mars cannot be imported "
             f"({exc})")
     try:
-        return mod.MarsExecution(mars_argv(command))
+        return mod.MarsExecution(mars_argv(command), relay=relay)
     except Exception as exc:                              # noqa: BLE001
         return unavailable_execution(
             f"MARS could not be started with {command!r}: "

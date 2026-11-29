@@ -8044,12 +8044,16 @@ class Conversations:
                        for_expectation=for_expectation)
         ex.boundary = boundary
         self._executions[ex.reference] = ex
+        from mentis.execution import live_changed
+        live_changed()
         return ex
 
     def end_execution(self, reference):
         ex = self._executions[reference]
         ex.ended = True
         ex.material = ()          # invocation material does not outlive it
+        from mentis.execution import live_changed
+        live_changed()
         return ex
 
     def active_executions(self, *, conversation=None) -> list[Execution]:
@@ -8058,7 +8062,7 @@ class Conversations:
                 and (conversation is None or e.conversation == conversation)]
 
     def active_execution_rows(self) -> list[dict]:
-        """What `/private/live`'s `active_executions` field carries, in
+        """The live executions a front holding MARS is told (`live_dispatch`), in
         `active_executions`' order: only the six members `expectation_state`
         and the live counts read. `material` and the boundary stay here.
 

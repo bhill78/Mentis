@@ -1,6 +1,7 @@
-"""The real Python side of the R4.1 seam: a running `_State`, its two snapshot producers and its own
-`expectation_state`, on a BRAIN-SEED, answering one command per line so a test can move the record
-and the registries between reads. `tests/live_seam.rs` is the other side.
+"""The real Python side of the R4.1 seam: a running `_State`, its two live-row producers, what its
+dispatcher tells a front holding MARS (`live_dispatch`, M1) and its own `expectation_state`, on a
+BRAIN-SEED, answering one command per line so a test can move the record and the registries between
+reads. `tests/live_seam.rs` is the other side.
 
     live_seam_side.py serve <brain>      read commands from stdin, answer each on one `@@ ` line
     live_seam_side.py copy <brain> <n>   a Brain copy's states, every expectation up to n, sampled
@@ -38,7 +39,6 @@ class World:
         self.known = python_side._named(self.corpus, "conversation", "R1 known conversation")
         self.second = python_side._named(self.corpus, "conversation", "R1 second conversation")
         self.ids = {}
-        self.snapshots = web._LiveSnapshots()
 
     def asked(self, name, *, of=None, where=None, kind="result", **kw):
         where = where or self.known
@@ -213,11 +213,12 @@ class World:
             return self.build()
         if command == "states":
             return self.states()
-        if command == "envelope":
-            return json.loads(json.dumps({"text": web._live_answer(
-                self.snapshots, self.st.agents, self.cv).decode()}))
+        if command == "dispatch":
+            return {"text": self.st.agents.live_dispatch()}
         if command == "fields":
-            return json.loads(web._live_answer(self.snapshots, self.st.agents, self.cv))["fields"]
+            return json.loads(json.dumps({
+                "active_executions": self.cv.active_execution_rows(),
+                "run_observations": self.st.agents.run_observations()}))
         if command == "expect-running":
             made, _ = self.asked(args["name"])
             start = self.act("execution-started", under=made, execution=args["name"])
@@ -243,12 +244,6 @@ class World:
                 if execution.conversation in out:
                     out[execution.conversation] += 1
             return out
-        if command == "field-sizes":
-            return dict((name, len(text))
-                        for name, text in web._added_live_fields(self.st.agents, self.cv))
-        if command == "cap":
-            web._LIVE_FIELDS_MOST = args["most"]
-            return {}
         raise SystemExit(f"no {command!r}")
 
 
