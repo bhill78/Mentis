@@ -10,6 +10,11 @@ Conversation. It writes the material entry, `derived-from` or
 inside the same op-key transaction. Worker and hand-started-session grants are
 both served.
 
+`propose_material`, the compatibility alias, is also served for the same common body/grounds form
+when the Kind is not adoptable. It records the evidence exactly once and reports why no owner
+adoption request was opened. An adoptable Kind still forwards before writing until
+`request_adoption` and its posted owner question are native in the same transaction.
+
 Persona is record provenance, so this checkpoint adds `persona` to the grant
 mirror's identity. Older pushes remain readable because the Rust field defaults
 to null. Authority is unchanged: identity routes and attributes the write; it

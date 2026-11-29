@@ -403,6 +403,14 @@ fn steps(ids: &Value) -> Vec<Value> {
         step(&plain, op, args);
     }
 
+    // `propose_material`: the compatibility alias records non-adoptable evidence without opening
+    // an owner adoption request. Adoptable material remains one atomic family with adoption.
+    let op = "propose_material";
+    step(&organising, op, json!({"kind": "note", "body": {"text": "measured variance"},
+                                "because": "worth retaining", "op_key": "pm1"}));
+    step(&bare, op, json!({"kind": "note", "body": {"text": "session evidence"},
+                           "op_key": "pm2"}));
+
     // `record_request` by a hand-started session: a request of its own, with everything it may
     // say; under one it recorded (the owner's permission inherited, never widened), under another
     // session's, and refused under the owner's stop, another's work, or nothing.
@@ -1299,6 +1307,8 @@ fn what_rust_forwards_it_leaves_unwritten() {
     ] {
         cases.push((plain.clone(), args));
     }
+    cases.push((plain.clone(), json!({"kind": "lesson", "body": {"text": "x"},
+        "basis": [c1.clone()], "because": "adopt this", "op_key": "ipm1"})));
     for args in [
         json!({"dispute": "", "because": "x", "op_key": "ig5"}),
         json!({"dispute": s("workflow"), "because": "x", "op_key": "ig6"}),
@@ -1369,6 +1379,8 @@ fn what_rust_forwards_it_leaves_unwritten() {
         } else if args.get("target").is_some()
                 || args.get("op_key").and_then(Value::as_str).is_some_and(|key| key.starts_with("ig")) {
             "challenge"
+        } else if args.get("op_key").and_then(Value::as_str).is_some_and(|key| key.starts_with("ipm")) {
+            "propose_material"
         } else if args.get("body").is_some() && args.get("kind").is_some() {
             "record_material"
         } else if args.get("outcome").is_some() {

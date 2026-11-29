@@ -23,6 +23,8 @@ const PRODUCED: &str = "produced";
 const ESTABLISHES: &str = "establishes";
 const DISPUTES: &str = "disputes";
 const WITHDRAWS: &str = "withdraws";
+const NOT_ADOPTABLE: &str = "this Kind does not declare standing_apt true, so its material stays \
+     evidence and is not adoptable; to adopt what it says, record a lesson from it";
 
 const LINK_BY_ID: &str = "SELECT link_from, link_to, link_relation, attributed_to \
      FROM entry WHERE id = ?1";
@@ -460,4 +462,35 @@ pub(crate) fn record_material(
         status: 200,
         body: answer,
     })
+}
+
+/// The compatibility alias's complete non-adoptable form. Adoptable material would have to open
+/// its owner request in this same transaction, so it forwards before recording until adoption is
+/// native too.
+pub(crate) fn propose_material(
+    rec: &mut Rec<'_, '_>,
+    grant: &Grant,
+    args: &Py,
+    world: &mut World<'_>,
+) -> R<Answer> {
+    let Some(kind) = args.get("kind").and_then(Py::as_str) else {
+        return fwd("a material Kind Python words");
+    };
+    let Some((_, declared)) = definition(rec, kind)? else {
+        return fwd("a material Kind the record doesn't define");
+    };
+    let adoptable = matches!(
+        declared.get("knowing").and_then(Py::as_str),
+        Some("that" | "how")
+    ) && declared.get("standing_apt") == Some(&Py::Bool(true));
+    if adoptable {
+        return fwd("adoptable `propose_material` until request_adoption moves");
+    }
+    let mut answer = record_material(rec, grant, args, world)?;
+    answer.body.set("request", Py::None);
+    answer.body.set(
+        "request_why_not",
+        Py::str(format!("recorded as evidence; {NOT_ADOPTABLE}")),
+    );
+    Ok(answer)
 }

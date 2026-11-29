@@ -31,7 +31,7 @@ use crate::artifacts::{
 use crate::leases::{Answer, Forward, plain_refusal, structured};
 
 /// The ops this module answers.
-pub const MOVED: [&str; 12] = [
+pub const MOVED: [&str; 13] = [
     "record_discovered_work",
     "respond",
     "request_decision",
@@ -44,12 +44,13 @@ pub const MOVED: [&str; 12] = [
     "request_input",
     "record_outcome",
     "propose_suitability",
+    "propose_material",
 ];
 
 /// The ops this module answers for a hand-started session (`manual-session`) too, with the
 /// session's annotations on every act (`_session_annotations`).
 /// (`request_input` is not among them: `permitted` gives a session no wait of its own.)
-pub const SESSION_SERVED: [&str; 8] = [
+pub const SESSION_SERVED: [&str; 9] = [
     "contribute",
     "record_material",
     "challenge",
@@ -58,6 +59,7 @@ pub const SESSION_SERVED: [&str; 8] = [
     "take_up",
     "record_outcome",
     "propose_suitability",
+    "propose_material",
 ];
 
 /// The ops whose admission the owner's later word can change (`ORGANISES`): the door doesn't
@@ -74,9 +76,11 @@ pub fn family(op: &str) -> Option<&'static str> {
         "respond" => Some("respond"),
         "request_decision" => Some("decisions"),
         "contribute" => Some("contribute"),
-        "record_material" | "challenge" | "withdraw_challenge" | "propose_suitability" => {
-            Some("ladder_writes")
-        }
+        "record_material"
+        | "challenge"
+        | "withdraw_challenge"
+        | "propose_suitability"
+        | "propose_material" => Some("ladder_writes"),
         "record_request" => Some("record_request"),
         "take_up" => Some("take_up"),
         "request_input" => Some("request_input"),
@@ -1059,6 +1063,7 @@ fn run(rec: &mut Rec<'_, '_>, op: &str, grant: &Grant, args: &Py, world: &mut Wo
         "propose_suitability" => {
             crate::suitability_writes::propose_suitability(rec, grant, args, world)
         }
+        "propose_material" => crate::ladder_writes::propose_material(rec, grant, args, world),
         _ => fwd("not a Turn op this answers"),
     }
 }

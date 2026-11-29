@@ -197,6 +197,10 @@ now carries additive `persona` identity provenance (older pushes default it to n
 `tests/turns.rs`: 173 steps, response and every SQLite row equal; all forwarded cases leave the
 record unchanged. See `M5-record-material.md`.
 
+The compatibility alias `propose_material` also owns this common form when the Kind is not
+adoptable: it records the same evidence and returns Python's explicit `request: null` reason.
+Adoptable material forwards before writing until the owner request moves atomically with it.
+
 **`challenge`, common form built** behind the same `MENTIS_RUST_WRITES=ladder_writes` family:
 worker and session grants may challenge one held target with a nonblank reason and plain held
 evidence. The established objection note, its `disputes` link (which owns the evidence),
@@ -378,7 +382,7 @@ not in what a resend gets (`opkeys.writing` records the answer before either, as
   configuration had one).
 
 **Remaining, in order:** the rest of M5's ladder/governance write doors (the richer
-`record_material` forms, adoption and remaining proposals), then the claim path of `respond` and `record_outcome`'s claims
+`record_material` forms, adoption and adoptable proposal aliases), then the claim path of `respond` and `record_outcome`'s claims
 short of met (completion's
 `continuation`/`reconcile` and `knowledge.considered`), and the learning hook's evaluations and
 `dispatches` (M4).
