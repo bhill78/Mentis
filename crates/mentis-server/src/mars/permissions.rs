@@ -836,20 +836,29 @@ impl LivePolicy {
         if option(request, "allow_once").is_none() {
             return self.recorded(request, operation, "refused", "unanswered", None);
         }
+        let research = operation.category == "research";
+        let mut options = vec![OwnerOption {
+            label: "Allow once".into(),
+            consequence: "Only this operation; the next one like it is asked again.".into(),
+        }];
+        let mut offers = vec!["once".into()];
+        if research {
+            options.push(OwnerOption {
+                label: "Allow web research for this task".into(),
+                consequence: "Public web searches and pages proceed for the rest of this task; shell network commands, uploads and logins are still asked.".into(),
+            });
+            offers.push("research".into());
+        }
+        options.push(OwnerOption {
+            label: "Deny".into(),
+            consequence: "Refuse this operation; the agent is told it was refused.".into(),
+        });
+        offers.push("deny".into());
         let question = OwnerQuestion {
             alias: "the agent".into(),
             question: format!("The agent asks to {}?", lower_first(&operation.summary)),
-            options: vec![
-                OwnerOption {
-                    label: "Allow once".into(),
-                    consequence: "Only this operation; the next one like it is asked again.".into(),
-                },
-                OwnerOption {
-                    label: "Deny".into(),
-                    consequence: "Refuse this operation; the agent is told it was refused.".into(),
-                },
-            ],
-            offers: vec!["once".into(), "deny".into()],
+            options,
+            offers,
         };
         let now = epoch();
         let opened = match open_owner_question(
@@ -879,8 +888,90 @@ impl LivePolicy {
             {
                 self.recorded(request, operation, "allowed", "owner", Some(&opened.form))
             }
+            Ok(OwnerQuestionState::Answered { label })
+                if research && label.eq_ignore_ascii_case("Allow web research for this task") =>
+            {
+                match self.persist_research(&opened.form) {
+                    Ok(()) => {
+                        self.recorded(request, operation, "allowed", "owner", Some(&opened.form))
+                    }
+                    Err(error) => self.recorded(
+                        request,
+                        operation,
+                        "refused",
+                        &format!("owner-choice-uncommitted: {error}"),
+                        Some(&opened.form),
+                    ),
+                }
+            }
             _ => self.recorded(request, operation, "refused", "owner", Some(&opened.form)),
         }
+    }
+
+    fn persist_research(&self, form: &str) -> Result<(), String> {
+        let run = self.run.clone();
+        let form = form.to_owned();
+        self.writer
+            .run(move |tx| {
+                let mut owner = None;
+                tx.query(
+                    "SELECT id FROM entry WHERE def_name = 'participant' AND +family = 'entry' \
+                     AND link_relation IS NULL AND json_extract(body, '$.about') = 'the owner' \
+                     ORDER BY +seq LIMIT 1",
+                    &[],
+                    &mut |row| {
+                        owner = row.value(0)?.text().map(str::to_owned);
+                        Ok(Flow::Stop)
+                    },
+                )?;
+                let owner = owner.ok_or_else(|| WriteError::Refused {
+                    detail: "the Brain names no owner for a durable research choice".into(),
+                })?;
+                let mut request = None;
+                tx.query(
+                    "SELECT caused_by FROM operational WHERE id = ?1 AND act = 'execution-started' \
+                     AND at = ?2 AND actor = ?3 AND conversation = ?4 AND turn = ?5 \
+                     AND execution = ?6 AND runtime = ?7 LIMIT 1",
+                    &[
+                        Param::Text(&run.run),
+                        Param::Real(run.at),
+                        Param::Text(&run.actor),
+                        Param::Text(&run.conversation),
+                        Param::Text(&run.turn),
+                        Param::Text(&run.execution),
+                        Param::Text(&run.runtime),
+                    ],
+                    &mut |row| {
+                        request = row.value(0)?.text().map(str::to_owned);
+                        Ok(Flow::Stop)
+                    },
+                )?;
+                let request = request.ok_or_else(|| WriteError::Refused {
+                    detail: "the research choice does not name the exact committed run".into(),
+                })?;
+                tx.append_act(&ActRecord {
+                    id: permission_id()?,
+                    at: epoch(),
+                    actor: owner,
+                    act: "consent-set".into(),
+                    conversation: Some(run.conversation),
+                    turn: Some(run.turn),
+                    execution: Some(run.execution),
+                    runtime: Some(run.runtime),
+                    caused_by: Some(request),
+                    because: Some(format!(
+                        "allowed web research for this task, answering {form}"
+                    )),
+                    detail: Some(pyjson::dict([
+                        ("scope", Py::str("task")),
+                        ("run", Py::str(run.run)),
+                        ("research", Py::Bool(true)),
+                    ])),
+                    ..ActRecord::default()
+                })?;
+                Ok(())
+            })
+            .map_err(|error| format!("web research consent was not committed: {error}"))
     }
 
     fn recorded(
@@ -1216,8 +1307,14 @@ fn classify(
                 .iter()
                 .any(|root| path_within(path, root) && guarded_path(path, root))
         });
+    let title = tool
+        .and_then(|tool| tool.get("title"))
+        .and_then(Value::as_str)
+        .filter(|title| !title.trim().is_empty());
+    let research = kind == "fetch" && public_research(name, raw, title);
     let category = match kind {
         _ if name.starts_with("mcp__mentis__") => "mentis",
+        _ if research => "research",
         "read" | "search" | "think" => "read",
         "edit" | "delete" | "move" => "edit",
         "fetch" => "network",
@@ -1238,18 +1335,28 @@ fn classify(
         outside
             .push("it changes a guarded file that can run code or change permissions later".into());
     }
-    if category == "other" {
+    if category == "research" && !consent.research {
+        outside.push("web research is not part of this request".into());
+    } else if category == "other" {
         outside.push("Mentis does not recognise this operation safely".into());
     }
-    let title = tool
-        .and_then(|tool| tool.get("title"))
-        .and_then(Value::as_str)
-        .filter(|title| !title.trim().is_empty());
     let summary = if name.starts_with("mcp__mentis__") {
         format!(
             "Use its Mentis tool {}",
             name.trim_start_matches("mcp__mentis__")
         )
+    } else if category == "research" {
+        if name.to_ascii_lowercase().contains("search") {
+            format!(
+                "Search the web for {}",
+                research_words(raw).unwrap_or("the requested sources")
+            )
+        } else {
+            format!(
+                "Read the public page {}",
+                research_words(raw).unwrap_or("the requested URL")
+            )
+        }
     } else if let Some(title) = title {
         title.split_whitespace().collect::<Vec<_>>().join(" ")
     } else if paths.is_empty() {
@@ -1290,6 +1397,12 @@ fn live_verdict(request: &Value, operation: &OperationEvidence, consent: &Consen
     {
         return Verdict::Allow;
     }
+    if option(request, "allow_once").is_some()
+        && operation.category == "research"
+        && consent.research
+    {
+        return Verdict::Allow;
+    }
     if option(request, "allow_once").is_some() && consent.mode == ALL {
         return Verdict::Allow;
     }
@@ -1321,6 +1434,8 @@ fn authority(operation: &OperationEvidence, consent: &Consent) -> &'static str {
         || operation.kind == "edit" && operation.within
     {
         "grant"
+    } else if operation.category == "research" && consent.research {
+        "research"
     } else if consent.mode == ALL {
         "all"
     } else if consent.tools.iter().any(|tool| tool == &operation.tool) {
@@ -1328,6 +1443,64 @@ fn authority(operation: &OperationEvidence, consent: &Consent) -> &'static str {
     } else {
         "task"
     }
+}
+
+fn research_words(raw: Option<&Value>) -> Option<&str> {
+    raw.and_then(|raw| {
+        ["query", "url"]
+            .into_iter()
+            .find_map(|name| raw.get(name).and_then(Value::as_str))
+    })
+}
+
+fn public_research(name: &str, raw: Option<&Value>, title: Option<&str>) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("websearch") || lower.contains("web_search") {
+        return raw
+            .and_then(|raw| raw.get("query"))
+            .and_then(Value::as_str)
+            .is_some_and(|query| !query.trim().is_empty());
+    }
+    if !(lower.contains("webfetch") || lower.contains("web_fetch")) {
+        return false;
+    }
+    let Some(url) = raw
+        .and_then(|raw| raw.get("url"))
+        .and_then(Value::as_str)
+        .or(title)
+    else {
+        return false;
+    };
+    let Some(rest) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let host = rest
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default()
+        .rsplit('@')
+        .next()
+        .unwrap_or_default()
+        .split(':')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    !host.is_empty()
+        && host.contains('.')
+        && host != "localhost"
+        && !host.ends_with(".local")
+        && !host.starts_with("127.")
+        && !host.starts_with("10.")
+        && !host.starts_with("192.168.")
+        && !(host.starts_with("172.")
+            && host
+                .split('.')
+                .nth(1)
+                .and_then(|part| part.parse::<u8>().ok())
+                .is_some_and(|part| (16..=31).contains(&part)))
 }
 
 fn absolute(path: &str, cwd: Option<&str>) -> PathBuf {

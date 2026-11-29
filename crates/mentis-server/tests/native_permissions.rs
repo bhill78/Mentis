@@ -89,6 +89,21 @@ fn permission_request(kind: &str, path: &str) -> Value {
     })
 }
 
+fn research_request() -> Value {
+    json!({
+        "tool_call": {
+            "kind": "fetch",
+            "title": "Search current release notes",
+            "raw_input": {"query": "current release notes"},
+            "_meta": {"mars/tool": {"name": "WebSearch"}}
+        },
+        "options": [
+            {"optionId": "allow-research", "kind": "allow_once"},
+            {"optionId": "reject-research", "kind": "reject_once"}
+        ]
+    })
+}
+
 fn establish_owner(root: &Path) -> String {
     let made = Command::new(
         std::env::var_os("MENTIS_PARITY_PYTHON")
@@ -739,6 +754,118 @@ fn production_callback_waits_for_the_existing_needs_you_answer_and_audits_it() {
         "the runtime answer followed the durable owner audit"
     );
 
+    drop(writer);
+    drop(task);
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(workspace);
+}
+
+#[test]
+fn owner_web_research_choice_is_durable_and_answers_the_next_request() {
+    let root = brain();
+    let workspace = root.with_file_name("native-permission-research-workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let owner = establish_owner(&root);
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let run = run();
+    committed_run(&writer, &run, &owner, &workspace, None);
+    let policy = LivePolicy::new(
+        writer.clone(),
+        &root,
+        run.clone(),
+        Some(&workspace),
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    let first = research_request();
+    let asking = thread::spawn(move || {
+        let mut policy = policy;
+        (policy.handle(&first), policy)
+    });
+    let (question, form) = (0..100)
+        .find_map(|_| {
+            let found = writer
+                .run(|tx| {
+                    let mut found = None;
+                    tx.query(
+                        "SELECT e.id, f.id FROM operational e JOIN operational f ON f.id = json_extract(e.detail, '$.form') WHERE e.act = 'expectation-recorded' AND json_extract(f.detail, '$.permission') = 1 ORDER BY e.seq DESC LIMIT 1",
+                        &[],
+                        &mut |row| {
+                            found = Some((
+                                row.value(0)?.text().unwrap().to_owned(),
+                                row.value(1)?.text().unwrap().to_owned(),
+                            ));
+                            Ok(Flow::Stop)
+                        },
+                    )?;
+                    Ok(found)
+                })
+                .unwrap();
+            if found.is_none() {
+                thread::sleep(Duration::from_millis(20));
+            }
+            found
+        })
+        .expect("web research opened its owner question");
+    writer
+        .append_act(ActRecord {
+            id: "opr-research-owner-answer".into(),
+            at: run.at + 2.0,
+            actor: owner,
+            act: "decision-answered".into(),
+            conversation: Some(run.conversation.clone()),
+            turn: Some("ent-owner-research-turn".into()),
+            caused_by: Some(question),
+            detail: Some(mentis_record::pyjson::dict([(
+                "label",
+                Py::str("Allow web research for this task"),
+            )])),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    let (answer, mut policy) = asking.join().unwrap();
+    assert_eq!(answer.result["outcome"]["optionId"], "allow-research");
+    let second = policy.handle(&research_request());
+    assert_eq!(second.result["outcome"]["optionId"], "allow-research");
+
+    let evidence = writer
+        .run(move |tx| {
+            let mut consent = false;
+            let mut answers = Vec::new();
+            tx.query(
+                "SELECT act, detail FROM operational WHERE (act = 'consent-set' AND json_extract(detail, '$.research') = 1) OR act = 'operation-answered' ORDER BY seq",
+                &[],
+                &mut |row| {
+                    let act = row.value(0)?.text().unwrap();
+                    let detail = row
+                        .value(1)?
+                        .text()
+                        .and_then(mentis_record::pyjson::loads)
+                        .unwrap();
+                    if act == "consent-set" {
+                        consent = true;
+                    } else {
+                        answers.push(detail);
+                    }
+                    Ok(Flow::Continue)
+                },
+            )?;
+            Ok((consent, answers))
+        })
+        .unwrap();
+    assert!(evidence.0, "the wider owner choice became durable consent");
+    assert_eq!(evidence.1.len(), 2);
+    assert_eq!(
+        evidence.1[0].get("form").and_then(Py::as_str),
+        Some(form.as_str())
+    );
+    assert_eq!(evidence.1[0].get("by").and_then(Py::as_str), Some("owner"));
+    assert_eq!(
+        evidence.1[1].get("by").and_then(Py::as_str),
+        Some("research")
+    );
+
+    drop(policy);
     drop(writer);
     drop(task);
     let _ = std::fs::remove_dir_all(root);
