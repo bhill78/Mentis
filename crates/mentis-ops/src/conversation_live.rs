@@ -1,8 +1,9 @@
 //! The record-only pieces of the legacy full Conversation form. Each has its own read so a client
 //! pays only for the piece it asks for; none folds the Conversation's Turns or unrelated history.
 
-use mentis_record::{Flow, Param, ReadScope};
+use mentis_record::{Flow, Id, Param, ReadScope};
 
+use crate::overlay::Overlay;
 use crate::pyjson::{Py, dict, float_repr, loads};
 use crate::stored::python_says;
 use crate::views::ViewRow;
@@ -18,6 +19,106 @@ const MATERIAL: &str = "SELECT id,def_name,body FROM entry \
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ConversationInstructions;
+
+#[derive(Clone, Debug)]
+pub struct ConversationLinkedArgs {
+    pub conversation: String,
+    pub overlay: Overlay,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ConversationLinked;
+
+impl ReadOp for ConversationLinked {
+    type Args = ConversationLinkedArgs;
+    type Row = ViewRow;
+    const NAME: &'static str = "conversation-linked";
+    // Conversation; links and their standing; homes and their names; linker aliases; then at
+    // most 64 ordinary Turn views. The Turn view is deliberately the existing exact-byte reader:
+    // if any linked Turn is richer than it owns, the whole field stays Python's.
+    const BUDGET: Budget = Budget {
+        statements: 1 + 3 + 1 + mentis_rules::STATEMENTS + 1 + 64 * 120,
+    };
+
+    fn read(
+        &self,
+        scope: &mut dyn ReadScope,
+        request: &ReadRequest<Self::Args>,
+    ) -> Result<ReadAnswer<Self::Row>, OpError> {
+        let conversation = request.args.conversation.as_str();
+        require_conversation(scope, conversation)?;
+        let links = reads::links_to(scope, reads::LINKED_INTO, &[conversation])?;
+        let links = reads::in_force(scope, links)?;
+        if links.len() > 64 {
+            return Err(python_says("a Conversation with more than 64 linked Turns"));
+        }
+        let linked_total = links.len();
+        let ids: Vec<&str> = links.iter().map(|link| link.from.as_str()).collect();
+        let homes = reads::homes_of(scope, &ids)?;
+        drop(ids);
+        if homes.len() != links.len() {
+            return Err(python_says(
+                "a linked entry that is not a Turn in a Conversation",
+            ));
+        }
+        let home_ids: Vec<&str> = links
+            .iter()
+            .filter_map(|link| homes.get(&link.from).map(String::as_str))
+            .collect();
+        let home_names = reads::names_of(scope, &home_ids)?;
+        let linker_ids: Vec<Id> = links
+            .iter()
+            .filter_map(|link| link.attributed_to.clone().map(Id))
+            .collect();
+        let linker_names = crate::lists::aliases_of(scope, &linker_ids)?;
+        let mut shown = Vec::with_capacity(links.len());
+        for link in links {
+            let home = homes
+                .get(&link.from)
+                .ok_or_else(|| python_says("a linked Turn with no home"))?;
+            let mut view = crate::views::turn_view(
+                scope,
+                &link.from,
+                &request.args.overlay,
+                Some(conversation),
+            )?;
+            if let Py::Dict(items) = &mut view {
+                items.retain(|(key, _)| {
+                    !matches!(key.as_str(), "versions" | "filings" | "inspector")
+                });
+            }
+            let by = link.attributed_to.as_deref();
+            view.set(
+                "linked",
+                dict([
+                    ("link", Py::str(&link.id)),
+                    ("home", Py::str(home)),
+                    (
+                        "home_name",
+                        Py::str(home_names.get(home).map_or(home.as_str(), String::as_str)),
+                    ),
+                    ("by", Py::opt_str(by)),
+                    (
+                        "by_alias",
+                        Py::opt_str(by.map(|id| linker_names.get(id).map_or(id, String::as_str))),
+                    ),
+                    ("at", link.recorded_at),
+                ]),
+            );
+            shown.push(view);
+        }
+        Ok(ReadAnswer {
+            rows: vec![ViewRow(dict([
+                ("conversation", Py::str(conversation)),
+                ("linked", Py::List(shown)),
+                ("linked_total", Py::int(linked_total)),
+            ]))],
+            as_of: scope.position(),
+            more: None,
+            not_searched: vec![],
+        })
+    }
+}
 
 impl ReadOp for ConversationInstructions {
     type Args = String;

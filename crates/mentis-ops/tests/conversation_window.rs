@@ -16,8 +16,11 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use mentis_ops::annotations::ConversationOrigin;
-use mentis_ops::conversation_live::ConversationInstructions;
+use mentis_ops::conversation_live::{
+    ConversationInstructions, ConversationLinked, ConversationLinkedArgs,
+};
 use mentis_ops::conversation_window::{ConversationWindow, ConversationWindowArgs, Mode};
+use mentis_ops::overlay::Overlay;
 use mentis_ops::pyjson::Py;
 use mentis_ops::views::{ConversationFields, ConversationFieldsArgs};
 use mentis_ops::window::{Window, classify};
@@ -125,6 +128,26 @@ fn instructions(brain: &dyn RecordReader, conversation: &str) -> (Value, u32) {
         .unwrap();
     let statements = scope.statements() - before;
     assert!(statements <= ConversationInstructions::BUDGET.statements);
+    (
+        serde_json::from_str(&got.rows[0].0.dumps()).unwrap(),
+        statements,
+    )
+}
+
+fn linked(brain: &dyn RecordReader, conversation: &str) -> (Value, u32) {
+    let mut scope = brain.read_scope(ReadClass::Foreground).unwrap();
+    let before = scope.statements();
+    let got = ConversationLinked
+        .read(
+            scope.as_mut(),
+            &request(ConversationLinkedArgs {
+                conversation: conversation.to_owned(),
+                overlay: Overlay::default(),
+            }),
+        )
+        .unwrap();
+    let statements = scope.statements() - before;
+    assert!(statements <= ConversationLinked::BUDGET.statements);
     (
         serde_json::from_str(&got.rows[0].0.dumps()).unwrap(),
         statements,
@@ -377,8 +400,14 @@ fn the_window_is_pythons_view_of_each_turn_and_its_cost_follows_the_window() {
     let (origin_b, cost_b) = origin(&brain, child_b);
     assert_eq!(origin_a["origin"], py["origin"][child_a]);
     assert_eq!(origin_b["origin"], py["origin"][child_b]);
-    assert_eq!(cost_a, cost_b, "origin cost follows lineage, not parent history");
-    assert!(plain_cost < cost_a, "a Conversation with no origin stops at its link lookup");
+    assert_eq!(
+        cost_a, cost_b,
+        "origin cost follows lineage, not parent history"
+    );
+    assert!(
+        plain_cost < cost_a,
+        "a Conversation with no origin stops at its link lookup"
+    );
     assert_eq!(
         normalised(&origin_a["origin"], 0, &mut HashMap::new(), ""),
         normalised(&origin_b["origin"], 0, &mut HashMap::new(), ""),
@@ -392,18 +421,21 @@ fn the_window_is_pythons_view_of_each_turn_and_its_cost_follows_the_window() {
     assert_eq!(instructions_b["instructions"], py["instructions"][&b]);
     assert_eq!(instructions_cost_a, instructions_cost_b);
     assert_eq!(
-        normalised(
-            &instructions_a["instructions"],
-            0,
-            &mut HashMap::new(),
-            "",
-        ),
-        normalised(
-            &instructions_b["instructions"],
-            0,
-            &mut HashMap::new(),
-            "",
-        ),
+        normalised(&instructions_a["instructions"], 0, &mut HashMap::new(), "",),
+        normalised(&instructions_b["instructions"], 0, &mut HashMap::new(), "",),
+    );
+
+    // Linked Turns are read as they stand in their own home, with the linker's identity and the
+    // target Conversation added. Ten times the target's unrelated Turn history changes neither
+    // the answer nor its statement cost.
+    let (linked_a, linked_cost_a) = linked(&brain, &a);
+    let (linked_b, linked_cost_b) = linked(&brain, &b);
+    assert_eq!(linked_a, py["linked"][&a]);
+    assert_eq!(linked_b, py["linked"][&b]);
+    assert_eq!(linked_cost_a, linked_cost_b);
+    assert_eq!(
+        normalised(&linked_a, 0, &mut HashMap::new(), ""),
+        normalised(&linked_b, 0, &mut HashMap::new(), ""),
     );
 
     // The newest window: Python's `batch=N` starts where it does, and it holds folded agent work.

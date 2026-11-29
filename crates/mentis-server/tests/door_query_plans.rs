@@ -350,6 +350,36 @@ fn instructions_on(reader: &dyn RecordReader, conversation: &str) {
     );
 }
 
+/// M5's linked-Turn piece: current memberships, homes and Turn rendering only.
+fn linked_on(reader: &dyn RecordReader, conversation: &str) {
+    use mentis_ops::ReadOp;
+    use mentis_ops::conversation_live::{ConversationLinked, ConversationLinkedArgs};
+    let mut scope = reader.read_scope(ReadClass::Foreground).unwrap();
+    let before = scope.statements();
+    let got = ConversationLinked.read(
+        scope.as_mut(),
+        &mentis_ops::ReadRequest {
+            args: ConversationLinkedArgs {
+                conversation: conversation.to_owned(),
+                overlay: mentis_ops::overlay::Overlay::default(),
+            },
+            cursor: None,
+            limit: None,
+            deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        },
+    );
+    let statements = scope.statements() - before;
+    match got {
+        Ok(read) => println!(
+            "linked on {conversation}: {statements} statements, {} bytes",
+            read.rows[0].0.dumps().len()
+        ),
+        Err(error) => {
+            println!("linked on {conversation}: forwarded ({error}), {statements} statements")
+        }
+    }
+}
+
 fn scans_chained(line: &str) -> bool {
     let Some(rest) = line.strip_prefix("SCAN ") else {
         return false;
@@ -468,6 +498,15 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
         &reader,
         if placed.is_empty() { &largest } else { &placed },
     );
+    let linked = pick(
+        "SELECT l.link_to FROM entry l JOIN entry c ON c.id=l.link_to \
+         WHERE l.link_relation='linked-into' AND c.family='entry' \
+           AND c.def_name='conversation' AND c.link_relation IS NULL \
+           AND NOT EXISTS (SELECT 1 FROM entry s WHERE s.link_to=l.id \
+                           AND s.link_relation='supersedes') \
+         ORDER BY l.seq DESC LIMIT 1",
+    );
+    linked_on(&reader, if linked.is_empty() { &largest } else { &linked });
 
     let mut statements = BTreeMap::<String, u32>::new();
     for file in std::fs::read_dir(&trace).unwrap() {
