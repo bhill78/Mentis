@@ -43,9 +43,9 @@ impl NativeReply {
         let written_by = self.written_by;
         self.writer
             .run(move |tx| {
-                exact_start(tx, &start)?;
+                let began = exact_start(tx, &start)?;
                 fresh_ids(tx, &ids)?;
-                if already_answered(tx, &start)? {
+                if already_answered(tx, &start, began)? {
                     return Err(refused(
                         "this native execution already answered the request it carries",
                     ));
@@ -173,11 +173,11 @@ fn validate(reply: &NativeReply) -> Result<(), String> {
     Ok(())
 }
 
-fn exact_start(tx: &mut Txn<'_>, start: &ActRecord) -> Result<(), WriteError> {
-    const SQL: &str = "SELECT 1 FROM operational WHERE id = ?1 AND act = 'execution-started' \
+fn exact_start(tx: &mut Txn<'_>, start: &ActRecord) -> Result<i64, WriteError> {
+    const SQL: &str = "SELECT seq FROM operational WHERE id = ?1 AND act = 'execution-started' \
         AND actor = ?2 AND conversation = ?3 AND turn = ?4 AND execution = ?5 AND runtime = ?6 \
         AND caused_by = ?7 LIMIT 1";
-    let mut found = false;
+    let mut found = None;
     tx.query(
         SQL,
         &[
@@ -189,27 +189,28 @@ fn exact_start(tx: &mut Txn<'_>, start: &ActRecord) -> Result<(), WriteError> {
             Param::Text(start.runtime.as_deref().expect("validated")),
             Param::Text(start.caused_by.as_deref().expect("validated")),
         ],
-        &mut |_| {
-            found = true;
+        &mut |row| {
+            found = row.value(0)?.integer();
             Ok(Flow::Stop)
         },
     )?;
-    if found {
-        Ok(())
-    } else {
-        Err(refused("the exact native start is not in the record"))
-    }
+    found.ok_or_else(|| refused("the exact native start is not in the record"))
 }
 
-fn already_answered(tx: &mut Txn<'_>, start: &ActRecord) -> Result<bool, WriteError> {
+fn already_answered(tx: &mut Txn<'_>, start: &ActRecord, began: i64) -> Result<bool, WriteError> {
     const SQL: &str = "SELECT 1 FROM operational WHERE act = 'turn-said' AND execution = ?1 \
-        AND caused_by = ?2 LIMIT 1";
+        AND caused_by = ?2 AND seq > ?3 AND json_extract(detail, '$.answers_request') = ?2 \
+        AND json_extract(detail, '$.run') = ?4 AND json_extract(detail, '$.answers_turn') = ?5 \
+        LIMIT 1";
     let mut found = false;
     tx.query(
         SQL,
         &[
             Param::Text(start.execution.as_deref().expect("validated")),
             Param::Text(start.caused_by.as_deref().expect("validated")),
+            Param::Integer(began),
+            Param::Text(&start.id),
+            Param::Text(start.turn.as_deref().expect("validated")),
         ],
         &mut |_| {
             found = true;

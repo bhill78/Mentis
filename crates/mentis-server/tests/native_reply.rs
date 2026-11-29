@@ -261,6 +261,50 @@ fn fallback_reply_commits_once_as_one_plain_answer() {
     assert!(duplicate.contains("already answered"), "{duplicate}");
     assert_eq!(counts(&writer), after, "a refused duplicate wrote nothing");
 
+    let mut resumed_start = start.clone();
+    resumed_start.id = "opr-native-resumed-start".into();
+    resumed_start.at = 1_796_000_501.5;
+    let recorded_resumed_start = resumed_start.clone();
+    writer
+        .run(move |tx| {
+            tx.append_act(&recorded_resumed_start)?;
+            Ok(())
+        })
+        .unwrap();
+    let before_resumed_reply = counts(&writer);
+    let resumed = NativeReply {
+        writer: writer.clone(),
+        start: resumed_start.clone(),
+        ids: ids("resumed"),
+        at: 1_796_000_501.75,
+        text: "This later run owns a new answer.".into(),
+        written_by: "codex/session-native".into(),
+    }
+    .commit()
+    .unwrap();
+    assert_eq!(resumed.turn, "ent-native-turn-resumed");
+    assert_eq!(
+        counts(&writer),
+        (before_resumed_reply.0 + 3, before_resumed_reply.1 + 1),
+        "an earlier run on the reused execution does not silence this run"
+    );
+    let after_resumed = counts(&writer);
+    let resumed_duplicate = NativeReply {
+        writer: writer.clone(),
+        start: resumed_start,
+        ids: ids("resumed-duplicate"),
+        at: 1_796_000_501.8,
+        text: "This exact run must not answer twice.".into(),
+        written_by: "codex/session-native".into(),
+    }
+    .commit()
+    .unwrap_err();
+    assert!(
+        resumed_duplicate.contains("already answered"),
+        "{resumed_duplicate}"
+    );
+    assert_eq!(counts(&writer), after_resumed);
+
     let mut wrong_start = start;
     wrong_start.caused_by = Some("exp-not-the-recorded-request".into());
     let wrong = NativeReply {
@@ -274,7 +318,11 @@ fn fallback_reply_commits_once_as_one_plain_answer() {
     .commit()
     .unwrap_err();
     assert!(wrong.contains("exact native start"), "{wrong}");
-    assert_eq!(counts(&writer), after, "a mismatched start wrote nothing");
+    assert_eq!(
+        counts(&writer),
+        after_resumed,
+        "a mismatched start wrote nothing"
+    );
 
     drop(writer);
     task.join();
