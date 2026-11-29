@@ -217,8 +217,6 @@ def test_bindings_resolve_only_to_the_owner(cred):
     cred.bind(PASSPHRASE, "oidc:corp", "abc-123", label="me@corp")
     tok, _ = cred.session_for(subj, kind="cookie")
     assert cred.check(tok)["provider"] == "oidc:corp"
-    assert cred.session_for(ExternalSubject("oidc:other", "abc-123"), kind="cookie") \
-        if False else True
     with pytest.raises(owner_auth.Unbound):
         cred.session_for(ExternalSubject("oidc:other", "abc-123"), kind="cookie")
     cred.set_passphrase("a changed passphrase")
@@ -420,7 +418,7 @@ def test_trusted_local_changes_nothing(brain):
             assert call(port, "POST", path, body)["status"] == 409, path
         assert brain["cred"].trusted_local()
         page = call(port, "GET", "/owner/login")["raw"].decode()
-        assert "no login is needed" in page and "provider" not in page.split("<form")[1][:0]
+        assert "no login is needed" in page
     finally:
         httpd.shutdown()
         httpd.server_close()
@@ -463,9 +461,7 @@ def test_pairing_a_node_from_the_settings(server, monkeypatch):
     assert got["status"] == 409 and got["json"]["kind"] == "NodeLinksOff"
     monkeypatch.setenv(nodes.LINKS_ENV, "1")
     monkeypatch.setenv(owner_auth.PUBLIC_ORIGIN_ENV, "http://mentis.tail1234.ts.net:8773")
-    got = call(port, "POST", "/api/owner/nodes/pair", {"label": "devbox"}, a,
-               ) if False else call(port, "POST", "/api/owner/nodes/pair", {"label": "devbox"},
-                                    {**a, "Host": "mentis.tail1234.ts.net:8773"})
+    got = call(port, "POST", "/api/owner/nodes/pair", {"label": "devbox"}, a)
     assert got["status"] == 200, got
     j = got["json"]
     _, origin, secret = j["code"].split(".")
@@ -572,7 +568,7 @@ def _callback(port, code, state, browser):
 
 def test_oidc_is_off_until_configured_and_its_secret_never_shown(server, issuer):
     port = server["port"]
-    assert "provider" not in call(port, "GET", "/owner/login")["raw"].decode().split("</style>")[1]
+    assert "Sign in with" not in call(port, "GET", "/owner/login")["raw"].decode()
     assert call(port, "GET", "/owner/oidc/start?provider=corp")["status"] == 404
     a = login(port)
     got = call(port, "POST", "/api/owner/providers/save",
