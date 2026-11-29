@@ -124,6 +124,9 @@ struct Shared {
     /// Whether the thread's last PASSIVE got no further: a reader holds the log, so nothing more
     /// can be copied back until it lets go, by the thread or the writer.
     pinned: std::sync::atomic::AtomicBool,
+    /// The writer wants to finish the log so it restarts: the thread leaves it a gap after its
+    /// current copy instead of starting the next one at once.
+    want_finish: std::sync::atomic::AtomicBool,
     /// Held by whichever connection is checkpointing, so the writer's finishing PASSIVE waits for
     /// the thread's current one instead of being refused by it.
     running: Mutex<()>,
@@ -329,6 +332,9 @@ impl Worker {
             self.note(log);
             dirty = true;
             if log - self.backfilled >= self.bounds.busy_frames {
+                if self.shared.want_finish.swap(false, Ordering::Relaxed) {
+                    continue; // the writer finishes this one, in the gap
+                }
                 self.passive();
             }
         }
@@ -450,6 +456,16 @@ impl Checkpointer {
                 (backlog - bounds.backpressure_frames) as f64 / (bounds.backpressure_frames) as f64;
             std::thread::sleep(THROTTLE.mul_f64(over.clamp(0.1, 1.0)));
             return;
+        } else if log >= bounds.backpressure_frames / 2 && backlog <= bounds.busy_frames * 2 {
+            // THE LOG'S FILE IS AT ITS SIZE: restart it. The thread leaves a gap after its
+            // current copy, and the writer copies what came meanwhile (a few MB at most)
+            match self.shared.running.try_lock() {
+                Ok(running) => finish(running),
+                Err(_) => {
+                    self.shared.want_finish.store(true, Ordering::Relaxed);
+                    return;
+                }
+            }
         } else if log >= bounds.busy_frames * 4 && backlog <= bounds.busy_frames / 2 {
             match self.shared.running.try_lock() {
                 Ok(running) => finish(running),
