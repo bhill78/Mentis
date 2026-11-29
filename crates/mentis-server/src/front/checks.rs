@@ -23,6 +23,14 @@ impl AllowedHosts {
         Self::parse(&std::env::var("MENTIS_ALLOWED_HOSTS").unwrap_or_default())
     }
 
+    /// One more name, as MENTIS_ALLOWED_HOSTS would list it (the public origin's host).
+    pub fn add(&mut self, host: &str) {
+        let host = stripped(host).to_lowercase();
+        if !host.is_empty() {
+            self.0.insert(host);
+        }
+    }
+
     pub fn parse(listed: &str) -> Self {
         Self(
             listed

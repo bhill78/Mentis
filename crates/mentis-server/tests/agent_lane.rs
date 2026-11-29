@@ -102,6 +102,7 @@ async fn agents_past_their_places_are_told_nothing_was_done_and_the_person_is_an
         mars: vec!["no-mars-here".into()],
         // Two agent places, a half-second wait: small numbers for a quick test.
         lanes: Some("agent=2/0.5/1".into()),
+        public_origin: None,
     };
     let running = front::start_with(config, Arc::new(NoRecord)).await.unwrap();
     let front = running.address;

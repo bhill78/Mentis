@@ -24,6 +24,7 @@ use super::grants::GRANTS_PATH;
 use super::head::{self, Head, HeadEnd, Line, Reads, Refusal, python_reads};
 use super::lanes::Lane;
 use super::latency::unnamed_route;
+use super::owner;
 use super::probe;
 use super::{Shared, say, secrets_match};
 use crate::handlers::{self, Ask, Reply};
@@ -192,6 +193,14 @@ async fn request(
             let answer = answers::for_http_0_9(answer);
             return (give(client, answer).await, "private".into());
         }
+        // An exposed front's API read carries no session in HTTP/0.9, which has no headers.
+        Line::Bare { target }
+            if shared.owner.is_some()
+                && owner::read_gated("GET", target.split('?').next().unwrap_or(target)) =>
+        {
+            let answer = answers::for_http_0_9(answers::owner_required(false));
+            return (give(client, answer).await, "refused".into());
+        }
         _ => {
             let next = send_on(client, peer, &head, buffer, shared, true, still_unread).await;
             return (next, "forwarded:other".into());
@@ -268,6 +277,21 @@ async fn request(
         }
         discard(client, buffer, &head, still_unread).await;
         let answer = answers::unsupported_method(&method);
+        return (give(client, answer).await, "refused".into());
+    }
+
+    // AN EXPOSED FRONT'S READS ARE THE OWNER'S (`owner.rs`): checked before any route, owned
+    // or forwarded, answers. The Host check keeps its place in front of it.
+    if let Some(gate) = &shared.owner
+        && owner::read_gated(&method, &path)
+        && !gate.admits(&head)
+    {
+        let host = head.get("Host");
+        let answer = if checks::host_allowed(host, &shared.allowed_hosts) {
+            answers::owner_required(body_unread)
+        } else {
+            answers::refused_host(host, body_unread)
+        };
         return (give(client, answer).await, "refused".into());
     }
 

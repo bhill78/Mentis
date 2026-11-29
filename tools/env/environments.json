@@ -26,7 +26,11 @@
       "mars_data": null,
       "backends": "C:\\Users\\bhill\\AppData\\Local\\mars\\backends.json",
       "start_script": "C:\\Users\\bhill\\AppData\\Local\\Mentis\\Mark-IV\\start-mentis.ps1",
-      "agents": true
+      "agents": true,
+      "env": {
+        "MENTIS_SOURCE_BINDINGS": "C:\\Users\\bhill\\AppData\\Local\\Mentis\\Mark-IV\\source-bindings.json",
+        "MENTIS_SOURCE_CACHE": "C:\\Users\\bhill\\AppData\\Local\\Mentis\\Mark-IV\\source-cache"
+      }
     },
     "test": {
       "role": "test",

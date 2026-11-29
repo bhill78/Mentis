@@ -508,12 +508,35 @@ def _preflight_body(wire_text, segment) -> bytes:
         raise _protocol_error(segment) from None
 
 
-def preflight(st, segment, wire_text) -> dict:
+#: What a request on the server's scheduled-activity footing is told when it asks for anything but a due
+#: collection of a scheduled Magnet by the author that Magnet's own record names.
+NOT_DUE = {"error": "the server's scheduled-activity authority collects a scheduled Magnet when it is "
+                    "due, by the author its own record names, and nothing else",
+           "kind": "ScheduledActivityScope"}
+
+
+def _due_footing(st, segment, by, op) -> None:
+    """`_Stop` 403 unless this is a due collection (owner decision 2026-11-28; `owner_auth.SCHEDULED_ACTIVITY`):
+    the operation is the due runner's own key for THIS Magnet, the Magnet's collection is scheduled, and the
+    author is the one its record already names (`due.author_of`). Every other check on the path still runs."""
+    from . import due
+    if not (isinstance(op, str) and op.startswith(f"{DUE_OP_PREFIX}{segment}:")):
+        raise _Stop(403, NOT_DUE, by, op)
+    if not any(c.get("id") == segment for c in due.scheduled(st.corpus.root)):
+        raise _Stop(403, NOT_DUE, by, op)
+    if by != due.author_of(st, segment):
+        raise _Stop(403, NOT_DUE, by, op)
+
+
+def preflight(st, segment, wire_text, *, due_only: bool = False) -> dict:
     """What an activation may go on with: `ready`, or the replay or refusal that decides it. A key's answer
-    comes before anything about the Magnet is read, and a replay reads none of it."""
+    comes before anything about the Magnet is read, and a replay reads none of it. `due_only`: the request
+    stands on the server's scheduled-activity authority, which collects a due slot and nothing else."""
     try:
         body = _preflight_body(wire_text, segment)
         by, op, prior = _asked(st, segment, body)
+        if due_only:
+            _due_footing(st, segment, by, op)
         if prior is not None:
             return _replay(st, segment, by, op, prior)
         raw, text, value = _snapshot(st, segment, by, op)
@@ -773,7 +796,7 @@ def _record(st, mid, got, digest, size) -> dict:
     return result
 
 
-def commit(st, segment, raw, digest, ctype) -> dict:
+def commit(st, segment, raw, digest, ctype, *, due_only: bool = False) -> dict:
     """A verified artifact, recorded once. Busy is the caller's, before the body is read: it holds
     `COMMIT_PLACE` across this. A failure no check foresaw isn't caught: the transaction ends writing
     nothing and the door's 500 is an outcome Rust can't vouch for, so the same key is what recovers it."""
@@ -782,6 +805,8 @@ def commit(st, segment, raw, digest, ctype) -> dict:
     try:
         got = _verified(st, segment, raw, digest, ctype)
         by, op = got["by"], got["op"]
+        if due_only:
+            _due_footing(st, segment, by, op)
         # Asked first too, so a replay or a refusal doesn't hold bytes nothing will name.
         prior = _keyed(st, by, op, segment)
         if prior is not None:
@@ -803,7 +828,7 @@ def commit(st, segment, raw, digest, ctype) -> dict:
 
 
 __all__ = ["ANSWER_MOST", "ARTIFACT_MOST", "COLLECTABLE_MODES", "COMMIT_BODY_S", "COMMIT_PLACE",
-           "DIGEST_HEADER", "DUE_OP_PREFIX", "MAGNET_EXTRACTED",
+           "DIGEST_HEADER", "DUE_OP_PREFIX", "MAGNET_EXTRACTED", "NOT_DUE",
            "PUBLIC_BODY_MOST", "PUBLIC_BODY_TOO_LARGE", "artifact_too_large", "busy", "commit",
            "internal_protocol_error", "length_by_value", "names_activation", "preflight", "private_step",
            "public", "refused", "unattended", "wire"]

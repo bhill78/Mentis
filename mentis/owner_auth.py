@@ -36,9 +36,26 @@ SET IT (the owner, at a console; the passphrase is asked twice and never echoed)
     python -m mentis.owner_auth status --brain <brain folder>
     python -m mentis.owner_auth token --brain <brain folder>    # a bearer token for an owner tool
     python -m mentis.owner_auth revoke --brain <brain folder>   # end every session
+    python -m mentis.owner_auth sessions --brain <brain folder> # every live session, by device
+    python -m mentis.owner_auth revoke-session <id> --brain <brain folder>  # end one device's
 
 `--passphrase-from-env NAME` reads it from an environment variable instead: FOR TEST FIXTURES AND
 REHEARSAL RIGS ONLY, never for the owner's own credential.
+
+ONE OWNER, SEVERAL DEVICES (server readiness). A session is a device's login, not a person: each
+records the device it was given to (a label the client names, else a short summary of its
+User-Agent), when it was created and when it was last used, and has a public `id` (a prefix of
+its digest, never the token) by which ONE device's session is ended while every other keeps
+working. Who the owner is does not change with the device; what an owner session may do is still
+asked of governance under the owner's name. Nothing here is a second user.
+
+A SERVER REACHED OVER A NETWORK (`exposure`): declared by binding a non-loopback address or by
+naming the origin browsers use (`MENTIS_PUBLIC_ORIGIN=https://mentis.example.ts.net`). An exposed
+server never honours trusted-local mode (refused at start, and ignored per request if the file is
+switched to it later), gates every API read on an owner session as well as every write, and
+refuses a write whose `Origin` is not its own. Over HTTPS (`MENTIS_PUBLIC_ORIGIN` with `https:`,
+or `MENTIS_COOKIE_SECURE=1`) the session cookie is `Secure`. None of that changes a server bound
+to loopback with no public origin, which is how both Windows installations run.
 """
 from __future__ import annotations
 
@@ -70,11 +87,43 @@ TRUSTED_LOCAL_ACCEPTANCE = ("The owner runs this single-user installation locall
 #: What `Credential.check_request` answers when the installation trusts its local owner.
 TRUSTED_SESSION = {"kind": TRUSTED_LOCAL, "expires": float("inf")}
 
+#: THE SERVER'S OWN SCHEDULED-ACTIVITY AUTHORITY (owner decision 2026-11-28: "a server-side
+#: activity must use its own appropriately scoped authority and credentials rather than relying
+#: on a browser session"). It is not an owner session and no browser ever holds it:
+#:   the credential  a random token made in memory by the serving process (`scheduled_token`),
+#:                   never written, never logged, gone with the process. Only that process's own
+#:                   due runner presents it, over loopback (`mentis.magnet.due.front_door`).
+#:   its scope       Magnet activation's two private steps and nothing else
+#:                   (`scheduled_scope`), and there only for an operation the due runner derives
+#:                   for a cadence slot, by the author the Magnet's own record names
+#:                   (`mentis.magnet.activation`, `due_only`). Every other check on that path is
+#:                   unchanged.
+#:   its lifecycle   the server's, not a client's: logging out, ending every session, closing a
+#:                   browser or turning off the device leaves it as it is.
+#:   its revocation  explicit and durable: `python -m mentis.owner_auth scheduled revoke` (kept in
+#:                   the credential file as `scheduled`, which a passphrase change keeps). Revoked,
+#:                   no scheduled collection runs on any installation until `scheduled allow`.
+SCHEDULED_ACTIVITY = "scheduled-activity"
+SCHEDULED_SCOPE = "magnet-due"
+
 COOKIE_PREFIX = "mentis_owner_"
 LOGIN_PAGE = "/owner/login"
 LOGIN_ROUTE = "/api/owner/login"
 LOGOUT_ROUTE = "/api/owner/logout"
 SESSION_INFO_ROUTE = "/api/owner/session"
+#: GET: the live sessions, one per device (owner session required). POST {id}: end that one.
+SESSIONS_ROUTE = "/api/owner/sessions"
+SESSION_REVOKE_ROUTE = "/api/owner/sessions/revoke"
+
+#: The origin browsers reach this server at, when it is reached over a network
+#: (`https://mentis.example.ts.net`). Declares exposure; `https:` makes the cookie Secure.
+PUBLIC_ORIGIN_ENV = "MENTIS_PUBLIC_ORIGIN"
+#: `1`: mark the session cookie Secure even without a public origin (an HTTPS proxy in front).
+COOKIE_SECURE_ENV = "MENTIS_COOKIE_SECURE"
+#: How stale a session's `last_used` may get before a use writes it again.
+LAST_USED_EVERY_S = 300.0
+#: The public id of a session: this many hex characters of its digest.
+SESSION_ID_LEN = 16
 
 #: How long a session lasts from login. A browser session and a bearer token alike.
 SESSION_TTL_S = 14 * 24 * 3600
@@ -105,6 +154,105 @@ class Throttled(RuntimeError):
     def __init__(self, retry_after: int):
         super().__init__(f"too many failed logins: try again in {retry_after} s")
         self.retry_after = retry_after
+
+
+class RefusedExposure(RuntimeError):
+    """A server reached over a network was asked to run in trusted-local mode, or was given a
+    public origin that is not one."""
+
+
+def public_origin() -> str | None:
+    """MENTIS_PUBLIC_ORIGIN as `scheme://host[:port]`, lower-cased, or None when unset. Raises
+    RefusedExposure for anything else (a path, a query, credentials, another scheme)."""
+    import urllib.parse
+    raw = (os.environ.get(PUBLIC_ORIGIN_ENV) or "").strip()
+    if not raw:
+        return None
+    u = urllib.parse.urlsplit(raw.rstrip("/"))
+    if (u.scheme not in ("http", "https") or not u.hostname or u.username or u.password
+            or u.path or u.query or u.fragment):
+        raise RefusedExposure(f"{PUBLIC_ORIGIN_ENV}={raw!r} is not an origin "
+                              "(scheme://host[:port], http or https)")
+    try:
+        port = u.port
+    except ValueError:
+        raise RefusedExposure(f"{PUBLIC_ORIGIN_ENV}={raw!r} has a bad port") from None
+    host = u.hostname.lower()
+    if ":" in host:
+        host = f"[{host}]"
+    default = {"http": 80, "https": 443}[u.scheme]
+    return f"{u.scheme}://{host}" + (f":{port}" if port and port != default else "")
+
+
+def public_host() -> str | None:
+    """The host name of MENTIS_PUBLIC_ORIGIN (no port), which the Host check admits."""
+    import urllib.parse
+    try:
+        origin = public_origin()
+    except RefusedExposure:
+        return None
+    return urllib.parse.urlsplit(origin).hostname if origin else None
+
+
+def is_loopback(host: str | None) -> bool:
+    """`localhost` or a loopback IP literal (brackets allowed)."""
+    import ipaddress
+    value = (host or "").strip().strip("[]").lower()
+    if value == "localhost" or value.endswith(".localhost"):
+        return True
+    try:
+        ip = ipaddress.ip_address(value.split("%")[0])
+    except ValueError:
+        return False
+    mapped = getattr(ip, "ipv4_mapped", None)
+    return (mapped or ip).is_loopback
+
+
+def exposure(bind_host: str | None = None) -> str | None:
+    """Why this server counts as reached over a network, or None (loopback only): a public
+    origin named in MENTIS_PUBLIC_ORIGIN, or a bind address that is not loopback (`0.0.0.0`
+    and `::` included). Raises RefusedExposure for a malformed public origin."""
+    origin = public_origin()
+    if origin:
+        return f"{PUBLIC_ORIGIN_ENV}={origin}"
+    if bind_host is not None and not is_loopback(bind_host):
+        return f"bound to {bind_host}"
+    return None
+
+
+def cookie_secure() -> bool:
+    """Whether the session cookie is Secure: only by explicit configuration, never by a header a
+    client or proxy sends."""
+    if (os.environ.get(COOKIE_SECURE_ENV) or "").strip() == "1":
+        return True
+    try:
+        origin = public_origin()
+    except RefusedExposure:
+        return False
+    return bool(origin and origin.startswith("https://"))
+
+
+def device_name(user_agent: str | None) -> str:
+    """A short, human summary of a User-Agent ("Firefox on Linux"), or "" when none is told.
+    A label for the owner to recognise a device by: not an identity and never checked."""
+    ua = (user_agent or "").strip()
+    if not ua:
+        return ""
+    low = ua.lower()
+    browser = next((name for key, name in (
+        ("edg/", "Edge"), ("opr/", "Opera"), ("firefox/", "Firefox"), ("chrome/", "Chrome"),
+        ("chromium/", "Chromium"), ("safari/", "Safari"), ("curl/", "curl"),
+        ("python", "Python")) if key in low), None)
+    system = next((name for key, name in (
+        ("android", "Android"), ("iphone", "iPhone"), ("ipad", "iPad"), ("windows", "Windows"),
+        ("mac os", "macOS"), ("cros", "ChromeOS"), ("linux", "Linux")) if key in low), None)
+    if browser and system:
+        return f"{browser} on {system}"
+    return browser or system or ua[:40]
+
+
+def session_id(session: dict) -> str:
+    return str(session.get("sha256", ""))[:SESSION_ID_LEN]
 
 
 def credential_path(brain: str | os.PathLike) -> pathlib.Path:
@@ -148,6 +296,55 @@ class Credential:
         self._seen: tuple | None = None
         self._data: dict | None = None
         self._fails: list[float] = []
+        self._scheduled_token: str | None = None
+
+    # -- the server's scheduled-activity authority (SCHEDULED_ACTIVITY) -------------------------
+    def scheduled_token(self) -> str:
+        """This process's scheduled-activity credential, made once in memory. Never written."""
+        with self._lock:
+            if self._scheduled_token is None:
+                self._scheduled_token = "sched-" + secrets.token_urlsafe(32)
+            return self._scheduled_token
+
+    def scheduled_state(self) -> dict:
+        """{"allowed": bool, "at", "why"}: the owner's standing word on scheduled activity.
+        Allowed unless the owner revoked it: scheduling a Magnet is the owner's authorization of
+        its collection (owner decision 2026-11-28), and revocation is explicit."""
+        d = self.data()
+        if d is None:
+            # FAILS CLOSED: no readable credential (missing, damaged, never set) means no
+            # owner word can be read, so a revocation cannot be confirmed absent.
+            return {"allowed": False, "at": None,
+                    "why": "no readable owner credential on this installation"}
+        said = d.get("scheduled")
+        if isinstance(said, dict) and said.get("allowed") is False:
+            return {"allowed": False, "at": said.get("at"), "why": said.get("why") or ""}
+        return {"allowed": True, "at": (said or {}).get("at") if isinstance(said, dict) else None,
+                "why": (said or {}).get("why", "") if isinstance(said, dict) else ""}
+
+    def set_scheduled(self, allowed: bool, why: str = "") -> None:
+        """Record the owner's word on scheduled activity (the console's `scheduled` action)."""
+        with self._lock:
+            d = self.data()
+            if d is None:
+                raise NotConfigured("this installation has no owner credential yet: set a "
+                                    f"passphrase first ({set_command()})")
+            d = json.loads(json.dumps(d))
+            d["scheduled"] = {"allowed": bool(allowed), "at": _iso(_now()),
+                              "why": str(why or "")[:200]}
+            self._write(d)
+
+    def scheduled_session(self, token) -> dict | None:
+        """The scheduled-activity footing for a request presenting `token`, or None: the token
+        must be this process's own and the owner must not have revoked scheduled activity. The
+        caller limits it to `scheduled_scope` paths; nothing here makes it an owner session."""
+        mine = self._scheduled_token
+        if not (isinstance(token, str) and mine and hmac.compare_digest(token.encode(),
+                                                                        mine.encode())):
+            return None
+        if not self.scheduled_state()["allowed"]:
+            return None
+        return {"kind": SCHEDULED_ACTIVITY, "scope": SCHEDULED_SCOPE, "expires": float("inf")}
 
     # -- the file ----------------------------------------------------------------------------
     def _stamp(self):
@@ -178,7 +375,14 @@ class Credential:
     def _write(self, data: dict) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_name(self.path.name + f".{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
+        # READABLE BY THIS USER ALONE where the OS has modes (server readiness): it holds the
+        # passphrase's hash, which another account could otherwise guess at offline. Windows
+        # keeps the folder's ACL as before (the mode only sets the read-only bit there).
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            out.write(json.dumps(data, indent=1))
+        if os.name != "nt":
+            os.chmod(tmp, 0o600)        # an old temporary file of this name kept its mode
         for attempt in range(20):
             try:
                 os.replace(tmp, self.path)
@@ -224,6 +428,10 @@ class Credential:
                 "trusts": "every owner request this server admits: this machine and the hosts "
                           "MENTIS_ALLOWED_HOSTS names",
                 "sessions": [],
+                # THE OWNER'S WORD ON SCHEDULED ACTIVITY OUTLIVES A NEW PASSPHRASE OR MODE: a
+                # revocation is not undone by changing how the owner logs in.
+                **({"scheduled": old["scheduled"]} if isinstance(old.get("scheduled"), dict)
+                   else {}),
             })
 
     def install_id(self) -> str | None:
@@ -253,6 +461,10 @@ class Credential:
                 "passphrase": {"scheme": "scrypt", "n": SCRYPT_N, "r": SCRYPT_R, "p": SCRYPT_P,
                                "salt": salt.hex(), "hash": key.hex()},
                 "sessions": [],
+                # THE OWNER'S WORD ON SCHEDULED ACTIVITY OUTLIVES A NEW PASSPHRASE OR MODE: a
+                # revocation is not undone by changing how the owner logs in.
+                **({"scheduled": old["scheduled"]} if isinstance(old.get("scheduled"), dict)
+                   else {}),
             })
 
     def _verify(self, passphrase: str) -> bool:
@@ -267,7 +479,8 @@ class Credential:
             return False
         return hmac.compare_digest(got, bytes.fromhex(ph["hash"]))
 
-    def login(self, passphrase, *, kind: str, label: str = "") -> tuple[str, float]:
+    def login(self, passphrase, *, kind: str, label: str = "", device: str = ""
+              ) -> tuple[str, float]:
         """(token, expires) for the right passphrase. Raises NotConfigured, Throttled, or
         PermissionError for a wrong one."""
         if self.trusted_local():
@@ -291,11 +504,11 @@ class Credential:
             if not ok:
                 raise PermissionError("that is not the owner's passphrase")
             self._fails.clear()
-            return self.issue(kind=kind, label=label)
+            return self.issue(kind=kind, label=label, device=device)
 
     # -- sessions ------------------------------------------------------------------------------
-    def issue(self, *, kind: str, label: str = "", ttl_s: float = SESSION_TTL_S
-              ) -> tuple[str, float]:
+    def issue(self, *, kind: str, label: str = "", ttl_s: float = SESSION_TTL_S,
+              device: str = "") -> tuple[str, float]:
         """A new session. Only its digest is kept. Called by `login`, and directly by the console
         command and test rigs that hold the file."""
         with self._lock:
@@ -308,17 +521,94 @@ class Credential:
             expires = now + ttl_s
             live = [s for s in d.get("sessions") or [] if float(s.get("expires", 0)) > now]
             live.append({"sha256": _digest(token), "kind": kind, "label": str(label)[:80],
-                         "created": _iso(now), "expires": expires})
+                         "device": str(device)[:80], "created": _iso(now),
+                         "last_used": _iso(now), "expires": expires})
             d["sessions"] = live[-MOST_SESSIONS:]
             self._write(d)
             return token, expires
 
-    def check_request(self, token) -> dict | None:
+    def check_request(self, token, *, peer: str | None = None,
+                      exposed: str | None = None) -> dict | None:
         """The owner's session for a request presenting `token` (or none): TRUSTED_SESSION when
-        the installation trusts its local owner, else the live session `token` is."""
+        the installation trusts its local owner, else the live session `token` is.
+
+        TRUSTED-LOCAL IS LOCAL (server readiness): honoured only on a server that is not
+        `exposed` and for a request whose `peer` (the real caller, as the front tells it) is
+        loopback, or unknown (a caller inside this process). Otherwise such an installation has
+        no session to give, so the request is refused like any unauthenticated one."""
         if self.trusted_local():
-            return dict(TRUSTED_SESSION)
-        return self.check(token) if token else None
+            if exposed is None and (peer is None or is_loopback(peer)):
+                return dict(TRUSTED_SESSION)
+            return None
+        found = self.check(token) if token else None
+        if found is not None:
+            self._touch(found)
+        return found
+
+    def _touch(self, session: dict) -> None:
+        """Record that a session was used, at most every LAST_USED_EVERY_S, so a listing says
+        which device is still in use without a write on every request."""
+        now = _now()
+        try:
+            last = _dt.datetime.fromisoformat(str(session.get("last_used") or
+                                                  session.get("created"))).timestamp()
+        except (TypeError, ValueError):
+            last = 0.0
+        if now - last < LAST_USED_EVERY_S:
+            return
+        with self._lock:
+            d = self.data()
+            if d is None:
+                return
+            d = json.loads(json.dumps(d))
+            for s in d.get("sessions") or []:
+                if s.get("sha256") == session.get("sha256"):
+                    s["last_used"] = _iso(now)
+                    break
+            else:
+                return
+            with contextlib.suppress(OSError):
+                self._write(d)
+
+    def sessions(self, current_token: str | None = None) -> list[dict]:
+        """Every live session, oldest first, as the owner sees them: id, kind, label, device,
+        created, last_used, expires, and whether it is the one presented. No digest, no token."""
+        d = self.data()
+        if d is None:
+            return []
+        now = _now()
+        mine = _digest(current_token) if current_token else None
+        out = []
+        for s in d.get("sessions") or []:
+            if float(s.get("expires", 0)) <= now:
+                continue
+            out.append({"id": session_id(s), "kind": s.get("kind"),
+                        "label": s.get("label") or "", "device": s.get("device") or "",
+                        "created": s.get("created"),
+                        "last_used": s.get("last_used") or s.get("created"),
+                        "expires": _iso(float(s.get("expires", 0))),
+                        "current": bool(mine) and hmac.compare_digest(
+                            mine, str(s.get("sha256", "")))})
+        return out
+
+    def revoke_id(self, sid) -> bool:
+        """End the one session whose public id is `sid` (a whole id, never a shorter prefix)."""
+        if not isinstance(sid, str) or len(sid) != SESSION_ID_LEN                 or not all(c in "0123456789abcdefABCDEF" for c in sid):
+            # A whole hex id or nothing: `compare_digest` refuses non-ASCII text with a TypeError,
+            # which was a 500 for the owner instead of "no such session".
+            return False
+        with self._lock:
+            d = self.data()
+            if d is None:
+                return False
+            d = json.loads(json.dumps(d))
+            before = d.get("sessions") or []
+            d["sessions"] = [s for s in before
+                             if not hmac.compare_digest(sid.lower(), session_id(s))]
+            if len(d["sessions"]) == len(before):
+                return False
+            self._write(d)
+            return True
 
     def check(self, token) -> dict | None:
         """The live session `token` is, or None. Every stored digest is compared, in constant
@@ -397,15 +687,49 @@ def presented_token(headers, cookie_name: str) -> tuple[str | None, str | None]:
     return None, None
 
 
-def session_cookie(name: str, token: str, expires: float) -> str:
-    """HttpOnly; SameSite=Strict; Path=/ (round 3 PLAN.md). Not `Secure`: this server is plain
-    HTTP on loopback or a tailnet name, where a Secure cookie would not be kept."""
+def session_cookie(name: str, token: str, expires: float, secure: bool | None = None) -> str:
+    """HttpOnly; SameSite=Strict; Path=/ (round 3 PLAN.md). `Secure` only when configured
+    (`cookie_secure`: an https MENTIS_PUBLIC_ORIGIN or MENTIS_COOKIE_SECURE=1): by default this
+    server is plain HTTP on loopback, where a Secure cookie would not be kept."""
     max_age = max(0, int(expires - _now()))
-    return f"{name}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={max_age}"
+    flag = "; Secure" if (cookie_secure() if secure is None else secure) else ""
+    return f"{name}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={max_age}{flag}"
 
 
-def cleared_cookie(name: str) -> str:
-    return f"{name}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"
+def cleared_cookie(name: str, secure: bool | None = None) -> str:
+    flag = "; Secure" if (cookie_secure() if secure is None else secure) else ""
+    return f"{name}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0{flag}"
+
+
+def origin_refusal(origin: str | None, host: str | None, exposed: str | None,
+                   host_allowed=None) -> str | None:
+    """Why a state-changing request's `Origin` is refused, or None.
+
+    No `Origin` (a tool, not a browser) is left to the other checks. `null` and anything that
+    is not `scheme://authority` are refused. An origin whose authority is this request's own
+    Host is same-origin. Else: on an exposed server only MENTIS_PUBLIC_ORIGIN itself is
+    admitted; on a loopback server an origin whose host the Host check would admit is (a local
+    development proxy on another port), and a foreign one is refused."""
+    import urllib.parse
+    if origin is None:
+        return None
+    value = origin.strip().lower()
+    if value == "null":
+        return "Origin null is not this interface"
+    u = urllib.parse.urlsplit(value)
+    if u.scheme not in ("http", "https") or not u.netloc or u.path or u.query or u.username:
+        return f"Origin {origin!r} is not an origin"
+    if host and u.netloc == host.strip().lower():
+        return None
+    try:
+        mine = public_origin()
+    except RefusedExposure:
+        mine = None
+    if mine and value.rstrip("/") == mine:
+        return None
+    if exposed is None and host_allowed is not None and host_allowed(u.netloc):
+        return None
+    return f"Origin {origin!r} is not this server's"
 
 
 def required_answer(configured: bool, brain: str | None = None) -> dict:
@@ -505,7 +829,11 @@ def _ask_new() -> str:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="python -m mentis.owner_auth",
                                  description="The Mentis owner's passphrase and sessions.")
-    ap.add_argument("action", choices=("set", "trust-local", "status", "token", "revoke"))
+    ap.add_argument("action", choices=("set", "trust-local", "status", "token", "revoke",
+                                       "sessions", "revoke-session", "scheduled"))
+    ap.add_argument("session", nargs="?", help="revoke-session: the session's id (`sessions`); "
+                                               "scheduled: status, revoke or allow")
+    ap.add_argument("--why", default="", help="scheduled revoke|allow: the owner's reason, kept")
     ap.add_argument("--accept", default=TRUSTED_LOCAL_ACCEPTANCE,
                     help="trust-local: what the owner accepts (recorded in the file)")
     where = ap.add_mutually_exclusive_group()
@@ -540,7 +868,8 @@ def main(argv=None) -> int:
         print(json.dumps({"file": str(cred.path), "configured": d is not None,
                           "mode": (TRUSTED_LOCAL if cred.trusted_local() else
                                    "authenticated" if d is not None else None),
-                          "set_at": (d or {}).get("set_at"), "live_sessions": len(live)}))
+                          "set_at": (d or {}).get("set_at"), "live_sessions": len(live),
+                          "scheduled_activity": cred.scheduled_state()["allowed"]}))
         return 0
     if args.action == "trust-local":
         cred.trust_local(args.accept)
@@ -554,8 +883,35 @@ def main(argv=None) -> int:
     if args.action == "revoke":
         print(f"{cred.revoke_all()} session(s) ended")
         return 0
+    if args.action == "sessions":
+        print(json.dumps({"file": str(cred.path), "sessions": cred.sessions()}, indent=1))
+        return 0
+    if args.action == "scheduled":
+        what = args.session or "status"
+        if what not in ("status", "revoke", "allow"):
+            ap.error("scheduled takes status, revoke or allow")
+        if what != "status":
+            try:
+                cred.set_scheduled(what == "allow", args.why)
+            except NotConfigured as e:
+                raise SystemExit(str(e)) from None
+        state = cred.scheduled_state()
+        print(json.dumps({"file": str(cred.path), "scheduled_activity": state}))
+        if what == "revoke":
+            print("scheduled activity revoked: no scheduled Magnet is collected on this "
+                  "installation until `scheduled allow`; owner sessions are unchanged",
+                  file=sys.stderr)
+        return 0
+    if args.action == "revoke-session":
+        if not args.session:
+            ap.error("revoke-session needs the session's id (see `sessions`)")
+        if not cred.revoke_id(args.session):
+            raise SystemExit(f"no live session has the id {args.session!r}; nothing was changed")
+        print(f"session {args.session} ended; every other session is unchanged")
+        return 0
     try:
-        token, expires = cred.login(passphrase(False), kind="bearer", label=args.label)
+        token, expires = cred.login(passphrase(False), kind="bearer", label=args.label,
+                                    device="console")
     except (PermissionError, NotConfigured, Throttled) as e:
         raise SystemExit(str(e)) from None
     print(token)

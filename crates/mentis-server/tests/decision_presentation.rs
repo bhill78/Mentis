@@ -123,6 +123,7 @@ async fn grouped_list_and_inspection_keep_the_python_fallback() {
             drain_limit: Duration::from_secs(1),
             mars: vec!["no-mars-here".into()],
             lanes: None,
+            public_origin: None,
         },
         Arc::new(reader),
     )

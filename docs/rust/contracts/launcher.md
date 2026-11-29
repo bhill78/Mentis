@@ -40,7 +40,7 @@ mentis-launch <brain>
     --python <python.exe> --code <dir holding mentis/>
     [--front <mentis-server.exe>] [--dist <Fluid's dist>] [--route-table <file>]
     [--run-dir <dir>]
-    [--attached] [--upstream <loopback url>]
+    [--attached | --foreground] [--upstream <loopback url>]
     [--only front|python]
 mentis-launch stop [--run-dir <dir>] --front
 mentis-launch recover [--run-dir <dir>]
@@ -52,8 +52,9 @@ mentis-launch recover [--run-dir <dir>]
 | `--private-port` | Default public + 10000. Always bound on 127.0.0.1. In use: refuse, don't pick another |
 | `--front` | Default: `mentis-server.exe` beside `mentis-launch.exe` |
 | `--dist` | Fluid's build. Default `MENTIS_FLUID_DIST`, else `<code>/apps/fluid-web/dist`, as `conversation/render_check.py:47` |
-| `--run-dir` | Default `%LOCALAPPDATA%\Mentis\run\<port>`. **Never in the Brain** |
+| `--run-dir` | Default `%LOCALAPPDATA%\Mentis\run\<port>`; on POSIX, with no LOCALAPPDATA, `$XDG_STATE_HOME/Mentis/run/<port>` (else `~/.local/state/...`). **Never in the Brain** |
 | `--attached` | Stays running as both processes' parent, until killed, doing nothing else. For tests and the bench only: their process accounting works by tree |
+| `--foreground` | **POSIX only** (refused on Windows, and with `--attached` or `--only`). Stays as a service manager's main process: see "`--foreground`" below. For `packaging/linux/mentis@.service` |
 | `--upstream` | **For row J's J6 and J7 only.** What step 4 gives the front as `--upstream`, in place of the private port, so `tools/r1/door_recorder.py` can stand between the front and Python. Only `http://127.0.0.1:<port>`; anything else is refused. Python, the wait in step 3 and the state file don't change, and it isn't remembered: `--only front` takes it again or goes direct. Installers and deploy scripts never pass it. P1.5 builds it, and it changes nothing without it |
 | `--only` | Start one side, using the existing state file's secret and ports. For a front-only deploy, or restarting a dead Python |
 
@@ -70,6 +71,18 @@ Absolute paths only: nothing is found through `PATH`, because the bench strips `
 **A start that fails stops what this invocation started,** then exits 3 with the reason. It isn't recovery: nothing has been handed over yet, and no half-server is left behind. After step 5 it touches nothing.
 
 **Surviving the launcher.** Both processes must outlive the launcher and whatever started it, with no console attached and output appended to `<run dir>/front.log` and `<run dir>/python.log`, each through its log writer ("Logs", below). On Windows, `deploy-front.ps1`, `rollback-to-python.ps1` and `cutover.ps1` start what they leave running through `Win32_Process.Create`, as `mars-switch` does, to leave any job the caller is in (`Start-Outside`, `docs/cutover/launch-common.ps1`). `CREATE_NEW_PROCESS_GROUP` doesn't do that: **the launcher run directly stays in its caller's job, and so do both processes.** Whatever may be in a job starts it the same way. The POSIX path is `setsid`.
+
+## `--foreground`
+
+For a POSIX service manager (systemd, `packaging/linux/mentis@.service`), which owns the process tree and decides about restarts. The order, the refusals, the journal and `launch.json` are as above. What differs:
+
+- **Where they run.** Both processes, and their log writers, stay in the launcher's session (as `--attached`), each in **its own process group,** so a terminal's Ctrl-C reaches the launcher alone and a group kill of Python takes what Python started (MARS) with it. `NOTIFY_SOCKET` is removed from their environment: only the launcher talks to the service manager.
+- **Ready** is said three ways at step 5: the one line on stdout, and `READY=1` (with `MAINPID` and a `STATUS`) to `$NOTIFY_SOCKET` when there is one, so `Type=notify` returns from `systemctl start` once both answer.
+- **Logs** still go to `front.log` and `python.log`, bounded; each log writer also echoes them to the launcher's stdout, the journal. The log writers ignore SIGTERM, SIGINT and SIGHUP: they end with their pipes.
+- **Asked to stop** (SIGTERM, SIGINT or SIGHUP): `STOPPING=1`; the front's planned stop (`POST /private/stop`, draining up to `DRAIN_LIMIT`), then SIGTERM to Python, which closes the store and gives up the Brain's locks as on Ctrl-C (`mentis.web.main`, POSIX), up to 30 s; whatever of either is left then is ended with its group. `launch.json` is removed and the launcher exits 0. Asked while still starting, it is a start that fails: what it started is stopped, exit 3.
+- **Either process exits by itself:** the other is stopped the same way and the launcher exits **1**, which is not 3, so the service manager can tell a crash from a refusal.
+- **It restarts nothing.** It wakes only on a signal (a stop, or SIGCHLD), never on a timer, and looks at no record. Whether anything is started again is the service manager's `Restart=` policy, which is the owner's decision; the unit bounds it (`StartLimitBurst`) and never restarts a refusal (`RestartPreventExitStatus=3`).
+- **Python under it is unbuffered** (`PYTHONUNBUFFERED=1`, POSIX, every mode): through a pipe its stdout was block-buffered, and a Python ended by a signal lost its last lines.
 
 ## Logs
 

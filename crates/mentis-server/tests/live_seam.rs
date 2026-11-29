@@ -879,6 +879,7 @@ async fn forwards_under_a_slow_python() {
         drain_limit: Duration::from_secs(5),
         mars: vec!["no-mars-here".into()],
         lanes: None,
+        public_origin: None,
     };
     let running = match front::start_with(config, Arc::new(reader)).await {
         Ok(running) => running,
