@@ -13,7 +13,6 @@ pub mod leases;
 pub mod live;
 pub mod logs;
 pub mod magnet_due;
-pub mod magnet_perspective;
 pub mod mars;
 pub mod object_worker_reads;
 #[cfg(test)]

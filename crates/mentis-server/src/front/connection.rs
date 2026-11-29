@@ -620,12 +620,12 @@ async fn request(
         if head.expects_continue() {
             let _ = client.write_all(CONTINUE).await;
         }
-        match perspective::post(
+        match super::perspective::post(
             client, &head, &target, &path, buffer, still_unread, shared, client_closes,
         ).await {
-            perspective::Ended::Answered(answer) => return (give(client, answer).await, filed),
-            perspective::Ended::ClientGone => return (Next::End, format!("{filed}:client gone")),
-            perspective::Ended::NotOwned => {
+            super::perspective::Ended::Answered(answer) => return (give(client, answer).await, filed),
+            super::perspective::Ended::ClientGone => return (Next::End, format!("{filed}:client gone")),
+            super::perspective::Ended::NotOwned => {
                 shared.forwards.forwarded(Class::Compat);
                 let next = send_on(client, peer, &head, buffer, shared, client_closes, still_unread).await;
                 return (next, format!("{filed}:compat:case"));

@@ -175,6 +175,7 @@ fn event(
     let label = data.get("text").or_else(|| data.get("name")).or_else(|| data.get("reason"))
         .and_then(Json::as_str).unwrap_or(verb);
     let turn = super::door::new_id("ent");
+    let contribution_version = definition(tx, "contribution")?;
     let parts = Py::List(vec![
         pyjson::dict([("type", Py::str("text")), ("text", Py::str(format!("Perspective {verb}: {label}")))]),
         pyjson::dict([
@@ -186,7 +187,7 @@ fn event(
     ]);
     tx.append_entry(&EntryRecord {
         id: turn.clone(), family: "entry".into(), def_name: Some("contribution".into()),
-        def_version: Some(definition(tx, "contribution")?),
+        def_version: Some(contribution_version),
         body: pyjson::dict([("parts", parts), ("addressed_to", Py::List(Vec::new()))]),
         attributed_to: actor.into(), written_by: Some("unattributed-local-request".into()),
         recorded_at: at, origin: None, link_from: None, link_to: None,
@@ -262,9 +263,10 @@ fn operation(
             let name = body.get("name").and_then(Json::as_str).unwrap();
             let question_words = body.get("question").and_then(Json::as_str).unwrap();
             let topic = super::door::new_id("ent");
+            let topic_version = definition(tx, "topic")?;
             tx.append_entry(&EntryRecord {
                 id: topic.clone(), family: "entry".into(), def_name: Some("topic".into()),
-                def_version: Some(definition(tx, "topic")?),
+                def_version: Some(topic_version),
                 body: pyjson::dict([("name", Py::str(name)), ("about", Py::str(format!("Perspective of Magnet {mid}")))]),
                 attributed_to: actor.into(), written_by: Some("unattributed-local-request".into()),
                 recorded_at: at, origin: Some("human".into()), link_from: None, link_to: None,
