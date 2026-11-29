@@ -315,6 +315,10 @@ fn steps(ids: &Value) -> Vec<Value> {
                           "evidence": ["a", " a ", "b", ""], "authorized_by": "the owner said so",
                           "op_key": "c2"}));
     step(&bare, op, json!({"kind": "proposed-work", "text": "and measure it", "op_key": "c3"}));
+    step(&cli, op, json!({"kind": "finding", "text": "the cache key omits the branch",
+                          "evidence": [c1.clone(), "not a held reference"], "op_key": "c3f"}));
+    step(&bare, op, json!({"kind": "problem", "text": "cold starts exceed the budget",
+                           "op_key": "c3p"}));
     step(&cli, op, json!({"kind": "idea", "text": "x", "op_key": "c4"}));
     step(&cli, op, json!({"kind": "observation", "text": "  ", "op_key": "c5"}));
     step(&cli, op, json!({"kind": "observation", "text": "x", "evidence": 5, "op_key": "c6"}));
@@ -673,8 +677,9 @@ fn rows(root: &Path) -> BTreeMap<String, Vec<String>> {
         .arg("-c")
         .arg(
             "import sqlite3, sys, json\nc = sqlite3.connect(sys.argv[1])\nout = {}\n\
+             def enc(x): return {'$bytes': x.hex()} if isinstance(x, bytes) else str(x)\n\
              for (t,) in c.execute(\"SELECT name FROM sqlite_master WHERE type='table'\"):\n\
-             \x20   out[t] = sorted(json.dumps(list(r)) for r in c.execute(f'SELECT * FROM \"{t}\"'))\n\
+             \x20   out[t] = sorted(json.dumps(list(r), default=enc) for r in c.execute(f'SELECT * FROM \"{t}\"'))\n\
              print(json.dumps(out))",
         )
         .arg(root.join("corpus.db"))
@@ -1145,12 +1150,14 @@ fn what_rust_forwards_it_leaves_unwritten() {
     ] {
         cases.push((g, args));
     }
-    // `contribute`: governed material, `regarding`, a session's `under`.
+    // `contribute`: `regarding`, a session's `under`, and an artifact cite whose byte checks are
+    // still Python's.
     let cli = session_grant(&ids, "S-33333333-cccc", Some("devbox"));
     for args in [
-        json!({"kind": "finding", "text": "found", "op_key": "i1"}),
         json!({"kind": "observation", "text": "x", "regarding": [c1.clone()], "op_key": "i2"}),
         json!({"kind": "observation", "text": "x", "under": "opr-x", "op_key": "i3"}),
+        json!({"kind": "finding", "text": "x",
+               "evidence": ["adm-000000000001@0123456789ab[0:1]"], "op_key": "i4"}),
     ] {
         cases.push((cli.clone(), args));
     }

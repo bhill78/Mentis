@@ -173,14 +173,17 @@ runtime on its acts written with none (`session_of`). The mirror now carries the
 `turns::SESSION_SERVED` are served for a session; every other session op still forwards.
 
 **`contribute`, built** behind `MENTIS_RUST_WRITES=contribute` (`contribute.rs`), session only
-(the scope `permitted` gives it): `observation` and `proposed-work`, the Turn in the Brain's
-Contributions Conversation (found by its Brain-wide op key; the session joined to it first), the
-proposed work's expectation addressed to the owner, `contribution-recorded`, every refusal in
-Python's words. Forwarded with nothing written: `finding`/`problem` (governed material,
-`ladder_writes`, M5), `regarding`, a session's `under` (`_session_carries`), a Brain whose
-Contributions Conversation isn't opened yet. Parity in `tests/turns.rs` (60 steps): 5 served (with
-and without host and authorization, a join, evidence), a replay, 7 refusals; 16 concurrent sends of
-one key recorded once; 3 forwards write nothing. `door_query_plans.rs` now plans the op key's look
+(the scope `permitted` gives it): all four kinds (`finding`, `problem`, `observation`,
+`proposed-work`), the Turn in the Brain's Contributions Conversation (found by its Brain-wide op
+key; the session joined to it first), the
+proposed work's expectation addressed to the owner, or the finding/problem ladder entry with its
+Turn and held evidence as basis, `material-recorded`, `produced`, `contribution-recorded`, every
+refusal in Python's words. Forwarded with nothing written: artifact byte-range citations (held-file
+digest/range checks), `regarding`, a session's `under` (`_session_carries`), a Brain whose
+Contributions Conversation isn't opened yet. Parity in `tests/turns.rs` (168 steps): findings and
+problems are served beside observations/proposed work (with and without host and authorization, a
+join, and evidence), replays and refusals; 16 concurrent sends of
+one key record once; every forward writes nothing. `door_query_plans.rs` plans the op key's look
 (`opkeys::BY_KEY`): 56 of 56.
 
 **`record_request`, built** behind `MENTIS_RUST_WRITES=record_request` (`session_work.rs`), session
@@ -341,7 +344,8 @@ not in what a resend gets (`opkeys.writing` records the answer before either, as
   (48-83 ms); Rust, 0.16-0.28 s (6-7 ms), with one slow request in some rounds (1.4-2.5 s, every
   configuration had one).
 
-**Remaining, in order:** `contribute`'s `finding`/`problem` (M5). After those,
-the claim path of `respond` and `record_outcome`'s claims short of met (completion's
+**Remaining, in order:** the rest of M5's ladder/governance write doors (`record_material`,
+adoption, challenge and proposals), then the claim path of `respond` and `record_outcome`'s claims
+short of met (completion's
 `continuation`/`reconcile` and `knowledge.considered`), and the learning hook's evaluations and
 `dispatches` (M4).
