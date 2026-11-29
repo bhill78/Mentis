@@ -47,14 +47,30 @@ fn brain() -> PathBuf {
     let to = Path::new(env!("CARGO_TARGET_TMPDIR")).join("door-plans-brain");
     let _ = std::fs::remove_dir_all(&to);
     std::fs::create_dir_all(&to).unwrap();
-    for name in ["corpus.db", "corpus.db-wal", "mentis-corpus.json"] {
-        if from.join(name).is_file() {
-            std::fs::copy(from.join(name), to.join(name)).unwrap();
-            let mut perms = std::fs::metadata(to.join(name)).unwrap().permissions();
-            #[allow(clippy::permissions_set_readonly_false)]
-            perms.set_readonly(false);
-            std::fs::set_permissions(to.join(name), perms).unwrap();
-        }
+    // The record is copied through SQLite, as every Brain copy is (AGENTS.md): the backup API
+    // from a read-only connection. The corpus file beside it is not the database.
+    let exe = std::env::var_os("MENTIS_PARITY_PYTHON").expect("MENTIS_PARITY_PYTHON names the oracle");
+    let done = std::process::Command::new(exe)
+        .arg("-c")
+        .arg(
+            "import sqlite3, sys, pathlib\n\
+             src = sqlite3.connect(pathlib.Path(sys.argv[1]).as_uri() + '?mode=ro', uri=True)\n\
+             dst = sqlite3.connect(sys.argv[2])\n\
+             src.backup(dst)\n\
+             dst.close(); src.close()",
+        )
+        .arg(from.join(mentis_record::CORPUS_DB))
+        .arg(to.join(mentis_record::CORPUS_DB))
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    let corpus = from.join("mentis-corpus.json");
+    if corpus.is_file() {
+        std::fs::copy(&corpus, to.join("mentis-corpus.json")).unwrap();
+        let mut perms = std::fs::metadata(to.join("mentis-corpus.json")).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        std::fs::set_permissions(to.join("mentis-corpus.json"), perms).unwrap();
     }
     to
 }

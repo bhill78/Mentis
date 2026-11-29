@@ -328,6 +328,15 @@ print(f"busy {busy}", flush=True)
 #[test]
 fn python_store_and_the_rust_writer_on_one_copy_never_fork() {
     let copy = copy("stress-python");
+    // Python's Store writes only a Brain at its own schema: the copy is brought to it first
+    // (`0003-operational-act-index`, additive; the Rust writer reads either).
+    let migrated = python()
+        .args(["-m", "mentis.migrate"])
+        .arg(&copy.root)
+        .arg("--apply")
+        .output()
+        .unwrap();
+    assert!(migrated.status.success(), "{}", String::from_utf8_lossy(&migrated.stderr));
     let mut pythons: Vec<Child> = (0..2u32)
         .map(|p| {
             python()

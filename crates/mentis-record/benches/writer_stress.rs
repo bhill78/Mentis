@@ -66,18 +66,20 @@ fn job(tx: &mut Txn<'_>, size: Size, tag: u32, k: u32) -> Result<Duration, Write
 }
 
 fn conversation_of(root: &Path) -> String {
-    rusqlite::Connection::open_with_flags(
-        root.join("corpus.db"),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap()
-    .query_row(
+    // Through the reader's own connection, as everything here reads the Brain.
+    let reader = Brain::open(root).unwrap();
+    let mut scope = reader.read_scope(ReadClass::Foreground).unwrap();
+    let mut got = None;
+    let _ = scope.query(
         "SELECT conversation FROM operational WHERE conversation IS NOT NULL \
          GROUP BY conversation ORDER BY COUNT(*) DESC LIMIT 1",
-        [],
-        |r| r.get(0),
-    )
-    .unwrap_or_else(|_| "ent-000000000000".into())
+        &[],
+        &mut |row| {
+            got = row.value(0)?.text().map(str::to_owned);
+            Ok(Flow::Stop)
+        },
+    );
+    got.unwrap_or_else(|| "ent-000000000000".into())
 }
 
 /// Readers beside the writers: a Conversation's last 50 acts, in one scope each time.
