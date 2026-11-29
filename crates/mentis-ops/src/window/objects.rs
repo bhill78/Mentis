@@ -277,6 +277,27 @@ pub fn held_refs(
     Ok(held)
 }
 
+/// `public(describe(corpus, ref, verify="cached"))` of each of these, by reference: what a Turn's
+/// `returned_with` lists. [`DESCRIBE_STATEMENTS`] for any number of them.
+pub(crate) fn described_cached(
+    window: &Window,
+    scope: &mut dyn ReadScope,
+    refs: &[String],
+) -> Result<HashMap<String, Py>, OpError> {
+    let mut out = HashMap::with_capacity(refs.len());
+    if refs.is_empty() {
+        return Ok(out);
+    }
+    let described = read_described(scope, refs)?;
+    for reference in refs {
+        out.insert(
+            reference.clone(),
+            window.describe(&described, reference, Verify::Cached)?,
+        );
+    }
+    Ok(out)
+}
+
 /// For `posts?ids=&thread=1`: a version's kinds may be all that's kept of it.
 pub fn prepare_kinds(
     window: &Window,

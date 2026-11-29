@@ -2065,6 +2065,13 @@ def _turn_detail(st, tid, deliveries=None) -> dict:
 #: briefing.ts). Over it is refused whole, never silently cut short.
 TURNS_PER_READ = 64
 
+#: WHAT `GET /api/turns?ids=&fields=` MAY NAME: the keys of a Turn's view that
+#: Quiet reads after the M5 window drew its posts (`docs/rust/M5-conversation-
+#: window.md`, "Secondary"). Each is `_turn_view`'s own value; nothing else of
+#: `_turn_detail` is read for them -- no versions, filings or inspector, and
+#: not the delivery log the inspector filters.
+TURN_FIELDS = ("addressees", "expectations", "returned_with")
+
 
 from mentis.execution.mode import Refused as _ExecutionModeRefused  # noqa: E402
 
@@ -2115,6 +2122,31 @@ def _turns_read(st, query) -> dict:
     bad = [t for t in ids if "/" in t]
     if bad:
         raise _BadRequest(f"not a Turn id: {bad[0]!r}")
+    # A FORM OF THE SAME READ: only the named keys of each Turn's view, each
+    # exactly as the whole read says it, beside its `id`. What fails a Turn
+    # fails it the same way.
+    raw_fields = ",".join(query.get("fields") or [])
+    fields = list(dict.fromkeys(f.strip() for f in raw_fields.split(",")
+                                if f.strip()))
+    if "fields" in query:
+        unknown = [f for f in fields if f not in TURN_FIELDS]
+        if not fields or unknown:
+            raise _BadRequest(
+                f"no such field: {unknown[0]!r}; ask for any of "
+                + ", ".join(TURN_FIELDS) if unknown else
+                "name the fields: ?fields=" + ",".join(TURN_FIELDS))
+        from mentis.conversation.versions import presented
+        out = []
+        for tid in ids:
+            try:
+                view = _turn_view(st, presented(st.corpus,
+                                                st.corpus.read([tid])[0]))
+                out.append({"id": tid, "turn": {
+                    "id": view["id"], **{f: view[f] for f in fields}}})
+            except Exception as exc:                      # noqa: BLE001
+                out.append({"id": tid, "turn": None, "error": str(exc),
+                            "kind": type(exc).__name__})
+        return {"turns": out, "limit": TURNS_PER_READ, "fields": fields}
     # THE SHARED LOG IS USED ONLY WHILE IT IS STILL THE RECORD'S (review
     # MINOR-1). Read once and handed to every Turn, a delivery committed part
     # way through the batch would have left later Turns showing their newer
