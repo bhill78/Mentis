@@ -404,6 +404,8 @@ fn artifact_json(
         .ok_or_else(|| refused("intent-unreadable", "the durable intent record no longer verifies"))?;
     if family.as_deref() != Some("admission") || body.get("content").and_then(Json::as_str) != Some("held")
         || descriptor.get("digest").and_then(Json::as_str) != Some(digest)
+        || descriptor.get("media_type").and_then(Json::as_str) != Some("application/json")
+        || body.get("payload_type").and_then(Json::as_str) != Some("application/json")
     {
         return Err(refused("intent-unreadable", "the durable intent record no longer verifies"));
     }
@@ -459,8 +461,13 @@ fn intent_read(
     let snapshot = row.value.get("snapshot")
         .ok_or_else(|| refused("intent-unreadable", "the durable intent record no longer verifies"))?;
     let frozen = artifact_json(scope, root, snapshot)?;
-    if frozen.get("kind").and_then(Json::as_str) != Some("event")
+    if frozen.get("format").and_then(Json::as_str) != Some("mentis.magnet-perspective")
+        || frozen.get("version").and_then(Json::as_i64) != Some(1)
+        || frozen.get("kind").and_then(Json::as_str) != Some("event")
+        || frozen.get("brain").and_then(Json::as_str) != Some(brain)
+        || frozen.get("magnet").and_then(Json::as_str) != Some(mid)
         || frozen.get("perspective").and_then(Json::as_str) != Some(topic_id)
+        || frozen.get("event").and_then(Json::as_str) != Some("prepared")
         || frozen.get("data") != row.value.get("data")
     {
         return Err(refused("intent-unreadable", "the durable intent record no longer verifies"));
