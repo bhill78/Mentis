@@ -686,7 +686,8 @@ def front_delta(before, after):
                 groups["busy"] += n
             elif "client gone" in route:
                 groups["client_gone"] += n
-            elif ":forwarded" in route or route.startswith("forwarded:") or route in ("api", "fluid-api"):
+            elif (":forward:" in route or ":forwarded" in route or route.startswith("forwarded:")
+                  or route in ("api", "fluid-api")):
                 groups["forwarded"] += n
             else:
                 groups["answered_by_rust"] += n

@@ -92,3 +92,19 @@ def test_a_restart_during_a_level_is_said(tmp_path):
     assert out["restarts"][0]["gap_s"] == 24.0
     quiet = s.summary(140, 160)
     assert quiet["environment_restarted_during_level"] is False
+
+
+def test_classified_front_forwards_are_not_counted_as_rust_answers():
+    before = {
+        "personas:forward:compat:case": {"count": 2},
+        "working:forward:availability:record": {"count": 4},
+        "pulse:answered": {"count": 7},
+    }
+    after = {
+        "personas:forward:compat:case": {"count": 5},
+        "working:forward:availability:record": {"count": 6},
+        "pulse:answered": {"count": 11},
+        "topics:busy:rust:interactive": {"count": 1},
+    }
+    delta = R.front_delta(before, after)
+    assert delta["groups"] == {"forwarded": 5, "answered_by_rust": 4, "busy": 1}
