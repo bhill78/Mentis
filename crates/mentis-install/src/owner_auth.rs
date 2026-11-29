@@ -5,8 +5,10 @@
 //! are preserved but never admitted as owner sessions.
 
 use crate::Refused;
+use hmac::{Hmac, KeyInit, Mac};
 use scrypt::{Params, scrypt};
 use serde_json::{Map, Value, json};
+use sha1::Sha1;
 use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -125,24 +127,74 @@ impl Credential {
     }
 
     /// Prove the passphrase and issue one device session. MFA-enabled credentials are refused here
-    /// until the Rust TOTP provider is composed; they never fall back to passphrase-only.
+    /// rather than ever falling back to passphrase-only.
     pub fn login(&self, passphrase: &str, kind: &str, label: &str) -> Result<String, Refused> {
+        self.login_with_code(passphrase, None, kind, label)
+    }
+
+    /// Prove the local provider, including a one-use TOTP step or recovery code when enrolled.
+    pub fn login_with_code(
+        &self,
+        passphrase: &str,
+        code: Option<&str>,
+        kind: &str,
+        label: &str,
+    ) -> Result<String, Refused> {
         if !DEVICE_KINDS.contains(&kind) {
             return Err(Refused(format!("{kind:?} is not a device session kind")));
         }
-        let document = self.read()?;
-        if document.get("mfa").is_some() {
+        let mut document = self.read()?;
+        let mfa = enrolled_mfa(&document);
+        let has_mfa = mfa.is_some();
+        if has_mfa && code.is_none_or(|code| code.trim().is_empty()) {
             return Err(Refused(
-                "this owner credential requires a second factor".into(),
+                "this installation asks for a code from the authenticator app (or a recovery code) as well"
+                    .into(),
             ));
         }
         if !self.verify_passphrase(passphrase)? {
-            return Err(Refused("that is not the owner's passphrase".into()));
+            return Err(Refused(if has_mfa {
+                "that passphrase and code are not the owner's".into()
+            } else {
+                "that is not the owner's passphrase".into()
+            }));
         }
-        self.issue(kind, label)
+        let amr = if let Some(mfa) = mfa {
+            let change = second_factor(mfa, code.unwrap(), unix_seconds())?
+                .ok_or_else(|| Refused("that passphrase and code are not the owner's".into()))?;
+            match &change {
+                SecondFactor::Totp(step) => document["mfa"]["totp"]["last_step"] = (*step).into(),
+                SecondFactor::Recovery(digest) => {
+                    let kept = document["mfa"]["recovery"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|value| value.as_str() != Some(digest))
+                        .cloned()
+                        .collect();
+                    document["mfa"]["recovery"] = Value::Array(kept);
+                }
+            }
+            self.write(&document)?;
+            match change {
+                SecondFactor::Totp(_) => ["pwd", "otp", "mfa"],
+                SecondFactor::Recovery(_) => ["pwd", "recovery", "mfa"],
+            }
+        } else {
+            ["pwd", "", ""]
+        };
+        if has_mfa {
+            self.issue_with_amr(kind, label, &amr)
+        } else {
+            self.issue_with_amr(kind, label, &amr[..1])
+        }
     }
 
     pub fn issue(&self, kind: &str, label: &str) -> Result<String, Refused> {
+        self.issue_with_amr(kind, label, &["pwd"])
+    }
+
+    fn issue_with_amr(&self, kind: &str, label: &str, amr: &[&str]) -> Result<String, Refused> {
         if !DEVICE_KINDS.contains(&kind) {
             return Err(Refused(format!("{kind:?} is not a device session kind")));
         }
@@ -164,7 +216,7 @@ impl Credential {
             "sha256": digest, "kind": kind, "label": label.chars().take(80).collect::<String>(),
             "device": "", "created": now, "last_used": now,
             "expires": (now + SESSION_TTL_S) as f64, "identity": "owner",
-            "provider": "local", "subject": "owner", "amr": ["pwd"]
+            "provider": "local", "subject": "owner", "amr": amr
         }));
         let first = devices.len().saturating_sub(MOST_SESSIONS);
         *rows = others.into_iter().chain(devices.drain(first..)).collect();
@@ -269,6 +321,132 @@ impl Credential {
     }
 }
 
+#[derive(Debug)]
+enum SecondFactor {
+    Totp(u64),
+    Recovery(String),
+}
+
+fn enrolled_mfa(document: &Value) -> Option<&Value> {
+    let mfa = document.get("mfa")?;
+    mfa.get("totp")?
+        .get("secret")?
+        .as_str()
+        .is_some_and(|secret| !secret.is_empty())
+        .then_some(mfa)
+}
+
+fn second_factor(mfa: &Value, code: &str, now: u64) -> Result<Option<SecondFactor>, Refused> {
+    let totp = &mfa["totp"];
+    let secret = totp.get("secret").and_then(Value::as_str).unwrap_or("");
+    let last = totp.get("last_step").and_then(Value::as_u64);
+    if let Some(step) = matching_step(secret, code, now, last)? {
+        return Ok(Some(SecondFactor::Totp(step)));
+    }
+    let Some(want) = recovery_digest(code) else {
+        return Ok(None);
+    };
+    for digest in mfa
+        .get("recovery")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        if constant_time_eq(want.as_bytes(), digest.as_bytes()) {
+            return Ok(Some(SecondFactor::Recovery(digest.to_owned())));
+        }
+    }
+    Ok(None)
+}
+
+fn matching_step(
+    secret: &str,
+    code: &str,
+    now: u64,
+    last_step: Option<u64>,
+) -> Result<Option<u64>, Refused> {
+    let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+    if code.len() != 6 || !code.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Ok(None);
+    }
+    let key = decode_base32(secret)?;
+    let current = now / 30;
+    let mut found = None;
+    for step in current.saturating_sub(1)..=current.saturating_add(1) {
+        let candidate = hotp(&key, step)?;
+        if constant_time_eq(candidate.as_bytes(), code.as_bytes())
+            && last_step.is_none_or(|last| step > last)
+            && found.is_none()
+        {
+            found = Some(step);
+        }
+    }
+    Ok(found)
+}
+
+fn hotp(key: &[u8], counter: u64) -> Result<String, Refused> {
+    let mut mac = Hmac::<Sha1>::new_from_slice(key)
+        .map_err(|_| Refused("owner credential has an invalid TOTP secret".into()))?;
+    mac.update(&counter.to_be_bytes());
+    let bytes = mac.finalize().into_bytes();
+    let offset = usize::from(bytes[19] & 0x0f);
+    let value = (u32::from(bytes[offset] & 0x7f) << 24)
+        | (u32::from(bytes[offset + 1]) << 16)
+        | (u32::from(bytes[offset + 2]) << 8)
+        | u32::from(bytes[offset + 3]);
+    Ok(format!("{:06}", value % 1_000_000))
+}
+
+fn decode_base32(text: &str) -> Result<Vec<u8>, Refused> {
+    let mut bits = 0u32;
+    let mut held = 0u32;
+    let mut out = Vec::new();
+    for byte in text.bytes().filter(|byte| !byte.is_ascii_whitespace()) {
+        if byte == b'=' {
+            break;
+        }
+        let value = match byte.to_ascii_uppercase() {
+            b'A'..=b'Z' => byte.to_ascii_uppercase() - b'A',
+            b'2'..=b'7' => byte - b'2' + 26,
+            _ => {
+                return Err(Refused(
+                    "owner credential has an invalid TOTP secret".into(),
+                ));
+            }
+        };
+        held = (held << 5) | u32::from(value);
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((held >> bits) as u8);
+            held &= (1u32 << bits).saturating_sub(1);
+        }
+    }
+    if out.is_empty() {
+        return Err(Refused(
+            "owner credential has an invalid TOTP secret".into(),
+        ));
+    }
+    Ok(out)
+}
+
+fn recovery_digest(code: &str) -> Option<String> {
+    const ALPHABET: &str = "abcdefghjkmnpqrstuvwxyz23456789";
+    let raw: String = code
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '-' | '\t'))
+        .flat_map(char::to_lowercase)
+        .collect();
+    if raw.len() != 16 || !raw.chars().all(|c| ALPHABET.contains(c)) {
+        return None;
+    }
+    let mut hash = Sha256::new();
+    hash.update(b"mentis-recovery\0");
+    hash.update(raw.as_bytes());
+    Some(hex(&hash.finalize()))
+}
+
 pub fn credential_path(brain: &Path, named: Option<&Path>) -> PathBuf {
     if let Some(named) = named {
         return named.to_path_buf();
@@ -352,6 +530,20 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
             usize::from(left.get(at).copied().unwrap_or(0) ^ right.get(at).copied().unwrap_or(0));
     }
     difference == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn totp_is_rfc_4226_hotp_with_a_thirty_second_counter_and_no_replay() {
+        let secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+        assert_eq!(matching_step(secret, "755224", 0, None).unwrap(), Some(0));
+        assert_eq!(matching_step(secret, "287082", 59, None).unwrap(), Some(1));
+        assert_eq!(matching_step(secret, "287082", 59, Some(1)).unwrap(), None);
+        assert_eq!(matching_step(secret, "287 082", 59, None).unwrap(), Some(1));
+    }
 }
 
 #[cfg(not(windows))]

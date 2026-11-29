@@ -1,5 +1,6 @@
 use mentis_install::owner_auth::{Credential, credential_path};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::process::Command;
 
@@ -66,6 +67,68 @@ fn changing_a_passphrase_ends_devices_but_keeps_nodes_and_owner_policy() {
 }
 
 #[test]
+fn an_enrolled_recovery_code_is_spent_before_the_session_is_issued() {
+    let file = path("mfa-recovery");
+    let credential = Credential::new(file.clone());
+    credential
+        .set_passphrase("a sufficiently long MFA passphrase")
+        .unwrap();
+    let recovery = "abcd-efgh-jkmn-pqrs";
+    // Spell the canonical 16 characters explicitly: separators are not part of the digest.
+    let mut hash = Sha256::new();
+    hash.update(b"mentis-recovery\0abcdefghjkmnpqrs");
+    let digest: String = hash
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let mut document: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    document["mfa"] = serde_json::json!({
+        "totp": {"secret": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "algorithm": "SHA1",
+                 "digits": 6, "period": 30, "enrolled": 1},
+        "recovery": [digest]
+    });
+    fs::write(&file, serde_json::to_vec_pretty(&document).unwrap()).unwrap();
+
+    assert!(
+        credential
+            .login(
+                "a sufficiently long MFA passphrase",
+                "bearer",
+                "without code"
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("asks for a code")
+    );
+    let token = credential
+        .login_with_code(
+            "a sufficiently long MFA passphrase",
+            Some(recovery),
+            "bearer",
+            "recovery",
+        )
+        .unwrap();
+    assert!(credential.admits(&token).unwrap());
+    assert!(
+        credential
+            .login_with_code(
+                "a sufficiently long MFA passphrase",
+                Some(recovery),
+                "bearer",
+                "replay",
+            )
+            .is_err()
+    );
+    let changed: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+    assert!(changed["mfa"]["recovery"].as_array().unwrap().is_empty());
+    assert_eq!(
+        changed["sessions"].as_array().unwrap().last().unwrap()["amr"],
+        serde_json::json!(["pwd", "recovery", "mfa"])
+    );
+}
+
+#[test]
 fn credential_is_beside_not_inside_the_brain() {
     let brain = path("location").parent().unwrap().join("brain");
     assert_eq!(
@@ -103,7 +166,7 @@ fn python_and_rust_owner_credentials_are_interchangeable() {
         .unwrap();
     assert!(check.success(), "Python refused Rust's credential contract");
 
-    let make = Command::new(python)
+    let make = Command::new(&python)
         .current_dir(repo)
         .args([
             "-c",
@@ -125,4 +188,39 @@ fn python_and_rust_owner_credentials_are_interchangeable() {
             .unwrap()
     );
     assert!(credential.admits(python_token.trim()).unwrap());
+
+    let enroll = Command::new(&python)
+        .current_dir(repo)
+        .args([
+            "-c",
+            "import json,pathlib,sys,time; from mentis.auth import totp; p=pathlib.Path(sys.argv[1]); d=json.loads(p.read_text()); s=totp.new_secret(); d['mfa']={'totp':{'secret':s,'algorithm':'SHA1','digits':6,'period':30,'enrolled':time.time(),'last_step':None},'recovery':[]}; p.write_text(json.dumps(d)); print(totp.code_at(s,time.time()))",
+        ])
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(
+        enroll.status.success(),
+        "{}",
+        String::from_utf8_lossy(&enroll.stderr)
+    );
+    let code = String::from_utf8(enroll.stdout).unwrap();
+    let mfa_token = credential
+        .login_with_code(
+            "the Python-created owner passphrase",
+            Some(code.trim()),
+            "bearer",
+            "Rust MFA",
+        )
+        .unwrap();
+    assert!(credential.admits(&mfa_token).unwrap());
+    assert!(
+        credential
+            .login_with_code(
+                "the Python-created owner passphrase",
+                Some(code.trim()),
+                "bearer",
+                "replayed Rust MFA",
+            )
+            .is_err()
+    );
 }

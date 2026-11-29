@@ -7,7 +7,7 @@ use mentis_record::{
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "mentis install --package DIR --root DIR --mode MODE [--portable] [--config DIR] [--data DIR] [--host HOST] [--port PORT] [--public-origin URL] [--server URL]\nmentis update --package DIR --config FILE\nmentis rollback --config FILE\nmentis start --config FILE\nmentis show --config FILE\nmentis brain create --config FILE\nmentis backup create --config FILE --dest DIR [--portable]\nmentis backup verify --backup DIR [--config FILE]\nmentis backup restore-plan --backup DIR (--config FILE|--brain DIR)\nmentis backup restore --backup DIR (--config FILE|--brain DIR) --confirm DIGEST\nmentis backup resume (--config FILE|--brain DIR) --id ID [--reverse]\nmentis backup discard-quarantine (--config FILE|--brain DIR) --id ID --confirm ID\nmentis owner set|token --config FILE --passphrase-env NAME";
+const USAGE: &str = "mentis install --package DIR --root DIR --mode MODE [--portable] [--config DIR] [--data DIR] [--host HOST] [--port PORT] [--public-origin URL] [--server URL]\nmentis update --package DIR --config FILE\nmentis rollback --config FILE\nmentis start --config FILE\nmentis show --config FILE\nmentis brain create --config FILE\nmentis backup create --config FILE --dest DIR [--portable]\nmentis backup verify --backup DIR [--config FILE]\nmentis backup restore-plan --backup DIR (--config FILE|--brain DIR)\nmentis backup restore --backup DIR (--config FILE|--brain DIR) --confirm DIGEST\nmentis backup resume (--config FILE|--brain DIR) --id ID [--reverse]\nmentis backup discard-quarantine (--config FILE|--brain DIR) --id ID --confirm ID\nmentis owner set|token --config FILE --passphrase-env NAME [--code-env NAME]";
 
 fn main() -> ExitCode {
     match run(std::env::args().skip(1).collect()) {
@@ -294,6 +294,7 @@ fn owner_command(args: &[String]) -> Result<u8, Refused> {
     };
     let mut config = None;
     let mut passphrase_env = None;
+    let mut code_env = None;
     let mut at = 1;
     while at < args.len() {
         let flag = args[at].as_str();
@@ -303,6 +304,7 @@ fn owner_command(args: &[String]) -> Result<u8, Refused> {
         match flag {
             "--config" => config = Some(PathBuf::from(value)),
             "--passphrase-env" => passphrase_env = Some(value.clone()),
+            "--code-env" => code_env = Some(value.clone()),
             _ => return Err(Refused(format!("unknown owner option {flag:?}"))),
         }
         at += 2;
@@ -311,13 +313,23 @@ fn owner_command(args: &[String]) -> Result<u8, Refused> {
     let variable = required(passphrase_env, "--passphrase-env")?;
     let passphrase = std::env::var(&variable)
         .map_err(|_| Refused(format!("environment variable {variable} is not set")))?;
+    let code = code_env
+        .map(|variable| {
+            std::env::var(&variable)
+                .map_err(|_| Refused(format!("environment variable {variable} is not set")))
+        })
+        .transpose()?;
     let credential = Credential::new(config.owner_credential());
     match action {
-        "set" => {
+        "set" if code.is_none() => {
             credential.set_passphrase(&passphrase)?;
             println!("{}", credential.path().display());
         }
-        "token" => println!("{}", credential.login(&passphrase, "bearer", "mentis CLI")?),
+        "set" => return Err(Refused("owner set does not take --code-env".into())),
+        "token" => println!(
+            "{}",
+            credential.login_with_code(&passphrase, code.as_deref(), "bearer", "mentis CLI")?
+        ),
         other => return Err(Refused(format!("unknown owner action {other:?}"))),
     }
     Ok(0)
