@@ -1,9 +1,9 @@
 //! The durable, shared half of a worker `brief`.
 //!
 //! Python composes this foundation from the record and then adds `outstanding_work` from its kept
-//! `CurrentWork` model. Rust must not serve a complete brief until that live projection moves, but
-//! the record half can move independently and be checked now. Every read below is keyed by the
-//! named Conversation (or by the small vocabulary catalogue); unrelated Turns are never walked.
+//! `CurrentWork` model. Rust owns the bounded ordinary record-complete subset and forwards richer
+//! live work whole; it never substitutes an empty list. Every read below is keyed by the named
+//! Conversation (or by the small vocabulary catalogue); unrelated Turns are never walked.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 

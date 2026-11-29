@@ -473,7 +473,7 @@ fn brief_uses_only_the_checked_grant_identity() {
             &checked,
         ),
         Read::NotOwned,
-        "a valid brief forwards whole until CurrentWork is native"
+        "this valid rich brief forwards until its CurrentWork shape is native"
     );
 }
 
