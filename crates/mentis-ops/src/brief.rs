@@ -40,6 +40,9 @@ const RECENT: &str = "SELECT e.id,e.body FROM entry l JOIN entry e ON e.id = l.l
        AND NOT EXISTS (SELECT 1 FROM entry s WHERE s.link_to = l.id AND s.link_relation = \
          (SELECT body FROM entry WHERE def_name = 'superseding-relation' LIMIT 1)) \
      ORDER BY e.recorded_at DESC,e.seq DESC LIMIT 5";
+const CONTRIBUTIONS: &str = "SELECT COUNT(*) FROM entry l JOIN entry e ON e.id = l.link_from \
+     WHERE l.link_relation = 'in-conversation' AND l.link_to = ?1 \
+       AND e.family = 'entry' AND e.def_name = 'contribution' AND e.link_relation IS NULL";
 const GOVERNING_EVIDENCE: &str = "SELECT 1 FROM entry WHERE \
      (link_from IN (SELECT value FROM json_each(?1)) \
        AND link_relation IN ('derived-from','extracted-from','outcome-of','in-context')) \
@@ -59,6 +62,7 @@ pub const STATEMENTS: &[&str] = &[
     PLACEMENTS,
     MATERIAL,
     RECENT,
+    CONTRIBUTIONS,
     GOVERNING_EVIDENCE,
 ];
 
@@ -686,7 +690,7 @@ pub fn durable_agent(
                 why: "brief placement moved while read".into(),
             })?;
         let declared = body_string(placement, "delivery")?;
-        let condition = match body_string(placement, "when")?
+        let declared_condition = match body_string(placement, "when")?
             .filter(|value| !value.trim().is_empty())
         {
             Some(condition) => Some(condition),
@@ -702,12 +706,12 @@ pub fn durable_agent(
                 "reference",
                 "placed by reference: it stands, and the run is given where to read it rather than the text",
             ),
-            Some("conditional") if condition.is_none() => (
+            Some("conditional") if declared_condition.is_none() => (
                 "full",
                 "placed conditional, but no condition is recorded to state, so it is delivered in full",
             ),
             Some("conditional")
-                if condition
+                if declared_condition
                     .as_ref()
                     .is_some_and(|value| value.chars().count() > 240) => (
                 "full",
@@ -730,9 +734,29 @@ pub fn durable_agent(
             text: crate::conversation_live::content_of(body, definition)?,
             title: formed_title(body, definition)?,
             level: level.to_owned(),
-            condition,
+            condition: (declared.as_deref() == Some("conditional"))
+                .then_some(declared_condition)
+                .flatten(),
             why: why.to_owned(),
         });
+    }
+    let mut contribution_count = 0usize;
+    scope.query(CONTRIBUTIONS, &[Param::Text(conversation)], &mut |row| {
+        contribution_count = reads::as_f64(&reads::number(row, 0)?) as usize;
+        Ok(Flow::Stop)
+    })?;
+    if contribution_count > 5 {
+        withheld.push(dict([
+            ("source_kind", Py::str("contribution")),
+            ("source_id", Py::None),
+            (
+                "why",
+                Py::str(&format!(
+                    "{} earlier contributions not included in compact orientation",
+                    contribution_count - 5
+                )),
+            ),
+        ]));
     }
     let mut blocks = Vec::new();
     let mut references = Vec::new();
