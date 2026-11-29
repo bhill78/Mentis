@@ -356,6 +356,32 @@ impl Runs {
         })
     }
 
+    /// Give an unsupported collection operation back to the compatibility owner without leaving
+    /// a stale Rust view in front of its newer run. Running native work remains the one operation.
+    pub fn handoff(&self, corpus: &str, key: &str) -> Result<(), String> {
+        let mut runs = self
+            .runs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.prune(&mut runs, now(), 0);
+        let map_key = (corpus.to_owned(), key.to_owned());
+        if let Some(run) = runs.get(&map_key)
+            && run
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .state
+                == "running"
+        {
+            return Err(format!(
+                "a {} is already running for this collection; wait for it or cancel it",
+                run.kind
+            ));
+        }
+        runs.remove(&map_key);
+        Ok(())
+    }
+
     #[cfg(test)]
     fn wait(&self, corpus: &str, key: &str) -> Json {
         let run = self
@@ -460,5 +486,26 @@ mod tests {
         assert!(runs.get("corpus", "new-2").is_some());
         assert!(runs.get("corpus", "draft-3").is_some());
         assert!(runs.get("corpus", "col-kept").is_some());
+    }
+
+    #[test]
+    fn compatibility_handoff_never_overlaps_running_native_work() {
+        let runs = Runs::production();
+        let (started, saw_start) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        runs.start("corpus", "col-1", "plan", None, move |_| {
+            started.send(()).unwrap();
+            released.recv().unwrap();
+            Ok(Json::Null)
+        })
+        .unwrap();
+        saw_start
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert!(runs.handoff("corpus", "col-1").unwrap_err().contains("already running"));
+        release.send(()).unwrap();
+        runs.wait("corpus", "col-1");
+        runs.handoff("corpus", "col-1").unwrap();
+        assert!(runs.get("corpus", "col-1").is_none());
     }
 }
