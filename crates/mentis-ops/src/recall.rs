@@ -1427,13 +1427,6 @@ fn governing(
         if definition.ground()? != Ground::DirectsWork {
             continue;
         }
-        // A form changes the component title and may contain reference-valued delivered fields.
-        // The existing instruction renderer owns those words; composition will share it next.
-        if loads(definition.form.text()).is_some_and(|form| form.truthy()) {
-            return Err(OpError::NotOwned {
-                why: "formed governance needs the full composer".into(),
-            });
-        }
         let state = standing
             .get(&Id(id.clone()))
             .ok_or_else(|| OpError::NotOwned {
@@ -1470,6 +1463,23 @@ fn governing(
         }
         let words = crate::conversation_live::content_of(&entry.body, definition)?;
         let summary = python::first_line(&words, 240);
+        let title = if loads(definition.form.text()).is_some_and(|form| form.truthy()) {
+            let fields = definition.fields.items_or_none()?;
+            let mut declared = Vec::new();
+            for field in fields {
+                declared.extend(field.string()?);
+            }
+            ["name", "about"]
+                .into_iter()
+                .filter(|wanted| declared.iter().any(|field| field == wanted))
+                .filter_map(|name| entry.body.get(name).and_then(Py::as_str))
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .collect::<Vec<_>>()
+                .join(" — ")
+        } else {
+            String::new()
+        };
         if rows.len() >= cap {
             omitted += 1;
             continue;
@@ -1532,7 +1542,10 @@ fn governing(
         let mut row = dict([
             ("id", Py::str(&entry.id)),
             ("kind", Py::str(&entry.kind)),
-            ("title", Py::str(&summary)),
+            (
+                "title",
+                Py::str(if title.is_empty() { &summary } else { &title }),
+            ),
             ("summary", Py::str(&summary)),
             ("why", Py::str(why)),
             (

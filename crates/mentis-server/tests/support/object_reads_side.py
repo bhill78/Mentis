@@ -121,6 +121,14 @@ def change(brain):
     governance_challenge = ladder_writes.challenge(
         cv, target=evidenced_governance, because="the instruction may be too broad",
         evidence=[owed_turn], by=owner)["disputed"]
+    formed_governance = corpus.create_and_establish(
+        kind="discipline", body={
+            "name": "Fixture discipline", "about": "nevermatchingformedscope",
+            "text": "Apply the fixture discipline carefully.",
+            "tools": ["the parity harness"], "verification": "Compare exact bytes.",
+            "limits": "Only this bounded fixture."}, attributed_to=owner)
+    cv.place(formed_governance, owed_home, by=owner,
+             because="exercise formed governance composition")
     adoption_requested = ladder_writes.record(
         cv, kind="lesson", body={"text": "Quasarrequested remains under review."}, by=owner,
         basis=[owed_turn])["entry"]
@@ -235,6 +243,7 @@ def change(brain):
         "evidenced_governance": evidenced_governance,
         "governance_outcome": governance_outcome,
         "governance_challenge": governance_challenge,
+        "formed_governance": formed_governance,
         "adoption_requested": adoption_requested, "adoption_declined": adoption_declined,
         "source": source, "attached": attached, "whole": whole, "holder": holder,
         "edited_holder": edited_holder, "deleted_holder": deleted_holder, "many": many,
