@@ -1544,6 +1544,32 @@ class Store:
             args.append(json.dumps(wanted))
         return self._entries("WHERE " + " AND ".join(where), tuple(args))
 
+    def produced_by_acts_in(self, conversation: str) -> list[str]:
+        """The ids every act IN ONE CONVERSATION links to with `produced`, in
+        append order of the links, each once.
+
+        An act is in the Conversation when it names it, or names none and
+        names a Turn the Conversation holds (`in-conversation`) -- the two
+        ways `ladder.recorded_by` places the act that recorded an entry. A
+        superset of what that places there (an act may name a Turn and another
+        Conversation, an entry may have several producers); the caller's exact
+        check still decides. Read through `idx_operational_conversation`,
+        `idx_operational_turn`, `idx_entry_link_to` and `idx_entry_link_from`:
+        the cost follows the Conversation's own acts, never the record's size.
+        No act is decoded."""
+        rows = self._rows(
+            "SELECT e.link_to AS ref, e.seq AS seq FROM operational o "
+            "JOIN entry e ON e.link_from = o.id AND e.link_relation = 'produced' "
+            "WHERE o.conversation = ? "
+            "UNION "
+            "SELECT e.link_to, e.seq FROM operational o "
+            "JOIN entry e ON e.link_from = o.id AND e.link_relation = 'produced' "
+            "WHERE o.conversation IS NULL AND o.turn IN ("
+            "  SELECT link_from FROM entry WHERE link_to = ? "
+            "  AND link_relation = 'in-conversation') "
+            "ORDER BY seq", (conversation, conversation))
+        return list(dict.fromkeys(r[0] for r in rows if r[0]))
+
     def deliveries(self) -> list[dict]:
         return self._deliveries()
 

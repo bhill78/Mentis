@@ -68,6 +68,49 @@ class _Reads:
         return self._named[name]
 
 
+#: Off only for the parity test, which compares the scoped answer with the
+#: whole-Brain one it replaces.
+SCOPED_CONVERSATION = True
+
+
+def _listed(corpus, kinds: dict, want: dict):
+    """(kind, its definition, entry) for every entry a list read may list, in
+    the order the whole-Brain read walked them: Kind by Kind as
+    `kind_definitions` holds them, each Kind's entries in append order.
+
+    ONE CONVERSATION'S LIST STARTS FROM THAT CONVERSATION (TEST, 2026-11-28:
+    `?conversation=` took 2.8-3.7 s for Learning and 1.5-2.2 s for Adopted,
+    walking every entry of every Kind and asking each who recorded it, to keep
+    the few recorded there). An entry is in a Conversation's list only when
+    the act that recorded it is placed there (`ladder.recorded_by`), and that
+    act `produced` it; so the candidates are what that Conversation's acts
+    produced, read by index (`produced_by_acts_in`). The exact filter below
+    still decides each one, so the answer is the old answer: the candidates
+    are a superset of it. A value that is not a Conversation's id (the filter
+    also takes a Conversation's NAME) is read the whole-Brain way, as before."""
+    conv = want.get("conversation")
+    scoped = getattr(corpus, "produced_by_acts_in", None)
+    if (SCOPED_CONVERSATION and conv and scoped is not None
+            and isinstance(conv, str) and conv.startswith("ent-")):
+        from mentis.spine.seam import ENTRY
+        by_kind: dict[str, list] = {}
+        for e in corpus.read(scoped(conv)):       # append order (seq)
+            if e.get("family") != ENTRY or e.get("link") is not None:
+                continue
+            by_kind.setdefault(((e.get("definition") or {}).get("name")), []).append(e)
+        for kind, d in kinds.items():
+            if want["kind"] and want["kind"] != kind:
+                continue
+            for entry in by_kind.get(kind, ()):
+                yield kind, d, entry
+        return
+    for kind, d in kinds.items():
+        if want["kind"] and want["kind"] != kind:
+            continue
+        for entry in corpus.entries_of_kind(kind):
+            yield kind, d, entry
+
+
 def _history(cv, eid, reads=None):
     acts = (reads or _Reads(cv)).acts_about(eid)
     alias = (reads.alias if reads else cv.alias)
@@ -816,58 +859,55 @@ def routes(st, path, query, body, method, presented=None):
     want = {k: one(k) for k in ("kind", "conversation", "agent", "runtime", "status")}
     words = (one("q", "") or "").lower().split()
     adopted_view = path.endswith("/adopted")
-    for kind, d in kind_definitions(corpus).items():
-        if want["kind"] and want["kind"] != kind:
+    for kind, d, entry in _listed(corpus, kind_definitions(corpus), want):
+        eid = entry["id"]
+        # THE CHEAP QUESTIONS FIRST, so a full item is built only for
+        # entries that can still be listed.
+        if (entry.get("recorded_at") or 0) < since:
             continue
-        for entry in corpus.entries_of_kind(kind):
-            eid = entry["id"]
-            # THE CHEAP QUESTIONS FIRST, so a full item is built only for
-            # entries that can still be listed.
-            if (entry.get("recorded_at") or 0) < since:
+        if words:
+            hay = " ".join(str(v) for v in (entry.get("body") or {}).values()).lower()
+            if not all(token in hay for token in words):
                 continue
-            if words:
-                hay = " ".join(str(v) for v in (entry.get("body") or {}).values()).lower()
-                if not all(token in hay for token in words):
-                    continue
-            standing = corpus.stands(eid)["stands"]
-            if adopted_view:
-                # ADOPTED IS ADOPTABLE MATERIAL THAT STANDS (owner decision 2,
-                # review B1). The notes holding a request's because, a decline's,
-                # withdrawal's or objection's reason are established by their
-                # act, and are notes -- not adoptable -- so they never appear;
-                # adopted material later used as an objection still does.
-                eligible = standing and adoptable(corpus, entry)
-            else:
-                eligible = ((d.get("knowing") == "that" and not standing)
-                            or bool(requests(corpus, eid))
-                            or bool(corpus.links(relation="declines", to=eid)))
-            if not eligible:
+        standing = corpus.stands(eid)["stands"]
+        if adopted_view:
+            # ADOPTED IS ADOPTABLE MATERIAL THAT STANDS (owner decision 2,
+            # review B1). The notes holding a request's because, a decline's,
+            # withdrawal's or objection's reason are established by their
+            # act, and are notes -- not adoptable -- so they never appear;
+            # adopted material later used as an objection still does.
+            eligible = standing and adoptable(corpus, entry)
+        else:
+            eligible = ((d.get("knowing") == "that" and not standing)
+                        or bool(requests(corpus, eid))
+                        or bool(corpus.links(relation="declines", to=eid)))
+        if not eligible:
+            continue
+        if any(want[k] for k in ("conversation", "agent", "runtime")):
+            attribution = read.recorded_by(corpus, cv, eid) or {}
+            if want["conversation"] and want["conversation"] not in (
+                    attribution.get("conversation"), attribution.get("conversation_name")):
                 continue
-            if any(want[k] for k in ("conversation", "agent", "runtime")):
-                attribution = read.recorded_by(corpus, cv, eid) or {}
-                if want["conversation"] and want["conversation"] not in (
-                        attribution.get("conversation"), attribution.get("conversation_name")):
-                    continue
-                if want["runtime"] and want["runtime"] != attribution.get("runtime"):
-                    continue
-                # THE AGENT, as the filter row names one: a participant id, an
-                # alias with or without its `@`, the runtime it ran on, or the
-                # Persona it was wearing, by id or name.
-                if want["agent"] and want["agent"].lstrip("@").lower() not in {
-                        str(v).lstrip("@").lower() for v in (
-                            attribution.get("participant"), attribution.get("alias"),
-                            attribution.get("runtime"), attribution.get("persona"),
-                            attribution.get("persona_name")) if v}:
-                    continue
-            item = _item(corpus, cv, entry, reads)
-            if adopted_view:
-                adopted = _adopted(cv, eid, reads) or {}
-                item.update(adopted_by=adopted.get("by"),
-                            adopted_by_alias=cv.alias(adopted["by"]) if adopted.get("by") else None,
-                            adopted_at=adopted.get("at"),
-                            because=adopted.get("because"), scope=_scope(cv, eid),
-                            history=_history(cv, eid, reads), challenges=read.challenges_of(corpus, eid))
-            all_items.append(item)
+            if want["runtime"] and want["runtime"] != attribution.get("runtime"):
+                continue
+            # THE AGENT, as the filter row names one: a participant id, an
+            # alias with or without its `@`, the runtime it ran on, or the
+            # Persona it was wearing, by id or name.
+            if want["agent"] and want["agent"].lstrip("@").lower() not in {
+                    str(v).lstrip("@").lower() for v in (
+                        attribution.get("participant"), attribution.get("alias"),
+                        attribution.get("runtime"), attribution.get("persona"),
+                        attribution.get("persona_name")) if v}:
+                continue
+        item = _item(corpus, cv, entry, reads)
+        if adopted_view:
+            adopted = _adopted(cv, eid, reads) or {}
+            item.update(adopted_by=adopted.get("by"),
+                        adopted_by_alias=cv.alias(adopted["by"]) if adopted.get("by") else None,
+                        adopted_at=adopted.get("at"),
+                        because=adopted.get("because"), scope=_scope(cv, eid),
+                        history=_history(cv, eid, reads), challenges=read.challenges_of(corpus, eid))
+        all_items.append(item)
     all_items.sort(key=lambda i: i["recorded_at"] or 0, reverse=True)
     # THE COUNTS ARE THE CHIPS, so they are taken BEFORE the status and
     # challenged filters the chips themselves set: choosing "adoption

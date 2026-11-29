@@ -584,6 +584,12 @@ class Corpus:
         return self._store.links(relation=relation, to=to, frm=frm,
                                  to_any=to_any, frm_any=frm_any)
 
+    def produced_by_acts_in(self, conversation: str) -> list[str]:
+        """What acts in one Conversation produced, by index (see
+        `Store.produced_by_acts_in`): the candidates a Conversation-scoped
+        Ladder read starts from instead of every entry of every Kind."""
+        return self._store.produced_by_acts_in(conversation)
+
     def definition_for(self, entry: dict) -> dict | None:
         """The definition version this entry was written against, always.
 
