@@ -4,6 +4,15 @@ M7 replaces the platform-specific Python installers with the `mentis` Rust appli
 contain already-built `mentis`, `mentis-server`, and `mentis-mcp` binaries, Fluid's built assets, and
 the route table. Installing or running a package requires none of Python, Rust, Node.js, or Git.
 
+For an air-gapped Linux transfer, build those release binaries and Fluid once on a build machine,
+then run `python tools/build_offline_package.py --out DIST --version VERSION`. The resulting
+`mentis-offline-VERSION.tar.gz` and its `.sha256` sidecar are the transfer unit. After checking and
+extracting it, run the archive's `bin/mentis install --package EXTRACTED_DIR ...`. A later archive is
+the manual update unit and is applied with the installed `bin/mentis update --package
+EXTRACTED_DIR --config FILE`. Neither operation has a download path. `OFFLINE-CONTENTS.json` records
+the exact categories present and absent; `MENTIS-PACKAGE.json` records the SHA-256 of every byte the
+installer will copy. The same archive can be used for a clean install or a manual update.
+
 The installed layout has three explicit roots:
 
 - `app`: immutable packaged binaries and built web assets;
