@@ -156,6 +156,14 @@ The destination is a fully Rust-owned backend, with the Brain unchanged and MARS
   integrity, authority, transaction and provenance guarantee in this file holds unchanged
   whichever language performs the write. The sequence is
   `C:\Work\evidence\rust-first-2026-11-28\MIGRATION-PLAN.md` (M0-M7).
+- **Self-contained installation (owner, 2026-11-28; a standing product requirement).** Mentis
+  installs and runs without the user installing Python, Rust, Node.js, Git or other development
+  tooling: the installation bundles what the core needs. One core application serves standalone
+  desktop, portable, dedicated-server and container deployments, packaged for Windows, Linux and
+  macOS. External agent runtimes and their dependencies are optional capabilities, never
+  prerequisites for Mentis to operate. Application binaries, configuration and Brain data stay
+  separate. Each migration step keeps this true and, as Python leaves the core, removes bundled
+  dependencies the core no longer needs and simplifies installation and start-up.
 
 ## Brains
 
