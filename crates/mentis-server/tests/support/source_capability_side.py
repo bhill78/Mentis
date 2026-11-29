@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Deterministic optional Source host for Rust acceptance tests."""
 import base64
 import hashlib
