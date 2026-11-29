@@ -108,6 +108,19 @@ def change(brain):
         cv, kind="outcome", body={"text": "The conclusion worked in practice.",
                                   "result": "worked", "attempted": True},
         by=owner, outcome_of=neighbourhood_child, in_context=owed_home)["entry"]
+    evidenced_governance = cv.instruct_conversation(
+        owed_home, "Check the evidence before closing this fixture.",
+        about="bounded evidence composition", attributed_to=owner)
+    ladder_writes.edge(corpus, evidenced_governance, owed_turn, "extracted-from", by=owner)
+    ladder_writes.edge(corpus, recorded_provenance, evidenced_governance, "supports", by=owner,
+                       body={"reason": "the provenance supports this instruction"})
+    governance_outcome = ladder_writes.record(
+        cv, kind="outcome", body={"text": "The evidence check worked.",
+                                  "result": "worked", "attempted": True},
+        by=owner, outcome_of=evidenced_governance, in_context=owed_home)["entry"]
+    governance_challenge = ladder_writes.challenge(
+        cv, target=evidenced_governance, because="the instruction may be too broad",
+        evidence=[owed_turn], by=owner)["disputed"]
     adoption_requested = ladder_writes.record(
         cv, kind="lesson", body={"text": "Quasarrequested remains under review."}, by=owner,
         basis=[owed_turn])["entry"]
@@ -219,6 +232,9 @@ def change(brain):
         "neighbourhood_parent": neighbourhood_parent,
         "neighbourhood_child": neighbourhood_child,
         "neighbourhood_outcome": neighbourhood_outcome,
+        "evidenced_governance": evidenced_governance,
+        "governance_outcome": governance_outcome,
+        "governance_challenge": governance_challenge,
         "adoption_requested": adoption_requested, "adoption_declined": adoption_declined,
         "source": source, "attached": attached, "whole": whole, "holder": holder,
         "edited_holder": edited_holder, "deleted_holder": deleted_holder, "many": many,

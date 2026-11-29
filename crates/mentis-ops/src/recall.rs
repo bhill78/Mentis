@@ -32,11 +32,6 @@ const WHOLE_BRAIN: &str = "SELECT id FROM entry WHERE def_name = 'whole-brain' \
      AND family = 'entry' AND link_relation IS NULL ORDER BY seq";
 const MATERIAL: &str = "SELECT id,def_name,def_version,body,seq,attributed_to,recorded_at FROM entry WHERE family = 'entry' \
      AND link_relation IS NULL AND id IN (SELECT value FROM json_each(?1)) ORDER BY seq";
-/// Evidence makes the governing trailer non-empty. It is a complete-composition forward until the
-/// trailer reader moves; `scoped-to` itself is the placement already being composed.
-const OTHER_OUTGOING: &str = "SELECT 1 FROM entry WHERE link_from IN \
-     (SELECT value FROM json_each(?1)) AND link_relation IS NOT NULL \
-     AND link_relation IN ('derived-from','extracted-from','outcome-of','in-context') LIMIT 1";
 /// A link other than establishment or recording can change adoption status, make an entry the
 /// words of an act, supply a basis/trailer or bring a derived neighbourhood. Recording provenance
 /// itself is read below through the bounded `produced` link and operational-id point lookup.
@@ -44,6 +39,8 @@ const KNOWLEDGE_LINK: &str = "SELECT 1 FROM entry WHERE link_relation IS NOT NUL
      AND NOT (link_relation IN ('establishes','produced') \
        OR (link_from IN (SELECT value FROM json_each(?1)) \
            AND link_relation IN ('derived-from','extracted-from','outcome-of','in-context')) \
+       OR (link_from IN (SELECT value FROM json_each(?1)) AND link_relation = 'supports' \
+           AND NOT COALESCE(json_extract(body,'$.sets_aside'),0)) \
        OR (link_to IN (SELECT value FROM json_each(?1)) \
            AND link_relation IN ('proposes','declines','derived-from','outcome-of','disputes','supports','withdraws'))) AND \
      (link_from IN (SELECT value FROM json_each(?1)) \
@@ -77,6 +74,10 @@ const DERIVED_NEIGHBOURS: &str = "SELECT link_to,link_from,recorded_at,seq FROM 
 const NEIGHBOUR_OUTCOMES: &str = "SELECT link_to,link_from,recorded_at,seq FROM entry \
      WHERE link_relation = 'outcome-of' AND link_to IN (SELECT value FROM json_each(?1)) \
      ORDER BY recorded_at,seq LIMIT 65";
+const SUPPORT_EVIDENCE: &str = "SELECT link_to,link_from,body FROM entry \
+     WHERE link_relation = 'supports' AND link_to IN (SELECT value FROM json_each(?1)) ORDER BY seq";
+const SUPPORT_DISPUTERS: &str = "SELECT 1 FROM entry WHERE link_relation = 'disputes' \
+     AND link_from IN (SELECT value FROM json_each(?1)) LIMIT 1";
 
 /// Statements whose narrow paths the door-wide EXPLAIN guard must prove even when its real Brain
 /// does not happen to contain this recall shape.
@@ -89,6 +90,8 @@ pub const STATEMENTS: &[&str] = &[
     LEGACY_CHALLENGE_EVIDENCE,
     DERIVED_NEIGHBOURS,
     NEIGHBOUR_OUTCOMES,
+    SUPPORT_EVIDENCE,
+    SUPPORT_DISPUTERS,
 ];
 
 /// Trigram FTS supplies a bounded superset of knowledge and guidance candidates. Composition then
@@ -656,6 +659,43 @@ fn open_challenges(
         rows.sort_by(|left, right| {
             let at = |row: &Py| row.get("at").map(reads::as_f64).unwrap_or(0.0);
             at(left).total_cmp(&at(right))
+        });
+    }
+    Ok(out)
+}
+
+fn supports_of(
+    scope: &mut dyn ReadScope,
+    ids: &[String],
+) -> Result<HashMap<String, Vec<String>>, OpError> {
+    let list = mentis_rules::id_list(ids.iter().map(String::as_str));
+    let mut out: HashMap<String, Vec<String>> = HashMap::new();
+    scope.query(SUPPORT_EVIDENCE, &[Param::Text(&list)], &mut |row| {
+        let body = loads(&text(row, 2)?.unwrap_or_default())
+            .filter(Py::is_dict)
+            .ok_or_else(|| mentis_record::RecordError::Sqlite {
+                detail: "support body is not an object".into(),
+            })?;
+        if !body.get("sets_aside").is_some_and(Py::truthy) {
+            out.entry(text(row, 0)?.unwrap_or_default())
+                .or_default()
+                .push(text(row, 1)?.unwrap_or_default());
+        }
+        Ok(Flow::Continue)
+    })?;
+    let sources: Vec<&str> = out
+        .values()
+        .flat_map(|rows| rows.iter().map(String::as_str))
+        .collect();
+    let sources = mentis_rules::id_list(sources);
+    let mut legacy = false;
+    scope.query(SUPPORT_DISPUTERS, &[Param::Text(&sources)], &mut |_| {
+        legacy = true;
+        Ok(Flow::Stop)
+    })?;
+    if legacy {
+        return Err(OpError::NotOwned {
+            why: "possibly legacy objection evidence remains Python's".into(),
         });
     }
     Ok(out)
@@ -1362,18 +1402,12 @@ fn governing(
     let vocabulary = Vocabulary::read(scope)?.kinds()?;
     let named: Vec<Id> = ids.iter().cloned().map(Id).collect();
     let standing = standing_many(scope, &named, None)?;
-
-    let list = mentis_rules::id_list(ids.iter().map(String::as_str));
-    let mut richer = false;
-    scope.query(OTHER_OUTGOING, &[Param::Text(&list)], &mut |_| {
-        richer = true;
-        Ok(Flow::Stop)
-    })?;
-    if richer {
-        return Err(OpError::NotOwned {
-            why: "governing material with evidence needs its trailer".into(),
-        });
-    }
+    let supports = supports_of(scope, &ids)?;
+    let support_ids: Vec<String> = supports.values().flatten().cloned().collect();
+    let support_entries = material(scope, &support_ids)?;
+    let basis = basis_of(scope, &ids, &vocabulary)?;
+    let outcomes = outcomes_of(scope, &ids)?;
+    let challenges = open_challenges(scope, &ids)?;
 
     let mut ordered: Vec<String> = here.iter().cloned().collect();
     ordered.sort();
@@ -1405,11 +1439,6 @@ fn governing(
             .ok_or_else(|| OpError::NotOwned {
                 why: "standing moved while recall read it".into(),
             })?;
-        if !state.incoming.is_empty() {
-            return Err(OpError::NotOwned {
-                why: "challenged governance needs its trailer".into(),
-            });
-        }
         let scope_name = if here.contains(&id) {
             "conversation"
         } else {
@@ -1450,6 +1479,56 @@ fn governing(
         } else {
             "durable material placed on the whole Brain"
         };
+        let support = supports.get(&id).cloned().unwrap_or_default();
+        let entry_basis = basis.get(&id).cloned().unwrap_or_default();
+        let (entry_outcomes, outcomes_total) = outcomes
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| (Vec::new(), 0));
+        let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
+        for source in &support {
+            let kind = support_entries
+                .get(source)
+                .map(|entry| entry.kind.as_str())
+                .unwrap_or("evidence");
+            *kinds.entry(kind.to_owned()).or_default() += 1;
+        }
+        for item in &entry_basis {
+            let kind = item.get("kind").and_then(Py::as_str).unwrap_or("source");
+            *kinds.entry(kind.to_owned()).or_default() += 1;
+        }
+        let mut evidence: Vec<String> = kinds
+            .into_iter()
+            .map(|(kind, count)| format!("{count} {kind}"))
+            .collect();
+        if outcomes_total > 0 {
+            let mut results = Vec::new();
+            for outcome in &entry_outcomes {
+                let result = match outcome.get("result") {
+                    None | Some(Py::None) => "None".to_owned(),
+                    Some(Py::Bool(value)) => (if *value { "True" } else { "False" }).to_owned(),
+                    Some(Py::Int(value)) => value.clone(),
+                    Some(Py::Float(value)) => value.to_string(),
+                    Some(Py::Str(value)) => value.clone(),
+                    Some(Py::List(_) | Py::Dict(_)) => {
+                        return Err(OpError::NotOwned {
+                            why: "an outcome result whose words remain Python's".into(),
+                        });
+                    }
+                };
+                results.push(result);
+            }
+            evidence.push(format!(
+                "{outcomes_total} outcome{} ({})",
+                if outcomes_total == 1 { "" } else { "s" },
+                results.join(", ")
+            ));
+        }
+        let evidence = if evidence.is_empty() {
+            Py::None
+        } else {
+            Py::str(format!("why this holds: {}", evidence.join(", ")))
+        };
         let mut row = dict([
             ("id", Py::str(&entry.id)),
             ("kind", Py::str(&entry.kind)),
@@ -1459,11 +1538,17 @@ fn governing(
             (
                 "trailer",
                 dict([
-                    ("why", Py::None),
-                    ("supports", Py::List(Vec::new())),
-                    ("basis", Py::List(Vec::new())),
-                    ("outcomes", Py::List(Vec::new())),
-                    ("challenges", Py::List(Vec::new())),
+                    ("why", evidence),
+                    (
+                        "supports",
+                        Py::List(support.into_iter().map(Py::str).collect()),
+                    ),
+                    ("basis", Py::List(entry_basis)),
+                    ("outcomes", Py::List(entry_outcomes)),
+                    (
+                        "challenges",
+                        Py::List(challenges.get(&id).cloned().unwrap_or_default()),
+                    ),
                 ]),
             ),
         ]);
