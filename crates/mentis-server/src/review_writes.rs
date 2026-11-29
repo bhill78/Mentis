@@ -93,9 +93,7 @@ pub(crate) fn record_verdict(
     };
     let verdict = spelled_arg(args, "verdict")?.to_lowercase();
     if !matches!(verdict.as_str(), "pass" | "block" | "incomplete") {
-        return Ok(plain_refusal(
-            "verdict is pass, block or incomplete".into(),
-        ));
+        return Ok(plain_refusal("verdict is pass, block or incomplete".into()));
     }
     let summary = spelled_arg(args, "summary")?;
     if summary.is_empty() {

@@ -258,6 +258,51 @@ fn steps(ids: &Value) -> Vec<Value> {
         odd.as_object_mut().unwrap().remove(k);
     }
     step(&asker("E-d15"), op, odd);
+
+    // `record_verdict`: review evidence is keyed with the carried request and identity from the
+    // grant.  A pass on this ordinary (non-review) request reconciles nothing.
+    let op = "record_verdict";
+    step(
+        &plain,
+        op,
+        json!({"verdict": " block ", "summary": "the cache is still stale",
+               "commit": " abc123 ", "op_key": "v1"}),
+    );
+    step(
+        &plain,
+        op,
+        json!({"verdict": " block ", "summary": "the cache is still stale",
+               "commit": " abc123 ", "op_key": "v1"}),
+    );
+    step(
+        &plain,
+        op,
+        json!({"verdict": "incomplete", "summary": "needs a browser check",
+               "lacks": ["drive_browser", "drive_browser", "observe_capacity"],
+               "op_key": "v2"}),
+    );
+    step(
+        &plain,
+        op,
+        json!({"verdict": "PASS", "summary": "independent checks pass", "op_key": "v3"}),
+    );
+    step(
+        &plain,
+        op,
+        json!({"verdict": "maybe", "summary": "uncertain", "op_key": "v4"}),
+    );
+    step(
+        &plain,
+        op,
+        json!({"verdict": "pass", "summary": "looks good",
+               "lacks": ["drive_browser"], "op_key": "v5"}),
+    );
+    step(
+        &plain,
+        op,
+        json!({"verdict": "incomplete", "summary": "unknown capability",
+               "lacks": ["teleport"], "op_key": "v6"}),
+    );
     let mut free = one_choice("d16");
     free["options"] = Value::Null;
     free["presentation"]["type"] = json!("free_response");
