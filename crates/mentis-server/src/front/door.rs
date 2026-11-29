@@ -290,7 +290,7 @@ pub(super) async fn answer(
             let conversation_work = shared.context.conversation_work.clone();
             let identity = object_worker_reads::ReadIdentity {
                 participant: granted
-                    .grant
+                    .grant()
                     .identity
                     .as_ref()
                     .and_then(|identity| identity.participant.clone()),
