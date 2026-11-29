@@ -40,6 +40,7 @@ pub mod failure;
 pub mod holds;
 pub mod links;
 pub mod managed;
+pub mod mode;
 pub mod node;
 pub mod permissions;
 pub mod policy;
