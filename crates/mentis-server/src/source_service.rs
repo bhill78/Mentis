@@ -292,7 +292,10 @@ pub fn plan_existing_web(
     plans: &Mutex<Plans>,
     now: f64,
     collection: &str,
+    progress: Option<&dyn source_filesystem::SurveyProgress>,
 ) -> Result<Json, String> {
+    let progress = progress.unwrap_or(&source_filesystem::NoProgress);
+    progress.check()?;
     let corpus = record.corpus_id();
     let mut read = record
         .read_scope(ReadClass::Connector)
@@ -333,6 +336,7 @@ pub fn plan_existing_web(
             ));
         }
     };
+    progress.check()?;
     let basis_scope = serde_json::json!({
         "include": effective.include, "exclude": effective.exclude,
         "options": effective.options, "act": effective.act,

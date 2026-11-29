@@ -108,11 +108,13 @@ pub(super) fn scheduled_refresh(
         None => return not_refreshed(collection, "not a declared collection"),
     };
     if matches!(connector.as_str(), "web" | "rss-atom" | "web-search") {
+        let progress = DueProgress(gone.clone());
         let planned = match crate::source_service::plan_existing_web(
             record,
             &shared.source_plans,
             now(),
             collection,
+            Some(&progress),
         ) {
             Ok(planned) => planned,
             Err(why) => return not_refreshed(collection, why),
@@ -741,8 +743,6 @@ pub async fn post(
             sensitive,
             categories,
         } => {
-            let connector = collection_connector(shared, &collection)
-                .expect("an owned Source plan has a declared connector");
             let record = shared.context.record.clone();
             let brain = shared.mirror.brain().to_path_buf();
             let plans = shared.source_plans.clone();
@@ -784,6 +784,8 @@ pub async fn post(
             categories,
             proposed,
         } => {
+            let connector = collection_connector(shared, &collection)
+                .expect("an owned Source plan has a declared connector");
             let record = shared.context.record.clone();
             let brain = shared.mirror.brain().to_path_buf();
             let plans = shared.source_plans.clone();
@@ -807,16 +809,12 @@ pub async fn post(
                             proposed,
                         )
                     } else {
-                        progress.check().map_err(|failure| match failure {
-                            crate::source_runs::Failure::Cancelled(detail)
-                            | crate::source_runs::Failure::Refused(detail)
-                            | crate::source_runs::Failure::Failed(detail) => detail,
-                        })?;
                         crate::source_service::plan_existing_web(
                             record.as_ref(),
                             &plans,
                             now(),
                             &collection,
+                            Some(&progress),
                         )
                     }
                     .map_err(|detail| failure(&progress, detail))
