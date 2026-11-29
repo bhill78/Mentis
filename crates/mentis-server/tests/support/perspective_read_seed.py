@@ -41,6 +41,16 @@ basis = E.summary_basis(state, mid)
 P.event(state, mid, standing["perspective"], "answered",
         {"basis": {"summary_context": basis}}, by,
         written_by="unattributed-local-request")
+ordinary_id, standing_id = ordinary["perspective"], standing["perspective"]
+common = {"magnet": mid, "selected": P.selected(state, mid), "brain": brain,
+          "disclosure": P.DISCLOSURE, "grounded_answers": P.GROUNDED_ANSWERS_ENABLED,
+          "standing": P.standing(state, mid)}
+expected = {
+    "listing": P.listing(state, mid, limit="1"),
+    "ordinary": {**common, **P.state(state, mid, ordinary_id, detail=True)},
+    "standing": {**common, **P.state(state, mid, standing_id, detail=True)},
+    "history": P.history(state, mid, ordinary_id, limit="2"),
+}
 print(json.dumps({"brain": brain, "magnet": mid,
-                  "standing": standing["perspective"],
-                  "ordinary": ordinary["perspective"]}, sort_keys=True))
+                  "standing": standing_id, "ordinary": ordinary_id,
+                  "expected": expected}, sort_keys=True))

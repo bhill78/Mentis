@@ -72,6 +72,7 @@ async fn perspective_listing_detail_history_and_summary_freshness_stay_in_rust()
 
     let (status, listing) = get(address, &format!("/fluid/api/magnets/{mid}/perspectives?limit=1")).await;
     assert_eq!(status, 200, "{listing}");
+    assert_eq!(listing, fixture["expected"]["listing"]);
     assert_eq!(listing["perspectives"].as_array().unwrap().len(), 1);
     assert!(listing["next"].is_string(), "{listing}");
     assert_eq!(listing["standing"], standing);
@@ -79,15 +80,18 @@ async fn perspective_listing_detail_history_and_summary_freshness_stay_in_rust()
 
     let (status, detail) = get(address, &format!("/fluid/api/magnets/{mid}/perspectives/{ordinary}")).await;
     assert_eq!(status, 200, "{detail}");
+    assert_eq!(detail, fixture["expected"]["ordinary"]);
     assert_eq!(detail["name"], "Changes");
     assert_eq!(detail["current_question"]["text"], "What changed?");
 
     let (status, summary) = get(address, &format!("/fluid/api/magnets/{mid}/perspectives/{standing}")).await;
     assert_eq!(status, 200, "{summary}");
+    assert_eq!(summary, fixture["expected"]["standing"]);
     assert_eq!(summary["freshness"]["status"], "current", "{summary}");
 
     let (status, history) = get(address, &format!("/fluid/api/magnets/{mid}/perspectives/{ordinary}/history?limit=2")).await;
     assert_eq!(status, 200, "{history}");
+    assert_eq!(history, fixture["expected"]["history"]);
     assert_eq!(history["events"].as_array().unwrap().len(), 2);
     assert!(history["next"].is_string(), "{history}");
 }
