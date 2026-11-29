@@ -288,6 +288,15 @@ def grow_unrelated(brain, count):
     print(json.dumps({"conversations": conversations, "turns": turns}))
 
 
+def foundation(brain, conversation):
+    """The durable part of a brief, before CurrentWork is attached."""
+    from mentis.core.orientation import foundation as compose
+    corpus, _ = python_side._open(brain)
+    surface = worker.Surface(brain, corpus=corpus)
+    print(json.dumps(compose(surface.brain, conversation, scope="brain"), default=str))
+    corpus.close()
+
+
 def search_cost(brain, home, needle):
     """How long Python's own search takes, its best of three."""
     corpus, cv = python_side._open(brain)
@@ -688,4 +697,5 @@ if __name__ == "__main__":
     else:
         {"change": change, "wire": wire, "declare": declare, "grow": grow,
          "grow-unrelated": grow_unrelated,
+         "foundation": foundation,
          "sample": sample, "search-cost": search_cost}[what](*rest)

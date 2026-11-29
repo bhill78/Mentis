@@ -11,6 +11,7 @@ pub mod activity;
 pub mod acts;
 pub mod annotations;
 pub mod asked;
+pub mod brief;
 pub mod capabilities;
 pub mod changes;
 pub mod consent;

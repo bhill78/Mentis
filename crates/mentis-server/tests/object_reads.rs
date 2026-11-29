@@ -477,6 +477,74 @@ fn brief_uses_only_the_checked_grant_identity() {
 }
 
 #[test]
+fn brief_durable_foundation_matches_python() {
+    let (brain, world) = world();
+    let conversation = world["world"]["owed_home"].as_str().unwrap();
+    let expected = side(&["foundation", brain.to_str().unwrap(), conversation]);
+    let record = Brain::open(brain).unwrap();
+    let got = mentis_ops::brief::durable_foundation(
+        &record,
+        ReadClass::Agent,
+        conversation,
+        "brain",
+    )
+    .unwrap()
+    .dumps();
+    assert_eq!(got, expected.trim(), "the shared record-only brief foundation");
+}
+
+#[test]
+fn brief_durable_foundation_is_independent_of_tenfold_unrelated_history() {
+    let brain = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "brief-foundation");
+    on_brain("change", &brain);
+    let world: Value =
+        serde_json::from_slice(&std::fs::read(brain.join("r5-1-world.json")).unwrap()).unwrap();
+    let conversation = world["owed_home"].as_str().unwrap();
+    let small_root = brain.with_file_name("brief-foundation-small");
+    let large_root = brain.with_file_name("brief-foundation-large");
+    copy_dir(&brain, &small_root);
+    copy_dir(&brain, &large_root);
+
+    let run = |root: &Path| {
+        let record = Brain::open(root).unwrap();
+        let mut best = Duration::MAX;
+        let mut answer = None;
+        for _ in 0..5 {
+            let started = Instant::now();
+            let got = mentis_ops::brief::durable_foundation(
+                &record,
+                ReadClass::Agent,
+                conversation,
+                "brain",
+            )
+            .unwrap()
+            .dumps();
+            best = best.min(started.elapsed());
+            answer = Some(got);
+        }
+        (answer.unwrap(), best)
+    };
+    let (before, small) = run(&small_root);
+    let grown: Value = serde_json::from_str(&side(&[
+        "grow-unrelated",
+        large_root.to_str().unwrap(),
+        "2000",
+    ]))
+    .unwrap();
+    assert_eq!(grown["turns"], 2000);
+    let (after, large) = run(&large_root);
+    assert_eq!(after, before, "unrelated history cannot change the foundation");
+    eprintln!(
+        "brief foundation over +{} unrelated Turns: {:?} -> {:?}",
+        grown["turns"], small, large
+    );
+    assert!(
+        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+        "tenfold unrelated-history guard: {small:?} -> {large:?}"
+    );
+}
+
+#[test]
 fn brief_refusal_cost_is_independent_of_tenfold_unrelated_history() {
     let brain = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "brief-tenfold");
     on_brain("change", &brain);
