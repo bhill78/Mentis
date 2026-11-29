@@ -44,8 +44,12 @@ FILE_DOORS = {
     "mentis-server/src/handlers/magnet.rs": (1, "`presentation/magnets/<id>.json` under the Brain, `<id>` checked against `mag-[A-Za-z0-9_-]`, read-only"),
     "mentis-server/src/handlers/static_files.rs": (1, "under `--dist`, from the route's own check"),
     "mentis-server/src/bin/mentis-launch.rs": (
-        15, "`launch.json`, its temporary, `launch.starting.json` and the logs, all in `--run-dir`; "
-            "`/dev/urandom` and `/proc/<pid>/stat`; and the `extern` block of Win32 process calls"),
+        19, "`launch.json`, its temporary, `launch.starting.json` and the logs, all in `--run-dir`; "
+            "`/dev/urandom` and `/proc/<pid>/stat`; the `extern` block of Win32 process calls; and "
+            "`--foreground`'s POSIX signal handlers (`extern \"C\"`) and its removal of `launch.json` "
+            "once both have stopped"),
+    "mentis-server/src/front/owner.rs": (1, "the owner credential file, `MENTIS_OWNER_AUTH_FILE` else `<brain>.owner-auth.json` beside the Brain, read-only, never written"),
+    "mentis-server/src/session_grant.rs": (1, "`/dev/urandom`, for a session grant's token, read-only"),
     "mentis-extract/src/lib.rs": (1, "`Bundle::read`: `render-check.js` under `--dist`, joined in `window/mod.rs`, read-only"),
     "mentis-ops/src/window/objects.rs": (1, "`artifacts/sha256/<2>/<digest>` under the Brain, the name checked by `is_digest`, read-only"),
     "mentis-ops/src/magnet/held_file.rs": (1, "a held file, `artifacts/sha256/<2>/<digest>` by `Window::held_path`, read-only"),
