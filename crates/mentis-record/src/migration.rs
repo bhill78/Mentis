@@ -7,10 +7,11 @@ use std::fmt;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::json;
 
-use crate::lock::{NotTaken, OpenLock};
+use crate::lock::NotTaken;
+use crate::open::Maintenance;
 use crate::pyjson::Py;
 use crate::write::refs;
 use crate::{CORPUS_DB, LEDGER, RESTORING, Value, canonical, row_hash};
@@ -76,19 +77,15 @@ pub fn migrate(root: &Path) -> Result<MigratedBrain, MigrationRefused> {
     if root.join(RESTORING).exists() {
         return Err(MigrationRefused::Restoring { root: shown });
     }
-    let _lock = OpenLock::exclusive(root).map_err(|why| match why {
+    let maintenance = Maintenance::exclusive(root).map_err(|why| match why {
         NotTaken::Exclusive => MigrationRefused::Busy {
             root: root.display().to_string(),
         },
         NotTaken::Failed(error) => failed(error),
     })?;
-    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
-        | OpenFlags::SQLITE_OPEN_NO_MUTEX
-        | OpenFlags::SQLITE_OPEN_EXRESCODE;
-    let mut conn = Connection::open_with_flags(db, flags).map_err(failed)?;
-    conn.execute_batch("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; PRAGMA recursive_triggers=ON; PRAGMA synchronous=FULL;")
-        .map_err(failed)?;
-    let found = ledger(&conn)?;
+    let mut maintenance_conn = maintenance.existing().map_err(failed)?;
+    let conn = maintenance_conn.connection_mut();
+    let found = ledger(conn)?;
     let from = found.len() as i64;
     if found.is_empty() {
         return Err(MigrationRefused::Unsupported {

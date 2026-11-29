@@ -5,10 +5,11 @@ use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::json;
 
-use crate::lock::{NotTaken, OpenLock};
+use crate::lock::NotTaken;
+use crate::open::Maintenance;
 use crate::{CORPUS_DB, LEDGER, RESTORING, Value, canonical, row_hash};
 
 const SCHEMA: &str = include_str!("new_brain.sql");
@@ -76,7 +77,7 @@ pub(crate) fn create(root: &Path) -> Result<CreatedBrain, CreateRefused> {
         return Err(CreateRefused::Exists { root: shown });
     }
     fs::create_dir_all(root).map_err(failed)?;
-    let _lock = OpenLock::exclusive(root).map_err(|why| match why {
+    let maintenance = Maintenance::exclusive(root).map_err(|why| match why {
         NotTaken::Exclusive => CreateRefused::Busy {
             root: root.display().to_string(),
         },
@@ -84,13 +85,10 @@ pub(crate) fn create(root: &Path) -> Result<CreatedBrain, CreateRefused> {
     })?;
 
     let made = !db.exists();
-    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
-        | OpenFlags::SQLITE_OPEN_CREATE
-        | OpenFlags::SQLITE_OPEN_NO_MUTEX
-        | OpenFlags::SQLITE_OPEN_EXRESCODE;
+    let conn = maintenance.create().map_err(failed)?;
     let result = (|| {
-        let conn = Connection::open_with_flags(&db, flags).map_err(failed)?;
         let tables: i64 = conn
+            .connection()
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'",
                 [],
@@ -102,19 +100,15 @@ pub(crate) fn create(root: &Path) -> Result<CreatedBrain, CreateRefused> {
                 root: root.display().to_string(),
             });
         }
-        conn.execute_batch(
-            "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; \
-             PRAGMA recursive_triggers=ON; BEGIN IMMEDIATE;",
-        )
-        .map_err(failed)?;
-        let written = populate(&conn);
+        conn.begin_immediate_wal().map_err(failed)?;
+        let written = populate(conn.connection());
         match written {
             Ok(created) => {
-                conn.execute_batch("COMMIT").map_err(failed)?;
+                conn.connection().execute_batch("COMMIT").map_err(failed)?;
                 Ok(created)
             }
             Err(error) => {
-                let _ = conn.execute_batch("ROLLBACK");
+                let _ = conn.connection().execute_batch("ROLLBACK");
                 Err(error)
             }
         }
@@ -122,22 +116,18 @@ pub(crate) fn create(root: &Path) -> Result<CreatedBrain, CreateRefused> {
 
     if result.is_err() && made {
         // A failed creation must not leave something that opening can mistake for a Brain.
-        let empty = Connection::open_with_flags(
-            &db,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .ok()
-        .and_then(|conn| {
-            conn.query_row(
+        let empty = conn
+            .connection()
+            .query_row(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' LIMIT 1",
                 [],
                 |row| row.get::<_, i64>(0),
             )
             .optional()
             .ok()
-        })
-        .flatten()
-        .is_none();
+            .flatten()
+            .is_none();
+        drop(conn);
         if empty {
             for name in [CORPUS_DB, "corpus.db-wal", "corpus.db-shm"] {
                 let _ = fs::remove_file(root.join(name));

@@ -7,12 +7,13 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
 
-use crate::lock::{NotTaken, OpenLock};
+use crate::lock::NotTaken;
+use crate::open::{RecoveryRead, backup_finalize, backup_read};
 use crate::write::{Writer, WriterConfig};
 use crate::{Brain, BrainOpener, CHAINED_TABLES, CORPUS_DB, ChainVerifier, Chains, LEDGER};
 
@@ -191,9 +192,7 @@ pub fn create_backup(
         task.join();
 
         let copied_db = partial.join(CORPUS_DB);
-        let conn = Connection::open(&copied_db).map_err(failed)?;
-        conn.pragma_update(None, "journal_mode", "DELETE")
-            .map_err(failed)?;
+        let conn = backup_finalize(&copied_db).map_err(failed)?;
         let (referenced, purged) = stored_sets(&conn)?;
         let tables = heads(&conn)?;
         let min_reader: i64 = conn
@@ -335,8 +334,8 @@ pub fn verify_backup(
 /// cross-language maintenance lock keeps restore/migration from changing the live side while local
 /// recovery backups are judged against it.
 pub fn list_backups(root: &Path) -> Result<BackupListing, BackupRefused> {
-    let _lock = shared_brain(root)?;
-    list_backups_locked(root)
+    let held = shared_brain(root)?;
+    list_backups_locked(root, &held)
 }
 
 /// Apply the Python retention contract.  This is a dry run unless `confirm` is true.  A confirmed
@@ -347,13 +346,13 @@ pub fn prune_backups(
     allow_no_backups: bool,
     at: Option<f64>,
 ) -> Result<BackupPruned, BackupRefused> {
-    let _lock = shared_brain(root)?;
+    let held = shared_brain(root)?;
     let now = match at {
         Some(value) => value,
         None => now()?,
     };
-    let listing = list_backups_locked(root)?;
-    let rows = retention(root, &listing, now)?;
+    let listing = list_backups_locked(root, &held)?;
+    let rows = retention(root, &listing, now, &held)?;
     let remove: Vec<PathBuf> = rows
         .iter()
         .filter(|(_, why)| why.is_empty())
@@ -439,8 +438,8 @@ pub fn release_backup(
             detail: format!("releasing {backup_id} needs --confirm {backup_id}"),
         });
     }
-    let _lock = shared_brain(root)?;
-    let listing = list_backups_locked(root)?;
+    let held = shared_brain(root)?;
+    let listing = list_backups_locked(root, &held)?;
     let backup = listing
         .backups
         .into_iter()
@@ -464,13 +463,13 @@ pub fn release_backup(
     })
 }
 
-fn shared_brain(root: &Path) -> Result<OpenLock, BackupRefused> {
+fn shared_brain(root: &Path) -> Result<RecoveryRead, BackupRefused> {
     if !root.join(CORPUS_DB).is_file() {
         return Err(BackupRefused::Invalid {
             detail: format!("no Brain at {}", root.display()),
         });
     }
-    OpenLock::shared(root).map_err(|why| match why {
+    RecoveryRead::shared(root).map_err(|why| match why {
         NotTaken::Exclusive => BackupRefused::Invalid {
             detail: format!("the Brain at {} is under maintenance", root.display()),
         },
@@ -478,13 +477,10 @@ fn shared_brain(root: &Path) -> Result<OpenLock, BackupRefused> {
     })
 }
 
-fn list_backups_locked(root: &Path) -> Result<BackupListing, BackupRefused> {
-    let conn = Connection::open_with_flags(
-        root.join(CORPUS_DB),
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(failed)?;
+fn list_backups_locked(root: &Path, held: &RecoveryRead) -> Result<BackupListing, BackupRefused> {
+    let conn = held.connection().map_err(failed)?;
     let corpus_id: String = conn
+        .connection()
         .query_row("SELECT corpus_id FROM corpus LIMIT 1", [], |row| row.get(0))
         .map_err(failed)?;
     drop(conn);
@@ -579,6 +575,7 @@ fn retention(
     root: &Path,
     listing: &BackupListing,
     now: f64,
+    held: &RecoveryRead,
 ) -> Result<Vec<(BackupListed, Vec<String>)>, BackupRefused> {
     let mut newest: Vec<&BackupListed> = listing.backups.iter().collect();
     newest.sort_by(|a, b| {
@@ -643,7 +640,7 @@ fn retention(
             ));
         }
     }
-    for version in breaking_versions(root)? {
+    for version in breaking_versions(held)? {
         for (group, noun) in [(&usable, "usable backup"), (&points, "recovery point")] {
             if let Some(backup) = group
                 .iter()
@@ -667,13 +664,10 @@ fn retention(
         .collect())
 }
 
-fn breaking_versions(root: &Path) -> Result<Vec<u64>, BackupRefused> {
-    let conn = Connection::open_with_flags(
-        root.join(CORPUS_DB),
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(failed)?;
+fn breaking_versions(held: &RecoveryRead) -> Result<Vec<u64>, BackupRefused> {
+    let conn = held.connection().map_err(failed)?;
     let mut statement = conn
+        .connection()
         .prepare("SELECT to_version FROM schema_migration WHERE kind = 'breaking' ORDER BY seq")
         .map_err(failed)?;
     let rows = statement
@@ -801,8 +795,7 @@ fn verify_backup_as(
     } else if file_fact(&db)?.sha256 != meta["db_sha256"].as_str().unwrap_or("") {
         problems.push("corpus.db does not hash to the recorded sha256".into());
     } else {
-        let conn =
-            Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(failed)?;
+        let conn = backup_read(&db).map_err(failed)?;
         let integrity: String = conn
             .query_row("PRAGMA integrity_check", [], |row| row.get(0))
             .map_err(failed)?;
