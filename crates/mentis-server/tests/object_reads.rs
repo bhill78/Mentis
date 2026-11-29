@@ -584,8 +584,8 @@ fn compact_brief_empty_work_is_independent_of_tenfold_unrelated_history() {
     let participant = world["owner"].as_str().unwrap().to_owned();
     let small_root = brain.with_file_name("brief-empty-work-small");
     let large_root = brain.with_file_name("brief-empty-work-large");
-    support::backup_brain(&brain, &small_root);
-    support::backup_brain(&brain, &large_root);
+    copy_dir(&brain, &small_root);
+    copy_dir(&brain, &large_root);
     let grown: Value = serde_json::from_str(&side(&[
         "grow-unrelated",
         large_root.to_str().unwrap(),
