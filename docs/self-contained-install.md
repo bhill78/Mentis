@@ -1,0 +1,99 @@
+# Self-contained installation
+
+M7 replaces the platform-specific Python installers with the `mentis` Rust application. Packages
+contain already-built `mentis`, `mentis-server`, and `mentis-mcp` binaries, Fluid's built assets, and
+the route table. Installing or running a package requires none of Python, Rust, Node.js, or Git.
+
+The installed layout has three explicit roots:
+
+- `app`: immutable packaged binaries and built web assets;
+- `config`: `mentis.json`, owner credentials, and (for a node) `node.json`;
+- `data`: the Brain and mutable application data.
+
+Portable mode places those three directories below one chosen folder. A conventional installation
+may place configuration and data elsewhere; it never stores either under `app`.
+
+The topology is one setting, not a collection of services assembled by hand:
+
+- `standalone`: a loopback server with a local Brain;
+- `central-server`: a server with a local Brain and an explicitly configured public origin;
+- `execution-node`: a paired MARS execution node with no Brain;
+- `hybrid`: an execution node whose browser uses the central server, also with no local Brain.
+
+macOS uses the same paths and package contract but remains unverified until hardware is available.
+During the migration, Rust-owned capabilities run without Python and remaining compatibility routes
+answer unavailable when no optional capability host is installed. The no-Python acceptance test keeps
+the exact remaining list until it is empty.
+
+`mentis service install --config ...` installs the same launcher flow as a per-user systemd unit on
+Linux or a limited per-user Task Scheduler task on Windows. Both use `mentis service start|stop`;
+the topology remains entirely in `mentis.json`. Linux replaces the launcher process with
+`mentis-server`, so systemd's stop signal reaches the Rust front directly and uses its bounded drain.
+Windows retains the installer product's per-user, no-administrator boundary. Neither platform
+silently restarts a failed core (`Restart=no` on Linux); a recovery policy remains an owner choice.
+
+## Container
+
+The root `Dockerfile` is the release image. Its build stages contain Cargo and Node; its final stage
+contains neither of those nor Python. It runs as the unprivileged `mentis` user and declares
+`/var/lib/mentis` as its volume. Mount a Brain at `/var/lib/mentis/brain`; configuration created by
+the common launcher is kept at `/var/lib/mentis/config`. `MENTIS_MODE=central-server`,
+`MENTIS_PUBLIC_ORIGIN`, `MENTIS_HOST`, and `MENTIS_PORT` select server exposure. The development
+pytest image remains `Dockerfile.dev` and is what `compose.yaml` builds.
+
+The owner credential is `config/owner-auth.json`, never in the Brain and never in immutable
+application bytes. `mentis owner set --config ... --passphrase-env ...` creates or changes its
+scrypt passphrase, and `mentis owner token` issues a bearer device session. The environment form is
+for unattended installers and test rigs; interactive first-run setup remains the browser flow.
+
+For a configuration that owns a Brain, `mentis brain create --config ...` explicitly creates a new
+one at `data/brain`. Creation is implemented inside `mentis-record`, under the same maintenance lock
+as readers and writers. It writes the current schema ledger, the five chained migration-evidence
+acts, and the schema mirror in one transaction. It refuses an existing Brain or an interrupted
+restore and does not turn ordinary startup into an implicit creation path.
+
+An existing adopted Brain is advanced explicitly with `mentis brain migrate --config ...` (or
+`--brain ...` for an offline maintenance rig). The Rust runner holds the cross-language exclusive
+maintenance lock and ports the frozen migration definitions: attested erasure and the reference
+index, the operational-act index, both FTS indexes and their transactional triggers, and the query-
+plan correction. Every pending ledger row, chained `schema-migrated` evidence act, index backfill,
+and the schema mirror commits in one transaction; Python's verifier accepts the result. Ordinary
+startup never migrates silently. The managed updater takes and verifies the required backup first.
+
+`mentis update --package ... --config ...` verifies every package byte before changing the
+installation. With an installed service it runs the durable common transaction: take the update
+lock; stop through the platform boundary (the Rust front drains); create and verify a stepped
+local-recovery backup; apply the Rust migrations; retain and activate application trees; start; and
+wait for an HTTP health answer. `config/update-journal.json` resumes an interruption at the last
+completed boundary. An interrupted `.partial` backup is retained and a fresh checked backup is
+taken. If health fails without a migration, the verified previous reader is switched back and
+checked. If this update migrated the Brain, compatibility is not guessed: the service stays stopped,
+both releases and the backup remain, and explicit attention is required. Completed journals move to
+`config/updates/`. The lower-level activation remains reversible, and `mentis rollback --config ...`
+verifies and swaps retained trees without deleting either one.
+
+`mentis backup create --config ... --dest ... [--portable]` takes the database through the
+existing stepped Rust writer backup, then writes the established `BACKUP.json` format. A local
+recovery backup carries the database and auxiliary Brain state while verifying referenced stored
+files in the live Brain. A portable backup additionally carries every sound, non-purged stored
+file—including unnamed files—and reports corrupt, misplaced, or unfinished store entries without
+copying them. Both kinds are written as `.partial`, hash- and chain-checked, and renamed only after
+verification. `mentis backup verify --backup ... [--config ...]` is read-only.
+
+Restore is also explicit: `backup restore-plan` writes nothing and returns a digest covering the
+backup and current target; `backup restore` requires that current digest. It takes the same
+cross-language exclusive maintenance lock, writes `.mentis.restoring` before moving anything,
+moves replaced state into a named quarantine, places `corpus.db` last without foreign SQLite
+sidecars, records a chained `brain-restored` act, and keeps the quarantine. An interrupted Rust
+restore is continued or reversed with `backup resume --id ... [--reverse]`; neither direction
+deletes the state it moves aside.
+
+`backup list` reads the corpus-specific backup tree beside Brain data under the shared maintenance
+lock. `backup prune` is a dry run unless `--confirm` is present. It retains the newest usable backup
+and recovery point, the newest five of each, every backup younger than 30 days, unfinished-restore
+references and pins, live-store-damaged recovery points, and the last usable backup/recovery point
+before each breaking migration. The owner releases a pre-migration hold explicitly with
+`backup release --id ID --confirm ID`. Even an otherwise valid confirmed prune refuses to remove
+the last complete backup unless `--allow-no-backups` is also present. Managed updater recovery
+points use this same corpus-specific tree, so they participate in retention rather than living in
+application bytes or an unlisted directory.

@@ -9,6 +9,7 @@ members = [
     "crates/mentis-record",
     "crates/mentis-extract",
     "crates/mentis-mcp",
+    "crates/mentis-install",
 ]
 
 [workspace.package]
@@ -32,6 +33,16 @@ windows-sys = "=0.61.2"
 # hooks: the progress handler that ends a read scope. trace: statement counts in test builds.
 rusqlite = { version = "=0.41.1", features = ["bundled", "hooks", "trace"] }
 sha2 = "=0.11.1"
+hmac = "=0.13.0"
+sha1 = "=0.11.0"
+scrypt = { version = "=0.12.0", default-features = false }
+getrandom = "=0.4.3"
+base64 = "=0.22.1"
+openidconnect = { version = "=4.1.0", default-features = false, features = ["reqwest-blocking", "native-tls"] }
+openssl = { version = "=0.10.82", features = ["vendored"] }
+# The current unpinned URL graph selects ICU's Unicode-3.0-licensed tables, outside this
+# workspace's licence policy. 2.5.0 remains compatible with openidconnect/oauth2 and stays within it.
+url = "=2.5.0"
 unicode-normalization = "=0.1.26"
 # QuickJS-NG, for the UI's own object reader (R2's JS gate). MIT. Only mentis-extract may depend on it.
 rquickjs = "=0.14.0"
@@ -41,3 +52,4 @@ mentis-rules = { path = "crates/mentis-rules" }
 mentis-ops = { path = "crates/mentis-ops" }
 mentis-extract = { path = "crates/mentis-extract" }
 mentis-mcp = { path = "crates/mentis-mcp" }
+mentis-install = { path = "crates/mentis-install" }

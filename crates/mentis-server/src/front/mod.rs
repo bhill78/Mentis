@@ -21,10 +21,12 @@ pub mod lanes;
 pub mod latency;
 pub mod owner;
 pub mod perspective;
+mod owner_http;
+mod oidc;
 mod probe;
 mod session_door;
-pub mod source;
 pub mod snapshot;
+pub mod source;
 pub mod tail;
 pub mod write_door;
 
@@ -198,6 +200,16 @@ pub struct Shared {
     /// The owner-write gate exists in loopback mode too, where an explicit trusted-local
     /// installation is authority. It is separate from `owner`, which gates reads only when exposed.
     owner_write: Arc<OwnerGate>,
+    /// The same credential's Rust writer, serialized for login, setup, and session changes.
+    owner_auth: Arc<std::sync::Mutex<mentis_install::owner_auth::Credential>>,
+    owner_cookie_secure: bool,
+    owner_public_origin: Option<String>,
+    /// OIDC provider configuration beside this Brain (or its explicit environment override).
+    owner_providers: std::path::PathBuf,
+    /// Pending MFA enrollment secrets, held for ten minutes and never written before confirmation.
+    owner_mfa: Arc<std::sync::Mutex<std::collections::HashMap<String, (String, u64)>>>,
+    /// Single-use OIDC authorization flights. Restarts deliberately forget them.
+    owner_oidc: Arc<std::sync::Mutex<std::collections::HashMap<String, oidc::Pending>>>,
     /// Python's `brain_key`, fixed for this open Brain. An error means a bound write must be
     /// refused as unconfirmed; `Ok(None)` is a Brain with no durable corpus id.
     brain_key: Result<Option<String>, String>,
@@ -458,8 +470,17 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         .map_err(|why| Refused(why.to_string()))?;
     // A FRONT REACHED OVER A NETWORK NEVER TRUSTS ITS "LOCAL" OWNER, and gates every API read.
     let exposure = owner::exposure(&config.host, config.public_origin.as_deref());
+    let owner_public_origin = config.public_origin.clone();
+    let owner_providers = oidc::path(&config.brain);
+    let owner_cookie_secure = config
+        .public_origin
+        .as_deref()
+        .is_some_and(|origin| origin.starts_with("https://"));
     let named = std::env::var(owner::CREDENTIAL_ENV).ok();
     let credential = owner::credential_path(&config.brain, named.as_deref());
+    let owner_auth = Arc::new(std::sync::Mutex::new(
+        mentis_install::owner_auth::Credential::new(credential.clone()),
+    ));
     let owner_write = Arc::new(OwnerGate::new(
         credential,
         exposure.clone().unwrap_or_else(|| "loopback only".into()),
@@ -537,6 +558,12 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         allowed_hosts,
         owner,
         owner_write,
+        owner_auth,
+        owner_cookie_secure,
+        owner_public_origin,
+        owner_providers,
+        owner_mfa: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        owner_oidc: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         brain_key,
         latency: Latency::default(),
         forwards: forwards::Forwards::default(),
@@ -572,6 +599,11 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
             gate.why,
             gate.file().display()
         ));
+    }
+    if let Ok(credential) = shared.owner_auth.lock()
+        && let Ok(Some(code)) = credential.setup_code()
+    {
+        say(&format!("owner setup: /owner/setup?code={code}"));
     }
     Ok(Running {
         address,
