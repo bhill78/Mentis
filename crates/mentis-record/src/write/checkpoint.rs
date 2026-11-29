@@ -13,9 +13,8 @@
 //!   [`BUSY_FRAMES`] are waiting, so the log stays bounded without waiting for a lull.
 //! - **Past [`HARD_FRAMES`]** (a reader held its snapshot while writes went on, so PASSIVE could not
 //!   get past it) the task escalates to TRUNCATE, waiting at most [`ESCALATE_WAIT`] for readers to
-//!   move on (a read scope ends within 2.5 s). A failed escalation backs off, and is not retried
-//!   before 1 s (doubling to 30 s) unless the log
-//!   grows another quarter of the bound, so one long reader can't stall every commit.
+//!   move on (a read scope ends within 2.5 s). A failed escalation backs off: it is not tried
+//!   again for 1 s, then 2, 4 ... to 30 s, so one long reader can't stall every commit.
 //! - The writer's close runs a final TRUNCATE.
 //!
 //! Every checkpoint is SQLite's own, on the one write connection, so a process killed in the middle
@@ -238,9 +237,8 @@ impl Checkpointer {
         }
         let retry = match self.failed_at {
             None => true,
-            Some((at, when, times)) => {
-                let backoff = Duration::from_secs((1u64 << times.min(5)).min(30));
-                pending >= at + hard / 4 || when.elapsed() >= backoff
+            Some((_, when, times)) => {
+                when.elapsed() >= Duration::from_secs((1u64 << times.min(5)).min(30))
             }
         };
         if retry {
