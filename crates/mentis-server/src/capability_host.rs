@@ -12,6 +12,7 @@ use serde_json::Value as Json;
 
 pub const ENV: &str = "MENTIS_CAPABILITY_HOST";
 pub const PDF_BYTES_MOST: usize = 25 * 1024 * 1024;
+pub const SOURCE_REQUEST_BYTES_MOST: usize = 256 * 1024;
 pub const ANSWER_BYTES_MOST: usize = 64 * 1024 * 1024;
 pub const WITHIN: Duration = Duration::from_secs(120);
 
@@ -71,6 +72,31 @@ fn parse(bytes: &[u8], capability: &str) -> Answer {
                 Answer::Available(value)
             }
         }
+        Some("available") if capability == "source-web-survey" => {
+            let connector = object.get("connector").and_then(Json::as_str);
+            let outcome = object.get("outcome").and_then(Json::as_str);
+            let valid = match outcome {
+                Some("refused") => object.get("why").and_then(Json::as_str).is_some(),
+                Some("survey") => {
+                    object
+                        .get("survey")
+                        .and_then(Json::as_object)
+                        .is_some_and(|survey| {
+                            survey.get("observations").is_some_and(Json::is_array)
+                                && survey.get("withheld").is_some_and(Json::is_object)
+                                && survey.get("visible").is_some_and(Json::is_array)
+                                && survey.get("refused").is_some_and(Json::is_array)
+                                && survey.get("unexamined").is_some_and(Json::is_array)
+                        })
+                }
+                _ => false,
+            };
+            if !matches!(connector, Some("web" | "rss-atom" | "web-search")) || !valid {
+                unavailable("the optional web Source capability answer is malformed")
+            } else {
+                Answer::Available(value)
+            }
+        }
         Some("unavailable") => unavailable(
             object
                 .get("why")
@@ -96,6 +122,41 @@ pub fn pdf_text(data: &[u8]) -> Answer {
     pdf_text_with(&words, data)
 }
 
+/// Ask the optional host to acquire one bounded public-web Source scope. The
+/// host receives no Brain path, declaration, binding, prior state or writer.
+pub fn source_web_survey(connector: &str, scope: &Json) -> Answer {
+    if !matches!(connector, "web" | "rss-atom" | "web-search") {
+        return unavailable(format!(
+            "the optional capability host does not provide {connector:?}"
+        ));
+    }
+    let request = serde_json::json!({
+        "version": 1, "capability": "source-web-survey",
+        "connector": connector, "scope": scope,
+    });
+    if serde_json::to_vec(&request).map_or(true, |bytes| bytes.len() > SOURCE_REQUEST_BYTES_MOST) {
+        return unavailable(format!(
+            "the optional web Source request is over {SOURCE_REQUEST_BYTES_MOST} bytes"
+        ));
+    }
+    let words = match command() {
+        Ok(words) => words,
+        Err(why) => return unavailable(why),
+    };
+    source_web_survey_with(&words, connector, scope)
+}
+
+pub(crate) fn source_web_survey_with(words: &[String], connector: &str, scope: &Json) -> Answer {
+    if !matches!(connector, "web" | "rss-atom" | "web-search") {
+        return unavailable("that is not an optional web Source connector");
+    }
+    let request = serde_json::json!({
+        "version": 1, "capability": "source-web-survey",
+        "connector": connector, "scope": scope,
+    });
+    call_with(words, request, "source-web-survey")
+}
+
 pub(crate) fn pdf_text_with(words: &[String], data: &[u8]) -> Answer {
     if words.is_empty() {
         return unavailable("the optional capability host command is empty");
@@ -103,6 +164,13 @@ pub(crate) fn pdf_text_with(words: &[String], data: &[u8]) -> Answer {
     let request = serde_json::json!({
         "version": 1, "capability": "pdf-text", "data_base64": base64(data),
     });
+    call_with(words, request, "pdf-text")
+}
+
+fn call_with(words: &[String], request: Json, capability: &str) -> Answer {
+    if words.is_empty() {
+        return unavailable("the optional capability host command is empty");
+    }
     let mut child = match Command::new(&words[0])
         .args(&words[1..])
         .stdin(Stdio::piped())
@@ -176,7 +244,7 @@ pub(crate) fn pdf_text_with(words: &[String], data: &[u8]) -> Answer {
             "the optional capability host answer is over {ANSWER_BYTES_MOST} bytes"
         ));
     }
-    parse(&bytes, "pdf-text")
+    parse(&bytes, capability)
 }
 
 #[cfg(test)]
@@ -214,6 +282,19 @@ mod tests {
     }
 
     #[test]
+    fn web_source_protocol_accepts_only_a_bounded_survey_or_refusal() {
+        let survey = br#"{"version":1,"capability":"source-web-survey","state":"available","connector":"web","outcome":"survey","survey":{"observations":[],"withheld":{},"visible":[],"refused":[],"unexamined":[]}}"#;
+        assert!(matches!(
+            parse(survey, "source-web-survey"),
+            Answer::Available(_)
+        ));
+        assert!(matches!(
+            parse(br#"{"version":1,"capability":"source-web-survey","state":"available","connector":"git","outcome":"survey","survey":{}}"#, "source-web-survey"),
+            Answer::Unavailable(_)
+        ));
+    }
+
+    #[test]
     fn rust_and_the_optional_python_host_speak_the_bounded_protocol() {
         let Some(python) = std::env::var_os("MENTIS_PARITY_PYTHON") else {
             return;
@@ -234,5 +315,31 @@ mod tests {
         assert_eq!(got["capability"], "pdf-text");
         assert!(got["status"].as_str().unwrap().starts_with("failed:"));
         assert_eq!(got["text"], "");
+    }
+
+    #[test]
+    fn rust_and_the_optional_python_host_speak_the_web_source_protocol() {
+        let Some(python) = std::env::var_os("MENTIS_PARITY_PYTHON") else {
+            return;
+        };
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let words = vec![
+            python.to_string_lossy().into_owned(),
+            "-c".into(),
+            format!(
+                "import runpy,sys;sys.path.insert(0,{:?});runpy.run_module('mentis.capability_host',run_name='__main__')",
+                root.to_string_lossy()
+            ),
+        ];
+        let got = source_web_survey_with(
+            &words,
+            "web",
+            &serde_json::json!({"include": ["*"], "exclude": [], "options": {"urls": []}}),
+        );
+        let Answer::Available(got) = got else {
+            panic!("the configured host answers a deterministic refusal: {got:?}");
+        };
+        assert_eq!(got["outcome"], "refused");
+        assert!(got["why"].as_str().unwrap().contains("at least one"));
     }
 }

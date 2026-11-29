@@ -5,10 +5,11 @@ one JSON request from stdin, writes one JSON answer to stdout, and exits.  A
 package may omit this module (and Python itself); the Rust caller then reports
 only the requested capability unavailable.
 
-Protocol version 1 currently has one capability, ``pdf-text``.  Its output is
-the existing pinned Sources extractor's exact representation and origin map.
-The host never chooses an extractor, writes derived state, or reads a path
-named by the request.
+Protocol version 1 provides ``pdf-text`` and the public-network
+``source-web-survey``. The latter reuses the existing bounded web/feed/search
+connectors, receives their complete scope explicitly, and returns custody
+bytes with each observation. It owns no Brain, binding, declaration, plan or
+write decision.
 """
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ import sys
 
 VERSION = 1
 PDF_BYTES_MOST = 25 * 1024 * 1024       # mentis.spine.held.MAX_BYTES
+WEB_SURVEY_CONNECTORS = {"web", "rss-atom", "web-search"}
 
 
 def _answer(**fields) -> dict:
@@ -38,6 +40,61 @@ def _pdf_available(extractor, *, text, spans, status) -> dict:
     )
 
 
+def _source_web_survey(request) -> dict:
+    capability = "source-web-survey"
+    if set(request) != {"version", "capability", "connector", "scope"}:
+        return _answer(capability=capability, state="protocol-error",
+                       why="source-web-survey takes exactly connector and scope")
+    connector = request.get("connector")
+    scope = request.get("scope")
+    if connector not in WEB_SURVEY_CONNECTORS:
+        return _unavailable(capability,
+                            f"the optional host does not provide {connector!r}")
+    if not isinstance(scope, dict) or set(scope) != {"include", "exclude", "options"}:
+        return _answer(capability=capability, state="protocol-error",
+                       why="scope is exactly include, exclude and options")
+    try:
+        from mentis.sources.lifecycle import _patterns
+        if connector == "web":
+            from mentis.sources import webpages as implementation
+        else:
+            from mentis.sources import feeds
+            implementation = feeds.RSS if connector == "rss-atom" else feeds.SEARCH
+        checked = {
+            "include": _patterns(scope.get("include"), ["*"]),
+            "exclude": _patterns(scope.get("exclude"), []),
+            "options": implementation.checked_options(scope.get("options")),
+        }
+        survey = implementation._survey(None, checked, keep=False, capture=True)
+    except (ImportError, OSError) as exc:
+        return _unavailable(capability, f"{type(exc).__name__}: {exc}")
+    except Exception as exc:
+        # A checked Source refusal is an available capability's deterministic
+        # answer. The Rust caller may show it, but must not mistake it for host
+        # absence and must never record a partial survey.
+        from mentis.sources import Refused
+        if isinstance(exc, Refused):
+            return _answer(capability=capability, state="available",
+                           connector=connector, outcome="refused",
+                           why=str(exc)[:4000])
+        return _unavailable(capability, f"{type(exc).__name__}: {str(exc)[:1000]}")
+    result = {key: survey[key] for key in
+              ("observations", "withheld", "visible", "refused", "unexamined", "read", "spent")}
+    if "pages" in survey:
+        result["pages"] = survey["pages"]
+    return _answer(
+        capability=capability, state="available", connector=connector,
+        outcome="survey", scope=checked, survey=result,
+        requirements={
+            "runtime": "Python 3.12 optional capability host",
+            "installation": "install the matching optional Mentis capability-host package",
+            "dependencies": {"python": ">=3.12", "mentis": "same release"},
+            "licenses": {"python": "PSF-2.0",
+                         "mentis": "same terms as the installed Mentis release"},
+            "network": "bounded public HTTPS; no credentials",
+        })
+
+
 def run(request) -> dict:
     """Answer one decoded request.  Every caller error is a protocol error;
     absence or mismatch of the optional library is clean unavailability."""
@@ -45,6 +102,8 @@ def run(request) -> dict:
         return _answer(capability=None, state="protocol-error",
                        why="a request is a version 1 JSON object")
     capability = request.get("capability")
+    if capability == "source-web-survey":
+        return _source_web_survey(request)
     if capability != "pdf-text":
         return _unavailable(capability, "this optional host does not provide that capability")
     if set(request) != {"version", "capability", "data_base64"}:
