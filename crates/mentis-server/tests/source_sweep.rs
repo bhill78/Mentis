@@ -486,6 +486,68 @@ fn optional_git_survey_uses_the_instance_binding_and_records_git_provenance() {
 }
 
 #[test]
+fn optional_sqlite_preview_counts_rows_and_preserves_relational_metadata() {
+    if std::env::var_os("MENTIS_CAPABILITY_HOST").is_none() {
+        return;
+    }
+    let root = brain();
+    let database = root.parent().unwrap().join(format!(
+        "optional-sqlite-{}-{}.db",
+        std::process::id(),
+        root.file_name().unwrap().to_string_lossy()
+    ));
+    std::fs::write(&database, b"fixture").unwrap();
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let (collection, _) = writer
+        .run(|tx| {
+            source_records::append_declaration(
+                tx,
+                1_795_000_270.25,
+                "ent-owner",
+                Some("unattributed-local-request"),
+                "Optional SQLite",
+                "sqlite",
+                &["*".into()],
+                &[],
+                Some(&Map::new()),
+            )
+        })
+        .unwrap();
+    let reader = Brain::open(&root).unwrap();
+    let corpus = reader.corpus_id().to_owned();
+    source_bindings::bind(
+        &root,
+        &corpus,
+        &collection,
+        "sqlite",
+        &database,
+        source_bindings::Kind::File,
+        Some("unattributed-local-request"),
+        None,
+    )
+    .unwrap();
+    let plans = Mutex::new(source_acquisition::Plans::production());
+    let planned = source_service::plan_existing_local(
+        &reader,
+        &root,
+        &plans,
+        1_795_000_271.25,
+        &collection,
+        BTreeMap::new(),
+        BTreeMap::new(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(planned["counts"]["new"], 3, "{planned}");
+    assert_eq!(planned["counts"]["schema_new"], 1, "{planned}");
+    assert_eq!(planned["coverage"]["items"], "complete");
+    assert_eq!(planned["capture_semantics"], "a deterministic SQLite test capture");
+    drop(reader);
+    drop(writer);
+    task.join();
+}
+
+#[test]
 fn a_failed_new_draft_keeps_neither_declaration_nor_active_binding() {
     let root = brain();
     let folder = root.parent().unwrap().join(format!(
