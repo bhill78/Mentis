@@ -704,7 +704,9 @@ fn direct_lines(question: &str, rows: &[Json], summary: Option<&Json>) -> Vec<Js
             serde_json::json!({"text": "## Developments", "cites": []})];
         for got in rows.iter().rev().take(6) {
             let row = got.get("row").unwrap_or(&Json::Null);
-            lines.push(serde_json::json!({"text": format!("- {}", excerpt(&captured_text(row), 220)),
+            let said = excerpt(&captured_text(row), 220);
+            let said = if said.is_empty() { "No readable text was retained for this item.".into() } else { said };
+            lines.push(serde_json::json!({"text": format!("- {said}"),
                 "cites": [row.get("id").cloned().unwrap_or(Json::Null)]}));
         }
         if let Some(interpretations) = context.get("interpretations").and_then(Json::as_array)
@@ -745,7 +747,9 @@ fn direct_lines(question: &str, rows: &[Json], summary: Option<&Json>) -> Vec<Js
     let mut lines = vec![serde_json::json!({"text": "## Findings", "cites": []})];
     for got in selected {
         let row = got.get("row").unwrap_or(&Json::Null);
-        lines.push(serde_json::json!({"text": format!("- {}", excerpt(&captured_text(row), 220)),
+        let said = excerpt(&captured_text(row), 220);
+        let said = if said.is_empty() { "No readable text was retained for this item.".into() } else { said };
+        lines.push(serde_json::json!({"text": format!("- {said}"),
             "cites": [row.get("id").cloned().unwrap_or(Json::Null)]}));
     }
     lines
