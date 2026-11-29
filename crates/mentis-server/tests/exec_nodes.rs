@@ -9,14 +9,21 @@
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use mentis_ops::overlay::ActiveExecution;
+use mentis_record::pyjson::Py;
+use mentis_record::write::{ActRecord, Writer, WriterConfig};
 use mentis_record::{ReadClass, ReadScope, RecordError, RecordReader};
 use mentis_server::front::{self, Config, Running, Shared};
+use mentis_server::mars::coordinator;
+use mentis_server::mars::durable::DurableStart;
 use mentis_server::mars::links::{self, Links};
 use mentis_server::mars::node::{self, NodeConfig, Stopped};
+use mentis_server::mars::policy::NativeStartPolicy;
 use mentis_server::mars::{
     Cancellation, DeliveryState, LOCAL, Mars, NativeErrorKind, NativeOpen, NativeOutcome,
     PermissionDecision, Placement, PromptSpec, RunSpec,
@@ -395,6 +402,118 @@ fn native_spec(placement: Placement, instance: &str) -> RunSpec {
     }
 }
 
+fn disposable_brain(root: &Path) {
+    let made = Command::new(python())
+        .current_dir(repo_root())
+        .env("PYTHONPATH", repo_root())
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .arg("-c")
+        .arg("import sys\nfrom mentis.api import create_corpus\ncreate_corpus(sys.argv[1]).close()")
+        .arg(root)
+        .output()
+        .unwrap();
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+}
+
+fn detail(names: &[&str]) -> Vec<(String, Py)> {
+    names
+        .iter()
+        .map(|name| ((*name).into(), Py::None))
+        .collect()
+}
+
+fn coordinated_start(node: &str) -> ActRecord {
+    let mut fields = detail(&[
+        "instance",
+        "authority",
+        "reused",
+        "continuity",
+        "requested_runtime",
+        "requested_model",
+        "selected_model",
+        "requested_effort",
+        "selected_effort",
+        "effective_model",
+        "provider",
+        "runtime_chosen_by_caller",
+        "runtime_source",
+        "runtime_binding",
+        "model_chosen_by_caller",
+        "selected_runtime",
+        "selection_inputs",
+        "selection_because",
+    ]);
+    for (key, value) in &mut fields {
+        match key.as_str() {
+            "instance" => *value = Py::str("coordinated-instance"),
+            "authority" => {
+                *value = Py::Dict(vec![
+                    ("scope".into(), Py::str("worker")),
+                    ("organising".into(), Py::List(Vec::new())),
+                ])
+            }
+            "selected_runtime" => *value = Py::str("mentis-test"),
+            _ => {}
+        }
+    }
+    fields.push(("node".into(), Py::str(node)));
+    ActRecord {
+        id: "opr-coordinated-start".into(),
+        at: 1_796_000_200.0,
+        actor: "ent-participant".into(),
+        act: "execution-started".into(),
+        conversation: Some("ent-conversation".into()),
+        turn: Some("ent-request-turn".into()),
+        execution: Some("coordinated-instance".into()),
+        runtime: Some("mentis-test".into()),
+        caused_by: Some("opr-work".into()),
+        detail: Some(Py::Dict(fields)),
+        ..ActRecord::default()
+    }
+}
+
+fn coordinated_end(outcome: &NativeOutcome) -> ActRecord {
+    let mut fields = detail(&[
+        "requested_model",
+        "requested_effort",
+        "reasoning_items",
+        "tool_calls",
+        "tool_calls_observable",
+        "timing",
+        "observed_model",
+        "observed_model_how",
+        "observed_model_why_not",
+        "observed_effort",
+        "observed_effort_why_not",
+        "session_ref",
+        "observed_provider",
+        "observed_provider_how",
+        "reply_turn",
+        "response_owner",
+        "collected_text",
+    ]);
+    if let Some((_, session)) = fields.iter_mut().find(|(key, _)| key == "session_ref") {
+        *session = outcome.session.clone().map_or(Py::None, Py::str);
+    }
+    ActRecord {
+        id: "opr-coordinated-end".into(),
+        at: 1_796_000_201.0,
+        actor: "ent-participant".into(),
+        act: "result-returned".into(),
+        conversation: Some("ent-conversation".into()),
+        turn: Some("ent-reply-turn".into()),
+        execution: Some("coordinated-instance".into()),
+        runtime: Some("mentis-test".into()),
+        caused_by: Some("opr-coordinated-start".into()),
+        detail: Some(Py::Dict(fields)),
+        ..ActRecord::default()
+    }
+}
+
 fn prompt_spec(prompt: &str, timeout: Option<Duration>) -> PromptSpec {
     PromptSpec {
         prompt: prompt.into(),
@@ -467,6 +586,95 @@ async fn a_native_turn_runs_on_the_chosen_remote_without_starting_local_mars() {
     })
     .await;
 
+    stop.send_replace(true);
+    assert_eq!(side.await.unwrap(), Stopped::Asked);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_coordinator_owns_remote_transport_start_end_and_live_order() {
+    let front = up("native-coordinated", true).await;
+    let (id, token) = paired(&front).await;
+    let (stop, side) = node_side(&front, &token, Duration::from_millis(50));
+    let mars = front.mars().clone();
+    eventually("the node links", || mars.linked() == [id.clone()]).await;
+
+    let root = front.dir.join("coordinated-brain");
+    disposable_brain(&root);
+    let (writer, writer_task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    writer
+        .append_act(ActRecord {
+            id: "opr-work".into(),
+            at: 1_796_000_190.0,
+            actor: "ent-owner".into(),
+            act: "expectation-recorded".into(),
+            conversation: Some("ent-conversation".into()),
+            turn: Some("ent-request-turn".into()),
+            detail: Some(Py::Dict(vec![("expects".into(), Py::str("result"))])),
+            ..ActRecord::default()
+        })
+        .unwrap();
+
+    let placement = mars.place(&id, "mentis-test").await.unwrap();
+    let NativeOpen::Ready(session) = mars
+        .open(
+            native_spec(placement.clone(), "coordinated-instance"),
+            Cancellation::default(),
+        )
+        .await
+    else {
+        panic!("native session did not open")
+    };
+    let start_record = coordinated_start(&id);
+    let policy = NativeStartPolicy::from_start(&root, &start_record).unwrap();
+    let coordinated = coordinator::perform(
+        session,
+        DurableStart {
+            writer: writer.clone(),
+            runs: mars.runs().clone(),
+            record: start_record,
+            active: ActiveExecution {
+                reference: "coordinated-instance".into(),
+                participant: "ent-participant".into(),
+                conversation: Some("ent-conversation".into()),
+                runtime: Some("mentis-test".into()),
+                persona: None,
+                for_expectation: Some("opr-work".into()),
+            },
+            placement,
+            check: policy.check(),
+        },
+        PromptSpec {
+            prompt: "run".into(),
+            reservation: Some(json!({"test": "coordinated"})),
+            turn_timeout: Some(Duration::from_secs(20)),
+            permission: Box::new(|_| PermissionDecision {
+                result: json!({"outcome": {"outcome": "cancelled"}}),
+                reason: "the coordinator test refuses permissions".into(),
+            }),
+            on_update: Box::new(|_| {}),
+            gate: None,
+            on_delivery: Box::new(|_| {}),
+        },
+        Box::new(|outcome| Ok(coordinated_end(outcome))),
+    )
+    .await;
+    assert_eq!(coordinated.outcome.delivery.state, DeliveryState::Supplied);
+    assert!(coordinated.start.is_some(), "{coordinated:#?}");
+    assert!(coordinated.end.is_some(), "{coordinated:#?}");
+    assert!(coordinated.record_error.is_none(), "{coordinated:#?}");
+    let observed = mars.runs().observed();
+    let ended = observed.1.get("opr-coordinated-start").unwrap();
+    assert_eq!(ended.ended_at, Some(1_796_000_201.0));
+    assert!(
+        observed
+            .0
+            .iter()
+            .all(|active| active.reference != "coordinated-instance")
+    );
+    assert_eq!(mars.starts(), 0, "the remote turn never started local MARS");
+
+    drop(writer);
+    writer_task.join();
     stop.send_replace(true);
     assert_eq!(side.await.unwrap(), Stopped::Asked);
 }
