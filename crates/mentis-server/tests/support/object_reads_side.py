@@ -289,7 +289,7 @@ def grow_unrelated(brain, count):
 
 
 def brief_work(brain):
-    """Bounded ordinary CurrentWork, including a durable run and direct delegation."""
+    """Bounded ordinary CurrentWork, including a direct delegated owner obligation."""
     corpus, cv = python_side._open(brain)
     owner = cv.resolve_participant("@r1-owner")
     agent = cv.create_participant("@Brief-worker")
@@ -321,12 +321,6 @@ def brief_work(brain):
     cv.record_act(actor=agent, act="delivery-failed", caused_by=failed,
                   conversation=home, because="no runtime",
                   detail={"before_execution_started": True})
-    running = cv.expect(
-        cv.say(home, owner, _text("Run the durable ordinary work")),
-        of=agent, kind="result", by=owner, conversation=home,
-    )
-    cv.record_act(actor=agent, act="execution-started", caused_by=running,
-                  conversation=home, execution="exe-brief-running")
     delegated = cv.expect(
         cv.say(home, owner, _text("Coordinate the delegated ordinary work")),
         of=agent, kind="result", by=owner, conversation=home,
@@ -349,8 +343,7 @@ def brief_work(brain):
     print(json.dumps({"conversation": home, "owner": owner, "agent": agent,
                       "owner_work": owner_work, "agent_work": agent_work,
                       "continuation": continuation, "failed": failed,
-                      "running": running, "delegated": delegated,
-                      "delegated_child": delegated_child,
+                      "delegated": delegated, "delegated_child": delegated_child,
                       "completed": completed}))
 
 

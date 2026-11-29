@@ -194,10 +194,10 @@ fn owner_replied_later(
 /// Rich work remains one whole-answer forward. This owns only root result expectations with a
 /// plain, unedited text Turn and no form, withdrawal or other live-only shape. Pending, replied,
 /// failed and explicitly met rows are record-complete; replied work also follows ordinary owner
-/// continuations. A durable open run carried by a non-owner is complete for the compact brief (it
-/// changes neither id nor title), as is one unstarted direct delegated child rolled into its
-/// parent. Reads are batched over at most 64 candidates already selected by the kept Conversation
-/// view, so unrelated history cannot affect their cost.
+/// continuations. Unstarted direct delegated children are rolled into their parent, including an
+/// owner obligation carried by that child. Reads are batched over at most 64 candidates already
+/// selected by the kept Conversation view, so unrelated history cannot affect their cost. Durable
+/// open runs still forward because live observation changes their CurrentWork group and order.
 pub fn ordinary_outstanding(
     scope: &mut dyn ReadScope,
     recorded: &[RecordedWork],
@@ -294,8 +294,7 @@ pub fn ordinary_outstanding(
             || (state.response_present
                 && state.satisfied_by.is_empty()
                 && state.replies_from_expected.is_empty())
-            || (!state.durable_open.is_empty()
-                && (is_child || state.expected_of.as_deref() == Some(owner.as_str())))
+            || !state.durable_open.is_empty()
             || (is_child
                 && (!state.delegations.is_empty()
                     || state.response_present
@@ -389,7 +388,17 @@ pub fn ordinary_outstanding(
                 why: "brief CurrentWork title needs Python rendering".into(),
             });
         }
-        let group = usize::from(state.expected_of.as_deref() != Some(owner.as_str()));
+        let child_needs_owner = delegated_children.iter().any(|(child, parent)| {
+            parent == &work.id
+                && by_id.get(child.as_str()).is_some_and(|child| {
+                    child.expected_of.as_deref() == Some(owner.as_str())
+                        && !child.response_present
+                })
+        });
+        let needs_owner = (state.expected_of.as_deref() == Some(owner.as_str())
+            && !state.response_present)
+            || child_needs_owner;
+        let group = usize::from(!needs_owner);
         let replies = stored_ids(&state.replies_from_expected)?;
         let at = replies
             .iter()
