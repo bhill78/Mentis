@@ -135,6 +135,10 @@ def seed(root: str) -> None:
             "ack": "unrestricted-host/v1",
             "selected_by": owner,
         }
+    if mode == "remote":
+        if len(sys.argv) < 4:
+            raise ValueError("remote mode needs the execution node workspace")
+        request_detail["repository"] = sys.argv[3]
     if mode == "review":
         reviewer = corpus.create_and_establish(
             kind="persona",
