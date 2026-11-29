@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use mentis_ops::magnet::MagnetDefinition;
 use mentis_ops::pyjson::{self, Py, dict};
 use mentis_record::{
-    Brain, BrainOpener, Flow, ReadClass, ReadScope, RecordError, RecordReader, Value,
+    Brain, BrainOpener, Flow, Param, ReadClass, ReadScope, RecordError, RecordReader, Value,
 };
 use mentis_server::front::activate::{
     self, ARTIFACT_MOST, Exchange, PageSays, Preflight, Ready, Said,
@@ -1522,7 +1522,7 @@ async fn ready_then_committed() -> Python {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_fresh_trusted_local_activation_reaches_commit_without_a_private_preflight() {
+async fn a_fresh_trusted_local_activation_commits_wholly_in_rust() {
     let brain = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "activation-native");
     let author = first_participant(&brain);
     let conversation = biggest_conversation(&brain);
@@ -1540,23 +1540,103 @@ async fn a_fresh_trusted_local_activation_reaches_commit_without_a_private_prefl
     )
     .unwrap();
     let stand_in = python(scripted(|heard| {
-        assert!(heard.is_commit(), "native preflight left Python only commit: {heard:?}");
-        Says::Disconnect
+        panic!("native activation reached Python: {heard:?}")
     }))
     .await;
     let reader = Brain::open(&brain).unwrap();
     let front = front_on(&brain, stand_in.address, None, Arc::new(reader)).await;
     let body = format!(r#"{{"author":"{author}","op":"native-preflight-1"}}"#);
-    let request = activation(
-        &format!("/fluid/api/magnets/{MAGNET}/activate"),
-        &body,
-        "",
-    );
+    let request = activation(&format!("/fluid/api/magnets/{MAGNET}/activate"), &body, "");
     let answer = exchange(front, &request).await;
-    assert_eq!(status_of(&answer), 503, "a lost commit answer is outcome unknown");
-    stand_in.until_it_has_heard(1).await;
-    assert_eq!(stand_in.heard().len(), 1);
-    assert!(stand_in.heard()[0].is_commit());
+    assert_eq!(
+        status_of(&answer),
+        201,
+        "{}",
+        String::from_utf8_lossy(&answer)
+    );
+    let body: Json = serde_json::from_str(&body_of(&answer)).unwrap();
+    assert_eq!(body["magnet"], MAGNET);
+    assert_eq!(body["replayed"], false);
+    assert_eq!(body["conversation_created"], true);
+    assert!(
+        body["artifact"]["ref"]
+            .as_str()
+            .unwrap()
+            .starts_with("adm-")
+    );
+    assert!(stand_in.heard().is_empty());
+
+    let conversation = body["conversation"].as_str().unwrap().to_owned();
+    let body2 = format!(r#"{{"author":"{author}","op":"native-preflight-2"}}"#);
+    let request2 = activation(&format!("/fluid/api/magnets/{MAGNET}/activate"), &body2, "");
+    let answer2 = exchange(front, &request2).await;
+    assert_eq!(
+        status_of(&answer2),
+        201,
+        "{}",
+        String::from_utf8_lossy(&answer2)
+    );
+    let body2: Json = serde_json::from_str(&body_of(&answer2)).unwrap();
+    assert_eq!(body2["conversation"], conversation);
+    assert_eq!(body2["conversation_created"], false);
+    assert_eq!(body2["replayed"], false);
+    assert!(stand_in.heard().is_empty());
+
+    let reader = Brain::open(&brain).unwrap();
+    let mut scope = reader.read_scope(ReadClass::Connector).unwrap();
+    let mut acts = Vec::new();
+    scope
+        .query(
+            "SELECT act FROM operational INDEXED BY idx_operational_actor WHERE actor = ?1 ORDER BY seq",
+            &[Param::Text(&author)],
+            &mut |row| {
+                if let Value::Text(text) = row.value(0)? {
+                    acts.push(String::from_utf8(text.to_vec()).unwrap());
+                }
+                Ok(Flow::Continue)
+            },
+        )
+        .unwrap();
+    for act in [
+        "own-conversation-claimed",
+        "turn-said",
+        "magnet-extracted",
+        "operation-keyed",
+    ] {
+        assert!(acts.iter().any(|got| got == act), "{act}: {acts:?}");
+    }
+    assert_eq!(
+        acts.iter()
+            .filter(|act| act.as_str() == "own-conversation-claimed")
+            .count(),
+        1,
+        "{acts:?}"
+    );
+    assert_eq!(
+        acts.iter()
+            .filter(|act| act.as_str() == "turn-said")
+            .count(),
+        2,
+        "{acts:?}"
+    );
+    let before = scope.position();
+    drop(scope);
+
+    let replay = exchange(front, &request).await;
+    assert_eq!(status_of(&replay), 200);
+    assert_eq!(
+        serde_json::from_str::<Json>(&body_of(&replay)).unwrap()["replayed"],
+        true
+    );
+    assert_eq!(
+        Brain::open(&brain)
+            .unwrap()
+            .read_scope(ReadClass::Connector)
+            .unwrap()
+            .position(),
+        before
+    );
+    assert!(stand_in.heard().is_empty());
     let _ = std::fs::remove_file(credential);
 }
 

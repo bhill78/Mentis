@@ -480,7 +480,11 @@ impl<'t, 's> Rec<'t, 's> {
     }
 
     /// `corpus.links(relation=relation, to=to)`: (link id, from), in append order.
-    pub(crate) fn links_to(&mut self, to: &str, relation: &str) -> R<Vec<(String, Option<String>)>> {
+    pub(crate) fn links_to(
+        &mut self,
+        to: &str,
+        relation: &str,
+    ) -> R<Vec<(String, Option<String>)>> {
         let mut out = Vec::new();
         self.tx.query(
             LINKS_TO,
@@ -1847,7 +1851,7 @@ fn incoming_name() -> String {
 
 /// `held.put(root, data)`: the digest's blob, written once and never over one already there.
 /// `Ok(newly_written)`.
-fn put(target: &Path, data: &[u8], digest: &str) -> R<bool> {
+pub(crate) fn put(target: &Path, data: &[u8], digest: &str) -> R<bool> {
     let same = |p: &Path| std::fs::read(p).is_ok_and(|got| sha256_hex(&got) == digest);
     if target.exists() {
         return if same(target) {
