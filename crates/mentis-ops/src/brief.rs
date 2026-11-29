@@ -745,7 +745,7 @@ pub fn durable_agent(
         contribution_count = reads::as_f64(&reads::number(row, 0)?) as usize;
         Ok(Flow::Stop)
     })?;
-    if contribution_count > 5 {
+    if contribution_count > 4 {
         withheld.push(dict([
             ("source_kind", Py::str("contribution")),
             ("source_id", Py::None),
@@ -753,7 +753,7 @@ pub fn durable_agent(
                 "why",
                 Py::str(&format!(
                     "{} earlier contributions not included in compact orientation",
-                    contribution_count - 5
+                    contribution_count - 4
                 )),
             ),
         ]));
