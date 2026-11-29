@@ -126,6 +126,12 @@ anchors, recovery/discovered-work/expectation shapes, unreadable returned artifa
 64 active links forward the whole field so Python retains its complete rendering. Its statement
 cost is unchanged when the target Conversation grows from 300 to 3,000 unrelated Turns.
 
+`GET /api/conversations/<cid>/awaiting` and `/failures` are set-based views of original
+addressees' recorded delivery/reply status. They preserve Python's distinction between descriptive
+"awaiting response" and an obligation, and its exact detail words. Edited/deleted addressed Turns
+or ambiguous/unreadable failure evidence forward whole. Each uses 14 indexed statements on the
+plan Brain; target history growth from 300 to 3,000 Turns leaves statement cost unchanged.
+
 ## Secondary
 
     GET /api/conversations/<cid>?window=secondary&ids=<turn>,<turn>,...&fields=name   (at most 64)
