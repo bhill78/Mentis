@@ -10,6 +10,7 @@ import uuid
 os.environ.setdefault("MENTIS_TEST_OWNER_TOKEN", "perspective-seed")
 
 from mentis import artifacts
+from mentis.conversation import text
 from mentis.conversation.owner import _owner
 from mentis.fluid import commands
 from mentis.fluid.inspect import brain_key
@@ -61,7 +62,8 @@ ordinary = command("create", None, "ordinary-create", name="Inquiry",
 command("rename", ordinary["perspective"], "ordinary-rename", name="Changes")
 command("selected", None, "ordinary-selected", perspective=ordinary["perspective"])
 manifest = P.hold(state, mid, {"format": P.FORMAT, "version": 1, "kind": "manifest",
-    "brain": brain, "magnet": mid, "dependencies": []}, by, name="manifest")
+    "brain": brain, "magnet": mid, "dependencies": [], "originals": [],
+    "support": "unsupported"}, by, name="manifest")
 records = P.hold(state, mid, {"format": P.FORMAT, "version": 1, "kind": "records",
     "brain": brain, "magnet": mid, "perspective": ordinary["perspective"],
     "dependencies": [], "events": []}, by, name="records")
@@ -111,6 +113,7 @@ status, sent, _ = commands.write_post(state, {
 assert status == 200, sent
 bind_request = sent["expectations"][0]
 started = None
+reply = None
 if mode in ("started", "continuation"):
     command("bind", ordinary["perspective"], "bind-started", intent=bind_intent,
             request=bind_request)
@@ -140,6 +143,14 @@ if mode in ("started", "continuation"):
             "supplied_as": "governance", "for_expectation": actual_request}],
         "operation_ok": True})
     started = {"execution": execution, "run": run, "request": actual_request}
+    reply = state.cv.say(request_act["conversation"], agent,
+        [text("A provisional answer.")], replies_to=request_act["turn"])
+    state.cv.record_act(actor=agent, act="turn-said", conversation=request_act["conversation"],
+        turn=reply, execution=execution, caused_by=actual_request,
+        detail={"said_span": {"part": 0, "start": 0, "end": len("A provisional answer.")}})
+    state.cv.record_act(actor=agent, act="result-returned", conversation=request_act["conversation"],
+        turn=request_act["turn"], execution=execution, caused_by=run,
+        detail={"reply_turn": reply})
 basis = E.summary_basis(state, mid)
 P.event(state, mid, standing["perspective"], "answered",
         {"basis": {"summary_context": basis}}, by,
@@ -159,5 +170,5 @@ print(json.dumps({"brain": brain, "magnet": mid,
                   "standing": standing_id, "ordinary": ordinary_id, "intent": intent,
                   "question": ordinary["question"]["ref"], "batch": batch["ref"],
                   "bind_intent": bind_intent, "bind_request": bind_request,
-                  "started": started, "declared": declared,
+                  "started": started, "declared": declared, "reply": reply,
                   "expected": expected}, sort_keys=True))

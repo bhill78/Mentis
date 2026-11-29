@@ -389,3 +389,44 @@ async fn explicit_native_continuation_reconciles_only_its_latest_work_reach_run(
     assert_eq!(receipt["execution"], fixture["started"]["execution"]);
     assert_eq!(receipt["run"], fixture["started"]["run"]);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ordinary_perspective_answer_is_frozen_and_read_back_from_rust() {
+    let root = root().with_file_name(format!("perspective-finalize-{}", std::process::id()));
+    let fixture = seed_mode(&root, Some("started"));
+    let address = front(&root).await;
+    let mid = fixture["magnet"].as_str().unwrap();
+    let topic = fixture["ordinary"].as_str().unwrap();
+    let intent = fixture["bind_intent"].as_str().unwrap();
+    let execution = fixture["started"]["execution"].as_str().unwrap();
+
+    let reconcile_path = format!("/fluid/api/magnets/{mid}/perspectives/{topic}/reconcile");
+    let (status, reconciled) = post(address, &reconcile_path, &serde_json::json!({
+        "brain": fixture["brain"], "op": "reconcile-before-finalize-1",
+        "intent": intent, "execution": execution, "purpose": "display",
+        "declared_context": [fixture["declared"]["ref"].clone()]
+    })).await;
+    assert_eq!(status, 200, "{reconciled}");
+    assert_eq!(reconciled["status"], "qualified", "{reconciled}");
+
+    let path = format!("/fluid/api/magnets/{mid}/perspectives/{topic}/finalize");
+    let body = serde_json::json!({"brain": fixture["brain"], "op": "finalize-native-1",
+        "intent": intent, "execution": execution, "answer": fixture["reply"]});
+    let (status, frozen) = post(address, &path, &body).await;
+    assert_eq!(status, 200, "{frozen}");
+    assert_eq!(frozen["receipt"]["status"], "qualified", "{frozen}");
+    assert_eq!(frozen["event"]["event"], "answered");
+    assert_eq!(frozen["event"]["data"]["answer_post"], fixture["reply"]);
+    assert_eq!(frozen["event"]["data"]["said_span"],
+        serde_json::json!({"part": 0, "start": 0, "end": 21}));
+    assert!(frozen["answer"]["ref"].as_str().unwrap().starts_with("adm-"));
+
+    let (status, replayed) = post(address, &path, &body).await;
+    assert_eq!(status, 200, "{replayed}");
+    assert_eq!(replayed["answer"], frozen["answer"]);
+    assert_eq!(replayed["event"], frozen["event"]);
+    assert_eq!(replayed["replayed"], true);
+
+    let read = intent_oracle(&root, mid, topic, intent);
+    assert_eq!(read["intent"]["answers"], serde_json::json!([frozen["answer"].clone()]));
+}

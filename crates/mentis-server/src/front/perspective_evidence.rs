@@ -145,6 +145,10 @@ fn descriptor(tx: &mut Txn<'_>, reference: &str) -> Result<Descriptor, WriteErro
     })
 }
 
+pub fn recorded_descriptor(tx: &mut Txn<'_>, reference: &str) -> Result<Json, WriteError> {
+    descriptor(tx, reference).map(|value| value.json())
+}
+
 fn bytes(root: &Path, descriptor: &Descriptor, remaining: usize) -> Result<Vec<u8>, WriteError> {
     if descriptor.size > remaining {
         return Err(refusal(

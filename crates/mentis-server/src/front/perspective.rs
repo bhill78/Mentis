@@ -47,7 +47,7 @@ const STANDING: &str = "SELECT json_extract(detail,'$.perspective') FROM operati
 pub(super) const PRIOR_KEY: &str = "SELECT id,detail FROM operational INDEXED BY idx_operational_actor \
     WHERE actor=?1 AND act='operation-keyed' AND json_extract(detail,'$.op')=?2 ORDER BY seq";
 
-pub const STATEMENTS: [&str; 27] = [
+pub const STATEMENTS: [&str; 31] = [
     OWNER, DEFINITION, NODE_KIND, TOPIC_HOME, LAST_EVENT, LAST_TOPIC_EVENT, LAST_MAGNET_EVENT,
     STANDING, PRIOR_KEY, super::perspective_grounded::INTENT_EVENT,
     super::perspective_grounded::INTENT_BINDING,
@@ -62,6 +62,10 @@ pub const STATEMENTS: [&str; 27] = [
     super::perspective_grounded::OFFERED_FOR_RUN,
     super::perspective_grounded::DELIVERIES_FOR_ACTOR,
     super::perspective_grounded::RETURNED_FOR_REQUEST,
+    super::perspective_grounded::ANSWER_ENTRY,
+    super::perspective_grounded::ANSWER_HOME,
+    super::perspective_grounded::ANSWER_ACTS,
+    super::perspective_grounded::RUN_ENDS,
 ];
 
 pub enum Ended {
@@ -82,6 +86,7 @@ enum Asked {
     Prepare,
     Bind,
     Reconcile,
+    Finalize,
 }
 
 fn now() -> f64 {
@@ -415,6 +420,8 @@ fn operation(
                     tx, root, at, actor, conversation, mid, topic_id, body),
                 Asked::Reconcile => super::perspective_grounded::reconcile(
                     tx, root, at, actor, conversation, mid, topic_id, body, live_grant),
+                Asked::Finalize => super::perspective_grounded::finalize(
+                    tx, root, at, actor, conversation, mid, topic_id, body, live_grant),
                 Asked::Question => {
                     let words = body.get("text").and_then(Json::as_str).unwrap();
                     let value = serde_json::json!({"format": "mentis.magnet-perspective", "version": 1,
@@ -464,6 +471,7 @@ fn parse_path(path: &str) -> Option<(String, Option<String>, Asked)> {
         [mid, "perspectives", topic, "prepare"] => Some(((*mid).into(), Some((*topic).into()), Asked::Prepare)),
         [mid, "perspectives", topic, "bind"] => Some(((*mid).into(), Some((*topic).into()), Asked::Bind)),
         [mid, "perspectives", topic, "reconcile"] => Some(((*mid).into(), Some((*topic).into()), Asked::Reconcile)),
+        [mid, "perspectives", topic, "finalize"] => Some(((*mid).into(), Some((*topic).into()), Asked::Finalize)),
         [mid, "perspectives", topic, "branch"] => Some(((*mid).into(), None, Asked::Create { parent: Some((*topic).into()) })),
         _ => None,
     }
@@ -491,6 +499,7 @@ fn validate(asked: &Asked, body: &Json) -> Result<(), Invalid> {
         Asked::Prepare => &["brain", "op", "question", "batches", "selections", "priors", "declared_context", "continuation"],
         Asked::Bind => &["brain", "op", "intent", "request"],
         Asked::Reconcile => &["brain", "op", "intent", "execution", "declared_context", "purpose"],
+        Asked::Finalize => &["brain", "op", "intent", "execution", "answer"],
     };
     if object.keys().any(|key| !allowed.contains(&key.as_str())) {
         return Err(invalid("invalid-fields", "this Perspective operation carries unsupported fields"));
@@ -540,6 +549,9 @@ fn validate(asked: &Asked, body: &Json) -> Result<(), Invalid> {
             {
                 return Err(invalid("invalid-fields", "execution is text or null"));
             }
+        }
+        Asked::Finalize => {
+            for field in ["intent", "execution", "answer"] { checked(field, false)?; }
         }
         _ => {}
     }
@@ -607,7 +619,18 @@ pub async fn post(
         }
         if standing.as_deref() == topic_id.as_deref() { return Ended::NotOwned; }
     }
-    let live_grant = if matches!(asked, Asked::Reconcile) {
+    if matches!(asked, Asked::Finalize) {
+        let Ok(mut scope) = shared.context.record.read_scope(ReadClass::Foreground) else {
+            return Ended::NotOwned;
+        };
+        let mut standing = None;
+        if scope.query(super::perspective_grounded::STANDING,
+            &[Param::Text(&conversation), Param::Text(&mid)], &mut |row| {
+                standing = text_col(row, 0); Ok(Flow::Stop)
+            }).is_err() || standing.as_deref() == topic_id.as_deref()
+        { return Ended::NotOwned; }
+    }
+    let live_grant = if matches!(asked, Asked::Reconcile | Asked::Finalize) {
         let mut run = None;
         if let Ok(mut scope) = shared.context.record.read_scope(ReadClass::Foreground) {
             if let Some(execution) = body.get("execution").and_then(Json::as_str) {
@@ -656,13 +679,14 @@ pub async fn post(
             Asked::Prepare => "prepare",
             Asked::Bind => "bind",
             Asked::Reconcile => "reconcile",
+            Asked::Finalize => "finalize",
         }, "body": body});
     let request_py = match json_py(&request) { Ok(value) => value, Err(error) => return response(422, serde_json::json!({"refused": true, "error": error}), client_closes) };
     let wanted = mentis_record::write::opkeys::digest(&request_py);
     let op = format!("perspective:{}", body.get("op").and_then(Json::as_str).unwrap());
     let root = shared.mirror.brain().to_path_buf();
     let at = now();
-    let defer_drain = matches!(asked, Asked::Reconcile);
+    let defer_drain = matches!(asked, Asked::Reconcile | Asked::Finalize);
     if !defer_drain { buffer.drain(..length); *still_unread = false; }
     let result = writer.run(move |tx| {
         let actor = one_text(tx, OWNER, &[])?.ok_or_else(|| WriteError::Refused { detail: "this record names no owner".into() })?;

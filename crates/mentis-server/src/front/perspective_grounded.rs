@@ -58,6 +58,13 @@ pub const DELIVERIES_FOR_ACTOR: &str = "SELECT behavioural_sources FROM delivery
 pub const RETURNED_FOR_REQUEST: &str = "SELECT seq,about FROM operational \
     INDEXED BY idx_operational_execution WHERE execution=?1 AND act='artifact-returned' \
     AND caused_by=?2 ORDER BY seq";
+pub const ANSWER_ENTRY: &str = "SELECT family,def_name,body,attributed_to FROM entry WHERE id=?1";
+pub const ANSWER_HOME: &str = "SELECT 1 FROM entry INDEXED BY idx_entry_link_from WHERE link_from=?1 \
+    AND link_relation='in-conversation' AND link_to=?2 LIMIT 1";
+pub const ANSWER_ACTS: &str = "SELECT id,act,caused_by,seq,detail FROM operational \
+    INDEXED BY idx_operational_execution WHERE execution=?1 AND turn=?2 ORDER BY seq";
+pub const RUN_ENDS: &str = "SELECT detail FROM operational INDEXED BY idx_operational_caused_by \
+    WHERE caused_by=?1 AND act IN ('result-returned','result-recovered') ORDER BY seq";
 pub const RECEIPT_EVENT: &str = "SELECT detail FROM operational \
     INDEXED BY idx_operational_conversation WHERE conversation=?1 AND act='magnet-perspective-event' \
     AND json_extract(detail,'$.magnet')=?2 AND json_extract(detail,'$.perspective')=?3 \
@@ -541,6 +548,172 @@ pub fn reconcile(
     let mut out = data.as_object().cloned().unwrap_or_default();
     out.insert("receipt".into(), receipt);
     Ok(Json::Object(out))
+}
+
+fn span_fits(span: &Json, parts: &[Json]) -> bool {
+    let Some(object) = span.as_object() else { return false; };
+    let (Some(part), Some(start), Some(end)) = (object.get("part").and_then(Json::as_i64),
+        object.get("start").and_then(Json::as_i64), object.get("end").and_then(Json::as_i64))
+    else { return false; };
+    let Some(text) = usize::try_from(part).ok().and_then(|part| parts.get(part))
+        .filter(|part| part.get("type").and_then(Json::as_str) == Some("text"))
+        .and_then(|part| part.get("text")).and_then(Json::as_str)
+    else { return false; };
+    0 <= start && start <= end && usize::try_from(end).is_ok_and(|end| end <= text.chars().count())
+}
+
+fn boundary(detail: Option<&Json>, parts: &[Json]) -> Map<String, Json> {
+    let mut out = Map::new();
+    let Some(detail) = detail.and_then(Json::as_object) else { return out; };
+    if let Some(span) = detail.get("said_span").filter(|span| span_fits(span, parts)) {
+        out.insert("said_span".into(), span.clone());
+    }
+    if let Some(appended) = detail.get("appended").and_then(Json::as_array) {
+        let kept = appended.iter().filter(|span| span_fits(span, parts)).cloned().collect::<Vec<_>>();
+        if !kept.is_empty() { out.insert("appended".into(), Json::Array(kept)); }
+    }
+    out
+}
+
+fn attachment_refs(value: &Json, found: &mut Vec<String>) {
+    match value {
+        Json::Object(object) => {
+            if matches!(object.get("type").and_then(Json::as_str), Some("file" | "image" | "artifact")) {
+                if let Some(reference) = object.get("ref").and_then(Json::as_str)
+                    .filter(|reference| reference.starts_with("adm-") && reference.len() == 16)
+                    .filter(|reference| reference[4..].bytes().all(|byte| byte.is_ascii_digit()
+                        || (b'a'..=b'f').contains(&byte)))
+                    .filter(|reference| !found.iter().any(|held| held == *reference))
+                { found.push(reference.into()); }
+            }
+            for child in object.values() { attachment_refs(child, found); }
+        }
+        Json::Array(values) => for child in values { attachment_refs(child, found); },
+        _ => {}
+    }
+}
+
+pub fn finalize(
+    tx: &mut Txn<'_>, root: &Path, at: f64, actor: &str, conversation: &str,
+    mid: &str, topic: &str, body: &Json, live: Option<&crate::artifacts::Grant>,
+) -> Result<Json, WriteError> {
+    let brain = body.get("brain").and_then(Json::as_str).unwrap_or("");
+    let (intent, prepared_data) = prepared(tx, root, brain, conversation, mid, topic,
+        body.get("intent").and_then(Json::as_str))?;
+    let identity = intent.get("post").and_then(Json::as_str).unwrap_or("");
+    let mut binding = None;
+    tx.query(INTENT_BINDING, &[Param::Text(conversation), Param::Text(mid), Param::Text(topic),
+        Param::Text(identity)], &mut |row| {
+        binding = text(row, 0).and_then(|raw| serde_json::from_str::<Json>(&raw).ok())
+            .and_then(|detail| detail.get("data").cloned()); Ok(Flow::Stop)
+    })?;
+    let binding = binding.ok_or_else(|| refusal("request-not-bound",
+        "bind this intent's actual request first", Json::Null))?;
+    let bound_request = binding.get("request").and_then(Json::as_str).unwrap_or("");
+    let execution = body.get("execution").and_then(Json::as_str).unwrap_or("");
+    let start = match crate::artifacts::perspective_run(tx, root, bound_request, Some(execution)) {
+        Ok(Ok(Some(start))) if start.execution == execution => start,
+        Ok(Ok(_)) | Ok(Err(_)) => return Err(refusal("late-execution",
+            "a late answer cannot be frozen for a newer execution", Json::Null)),
+        Err(crate::artifacts::Stop::Forward(_)) =>
+            return Err(WriteError::Unsure { detail: NOT_OWNED.into() }),
+        Err(crate::artifacts::Stop::Write(error)) => return Err(error),
+    };
+    let answer = body.get("answer").and_then(Json::as_str).unwrap_or("");
+    let mut entry = None;
+    tx.query(ANSWER_ENTRY, &[Param::Text(answer)], &mut |row| {
+        entry = Some(serde_json::json!({"family": text(row, 0), "def_name": text(row, 1),
+            "body": text(row, 2).and_then(|raw| serde_json::from_str::<Json>(&raw).ok()),
+            "attributed_to": text(row, 3)})); Ok(Flow::Stop)
+    })?;
+    let mut at_home = false;
+    tx.query(ANSWER_HOME, &[Param::Text(answer), Param::Text(conversation)], &mut |_row| {
+        at_home = true; Ok(Flow::Stop)
+    })?;
+    let entry = entry.filter(|entry| entry.get("family").and_then(Json::as_str) == Some("entry")
+        && entry.get("def_name").and_then(Json::as_str) == Some("contribution")
+        && entry.get("attributed_to").and_then(Json::as_str) == Some(start.actor.as_str())
+        && at_home).ok_or_else(|| refusal("wrong-answer",
+            "select an actual answer by this request's producing execution", Json::Null))?;
+    let parts = entry.get("body").and_then(|body| body.get("parts")).and_then(Json::as_array)
+        .cloned().unwrap_or_default();
+    let mut acts = Vec::new();
+    tx.query(ANSWER_ACTS, &[Param::Text(execution), Param::Text(answer)], &mut |row| {
+        acts.push(serde_json::json!({"id": text(row, 0), "act": text(row, 1),
+            "caused_by": text(row, 2), "seq": row.value(3).ok().and_then(|value| value.integer()),
+            "detail": text(row, 4).and_then(|raw| serde_json::from_str::<Json>(&raw).ok())}));
+        Ok(Flow::Continue)
+    })?;
+    let proven_by_act = acts.iter().any(|act| act.get("seq").and_then(Json::as_i64)
+        .is_some_and(|seq| seq > start.seq)
+        && matches!(act.get("act").and_then(Json::as_str),
+            Some("turn-said" | "result-returned" | "result-recovered"))
+        && matches!(act.get("caused_by").and_then(Json::as_str),
+            Some(value) if value == start.request || value == start.id));
+    let mut proven_by_end = false;
+    tx.query(RUN_ENDS, &[Param::Text(&start.id)], &mut |row| {
+        if text(row, 0).and_then(|raw| serde_json::from_str::<Json>(&raw).ok())
+            .and_then(|detail| detail.get("reply_turn").and_then(Json::as_str).map(str::to_owned))
+            .as_deref() == Some(answer) { proven_by_end = true; }
+        Ok(Flow::Continue)
+    })?;
+    if !proven_by_act && !proven_by_end {
+        return Err(refusal("answer-not-produced",
+            "the record does not associate this answer with this committed run", Json::Null));
+    }
+    let said = acts.iter().find(|act| act.get("act").and_then(Json::as_str) == Some("turn-said")
+        && act.get("seq").and_then(Json::as_i64).is_some_and(|seq| seq > start.seq));
+    let boundary = boundary(said.and_then(|act| act.get("detail")), &parts);
+    let check = reconcile(tx, root, at, actor, conversation, mid, topic,
+        &serde_json::json!({"brain": brain, "intent": identity,
+            "execution": execution, "purpose": "attach"}), live)?;
+    if check.get("status").and_then(Json::as_str) != Some("qualified") {
+        return Ok(serde_json::json!({"answer": null, "receipt": check, "event": null,
+            "refused": true, "code": "unqualified-answer",
+            "error": "the ordinary reply is not qualified as a synthesis"}));
+    }
+    let manifest_desc = prepared_data.get("manifest").cloned().unwrap_or(Json::Null);
+    let manifest_ref = manifest_desc.get("ref").and_then(Json::as_str).unwrap_or("");
+    let mut closure = Closure::new(root, brain, mid, conversation, 0);
+    closure.add(tx, manifest_ref, Some(&manifest_desc), None)?;
+    let manifest = closure.object(manifest_ref).cloned().ok_or_else(unreadable)?;
+    let mut dependencies = vec![manifest_desc.clone()];
+    let mut seen = HashSet::from([manifest_ref.to_owned()]);
+    for reference in check.get("declared_context").and_then(Json::as_array).into_iter().flatten()
+        .filter_map(Json::as_str)
+    {
+        if seen.insert(reference.into()) {
+            dependencies.push(perspective_evidence::recorded_descriptor(tx, reference)?);
+        }
+    }
+    let mut attachments = Vec::new();
+    attachment_refs(&Json::Array(parts.clone()), &mut attachments);
+    for reference in attachments {
+        if seen.insert(reference.clone()) {
+            dependencies.push(perspective_evidence::recorded_descriptor(tx, &reference)?);
+        }
+    }
+    let mut request_post = Json::Null;
+    tx.query(REQUEST_ACT, &[Param::Text(&start.request)], &mut |row| {
+        request_post = text(row, 3).map(Json::String).unwrap_or(Json::Null); Ok(Flow::Stop)
+    })?;
+    let mut values = serde_json::json!({"perspective": topic, "intent": identity,
+        "request": start.request, "request_post": request_post, "bound_request": bound_request,
+        "answer": answer, "execution": execution, "run": start.id, "manifest": manifest_desc,
+        "parts": parts, "originals": manifest.get("originals").cloned().unwrap_or(Json::Array(vec![])),
+        "support": manifest.get("support").cloned().unwrap_or(Json::String("unsupported".into())),
+        "receipt": check.get("receipt").cloned().unwrap_or(Json::Null),
+        "dependencies": dependencies}).as_object().cloned().unwrap();
+    values.extend(boundary.clone());
+    let answer_desc = perspective::hold(tx, root, at, actor, mid,
+        &package(brain, mid, "answer", Json::Object(values)), "answer")?;
+    let mut data = serde_json::json!({"intent": identity, "request": start.request,
+        "answer": answer_desc, "answer_post": answer, "manifest": manifest_desc,
+        "execution": execution, "run": start.id}).as_object().cloned().unwrap();
+    data.extend(boundary);
+    let event = perspective::event(tx, root, at, actor, conversation, mid, brain, Some(topic),
+        "answered", Json::Object(data), Some(answer_desc.clone()))?;
+    Ok(serde_json::json!({"answer": answer_desc, "receipt": check, "event": event}))
 }
 
 fn prepared(
