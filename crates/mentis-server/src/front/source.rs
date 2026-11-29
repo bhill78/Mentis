@@ -501,10 +501,6 @@ fn collection_connector(shared: &Shared, collection: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn collection_is_filesystem(shared: &Shared, collection: &str) -> Option<bool> {
-    collection_connector(shared, collection).map(|connector| connector == "filesystem")
-}
-
 fn actor_exists(shared: &Shared, actor: &str) -> Option<bool> {
     let mut read = shared
         .context
@@ -680,6 +676,7 @@ pub async fn post(
         }
         Asked::Sweep {
             collection,
+            actor,
             sensitive,
             categories,
             revision,
@@ -696,10 +693,11 @@ pub async fn post(
             if !owned {
                 return handoff(shared, Some(collection), client_closes);
             }
+            if actor_exists(shared, actor) != Some(true) {
+                return Ended::NotOwned;
+            }
         }
-        Asked::Sweep { actor, .. } | Asked::NewSweep { actor, .. }
-            if actor_exists(shared, actor) != Some(true) =>
-        {
+        Asked::NewSweep { actor, .. } if actor_exists(shared, actor) != Some(true) => {
             return Ended::NotOwned;
         }
         _ => {}
