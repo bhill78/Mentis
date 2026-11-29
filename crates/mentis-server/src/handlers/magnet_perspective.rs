@@ -47,7 +47,8 @@ const LAST_MAGNET_EVENT: &str = "SELECT seq, turn, detail FROM operational \
     ORDER BY seq DESC LIMIT 1";
 const TOP_EVENT: &str = "SELECT coalesce(max(seq), 0) FROM operational \
     INDEXED BY idx_operational_conversation WHERE conversation = ?1 AND act = 'magnet-perspective-event' \
-    AND json_extract(detail, '$.magnet') = ?2 AND json_extract(detail, '$.perspective') IS ?3 \
+    AND json_extract(detail, '$.magnet') = ?2 \
+    AND (?3 IS NULL OR json_extract(detail, '$.perspective') = ?3) \
     AND (?4 IS NULL OR json_extract(detail, '$.event') = ?4)";
 const TOPIC_COUNT: &str = "SELECT count(*) FROM operational INDEXED BY idx_operational_conversation \
     WHERE conversation = ?1 AND act = 'magnet-perspective-event' \
