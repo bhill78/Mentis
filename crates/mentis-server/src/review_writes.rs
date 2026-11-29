@@ -6,7 +6,7 @@
 
 use mentis_record::pyjson::{self, Py};
 
-use crate::artifacts::{Grant, R, Rec, py_repr, py_str, spelled_arg};
+use crate::artifacts::{Act, Grant, R, Rec, py_repr, py_str, spelled_arg};
 use crate::leases::{Answer, plain_refusal};
 use crate::turns::{World, act};
 
@@ -75,6 +75,190 @@ fn lacks(args: &Py) -> R<Result<Vec<String>, Answer>> {
     Ok(Ok(out))
 }
 
+fn one_line(value: Option<&Py>) -> R<String> {
+    let text = match value {
+        None | Some(Py::None) => String::new(),
+        Some(value) if !value.truthy() => String::new(),
+        Some(value) => py_str(value)?,
+    };
+    Ok(text
+        .split(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(400)
+        .collect())
+}
+
+fn run_end(rec: &mut Rec<'_, '_>, own: &[Act], claim: &Act) -> R<Option<Act>> {
+    let Some(execution) = claim.execution.as_deref() else {
+        return Ok(None);
+    };
+    let Some(start) = own
+        .iter()
+        .filter(|act| {
+            act.is("execution-started")
+                && act.execution.as_deref() == Some(execution)
+                && act.seq < claim.seq
+        })
+        .max_by_key(|act| act.seq)
+    else {
+        return Ok(None);
+    };
+    Ok(rec
+        .children(&start.id)?
+        .into_iter()
+        .filter(|act| {
+            matches!(
+                act.act.as_str(),
+                "result-returned" | "result-recovered" | "delivery-failed"
+            )
+        })
+        .max_by_key(|act| act.seq))
+}
+
+/// `completion.reconcile_if_pending`, for one work item a pass verdict can clear.  The candidate
+/// is scoped by `caused_by`; no unrelated history is read.  IDs and time come from this worker
+/// call's world so differential tests and the operation key cover every write.
+fn reconcile_if_pending(rec: &mut Rec<'_, '_>, expectation: &str, world: &mut World<'_>) -> R<()> {
+    let own = crate::outcomes::own_acts(rec, expectation)?;
+    if own.iter().any(|act| act.is("expectation-met")) {
+        return Ok(());
+    }
+    let Some(claim) = own
+        .iter()
+        .filter(|act| {
+            act.is("outcome-claimed")
+                && act.caused_by.as_deref() == Some(expectation)
+                && act.detail_get("result").ok().flatten().and_then(Py::as_str) == Some("met")
+        })
+        .max_by_key(|act| act.seq)
+        .cloned()
+    else {
+        return Ok(());
+    };
+    let pending: Vec<&Act> = own
+        .iter()
+        .filter(|act| {
+            act.is("outcome-pending")
+                && act.detail_get("claim").ok().flatten().and_then(Py::as_str) == Some(&claim.id)
+        })
+        .collect();
+    if pending.is_empty()
+        || own
+            .iter()
+            .any(|act| act.is("work-resumed") && act.seq > claim.seq)
+    {
+        return Ok(());
+    }
+    let Some(end) = run_end(rec, &own, &claim)? else {
+        return Ok(());
+    };
+    let Some(exp) = rec.expectation(Some(expectation))? else {
+        return Ok(());
+    };
+    let (reasons, notes) = crate::outcomes::native_reasons(rec, &exp, &claim, &end)?;
+    if reasons.is_empty() {
+        let reply = claim
+            .detail_get("reply_turn")?
+            .and_then(Py::as_str)
+            .map(str::to_owned);
+        let results: Vec<String> = match claim.detail_get("results")? {
+            None | Some(Py::None) => Vec::new(),
+            Some(Py::List(items)) => items
+                .iter()
+                .filter_map(|item| {
+                    item.as_str()
+                        .filter(|item| !item.is_empty())
+                        .map(str::to_owned)
+                })
+                .collect(),
+            Some(_) => return crate::artifacts::fwd("a claim's results that aren't a list"),
+        };
+        let mut about: Vec<Py> = reply.iter().map(Py::str).collect();
+        about.extend(results.iter().map(Py::str));
+        if about.is_empty() {
+            about.push(Py::str(&claim.id));
+        }
+        let mut detail = pyjson::dict([
+            (
+                "claimed_by",
+                claim.detail_get("claimed_by")?.cloned().unwrap_or(Py::None),
+            ),
+            ("reconciled_from", Py::str(&claim.id)),
+            ("reconciled_by", Py::str("mentis")),
+            ("via", claim.detail_get("via")?.cloned().unwrap_or(Py::None)),
+            (
+                "result_kind",
+                claim
+                    .detail_get("result_kind")?
+                    .cloned()
+                    .unwrap_or(Py::None),
+            ),
+        ]);
+        if !notes.is_empty() {
+            detail.set("notes", Py::List(notes.iter().map(Py::str).collect()));
+        }
+        let because = {
+            let from_detail = claim
+                .detail_get("because")?
+                .filter(|value| value.truthy())
+                .or(claim.detail_get("summary")?.filter(|value| value.truthy()));
+            let said = one_line(from_detail)?;
+            if said.is_empty() {
+                "claimed met and reconciled".to_owned()
+            } else {
+                said
+            }
+        };
+        act(
+            rec,
+            world,
+            claim.actor.as_deref().unwrap_or_default(),
+            "expectation-met",
+            claim.conversation.as_deref(),
+            reply.as_deref(),
+            Some((&claim.execution, &claim.runtime)),
+            Py::str(because),
+            Some(expectation),
+            about,
+            detail,
+        )?;
+        return Ok(());
+    }
+    let last = pending
+        .into_iter()
+        .max_by_key(|act| act.seq)
+        .expect("not empty");
+    let same =
+        last.detail_get("reasons")? == Some(&Py::List(reasons.iter().map(Py::str).collect()));
+    if same {
+        return Ok(());
+    }
+    let mut detail = pyjson::dict([
+        ("claim", Py::str(&claim.id)),
+        ("reasons", Py::List(reasons.iter().map(Py::str).collect())),
+    ]);
+    if !notes.is_empty() {
+        detail.set("notes", Py::List(notes.iter().map(Py::str).collect()));
+    }
+    act(
+        rec,
+        world,
+        "mentis",
+        "outcome-pending",
+        claim.conversation.as_deref(),
+        claim.detail_get("reply_turn")?.and_then(Py::as_str),
+        None,
+        Py::str(format!("claimed met; pending: {}", reasons[0])),
+        Some(expectation),
+        vec![Py::str(expectation), Py::str(&claim.id)],
+        detail,
+    )?;
+    Ok(())
+}
+
 pub(crate) fn record_verdict(
     rec: &mut Rec<'_, '_>,
     grant: &Grant,
@@ -119,6 +303,37 @@ pub(crate) fn record_verdict(
     let actor = grant.participant.as_deref().unwrap_or_default();
     let run = (&grant.execution, &grant.runtime);
     let because: String = summary.chars().take(400).collect();
+    // Work reviewed by this request.  Read before appending, then forget the record memo before
+    // reconciliation so the verdict just written is visible to `native_review_passed`.
+    let review = rec.expectation(Some(parent))?;
+    let is_review = if verdict == "pass" {
+        match review.as_ref() {
+            Some(review) => crate::outcomes::native_review_request(rec, review)?,
+            None => false,
+        }
+    } else {
+        false
+    };
+    let targets = if is_review {
+        let review = review.as_ref().expect("checked");
+        let mut targets = Vec::new();
+        if let Some(target) = crate::outcomes::enclosing_work(rec, review)? {
+            targets.push(target);
+        }
+        if let Some(target) = review
+            .detail_get("repository")?
+            .and_then(|repo| repo.get("review_of"))
+            .and_then(Py::as_str)
+            .filter(|target| !target.is_empty())
+            .map(str::to_owned)
+            && !targets.contains(&target)
+        {
+            targets.push(target);
+        }
+        targets
+    } else {
+        Vec::new()
+    };
     let verdict_act = act(
         rec,
         world,
@@ -138,6 +353,13 @@ pub(crate) fn record_verdict(
             ("runtime", Py::opt_str(grant.runtime.as_deref())),
         ]),
     )?;
+    if !targets.is_empty() {
+        rec.forget();
+        for target in targets {
+            reconcile_if_pending(rec, &target, world)?;
+            rec.forget();
+        }
+    }
     let note = if lacks.is_empty() {
         "recorded".to_owned()
     } else {

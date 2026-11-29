@@ -931,7 +931,7 @@ fn native_review_passed(rec: &mut Rec<'_, '_>, work: &Act, claim: &Act) -> R<boo
     }))
 }
 
-fn native_review_request(rec: &mut Rec<'_, '_>, exp: &Act) -> R<bool> {
+pub(crate) fn native_review_request(rec: &mut Rec<'_, '_>, exp: &Act) -> R<bool> {
     if exp
         .detail_get("repository")?
         .and_then(|repo| repo.get("review_of"))
@@ -970,7 +970,7 @@ fn native_review_request(rec: &mut Rec<'_, '_>, exp: &Act) -> R<bool> {
     is_review([&text, &because], &name)
 }
 
-fn enclosing_work(rec: &mut Rec<'_, '_>, exp: &Act) -> R<Option<String>> {
+pub(crate) fn enclosing_work(rec: &mut Rec<'_, '_>, exp: &Act) -> R<Option<String>> {
     let mut current = exp.caused_by.clone();
     let mut seen = Vec::new();
     while let Some(id) =
