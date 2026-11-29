@@ -218,10 +218,14 @@ mod tests {
         let Some(python) = std::env::var_os("MENTIS_PARITY_PYTHON") else {
             return;
         };
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let words = vec![
             python.to_string_lossy().into_owned(),
-            "-m".into(),
-            "mentis.capability_host".into(),
+            "-c".into(),
+            format!(
+                "import runpy,sys;sys.path.insert(0,{:?});runpy.run_module('mentis.capability_host',run_name='__main__')",
+                root.to_string_lossy()
+            ),
         ];
         let got = pdf_text_with(&words, b"%PDF-1.4\nnot a complete PDF");
         let Answer::Available(got) = got else {
