@@ -1,0 +1,208 @@
+//! Optional capabilities outside the Rust core.
+//!
+//! `MENTIS_CAPABILITY_HOST` names a command.  It is invoked once per request,
+//! receives one JSON document on stdin, writes one on stdout, and exits.  No
+//! process is kept warm and absence of the command is ordinary unavailability.
+
+use std::io::{Read, Write};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::Value as Json;
+
+pub const ENV: &str = "MENTIS_CAPABILITY_HOST";
+pub const PDF_BYTES_MOST: usize = 25 * 1024 * 1024;
+pub const ANSWER_BYTES_MOST: usize = 64 * 1024 * 1024;
+pub const WITHIN: Duration = Duration::from_secs(120);
+
+#[derive(Debug, PartialEq)]
+pub enum Answer {
+    Available(Json),
+    Unavailable(String),
+}
+
+fn unavailable(why: impl Into<String>) -> Answer {
+    Answer::Unavailable(why.into())
+}
+
+fn command() -> Result<Vec<String>, String> {
+    let value = std::env::var(ENV).map_err(|_| "the optional capability host is not configured")?;
+    let words = crate::mars::command_words(&value);
+    if words.is_empty() {
+        Err("the optional capability host command is empty".into())
+    } else {
+        Ok(words)
+    }
+}
+
+/// Standard base64 with padding, as the host's strict decoder reads it.
+fn base64(bytes: &[u8]) -> String {
+    crate::front::activate::base64(bytes)
+}
+
+fn parse(bytes: &[u8], capability: &str) -> Answer {
+    let Ok(value) = serde_json::from_slice::<Json>(bytes) else {
+        return unavailable("the optional capability host did not answer with JSON");
+    };
+    let Some(object) = value.as_object() else {
+        return unavailable("the optional capability host answer is not an object");
+    };
+    if object.get("version").and_then(Json::as_u64) != Some(1)
+        || object.get("capability").and_then(Json::as_str) != Some(capability)
+    {
+        return unavailable("the optional capability host answered another protocol or capability");
+    }
+    match object.get("state").and_then(Json::as_str) {
+        Some("available") if capability == "pdf-text" => {
+            let status = object.get("status").and_then(Json::as_str);
+            let text = object.get("text").and_then(Json::as_str);
+            let map = object.get("map").and_then(Json::as_array);
+            let identity = object.get("extractor_id").and_then(Json::as_str);
+            let locator = object.get("locator_scheme").and_then(Json::as_str);
+            if status.is_none_or(|s| {
+                !matches!(s.split(':').next().unwrap_or(""), "ok" | "empty" | "failed")
+            }) || text.is_none()
+                || map.is_none()
+                || identity.is_none_or(|id| !id.starts_with("pdf-text@"))
+                || locator != Some("pdf-page/1")
+            {
+                unavailable("the optional PDF capability answer is malformed")
+            } else {
+                Answer::Available(value)
+            }
+        }
+        Some("unavailable") => unavailable(
+            object
+                .get("why")
+                .and_then(Json::as_str)
+                .unwrap_or("the optional capability is unavailable"),
+        ),
+        _ => unavailable("the optional capability host answer has no valid state"),
+    }
+}
+
+/// Ask for PDF text.  Failure of the host, its protocol, or its optional
+/// dependency never becomes failure of the core.
+pub fn pdf_text(data: &[u8]) -> Answer {
+    if data.len() > PDF_BYTES_MOST {
+        return unavailable(format!(
+            "PDF input is over the {PDF_BYTES_MOST} byte capability limit"
+        ));
+    }
+    let words = match command() {
+        Ok(words) => words,
+        Err(why) => return unavailable(why),
+    };
+    let request = serde_json::json!({
+        "version": 1, "capability": "pdf-text", "data_base64": base64(data),
+    });
+    let mut child = match Command::new(&words[0])
+        .args(&words[1..])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(error) => {
+            return unavailable(format!(
+                "the optional capability host did not start: {error}"
+            ));
+        }
+    };
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    let input = serde_json::to_vec(&request).expect("a JSON request serializes");
+    let writing = std::thread::spawn(move || stdin.write_all(&input));
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let reading = std::thread::spawn(move || {
+        let mut kept = Vec::new();
+        let mut chunk = [0; 16 * 1024];
+        let mut over = false;
+        loop {
+            let n = stdout.read(&mut chunk)?;
+            if n == 0 {
+                break;
+            }
+            if kept.len().saturating_add(n) <= ANSWER_BYTES_MOST {
+                kept.extend_from_slice(&chunk[..n]);
+            } else {
+                over = true;
+            }
+        }
+        Ok::<_, std::io::Error>((kept, over))
+    });
+    let until = Instant::now() + WITHIN;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    let wrote = writing.join().ok().and_then(Result::err);
+    let read = reading.join().ok().and_then(Result::ok);
+    let Some(status) = status else {
+        return unavailable("the optional capability host exceeded its 120 second bound");
+    };
+    if !status.success() {
+        return unavailable(format!("the optional capability host exited with {status}"));
+    }
+    if let Some(error) = wrote {
+        return unavailable(format!(
+            "the optional capability host did not read its request: {error}"
+        ));
+    }
+    let Some((bytes, over)) = read else {
+        return unavailable("the optional capability host answer could not be read");
+    };
+    if over {
+        return unavailable(format!(
+            "the optional capability host answer is over {ANSWER_BYTES_MOST} bytes"
+        ));
+    }
+    parse(&bytes, "pdf-text")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protocol_accepts_only_the_named_available_capability() {
+        let got = parse(br#"{"version":1,"capability":"pdf-text","state":"available","extractor_id":"pdf-text@1+abc","locator_scheme":"pdf-page/1","status":"ok","text":"x","map":[]}"#, "pdf-text");
+        assert!(matches!(got, Answer::Available(_)));
+        assert!(matches!(
+            parse(
+                br#"{"version":1,"capability":"other","state":"available"}"#,
+                "pdf-text"
+            ),
+            Answer::Unavailable(_)
+        ));
+        assert!(matches!(
+            parse(
+                br#"{"version":1,"capability":"pdf-text","state":"protocol-error"}"#,
+                "pdf-text"
+            ),
+            Answer::Unavailable(_)
+        ));
+    }
+
+    #[test]
+    fn an_unavailable_host_says_so_without_becoming_a_core_error() {
+        if std::env::var_os(ENV).is_none() {
+            assert_eq!(
+                pdf_text(b"%PDF-1.4"),
+                Answer::Unavailable("the optional capability host is not configured".into())
+            );
+        }
+    }
+}
