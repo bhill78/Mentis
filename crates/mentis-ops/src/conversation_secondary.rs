@@ -701,8 +701,17 @@ pub(crate) fn original_addressee_status(
 ) -> Result<HashMap<String, Py>, OpError> {
     let mut pending = Pending::default();
     let mut turns = read_turns(scope, ids, &mut pending)?;
-    edited_lines(scope, ids, &mut pending)?;
-    turns.retain(|id, _| !pending.has(id));
+    let addressed: Vec<String> = ids
+        .iter()
+        .filter(|id| {
+            turns
+                .get(*id)
+                .is_some_and(|turn| !turn.addressed_to.is_empty())
+        })
+        .cloned()
+        .collect();
+    edited_lines(scope, &addressed, &mut pending)?;
+    turns.retain(|id, turn| !turn.addressed_to.is_empty() && !pending.has(id));
     let live: Vec<String> = ids
         .iter()
         .filter(|id| turns.contains_key(*id))
