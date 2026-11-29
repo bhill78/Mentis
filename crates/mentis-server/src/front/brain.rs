@@ -5,9 +5,58 @@ use std::path::Path;
 use std::sync::Arc;
 
 use mentis_record::{
-    Brain, BrainOpener, ChainReport, ChainVerifier, Chains, ErasureBroken, OpenRefused,
-    RecordReader,
+    Brain, BrainOpener, ChainReport, ChainVerifier, Chains, ErasureBroken, Flow, OpenRefused,
+    ReadClass, RecordReader, Value,
 };
+use sha2::{Digest, Sha256};
+
+/// The restore marker is part of a served Brain instance's identity. This is an act-indexed lookup,
+/// never a walk over operational history.
+pub const LAST_RESTORE: &str = "SELECT id FROM operational INDEXED BY idx_operational_act \
+    WHERE act = 'brain-restored' ORDER BY seq DESC LIMIT 1";
+
+fn canonical_name(root: &Path) -> Result<String, String> {
+    let canonical = std::fs::canonicalize(root).map_err(|error| error.to_string())?;
+    let text = canonical.to_string_lossy().into_owned();
+    #[cfg(windows)]
+    let text = {
+        let ordinary = text
+            .strip_prefix(r"\\?\UNC\")
+            .map(|tail| format!(r"\\{tail}"))
+            .or_else(|| text.strip_prefix(r"\\?\").map(str::to_owned))
+            .unwrap_or(text);
+        ordinary.replace('/', r"\").to_lowercase()
+    };
+    Ok(text)
+}
+
+/// The value a page names back as `X-Mentis-Brain`, matching Python's `brain_key`: the durable
+/// corpus id and a fingerprint of that id, the canonical served folder and its latest restore act.
+/// It is computed once when the front opens the Brain because none of those may change while open.
+pub fn key(root: &Path, record: &dyn RecordReader) -> Result<Option<String>, String> {
+    let corpus = record.corpus_id();
+    if corpus.is_empty() {
+        return Ok(None);
+    }
+    let mut scope = record
+        .read_scope(ReadClass::Foreground)
+        .map_err(|error| error.to_string())?;
+    let mut restored = String::new();
+    scope
+        .query(LAST_RESTORE, &[], &mut |row| {
+            if let Value::Text(text) = row.value(0)? {
+                restored = String::from_utf8_lossy(text).into_owned();
+            }
+            Ok(Flow::Stop)
+        })
+        .map_err(|error| error.to_string())?;
+    let name = canonical_name(root)?;
+    let instance: String = Sha256::digest(format!("{corpus}\0{name}\0{restored}"))
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Ok(Some(format!("{corpus}@{}", &instance[..16])))
+}
 
 /// The opener this binary uses.
 pub type Opener = Brain;

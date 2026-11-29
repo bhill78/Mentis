@@ -256,6 +256,25 @@ fn owner_required() -> Said {
     )
 }
 
+fn brain_refusal(shared: &Shared, head: &Head) -> Option<Said> {
+    let named = head.get("X-Mentis-Brain")?;
+    let (kind, words) = match &shared.brain_key {
+        Err(_) => (
+            "BrainUnconfirmed",
+            "Nothing was recorded: the server could not confirm which Brain it serves. Try again in a moment.",
+        ),
+        Ok(Some(here)) if named.trim() == here => return None,
+        Ok(_) => (
+            "BrainChanged",
+            "Nothing was recorded: this page was opened on another Brain than the one this server serves now. Reload the page to see this Brain's own requests; what you typed is still on the page.",
+        ),
+    };
+    Some((
+        409,
+        dict([("error", Py::str(words)), ("kind", Py::str(kind))]),
+    ))
+}
+
 pub fn artifact_too_large(magnet: &str) -> Said {
     let words =
         "this activation's page is over the 25 MiB an artifact may be, so nothing was recorded";
@@ -1999,13 +2018,14 @@ pub(super) async fn activate(
     };
     let (upstream, secret) = (shared.upstream, shared.secret.as_str());
     let credentials = credentials(head);
+    if let Some(said) = brain_refusal(shared, head) {
+        return answered(said);
+    }
     // Scheduled activity remains on Python's deliberately scoped credential until the Rust due
-    // runner owns that authority. A Brain-bound request remains there too until Rust owns the
-    // instance-key check. Fresh manual activations of the fully checked native shape need no
-    // private preflight round trip; commit still rechecks the owner session and every artifact fact.
-    let native = shared.owner_write.admits_write(head)
-        && head.get("X-Mentis-Brain").is_none()
-        && head.get("X-Mentis-Lane") != Some("background");
+    // runner owns that authority. Fresh manual activations of the fully checked native shape need
+    // no private round trip; commit still rechecks the owner session and every artifact fact.
+    let native =
+        shared.owner_write.admits_write(head) && head.get("X-Mentis-Lane") != Some("background");
     let ready = if native {
         let context = shared.context.clone();
         let asked = magnet.to_owned();

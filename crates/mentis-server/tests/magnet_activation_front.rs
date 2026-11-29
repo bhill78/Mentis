@@ -1478,12 +1478,14 @@ struct Holding {
 
 impl RecordReader for Holding {
     fn read_scope(&self, class: ReadClass) -> Result<Box<dyn ReadScope>, RecordError> {
-        self.entered.add_permits(1);
-        let _ = self
-            .release
-            .lock()
-            .unwrap()
-            .recv_timeout(Duration::from_secs(20));
+        if class == ReadClass::Background {
+            self.entered.add_permits(1);
+            let _ = self
+                .release
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(20));
+        }
         self.inner.read_scope(class)
     }
     fn corpus_id(&self) -> &str {
@@ -1544,9 +1546,30 @@ async fn a_fresh_trusted_local_activation_commits_wholly_in_rust() {
     }))
     .await;
     let reader = Brain::open(&brain).unwrap();
+    let binding = mentis_server::front::brain::key(&brain, &reader)
+        .unwrap()
+        .unwrap();
     let front = front_on(&brain, stand_in.address, None, Arc::new(reader)).await;
     let body = format!(r#"{{"author":"{author}","op":"native-preflight-1"}}"#);
-    let request = activation(&format!("/fluid/api/magnets/{MAGNET}/activate"), &body, "");
+    let wrong = activation(
+        &format!("/fluid/api/magnets/{MAGNET}/activate"),
+        &body,
+        "X-Mentis-Brain: another-instance\r\n",
+    );
+    let refused = exchange(front, &wrong).await;
+    assert_eq!(status_of(&refused), 409);
+    assert_eq!(
+        serde_json::from_str::<Json>(&body_of(&refused)).unwrap()["kind"],
+        "BrainChanged"
+    );
+    assert!(stand_in.heard().is_empty());
+
+    let bound = format!("X-Mentis-Brain: {binding}\r\n");
+    let request = activation(
+        &format!("/fluid/api/magnets/{MAGNET}/activate"),
+        &body,
+        &bound,
+    );
     let answer = exchange(front, &request).await;
     assert_eq!(
         status_of(&answer),
@@ -1568,7 +1591,11 @@ async fn a_fresh_trusted_local_activation_commits_wholly_in_rust() {
 
     let conversation = body["conversation"].as_str().unwrap().to_owned();
     let body2 = format!(r#"{{"author":"{author}","op":"native-preflight-2"}}"#);
-    let request2 = activation(&format!("/fluid/api/magnets/{MAGNET}/activate"), &body2, "");
+    let request2 = activation(
+        &format!("/fluid/api/magnets/{MAGNET}/activate"),
+        &body2,
+        &bound,
+    );
     let answer2 = exchange(front, &request2).await;
     assert_eq!(
         status_of(&answer2),

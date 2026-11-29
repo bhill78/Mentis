@@ -196,6 +196,9 @@ pub struct Shared {
     /// The owner-write gate exists in loopback mode too, where an explicit trusted-local
     /// installation is authority. It is separate from `owner`, which gates reads only when exposed.
     owner_write: Arc<OwnerGate>,
+    /// Python's `brain_key`, fixed for this open Brain. An error means a bound write must be
+    /// refused as unconfirmed; `Ok(None)` is a Brain with no durable corpus id.
+    brain_key: Result<Option<String>, String>,
     latency: Latency,
     /// Every forward of a request Rust owns, by class, and every busy answer instead (`forwards.rs`).
     forwards: forwards::Forwards,
@@ -383,6 +386,7 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         exposure.is_some(),
     ));
     let owner = exposure.map(|_| Arc::clone(&owner_write));
+    let brain_key = brain::key(&config.brain, record.as_ref());
     if let Some(gate) = &owner
         && gate.trusted_local()
     {
@@ -453,6 +457,7 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         allowed_hosts,
         owner,
         owner_write,
+        brain_key,
         latency: Latency::default(),
         forwards: forwards::Forwards::default(),
         activating: Semaphore::new(1),
