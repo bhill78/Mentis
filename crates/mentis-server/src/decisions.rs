@@ -1253,27 +1253,14 @@ mod tests {
                 (0..n).map(|_| pieces[next() % pieces.len()]).collect()
             })
             .collect();
-        let script = "import json, sys\n\
-            from mentis.decision_presentation import _POINTERS, _LOCAL, self_contained\n\
+        let script = "from mentis.decision_presentation import _POINTERS, _LOCAL, self_contained\n\
             out = []\n\
-            for t in json.load(sys.stdin):\n\
+            for t in take():\n\
             \x20   out.append([[m.span() for m in _POINTERS.finditer(t)],\n\
             \x20               [m.group(0) for m in _LOCAL.finditer(t)], self_contained(t)])\n\
-            print(json.dumps(out))";
+            give(out)";
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let mut child = std::process::Command::new(exe)
-            .arg("-c")
-            .arg(script)
-            .current_dir(&root)
-            .env("PYTHONPATH", &root)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        let body = serde_json::to_string(&texts).unwrap();
-        std::io::Write::write_all(&mut child.stdin.take().unwrap(), body.as_bytes()).unwrap();
-        let done = child.wait_with_output().unwrap();
-        let said: Vec<Said> = serde_json::from_slice(&done.stdout).unwrap();
+        let said: Vec<Said> = crate::oracle::exchange(&exe, Some(&root), script, &texts);
         assert_eq!(said.len(), texts.len(), "Python read every text");
         for (t, (spans, locals, contained)) in texts.iter().zip(said) {
             let cs: Vec<char> = t.chars().collect();
@@ -1309,25 +1296,14 @@ mod tests {
                 (0..n).map(|_| pieces[next() % pieces.len()]).collect()
             })
             .collect();
-        let script = "import json, sys\n\
-            out = []\n\
-            for t in json.loads(sys.stdin.read()):\n\
+        let script = "out = []\n\
+            for t in take():\n\
             \x20   try:\n\
             \x20       out.append([json.dumps(json.loads(t))])\n\
             \x20   except ValueError:\n\
             \x20       out.append(None)\n\
-            print(json.dumps(out))";
-        let mut child = std::process::Command::new(exe)
-            .arg("-c")
-            .arg(script)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        let body = serde_json::to_string(&texts).unwrap();
-        std::io::Write::write_all(&mut child.stdin.take().unwrap(), body.as_bytes()).unwrap();
-        let done = child.wait_with_output().unwrap();
-        let said: Vec<Option<(String,)>> = serde_json::from_slice(&done.stdout).unwrap();
+            give(out)";
+        let said: Vec<Option<(String,)>> = crate::oracle::exchange(&exe, None, script, &texts);
         assert_eq!(said.len(), texts.len());
         let (mut parsed, mut raised, mut forwarded) = (0, 0, 0);
         for (t, want) in texts.iter().zip(said) {

@@ -271,27 +271,17 @@ mod tests {
                 (0..n).map(|_| pieces[next() % pieces.len()]).collect()
             })
             .collect();
-        let script = "import json, sys\n\
-            from urllib.parse import urlsplit\n\
+        let script = "from urllib.parse import urlsplit\n\
             out = []\n\
-            for u in json.load(sys.stdin):\n\
+            for u in take():\n\
             \x20   try:\n\
             \x20       s = urlsplit(u)\n\
             \x20       out.append([s.scheme, s.netloc, bool(s.hostname), bool(s.username or s.password)])\n\
             \x20   except ValueError:\n\
             \x20       out.append(None)\n\
-            print(json.dumps(out))";
-        let mut child = std::process::Command::new(exe)
-            .arg("-c")
-            .arg(script)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        let body = serde_json::to_string(&urls).unwrap();
-        std::io::Write::write_all(&mut child.stdin.take().unwrap(), body.as_bytes()).unwrap();
-        let done = child.wait_with_output().unwrap();
-        let said: Vec<Option<(String, String, bool, bool)>> = serde_json::from_slice(&done.stdout).unwrap();
+            give(out)";
+        let said: Vec<Option<(String, String, bool, bool)>> =
+            crate::oracle::exchange(&exe, None, script, &urls);
         assert_eq!(said.len(), urls.len());
         let mut raised = 0;
         for (u, want) in urls.iter().zip(said) {
