@@ -185,7 +185,11 @@ fn owed(brain: &dyn RecordReader, conversation: &str) -> (Value, u32) {
             scope.as_mut(),
             &request(ConversationOwedArgs {
                 conversation: conversation.to_owned(),
-                overlay: Overlay::default(),
+                overlay: Overlay::from_decoded_poll_for_server(
+                    Some(std::sync::Arc::new(Vec::new())),
+                    None,
+                    None,
+                ),
             }),
         )
         .unwrap();

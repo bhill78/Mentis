@@ -418,7 +418,11 @@ fn owed_on(reader: &dyn RecordReader, conversation: &str) {
         &mentis_ops::ReadRequest {
             args: ConversationOwedArgs {
                 conversation: conversation.to_owned(),
-                overlay: mentis_ops::overlay::Overlay::default(),
+                overlay: mentis_ops::overlay::Overlay::from_decoded_poll_for_server(
+                    Some(std::sync::Arc::new(Vec::new())),
+                    None,
+                    None,
+                ),
             },
             cursor: None,
             limit: None,
