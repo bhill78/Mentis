@@ -1,4 +1,4 @@
-//! The common, text-bodied `record_material` path on the M2 writer.
+//! The common material-ladder writes on the M2 writer.
 //!
 //! This owns material whose current Kind declares `knowing: that|how`, whose body is exactly one
 //! non-blank `text` field, and whose grounds are plain held references. Contextual outcomes,
@@ -6,10 +6,12 @@
 //! write. The entry, grounds, operational act, and optional `produced` edge share the op-key
 //! transaction.
 
+use mentis_ops::rules;
+use mentis_record::Id;
 use mentis_record::pyjson::{self, Py};
 use mentis_record::write::EntryRecord;
 
-use crate::artifacts::{Grant, R, Rec, fwd};
+use crate::artifacts::{Grant, InTxn, R, Rec, Stop, fwd};
 use crate::contribute::ladder_link;
 use crate::leases::{Answer, is_py_space};
 use crate::turns::{World, act, definition, who};
@@ -17,6 +19,8 @@ use crate::turns::{World, act, definition, who};
 const EXTRACTED_FROM: &str = "extracted-from";
 const DERIVED_FROM: &str = "derived-from";
 const PRODUCED: &str = "produced";
+const ESTABLISHES: &str = "establishes";
+const DISPUTES: &str = "disputes";
 
 fn plain_basis(value: Option<&Py>) -> R<Vec<String>> {
     let items = match value {
@@ -41,6 +45,127 @@ fn plain_basis(value: Option<&Py>) -> R<Vec<String>> {
 
 fn is_relation(rec: &mut Rec<'_, '_>, name: &str) -> R<bool> {
     Ok(definition(rec, name)?.is_some_and(|(_, body)| body.get("relation").is_some()))
+}
+
+/// `Corpus.stands`, read after the challenge is appended in the same transaction.
+fn standing(rec: &mut Rec<'_, '_>, entry: &str) -> R<Py> {
+    let id = Id(entry.to_owned());
+    let mut scope = InTxn { tx: &mut *rec.tx, n: 0 };
+    let got = rules::standing_many(&mut scope, std::slice::from_ref(&id), None)
+        .map_err(|error| Stop::Write(mentis_record::write::WriteError::Refused {
+            detail: error.to_string(),
+        }))?;
+    let Some(row) = got.get(&id) else {
+        return fwd("standing Python can read but Rust cannot");
+    };
+    let incoming = Py::Dict(row.incoming.iter().map(|(relation, ids)| (
+        relation.clone(), Py::List(ids.iter().map(|id| Py::str(&id.0)).collect()),
+    )).collect());
+    Ok(pyjson::dict([
+        ("entry", Py::str(entry)),
+        ("stands", Py::Bool(row.stands)),
+        ("established_by", Py::List(row.established_by.iter()
+            .map(|id| Py::str(&id.0)).collect())),
+        ("superseded_by", Py::List(row.superseded_by.iter()
+            .map(|id| Py::str(&id.0)).collect())),
+        ("incoming", incoming),
+    ]))
+}
+
+/// `create_and_establish(kind="note", origin="human")`, used by ladder objections. A Brain
+/// whose establishing substrate relation has another name remains Python's compatibility case.
+fn established_note(rec: &mut Rec<'_, '_>, world: &mut World<'_>, text: &str,
+                    actor: &str, written_by: &Option<String>) -> R<String> {
+    let Some((note_version, _)) = definition(rec, "note")? else {
+        return fwd("a Brain without the note Kind");
+    };
+    let Some((_, role)) = definition(rec, ESTABLISHES)? else {
+        return fwd("a Brain whose establishing relation is Python's");
+    };
+    if role.get("relation").is_none()
+            || role.get("substrate_role").and_then(Py::as_str) != Some(ESTABLISHES) {
+        return fwd("a Brain whose establishing relation is Python's");
+    }
+    let note = (world.new_id)("ent");
+    rec.tx.append_entry(&EntryRecord {
+        id: note.clone(), family: "entry".into(), def_name: Some("note".into()),
+        def_version: Some(note_version), body: pyjson::dict([("text", Py::str(text))]),
+        attributed_to: actor.into(), written_by: written_by.clone(), recorded_at: world.now,
+        origin: Some("human".into()), link_from: None, link_to: None, link_relation: None,
+        link_relation_version: None,
+    })?;
+    ladder_link(rec, world, &note, &note, ESTABLISHES,
+                pyjson::dict([("reason", Py::str("created directly"))]), actor, written_by)?;
+    Ok(note)
+}
+
+/// `ladder_writes.challenge`: an objection note, the dispute carrying its evidence, and the act.
+/// It revokes nothing. `regarding` stays with Python until completion links move together.
+pub(crate) fn challenge(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py,
+                        world: &mut World<'_>) -> R<Answer> {
+    if args.get("regarding").is_some_and(Py::truthy) {
+        return fwd("a challenge with `regarding`");
+    }
+    let Some(target) = args.get("target").and_then(Py::as_str) else {
+        return fwd("a challenge target Python diagnoses");
+    };
+    if !rec.usable_basis(target)? {
+        return fwd("a challenge target Python diagnoses");
+    }
+    let Some(because) = args.get("because").and_then(Py::as_str) else {
+        return fwd("a challenge reason Python diagnoses");
+    };
+    let because = because.trim_matches(is_py_space);
+    if because.is_empty() {
+        return fwd("a challenge reason Python diagnoses");
+    }
+    let evidence = match args.get("evidence") {
+        None | Some(Py::None) => Vec::new(),
+        Some(Py::List(items)) => {
+            let mut out = Vec::new();
+            for item in items {
+                let Some(reference) = item.as_str() else {
+                    return fwd("challenge evidence Python diagnoses");
+                };
+                if !rec.usable_basis(reference)? {
+                    return fwd("challenge evidence Python diagnoses");
+                }
+                if !out.iter().any(|seen| seen == reference) {
+                    out.push(reference.to_owned());
+                }
+            }
+            out
+        }
+        Some(_) => return fwd("challenge evidence Python diagnoses"),
+    };
+    if !is_relation(rec, DISPUTES)? {
+        return fwd("a Brain whose ladder vocabulary Python diagnoses");
+    }
+    let w = who(grant)?;
+    let note = established_note(rec, world, because, &w.actor, &w.wrote)?;
+    let mut dispute_body = pyjson::dict([("reason", Py::str(because))]);
+    if !evidence.is_empty() {
+        dispute_body.set("evidence", Py::List(evidence.iter().map(Py::str).collect()));
+    }
+    let disputed = ladder_link(rec, world, &note, target, DISPUTES, dispute_body,
+                               &w.actor, &w.wrote)?;
+    let turn = match w.parent.as_deref() {
+        Some(parent) => rec.expectation(Some(parent))?.and_then(|expectation| expectation.turn),
+        None => None,
+    };
+    let challenged = act(rec, world, &w.actor, "material-disputed", w.here.as_deref(),
+        turn.as_deref(), Some((&grant.execution, &grant.runtime)), Py::str(because),
+        w.parent.as_deref(), vec![Py::str(target)], pyjson::dict([
+            ("link", Py::str(&disputed)), ("objection", Py::str(&note)),
+            ("persona", Py::opt_str(grant.persona.as_deref())),
+        ]))?;
+    rec.forget();
+    Ok(Answer { status: 200, body: pyjson::dict([
+        ("entry", Py::str(target)), ("disputed", Py::str(&disputed)),
+        ("objection", Py::str(&note)), ("act", Py::str(challenged)),
+        ("evidence", Py::List(evidence.iter().map(Py::str).collect())),
+        ("revokes", Py::str("nothing")), ("standing", standing(rec, target)?),
+    ]) })
 }
 
 /// `ladder_writes.record`, for the deliberately narrow body/grounds shape described above.

@@ -31,12 +31,13 @@ use crate::artifacts::{
 use crate::leases::{Answer, Forward, plain_refusal, structured};
 
 /// The ops this module answers.
-pub const MOVED: [&str; 9] = [
+pub const MOVED: [&str; 10] = [
     "record_discovered_work",
     "respond",
     "request_decision",
     "contribute",
     "record_material",
+    "challenge",
     "record_request",
     "take_up",
     "request_input",
@@ -46,9 +47,10 @@ pub const MOVED: [&str; 9] = [
 /// The ops this module answers for a hand-started session (`manual-session`) too, with the
 /// session's annotations on every act (`_session_annotations`).
 /// (`request_input` is not among them: `permitted` gives a session no wait of its own.)
-pub const SESSION_SERVED: [&str; 5] = [
+pub const SESSION_SERVED: [&str; 6] = [
     "contribute",
     "record_material",
+    "challenge",
     "record_request",
     "take_up",
     "record_outcome",
@@ -68,7 +70,7 @@ pub fn family(op: &str) -> Option<&'static str> {
         "respond" => Some("respond"),
         "request_decision" => Some("decisions"),
         "contribute" => Some("contribute"),
-        "record_material" => Some("ladder_writes"),
+        "record_material" | "challenge" => Some("ladder_writes"),
         "record_request" => Some("record_request"),
         "take_up" => Some("take_up"),
         "request_input" => Some("request_input"),
@@ -1042,6 +1044,7 @@ fn run(rec: &mut Rec<'_, '_>, op: &str, grant: &Grant, args: &Py, world: &mut Wo
         "request_decision" => crate::decisions::request_decision(rec, grant, args, world),
         "contribute" => crate::contribute::contribute(rec, grant, args, world),
         "record_material" => crate::ladder_writes::record_material(rec, grant, args, world),
+        "challenge" => crate::ladder_writes::challenge(rec, grant, args, world),
         "record_request" => crate::session_work::record_request(rec, grant, args, world),
         "take_up" => crate::session_work::take_up(rec, grant, args, world),
         "request_input" => crate::inputs::request_input(rec, grant, args, world),

@@ -540,6 +540,20 @@ fn steps(ids: &Value) -> Vec<Value> {
     under["under"] = json!(s("s_req"));
     step(&cli, op, under);
     step(&bare, op, json!({"expectation": s("s_close"), "result": "done", "outcome": "again"}));
+
+    // A challenge records its own established objection note and evidence on the dispute. It
+    // changes no standing and revokes nothing. These go last because an open challenge is an
+    // intentional compatibility-forward boundary for record_outcome.
+    let op = "challenge";
+    let disputed = json!({"target": ids["runs"]["r1"]["turn"],
+                          "because": "  measurements disagree  ",
+                          "evidence": [ids["runs"]["r1"]["turn"], s("persona"),
+                                       ids["runs"]["r1"]["turn"]], "op_key": "g1"});
+    step(&material, op, disputed.clone());
+    step(&material, op, disputed);
+    step(&material, op, json!({"target": c1, "because": "different", "op_key": "g1"}));
+    step(&bare, op, json!({"target": c1, "because": "session objection",
+                           "op_key": "g2"}));
     out
 }
 
@@ -1189,6 +1203,17 @@ fn what_rust_forwards_it_leaves_unwritten() {
     ] {
         cases.push((plain.clone(), args));
     }
+    // `challenge`: contextual links and diagnostics not owned here forward before the objection
+    // note or keyed act is written.
+    for args in [
+        json!({"target": s("workflow"), "because": "x", "regarding": [c1.clone()],
+               "op_key": "ig1"}),
+        json!({"because": "x", "op_key": "ig2"}),
+        json!({"target": s("workflow"), "because": "x", "evidence": [5], "op_key": "ig3"}),
+        json!({"target": s("workflow"), "because": "   ", "op_key": "ig4"}),
+    ] {
+        cases.push((plain.clone(), args));
+    }
     // `record_request`: words `str()` spells that `repr` can't quote.
     cases.push((
         cli.clone(),
@@ -1235,7 +1260,10 @@ fn what_rust_forwards_it_leaves_unwritten() {
         cases.push((cli.clone(), args));
     }
     let op_of = |args: &Value| {
-        if args.get("body").is_some() && args.get("kind").is_some() {
+        if args.get("target").is_some()
+                || args.get("op_key").and_then(Value::as_str).is_some_and(|key| key.starts_with("ig")) {
+            "challenge"
+        } else if args.get("body").is_some() && args.get("kind").is_some() {
             "record_material"
         } else if args.get("outcome").is_some() {
             "record_outcome"
