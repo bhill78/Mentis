@@ -309,6 +309,8 @@ pub struct WriterStats {
     /// PASSIVEs the writer ran itself to let the log restart, and the longest, microseconds.
     pub writer_checkpoints: u64,
     pub writer_checkpoint_micros_max: u64,
+    /// Times the writer waited because the checkpoint thread had fallen far behind.
+    pub backpressure: u64,
     /// Time spent in checkpoints, in all and at most once, microseconds.
     pub checkpoint_micros_total: u64,
     pub checkpoint_micros_max: u64,
