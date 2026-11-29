@@ -37,6 +37,10 @@ pub struct Survey {
     pub refused: Vec<Json>,
     pub unexamined: Vec<Json>,
     pub excluded_folders: Vec<String>,
+    pub sensitive_files: Vec<Json>,
+    pub sensitive_decisions: BTreeMap<String, String>,
+    pub categories: Vec<Json>,
+    pub category_decisions: BTreeMap<String, String>,
     blocked: Vec<String>,
     scope: Option<Scope>,
 }
@@ -48,6 +52,20 @@ impl Survey {
                 && !self.blocked.iter().any(|path| {
                     path.is_empty() || object == path || object.starts_with(&format!("{path}/"))
                 })
+        })
+    }
+
+    pub fn can_confirm(&self) -> bool {
+        !self.sensitive_files.iter().any(|file| {
+            file.get("previously_acquired").and_then(Json::as_bool) == Some(false)
+                && file.get("decision").is_none_or(Json::is_null)
+        }) && !self.categories.iter().any(|category| {
+            category
+                .get("new_files")
+                .and_then(Json::as_u64)
+                .unwrap_or(0)
+                > 0
+                && category.get("decision").is_none_or(Json::is_null)
         })
     }
 }
@@ -200,6 +218,38 @@ fn categories(path: &str) -> Vec<&'static str> {
         out.push("build");
     }
     out
+}
+
+fn category_patterns(category: &str) -> &'static [&'static str] {
+    match category {
+        "logs" => &["logs", "*/logs", "*.log"],
+        "build" => &[
+            "dist",
+            "*/dist",
+            "build",
+            "*/build",
+            "out",
+            "*/out",
+            "coverage",
+            "*/coverage",
+            "target",
+            "*/target",
+            ".next",
+            "*/.next",
+        ],
+        _ => &[],
+    }
+}
+
+fn literal_pattern(path: &str) -> String {
+    path.chars()
+        .map(|char| match char {
+            '[' => "[[]".to_owned(),
+            '*' => "[*]".to_owned(),
+            '?' => "[?]".to_owned(),
+            _ => char.to_string(),
+        })
+        .collect()
 }
 
 fn encoding(data: &[u8]) -> Json {
@@ -662,6 +712,8 @@ pub fn survey(
     let root = std::fs::canonicalize(root).map_err(|error| error.to_string())?;
     let mut out = Survey {
         scope: Some(scope.clone()),
+        sensitive_decisions: sensitive.clone(),
+        category_decisions: category_decisions.clone(),
         ..Survey::default()
     };
     let mut stack = vec![(String::new(), root.clone())];
@@ -784,13 +836,33 @@ pub fn survey(
         );
     }
     files.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut category_new: BTreeMap<&str, Vec<(String, u64)>> =
+        BTreeMap::from([("logs", Vec::new()), ("build", Vec::new())]);
+    let mut category_admitted: BTreeMap<&str, Vec<String>> =
+        BTreeMap::from([("logs", Vec::new()), ("build", Vec::new())]);
+    let mut reported_sensitive = BTreeSet::new();
     let mut staged = 0usize;
     for (identity, path, metadata) in files {
         let previous = prior.get(&identity).is_some_and(|prior| {
             prior.observation.get("state").and_then(Json::as_str) == Some("present")
         });
+        let evidence_categories = categories(&identity);
+        if !previous {
+            for category in &evidence_categories {
+                category_new
+                    .entry(category)
+                    .or_default()
+                    .push((identity.clone(), metadata.len()));
+            }
+        }
         if let Some(rule) = sensitive_rule(&identity) {
             let choice = sensitive.get(&identity).map(String::as_str);
+            reported_sensitive.insert(identity.clone());
+            out.sensitive_files.push(serde_json::json!({
+                "path": identity, "size": metadata.len(), "rule": rule,
+                "previously_acquired": previous,
+                "decision": if previous { None } else { choice }
+            }));
             if previous && choice.is_some() {
                 return Err("previously acquired flagged files cannot be changed by a sensitive decision; revise the scope explicitly".into());
             }
@@ -808,7 +880,6 @@ pub fn survey(
                 continue;
             }
         }
-        let evidence_categories = categories(&identity);
         if !previous
             && evidence_categories.iter().any(|category| {
                 category_decisions.get(*category).map(String::as_str) == Some("exclude")
@@ -818,7 +889,8 @@ pub fn survey(
             continue;
         }
         let pending: Vec<&str> = evidence_categories
-            .into_iter()
+            .iter()
+            .copied()
             .filter(|category| {
                 category_decisions.get(*category).map(String::as_str) != Some("include")
             })
@@ -876,6 +948,14 @@ pub fn survey(
         } else {
             Vec::new()
         };
+        if !previous {
+            for category in &evidence_categories {
+                category_admitted
+                    .entry(category)
+                    .or_default()
+                    .push(identity.clone());
+            }
+        }
         out.observations.push(
             serde_json::json!({
                 "object": identity, "state": "present", "retention": "held",
@@ -887,6 +967,81 @@ pub fn survey(
         );
         out.bytes.entry(digest).or_insert(data);
     }
+    for (identity, entry) in prior {
+        if sensitive_rule(identity).is_some()
+            && !reported_sensitive.contains(identity)
+            && entry.observation.get("state").and_then(Json::as_str) == Some("present")
+        {
+            let rule = sensitive_rule(identity).expect("checked");
+            out.sensitive_files.push(serde_json::json!({
+                "path": identity,
+                "size": entry.observation.get("size").cloned().unwrap_or(Json::Null),
+                "size_from": "record", "rule": rule,
+                "previously_acquired": true, "decision": null
+            }));
+        }
+    }
+    out.sensitive_files
+        .sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
+    for category in ["logs", "build"] {
+        let new = &category_new[category];
+        let previously_acquired = prior
+            .iter()
+            .filter(|(identity, entry)| {
+                entry.observation.get("state").and_then(Json::as_str) == Some("present")
+                    && categories(identity).contains(&category)
+            })
+            .count();
+        let decision = category_decisions.get(category).map(String::as_str);
+        if new.is_empty() && previously_acquired == 0 && decision.is_none() {
+            continue;
+        }
+        out.categories.push(serde_json::json!({
+            "category": category,
+            "label": if category == "logs" { "Logs" } else { "Build output" },
+            "decision": decision,
+            "new_files": new.len(),
+            "new_bytes": new.iter().map(|(_, size)| size).sum::<u64>(),
+            "files": new.iter().take(50).map(|(path, _)| path).collect::<Vec<_>>(),
+            "files_truncated": new.len() > 50,
+            "previously_acquired": previously_acquired,
+            "admitted": if decision == Some("include") {
+                category_admitted.remove(category).unwrap_or_default()
+            } else {
+                Vec::new()
+            }
+        }));
+    }
+    if category_decisions.keys().any(|category| {
+        !out.categories.iter().any(|row| {
+            row["category"].as_str() == Some(category) && row["new_files"].as_u64().unwrap_or(0) > 0
+        })
+    }) {
+        return Err(
+            "a category decision names a category with nothing new to acquire in this preview; preview again"
+                .into(),
+        );
+    }
+    let mut final_scope = scope.clone();
+    for (path, choice) in sensitive {
+        if choice == "exclude" {
+            let pattern = literal_pattern(path);
+            if !final_scope.exclude.contains(&pattern) {
+                final_scope.exclude.push(pattern);
+            }
+        }
+    }
+    for (category, choice) in category_decisions {
+        if choice == "exclude" {
+            for pattern in category_patterns(category) {
+                let pattern = (*pattern).to_owned();
+                if !final_scope.exclude.contains(&pattern) {
+                    final_scope.exclude.push(pattern);
+                }
+            }
+        }
+    }
+    out.scope = Some(final_scope);
     out.visible.sort();
     out.excluded_folders.sort();
     Ok(out)
@@ -994,6 +1149,9 @@ mod tests {
         assert!(survey.observations.is_empty());
         assert!(survey.bytes.is_empty());
         assert!(survey.withheld[".env"].contains("explicit"));
+        assert_eq!(survey.sensitive_files[0]["path"], ".env");
+        assert_eq!(survey.sensitive_files[0]["previously_acquired"], false);
+        assert!(!survey.can_confirm());
     }
 
     #[test]
@@ -1023,6 +1181,11 @@ mod tests {
         assert!(survey.observations.is_empty());
         assert!(survey.bytes.is_empty());
         assert_eq!(survey.visible, [".env", "logs/run.log"]);
+        assert!(survey.can_confirm());
+        assert!(!survey.examined(".env"));
+        assert!(!survey.examined("logs/run.log"));
+        assert_eq!(survey.categories[0]["category"], "logs");
+        assert_eq!(survey.categories[0]["decision"], "exclude");
     }
 
     #[test]
