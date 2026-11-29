@@ -46,3 +46,39 @@ export function restoreAnchor(pane: HTMLElement, a: ScrollAnchor) {
   const by = correction(a, { offset, height: pane.scrollHeight })
   if (by) pane.scrollTop += by
 }
+
+/** KEEP RESTORING WHILE THE INSERTED PAGE SETTLES. The first render is not
+ *  the last layout: light posts receive their secondary fields afterwards,
+ *  and those can change everything above the reader. Each observed change
+ *  restores the same post and extends one bounded quiet period. */
+export const ANCHOR_SETTLE_MS = 750
+type Timer = ReturnType<typeof setTimeout>
+export function settlingAnchor(
+  put: () => void,
+  settled: () => void,
+  wait = ANCHOR_SETTLE_MS,
+  later: (fn: () => void, ms: number) => Timer = setTimeout,
+  cancel: (timer: Timer) => void = clearTimeout,
+) {
+  let timer: Timer | null = null
+  let stopped = false
+  const changed = () => {
+    if (stopped) return
+    put()
+    if (timer !== null) cancel(timer)
+    const mine = later(() => {
+      if (stopped || timer !== mine) return
+      stopped = true
+      timer = null
+      settled()
+    }, wait)
+    timer = mine
+  }
+  const stop = () => {
+    if (stopped) return
+    stopped = true
+    if (timer !== null) cancel(timer)
+    timer = null
+  }
+  return { changed, stop }
+}

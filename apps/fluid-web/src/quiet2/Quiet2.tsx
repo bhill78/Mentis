@@ -99,7 +99,7 @@ import { workDetailPath } from '../work/api'
 import { useConversationOverview } from './workHere'
 import type { ResultPage as WorkResultPage } from '../work/contract'
 import { LONG_REEL, heldIn, postOf, readStubs, readThread, threadRootOf, usePosts, useRealFlow } from './real'
-import { anchorIn, restoreAnchor, wantsEarlier, type ScrollAnchor } from './earlier'
+import { anchorIn, restoreAnchor, settlingAnchor, wantsEarlier, type ScrollAnchor } from './earlier'
 import { activityOf, newestOf, readNewest, type Activity } from './latest'
 import JumpToLatest from './JumpToLatest'
 import { CONVERSATION, CONVERSATIONS, PEOPLE, POSTS, TOPICS, type Id, type MarkerItem, type Person, type Post as PostT } from './sample'
@@ -921,6 +921,7 @@ function Quiet2Page() {
      (earlier.ts), put back as the earlier posts are laid out and once more
      the frame after, should the browser's own anchoring have moved it */
   const earlierAt = useRef<ScrollAnchor | null>(null)
+  const earlierKeeper = useRef<(() => void) | null>(null)
   useLayoutEffect(() => {
     const pane = document.querySelector<HTMLElement>('.q2-conv')
     const a = earlierAt.current
@@ -936,9 +937,55 @@ function Quiet2Page() {
     const go = earlierNow.current
     const pane = document.querySelector<HTMLElement>('.q2-conv')
     if (!go || !pane) return
+    earlierKeeper.current?.()
     earlierAt.current = anchorIn(pane)
-    void go().finally(() => requestAnimationFrame(() => requestAnimationFrame(() => { earlierAt.current = null })))
+    const anchor = earlierAt.current
+    const stream = pane.querySelector<HTMLElement>('.q2-stream')
+    let observer: ResizeObserver | null = null
+    let arm = 0
+    let stopped = false
+    let loaded = false
+    const finish = () => {
+      if (stopped) return
+      stopped = true
+      observer?.disconnect()
+      cancelAnimationFrame(arm)
+      pane.removeEventListener('wheel', cancel)
+      pane.removeEventListener('touchstart', cancel)
+      pane.removeEventListener('pointerdown', cancel)
+      window.removeEventListener('keydown', cancel)
+      if (earlierAt.current === anchor) earlierAt.current = null
+      if (earlierKeeper.current === cancel) earlierKeeper.current = null
+    }
+    const keeper = settlingAnchor(
+      () => {
+        restoreAnchor(pane, anchor)
+        requestAnimationFrame(() => { if (!stopped) restoreAnchor(pane, anchor) })
+      },
+      finish,
+    )
+    function cancel() { keeper.stop(); finish() }
+    earlierKeeper.current = cancel
+    if (stream) {
+      observer = new ResizeObserver(() => {
+        /* Do not let the quiet bound expire while the earlier-page request
+           itself is still in flight. */
+        if (loaded) keeper.changed()
+        else restoreAnchor(pane, anchor)
+      })
+      observer.observe(stream)
+    }
+    /* The gesture which asked for this page is still being dispatched. Arm
+       cancellation on the next frame, so the reader's next gesture wins. */
+    arm = requestAnimationFrame(() => {
+      pane.addEventListener('wheel', cancel, { passive: true })
+      pane.addEventListener('touchstart', cancel, { passive: true })
+      pane.addEventListener('pointerdown', cancel, { passive: true })
+      window.addEventListener('keydown', cancel)
+    })
+    void go().then(() => { loaded = true; keeper.changed() }, finish)
   }
+  useEffect(() => () => earlierKeeper.current?.(), [])
   /* SCROLLING UP TO THE TOP READS THE EARLIER PAGE BY ITSELF: only the
      reader's own upward move (a scroll up, a wheel or a touch moving up) asks,
      so opening a conversation at its top reads nothing more */

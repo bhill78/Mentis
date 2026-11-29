@@ -22,7 +22,7 @@ import {
   readMoreReplies, readStubs, readThread, replyPageOf, threadSize, wantSecondary, withEarlier,
   type FlowRead, type LightView, type WindowAnswer,
 } from '../src/quiet2/real'
-import { correction, wantsEarlier } from '../src/quiet2/earlier'
+import { correction, settlingAnchor, wantsEarlier } from '../src/quiet2/earlier'
 import type { Turn } from '../src/api'
 
 let checks = 0
@@ -401,6 +401,27 @@ await ok('THE READER\'S PLACE IS KEPT EXACTLY: the post they were on moves back 
   assert.equal(correction({ id: 'x', offset: 40 }, { offset: 1240, height: 9000 }), 1200)
   assert.equal(correction({ id: 'x', offset: 40 }, { offset: 40, height: 9000 }), 0)
   assert.equal(correction({ height: 3000 }, { height: 4200 }), 1200)
+})
+
+await ok('THE READER\'S PLACE STAYS HELD while inserted posts settle, and the quiet bound restarts on every change', () => {
+  let puts = 0, settles = 0, next = 1
+  const pending = new Map<number, () => void>()
+  const cancelled = new Set<number>()
+  const keep = settlingAnchor(
+    () => { puts++ }, () => { settles++ }, 750,
+    ((fn: () => void) => { const id = next++; pending.set(id, fn); return id }) as typeof setTimeout,
+    ((id: ReturnType<typeof setTimeout>) => { cancelled.add(id as unknown as number) }) as typeof clearTimeout,
+  )
+  keep.changed()
+  keep.changed()
+  assert.equal(puts, 2, 'each async layout change restores the recorded post')
+  assert.ok(cancelled.has(1), 'the first quiet bound was replaced by the second')
+  pending.get(1)!()
+  assert.equal(settles, 0, 'a replaced quiet bound cannot release the anchor')
+  pending.get(2)!()
+  assert.equal(settles, 1, 'the anchor is released after the final quiet bound')
+  keep.changed()
+  assert.equal(puts, 2, 'a released keeper cannot move the reader later')
 })
 
 console.log(`quiet2 window: ${checks} checks passed`)
