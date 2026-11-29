@@ -25,6 +25,7 @@ pub mod session_grant;
 pub mod session_work;
 pub mod source_acquisition;
 pub mod source_bindings;
+pub mod source_capability;
 pub mod source_extraction;
 pub mod source_filesystem;
 pub mod source_records;

@@ -65,6 +65,26 @@ pub struct Survey {
 }
 
 impl Survey {
+    pub(crate) fn from_capability(
+        observations: Vec<Map<String, Json>>,
+        bytes: BTreeMap<String, Vec<u8>>,
+        withheld: BTreeMap<String, String>,
+        visible: Vec<String>,
+        refused: Vec<Json>,
+        unexamined: Vec<Json>,
+    ) -> Self {
+        Self {
+            observations,
+            bytes,
+            withheld,
+            visible,
+            refused,
+            unexamined,
+            not_selected: Json::Null,
+            ..Self::default()
+        }
+    }
+
     pub fn scope(&self) -> Option<&Scope> {
         self.scope.as_ref()
     }
