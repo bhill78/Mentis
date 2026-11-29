@@ -835,6 +835,13 @@ fn activating() -> Vec<u8> {
     activation(&format!("/fluid/api/magnets/{MAGNET}/activate"), BODY, "")
 }
 
+fn getting(path: &str) -> Vec<u8> {
+    format!(
+        "GET {path} HTTP/1.1\r\nHost: localhost\r\nX-Mentis-Client: 1\r\nConnection: close\r\n\r\n"
+    )
+    .into_bytes()
+}
+
 async fn exchange(address: SocketAddr, request: &[u8]) -> Vec<u8> {
     let mut stream = TcpStream::connect(address).await.unwrap();
     stream.write_all(request).await.unwrap();
@@ -1607,6 +1614,105 @@ async fn a_fresh_trusted_local_activation_commits_wholly_in_rust() {
     assert_eq!(body2["conversation"], conversation);
     assert_eq!(body2["conversation_created"], false);
     assert_eq!(body2["replayed"], false);
+    assert!(stand_in.heard().is_empty());
+
+    let collection = format!("/fluid/api/magnets/{MAGNET}/collection");
+    let retained = exchange(front, &getting(&collection)).await;
+    assert_eq!(
+        status_of(&retained),
+        200,
+        "{}",
+        String::from_utf8_lossy(&retained)
+    );
+    let retained: Json = serde_json::from_str(&body_of(&retained)).unwrap();
+    assert_eq!(retained["magnet"], MAGNET);
+    assert_eq!(retained["activation"]["artifact"], body2["artifact"]);
+    assert_eq!(retained["activation"]["post"], body2["post"]);
+    assert_eq!(retained["page"]["magnet"], MAGNET);
+    assert!(
+        retained["references"]
+            .as_object()
+            .is_some_and(|refs| !refs.is_empty())
+    );
+    assert!(stand_in.heard().is_empty());
+
+    let first_ref = body["artifact"]["ref"].as_str().unwrap();
+    let first_digest = body["artifact"]["digest"].as_str().unwrap();
+    let selected = exchange(
+        front,
+        &getting(&format!(
+            "{collection}?batch={first_ref}&digest={first_digest}"
+        )),
+    )
+    .await;
+    assert_eq!(status_of(&selected), 200);
+    let selected: Json = serde_json::from_str(&body_of(&selected)).unwrap();
+    assert_eq!(selected["activation"]["artifact"], body["artifact"]);
+    assert_eq!(selected["activation"]["post"], body["post"]);
+    for bad in [
+        format!("{collection}?batch={first_ref}"),
+        format!("{collection}?digest={first_digest}"),
+        format!("{collection}?batch={first_ref}&digest={}", "0".repeat(64)),
+    ] {
+        let answer = exchange(front, &getting(&bad)).await;
+        assert!(matches!(status_of(&answer), 400 | 422), "{bad}");
+    }
+
+    let history = exchange(front, &getting(&format!("{collection}/history?limit=1"))).await;
+    assert_eq!(status_of(&history), 200);
+    let history: Json = serde_json::from_str(&body_of(&history)).unwrap();
+    assert_eq!(history["batches"][0]["artifact"], body2["artifact"]);
+    let cursor = history["next"].as_str().unwrap();
+    let earlier = exchange(
+        front,
+        &getting(&format!("{collection}/history?limit=1&cursor={cursor}")),
+    )
+    .await;
+    assert_eq!(status_of(&earlier), 200);
+    let earlier: Json = serde_json::from_str(&body_of(&earlier)).unwrap();
+    assert_eq!(earlier["batches"][0]["artifact"], body["artifact"]);
+    assert!(earlier["next"].is_null());
+    assert_eq!(
+        status_of(&exchange(front, &getting(&format!("{collection}/history?limit=0"))).await),
+        400
+    );
+    assert_eq!(
+        status_of(
+            &exchange(
+                front,
+                &getting(&format!("{collection}/history?cursor=broken"))
+            )
+            .await
+        ),
+        400
+    );
+
+    let new = exchange(
+        front,
+        &getting(&format!("{collection}/new?since={first_ref}")),
+    )
+    .await;
+    assert_eq!(status_of(&new), 200);
+    let new: Json = serde_json::from_str(&body_of(&new)).unwrap();
+    assert_eq!(new["batch"], body2["artifact"]["ref"]);
+    assert_eq!(
+        new["new_count"].as_u64().unwrap(),
+        new["new"].as_array().unwrap().len() as u64
+    );
+    assert_eq!(
+        status_of(&exchange(front, &getting(&format!("{collection}/new"))).await),
+        400
+    );
+    assert_eq!(
+        status_of(
+            &exchange(
+                front,
+                &getting(&format!("{collection}/new?since=adm-000000000000")),
+            )
+            .await
+        ),
+        404
+    );
     assert!(stand_in.heard().is_empty());
 
     let reader = Brain::open(&brain).unwrap();

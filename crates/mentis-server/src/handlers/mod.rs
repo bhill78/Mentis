@@ -12,6 +12,7 @@ use crate::front::snapshot::Snapshots;
 
 mod lists;
 pub(crate) mod magnet;
+pub mod magnet_collection;
 mod names;
 mod object_reads;
 mod pulse;
@@ -45,6 +46,9 @@ pub const ROUTES: &[Route] = &[
     object_reads::DOCUMENT,
     magnet::ROUTE,
     magnet::ACTIVATE,
+    magnet_collection::ROUTE,
+    magnet_collection::HISTORY_ROUTE,
+    magnet_collection::NEW_ROUTE,
     lists::STREAM,
     lists::SELECTION,
     lists::PARTICIPANTS,
