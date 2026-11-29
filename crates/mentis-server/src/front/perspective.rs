@@ -44,12 +44,14 @@ const STANDING: &str = "SELECT json_extract(detail,'$.perspective') FROM operati
     INDEXED BY idx_operational_conversation WHERE conversation=?1 AND act='magnet-perspective-event' \
     AND json_extract(detail,'$.magnet')=?2 AND json_extract(detail,'$.event')='created' \
     AND json_extract(detail,'$.data.standing') IS 1 ORDER BY seq LIMIT 1";
-const PRIOR_KEY: &str = "SELECT id,detail FROM operational INDEXED BY idx_operational_actor \
+pub(super) const PRIOR_KEY: &str = "SELECT id,detail FROM operational INDEXED BY idx_operational_actor \
     WHERE actor=?1 AND act='operation-keyed' AND json_extract(detail,'$.op')=?2 ORDER BY seq";
 
-pub const STATEMENTS: [&str; 9] = [
+pub const STATEMENTS: [&str; 14] = [
     OWNER, DEFINITION, NODE_KIND, TOPIC_HOME, LAST_EVENT, LAST_TOPIC_EVENT, LAST_MAGNET_EVENT,
-    STANDING, PRIOR_KEY,
+    STANDING, PRIOR_KEY, super::perspective_grounded::INTENT_EVENT,
+    super::perspective_grounded::INTENT_BINDING, super::perspective_grounded::ADMISSION,
+    super::perspective_grounded::REQUEST_ACT, super::perspective_grounded::REQUEST_TURN,
 ];
 
 pub enum Ended {
@@ -67,6 +69,7 @@ enum Asked {
     Challenge,
     Retire,
     Resume,
+    Bind,
 }
 
 fn now() -> f64 {
@@ -117,7 +120,7 @@ fn append_link(
     Ok(id)
 }
 
-fn artifact_path(root: &Path, digest: &str) -> std::path::PathBuf {
+pub(super) fn artifact_path(root: &Path, digest: &str) -> std::path::PathBuf {
     root.join("artifacts").join("sha256").join(&digest[..2]).join(digest)
 }
 
@@ -165,7 +168,7 @@ fn hold(
         "media_type": "application/json"}))
 }
 
-fn event(
+pub(super) fn event(
     tx: &mut Txn<'_>, root: &Path, at: f64, actor: &str, conversation: &str,
     mid: &str, brain: &str, topic: Option<&str>, verb: &str, data: Json, snapshot: Option<Json>,
 ) -> Result<Json, WriteError> {
@@ -276,7 +279,7 @@ fn selected(tx: &mut Txn<'_>, conversation: &str, mid: &str) -> Result<Option<Js
     Ok(found)
 }
 
-fn topic(tx: &mut Txn<'_>, conversation: &str, mid: &str, topic: &str) -> Result<(), WriteError> {
+pub(super) fn topic(tx: &mut Txn<'_>, conversation: &str, mid: &str, topic: &str) -> Result<(), WriteError> {
     if one_text(tx, TOPIC_HOME, &[Param::Text(topic)])?.as_deref() != Some(conversation)
         || last_event(tx, conversation, mid, Some(topic), "created")?.is_none()
     {
@@ -352,6 +355,8 @@ fn operation(
             let topic_id = topic_id.ok_or_else(|| WriteError::Refused { detail: "a Perspective is required".into() })?;
             topic(tx, conversation, mid, topic_id)?;
             match other {
+                Asked::Bind => super::perspective_grounded::bind(
+                    tx, root, at, actor, conversation, mid, topic_id, body),
                 Asked::Question => {
                     let words = body.get("text").and_then(Json::as_str).unwrap();
                     let value = serde_json::json!({"format": "mentis.magnet-perspective", "version": 1,
@@ -398,6 +403,7 @@ fn parse_path(path: &str) -> Option<(String, Option<String>, Asked)> {
         [mid, "perspectives", topic, "challenge"] => Some(((*mid).into(), Some((*topic).into()), Asked::Challenge)),
         [mid, "perspectives", topic, "retire"] => Some(((*mid).into(), Some((*topic).into()), Asked::Retire)),
         [mid, "perspectives", topic, "resume"] => Some(((*mid).into(), Some((*topic).into()), Asked::Resume)),
+        [mid, "perspectives", topic, "bind"] => Some(((*mid).into(), Some((*topic).into()), Asked::Bind)),
         [mid, "perspectives", topic, "branch"] => Some(((*mid).into(), None, Asked::Create { parent: Some((*topic).into()) })),
         _ => None,
     }
@@ -422,6 +428,7 @@ fn validate(asked: &Asked, body: &Json) -> Result<(), Invalid> {
         Asked::Rename => &["brain", "op", "name"],
         Asked::Challenge => &["brain", "op", "text", "reason"],
         Asked::Retire | Asked::Resume => &["brain", "op", "reason"],
+        Asked::Bind => &["brain", "op", "intent", "request"],
     };
     if object.keys().any(|key| !allowed.contains(&key.as_str())) {
         return Err(invalid("invalid-fields", "this Perspective operation carries unsupported fields"));
@@ -492,6 +499,7 @@ pub async fn post(
             Asked::Create { parent: None } => "create", Asked::Create { parent: Some(_) } => "branch",
             Asked::Selected => "selected", Asked::Question => "question", Asked::Rename => "rename",
             Asked::Challenge => "challenge", Asked::Retire => "retire", Asked::Resume => "resume",
+            Asked::Bind => "bind",
         }, "body": body});
     let request_py = match json_py(&request) { Ok(value) => value, Err(error) => return response(422, serde_json::json!({"refused": true, "error": error}), client_closes) };
     let wanted = mentis_record::write::opkeys::digest(&request_py);
@@ -535,6 +543,10 @@ pub async fn post(
     match result {
         Ok(value) => response(200, value, client_closes),
         Err(WriteError::WriterLockBusy | WriteError::QueueFull) => response(503, serde_json::json!({"error": "the record is busy"}), client_closes),
-        Err(error) => response(422, serde_json::json!({"refused": true, "error": error.to_string()}), client_closes),
+        Err(error) => {
+            let detail = error.to_string();
+            response(422, serde_json::from_str(&detail)
+                .unwrap_or_else(|_| serde_json::json!({"refused": true, "error": detail})), client_closes)
+        },
     }
 }

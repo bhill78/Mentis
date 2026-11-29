@@ -44,6 +44,18 @@ fn oracle(root: &Path, mid: &str, topic: &str) -> Json {
     serde_json::from_slice(&read.stdout).unwrap()
 }
 
+fn intent_oracle(root: &Path, mid: &str, topic: &str, intent: &str) -> Json {
+    let exe = std::env::var_os("MENTIS_PARITY_PYTHON").expect("MENTIS_PARITY_PYTHON");
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = std::process::Command::new(exe)
+        .arg(repo.join("crates/mentis-server/tests/support/perspective_read_oracle.py"))
+        .arg(root).arg(mid).arg(topic).arg(intent).current_dir(&repo)
+        .env("PYTHONPATH", &repo).env("PYTHONDONTWRITEBYTECODE", "1")
+        .output().unwrap();
+    assert!(read.status.success(), "{}", String::from_utf8_lossy(&read.stderr));
+    serde_json::from_slice(&read.stdout).unwrap()
+}
+
 async fn front(root: &Path) -> SocketAddr {
     std::fs::create_dir_all(root.join("dist")).unwrap();
     let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -222,4 +234,41 @@ async fn perspective_lifecycle_writes_and_replays_stay_in_rust() {
     let (status, history) = get(address, &format!("{path}/{topic}/history")).await;
     assert_eq!(status, 200, "{history}");
     assert_eq!(history, expected["history"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn perspective_intent_binding_stays_in_rust_and_python_reads_it() {
+    let root = root().with_file_name(format!("perspective-bind-{}", std::process::id()));
+    let fixture = seed(&root);
+    let credential = root.parent().unwrap().join(format!("{}.owner-auth.json",
+        root.file_name().unwrap().to_string_lossy()));
+    std::fs::write(credential,
+        r#"{"format":1,"install":"native","mode":"trusted-local","sessions":[]}"#).unwrap();
+    let address = front(&root).await;
+    let mid = fixture["magnet"].as_str().unwrap();
+    let topic = fixture["ordinary"].as_str().unwrap();
+    let intent = fixture["bind_intent"].as_str().unwrap();
+    let request = fixture["bind_request"].as_str().unwrap();
+    let path = format!("/fluid/api/magnets/{mid}/perspectives/{topic}/bind");
+    let body = serde_json::json!({"brain": fixture["brain"], "op": "bind-native-1",
+        "intent": intent, "request": request});
+
+    let (status, bound) = post(address, &path, &body).await;
+    assert_eq!(status, 200, "{bound}");
+    assert_eq!(bound["intent"], intent);
+    assert_eq!(bound["request"], request);
+    assert_eq!(bound["event"]["event"], "bound");
+    let (status, replayed) = post(address, &path, &body).await;
+    assert_eq!(status, 200, "{replayed}");
+    assert_eq!(replayed["replayed"], true);
+    assert_eq!(replayed["event"], bound["event"]);
+
+    let (status, read) = get(address,
+        &format!("/fluid/api/magnets/{mid}/perspectives/{topic}/intents/{intent}")).await;
+    assert_eq!(status, 200, "{read}");
+    assert_eq!(read["binding"]["intent"], intent);
+    assert_eq!(read["binding"]["request"], request);
+    assert_eq!(read["binding"]["post"], bound["post"]);
+    let python = intent_oracle(&root, mid, topic, intent);
+    assert_eq!(python["intent"], read);
 }

@@ -5,6 +5,7 @@ import pathlib
 import sys
 
 from mentis.conversation.owner import _owner
+from mentis.fluid import commands
 from mentis.fluid.inspect import brain_key
 from mentis.magnet import perspectives as P
 from mentis.magnet import perspectives_evidence as E
@@ -62,6 +63,31 @@ answer = P.hold(state, mid, {"format": P.FORMAT, "version": 1, "kind": "answer",
 P.event(state, mid, ordinary["perspective"], "answered",
     {"intent": intent, "answer": answer, "text": "It changed."}, by,
     written_by="unattributed-local-request")
+# A second immutable intent and the actual ordinary request that carries it are left unbound for
+# the Rust write-door acceptance.  The request itself is produced by the mature Composer writer,
+# so its operation-key, work reach, attachments and attribution are the real record shapes.
+bind_prepared = P.event(state, mid, ordinary["perspective"], "prepared", {
+    "question": ordinary["question"], "manifest": manifest, "records": records,
+    "artifacts": [ordinary["question"], manifest, records],
+    "closure": {"count": 3, "bytes": (ordinary["question"]["size"] +
+        manifest["size"] + records["size"])}, "text": "What changed?"}, by,
+    written_by="unattributed-local-request")
+bind_intent = bind_prepared["post"]
+agent = state.cv.create_participant("@PerspectiveBind")
+parts = [{"type": "text", "text": "What changed?"}] + [
+    {"type": "file", "ref": item["ref"], "media_type": item["media_type"],
+     "alt": "Perspective evidence"}
+    for item in (ordinary["question"], manifest, records)]
+status, sent, _ = commands.write_post(state, {
+    "conversation": definition["conversation"], "author": by, "text": "What changed?",
+    "parts": parts, "op": "perspective-request:" + bind_intent,
+    "action": "ask-participant", "addressed_to": [agent],
+    "topics": [ordinary["perspective"]],
+    "dispatch": [{"participant": agent, "runtime": "codex", "reach": "work",
+                  "work": "What changed?"}]},
+    written_by=lambda: "unattributed-local-request", _request=True)
+assert status == 200, sent
+bind_request = sent["expectations"][0]
 basis = E.summary_basis(state, mid)
 P.event(state, mid, standing["perspective"], "answered",
         {"basis": {"summary_context": basis}}, by,
@@ -79,4 +105,5 @@ expected = {
 }
 print(json.dumps({"brain": brain, "magnet": mid,
                   "standing": standing_id, "ordinary": ordinary_id, "intent": intent,
+                  "bind_intent": bind_intent, "bind_request": bind_request,
                   "expected": expected}, sort_keys=True))
