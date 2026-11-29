@@ -6,7 +6,8 @@ use std::collections::HashMap;
 use mentis_record::{Flow, Id, Param, ReadScope};
 
 use crate::conversation_secondary::{TurnFields, TurnFieldsArgs};
-use crate::overlay::Overlay;
+use crate::expectation_states::{ExpectationState, ExpectationStates, ExpectationStatesArgs};
+use crate::overlay::{Overlay, execution_refs};
 use crate::pyjson::{Py, dict, float_repr, loads};
 use crate::stored::python_says;
 use crate::views::ViewRow;
@@ -26,6 +27,270 @@ const LINKED_TURNS: &str = "SELECT id,body,attributed_to,written_by,recorded_at 
 const CONVERSATION_TURNS: &str = "SELECT DISTINCT e.id FROM entry l JOIN entry e ON e.id=l.link_from \
     WHERE l.link_relation='in-conversation' AND l.link_to=?1 AND e.family='entry' \
       AND e.def_name='contribution' AND e.link_relation IS NULL ORDER BY e.recorded_at,e.seq";
+const CONVERSATION_EXPECTATIONS: &str = "SELECT id FROM operational \
+    WHERE conversation=?1 AND act='expectation-recorded' ORDER BY seq";
+
+#[derive(Clone, Debug)]
+pub struct ConversationOwedArgs {
+    pub conversation: String,
+    pub overlay: Overlay,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ConversationOwed;
+
+impl ReadOp for ConversationOwed {
+    type Args = ConversationOwedArgs;
+    type Row = ViewRow;
+    const NAME: &'static str = "conversation-owed";
+    // Conversation and expectation selection; the eight-statement batched state; reply ancestry;
+    // aliases. Every statement is set-based and scoped to this Conversation's named rows.
+    const BUDGET: Budget = Budget { statements: 16 };
+
+    fn read(
+        &self,
+        scope: &mut dyn ReadScope,
+        request: &ReadRequest<Self::Args>,
+    ) -> Result<ReadAnswer<Self::Row>, OpError> {
+        let conversation = request.args.conversation.as_str();
+        require_conversation(scope, conversation)?;
+
+        let mut ids = Vec::new();
+        scope.query(
+            CONVERSATION_EXPECTATIONS,
+            &[Param::Text(conversation)],
+            &mut |row| {
+                ids.push(reads::text(row, 0)?.unwrap_or_default());
+                Ok(Flow::Continue)
+            },
+        )?;
+        let states = ExpectationStates
+            .read(
+                scope,
+                &ReadRequest {
+                    args: ExpectationStatesArgs { ids },
+                    cursor: None,
+                    limit: None,
+                    deadline: request.deadline,
+                },
+            )?
+            .rows;
+        let open: Vec<&ExpectationState> = states
+            .iter()
+            .filter(|state| !state.response_present)
+            .collect();
+
+        let mut turns = Vec::new();
+        scope.query(
+            CONVERSATION_TURNS,
+            &[Param::Text(conversation)],
+            &mut |row| {
+                turns.push(reads::text(row, 0)?.unwrap_or_default());
+                Ok(Flow::Continue)
+            },
+        )?;
+        let mut chain_ids = turns.clone();
+        chain_ids.extend(open.iter().filter_map(|state| state.turn.clone()));
+        chain_ids.sort();
+        chain_ids.dedup();
+        let named: Vec<&str> = chain_ids.iter().map(String::as_str).collect();
+        let mut chain = HashMap::new();
+        for link in reads::links_from(scope, reads::REPLIES_TO, &named)? {
+            chain.entry(link.from).or_insert(link.to);
+        }
+        let order: HashMap<&str, usize> = turns
+            .iter()
+            .enumerate()
+            .map(|(at, id)| (id.as_str(), at))
+            .collect();
+        let here: std::collections::HashSet<&str> = order.keys().copied().collect();
+
+        let mut people = Vec::new();
+        for state in &open {
+            people.extend(state.requested_by.clone());
+            people.extend(state.expected_of.clone());
+        }
+        people.sort();
+        people.dedup();
+        let names = crate::views::aliases(scope, &people)?;
+
+        let mut owed = Vec::with_capacity(open.len());
+        for state in open {
+            let turn = state.turn.as_deref().unwrap_or_default();
+            let root = thread_root(turn, &chain, &order, &here);
+            let path = ancestry(turn, &chain, &here);
+            let live = execution_refs(&request.args.overlay, state, scope)?;
+            let mut row = expectation_state_py(state, live)?;
+            row.set("root", Py::str(root));
+            row.set("path", Py::List(path.into_iter().map(Py::str).collect()));
+            row.set(
+                "requested_by_alias",
+                Py::opt_str(
+                    state
+                        .requested_by
+                        .as_deref()
+                        .map(|id| names.get(id).map_or(id, String::as_str)),
+                ),
+            );
+            row.set(
+                "expected_of_alias",
+                Py::opt_str(
+                    state
+                        .expected_of
+                        .as_deref()
+                        .map(|id| names.get(id).map_or(id, String::as_str)),
+                ),
+            );
+            owed.push(row);
+        }
+        Ok(ReadAnswer {
+            rows: vec![ViewRow(dict([
+                ("conversation", Py::str(conversation)),
+                ("owed", Py::List(owed)),
+            ]))],
+            as_of: scope.position(),
+            more: None,
+            not_searched: vec![],
+        })
+    }
+}
+
+fn serde_py<T: serde::Serialize>(value: &T) -> Result<Py, OpError> {
+    loads(&serde_json::to_string(value).map_err(|_| python_says("a value this cannot encode"))?)
+        .ok_or_else(|| python_says("a value this cannot encode"))
+}
+
+fn stored_py(value: &crate::stored::Stored) -> Result<Py, OpError> {
+    loads(value.text()).ok_or_else(|| python_says("an expectation value this cannot read"))
+}
+
+/// `expectation_state`, omitting only `latest_activity`, in Python's insertion order.
+fn expectation_state_py(state: &ExpectationState, live: Vec<String>) -> Result<Py, OpError> {
+    let mut row = dict([
+        ("expectation", Py::str(&state.expectation)),
+        ("turn", Py::opt_str(state.turn.as_deref())),
+        ("conversation", Py::opt_str(state.conversation.as_deref())),
+        ("expects", stored_py(&state.expects)?),
+        (
+            "requires",
+            Py::List(
+                state
+                    .requires
+                    .iter()
+                    .map(stored_py)
+                    .collect::<Result<_, _>>()?,
+            ),
+        ),
+        ("options", stored_py(&state.options)?),
+        (
+            "material",
+            Py::List(
+                state
+                    .material
+                    .iter()
+                    .map(stored_py)
+                    .collect::<Result<_, _>>()?,
+            ),
+        ),
+    ]);
+    if let Some(fields) = &state.presentation_fields
+        && let Py::Dict(items) = serde_py(fields)?
+    {
+        for (key, value) in items {
+            row.set(&key, value);
+        }
+    }
+    for (key, value) in [
+        ("because", Py::opt_str(state.because.as_deref())),
+        ("recorded_by", Py::opt_str(state.recorded_by.as_deref())),
+        ("requested_by", Py::opt_str(state.requested_by.as_deref())),
+        ("expected_of", Py::opt_str(state.expected_of.as_deref())),
+        ("assigned", serde_py(&state.assigned)?),
+        ("unassigned", Py::Bool(state.unassigned)),
+        ("response_present", Py::Bool(state.response_present)),
+        ("satisfied_by", serde_py(&state.satisfied_by)?),
+        ("withdrawn", serde_py(&state.withdrawn)?),
+        ("lapsed", serde_py(&state.lapsed)?),
+        (
+            "replies_from_expected",
+            serde_py(&state.replies_from_expected)?,
+        ),
+        ("live_execution", serde_py(&live)?),
+        ("failures", serde_py(&state.failures)?),
+        ("delegations", serde_py(&state.delegations)?),
+    ] {
+        row.set(key, value);
+    }
+    if let Some(input) = &state.input {
+        row.set("input", serde_py(input)?);
+    }
+    if let Some(form) = &state.form {
+        row.set("form", stored_py(form)?);
+        row.set(
+            "index",
+            stored_py(
+                state
+                    .index
+                    .as_ref()
+                    .ok_or_else(|| python_says("a form with no index"))?,
+            )?,
+        );
+        row.set(
+            "question",
+            stored_py(
+                state
+                    .question
+                    .as_ref()
+                    .ok_or_else(|| python_says("a form with no question"))?,
+            )?,
+        );
+        row.set("answer", serde_py(&state.answer)?);
+    }
+    Ok(row)
+}
+
+fn thread_root<'a>(
+    turn: &'a str,
+    chain: &'a HashMap<String, String>,
+    order: &HashMap<&str, usize>,
+    here: &std::collections::HashSet<&str>,
+) -> &'a str {
+    let mut seen = std::collections::HashSet::new();
+    let mut up = turn;
+    loop {
+        let Some(next) = chain.get(up).map(String::as_str) else {
+            return up;
+        };
+        if !here.contains(next) {
+            return up;
+        }
+        if seen.contains(next) || next == turn {
+            let mut ring: Vec<&str> = seen.into_iter().collect();
+            ring.extend([up, next]);
+            ring.sort_by_key(|id| (order.get(id).copied().unwrap_or(0), *id));
+            return ring[0];
+        }
+        seen.insert(up);
+        up = next;
+    }
+}
+
+fn ancestry<'a>(
+    turn: &'a str,
+    chain: &'a HashMap<String, String>,
+    here: &std::collections::HashSet<&str>,
+) -> Vec<&'a str> {
+    let mut out = vec![turn];
+    let mut seen = std::collections::HashSet::from([turn]);
+    let mut up = chain.get(turn).map(String::as_str);
+    while let Some(id) = up.filter(|id| here.contains(id) && !seen.contains(id)) {
+        out.push(id);
+        seen.insert(id);
+        up = chain.get(id).map(String::as_str);
+    }
+    out.reverse();
+    out
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ConversationInstructions;

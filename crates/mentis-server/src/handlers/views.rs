@@ -364,6 +364,25 @@ fn conversation_fields(context: &Context, ask: &Ask) -> Reply {
             Err(error) => failed(error),
         };
     }
+    if let Some(conversation) = rest.strip_suffix("/owed") {
+        if !plain_id(conversation) {
+            return Reply::NotOwned;
+        }
+        let live = context.snapshots.for_read();
+        return match read(
+            context,
+            &mentis_ops::conversation_live::ConversationOwed,
+            &mentis_ops::conversation_live::ConversationOwedArgs {
+                conversation: conversation.to_owned(),
+                overlay: live.overlay.clone(),
+            },
+            None,
+        ) {
+            Ok(mut result) => answer(result.rows.pop().unwrap().0),
+            Err(OpError::NotFound { .. }) => Reply::NotOwned,
+            Err(error) => failed(error),
+        };
+    }
     for (suffix, field) in [
         ("/awaiting", ResponseField::Awaiting),
         ("/failures", ResponseField::Failures),
