@@ -514,8 +514,52 @@ pub fn apply_plain_because<E>(
 where
     E: Fn(&str) -> bool,
 {
+    apply_because(
+        tx,
+        root,
+        now,
+        source,
+        collection,
+        connector,
+        observations,
+        examined,
+        withheld,
+        scope,
+        act_detail,
+        actor,
+        written_by,
+        because,
+        |_, _| None,
+    )
+}
+
+/// Append a sweep with the connector's stable comparison rule. SQLite uses
+/// this to preserve the oracle's kept/widened semantics for withheld columns;
+/// all other native connectors use [`apply_plain_because`].
+#[allow(clippy::too_many_arguments)]
+pub fn apply_because<E, C>(
+    tx: &mut Txn<'_>,
+    root: &Path,
+    now: f64,
+    source: &str,
+    collection: &str,
+    connector: &str,
+    observations: &[Map<String, Json>],
+    examined: E,
+    withheld: &BTreeSet<String>,
+    scope: &Json,
+    mut act_detail: Map<String, Json>,
+    actor: &str,
+    written_by: Option<&str>,
+    because: &str,
+    compare: C,
+) -> Result<Applied, WriteError>
+where
+    E: Fn(&str) -> bool,
+    C: Fn(&Map<String, Json>, &Map<String, Json>) -> Option<&'static str>,
+{
     let prior = latest_in_txn(tx, source)?;
-    let diff = compare_plain(&prior, observations, examined, withheld)
+    let diff = self::compare(&prior, observations, examined, withheld, compare)
         .map_err(|detail| WriteError::Refused { detail })?;
     for item in &diff.admit {
         if item.observation.get("state").and_then(Json::as_str) == Some("present") {

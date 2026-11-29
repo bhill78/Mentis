@@ -597,6 +597,25 @@ pub fn apply_connector_because(
     because: &str,
 ) -> Result<Applied, WriteError> {
     let withheld = survey.withheld.keys().cloned().collect::<BTreeSet<_>>();
+    if connector == "sqlite" {
+        return source_sweep::apply_because(
+            tx,
+            root,
+            now,
+            source,
+            collection,
+            connector,
+            &survey.observations,
+            |object| survey.examined(object),
+            &withheld,
+            scope,
+            act_detail,
+            actor,
+            written_by,
+            because,
+            |was, new| sqlite_change(root, was, new),
+        );
+    }
     source_sweep::apply_plain_because(
         tx,
         root,
@@ -613,6 +632,84 @@ pub fn apply_connector_because(
         written_by,
         because,
     )
+}
+
+fn string_set(value: Option<&Json>) -> Option<BTreeSet<String>> {
+    value?
+        .as_array()?
+        .iter()
+        .map(|value| value.as_str().map(str::to_owned))
+        .collect()
+}
+
+fn digest_map(value: Option<&Json>) -> Option<BTreeMap<String, String>> {
+    value?
+        .as_object()?
+        .iter()
+        .map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
+        .collect()
+}
+
+fn prior_field_digests(root: &Path, observation: &Map<String, Json>) -> Option<BTreeMap<String, String>> {
+    if let Some(digests) = digest_map(
+        observation
+            .get("native")
+            .and_then(|value| value.get("field_digests")),
+    ) {
+        return Some(digests);
+    }
+    let digest = observation.get("digest")?.as_str()?;
+    let data = std::fs::read(source_sweep::blob(root, digest)?).ok()?;
+    let value: Json = serde_json::from_slice(&data).ok()?;
+    let fields = value.get("fields")?.as_object()?;
+    Some(
+        fields
+            .iter()
+            .map(|(name, value)| {
+                let canonical = mentis_record::pyjson::loads(&value.to_string())?.dumps();
+                let digest = hex(Sha256::digest(canonical.as_bytes()).as_slice());
+                Some((name.clone(), digest[..16].to_owned()))
+            })
+            .collect::<Option<BTreeMap<_, _>>>()?,
+    )
+}
+
+fn sqlite_change(
+    root: &Path,
+    was: &Map<String, Json>,
+    new: &Map<String, Json>,
+) -> Option<&'static str> {
+    let was_native = was.get("native")?;
+    let new_native = new.get("native")?;
+    if was_native.get("kind").and_then(Json::as_str) != Some("row")
+        || new_native.get("kind").and_then(Json::as_str) != Some("row")
+        || was.get("relations") != new.get("relations")
+    {
+        return None;
+    }
+    let old_withheld = string_set(was_native.get("withheld_fields"))?;
+    let new_withheld = string_set(new_native.get("withheld_fields"))?;
+    if old_withheld == new_withheld {
+        return None;
+    }
+    let old_digests = prior_field_digests(root, was)?;
+    let new_digests = digest_map(new_native.get("field_digests"))?;
+    let columns = old_digests
+        .keys()
+        .chain(new_digests.keys())
+        .chain(old_withheld.iter())
+        .chain(new_withheld.iter())
+        .filter(|column| !old_withheld.contains(*column) && !new_withheld.contains(*column))
+        .collect::<BTreeSet<_>>();
+    if columns
+        .iter()
+        .any(|column| old_digests.get(**column) != new_digests.get(**column))
+    {
+        return None;
+    }
+    (new_withheld > old_withheld)
+        .then_some("kept")
+        .or(Some("widened"))
 }
 
 #[derive(Debug)]
@@ -919,6 +1016,37 @@ mod tests {
                 .contains("3 staged bytes")
         );
         assert!(plans.is_empty());
+    }
+
+    #[test]
+    fn sqlite_withheld_columns_keep_or_widen_without_false_content_change() {
+        let root = root("sqlite-compare");
+        let prior = serde_json::json!({
+            "relations": [],
+            "native": {"kind": "row", "withheld_fields": ["secret"],
+                       "field_digests": {"id": "one", "name": "same"}}
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let narrower = serde_json::json!({
+            "relations": [],
+            "native": {"kind": "row", "withheld_fields": ["secret", "note"],
+                       "field_digests": {"id": "one", "name": "same"}}
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let wider = serde_json::json!({
+            "relations": [],
+            "native": {"kind": "row", "withheld_fields": [],
+                       "field_digests": {"id": "one", "name": "same", "secret": "now"}}
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        assert_eq!(sqlite_change(&root, &prior, &narrower), Some("kept"));
+        assert_eq!(sqlite_change(&root, &prior, &wider), Some("widened"));
     }
 
     #[test]
