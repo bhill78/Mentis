@@ -86,5 +86,14 @@ cross-language exclusive maintenance lock, writes `.mentis.restoring` before mov
 moves replaced state into a named quarantine, places `corpus.db` last without foreign SQLite
 sidecars, records a chained `brain-restored` act, and keeps the quarantine. An interrupted Rust
 restore is continued or reversed with `backup resume --id ... [--reverse]`; neither direction
-deletes the state it moves aside. Retention/pruning and the service/update orchestration are not yet
-moved, so backup/restore is not an integration-ready capability yet.
+deletes the state it moves aside.
+
+`backup list` reads the corpus-specific backup tree beside Brain data under the shared maintenance
+lock. `backup prune` is a dry run unless `--confirm` is present. It retains the newest usable backup
+and recovery point, the newest five of each, every backup younger than 30 days, unfinished-restore
+references and pins, live-store-damaged recovery points, and the last usable backup/recovery point
+before each breaking migration. The owner releases a pre-migration hold explicitly with
+`backup release --id ID --confirm ID`. Even an otherwise valid confirmed prune refuses to remove
+the last complete backup unless `--allow-no-backups` is also present. Managed updater recovery
+points use this same corpus-specific tree, so they participate in retention rather than living in
+application bytes or an unlisted directory.
