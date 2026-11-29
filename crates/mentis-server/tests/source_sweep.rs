@@ -18,7 +18,14 @@ fn brain() -> PathBuf {
     let exe = std::env::var_os("MENTIS_PARITY_PYTHON").expect("MENTIS_PARITY_PYTHON");
     let made = std::process::Command::new(exe)
         .arg("-c")
-        .arg("import sys\nfrom mentis.api import create_corpus\ncreate_corpus(sys.argv[1]).close()")
+        .arg(
+            "import sys\n\
+             from mentis.api import create_corpus\n\
+             from mentis.conversation import Conversations\n\
+             c = create_corpus(sys.argv[1])\n\
+             Conversations(c)\n\
+             c.close()",
+        )
         .arg(&root)
         .current_dir(repo_root())
         .env("PYTHONPATH", repo_root())
