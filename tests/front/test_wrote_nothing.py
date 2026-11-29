@@ -66,8 +66,9 @@ FILE_DOORS = {
            "Perspective intent snapshot, both under the Brain and read-only, for indexed reads, "
            "summary freshness and immutable intent reconstruction"),
     "mentis-server/src/front/perspective.rs": (
-        1, "a validated `presentation/magnets/<id>.json` definition under the Brain, read-only, "
-           "before an owner-authorized Perspective lifecycle write"),
+        2, "a validated `presentation/magnets/<id>.json` definition and a lowercase SHA-256-named "
+           "held artifact under `artifacts/sha256/<2>/<digest>`, both under the Brain and read-only, "
+           "for owner-authorized Perspective writes and bounded immutable-input verification"),
     "mentis-server/src/source_acquisition.rs": (
         5, "digest-named files in the verified private Source preview staging directory, and "
            "admitted held Source artifacts at `artifacts/sha256/<2>/<digest>` for relational "

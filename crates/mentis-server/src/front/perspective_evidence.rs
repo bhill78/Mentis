@@ -184,12 +184,7 @@ fn bytes(root: &Path, descriptor: &Descriptor, remaining: usize) -> Result<Vec<u
                 "limit": MAX_BYTES}),
         ));
     }
-    let path = root
-        .join("artifacts")
-        .join("sha256")
-        .join(&descriptor.digest[..2])
-        .join(&descriptor.digest);
-    let raw = std::fs::read(path).map_err(|_| {
+    let raw = super::perspective::held_bytes(root, &descriptor.digest).ok_or_else(|| {
         refusal(
             "input-unreadable",
             "a required immutable input's bytes could not be verified",

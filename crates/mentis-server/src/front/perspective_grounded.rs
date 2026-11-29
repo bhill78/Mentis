@@ -533,8 +533,7 @@ pub fn prepare(
     for reference in &declared { closure.add(tx, reference, None, None)?; }
     let continuation = body.get("continuation").and_then(Json::as_bool).unwrap_or(false);
 
-    let definition_path = root.join("presentation").join("magnets").join(format!("{mid}.json"));
-    let raw_definition = std::fs::read(&definition_path).map_err(|_| refusal("definition-unreadable",
+    let raw_definition = perspective::definition_bytes(root, mid).ok_or_else(|| refusal("definition-unreadable",
         "the Magnet's exact current definition could not be frozen", Json::Null))?;
     if raw_definition.len() > MAX_BYTES.saturating_sub(closure.bytes())
         || std::str::from_utf8(&raw_definition).ok()

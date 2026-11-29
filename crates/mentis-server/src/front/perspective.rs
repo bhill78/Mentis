@@ -144,6 +144,22 @@ pub(super) fn artifact_path(root: &Path, digest: &str) -> std::path::PathBuf {
     root.join("artifacts").join("sha256").join(&digest[..2]).join(digest)
 }
 
+pub(super) fn held_bytes(root: &Path, digest: &str) -> Option<Vec<u8>> {
+    if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()) {
+        return None;
+    }
+    std::fs::read(artifact_path(root, digest)).ok()
+}
+
+pub(super) fn definition_bytes(root: &Path, mid: &str) -> Option<Vec<u8>> {
+    if !mid.starts_with("mag-") || mid.len() > 64
+        || !mid[4..].bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+    {
+        return None;
+    }
+    std::fs::read(root.join("presentation").join("magnets").join(format!("{mid}.json"))).ok()
+}
+
 pub(super) fn hold(
     tx: &mut Txn<'_>, root: &Path, at: f64, actor: &str, mid: &str,
     value: &Json, name: &str,
@@ -594,8 +610,8 @@ pub async fn post(
         buffer.drain(..length); *still_unread = false;
         return response(422, serde_json::json!({"refused": true, "code": "wrong-brain", "error": "this intent belongs to another Brain instance"}), client_closes);
     }
-    let definition_path = shared.mirror.brain().join("presentation").join("magnets").join(format!("{mid}.json"));
-    let definition: Json = match std::fs::read(&definition_path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()) {
+    let definition: Json = match definition_bytes(shared.mirror.brain(), &mid)
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok()) {
         Some(value) => value, None => { buffer.drain(..length); *still_unread = false; return response(422, serde_json::json!({"refused": true, "code": "missing-magnet", "error": "this Magnet has no definition"}), client_closes); }
     };
     let Some(conversation) = definition.get("conversation").and_then(Json::as_str).map(str::to_owned) else {
