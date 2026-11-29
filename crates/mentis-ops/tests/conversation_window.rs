@@ -1,7 +1,8 @@
 //! M5's Conversation window (`docs/rust/M5-conversation-window.md`): each light view is Python's
 //! `_turn_view` + `_placed` for that Turn, key by key; the window pages through every root and every
 //! reply exactly once; and a Conversation with ten times the history and the same newest content
-//! costs the same statements and the same bytes.
+//! costs the same statements and the same bytes. Ten times the folded roots among the same drawn
+//! ones cost only their stubs, and ten times the history elsewhere in the Brain costs nothing.
 
 #[path = "../../mentis-rules/tests/support/mod.rs"]
 mod support;
@@ -13,6 +14,7 @@ use std::time::{Duration, Instant};
 use mentis_ops::conversation_window::{ConversationWindow, ConversationWindowArgs, Mode};
 use mentis_ops::pyjson::Py;
 use mentis_ops::views::{ConversationFields, ConversationFieldsArgs};
+use mentis_ops::window::classify;
 use mentis_ops::{ReadOp, ReadRequest};
 use mentis_record::{Brain, BrainOpener, ReadClass, RecordReader};
 use serde_json::Value;
@@ -43,17 +45,24 @@ const LIGHT: [&str; 18] = [
     "thread_repliers",
 ];
 
+/// The most a stub of a folded root adds to an answer: `{id, number, at, author, author_alias,
+/// agent_work: {kind, why, to, to_name}, thread_replies}` and its separator, with room for a long
+/// `why` and alias.
+const STUB_BYTES: usize = 400;
+
+fn side_script() -> PathBuf {
+    support::repo_root().join("crates/mentis-ops/tests/support/conversation_window_side.py")
+}
+
 fn world() -> (PathBuf, Value) {
     let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("conversation-window-{}", std::process::id()));
     if root.exists() {
         std::fs::remove_dir_all(&root).unwrap();
     }
-    let script =
-        support::repo_root().join("crates/mentis-ops/tests/support/conversation_window_side.py");
     let started = Instant::now();
     let done = support::python()
-        .arg(script)
+        .arg(side_script())
         .arg(&root)
         .arg(H.to_string())
         .arg(N.to_string())
@@ -119,6 +128,41 @@ fn ask(
         statements,
         elapsed,
     }
+}
+
+/// Bytes of the answer's folded stubs, each as it is written into the answer.
+fn stub_bytes(row: &Py) -> Vec<usize> {
+    let Py::Dict(items) = row else {
+        panic!("not an answer")
+    };
+    match items.iter().find(|(k, _)| k == "folded") {
+        Some((_, Py::List(stubs))) => stubs.iter().map(|stub| stub.dumps().len()).collect(),
+        _ => panic!("no folded list"),
+    }
+}
+
+/// `turns` and `pending`, normalised as `normalised` does, with numbers left out: folded roots
+/// between them move every number, and nothing else.
+fn unnumbered(answer: &Value) -> Value {
+    fn strip(v: &mut Value) {
+        match v {
+            Value::Array(items) => items.iter_mut().for_each(strip),
+            Value::Object(members) => {
+                for (k, v) in members.iter_mut() {
+                    if matches!(k.as_str(), "number" | "answering_number") {
+                        *v = Value::Null;
+                    } else {
+                        strip(v);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let both = Value::Array(vec![answer["turns"].clone(), answer["pending"].clone()]);
+    let mut out = normalised(&both, 0, &mut HashMap::new(), "");
+    strip(&mut out);
+    out
 }
 
 fn s(v: &Value) -> &str {
@@ -446,4 +490,126 @@ fn the_window_is_pythons_view_of_each_turn_and_its_cost_follows_the_window() {
         big_b.row.dumps().len() as i64,
     );
     assert!((lb - la).abs() * 50 <= la, "bytes: {la} and {lb}");
+
+    // Fold density: C is A with ten times A's folded roots interleaved among its newest drawn
+    // roots, as the newest window of a big Conversation is on TEST. The window draws the same roots
+    // with the same views and the same reply pages; the folded roots are stubs and nothing else; the
+    // bytes grow by the stubs alone; and the statements by at most the fold scan's further chunks
+    // (`SCAN_CHUNKS` = 7 a side, so at most 6 more `classify` calls than A's), whatever the folded
+    // count up to the 400-root scan bound.
+    let c = s(&py["c"]).to_owned();
+    let extra = py["extra"].as_u64().unwrap() as usize;
+    let dense = ask(&brain, &c, Mode::Recent, N, 5);
+    let shown_c = check(&brain, &py, &c, &dense, "fold-dense");
+    let window = &dense.json["window"];
+    assert_eq!(
+        window["first"], py["batch"][&c]["first"],
+        "fold-dense first"
+    );
+    assert_eq!(window["last"], py["batch"][&c]["last"], "fold-dense last");
+    let folded_a = recent.json["folded"].as_array().unwrap().len();
+    assert_eq!(shown_c.folded.len(), folded_a + extra, "C's folded stubs");
+    assert_eq!(shown_c.folded.len(), 10 * folded_a, "ten times A's");
+    assert_eq!(
+        unnumbered(&dense.json),
+        unnumbered(&recent.json),
+        "C draws A's roots, with A's views and reply pages"
+    );
+    // Every folded root of C's span is a stub, and none is a view.
+    let (first, last) = (
+        window["first"].as_i64().unwrap(),
+        window["last"].as_i64().unwrap(),
+    );
+    let folded_roots: BTreeSet<&str> = py["roots"][&c]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(s)
+        .filter(|id| {
+            let view = &py["views"][*id];
+            let number = view["number"].as_i64().unwrap_or(0);
+            view["agent_work"].is_object() && (first..=last).contains(&number)
+        })
+        .collect();
+    assert_eq!(
+        shown_c
+            .folded
+            .iter()
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>(),
+        folded_roots,
+        "C's folded roots, as stubs"
+    );
+    assert!(
+        shown_c
+            .viewed
+            .iter()
+            .all(|id| !folded_roots.contains(id.as_str())),
+        "no folded root is viewed"
+    );
+    let (lc, stubs) = (dense.row.dumps().len() as i64, stub_bytes(&dense.row));
+    let widest = stubs.iter().max().copied().unwrap_or(0);
+    assert!(widest + 2 <= STUB_BYTES, "a stub of {widest} bytes");
+    assert!(
+        lc - la <= (extra * STUB_BYTES) as i64,
+        "bytes: A {la}, C {lc}, {extra} more folded"
+    );
+    assert!(
+        dense.statements <= recent.statements + 6 * classify::STATEMENTS,
+        "statements: A {}, C {}",
+        recent.statements,
+        dense.statements
+    );
+    eprintln!(
+        "fold-dense window, {N} roots: A ({folded_a} folded) {} statements, {la} bytes, {:?}; \
+         C ({} folded, {} Turns) {} statements, {lc} bytes ({} a stub, widest {widest}), {:?}",
+        recent.statements,
+        recent.elapsed,
+        shown_c.folded.len(),
+        window["turns_total"],
+        dense.statements,
+        (lc - la) / extra as i64,
+        dense.elapsed,
+    );
+
+    // Brain growth elsewhere: ten times A's history in ten other Conversations (Turns, replies,
+    // acts, folded agent work). A's window is the same answer, byte for byte, at the same cost.
+    drop(brain);
+    let started = Instant::now();
+    let done = support::python()
+        .arg(side_script())
+        .arg("grow")
+        .arg(&root)
+        .arg(H.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    let grown: Value = serde_json::from_slice(&done.stdout).unwrap();
+    eprintln!(
+        "Python grew the Brain by {grown} in {:?}",
+        started.elapsed()
+    );
+    assert!(grown["turns"].as_i64().unwrap() >= 10 * ta);
+    let brain = Brain::open(&root).unwrap();
+    let again = ask(&brain, &a, Mode::Recent, N, 5);
+    check(&brain, &py, &a, &again, "grown");
+    eprintln!(
+        "recent window of A in the grown Brain: {} statements, {} bytes, {:?} \
+         (before: {} statements, {la} bytes, {:?})",
+        again.statements,
+        again.row.dumps().len(),
+        again.elapsed,
+        recent.statements,
+        recent.elapsed,
+    );
+    assert_eq!(again.statements, recent.statements, "grown: statements");
+    assert_eq!(
+        again.row.dumps(),
+        recent.row.dumps(),
+        "grown: the same answer"
+    );
 }

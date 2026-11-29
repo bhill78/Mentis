@@ -1,9 +1,15 @@
-"""Build the web fixture, add two Conversations M5's window is tested on, and say Python's answers.
+"""Build the web fixture, add the Conversations M5's window is tested on, and say Python's answers.
 
 A has `H` older Turns and B has `10 * H`, then both get the same newest content: roots, nested
 replies, folded agent work (follow-ups of a run and a Magnet's bookkeeping), an edited and a deleted
 Turn, a filed reply, replies to and from another Conversation, an attachment Python annotates, and a
 thread bigger than a reply page.
+C has A's history and A's newest content with ten times A's folded roots interleaved among its
+newest drawn roots (`EXTRA` more, half a run's follow-ups and half a Magnet's bookkeeping), as the
+newest window of a big Conversation is on TEST.
+
+`grow <root> <H>` instead opens that Brain again and adds ten times A's history in ten other
+Conversations (Turns, replies, acts and folded agent work), touching nothing of A, B or C.
 
 Printed: each Turn's light view (`_turn_view` + `_placed`, as the conversation read and the thread
 read build them), the fields form, `batch=<N>`'s first and last, the roots, and the big threads.
@@ -16,6 +22,43 @@ from mentis.conversation import versions
 from mentis.web import _placed, _reply_chain, _routes, _subtree, _threads_of, _turn_view
 from mentis.web.fixture import build
 
+import mentis.api as api
+
+
+def text(words):
+    return [{"type": "text", "text": words}]
+
+
+# A's newest window folds six roots; C's folds ten times as many.
+EXTRA = 54
+
+if sys.argv[1] == "grow":
+    root, H = sys.argv[2], int(sys.argv[3])
+    corpus = api.open_corpus(root, access="write")
+    cv = api.brain(corpus).conversations
+    owner, nadia, vera = (cv.resolve_participant(a) for a in ("@brian", "@Nadia", "@Vera"))
+    turns = acts = 0
+    for k in range(10):
+        c = cv.open_conversation(f"Load {k}", about="unrelated history")
+        for p in (owner, nadia, vera):
+            cv.join(p, c)
+        prev = None
+        for i in range(H + 70):
+            if i % 7 == 3:
+                t = cv.say(c, nadia, text(f"load {k} follow-up {i}"), written_by="exe-load")
+            elif i % 4 == 1 and prev is not None:
+                t = cv.say(c, vera, text(f"load {k} reply {i}"), replies_to=prev)
+            else:
+                t = cv.say(c, owner if i % 3 else nadia, text(f"load {k} turn {i}"))
+            turns += 1
+            if i % 5 == 0:
+                cv.record_act(actor=owner, act="magnet-extracted", conversation=c, turn=t)
+                acts += 1
+            prev = t
+    corpus.close()
+    print(json.dumps({"turns": turns, "acts": acts}))
+    sys.exit(0)
+
 root, H, N = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
 w = build(root)
 cv, corpus, who = w["cv"], w["corpus"], w["who"]
@@ -25,10 +68,6 @@ st = SimpleNamespace(corpus=corpus, cv=cv, brain=w["brain"])
 LIGHT = ["id", "number", "parts", "author", "author_alias", "written_by", "at", "topics",
          "answering", "replies", "agent_work", "revision", "deleted", "root",
          "answering_number", "parent_in_scope", "thread_replies", "thread_repliers"]
-
-
-def text(words):
-    return [{"type": "text", "text": words}]
 
 
 elsewhere = cv.open_conversation("Elsewhere")
@@ -46,8 +85,8 @@ def conversation(name, older):
     return c
 
 
-def newest(c):
-    """The same content, newest in both Conversations."""
+def newest(c, extra=0):
+    """The same content, newest in every Conversation; `extra` more folded roots among the newest."""
     topic = cv.open_topic(c, "Plans", attributed_to=owner)
     r1 = cv.say(c, owner, text("root one"), addressed_to=[nadia])
     a = cv.say(c, nadia, text("reply to one"), replies_to=r1)
@@ -76,6 +115,12 @@ def newest(c):
     m = cv.say(c, owner, text("one page extracted"))
     cv.record_act(actor=owner, act="magnet-extracted", conversation=c, turn=m)
     for i in range(8):
+        for j in range(extra // 8 + (i < extra % 8)):
+            if j % 2:
+                x = cv.say(c, owner, text(f"page {i}.{j} extracted"))
+                cv.record_act(actor=owner, act="magnet-extracted", conversation=c, turn=x)
+            else:
+                cv.say(c, nadia, text(f"agent follow-up {i}.{j}"), written_by="exe-fold")
         cv.say(c, owner if i % 2 else vera, text(f"newest root {i}"))
     return {"big": big, "deep": deep, "held": held, "edited": edited, "gone": gone,
             "r1": r1, "mechanics": m}
@@ -104,9 +149,11 @@ a = conversation("Window", H)
 a_ids = newest(a)
 b = conversation("Window", 10 * H)
 b_ids = newest(b)
-out = {"a": a, "b": b, "ids": {a: a_ids, b: b_ids}, "views": {}, "roots": {}, "under": {},
+c = conversation("Window", H)
+c_ids = newest(c, EXTRA)
+out = {"a": a, "b": b, "c": c, "extra": EXTRA, "ids": {a: a_ids, b: b_ids, c: c_ids}, "views": {}, "roots": {}, "under": {},
        "fields": {}, "batch": {}}
-for cid, since in ((a, 0), (b, 10 * H)):
+for cid, since in ((a, 0), (b, 10 * H), (c, H)):
     views, roots, under = light(cid, since)
     out["views"].update(views)
     out["roots"][cid] = roots
