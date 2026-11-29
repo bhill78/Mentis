@@ -44,6 +44,30 @@ fn oracle(root: &Path, mid: &str, topic: &str) -> Json {
     serde_json::from_slice(&read.stdout).unwrap()
 }
 
+fn intent_oracle(root: &Path, mid: &str, topic: &str, intent: &str) -> Json {
+    let exe = std::env::var_os("MENTIS_PARITY_PYTHON").expect("MENTIS_PARITY_PYTHON");
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = std::process::Command::new(exe)
+        .arg(repo.join("crates/mentis-server/tests/support/perspective_read_oracle.py"))
+        .arg(root).arg(mid).arg(topic).arg(intent).current_dir(&repo)
+        .env("PYTHONPATH", &repo).env("PYTHONDONTWRITEBYTECODE", "1")
+        .output().unwrap();
+    assert!(read.status.success(), "{}", String::from_utf8_lossy(&read.stderr));
+    serde_json::from_slice(&read.stdout).unwrap()
+}
+
+fn direct_oracle(root: &Path, mid: &str, topic: &str, body: &Json) -> Json {
+    let exe = std::env::var_os("MENTIS_PARITY_PYTHON").expect("MENTIS_PARITY_PYTHON");
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = std::process::Command::new(exe)
+        .arg(repo.join("crates/mentis-server/tests/support/perspective_direct_answer.py"))
+        .arg(root).arg(mid).arg(topic).arg(body.to_string()).current_dir(&repo)
+        .env("PYTHONPATH", &repo).env("PYTHONDONTWRITEBYTECODE", "1")
+        .output().unwrap();
+    assert!(read.status.success(), "{}", String::from_utf8_lossy(&read.stderr));
+    serde_json::from_slice(&read.stdout).unwrap()
+}
+
 async fn front(root: &Path) -> SocketAddr {
     std::fs::create_dir_all(root.join("dist")).unwrap();
     let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -99,6 +123,7 @@ async fn perspective_listing_detail_history_and_summary_freshness_stay_in_rust()
     let mid = fixture["magnet"].as_str().unwrap();
     let ordinary = fixture["ordinary"].as_str().unwrap();
     let standing = fixture["standing"].as_str().unwrap();
+    let intent = fixture["intent"].as_str().unwrap();
 
     let (status, listing) = get(address, &format!("/fluid/api/magnets/{mid}/perspectives?limit=1")).await;
     assert_eq!(status, 200, "{listing}");
@@ -124,6 +149,13 @@ async fn perspective_listing_detail_history_and_summary_freshness_stay_in_rust()
     assert_eq!(history, fixture["expected"]["history"]);
     assert_eq!(history["events"].as_array().unwrap().len(), 2);
     assert!(history["next"].is_string(), "{history}");
+
+    let (status, prepared) = get(address,
+        &format!("/fluid/api/magnets/{mid}/perspectives/{ordinary}/intents/{intent}")).await;
+    assert_eq!(status, 200, "{prepared}");
+    assert_eq!(prepared, fixture["expected"]["intent"]);
+    assert_eq!(prepared["prepared"]["intent"], intent);
+    assert_eq!(prepared["answers"].as_array().unwrap().len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -215,4 +247,463 @@ async fn perspective_lifecycle_writes_and_replays_stay_in_rust() {
     let (status, history) = get(address, &format!("{path}/{topic}/history")).await;
     assert_eq!(status, 200, "{history}");
     assert_eq!(history, expected["history"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn perspective_intent_binding_stays_in_rust_and_python_reads_it() {
+    let root = root().with_file_name(format!("perspective-bind-{}", std::process::id()));
+    let fixture = seed(&root);
+    let credential = root.parent().unwrap().join(format!("{}.owner-auth.json",
+        root.file_name().unwrap().to_string_lossy()));
+    std::fs::write(credential,
+        r#"{"format":1,"install":"native","mode":"trusted-local","sessions":[]}"#).unwrap();
+    let address = front(&root).await;
+    let mid = fixture["magnet"].as_str().unwrap();
+    let topic = fixture["ordinary"].as_str().unwrap();
+    let intent = fixture["bind_intent"].as_str().unwrap();
+    let request = fixture["bind_request"].as_str().unwrap();
+    let path = format!("/fluid/api/magnets/{mid}/perspectives/{topic}/bind");
+    let body = serde_json::json!({"brain": fixture["brain"], "op": "bind-native-1",
+        "intent": intent, "request": request});
+
+    let (status, bound) = post(address, &path, &body).await;
+    assert_eq!(status, 200, "{bound}");
+    assert_eq!(bound["intent"], intent);
+    assert_eq!(bound["request"], request);
+    assert_eq!(bound["event"]["event"], "bound");
+    let (status, replayed) = post(address, &path, &body).await;
+    assert_eq!(status, 200, "{replayed}");
+    assert_eq!(replayed["replayed"], true);
+    assert_eq!(replayed["event"], bound["event"]);
+
+    let (status, read) = get(address,
+        &format!("/fluid/api/magnets/{mid}/perspectives/{topic}/intents/{intent}")).await;
+    assert_eq!(status, 200, "{read}");
+    assert_eq!(read["binding"]["intent"], intent);
+    assert_eq!(read["binding"]["request"], request);
+    assert_eq!(read["binding"]["post"], bound["post"]);
+    let python = intent_oracle(&root, mid, topic, intent);
+    assert_eq!(python["intent"], read);
+
+    let reconcile_path = format!("/fluid/api/magnets/{mid}/perspectives/{topic}/reconcile");
+    let reconcile_body = serde_json::json!({"brain": fixture["brain"],
+        "op": "reconcile-pending-native-1", "intent": intent, "purpose": "display"});
+    let (status, pending) = post(address, &reconcile_path, &reconcile_body).await;
+    assert_eq!(status, 200, "{pending}");
+    assert_eq!(pending["status"], "pending");
+    assert_eq!(pending["source"], "not-started");
+    assert!(pending["execution"].is_null());
+    assert!(pending["run"].is_null());
+    assert!(pending["receipt"]["ref"].as_str().unwrap().starts_with("adm-"));
+    let (status, replayed) = post(address, &reconcile_path, &reconcile_body).await;
+    assert_eq!(status, 200, "{replayed}");
+    assert_eq!(replayed["receipt"], pending["receipt"]);
+    assert_eq!(replayed["replayed"], true);
+    let python = intent_oracle(&root, mid, topic, intent);
+    let reconciled = python["history"]["events"].as_array().unwrap().iter()
+        .find(|event| event["event"] == "reconciled").unwrap();
+    assert_eq!(reconciled["snapshot"], pending["receipt"]);
+    assert_eq!(reconciled["data"]["status"], "pending");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ordinary_first_use_perspective_preparation_stays_in_rust() {
+    let root = root().with_file_name(format!("perspective-prepare-{}", std::process::id()));
+    let fixture = seed(&root);
+    let credential = root.parent().unwrap().join(format!("{}.owner-auth.json",
+        root.file_name().unwrap().to_string_lossy()));
+    std::fs::write(credential,
+        r#"{"format":1,"install":"native","mode":"trusted-local","sessions":[]}"#).unwrap();
+    let address = front(&root).await;
+    let mid = fixture["magnet"].as_str().unwrap();
+    let topic = fixture["ordinary"].as_str().unwrap();
+    let path = format!("/fluid/api/magnets/{mid}/perspectives/{topic}/prepare");
+    let body = serde_json::json!({
+        "brain": fixture["brain"], "op": "prepare-native-1",
+        "question": fixture["question"], "batches": [fixture["batch"].clone()],
+        "selections": []
+    });
+    let (status, prepared) = post(address, &path, &body).await;
+    assert_eq!(status, 200, "{prepared}");
+    assert_eq!(prepared["magnet"], mid);
+    assert_eq!(prepared["perspective"], topic);
+    assert_eq!(prepared["reach"], "work");
+    assert_eq!(prepared["closure"]["count"], prepared["artifacts"].as_array().unwrap().len());
+    assert_eq!(prepared["parts"].as_array().unwrap().len(), prepared["artifacts"].as_array().unwrap().len());
+    assert_eq!(prepared["request_op"], format!("perspective-request:{}", prepared["intent"].as_str().unwrap()));
+
+    let (status, replayed) = post(address, &path, &body).await;
+    assert_eq!(status, 200, "{replayed}");
+    assert_eq!(replayed["intent"], prepared["intent"]);
+    assert_eq!(replayed["replayed"], true);
+    let python = intent_oracle(&root, mid, topic, prepared["intent"].as_str().unwrap());
+    assert_eq!(python["intent"]["prepared"], prepared);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ordinary_continuation_preparation_freezes_declared_and_durable_history() {
+    let root = root().with_file_name(format!("perspective-prepare-continuation-{}",
+        std::process::id()));
+    let fixture = seed_mode(&root, Some("started"));
+    let address = front(&root).await;
+    let mid = fixture["magnet"].as_str().unwrap();
+    let topic = fixture["ordinary"].as_str().unwrap();
+    let path = format!("/fluid/api/magnets/{mid}/perspectives/{topic}/prepare");
+    let body = serde_json::json!({
+        "brain": fixture["brain"], "op": "prepare-continuation-native-1",
+        "question": fixture["question"], "batches": [fixture["batch"].clone()],
+        "selections": [], "declared_context": [fixture["declared"]["ref"].clone()],
+        "continuation": true
+    });
+    let (status, prepared) = post(address, &path, &body).await;
+    assert_eq!(status, 200, "{prepared}");
+    let references = prepared["artifacts"].as_array().unwrap().iter()
+        .filter_map(|artifact| artifact["ref"].as_str()).collect::<Vec<_>>();
+    assert!(references.contains(&fixture["declared"]["ref"].as_str().unwrap()));
+    assert!(references.contains(&fixture["expected"]["intent"]["answers"][0]["ref"]
+        .as_str().unwrap()));
+    assert!(prepared["closure"]["count"].as_u64().unwrap() > 5, "{prepared}");
+
+    let python = intent_oracle(&root, mid, topic, prepared["intent"].as_str().unwrap());
+    assert_eq!(python["intent"]["prepared"], prepared);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ordinary_preparation_requalifies_and_freezes_a_prior_answer() {
+    let root = root().with_file_name(format!("perspective-prepare-prior-{}",
+        std::process::id()));
+    let fixture = seed_mode(&root, Some("started"));
+    let address = front(&root).await;
+    let mid = fixture["magnet"].as_str().unwrap();
+    let topic = fixture["ordinary"].as_str().unwrap();
+    let intent = fixture["bind_intent"].as_str().unwrap();
+    let execution = fixture["started"]["execution"].as_str().unwrap();
+    let base = format!("/fluid/api/magnets/{mid}/perspectives/{topic}");
+
+    let (status, qualified) = post(address, &format!("{base}/reconcile"),
+        &serde_json::json!({"brain": fixture["brain"], "op": "prior-qualify-1",
+            "intent": intent, "execution": execution, "purpose": "display",
+            "declared_context": [fixture["declared"]["ref"].clone()]})).await;
+    assert_eq!(status, 200, "{qualified}");
+    assert_eq!(qualified["status"], "qualified", "{qualified}");
+    let (status, frozen) = post(address, &format!("{base}/finalize"),
+        &serde_json::json!({"brain": fixture["brain"], "op": "prior-finalize-1",
+            "intent": intent, "execution": execution, "answer": fixture["reply"]})).await;
+    assert_eq!(status, 200, "{frozen}");
+
+    let (status, prepared) = post(address, &format!("{base}/prepare"),
+        &serde_json::json!({"brain": fixture["brain"], "op": "prepare-prior-native-1",
+            "question": fixture["question"], "batches": [fixture["batch"].clone()],
+            "selections": [], "priors": [frozen["answer"]["ref"].clone()]})).await;
+    assert_eq!(status, 200, "{prepared}");
+    let references = prepared["artifacts"].as_array().unwrap().iter()
+        .filter_map(|artifact| artifact["ref"].as_str()).collect::<Vec<_>>();
+    assert!(references.contains(&frozen["answer"]["ref"].as_str().unwrap()));
+    let python = intent_oracle(&root, mid, topic, prepared["intent"].as_str().unwrap());
+    assert_eq!(python["intent"]["prepared"], prepared);
+    let reuse = python["history"]["events"].as_array().unwrap().iter()
+        .find(|event| event["event"] == "reconciled" && event["data"]["purpose"] == "reuse")
+        .expect("reuse reconciliation");
+    assert!(references.contains(&reuse["snapshot"]["ref"].as_str().unwrap()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn standing_summary_preparation_freezes_its_scoped_context_in_rust() {
+    let root = root().with_file_name(format!("perspective-summary-prepare-{}",
+        std::process::id()));
+    let fixture = seed(&root);
+    let address = front(&root).await;
+    let mid = fixture["magnet"].as_str().unwrap();
+    let topic = fixture["standing"].as_str().unwrap();
+    let path = format!("/fluid/api/magnets/{mid}/perspectives/{topic}/prepare");
+    let body = serde_json::json!({"brain": fixture["brain"], "op": "summary-prepare-native-1",
+        "question": fixture["standing_question"], "batches": [fixture["batch"].clone()],
+        "selections": []});
+    let (status, prepared) = post(address, &path, &body).await;
+    assert_eq!(status, 200, "{prepared}");
+    assert!(prepared["requestInstructions"].as_str().unwrap().contains("Magnet as a whole"));
+    assert!(prepared["summary_context"]["ref"].as_str().unwrap().starts_with("adm-"));
+    assert_eq!(prepared["summary_basis"]["conversation"],
+        fixture["expected"]["standing"]["freshness"]["current"]["conversation"]);
+    let references = prepared["artifacts"].as_array().unwrap().iter()
+        .filter_map(|artifact| artifact["ref"].as_str()).collect::<Vec<_>>();
+    assert!(references.contains(&prepared["summary_context"]["ref"].as_str().unwrap()));
+    let python = intent_oracle(&root, mid, topic, prepared["intent"].as_str().unwrap());
+    assert_eq!(python["intent"]["prepared"], prepared);
+    assert_eq!(python["summary_context"]["basis"], prepared["summary_basis"]);
+    assert_eq!(python["summary_context"]["dependencies"], serde_json::json!([]));
+    assert_eq!(python["summary_context"]["interpretations"][0]["text"], "It changed.");
+    assert_eq!(python["summary_context"]["interpretations"][0]["role"],
+        "prior interpretation; not independent original support");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn standing_summary_finalization_preserves_presentation_and_freshness_basis() {
+    let root = root().with_file_name(format!("perspective-summary-finalize-{}",
+        std::process::id()));
+    let fixture = seed_mode(&root, Some("summary"));
+    let address = front(&root).await;
+    let mid = fixture["magnet"].as_str().unwrap();
+    let topic = fixture["standing"].as_str().unwrap();
+    let started = &fixture["summary_started"];
+    let path = format!("/fluid/api/magnets/{mid}/perspectives/{topic}/finalize");
+    let body = serde_json::json!({"brain": fixture["brain"], "op": "summary-finalize-native-1",
+        "intent": started["intent"], "execution": started["execution"],
+        "answer": fixture["summary_reply"]});
+    let (status, frozen) = post(address, &path, &body).await;
+    assert_eq!(status, 200, "{frozen}");
+    assert_eq!(frozen["receipt"]["status"], "qualified", "{frozen}");
+    assert_eq!(frozen["event"]["data"]["title"], "Mission schedule");
+    assert_eq!(frozen["event"]["data"]["excerpt"], "Launch plans remain provisional.");
+    assert_eq!(frozen["event"]["data"]["account"],
+        "# Mission schedule\n\nLaunch plans remain provisional.");
+    assert_eq!(frozen["event"]["data"]["basis"]["summary_context"]["conversation"],
+        fixture["expected"]["standing"]["freshness"]["current"]["conversation"]);
+
+    let (status, detail) = get(address, &format!("/fluid/api/magnets/{mid}/perspectives/{topic}")).await;
+    assert_eq!(status, 200, "{detail}");
+    assert_eq!(detail["freshness"]["status"], "current", "{detail}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn first_extractively_written_standing_answer_stays_in_rust() {
+    let root = root().with_file_name(format!("perspective-direct-answer-{}",
+        std::process::id()));
+    let oracle_root = root.with_file_name(format!("perspective-direct-answer-oracle-{}",
+        std::process::id()));
+    let fixture = seed_mode(&root, Some("direct"));
+    let oracle_fixture = seed_mode(&oracle_root, Some("direct"));
+    let oracle_answer = direct_oracle(&oracle_root, oracle_fixture["magnet"].as_str().unwrap(),
+        oracle_fixture["standing"].as_str().unwrap(),
+        &serde_json::json!({"op": "direct-answer-oracle-1"}));
+    let address = front(&root).await;
+    let mid = fixture["magnet"].as_str().unwrap();
+    let topic = fixture["standing"].as_str().unwrap();
+    let path = format!("/fluid/api/magnets/{mid}/perspectives/{topic}/answer");
+    let body = serde_json::json!({"brain": fixture["brain"], "op": "direct-answer-native-1"});
+    let (status, answer) = post(address, &path, &body).await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["standing"], true);
+    assert_eq!(answer["provenance"], serde_json::json!({"grounded_in": "collection",
+        "outside_authorized": [], "outside_reads": [], "explored_outside": false}));
+    assert!(answer["text"].as_str().unwrap().contains("## Developments"), "{answer}");
+    assert!(answer["answer"]["ref"].as_str().unwrap().starts_with("adm-"));
+    for field in ["text", "support", "provenance", "method", "written_by"] {
+        assert_eq!(answer[field], oracle_answer[field], "field {field}");
+    }
+    let lines = answer["lines"].as_array().unwrap();
+    let oracle_lines = oracle_answer["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), oracle_lines.len());
+    for (line, oracle_line) in lines.iter().zip(oracle_lines) {
+        assert_eq!(line["text"], oracle_line["text"]);
+        assert_eq!(line["cites"], oracle_line["cites"]);
+    }
+    let citations = answer["citations"].as_array().unwrap();
+    let oracle_citations = oracle_answer["citations"].as_array().unwrap();
+    assert_eq!(citations.len(), oracle_citations.len());
+    for (citation, oracle_citation) in citations.iter().zip(oracle_citations) {
+        for field in ["n", "title", "url", "kind"] {
+            assert_eq!(citation.get(field), oracle_citation.get(field), "citation field {field}");
+        }
+    }
+    let (status, replayed) = post(address, &path, &body).await;
+    assert_eq!(status, 200, "{replayed}");
+    assert_eq!(replayed["answer"], answer["answer"]);
+    assert_eq!(replayed["replayed"], true);
+    let (status, regenerated) = post(address, &path, &serde_json::json!({
+        "brain": fixture["brain"], "op": "direct-answer-native-2", "regenerate": true})).await;
+    assert_eq!(status, 200, "{regenerated}");
+    assert_ne!(regenerated["answer"], answer["answer"]);
+    assert_eq!(regenerated["basis"]["new_count"], 0);
+    assert_eq!(regenerated["basis"]["since"], fixture["batch"]);
+    let (status, unchanged) = post(address, &path, &serde_json::json!({
+        "brain": fixture["brain"], "op": "direct-answer-native-3"})).await;
+    assert_eq!(status, 422, "{unchanged}");
+    assert_eq!(unchanged["code"], "nothing-new");
+    let (status, detail) = get(address, &format!("/fluid/api/magnets/{mid}/perspectives/{topic}")).await;
+    assert_eq!(status, 200, "{detail}");
+    assert_eq!(detail["freshness"]["status"], "current", "{detail}");
+    let python = oracle(&root, mid, topic);
+    assert_eq!(python["latest_answer"]["text"], regenerated["text"]);
+    assert_eq!(python["latest_answer"]["basis"], regenerated["basis"]);
+    assert_eq!(python["latest_answer"]["support"], regenerated["support"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fresh_extractive_question_records_its_revision_and_answer_in_rust() {
+    let root = root().with_file_name(format!("perspective-direct-question-{}",
+        std::process::id()));
+    let oracle_root = root.with_file_name(format!("perspective-direct-question-oracle-{}",
+        std::process::id()));
+    let fixture = seed_mode(&root, Some("direct"));
+    let oracle_fixture = seed_mode(&oracle_root, Some("direct"));
+    let oracle_answer = direct_oracle(&oracle_root, oracle_fixture["magnet"].as_str().unwrap(),
+        oracle_fixture["ordinary"].as_str().unwrap(), &serde_json::json!({
+            "op": "direct-question-oracle-1", "text": "What changed now?",
+            "reason": "new evidence"}));
+    let address = front(&root).await;
+    let mid = fixture["magnet"].as_str().unwrap();
+    let topic = fixture["ordinary"].as_str().unwrap();
+    let base = format!("/fluid/api/magnets/{mid}/perspectives/{topic}");
+    let (status, answer) = post(address, &format!("{base}/answer"), &serde_json::json!({
+        "brain": fixture["brain"], "op": "direct-question-native-1",
+        "text": "What changed now?", "reason": "new evidence"})).await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["standing"], false);
+    assert_eq!(answer["question"]["ref"], answer["event"]["data"]["question"]["ref"]);
+    for field in ["text", "lines", "citations", "support", "provenance", "method", "written_by"] {
+        assert_eq!(answer[field], oracle_answer[field], "field {field}");
+    }
+    let (status, detail) = get(address, &base).await;
+    assert_eq!(status, 200, "{detail}");
+    assert_eq!(detail["current_question"]["text"], "What changed now?");
+    assert_eq!(detail["question"], answer["question"]);
+    let (status, unchanged) = post(address, &format!("{base}/answer"), &serde_json::json!({
+        "brain": fixture["brain"], "op": "direct-question-native-2"})).await;
+    assert_eq!(status, 422, "{unchanged}");
+    assert_eq!(unchanged["code"], "nothing-new");
+    let python = oracle(&root, mid, topic);
+    assert_eq!(python["latest_answer"]["question"], answer["question"]);
+    assert_eq!(python["latest_answer"]["text"], answer["text"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn contentful_extractive_answer_matches_the_python_oracle() {
+    let root = root().with_file_name(format!("perspective-direct-content-{}",
+        std::process::id()));
+    let oracle_root = root.with_file_name(format!("perspective-direct-content-oracle-{}",
+        std::process::id()));
+    let fixture = seed_mode(&root, Some("content"));
+    let oracle_fixture = seed_mode(&oracle_root, Some("content"));
+    let question = "What did Roman Space Telescope establish?";
+    let oracle_answer = direct_oracle(&oracle_root, oracle_fixture["magnet"].as_str().unwrap(),
+        oracle_fixture["ordinary"].as_str().unwrap(), &serde_json::json!({
+            "op": "direct-content-oracle-1", "text": question}));
+    let address = front(&root).await;
+    let mid = fixture["magnet"].as_str().unwrap();
+    let topic = fixture["ordinary"].as_str().unwrap();
+    let (status, answer) = post(address,
+        &format!("/fluid/api/magnets/{mid}/perspectives/{topic}/answer"),
+        &serde_json::json!({"brain": fixture["brain"], "op": "direct-content-native-1",
+            "text": question})).await;
+    assert_eq!(status, 200, "{answer}");
+    for field in ["text", "support", "provenance", "method", "written_by"] {
+        assert_eq!(answer[field], oracle_answer[field], "field {field}");
+    }
+    let lines = answer["lines"].as_array().unwrap();
+    let oracle_lines = oracle_answer["lines"].as_array().unwrap();
+    assert_eq!(lines.iter().map(|line| &line["text"]).collect::<Vec<_>>(),
+        oracle_lines.iter().map(|line| &line["text"]).collect::<Vec<_>>());
+    let citations = answer["citations"].as_array().unwrap();
+    let oracle_citations = oracle_answer["citations"].as_array().unwrap();
+    assert_eq!(citations.len(), oracle_citations.len());
+    for (citation, oracle_citation) in citations.iter().zip(oracle_citations) {
+        for field in ["n", "title", "url"] {
+            assert_eq!(citation[field], oracle_citation[field], "citation field {field}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn started_perspective_reconciliation_uses_recorded_delivery_and_reuses_its_receipt() {
+    let root = root().with_file_name(format!("perspective-reconcile-{}", std::process::id()));
+    let fixture = seed_mode(&root, Some("started"));
+    let address = front(&root).await;
+    let mid = fixture["magnet"].as_str().unwrap();
+    let topic = fixture["ordinary"].as_str().unwrap();
+    let intent = fixture["bind_intent"].as_str().unwrap();
+    let path = format!("/fluid/api/magnets/{mid}/perspectives/{topic}/reconcile");
+    let mut body = serde_json::json!({"brain": fixture["brain"],
+        "op": "reconcile-started-native-1", "intent": intent, "purpose": "display",
+        "declared_context": [fixture["declared"]["ref"].clone()]});
+
+    let (status, first) = post(address, &path, &body).await;
+    assert_eq!(status, 200, "{first}");
+    assert_eq!(first["status"], "qualified", "{first}");
+    assert_eq!(first["source"], "recorded-dispatch");
+    assert_eq!(first["declared_context"], serde_json::json!([fixture["declared"]["ref"].clone()]));
+    assert_eq!(first["execution"], fixture["started"]["execution"]);
+    assert_eq!(first["run"], fixture["started"]["run"]);
+    assert_eq!(first["required_unavailable"], serde_json::json!([]));
+    assert_eq!(first["reachable_not_declared"], serde_json::json!([]));
+    assert_eq!(first["closure"]["count"], 2);
+    assert_eq!(first["closure"]["bytes"],
+        fixture["expected"]["intent"]["prepared"]["manifest"]["size"].as_u64().unwrap()
+            + fixture["declared"]["size"].as_u64().unwrap());
+
+    body["op"] = Json::String("reconcile-started-native-2".into());
+    body.as_object_mut().unwrap().remove("declared_context");
+    let (status, again) = post(address, &path, &body).await;
+    assert_eq!(status, 200, "{again}");
+    assert_eq!(again["source"], "recorded-live-grant");
+    assert_ne!(again["receipt"], first["receipt"]);
+    body["op"] = Json::String("reconcile-started-native-3".into());
+    let (status, identical) = post(address, &path, &body).await;
+    assert_eq!(status, 200, "{identical}");
+    assert_eq!(identical["receipt"], again["receipt"]);
+    let python = intent_oracle(&root, mid, topic, intent);
+    let receipts = python["history"]["events"].as_array().unwrap().iter()
+        .filter(|event| event["event"] == "reconciled").count();
+    assert_eq!(receipts, 2, "{python}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn explicit_native_continuation_reconciles_only_its_latest_work_reach_run() {
+    let root = root().with_file_name(format!("perspective-continuation-{}", std::process::id()));
+    let fixture = seed_mode(&root, Some("continuation"));
+    let address = front(&root).await;
+    let mid = fixture["magnet"].as_str().unwrap();
+    let topic = fixture["ordinary"].as_str().unwrap();
+    let intent = fixture["bind_intent"].as_str().unwrap();
+    let path = format!("/fluid/api/magnets/{mid}/perspectives/{topic}/reconcile");
+    let body = serde_json::json!({"brain": fixture["brain"], "op": "reconcile-continuation-1",
+        "intent": intent, "execution": fixture["started"]["execution"], "purpose": "resume"});
+    let (status, receipt) = post(address, &path, &body).await;
+    assert_eq!(status, 200, "{receipt}");
+    assert_eq!(receipt["status"], "qualified", "{receipt}");
+    assert_eq!(receipt["request"], fixture["started"]["request"]);
+    assert_ne!(receipt["request"], fixture["bind_request"]);
+    assert_eq!(receipt["execution"], fixture["started"]["execution"]);
+    assert_eq!(receipt["run"], fixture["started"]["run"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ordinary_perspective_answer_is_frozen_and_read_back_from_rust() {
+    let root = root().with_file_name(format!("perspective-finalize-{}", std::process::id()));
+    let fixture = seed_mode(&root, Some("started"));
+    let address = front(&root).await;
+    let mid = fixture["magnet"].as_str().unwrap();
+    let topic = fixture["ordinary"].as_str().unwrap();
+    let intent = fixture["bind_intent"].as_str().unwrap();
+    let execution = fixture["started"]["execution"].as_str().unwrap();
+
+    let reconcile_path = format!("/fluid/api/magnets/{mid}/perspectives/{topic}/reconcile");
+    let (status, reconciled) = post(address, &reconcile_path, &serde_json::json!({
+        "brain": fixture["brain"], "op": "reconcile-before-finalize-1",
+        "intent": intent, "execution": execution, "purpose": "display",
+        "declared_context": [fixture["declared"]["ref"].clone()]
+    })).await;
+    assert_eq!(status, 200, "{reconciled}");
+    assert_eq!(reconciled["status"], "qualified", "{reconciled}");
+
+    let path = format!("/fluid/api/magnets/{mid}/perspectives/{topic}/finalize");
+    let body = serde_json::json!({"brain": fixture["brain"], "op": "finalize-native-1",
+        "intent": intent, "execution": execution, "answer": fixture["reply"]});
+    let (status, frozen) = post(address, &path, &body).await;
+    assert_eq!(status, 200, "{frozen}");
+    assert_eq!(frozen["receipt"]["status"], "qualified", "{frozen}");
+    assert_eq!(frozen["event"]["event"], "answered");
+    assert_eq!(frozen["event"]["data"]["answer_post"], fixture["reply"]);
+    assert_eq!(frozen["event"]["data"]["said_span"],
+        serde_json::json!({"part": 0, "start": 0, "end": 21}));
+    assert!(frozen["answer"]["ref"].as_str().unwrap().starts_with("adm-"));
+
+    let (status, replayed) = post(address, &path, &body).await;
+    assert_eq!(status, 200, "{replayed}");
+    assert_eq!(replayed["answer"], frozen["answer"]);
+    assert_eq!(replayed["event"], frozen["event"]);
+    assert_eq!(replayed["replayed"], true);
+
+    let read = intent_oracle(&root, mid, topic, intent);
+    assert_eq!(read["intent"]["answers"], serde_json::json!([frozen["answer"].clone()]));
 }

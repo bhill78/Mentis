@@ -57,6 +57,7 @@ pub const ROUTES: &[Route] = &[
     magnet_perspective::LIST,
     magnet_perspective::DETAIL,
     magnet_perspective::HISTORY,
+    magnet_perspective::INTENT,
     magnet_perspective::CREATE,
     magnet_perspective::SELECTED,
     magnet_perspective::WRITE,
