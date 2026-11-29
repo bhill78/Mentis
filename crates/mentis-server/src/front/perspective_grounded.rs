@@ -436,8 +436,8 @@ pub fn reconcile(
         let required = _prepared.get("artifacts").and_then(Json::as_array).into_iter().flatten()
             .filter_map(|value| value.get("ref").and_then(Json::as_str).map(str::to_owned))
             .collect::<HashSet<_>>();
-        let reachable = available.iter().filter_map(|value| value.get("ref").and_then(Json::as_str))
-            .collect::<HashSet<_>>();
+        let reachable = available.iter().filter_map(|value| value.get("ref").and_then(Json::as_str)
+            .map(str::to_owned)).collect::<HashSet<_>>();
         missing = required.difference(&reachable).cloned().collect();
         missing.sort();
         let mut outputs = HashSet::new();
