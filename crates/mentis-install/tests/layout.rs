@@ -29,7 +29,13 @@ fn package(path: &Path) {
         "bin/mentis-server"
     };
     let mut files = BTreeMap::new();
-    files.insert(name, format!("{:x}", Sha256::digest(b"server")));
+    files.insert(
+        name,
+        Sha256::digest(b"server")
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect(),
+    );
     fs::write(
         path.join(PACKAGE_NAME),
         serde_json::to_vec_pretty(&serde_json::json!({
