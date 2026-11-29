@@ -466,7 +466,9 @@ where
             }
         }
     }
-    let admission_version = version(tx, "admission")?;
+    // Admission is the spine's intrinsic definition, pinned by `_admission` rather than a
+    // definition row. Its version is the same literal 1 on Python's write path.
+    let admission_version = 1;
     let produced_version = version(tx, "produced")?;
     let batch = next("batch")?;
     let mut admissions = Vec::new();
