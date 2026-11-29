@@ -255,7 +255,7 @@ def _quote(text):
 def wire(brain):
     corpus, cv = python_side._open(brain)
     surface = worker.Surface(brain, corpus=corpus)
-    st = types.SimpleNamespace(corpus=corpus, cv=cv, agents=None)
+    st = types.SimpleNamespace(corpus=corpus, cv=cv, brain=surface.brain, agents=None)
     w = json.loads((pathlib.Path(brain) / "r5-1-world.json").read_text(encoding="utf-8"))
     db = sqlite3.connect(f"file:{brain}/corpus.db?mode=ro", uri=True)
     posts = [r[0] for r in db.execute(
@@ -285,6 +285,19 @@ def wire(brain):
             cases.append({"route": name, "path": PREFIX + rest if rest else "/api/references",
                           "query": query, "sort": sort, **answer})
 
+    def turns_route(sort, *queries):
+        from mentis.web import _BadRequest, _routes
+        for query in queries:
+            try:
+                value = _routes(st, "/api/turns", urllib.parse.parse_qs(query,
+                                keep_blank_values=True), {}, "GET")
+                answer = {"status": 200, "body": json.dumps(value, default=str)}
+            except _BadRequest as exc:
+                answer = {"status": 400, "body": json.dumps(
+                    {"error": str(exc), "kind": "_BadRequest"})}
+            cases.append({"route": "turns", "path": "/api/turns", "query": query,
+                          "sort": sort, **answer})
+
     # -- /fluid/api/document -------------------------------------------------------------------------
     route("document", "document", "held", f"ref={w['plain']}", f"ref={w['latin']}",
           f"ref={w['exact']}", f"ref={w['junk']}", *[f"ref={r}" for r in w["cuts"]])
@@ -308,6 +321,13 @@ def wire(brain):
           f"ref=a:b&key=c:d", "ref=caf%C3%A9&key=x", "ref=x&key=caf%C3%A9",
           f"post={w['plain_post']}&ref={whole['ref']}&key={key}")
     route("object-refs", "object-refs", "refused", "", "post=", "ref=x", "key=x", "ref=&key=x")
+
+    # -- /api/turns?ids=&fields= ---------------------------------------------------------------
+    turn = w["plain_post"]
+    turns_route("fields", f"ids={turn}&fields=addressees",
+                f"ids={turn}&fields=returned_with,addressees",
+                f"ids={turn},{turn}&fields=expectations,expectations")
+    turns_route("fields refused", f"ids={turn}&fields=", f"ids={turn}&fields=unknown")
 
     # -- /fluid/api/search ---------------------------------------------------------------------------
     needles = ["longphrase " * 25 + "longphrase", "longphrase " * 22 + "long", "needle", "NEEDLE", "kelvin", "KELVIN", "so", "SO", "i", "istanbul", "caf", "two  spaces",

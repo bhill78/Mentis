@@ -15,6 +15,7 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use mentis_ops::annotations::ConversationOrigin;
 use mentis_ops::conversation_window::{ConversationWindow, ConversationWindowArgs, Mode};
 use mentis_ops::pyjson::Py;
 use mentis_ops::views::{ConversationFields, ConversationFieldsArgs};
@@ -99,6 +100,20 @@ fn request<A>(args: A) -> ReadRequest<A> {
         limit: None,
         deadline: Instant::now() + Duration::from_secs(60),
     }
+}
+
+fn origin(brain: &dyn RecordReader, conversation: &str) -> (Value, u32) {
+    let mut scope = brain.read_scope(ReadClass::Foreground).unwrap();
+    let before = scope.statements();
+    let got = ConversationOrigin
+        .read(scope.as_mut(), &request(conversation.to_owned()))
+        .unwrap();
+    let statements = scope.statements() - before;
+    assert!(statements <= ConversationOrigin::BUDGET.statements);
+    (
+        serde_json::from_str(&got.rows[0].0.dumps()).unwrap(),
+        statements,
+    )
 }
 
 fn ask(
@@ -335,6 +350,24 @@ fn the_window_is_pythons_view_of_each_turn_and_its_cost_follows_the_window() {
     let b = s(&py["b"]).to_owned();
     let ids = &py["ids"][&a];
     let roots: Vec<&str> = py["roots"][&a].as_array().unwrap().iter().map(s).collect();
+
+    // The dedicated lineage read is Python's exact origin and reaches only the child, anchor,
+    // anchored Turn and parent Conversation. Ten times the parent's unrelated history changes
+    // neither its statement cost nor the normalised answer.
+    let (plain_origin, plain_cost) = origin(&brain, &a);
+    assert_eq!(plain_origin["origin"], py["origin"][&a]);
+    let child_a = s(&ids["child"]);
+    let child_b = s(&py["ids"][&b]["child"]);
+    let (origin_a, cost_a) = origin(&brain, child_a);
+    let (origin_b, cost_b) = origin(&brain, child_b);
+    assert_eq!(origin_a["origin"], py["origin"][child_a]);
+    assert_eq!(origin_b["origin"], py["origin"][child_b]);
+    assert_eq!(cost_a, cost_b, "origin cost follows lineage, not parent history");
+    assert!(plain_cost < cost_a, "a Conversation with no origin stops at its link lookup");
+    assert_eq!(
+        normalised(&origin_a["origin"], 0, &mut HashMap::new(), ""),
+        normalised(&origin_b["origin"], 0, &mut HashMap::new(), ""),
+    );
 
     // The newest window: Python's `batch=N` starts where it does, and it holds folded agent work.
     let recent = ask(&brain, &a, Mode::Recent, N, 5);

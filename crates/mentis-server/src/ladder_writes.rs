@@ -114,7 +114,7 @@ fn established_note(rec: &mut Rec<'_, '_>, world: &mut World<'_>, text: &str,
         link_relation_version: None,
     })?;
     ladder_link(rec, world, &note, &note, ESTABLISHES,
-                pyjson::dict([("reason", Py::str("created directly"))]), actor, written_by)?;
+        pyjson::dict([("reason", Py::str("created directly"))]), actor, written_by)?;
     Ok(note)
 }
 
@@ -474,9 +474,8 @@ pub(crate) fn record_material(
     })
 }
 
-/// The compatibility alias's complete non-adoptable form. Adoptable material would have to open
-/// its owner request in this same transaction, so it forwards before recording until adoption is
-/// native too.
+/// The compatibility alias's common form. Adoptable material opens its owner request in this same
+/// transaction, including an explicitly named replacement set.
 pub(crate) fn propose_material(
     rec: &mut Rec<'_, '_>,
     grant: &Grant,
@@ -493,9 +492,6 @@ pub(crate) fn propose_material(
         declared.get("knowing").and_then(Py::as_str),
         Some("that" | "how")
     ) && declared.get("standing_apt") == Some(&Py::Bool(true));
-    if adoptable && args.get("replaces").is_some_and(Py::truthy) {
-        return fwd("an adoptable material proposal with explicit replacements");
-    }
     let mut answer = record_material(rec, grant, args, world)?;
     if adoptable {
         let entry = answer.body.get("entry").and_then(Py::as_str)
@@ -519,25 +515,91 @@ pub(crate) fn propose_material(
     Ok(answer)
 }
 
-/// The common adoption door: an already-recorded, adoptable entry, with no revision or explicit
-/// replacement set. Revision bodies and compatibility vocabularies remain Python's until their
-/// proposal links move as one family.
+/// The common adoption door: an already-recorded, adoptable entry, optionally put forward to
+/// replace an explicit set of held predecessors, or a common text-bodied revision of held
+/// material. Richer revision bodies and revision evidence remain Python's.
 pub(crate) fn request_adoption(
     rec: &mut Rec<'_, '_>,
     grant: &Grant,
     args: &Py,
     world: &mut World<'_>,
 ) -> R<Answer> {
-    if args.get("of").is_some_and(Py::truthy)
-        || args.get("body").is_some_and(Py::truthy)
-        || args.get("replaces").is_some_and(Py::truthy)
-    {
-        return fwd("a revision or explicit replacement adoption");
+    if args.get("of").is_some_and(Py::truthy) || args.get("body").is_some_and(Py::truthy) {
+        return revision_adoption(rec, grant, args, world);
     }
     let Some(entry) = args.get("entry").and_then(Py::as_str).filter(|s| !s.is_empty()) else {
         return fwd("an adoption target Python diagnoses");
     };
     let mut answer = adoption(rec, grant, args, world, entry)?;
+    answer.body.set("evidence", Py::List(Vec::new()));
+    Ok(answer)
+}
+
+/// `ladder_writes.request(of=..., body=...)`, for the same deliberately narrow material form as
+/// [`record_material`]. Python records the candidate with the predecessor as its basis, then opens
+/// the adoption request; both writes and the key are one transaction here too.
+fn revision_adoption(
+    rec: &mut Rec<'_, '_>,
+    grant: &Grant,
+    args: &Py,
+    world: &mut World<'_>,
+) -> R<Answer> {
+    if args.get("entry").is_some_and(Py::truthy)
+        || args.get("supports_with").is_some_and(Py::truthy)
+    {
+        return fwd("a revision shape or evidence Python diagnoses");
+    }
+    let Some(predecessor) = args.get("of").and_then(Py::as_str).filter(|s| !s.is_empty()) else {
+        return fwd("a revision target Python diagnoses");
+    };
+    let Some(body @ Py::Dict(_)) = args.get("body") else {
+        return fwd("a revision body Python diagnoses");
+    };
+    let Some(original) = rec.entry(predecessor)? else {
+        return fwd("a revision target Python diagnoses");
+    };
+    let Some(kind) = original.def_name.as_deref() else {
+        return fwd("a revision target Python diagnoses");
+    };
+    let Some((_, declared)) = definition(rec, kind)? else {
+        return fwd("a revision target Python diagnoses");
+    };
+    let adoptable = matches!(declared.get("knowing").and_then(Py::as_str), Some("that" | "how"))
+        && declared.get("standing_apt") == Some(&Py::Bool(true));
+    if !adoptable {
+        return fwd("non-adoptable revision material's exact validation words");
+    }
+    if grant.scope != "manual-session"
+        && !grant.delivered.as_deref().unwrap_or_default().iter().any(|id| id == predecessor)
+    {
+        return fwd("a revision predecessor not delivered to this run");
+    }
+    let of_stands = stands(rec, predecessor)?;
+    let recorded_args = pyjson::dict([
+        ("kind", Py::str(kind)),
+        ("body", body.clone()),
+        ("basis", Py::List(vec![Py::str(predecessor)])),
+    ]);
+    let recorded = record_material(rec, grant, &recorded_args, world)?;
+    let candidate = recorded
+        .body
+        .get("entry")
+        .and_then(Py::as_str)
+        .ok_or(Stop::Forward("a recorded revision answer without its entry"))?
+        .to_owned();
+    let replacements = args.get("replaces").cloned().unwrap_or_else(|| {
+        Py::List(vec![Py::str(predecessor)])
+    });
+    let adoption_args = pyjson::dict([
+        ("entry", Py::str(&candidate)),
+        ("because", args.get("because").cloned().unwrap_or(Py::None)),
+        ("scope", args.get("scope").cloned().unwrap_or(Py::None)),
+        ("replaces", replacements),
+        ("wording", body.clone()),
+    ]);
+    let mut answer = adoption(rec, grant, &adoption_args, world, &candidate)?;
+    answer.body.set("revision_of", Py::str(predecessor));
+    answer.body.set("of_stands", Py::Bool(of_stands));
     answer.body.set("evidence", Py::List(Vec::new()));
     Ok(answer)
 }
@@ -654,13 +716,53 @@ fn adoption(
     if proposal_definition.get("proposes_role").and_then(Py::as_str) != Some("supersedes") {
         return fwd("a Brain whose proposal vocabulary Python diagnoses");
     }
-    if !links_from(rec, entry, "proposes-to-supersede")?.is_empty() {
-        return fwd("an adoption with inferred replacement predecessors");
+    let proposed = links_from(rec, entry, "proposes-to-supersede")?;
+    let replacements = match args.get("replaces") {
+        None | Some(Py::None) => {
+            if !proposed.is_empty() {
+                return fwd("an adoption with inferred replacement predecessors");
+            }
+            Vec::new()
+        }
+        Some(Py::List(items)) => {
+            let mut named = Vec::new();
+            for item in items {
+                let Some(reference) = item.as_str() else {
+                    return fwd("a replacement set Python diagnoses");
+                };
+                if reference == entry {
+                    return fwd("material proposed to replace itself");
+                }
+                if rec.entry(reference)?.is_none() {
+                    return fwd("an unheld replacement predecessor");
+                }
+                if !named.iter().any(|seen| seen == reference) {
+                    named.push(reference.to_owned());
+                }
+            }
+            named
+        }
+        Some(_) => return fwd("a replacement set Python diagnoses"),
+    };
+    if grant.scope != "manual-session" {
+        let delivered = grant.delivered.as_deref().unwrap_or_default();
+        if replacements
+            .iter()
+            .any(|reference| !delivered.iter().any(|held| held == reference))
+        {
+            return fwd("a replacement predecessor not delivered to this run");
+        }
     }
     if !is_relation(rec, PROPOSES)? || !is_relation(rec, DECLINES)? {
         return fwd("a Brain whose adoption vocabulary Python diagnoses");
     }
     let w = who(grant)?;
+    for predecessor in &replacements {
+        if !proposed.iter().any(|(_, target)| target == predecessor) {
+            ladder_link(rec, world, entry, predecessor, "proposes-to-supersede",
+                pyjson::dict([("reason", Py::str(because))]), &w.actor, &w.wrote)?;
+        }
+    }
     let conversation = match w.here.clone() {
         Some(conversation) => {
             let Some(destination) = rec.entry(&conversation)? else {
@@ -699,8 +801,8 @@ fn adoption(
     let note = established_note(rec, world, because, &w.actor, &w.wrote)?;
     let request = ladder_link(rec, world, &note, entry, PROPOSES, pyjson::dict([
         ("scope", args.get("scope").cloned().unwrap_or(Py::None)),
-        ("replaces", Py::List(Vec::new())),
-        ("wording", Py::None),
+        ("replaces", Py::List(replacements.iter().map(Py::str).collect())),
+        ("wording", args.get("wording").cloned().unwrap_or(Py::None)),
         ("requested_by", Py::str(&w.actor)),
     ]), &w.actor, &w.wrote)?;
     let words = adoption_words(kind, &material.body, entry, because);

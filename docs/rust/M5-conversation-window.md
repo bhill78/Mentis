@@ -100,6 +100,14 @@ and `expectations` (its status) and `returned_with` (what its run returned): the
 after the window is drawn. Conversation-level `owed`, `awaiting`, `failures`, `instructions`,
 `origin`, `linked` are not part of the window.
 
+`origin` has its own Rust-owned lineage read:
+`GET /api/conversations/<cid>/origin`. It resolves only the child's first `opened-from` link, its
+anchor and immutable selector/version, the anchored Turn and its home Conversation's current name.
+It shares the anchor-part source/deletion resolver, including excerpt withholding after deletion,
+and uses the child Conversation's recorded opening reason when erasure blanked the link. A
+Conversation opened from nothing answers `origin: null`. Its cost follows that one lineage and is
+independent of either Conversation's unrelated history.
+
 ## Secondary
 
     GET /api/conversations/<cid>?window=secondary&ids=<turn>,<turn>,...&fields=name   (at most 64)
@@ -122,12 +130,15 @@ addressees, an ask whose answer may continue authorised work (`continues_work` t
 read, a later addressing or failure observation this can't read or that two observations could
 answer, and anything a batch can't read (an ask's state, a decision form, a returned artifact).
 
-Python's own form for the rest: `GET /api/turns?ids=...&fields=addressees,expectations,returned_with`
+The direct form for the rest is also Rust-owned when every named Turn is exact:
+`GET /api/turns?ids=...&fields=addressees,expectations,returned_with`
 answers `{"turns": [{"id", "turn": {"id", <fields>}}], "limit", "fields"}`: `_turn_view` only, no
-versions, filings, inspector or delivery log. The Rust `/api/turns` route forwards it. Quiet reads
-the conversation's form first and that one for whatever it doesn't answer (pending, left out, or
-all of it when forwarded); a server without `fields=` answers whole views, from which the same keys
-are taken. No field needs Python's live state that the overlay doesn't carry.
+versions, filings, inspector or delivery log. It uses the same batched secondary read without the
+Conversation filing filter, preserves requested field order, and forwards whole when any Turn is
+pending so Python retains its per-Turn exception rows. Quiet reads the conversation's form first
+and this one for whatever it doesn't answer (pending, left out, or all of it when forwarded); a
+server without `fields=` answers whole views, from which the same keys are taken. No field needs
+Python's live state that the overlay doesn't carry.
 
 ## Cost contract
 
@@ -140,4 +151,6 @@ author and first `replies-to` target of its contributions, off `idx_entry_link_t
 the window is read. Proven by `crates/mentis-ops/tests/conversation_window.rs` (tenfold history,
 same visible content: equal statements, equal bytes) and `door_query_plans.rs` (every statement
 searches an index); the focused window the same way (tenfold history, same Topic content: equal
-statements, the same answer).
+statements, the same answer). The direct Turn-fields guard adds 2,000 unrelated Turns, requires a
+byte-identical answer and measured 0.590 ms before versus 0.684 ms after on the permitted Windows
+check.

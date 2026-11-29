@@ -123,6 +123,8 @@ def newest(c, extra=0):
                                         "expected_excerpt": "before"}, by=owner)["anchor"]
     versions.edit(cv, edited, by=owner, text="after the edit")
     whole = anchors.create_anchor(cv, {"version": r1, "type": "version"}, by=nadia)["anchor"]
+    child = anchors.deep_dive(cv, whole, {"why": "inspect the anchored turn"}, by=owner)[
+        "conversation"]
     cv.say(c, nadia, [{"type": "text", "text": "on this version"},
                       {"type": "anchor", "ref": whole}], replies_to=r1)
     cv.say(c, vera, [{"type": "anchor", "ref": ranged}, {"type": "text", "text": "this word"}],
@@ -179,7 +181,7 @@ def newest(c, extra=0):
                 cv.say(c, nadia, text(f"agent follow-up {i}.{j}"), written_by="exe-fold")
         cv.say(c, owner if i % 2 else vera, text(f"newest root {i}"))
     return {"big": big, "deep": deep, "held": held, "edited": edited, "gone": gone,
-            "r1": r1, "mechanics": m, "topic": topic, "chained": f}
+            "r1": r1, "mechanics": m, "topic": topic, "chained": f, "child": child}
 
 
 def light(cid, since):
@@ -226,7 +228,10 @@ b_ids = newest(b)
 c = conversation("Window", H)
 c_ids = newest(c, EXTRA)
 out = {"a": a, "b": b, "c": c, "extra": EXTRA, "ids": {a: a_ids, b: b_ids, c: c_ids}, "views": {}, "roots": {}, "under": {},
-       "fields": {}, "batch": {}, "topic": {}}
+       "fields": {}, "batch": {}, "topic": {},
+       "origin": {a: anchors.origin(cv, a),
+                  a_ids["child"]: anchors.origin(cv, a_ids["child"]),
+                  b_ids["child"]: anchors.origin(cv, b_ids["child"])}}
 for cid, since in ((a, 0), (b, 10 * H), (c, H)):
     views, roots, under = light(cid, since)
     out["views"].update(views)

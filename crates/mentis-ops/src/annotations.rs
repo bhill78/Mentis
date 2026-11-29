@@ -18,6 +18,9 @@ const ANCHORS_IN: &str = "anchors-in";
 const REACTS_TO: &str = "reacts-to";
 const OPENED_FROM: &str = "opened-from";
 
+const CONVERSATION_OPENED: &str = "SELECT because, turn FROM operational \
+ WHERE conversation = ?1 AND act = 'conversation-opened' ORDER BY seq";
+
 const ENTRIES: &str = "SELECT id,family,def_name,attributed_to,recorded_at,link_relation,body \
  FROM entry WHERE id IN (SELECT value FROM json_each(?1))";
 const CHANGES: &str = "SELECT actor,about FROM operational WHERE act='reaction-changed' \
@@ -759,4 +762,154 @@ pub(crate) fn anchor_views(
         out.insert((*aid).to_owned(), found);
     }
     Ok(out)
+}
+
+/// The dedicated `GET /api/conversations/<id>/origin` read. It resolves only the one
+/// `opened-from` lineage and the named anchor, Turn and parent Conversation; no parent history is
+/// reached. `anchor_views` is the one source/excerpt/deletion reading shared with anchor parts.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ConversationOrigin;
+
+impl ReadOp for ConversationOrigin {
+    type Args = String;
+    type Row = PyRow;
+    const NAME: &'static str = "conversation-origin";
+    const BUDGET: Budget = Budget {
+        statements: VIEW_STATEMENTS + 8,
+    };
+
+    fn read(
+        &self,
+        scope: &mut dyn ReadScope,
+        request: &ReadRequest<Self::Args>,
+    ) -> Result<ReadAnswer<Self::Row>, OpError> {
+        let child = request.args.as_str();
+        let opened = reads::links_from(scope, OPENED_FROM, &[child])?;
+        let origin = match opened.first() {
+            None => Py::None,
+            Some(link) => conversation_origin(scope, child, link)?,
+        };
+        Ok(ReadAnswer {
+            rows: vec![PyRow(dict([
+                ("conversation", Py::str(child)),
+                ("origin", origin),
+            ]))],
+            as_of: scope.position(),
+            more: None,
+            not_searched: vec![],
+        })
+    }
+}
+
+fn conversation_origin(
+    scope: &mut dyn ReadScope,
+    child: &str,
+    link: &reads::Link,
+) -> Result<Py, OpError> {
+    let aid = link.to.as_str();
+    let mut views = anchor_views(scope, &[aid])?;
+    let keys = views
+        .remove(aid)
+        .ok_or_else(|| not_owned("an opened-from anchor Python has to resolve"))??;
+    let anchor = keys
+        .into_iter()
+        .find_map(|(key, value)| (key == "anchor_view").then_some(value))
+        .filter(Py::is_dict)
+        .ok_or_else(|| not_owned("an opened-from anchor Python has to resolve"))?;
+    let selector = anchor.get("selector").cloned().unwrap_or(Py::None);
+    let turn = anchor.get("turn").cloned().unwrap_or(Py::None);
+    let parent = anchor.get("conversation").cloned().unwrap_or(Py::None);
+    let turn_author = anchor.get("author").cloned().unwrap_or(Py::None);
+    let anchored_by = anchor.get("by").cloned().unwrap_or(Py::None);
+
+    let mut named = Vec::new();
+    for value in [&turn_author, &anchored_by] {
+        if let Some(id) = value.as_str().filter(|id| !id.is_empty()) {
+            named.push(Id(id.to_owned()));
+        }
+    }
+    if let Some(id) = link.attributed_to.as_deref().filter(|id| !id.is_empty()) {
+        named.push(Id(id.to_owned()));
+    }
+    let aliases = crate::lists::aliases_of(scope, &named)?;
+    let alias = |value: &Py| {
+        value.as_str().map_or(Py::None, |id| {
+            Py::str(aliases.get(id).map_or(id, String::as_str))
+        })
+    };
+
+    let parent_name = match parent.as_str().filter(|id| !id.is_empty()) {
+        None => Py::None,
+        Some(id) => reads::names_of(scope, &[id])?
+            .remove(id)
+            .map_or(Py::None, Py::Str),
+    };
+    let held = entries(scope, &[link.id.as_str()])?;
+    let link_entry = held
+        .get(&link.id)
+        .ok_or_else(|| not_owned("an opened-from link Python has to read"))?;
+    let why = if link_entry.body.get("erased").is_some_and(Py::truthy) {
+        erased_origin_why(scope, child)?
+    } else {
+        link_entry.body.get("reason").cloned().unwrap_or(Py::None)
+    };
+    let deleted = anchor
+        .get("deleted")
+        .cloned()
+        .unwrap_or(Py::Bool(false));
+    let excerpt = anchor.get("excerpt").cloned().unwrap_or(Py::None);
+    let mut out = dict([
+        ("anchor", Py::str(aid)),
+        ("selector", selector),
+        ("turn", turn),
+        ("conversation", parent),
+        ("conversation_name", parent_name),
+        ("turn_author", turn_author.clone()),
+        ("turn_author_alias", alias(&turn_author)),
+        ("anchored_by", anchored_by.clone()),
+        ("anchored_by_alias", alias(&anchored_by)),
+        ("why", why),
+        ("opened_by", Py::opt_str(link.attributed_to.as_deref())),
+        (
+            "opened_by_alias",
+            alias(&Py::opt_str(link.attributed_to.as_deref())),
+        ),
+        ("deleted", deleted.clone()),
+        (
+            "excerpt",
+            if deleted.truthy() { Py::None } else { excerpt },
+        ),
+    ]);
+    if !deleted.truthy()
+        && let Some(unresolvable) = anchor.get("unresolvable").cloned()
+    {
+        out.set("unresolvable", unresolvable);
+    }
+    Ok(out)
+}
+
+/// `_origin_why` after erasure: first a recorded reason, then the first text part of an opening
+/// Turn. This is still confined to the child Conversation and at most its opening acts.
+fn erased_origin_why(scope: &mut dyn ReadScope, child: &str) -> Result<Py, OpError> {
+    let mut rows: Vec<(Option<String>, Option<String>)> = Vec::new();
+    scope.query(CONVERSATION_OPENED, &[Param::Text(child)], &mut |row| {
+        rows.push((reads::text(row, 0)?, reads::text(row, 1)?));
+        Ok(Flow::Continue)
+    })?;
+    if let Some(reason) = rows.iter().find_map(|(reason, _)| reason.clone()) {
+        return Ok(Py::Str(reason));
+    }
+    let turns: Vec<&str> = rows.iter().filter_map(|(_, turn)| turn.as_deref()).collect();
+    let held = entries(scope, &turns)?;
+    for turn in turns {
+        let Some(Py::List(parts)) = held.get(turn).and_then(|entry| entry.body.get("parts")) else {
+            continue;
+        };
+        for part in parts {
+            if part.get("type").and_then(Py::as_str) == Some("text") {
+                return Ok(part.get("text").cloned().unwrap_or(Py::None));
+            }
+        }
+    }
+    Ok(Py::None)
 }
