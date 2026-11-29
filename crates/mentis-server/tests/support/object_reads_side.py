@@ -30,7 +30,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / "mentis-ops
 import agent_reads_side  # noqa: E402
 from agent_reads_side import _text  # noqa: E402
 from mentis import artifacts, worker  # noqa: E402
-from mentis.conversation import render_check, versions  # noqa: E402
+from mentis.conversation import ladder_writes, render_check, versions  # noqa: E402
 from mentis.fluid import PREFIX, objects as fluid_objects  # noqa: E402
 from mentis.fluid import read as fluid_read  # noqa: E402
 from mentis.fluid import route as fluid_route  # noqa: E402
@@ -79,6 +79,10 @@ def change(brain):
     experience_cluster = [corpus.write(
         kind="lesson", body={"text": "Quasarexperience has one equally ranked record."},
         attributed_to=owner) for _ in range(7)]
+    recorded_provenance = ladder_writes.record(
+        cv, kind="note", body={"text": "Quasarprovenance has a recorded origin."}, by=owner,
+        context={"conversation": owed_home, "turn": owed_turn,
+                 "execution": "opr-recall-provenance", "runtime": "codex"})["entry"]
 
     # -- what a search and a find read ---------------------------------------------------------------
     for words in ("KELVIN and kelvin in one", "Kelvin with the sign", "ſo long, İstanbul ı",
@@ -172,6 +176,7 @@ def change(brain):
         "owed_home": owed_home, "guidance": guidance, "knowledge": knowledge,
         "knowledge_cluster": knowledge_cluster,
         "experience_cluster": experience_cluster,
+        "recorded_provenance": recorded_provenance,
         "source": source, "attached": attached, "whole": whole, "holder": holder,
         "edited_holder": edited_holder, "deleted_holder": deleted_holder, "many": many,
         "plain_post": plain_post, "later": later, "deleted": deleted}), encoding="utf-8")
@@ -476,7 +481,8 @@ def wire(brain):
           {"work": "quasarexperience", "conversation": w["owed_home"]},
           {"work": "quasarexperience and one", "conversation": w["owed_home"]},
           {"work": "quasarexperience", "conversation": w["owed_home"], "limit": 2},
-          {"work": "quasarexperience", "conversation": w["owed_home"], "full": True})
+          {"work": "quasarexperience", "conversation": w["owed_home"], "full": True},
+          {"work": "quasarprovenance", "conversation": w["owed_home"]})
     asked("recall", "composition forwarded", {"work": "a durable record"},
           {"work": "a durable record", "limit": 2}, {"work": 3},
           {"work": "a durable record", "limit": "2"})

@@ -351,6 +351,7 @@ fn recall_cost_is_independent_of_tenfold_unrelated_history() {
         "quasarnomatchtoken",
         "quasarcluster",
         "quasarexperience",
+        "quasarprovenance",
     ]
     .map(|work| {
         Map::from_iter([
@@ -387,15 +388,15 @@ fn recall_cost_is_independent_of_tenfold_unrelated_history() {
     .unwrap();
     assert_eq!(grown["turns"], 2000);
     let after: Vec<_> = asks.iter().map(|args| run(&large_root, args)).collect();
-    for ((work, (before, small)), (after, large)) in
-        [
-            "no match",
-            "equivalent adopted ranking",
-            "equivalent experience ranking",
-        ]
-            .into_iter()
-            .zip(before)
-            .zip(after)
+    for ((work, (before, small)), (after, large)) in [
+        "no match",
+        "equivalent adopted ranking",
+        "equivalent experience ranking",
+        "recording provenance",
+    ]
+    .into_iter()
+    .zip(before)
+    .zip(after)
     {
         assert_eq!(after, before, "unrelated history cannot change recall");
         eprintln!(

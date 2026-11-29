@@ -37,12 +37,22 @@ const MATERIAL: &str = "SELECT id,def_name,body,seq,attributed_to,recorded_at FR
 const OTHER_OUTGOING: &str = "SELECT 1 FROM entry WHERE link_from IN \
      (SELECT value FROM json_each(?1)) AND link_relation IS NOT NULL \
      AND link_relation IN ('derived-from','extracted-from','outcome-of','in-context') LIMIT 1";
-/// A link can change adoption status, make an entry the words of an act, supply a basis/trailer or
-/// bring a derived neighbourhood.  The first native experience slice is deliberately link-free.
+/// A link other than establishment or recording can change adoption status, make an entry the
+/// words of an act, supply a basis/trailer or bring a derived neighbourhood. Recording provenance
+/// itself is read below through the bounded `produced` link and operational-id point lookup.
 const KNOWLEDGE_LINK: &str = "SELECT 1 FROM entry WHERE link_relation IS NOT NULL \
-     AND link_relation <> 'establishes' AND \
+     AND link_relation NOT IN ('establishes','produced') AND \
      (link_from IN (SELECT value FROM json_each(?1)) \
       OR link_to IN (SELECT value FROM json_each(?1))) LIMIT 1";
+
+const RECORDING_ACTS: &str = "SELECT l.link_to,o.id,o.at,o.actor,o.act,o.conversation,o.turn, \
+     o.execution,o.runtime,o.detail FROM entry l JOIN operational o ON o.id = l.link_from \
+     WHERE l.link_relation = 'produced' AND l.link_to IN (SELECT value FROM json_each(?1)) \
+     ORDER BY l.seq";
+
+/// Statements whose narrow paths the door-wide EXPLAIN guard must prove even when its real Brain
+/// does not happen to contain this recall shape.
+pub const STATEMENTS: &[&str] = &[RECORDING_ACTS];
 
 /// Trigram FTS supplies a bounded superset of knowledge and guidance candidates. Composition then
 /// narrows them by current Kind, selected field and standing; 65 says the bounded reader must leave
@@ -143,6 +153,74 @@ struct Material {
     seq: i64,
     attributed_to: Option<String>,
     recorded_at: f64,
+}
+
+#[derive(Clone, Debug)]
+struct RecordingAct {
+    id: String,
+    at: f64,
+    actor: String,
+    act: String,
+    conversation: Option<String>,
+    turn: Option<String>,
+    execution: Option<String>,
+    runtime: Option<String>,
+    detail: Py,
+}
+
+fn recording_acts(
+    scope: &mut dyn ReadScope,
+    ids: &[String],
+) -> Result<HashMap<String, RecordingAct>, OpError> {
+    let list = mentis_rules::id_list(ids.iter().map(String::as_str));
+    let mut raw: HashMap<String, Vec<RecordingAct>> = HashMap::new();
+    scope.query(RECORDING_ACTS, &[Param::Text(&list)], &mut |row| {
+        let target = text(row, 0)?.unwrap_or_default();
+        let at = match row.value(2)? {
+            Value::Real(at) => at,
+            Value::Integer(at) => at as f64,
+            _ => {
+                return Err(mentis_record::RecordError::Sqlite {
+                    detail: "recording act time is not a number".into(),
+                });
+            }
+        };
+        let detail = loads(&text(row, 9)?.unwrap_or_default()).ok_or_else(|| {
+            mentis_record::RecordError::Sqlite {
+                detail: "recording act detail is not JSON".into(),
+            }
+        })?;
+        raw.entry(target).or_default().push(RecordingAct {
+            id: text(row, 1)?.unwrap_or_default(),
+            at,
+            actor: text(row, 3)?.unwrap_or_default(),
+            act: text(row, 4)?.unwrap_or_default(),
+            conversation: text(row, 5)?,
+            turn: text(row, 6)?,
+            execution: text(row, 7)?,
+            runtime: text(row, 8)?,
+            detail,
+        });
+        Ok(Flow::Continue)
+    })?;
+    let mut out = HashMap::new();
+    for (target, acts) in raw {
+        // `ladder._recording_act`: prefer the named recording acts in contract order and choose the
+        // earliest of one kind; otherwise retain the first produced act in append order.
+        let picked = ["material-recorded", "material-proposed"]
+            .into_iter()
+            .find_map(|name| {
+                acts.iter()
+                    .filter(|act| act.act == name)
+                    .min_by(|left, right| left.at.total_cmp(&right.at))
+            })
+            .or_else(|| acts.first())
+            .cloned();
+        if let Some(picked) = picked {
+            out.insert(target, picked);
+        }
+    }
+    Ok(out)
 }
 
 fn material(
@@ -337,11 +415,82 @@ fn relevant(
             });
         }
     }
+    let acts = recording_acts(
+        scope,
+        &propositions
+            .iter()
+            .map(|entry| entry.id.clone())
+            .collect::<Vec<_>>(),
+    )?;
     let people: Vec<String> = propositions
         .iter()
-        .filter_map(|entry| entry.attributed_to.clone())
+        .filter_map(|entry| {
+            acts.get(&entry.id)
+                .map(|act| act.actor.clone())
+                .or_else(|| entry.attributed_to.clone())
+        })
         .collect();
     let aliases = crate::views::aliases(scope, &people)?;
+    let turns: Vec<&str> = acts
+        .values()
+        .filter_map(|act| act.turn.as_deref())
+        .collect();
+    let homes = reads::homes_of(scope, &turns)?;
+    let numbers = reads::numbers_of(scope, &homes)?;
+    let mut conversations: HashSet<String> = acts
+        .values()
+        .filter_map(|act| act.conversation.clone())
+        .collect();
+    conversations.extend(homes.values().cloned());
+    let mut personas = HashSet::new();
+    for act in acts.values() {
+        let Some(persona) = act.detail.get("persona") else {
+            continue;
+        };
+        if matches!(persona, Py::None) {
+            continue;
+        }
+        let Some(persona) = persona.as_str() else {
+            return Err(OpError::NotOwned {
+                why: "recording provenance with a non-text Persona remains Python's".into(),
+            });
+        };
+        if persona.starts_with("ent-") {
+            personas.insert(persona.to_owned());
+        }
+    }
+    let named: Vec<Id> = conversations.iter().cloned().map(Id).collect();
+    let names = mentis_rules::name_reads(scope, &named)?;
+    let persona_entries = material(scope, &personas.iter().cloned().collect::<Vec<_>>())?;
+    let conversation_name = |id: Option<&str>| -> Result<Py, OpError> {
+        let Some(id) = id else {
+            return Ok(Py::None);
+        };
+        Ok(match names.get(&Id(id.to_owned())) {
+            Some(mentis_rules::NameRead::Named(name)) => Py::str(name),
+            Some(mentis_rules::NameRead::Unnamed) | None => Py::None,
+            Some(mentis_rules::NameRead::NotPlain) => {
+                return Err(OpError::NotOwned {
+                    why: "recording provenance with a non-text name remains Python's".into(),
+                });
+            }
+        })
+    };
+    let persona_name = |id: Option<&str>| -> Result<Py, OpError> {
+        let Some(entry) = id.and_then(|id| persona_entries.get(id)) else {
+            return Ok(Py::None);
+        };
+        Ok(match entry.body.get("name") {
+            None | Some(Py::None) => Py::None,
+            Some(Py::Str(name)) => Py::str(name),
+            Some(_) => {
+                return Err(OpError::NotOwned {
+                    why: "recording provenance with a non-text Persona name remains Python's"
+                        .into(),
+                });
+            }
+        })
+    };
     let mut ranked_adopted = Vec::new();
     let mut ranked_experience = Vec::new();
     for entry in propositions {
@@ -363,24 +512,50 @@ fn relevant(
             .ok_or_else(|| OpError::NotOwned {
                 why: "matching knowledge without plain text remains Python's".into(),
             })?;
-        let participant = entry.attributed_to.as_deref();
+        let act = acts.get(&entry.id);
+        let participant = act
+            .map(|act| act.actor.as_str())
+            .or(entry.attributed_to.as_deref());
+        let turn = act.and_then(|act| act.turn.as_deref());
+        let conversation = act.and_then(|act| {
+            act.conversation
+                .as_deref()
+                .or_else(|| turn.and_then(|turn| homes.get(turn).map(String::as_str)))
+        });
+        let persona = act
+            .and_then(|act| act.detail.get("persona"))
+            .and_then(Py::as_str);
+        let model = act
+            .and_then(|act| act.detail.get("model"))
+            .cloned()
+            .unwrap_or(Py::None);
         let recorded_by = dict([
             ("participant", Py::opt_str(participant)),
             (
                 "alias",
-                Py::opt_str(participant.and_then(|id| aliases.get(id).map(String::as_str))),
+                Py::opt_str(participant.map(|id| aliases.get(id).map_or(id, String::as_str))),
             ),
-            ("runtime", Py::None),
-            ("model", Py::None),
-            ("persona", Py::None),
-            ("persona_name", Py::None),
-            ("conversation", Py::None),
-            ("conversation_name", Py::None),
-            ("turn", Py::None),
-            ("number", Py::None),
-            ("execution", Py::None),
+            (
+                "runtime",
+                Py::opt_str(act.and_then(|act| act.runtime.as_deref())),
+            ),
+            ("model", model),
+            ("persona", Py::opt_str(persona)),
+            ("persona_name", persona_name(persona)?),
+            ("conversation", Py::opt_str(conversation)),
+            ("conversation_name", conversation_name(conversation)?),
+            ("turn", Py::opt_str(turn)),
+            (
+                "number",
+                turn.and_then(|turn| numbers.get(turn))
+                    .map_or(Py::None, |number| Py::int(*number)),
+            ),
+            (
+                "execution",
+                Py::opt_str(act.and_then(|act| act.execution.as_deref())),
+            ),
             ("at", Py::Float(entry.recorded_at)),
-            ("act", Py::None),
+            ("act", Py::opt_str(act.map(|act| act.id.as_str()))),
         ]);
         let limits = entry
             .body
@@ -737,14 +912,7 @@ impl ReadOp for Recall {
                 Ok(Flow::Continue)
             })?;
         }
-        let relevant = relevant(
-            scope,
-            &said,
-            &content,
-            &candidates,
-            args.limit,
-            args.full,
-        )?;
+        let relevant = relevant(scope, &said, &content, &candidates, args.limit, args.full)?;
 
         let (governing, omitted, mut withheld) =
             governing(scope, &args.conversation, args.limit, args.full)?;
@@ -810,6 +978,9 @@ mod tests {
             ["durable", "record", "path"]
         );
         assert!(tokens("the and or xy").is_empty());
-        assert_eq!(said_tokens("The durable record"), ["the", "durable", "record"]);
+        assert_eq!(
+            said_tokens("The durable record"),
+            ["the", "durable", "record"]
+        );
     }
 }
