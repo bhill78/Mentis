@@ -2,7 +2,7 @@
 //! not synthesize or dispatch: it proves that an immutable prepared intent was sent as the owner's
 //! actual work-reach request, then records that identity in the Magnet Conversation.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use mentis_record::write::{Txn, WriteError};
@@ -668,6 +668,24 @@ fn captured_rows(page: &Json) -> Vec<Json> {
     rows
 }
 
+fn row_digests(page: &Json) -> HashMap<String, String> {
+    let mut found = HashMap::new();
+    let mut repeated = HashSet::new();
+    for source in page.get("sources").and_then(Json::as_array).into_iter().flatten() {
+        for row in source.get("results").and_then(Json::as_array).into_iter().flatten() {
+            let Some(id) = row.get("id").and_then(Json::as_str)
+                .filter(|id| !id.is_empty() && id.len() <= 128) else { continue; };
+            if !repeated.insert(id.to_owned()) { found.remove(id); continue; }
+            if let Ok(raw) = serde_json::to_vec(row) {
+                let digest: String = sha2::Sha256::digest(raw).iter()
+                    .map(|byte| format!("{byte:02x}")).collect();
+                found.insert(id.into(), digest);
+            }
+        }
+    }
+    found
+}
+
 fn excerpt(words: &str, most: usize) -> String {
     let one = words.split_whitespace().collect::<Vec<_>>().join(" ");
     let clipped = one.chars().take(most).collect::<String>();
@@ -816,6 +834,22 @@ pub fn direct_answer(
             "this Magnet's retained collection cannot be read as the evidence it claims, and no live source was substituted",
             Json::Null))?;
     let rows = captured_rows(&page);
+    let since = prior.as_ref().and_then(|value| value.get("data")).and_then(|data| data.get("basis"))
+        .and_then(|basis| basis.get("batch")).and_then(Json::as_str).map(str::to_owned);
+    let (new_ids, new_count) = if let Some(since) = &since {
+        if since == batch_ref { (Vec::new(), Some(0)) } else {
+            let mut earlier = Closure::new(root, brain, mid, conversation, 0);
+            earlier.add(tx, since, None, None)?;
+            let earlier_page = earlier.object(since).and_then(|value| value.get("page")).cloned()
+                .ok_or_else(|| refusal("collection-unreadable",
+                    "the retained earlier collection cannot be compared", Json::Null))?;
+            let before = row_digests(&earlier_page).into_values().collect::<HashSet<_>>();
+            let mut ids = row_digests(&page).into_iter().filter_map(|(id, digest)|
+                (!before.contains(&digest)).then_some(id)).collect::<Vec<_>>();
+            ids.sort();
+            let count = ids.len(); (ids, Some(count))
+        }
+    } else { (Vec::new(), None) };
     let mut standing = None;
     tx.query(STANDING, &[Param::Text(conversation), Param::Text(mid)], &mut |row| {
         standing = text(row, 0); Ok(Flow::Stop)
@@ -846,11 +880,9 @@ pub fn direct_answer(
                 return Err(refusal("nothing-new", "this collection holds no record the standing answer did not already read, so nothing was re-answered. The answer recorded against this question still stands.",
                     serde_json::json!({"batch": batch_ref, "new_count": 0})));
             }
-        } else if before.and_then(|basis| basis.get("batch")).and_then(Json::as_str) == Some(batch_ref) {
+        } else if new_count == Some(0) {
             return Err(refusal("nothing-new", "this collection holds no record the standing answer did not already read, so nothing was re-answered. The answer recorded against this question still stands.",
                 serde_json::json!({"batch": batch_ref, "new_count": 0})));
-        } else {
-            return Err(WriteError::Unsure { detail: NOT_OWNED.into() });
         }
     }
     let mut lines = direct_lines(&question_text, &rows, context.as_ref());
@@ -928,13 +960,13 @@ pub fn direct_answer(
     let held_manifest = perspective::hold(tx, root, at, actor, mid, &manifest, "manifest")?;
     let provenance = serde_json::json!({"grounded_in": "collection", "outside_authorized": [],
         "outside_reads": [], "explored_outside": false});
-    let since = prior.as_ref().and_then(|value| value.get("data")).and_then(|data| data.get("basis"))
-        .and_then(|basis| basis.get("batch")).cloned().unwrap_or(Json::Null);
-    let new_count = if since.as_str() == Some(batch_ref) { Json::from(0) } else { Json::Null };
+    let since = since.map(Json::String).unwrap_or(Json::Null);
+    let new_count = new_count.map(Json::from).unwrap_or(Json::Null);
     let mut basis = serde_json::json!({"batch": batch_ref,
         "digest": activation.get("artifact").and_then(|value| value.get("digest")).cloned().unwrap_or(Json::Null),
         "collected_at": collected_at, "state": page.get("state").cloned().unwrap_or(Json::Null),
-        "rows": rows.len(), "new_count": new_count, "new": [], "since": since}).as_object().cloned().unwrap();
+        "rows": rows.len(), "new_count": new_count, "new": new_ids.iter().take(100).cloned().collect::<Vec<_>>(),
+        "since": since}).as_object().cloned().unwrap();
     if let Some(context) = &context {
         basis.insert("summary_context".into(), context.get("basis").cloned().unwrap_or(Json::Null));
     }

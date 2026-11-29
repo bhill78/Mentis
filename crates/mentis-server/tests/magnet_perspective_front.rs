@@ -479,6 +479,10 @@ async fn first_extractively_written_standing_answer_stays_in_rust() {
     assert_ne!(regenerated["answer"], answer["answer"]);
     assert_eq!(regenerated["basis"]["new_count"], 0);
     assert_eq!(regenerated["basis"]["since"], fixture["batch"]);
+    let (status, unchanged) = post(address, &path, &serde_json::json!({
+        "brain": fixture["brain"], "op": "direct-answer-native-3"})).await;
+    assert_eq!(status, 422, "{unchanged}");
+    assert_eq!(unchanged["code"], "nothing-new");
     let (status, detail) = get(address, &format!("/fluid/api/magnets/{mid}/perspectives/{topic}")).await;
     assert_eq!(status, 200, "{detail}");
     assert_eq!(detail["freshness"]["status"], "current", "{detail}");
@@ -503,6 +507,10 @@ async fn fresh_extractive_question_records_its_revision_and_answer_in_rust() {
     assert_eq!(status, 200, "{detail}");
     assert_eq!(detail["current_question"]["text"], "What changed now?");
     assert_eq!(detail["question"], answer["question"]);
+    let (status, unchanged) = post(address, &format!("{base}/answer"), &serde_json::json!({
+        "brain": fixture["brain"], "op": "direct-question-native-2"})).await;
+    assert_eq!(status, 422, "{unchanged}");
+    assert_eq!(unchanged["code"], "nothing-new");
 }
 
 #[tokio::test(flavor = "multi_thread")]
