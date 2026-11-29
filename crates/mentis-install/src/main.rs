@@ -61,7 +61,9 @@ fn container_command(args: &[String]) -> Result<u8, Refused> {
         .unwrap_or_else(|_| "8760".into())
         .parse()
         .map_err(|_| Refused("MENTIS_PORT needs a number from 1 through 65535".into()))?;
-    let host = std::env::var("MENTIS_HOST").ok();
+    // Loopback is the native standalone default. A container has its own network namespace, so
+    // it must listen on that namespace and Docker/Podman decides which host interfaces publish it.
+    let host = Some(std::env::var("MENTIS_HOST").unwrap_or_else(|_| "0.0.0.0".into()));
     let public_origin = std::env::var("MENTIS_PUBLIC_ORIGIN").ok();
     let layout = Layout::new(
         application_root,

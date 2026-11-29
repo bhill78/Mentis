@@ -35,7 +35,12 @@ while [ "$i" -lt 60 ]; do
     }
     logs=$(docker logs "$name" 2>&1 || true)
     case "$logs" in
-        *"listening"*) exit 0 ;;
+        *"answering on"*)
+            address=$(docker port "$name" 8760/tcp | sed -n '1s/.*://p')
+            if curl -fsS -H 'X-Mentis-Client: 1' "http://127.0.0.1:$address/api/pulse" >/dev/null; then
+                exit 0
+            fi
+            ;;
     esac
     i=$((i + 1))
     sleep 1
