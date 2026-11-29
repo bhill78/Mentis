@@ -380,6 +380,34 @@ fn linked_on(reader: &dyn RecordReader, conversation: &str) {
     }
 }
 
+fn responses_on(reader: &dyn RecordReader, conversation: &str) {
+    use mentis_ops::ReadOp;
+    use mentis_ops::conversation_live::{
+        ConversationResponses, ConversationResponsesArgs, ResponseField,
+    };
+    for field in [ResponseField::Awaiting, ResponseField::Failures] {
+        let mut scope = reader.read_scope(ReadClass::Foreground).unwrap();
+        let before = scope.statements();
+        let got = ConversationResponses.read(
+            scope.as_mut(),
+            &mentis_ops::ReadRequest {
+                args: ConversationResponsesArgs {
+                    conversation: conversation.to_owned(),
+                    field,
+                },
+                cursor: None,
+                limit: None,
+                deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            },
+        );
+        println!(
+            "responses on {conversation}: {} statements, {}",
+            scope.statements() - before,
+            if got.is_ok() { "answered" } else { "forwarded" }
+        );
+    }
+}
+
 fn scans_chained(line: &str) -> bool {
     let Some(rest) = line.strip_prefix("SCAN ") else {
         return false;
@@ -504,6 +532,7 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
          ORDER BY l.seq DESC LIMIT 1",
     );
     linked_on(&reader, if linked.is_empty() { &largest } else { &linked });
+    responses_on(&reader, &largest);
 
     let mut statements = BTreeMap::<String, u32>::new();
     for file in std::fs::read_dir(&trace).unwrap() {
