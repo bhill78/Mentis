@@ -467,9 +467,49 @@ pub fn apply_plain<E>(
     examined: E,
     withheld: &BTreeSet<String>,
     scope: &Json,
+    act_detail: Map<String, Json>,
+    actor: &str,
+    written_by: Option<&str>,
+) -> Result<Applied, WriteError>
+where
+    E: Fn(&str) -> bool,
+{
+    apply_plain_because(
+        tx,
+        root,
+        now,
+        source,
+        collection,
+        connector,
+        observations,
+        examined,
+        withheld,
+        scope,
+        act_detail,
+        actor,
+        written_by,
+        "a confirmed Bulk Source sweep",
+    )
+}
+
+/// The same atomic sweep with provenance supplied by the one caller whose collection was
+/// confirmed by scheduled activity rather than a person at the Source door.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_plain_because<E>(
+    tx: &mut Txn<'_>,
+    root: &Path,
+    now: f64,
+    source: &str,
+    collection: &str,
+    connector: &str,
+    observations: &[Map<String, Json>],
+    examined: E,
+    withheld: &BTreeSet<String>,
+    scope: &Json,
     mut act_detail: Map<String, Json>,
     actor: &str,
     written_by: Option<&str>,
+    because: &str,
 ) -> Result<Applied, WriteError>
 where
     E: Fn(&str) -> bool,
@@ -556,7 +596,7 @@ where
         at: now,
         actor: actor.into(),
         act: "source-swept".into(),
-        because: Some("a confirmed Bulk Source sweep".into()),
+        because: Some(because.into()),
         about: Some(Py::List(
             std::iter::once(collection)
                 .chain(admitted.iter().map(String::as_str))

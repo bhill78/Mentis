@@ -861,6 +861,44 @@ pub fn sweep_existing(
     )
 }
 
+/// Confirm an existing preview for scheduled activity, preserving the ordinary Source checks and
+/// transaction while recording why this unattended sweep happened.
+#[allow(clippy::too_many_arguments)]
+pub fn sweep_existing_because(
+    record: &dyn RecordReader,
+    writer: &Writer,
+    brain: &Path,
+    plans: &Mutex<Plans>,
+    now: f64,
+    collection: &str,
+    plan_id: &str,
+    actor: &str,
+    written_by: Option<&str>,
+    sensitive: BTreeMap<String, String>,
+    categories: BTreeMap<String, String>,
+    acknowledge_binding_change: bool,
+    progress: Option<&crate::source_runs::Progress>,
+    because: &str,
+) -> Result<Json, String> {
+    sweep_existing_config(
+        record,
+        writer,
+        brain,
+        plans,
+        now,
+        collection,
+        plan_id,
+        actor,
+        written_by,
+        sensitive,
+        categories,
+        acknowledge_binding_change,
+        progress,
+        None,
+        because,
+    )
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Revision {
     pub scope: source_filesystem::Scope,
@@ -885,6 +923,43 @@ pub fn sweep_existing_with_revision(
     acknowledge_binding_change: bool,
     progress: Option<&crate::source_runs::Progress>,
     revision: Option<Revision>,
+) -> Result<Json, String> {
+    sweep_existing_config(
+        record,
+        writer,
+        brain,
+        plans,
+        now,
+        collection,
+        plan_id,
+        actor,
+        written_by,
+        sensitive,
+        categories,
+        acknowledge_binding_change,
+        progress,
+        revision,
+        "a confirmed Bulk Source sweep",
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sweep_existing_config(
+    record: &dyn RecordReader,
+    writer: &Writer,
+    brain: &Path,
+    plans: &Mutex<Plans>,
+    now: f64,
+    collection: &str,
+    plan_id: &str,
+    actor: &str,
+    written_by: Option<&str>,
+    sensitive: BTreeMap<String, String>,
+    categories: BTreeMap<String, String>,
+    acknowledge_binding_change: bool,
+    progress: Option<&crate::source_runs::Progress>,
+    revision: Option<Revision>,
+    sweep_because: &str,
 ) -> Result<Json, String> {
     let corpus = record.corpus_id();
     let mut read = record
@@ -1099,6 +1174,7 @@ pub fn sweep_existing_with_revision(
         .map(str::to_owned)
         .collect::<Vec<_>>();
     let because = revision.and_then(|value| value.because);
+    let sweep_because = sweep_because.to_owned();
     let applied = writer
         .run(move |tx| {
             let current_binding = source_bindings::binding(&root, &corpus_owned, &collection_owned)
@@ -1145,7 +1221,7 @@ pub fn sweep_existing_with_revision(
             } else {
                 current_scope.and_then(|(_, revision)| revision)
             };
-            crate::source_acquisition::apply(
+            crate::source_acquisition::apply_because(
                 tx,
                 &root,
                 now,
@@ -1160,6 +1236,7 @@ pub fn sweep_existing_with_revision(
                 detail,
                 &actor,
                 written_by.as_deref(),
+                &sweep_because,
             )
         })
         .map_err(|error| error.to_string())?;

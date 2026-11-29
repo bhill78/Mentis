@@ -451,6 +451,64 @@ fn existing_bound_folder_gets_a_native_indexed_preview() {
         serde_json::json!(["note.md"])
     );
     assert!(plans.lock().unwrap().is_empty());
+    std::fs::write(folder.join("note.md"), b"scheduled change").unwrap();
+    let scheduled_plan = source_service::plan_existing(
+        &reader,
+        &root,
+        &plans,
+        1_795_000_302.5,
+        &collection,
+        BTreeMap::new(),
+        BTreeMap::new(),
+        None,
+    )
+    .unwrap();
+    let scheduled = source_service::sweep_existing_because(
+        &reader,
+        &writer,
+        &root,
+        &plans,
+        1_795_000_302.75,
+        &collection,
+        scheduled_plan["plan"].as_str().unwrap(),
+        "ent-owner",
+        Some("scheduled:magnet-due"),
+        BTreeMap::new(),
+        BTreeMap::new(),
+        false,
+        None,
+        "its Magnet's collection was due on the schedule its configuration sets",
+    )
+    .unwrap();
+    assert_eq!(
+        scheduled["admitted_by_action"]["changed"],
+        serde_json::json!(["note.md"])
+    );
+    let mut scope = reader.read_scope(ReadClass::Connector).unwrap();
+    let mut provenance = None;
+    scope
+        .query(
+            "SELECT because, detail FROM operational WHERE id = ?1",
+            &[Param::Text(scheduled["act"].as_str().unwrap())],
+            &mut |row| {
+                provenance = Some((
+                    row.value(0)?.text().map(str::to_owned),
+                    row.value(1)?.text().map(str::to_owned),
+                ));
+                Ok(Flow::Stop)
+            },
+        )
+        .unwrap();
+    let (because, detail) = provenance.unwrap();
+    assert_eq!(
+        because.as_deref(),
+        Some("its Magnet's collection was due on the schedule its configuration sets")
+    );
+    assert_eq!(
+        serde_json::from_str::<Json>(detail.as_deref().unwrap()).unwrap()["written_by"],
+        "scheduled:magnet-due"
+    );
+    drop(scope);
     let stale = source_service::plan_existing(
         &reader,
         &root,

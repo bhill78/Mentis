@@ -534,8 +534,38 @@ pub fn apply(
     actor: &str,
     written_by: Option<&str>,
 ) -> Result<Applied, WriteError> {
+    apply_because(
+        tx,
+        root,
+        now,
+        source,
+        collection,
+        survey,
+        scope,
+        act_detail,
+        actor,
+        written_by,
+        "a confirmed Bulk Source sweep",
+    )
+}
+
+/// Record a retained survey with explicit provenance for the scheduled due runner.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_because(
+    tx: &mut Txn<'_>,
+    root: &Path,
+    now: f64,
+    source: &str,
+    collection: &str,
+    survey: &Survey,
+    scope: &Json,
+    act_detail: Map<String, Json>,
+    actor: &str,
+    written_by: Option<&str>,
+    because: &str,
+) -> Result<Applied, WriteError> {
     let withheld = survey.withheld.keys().cloned().collect::<BTreeSet<_>>();
-    source_sweep::apply_plain(
+    source_sweep::apply_plain_because(
         tx,
         root,
         now,
@@ -549,6 +579,7 @@ pub fn apply(
         act_detail,
         actor,
         written_by,
+        because,
     )
 }
 
