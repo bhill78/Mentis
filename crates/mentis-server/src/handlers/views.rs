@@ -1,5 +1,6 @@
 //! R4.2's owner-side durable views.
 
+use mentis_ops::conversation_window::{self, ConversationWindow, ConversationWindowArgs, Mode};
 use mentis_ops::pyjson::{Py, dict};
 use mentis_ops::views::{
     ConversationFields, ConversationFieldsArgs, DecisionsView, DecisionsViewArgs, IntakeView,
@@ -261,15 +262,19 @@ fn conversation_fields(context: &Context, ask: &Ask) -> Reply {
     let Some(query) = Query::parse(&ask.query) else {
         return Reply::NotOwned;
     };
-    let Some(raw) = query.first("fields") else {
-        return Reply::NotOwned;
-    };
     let Some(rest) = ask.path.strip_prefix("/api/conversations/") else {
         return Reply::NotOwned;
     };
     if !plain_id(rest) {
         return Reply::NotOwned;
     }
+    let Some(raw) = query.first("fields") else {
+        // Python reads `fields` first, and answers anything else with its whole read.
+        return match window_asked(&query) {
+            Some((mode, size, replies)) => conversation_window(context, rest, mode, size, replies),
+            None => Reply::NotOwned,
+        };
+    };
     let fields: Vec<String> = raw
         .split(',')
         .map(python::strip)
@@ -316,6 +321,92 @@ fn conversation_fields(context: &Context, ask: &Ask) -> Reply {
     }
 }
 
+/// A count of ASCII digits, as `_batch_asked` takes one, and no more than `most`.
+fn count(raw: &str, least: usize, most: usize) -> Option<usize> {
+    if raw.is_empty() || raw.len() > 6 || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    raw.parse().ok().filter(|n| (least..=most).contains(n))
+}
+
+/// `?window=` as `docs/rust/M5-conversation-window.md` reads it. `None` is anything else, which goes
+/// on to Python's batch read; so is a Topic focus (`topic=`), which the window doesn't draw.
+fn window_asked(query: &Query) -> Option<(Mode, usize, usize)> {
+    let raw = query.first("window")?;
+    if query.first("topic").is_some() {
+        return None;
+    }
+    let replies = match query.first("replies") {
+        None => conversation_window::DEFAULT_REPLIES,
+        Some(raw) => count(raw, 0, conversation_window::MOST)?,
+    };
+    match raw {
+        "thread" => {
+            let root = query.first("root").filter(|root| plain_id(root))?;
+            let skip = match query.first("skip") {
+                None => 0,
+                Some(raw) => count(raw, 0, 999_999)?,
+            };
+            Some((
+                Mode::Thread {
+                    root: root.to_owned(),
+                    skip,
+                },
+                conversation_window::DEFAULT_SIZE,
+                replies,
+            ))
+        }
+        "ids" => {
+            let mut ids: Vec<String> = Vec::new();
+            for id in query.first("ids")?.split(',') {
+                if !plain_id(id) {
+                    return None;
+                }
+                if !ids.iter().any(|seen| seen == id) {
+                    ids.push(id.to_owned());
+                }
+            }
+            if ids.len() > conversation_window::MOST {
+                return None;
+            }
+            Some((Mode::Ids(ids), conversation_window::DEFAULT_SIZE, replies))
+        }
+        size => {
+            let size = count(size, 1, conversation_window::MOST)?;
+            let at = |name| query.first(name).map(|raw| count(raw, 0, 999_999_999));
+            let mode = match (at("before"), at("after"), at("around")) {
+                (None, None, None) => Mode::Recent,
+                (Some(n), None, None) => Mode::Before(n? as u64),
+                (None, Some(n), None) => Mode::After(n? as u64),
+                (None, None, Some(n)) => Mode::Around(n? as u64),
+                _ => return None,
+            };
+            Some((mode, size, replies))
+        }
+    }
+}
+
+fn conversation_window(
+    context: &Context,
+    conversation: &str,
+    mode: Mode,
+    size: usize,
+    replies: usize,
+) -> Reply {
+    let asked = ConversationWindowArgs {
+        conversation: conversation.to_owned(),
+        mode,
+        size,
+        replies,
+    };
+    match read(context, &ConversationWindow, &asked, None) {
+        Ok(mut read) => answer(read.rows.pop().expect("the window answers one row").0),
+        // Python's read of a Conversation it hasn't is its own to answer.
+        Err(OpError::NotFound { .. }) => Reply::NotOwned,
+        Err(error) => failed(error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -336,6 +427,46 @@ mod tests {
             })),
             Reply::Answer { status: 500, .. }
         ));
+    }
+
+    #[test]
+    fn a_window_is_read_only_in_the_forms_the_contract_names() {
+        let asked = |q: &str| window_asked(&Query::parse(q).unwrap());
+        assert_eq!(asked("window=20"), Some((Mode::Recent, 20, 20)));
+        assert_eq!(
+            asked("window=5&before=40&replies=0"),
+            Some((Mode::Before(40), 5, 0))
+        );
+        assert_eq!(asked("window=8&around=7"), Some((Mode::Around(7), 8, 20)));
+        assert_eq!(
+            asked("window=thread&root=ent-1&skip=20&replies=10"),
+            Some((
+                Mode::Thread {
+                    root: "ent-1".into(),
+                    skip: 20
+                },
+                20,
+                10
+            ))
+        );
+        assert_eq!(
+            asked("window=ids&ids=ent-1,ent-2,ent-1"),
+            Some((Mode::Ids(vec!["ent-1".into(), "ent-2".into()]), 20, 20))
+        );
+        for python in [
+            "batch=30",
+            "window=0",
+            "window=65",
+            "window=%C2%B2",
+            "window=20&before=3&after=4",
+            "window=20&replies=65",
+            "window=20&topic=ent-9",
+            "window=20&before=x",
+            "window=thread",
+            "window=ids&ids=a/b",
+        ] {
+            assert_eq!(asked(python), None, "{python}");
+        }
     }
 
     #[test]

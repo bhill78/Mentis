@@ -741,10 +741,8 @@ mod tests {
         let deep: Vec<(String, String)> = (0..9)
             .map(|n| (format!("d{n}"), format!("d{}", n + 1)))
             .collect();
-        let mut pairs: Vec<(&str, &str)> = deep
-            .iter()
-            .map(|(a, b)| (a.as_str(), b.as_str()))
-            .collect();
+        let mut pairs: Vec<(&str, &str)> =
+            deep.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
         pairs.extend([("a", "b"), ("b", "c"), ("x", "y"), ("y", "x")]);
         let walk = levels(&["a", "d0", "d2", "x"], &links(&pairs));
         assert!(alike_alone("a", &walk));

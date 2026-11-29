@@ -39,9 +39,11 @@ const LINKS_TO: &str = "SELECT id, link_from FROM entry WHERE link_relation = ?1
     ORDER BY seq";
 const TOPICS: &str = "SELECT e.id FROM entry l JOIN entry e ON e.id = l.link_from \
     WHERE l.link_relation = 'topic-of' AND l.link_to = ?1 ORDER BY e.recorded_at, e.seq";
-const TOPIC_TURNS: &str = "SELECT COUNT(DISTINCT link_from) FROM entry WHERE link_relation = \
-    'about-topic' AND link_to = ?1 AND id NOT IN (SELECT link_to FROM entry WHERE link_relation = \
-    (SELECT body FROM entry WHERE def_name = 'superseding-relation' LIMIT 1))";
+/// Each ending link is looked for by what it ends (`idx_entry_link_to`): `id NOT IN (SELECT link_to
+/// FROM entry WHERE link_relation = ...)` walked that whole index for every count.
+const TOPIC_TURNS: &str = "SELECT COUNT(DISTINCT l.link_from) FROM entry l WHERE l.link_relation = \
+    'about-topic' AND l.link_to = ?1 AND NOT EXISTS (SELECT 1 FROM entry s WHERE s.link_to = l.id \
+    AND s.link_relation = (SELECT body FROM entry WHERE def_name = 'superseding-relation' LIMIT 1))";
 
 fn py_body(text: &str) -> Result<Py, OpError> {
     loads(text).ok_or_else(|| python_says("a body this cannot read"))
@@ -1407,7 +1409,7 @@ fn thread_of(scope: &mut dyn ReadScope, args: &ThreadViewArgs) -> Result<Py, OpE
 
 /// `_threads_of`'s `climb`: what this ultimately answers among these Turns, and of a cycle, its
 /// oldest.
-fn thread_root<'a>(
+pub(crate) fn thread_root<'a>(
     turn: &'a str,
     chain: &'a HashMap<String, String>,
     order: &HashMap<&str, usize>,

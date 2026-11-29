@@ -16,8 +16,13 @@ numbering/chains/serialisation. Quiet draws `name`, `participants`, `topics`, `t
     GET /api/conversations/<cid>?window=thread&root=<turn>&skip=<K>[&replies=<R>]
     GET /api/conversations/<cid>?window=ids&ids=<turn>,<turn>,...          (at most 64)
 
-`N` is 1..64 (default 20), `R` 0..64 (default 20). Served by the front's `conversation-window`
-handler. Where Rust declines (anything it can't be sure of, or a busy/expired scope) the request is
+`N` is 1..64 (default 20), `R` 0..64 (default 20). Served by the `conversation-fields` route's
+handler, which already owns `GET /api/conversations/{}` (the route table refuses two rules on one
+path): `fields=` keeps its own form, and without it `window=` is the window. Any other parameter,
+`batch=` included, is ignored, so a client can send `batch=` beside `window=` for the forwarded
+answer; a `topic=` focus is forwarded. The op is `mentis_ops::conversation_window`
+(`ConversationWindow`, op name `conversation-window`). `before=n` and `after=n` are roots numbered
+below and above `n`, which need not be a root; `around=n` names a Turn of this Conversation. Where Rust declines (anything it can't be sure of, or a busy/expired scope) the request is
 forwarded unchanged, Python ignores `window` and answers its legacy batch read (no `window` key);
 the client reads that shape as before. Nothing in Python changes.
 
@@ -40,25 +45,38 @@ the client reads that shape as before. Nothing in Python changes.
     }
 
 `thread` mode: `turns` is the root (when `skip` = 0) and descendants `skip .. skip+R` of the root in
-thread order; `window.more` = descendants after them. `ids` mode: `turns` the named Turns of this
-Conversation, in the order asked; `folded` empty.
+thread order; `window.more` = descendants after them. `skip` counts positions in thread order, a
+pending descendant included. `first` = `last` = the root's number. `ids` mode: `turns` the named
+Turns of this Conversation, in the order asked (others are left out); `folded` empty, `first` and
+`last` null, and no `reply_page`.
 
 **Roots, drawn, folded.** A root is a Turn whose thread root (`_threads_of`'s climb over this
 Conversation's Turns, a cycle's oldest) is itself. Recent/before/after/around count `N` *drawn*
 roots: `agent_work.classify` (Rust `window::classify`) answers None. Folded roots between them are
 `folded` stubs `{id, number, at, author, author_alias, agent_work, thread_replies}`, never views;
-the scan stops after 400 roots (`BATCH_FOLD_SCAN`). `around=<n>`: the window holds the thread of
-Turn `n` (its root's thread when `n` is a reply), with `N/2` drawn roots each side as far as they
-exist, and `n` itself and its ancestors are always in `turns`.
+a stub's `agent_work` is the full classify object `{kind, why, to, to_name}`. The scan classifies
+roots outward from where the window starts in chunks (`N + 8`, doubling), so its statements follow
+the folded roots it meets, not the history, and it stops after `N` + 400 roots (`BATCH_FOLD_SCAN`),
+the window then spanning every root it looked at. `around=<n>`: the window holds the thread of
+Turn `n` (its root's thread when `n` is a reply, drawn whether or not it folds), with `N/2` drawn
+roots before it and `N - N/2 - 1` after as far as they exist, and `n` itself and its ancestors are
+always in `turns`. `first`/`last` are the oldest/newest root of the span, drawn or folded; `newer`
+counts from the highest-numbered Turn shown (roots, replies and stubs).
 
 **Light view.** These keys of Python's `_turn_view` + `_placed` for that Turn in this Conversation,
 each Python's exact value: `id number parts author author_alias written_by at topics answering
 replies agent_work revision deleted root answering_number parent_in_scope thread_replies
 thread_repliers`. A root also carries `reply_page: {"shown": k, "more": m}` (its descendants in
 `turns` and after them; `k + m == thread_replies`, exact). A root's reply page is its first `R`
-descendants in thread order (ascending number). A Turn Rust can't view exactly (for instance a part
+descendants in thread order (ascending number); `shown` counts the page, pending Turns included.
+In `around`, the page also holds `n` and its ancestors when they fall after the first `R`. A Turn
+Rust can't view exactly (for instance a part
 Python annotates in a way not ported) is listed in `pending` and left out of `turns`; the client
-reads it through `/api/turns?ids=`.
+reads it through `/api/turns?ids=`. Pending today: a part `annotate_part` would annotate (an
+`anchor`, or a non-text part with a true `ref` other than `acquired`/`object`), a body without a
+list of parts, a line `presented` can't read, and an `agent_work` whose walk met a Turn twice,
+left one unread or reached eight levels down (`classify_each`), where `classify([turn])` alone
+might answer differently.
 
 Everything else a post shows -- `addressees`, `expectations`, `decision_forms`, `anchors`,
 `returned_with`, `recovered`, `execution`, `runtime`, `linked_into`, `chose`, `discovered_under`,
@@ -70,8 +88,9 @@ Everything else a post shows -- `addressees`, `expectations`, `decision_forms`, 
 
 Statements per answer are a constant (`Budget`), independent of the Conversation's size: every
 per-Turn read is one statement over a `json_each` id list. Bytes follow what is shown. The one read
-that touches every Turn of the Conversation is the ordering spine (ids, `recorded_at`, `seq` of its
-contributions, off `idx_entry_link_to`) that numbers the window; no body, link chain or act outside
+that touches every Turn of the Conversation is the ordering spine (ids, `recorded_at`, `seq`,
+author and first `replies-to` target of its contributions, off `idx_entry_link_to` and
+`idx_entry_link_from`) that numbers the window and finds its roots, counts and repliers; no body, link chain or act outside
 the window is read. Proven by `crates/mentis-ops/tests/conversation_window.rs` (tenfold history,
 same visible content: equal statements, equal bytes) and `door_query_plans.rs` (every statement
 searches an index).

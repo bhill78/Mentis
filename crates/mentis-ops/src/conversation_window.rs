@@ -1,0 +1,774 @@
+//! M5's Conversation window: `GET /api/conversations/<cid>?window=...`, whose contract is
+//! `docs/rust/M5-conversation-window.md`.
+//!
+//! **Its cost follows the window, not the history.** One statement reads the Conversation's ordering
+//! spine: each Turn's id, time, author and the Turn it answers, without a body. Everything else is
+//! read for the Turns the window shows, each as one statement over a `json_each` list, so statements
+//! are a constant and bytes follow what is shown.
+//!
+//! **Python's value for each key, or `pending`.** Each key of a light view is what `_turn_view` and
+//! `_placed` say of that Turn in this Conversation. A Turn this can't be sure of (a part Python
+//! annotates, a line `presented` can't read, an `agent_work` a walk over many posts can't promise for
+//! one) is named in `pending` and left out of `turns`, for the client to read through `/api/turns`.
+
+use std::collections::{HashMap, HashSet};
+
+use mentis_record::{Flow, Id, Param, ReadScope};
+use mentis_rules::{Reading, id_list, now_reads_walking_only_what_changed};
+
+use crate::pyjson::{Py, dict, loads};
+use crate::views::{ConversationFields, ConversationFieldsArgs, ViewRow, thread_root};
+use crate::window::{classify, reads};
+use crate::{Budget, OpError, ReadAnswer, ReadOp, ReadRequest};
+
+/// The most roots a window draws, replies a root's page holds, and Turns `ids` names.
+pub const MOST: usize = 64;
+pub const DEFAULT_SIZE: usize = 20;
+pub const DEFAULT_REPLIES: usize = 20;
+/// `BATCH_FOLD_SCAN`: how far past what it draws a window looks for roots to draw.
+pub const FOLD_SCAN: usize = 400;
+
+/// The ordering spine: every Turn of the Conversation, by `(recorded_at, seq)` as `cv.turns`
+/// numbers them, with its author and the Turn its first `replies-to` names (`_reply_chain`). No
+/// body. The one read that grows with the Conversation.
+const SPINE: &str = "SELECT DISTINCT e.id, e.recorded_at, e.seq, e.attributed_to, \
+     (SELECT r.link_to FROM entry r WHERE r.link_from = e.id AND r.link_relation = 'replies-to' \
+      ORDER BY r.seq LIMIT 1) \
+     FROM entry l JOIN entry e ON e.id = l.link_from \
+     WHERE l.link_relation = 'in-conversation' AND l.link_to = ?1 \
+       AND e.family = 'entry' AND e.def_name = 'contribution' AND e.link_relation IS NULL \
+     ORDER BY e.recorded_at, e.seq";
+
+/// `entry["written_by"]`, which `presented` keeps from the root.
+const WRITTEN: &str =
+    "SELECT id, written_by FROM entry WHERE id IN (SELECT value FROM json_each(?1))";
+
+/// This op's own statements; the rest are the shared readings it calls.
+pub const STATEMENTS: &[&str] = &[SPINE, WRITTEN];
+
+/// The most `classify` calls one side of a fold scan makes: chunks of `need + 8`, doubling, up to
+/// `need + FOLD_SCAN` roots.
+const SCAN_CHUNKS: u32 = 7;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// The newest `size` drawn roots.
+    Recent,
+    /// The `size` drawn roots numbered below this.
+    Before(u64),
+    /// The `size` drawn roots numbered above this.
+    After(u64),
+    /// The thread of Turn `n`, with `size / 2` drawn roots before it and the rest after.
+    Around(u64),
+    /// A root's descendants `skip .. skip + replies`, after the root itself when `skip` is 0.
+    Thread { root: String, skip: usize },
+    /// These Turns, in this order.
+    Ids(Vec<String>),
+}
+
+impl Mode {
+    fn name(&self) -> &'static str {
+        match self {
+            Mode::Recent => "recent",
+            Mode::Before(_) => "before",
+            Mode::After(_) => "after",
+            Mode::Around(_) => "around",
+            Mode::Thread { .. } => "thread",
+            Mode::Ids(_) => "ids",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ConversationWindowArgs {
+    pub conversation: String,
+    pub mode: Mode,
+    /// 1 ..= [`MOST`].
+    pub size: usize,
+    /// 0 ..= [`MOST`].
+    pub replies: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ConversationWindow;
+
+/// One Turn of the spine. Its number is its place, from 1.
+struct Turn {
+    id: String,
+    at: Py,
+    author: Option<String>,
+    /// What its first `replies-to` names, in this Conversation or not.
+    parent: Option<String>,
+}
+
+/// The Conversation's threads, worked out in memory from the spine, as `_threads_of` and
+/// `_subtree` work them out from every Turn.
+struct Spine {
+    turns: Vec<Turn>,
+    at: HashMap<String, usize>,
+    /// Each Turn's thread root, by place.
+    root_of: Vec<usize>,
+    /// The Turns directly under each, by place, ascending.
+    kids: Vec<Vec<usize>>,
+    /// The thread roots, ascending: what the window pages by.
+    roots: Vec<usize>,
+}
+
+impl Spine {
+    fn read(scope: &mut dyn ReadScope, conversation: &str) -> Result<Spine, OpError> {
+        let mut turns = Vec::new();
+        scope.query(SPINE, &[Param::Text(conversation)], &mut |row| {
+            turns.push(Turn {
+                id: reads::text(row, 0)?.unwrap_or_default(),
+                at: reads::number(row, 1)?,
+                author: reads::text(row, 3)?,
+                parent: reads::text(row, 4)?,
+            });
+            Ok(Flow::Continue)
+        })?;
+        let at: HashMap<String, usize> = turns
+            .iter()
+            .enumerate()
+            .map(|(i, turn)| (turn.id.clone(), i))
+            .collect();
+        let chain: HashMap<String, String> = turns
+            .iter()
+            .filter_map(|turn| Some((turn.id.clone(), turn.parent.clone()?)))
+            .collect();
+        let order: HashMap<&str, usize> = at.iter().map(|(id, i)| (id.as_str(), *i)).collect();
+        let root_of: Vec<usize> = turns
+            .iter()
+            .map(|turn| at[thread_root(&turn.id, &chain, &order)])
+            .collect();
+        let mut kids = vec![Vec::new(); turns.len()];
+        for (i, turn) in turns.iter().enumerate() {
+            if let Some(up) = turn.parent.as_ref().and_then(|p| at.get(p))
+                && *up != i
+            {
+                kids[*up].push(i);
+            }
+        }
+        let roots = (0..turns.len()).filter(|i| root_of[*i] == *i).collect();
+        Ok(Spine {
+            turns,
+            at,
+            root_of,
+            kids,
+            roots,
+        })
+    }
+
+    fn number(&self, i: usize) -> i64 {
+        i as i64 + 1
+    }
+
+    /// `_subtree`: every Turn under this one, ascending, each once.
+    fn under(&self, i: usize) -> Vec<usize> {
+        let mut seen: HashSet<usize> = HashSet::from([i]);
+        let mut got = Vec::new();
+        let mut stack: Vec<usize> = self.kids[i].clone();
+        while let Some(r) = stack.pop() {
+            if !seen.insert(r) {
+                continue;
+            }
+            got.push(r);
+            stack.extend(self.kids[r].iter().copied());
+        }
+        got.sort_unstable();
+        got
+    }
+
+    /// `_ancestry` within this Conversation: from the thread's root down to this Turn.
+    fn ancestry(&self, i: usize) -> Vec<usize> {
+        let mut out = vec![i];
+        let mut seen = HashSet::from([i]);
+        let mut up = self.turns[i].parent.as_ref().and_then(|p| self.at.get(p));
+        while let Some(next) = up {
+            if !seen.insert(*next) {
+                break;
+            }
+            out.push(*next);
+            up = self.turns[*next]
+                .parent
+                .as_ref()
+                .and_then(|p| self.at.get(p));
+        }
+        out.reverse();
+        out
+    }
+}
+
+/// Roots walked in one direction from where the window starts, classified in growing chunks until
+/// `need` are drawn or `need + FOLD_SCAN` were looked at. Each root looked at, with what `classify`
+/// says of it among the others of its chunk; the last one is the `need`-th drawn, if there were so
+/// many.
+fn scan(
+    scope: &mut dyn ReadScope,
+    spine: &Spine,
+    order: &[usize],
+    need: usize,
+) -> Result<Vec<(usize, Py)>, OpError> {
+    let mut out = Vec::new();
+    if need == 0 {
+        return Ok(out);
+    }
+    let cap = order.len().min(need + FOLD_SCAN);
+    let mut chunk = need + 8;
+    let mut drawn = 0;
+    let mut from = 0;
+    while from < cap {
+        let to = cap.min(from + chunk);
+        let ids: Vec<&str> = order[from..to]
+            .iter()
+            .map(|i| spine.turns[*i].id.as_str())
+            .collect();
+        let mut folds = classify::classify(scope, &ids)?;
+        for i in &order[from..to] {
+            let fold = folds.remove(&spine.turns[*i].id).unwrap_or(Py::None);
+            let is_drawn = matches!(fold, Py::None);
+            out.push((*i, fold));
+            if is_drawn {
+                drawn += 1;
+                if drawn == need {
+                    return Ok(out);
+                }
+            }
+        }
+        from = to;
+        chunk *= 2;
+    }
+    Ok(out)
+}
+
+/// What the window shows, before anything is read of it.
+struct Plan {
+    /// Roots shown, ascending, each drawn (with its reply page) or folded (with what folded it).
+    roots: Vec<(usize, Shown)>,
+    /// Replies a thread read shows, and what follows them.
+    thread: Option<(usize, Vec<usize>, usize)>,
+    /// Turns named by `ids`.
+    ids: Vec<usize>,
+}
+
+enum Shown {
+    Drawn(Vec<usize>),
+    Folded(Py),
+}
+
+fn plan(
+    scope: &mut dyn ReadScope,
+    spine: &Spine,
+    args: &ConversationWindowArgs,
+) -> Result<Plan, OpError> {
+    let n = args.size;
+    let units = &spine.roots;
+    let mut plan = Plan {
+        roots: Vec::new(),
+        thread: None,
+        ids: Vec::new(),
+    };
+    let page =
+        |root: usize| -> Vec<usize> { spine.under(root).into_iter().take(args.replies).collect() };
+    let take = |scanned: Vec<(usize, Py)>, plan: &mut Plan| {
+        for (i, fold) in scanned {
+            let shown = if matches!(fold, Py::None) {
+                Shown::Drawn(page(i))
+            } else {
+                Shown::Folded(fold)
+            };
+            plan.roots.push((i, shown));
+        }
+    };
+    // Where the roots numbered below `number` end in `units`.
+    let below = |number: u64| units.partition_point(|i| (spine.number(*i) as u64) < number);
+    let above = |number: u64| units.partition_point(|i| (spine.number(*i) as u64) <= number);
+    match &args.mode {
+        Mode::Recent | Mode::Before(_) => {
+            let hi = match args.mode {
+                Mode::Before(number) => below(number),
+                _ => units.len(),
+            };
+            let order: Vec<usize> = units[..hi].iter().rev().copied().collect();
+            let scanned = scan(scope, spine, &order, n)?;
+            take(scanned, &mut plan);
+        }
+        Mode::After(number) => {
+            let lo = above(*number);
+            let scanned = scan(scope, spine, &units[lo..], n)?;
+            take(scanned, &mut plan);
+        }
+        Mode::Around(number) => {
+            let Some(target) = usize::try_from(*number)
+                .ok()
+                .and_then(|n| n.checked_sub(1))
+                .filter(|i| *i < spine.turns.len())
+            else {
+                return Err(OpError::NotOwned {
+                    why: "around a Turn this Conversation hasn't".into(),
+                });
+            };
+            let root = spine.root_of[target];
+            let at = units.partition_point(|i| *i < root);
+            let older: Vec<usize> = units[..at].iter().rev().copied().collect();
+            let scanned = scan(scope, spine, &older, n / 2)?;
+            take(scanned, &mut plan);
+            // The thread asked about is drawn whatever folds, with `n` and its ancestors in it.
+            let mut replies = page(root);
+            for i in spine.ancestry(target) {
+                if i != root && !replies.contains(&i) {
+                    replies.push(i);
+                }
+            }
+            replies.sort_unstable();
+            plan.roots.push((root, Shown::Drawn(replies)));
+            let newer = &units[at + 1..];
+            let scanned = scan(scope, spine, newer, n - n / 2 - 1)?;
+            take(scanned, &mut plan);
+        }
+        Mode::Thread { root, skip } => {
+            let Some(i) = spine
+                .at
+                .get(root)
+                .copied()
+                .filter(|i| spine.root_of[*i] == *i)
+            else {
+                return Err(OpError::NotOwned {
+                    why: "a thread root this Conversation hasn't".into(),
+                });
+            };
+            let under = spine.under(i);
+            let from = (*skip).min(under.len());
+            let to = under.len().min(from + args.replies);
+            plan.thread = Some((i, under[from..to].to_vec(), under.len() - to));
+        }
+        Mode::Ids(ids) => {
+            let mut seen = HashSet::new();
+            plan.ids = ids
+                .iter()
+                .filter_map(|id| spine.at.get(id).copied())
+                .filter(|i| seen.insert(*i))
+                .collect();
+        }
+    }
+    plan.roots.sort_by_key(|(i, _)| *i);
+    Ok(plan)
+}
+
+/// What is read for the Turns the window shows, each one statement for all of them.
+struct Facts {
+    readings: HashMap<Id, Reading>,
+    written: HashMap<String, Option<String>>,
+    replies: HashMap<String, Vec<String>>,
+    topics: HashMap<String, Vec<String>>,
+    names: HashMap<String, String>,
+    work: HashMap<String, Py>,
+    unlike: HashSet<String>,
+}
+
+fn read_shown(
+    scope: &mut dyn ReadScope,
+    spine: &Spine,
+    viewed: &[usize],
+    stubs: &[usize],
+) -> Result<Facts, OpError> {
+    let ids: Vec<&str> = viewed.iter().map(|i| spine.turns[*i].id.as_str()).collect();
+    let asked: Vec<Id> = ids.iter().map(|id| Id((*id).to_owned())).collect();
+    let readings = if asked.is_empty() {
+        HashMap::new()
+    } else {
+        now_reads_walking_only_what_changed(scope, &asked)?
+    };
+
+    let mut written = HashMap::with_capacity(ids.len());
+    if !ids.is_empty() {
+        let list = id_list(ids.iter().copied());
+        scope.query(WRITTEN, &[Param::Text(&list)], &mut |row| {
+            written.insert(
+                reads::text(row, 0)?.unwrap_or_default(),
+                reads::text(row, 1)?,
+            );
+            Ok(Flow::Continue)
+        })?;
+    }
+
+    // `[x["link"]["from"] for x in corpus.links(relation="replies-to", to=id)]`.
+    let mut replies: HashMap<String, Vec<String>> = HashMap::new();
+    for link in reads::links_to(scope, reads::REPLIES_TO, &ids)? {
+        replies.entry(link.to).or_default().push(link.from);
+    }
+
+    // `cv.topics_of(id, cv.conversation_of(id))`: its filings in force, under Topics of its home.
+    let filings = reads::links_from(scope, reads::ABOUT_TOPIC, &ids)?;
+    let filed = reads::in_force(scope, filings)?;
+    let mut topics: HashMap<String, Vec<String>> = HashMap::new();
+    if !filed.is_empty() {
+        let homes = reads::homes_of(scope, &ids)?;
+        let named: Vec<&str> = {
+            let mut named: Vec<&str> = filed.iter().map(|link| link.to.as_str()).collect();
+            named.sort_unstable();
+            named.dedup();
+            named
+        };
+        let topic_homes = reads::first_to(&reads::links_from(scope, reads::TOPIC_OF, &named)?);
+        for link in &filed {
+            if topic_homes.contains_key(&link.to)
+                && topic_homes.get(&link.to) == homes.get(&link.from)
+            {
+                topics
+                    .entry(link.from.clone())
+                    .or_default()
+                    .push(link.to.clone());
+            }
+        }
+    }
+
+    // `cv.alias` of every author shown and every deletion's author.
+    let mut who: Vec<Id> = viewed
+        .iter()
+        .chain(stubs)
+        .filter_map(|i| spine.turns[*i].author.clone())
+        .map(Id)
+        .collect();
+    who.extend(
+        readings
+            .values()
+            .filter_map(|r| r.deleted.as_ref()?.by.clone()),
+    );
+    who.sort();
+    who.dedup();
+    let names = crate::lists::aliases_of(scope, &who)?;
+
+    let (work, unlike) = classify::classify_each(scope, &ids)?;
+    Ok(Facts {
+        readings,
+        written,
+        replies,
+        topics,
+        names,
+        work,
+        unlike,
+    })
+}
+
+/// `annotate_part` (and the anchors' own) would leave this part as it is.
+fn part_as_it_is(part: &Py) -> bool {
+    if !part.is_dict() {
+        return false;
+    }
+    match part.get("type").and_then(Py::as_str) {
+        Some("anchor") => false,
+        Some("text") => true,
+        kind => {
+            !part.get("ref").is_some_and(Py::truthy) || matches!(kind, Some("acquired" | "object"))
+        }
+    }
+}
+
+impl Facts {
+    fn alias(&self, who: Option<&str>) -> Py {
+        Py::opt_str(who.map(|id| self.names.get(id).map_or(id, String::as_str)))
+    }
+
+    /// `_turn_view`'s light keys and `_placed`'s, or `None` for `pending`.
+    fn light(&self, spine: &Spine, i: usize) -> Option<Py> {
+        let turn = &spine.turns[i];
+        let id = turn.id.as_str();
+        if self.unlike.contains(id) {
+            return None;
+        }
+        let reading = self.readings.get(&Id(id.to_owned()))?;
+        if reading.python_says {
+            return None;
+        }
+        let body = loads(&reading.body_json)?;
+        let Some(Py::List(parts)) = body.get("parts") else {
+            return None;
+        };
+        if !parts.iter().all(part_as_it_is) {
+            return None;
+        }
+        let written_by = self.written.get(id)?;
+        let revision = match &reading.revision {
+            None => Py::None,
+            Some(r) => dict([
+                ("versions", Py::int(r.versions)),
+                ("current", Py::str(&r.current.0)),
+                ("edited_at", Py::Float(r.edited_at)),
+                (
+                    "edited_by",
+                    Py::opt_str(r.edited_by.as_ref().map(|by| by.0.as_str())),
+                ),
+            ]),
+        };
+        let deleted = match &reading.deleted {
+            None => Py::None,
+            Some(d) => {
+                let by = d.by.as_ref().map(|by| by.0.as_str());
+                dict([
+                    ("record", Py::str(&d.record.0)),
+                    ("at", Py::Float(d.at)),
+                    ("by", Py::opt_str(by)),
+                    ("because", Py::opt_str(d.because.as_deref())),
+                    ("by_alias", self.alias(by)),
+                ])
+            }
+        };
+        let parent = turn.parent.as_deref();
+        let under = spine.under(i);
+        let mut faces: Vec<Option<&str>> = Vec::new();
+        for r in under.iter().rev() {
+            let who = spine.turns[*r].author.as_deref();
+            if faces.contains(&who) {
+                continue;
+            }
+            faces.push(who);
+            if faces.len() == 3 {
+                break;
+            }
+        }
+        Some(dict([
+            ("id", Py::str(id)),
+            ("number", Py::int(spine.number(i))),
+            ("parts", Py::List(parts.clone())),
+            ("author", Py::opt_str(turn.author.as_deref())),
+            ("author_alias", self.alias(turn.author.as_deref())),
+            ("written_by", Py::opt_str(written_by.as_deref())),
+            ("at", turn.at.clone()),
+            (
+                "topics",
+                Py::List(
+                    self.topics
+                        .get(id)
+                        .map_or(&[][..], Vec::as_slice)
+                        .iter()
+                        .map(Py::str)
+                        .collect(),
+                ),
+            ),
+            ("answering", Py::opt_str(parent)),
+            (
+                "replies",
+                Py::List(
+                    self.replies
+                        .get(id)
+                        .map_or(&[][..], Vec::as_slice)
+                        .iter()
+                        .map(Py::str)
+                        .collect(),
+                ),
+            ),
+            ("agent_work", self.work.get(id).cloned().unwrap_or(Py::None)),
+            ("revision", revision),
+            ("deleted", deleted),
+            ("root", Py::str(&spine.turns[spine.root_of[i]].id)),
+            (
+                "answering_number",
+                parent
+                    .and_then(|p| spine.at.get(p))
+                    .map_or(Py::None, |up| Py::int(spine.number(*up))),
+            ),
+            (
+                "parent_in_scope",
+                parent.map_or(Py::None, |p| Py::Bool(spine.at.contains_key(p))),
+            ),
+            ("thread_replies", Py::int(under.len())),
+            (
+                "thread_repliers",
+                Py::List(faces.into_iter().map(Py::opt_str).collect()),
+            ),
+        ]))
+    }
+}
+
+impl ReadOp for ConversationWindow {
+    type Args = ConversationWindowArgs;
+    type Row = ViewRow;
+    const NAME: &'static str = "conversation-window";
+    /// The fields form's; the spine; a fold scan each side; and the window's shared readings:
+    /// `presented`, who wrote them, their replies, their filings (and whether each is in force),
+    /// their homes and their Topics' homes, aliases, and `classify`.
+    const BUDGET: Budget = Budget {
+        statements: 13
+            + 1
+            + 2 * SCAN_CHUNKS * classify::STATEMENTS
+            + mentis_rules::CHANGED_STATEMENTS
+            + 1
+            + 1
+            + 1
+            + 2
+            + 1
+            + 1
+            + mentis_rules::STATEMENTS
+            + classify::STATEMENTS,
+    };
+
+    fn read(
+        &self,
+        scope: &mut dyn ReadScope,
+        request: &ReadRequest<Self::Args>,
+    ) -> Result<ReadAnswer<ViewRow>, OpError> {
+        let args = &request.args;
+        let fields = ConversationFields.read(
+            scope,
+            &ReadRequest {
+                args: ConversationFieldsArgs {
+                    conversation: args.conversation.clone(),
+                    fields: ["name", "about", "participants", "topics"]
+                        .map(str::to_owned)
+                        .to_vec(),
+                },
+                cursor: None,
+                limit: None,
+                deadline: request.deadline,
+            },
+        )?;
+        let mut out = fields
+            .rows
+            .into_iter()
+            .next()
+            .expect("the fields form answers one row")
+            .0;
+        let spine = Spine::read(scope, &args.conversation)?;
+        let plan = plan(scope, &spine, args)?;
+
+        // What is viewed, in the order `turns` lists it.
+        let mut viewed: Vec<usize> = Vec::new();
+        let mut stubs: Vec<usize> = Vec::new();
+        for (i, shown) in &plan.roots {
+            match shown {
+                Shown::Drawn(page) => {
+                    viewed.push(*i);
+                    viewed.extend(page);
+                }
+                Shown::Folded(_) => stubs.push(*i),
+            }
+        }
+        if let Some((root, page, _)) = &plan.thread {
+            if matches!(args.mode, Mode::Thread { skip: 0, .. }) {
+                viewed.push(*root);
+            }
+            viewed.extend(page);
+        }
+        viewed.extend(&plan.ids);
+        let shown = read_shown(scope, &spine, &viewed, &stubs)?;
+
+        let mut turns = Vec::with_capacity(viewed.len());
+        let mut pending = Vec::new();
+        let mut view = |i: usize, page: Option<(usize, usize)>| match shown.light(&spine, i) {
+            Some(mut v) => {
+                if let Some((shown, more)) = page {
+                    v.set(
+                        "reply_page",
+                        dict([("shown", Py::int(shown)), ("more", Py::int(more))]),
+                    );
+                }
+                turns.push(v);
+            }
+            None => pending.push(Py::str(&spine.turns[i].id)),
+        };
+        let mut folded = Vec::new();
+        let mut reached: Vec<usize> = Vec::new();
+        for (i, kind) in &plan.roots {
+            reached.push(*i);
+            match kind {
+                Shown::Drawn(page) => {
+                    let all = spine.under(*i).len();
+                    view(*i, Some((page.len(), all - page.len())));
+                    for r in page {
+                        view(*r, None);
+                    }
+                    reached.extend(page);
+                }
+                Shown::Folded(work) => {
+                    let turn = &spine.turns[*i];
+                    folded.push(dict([
+                        ("id", Py::str(&turn.id)),
+                        ("number", Py::int(spine.number(*i))),
+                        ("at", turn.at.clone()),
+                        ("author", Py::opt_str(turn.author.as_deref())),
+                        ("author_alias", shown.alias(turn.author.as_deref())),
+                        ("agent_work", work.clone()),
+                        ("thread_replies", Py::int(spine.under(*i).len())),
+                    ]));
+                }
+            }
+        }
+        if let Some((root, page, _)) = &plan.thread {
+            if matches!(args.mode, Mode::Thread { skip: 0, .. }) {
+                view(*root, None);
+            }
+            reached.push(*root);
+            for r in page {
+                view(*r, None);
+            }
+            reached.extend(page);
+        }
+        for i in &plan.ids {
+            view(*i, None);
+        }
+
+        let number = |i: &usize| Py::int(spine.number(*i));
+        let (first, last) = match (&plan.thread, plan.roots.first(), plan.roots.last()) {
+            (Some((root, _, _)), _, _) => (Some(*root), Some(*root)),
+            (None, Some((first, _)), Some((last, _))) => (Some(*first), Some(*last)),
+            _ => (None, None),
+        };
+        let newest = reached.iter().max().map_or(0, |i| spine.number(*i));
+        let mut window = dict([
+            ("mode", Py::str(args.mode.name())),
+            ("size", Py::int(args.size)),
+            ("replies", Py::int(args.replies)),
+            ("first", first.as_ref().map_or(Py::None, number)),
+            ("last", last.as_ref().map_or(Py::None, number)),
+            ("older", Py::int(first.map_or(0, |i| spine.number(i) - 1))),
+            (
+                "newer",
+                Py::int(if reached.is_empty() {
+                    0
+                } else {
+                    spine.turns.len() as i64 - newest
+                }),
+            ),
+            ("turns_total", Py::int(spine.turns.len())),
+        ]);
+        if let Some((_, _, more)) = &plan.thread {
+            window.set("more", Py::int(*more));
+        }
+        out.set("window", window);
+        out.set("turns", Py::List(turns));
+        out.set("folded", Py::List(folded));
+        out.set("pending", Py::List(pending));
+        Ok(ReadAnswer {
+            rows: vec![ViewRow(out)],
+            as_of: scope.position(),
+            more: None,
+            not_searched: Vec::new(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_part_annotate_part_leaves_alone_is_shown_here() {
+        let part = |text: &str| loads(text).unwrap();
+        for kept in [
+            r#"{"type": "text", "text": "hi"}"#,
+            r#"{"type": "image"}"#,
+            r#"{"type": "image", "ref": ""}"#,
+            r#"{"type": "acquired", "ref": "x"}"#,
+            r#"{"type": "object", "ref": "ent-1"}"#,
+        ] {
+            assert!(part_as_it_is(&part(kept)), "{kept}");
+        }
+        for annotated in [
+            r#"{"type": "image", "ref": "sha256:ab"}"#,
+            r#"{"type": "anchor", "anchor": "x"}"#,
+            r#""text""#,
+        ] {
+            assert!(!part_as_it_is(&part(annotated)), "{annotated}");
+        }
+    }
+}
