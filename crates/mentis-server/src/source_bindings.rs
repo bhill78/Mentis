@@ -4,11 +4,17 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use mentis_record::{Flow, Param, ReadScope};
 use serde_json::{Map, Value as Json};
 
 pub const ENV: &str = "MENTIS_SOURCE_BINDINGS";
 pub const SUFFIX: &str = ".source-bindings.json";
 const UNBOUND: &str = "unbound";
+const DECLARED: &str = "SELECT json_extract(detail, '$.connector') FROM operational \
+    INDEXED BY idx_operational_act WHERE act = 'source-collection-declared' \
+    AND json_extract(detail, '$.collection') = ?1 ORDER BY seq DESC LIMIT 1";
+
+pub const STATEMENTS: [&str; 1] = [DECLARED];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -171,6 +177,19 @@ pub fn binding(brain: &Path, corpus: &str, collection: &str) -> Result<Option<Js
         .get(corpus)
         .and_then(|value| value.get(collection))
         .cloned())
+}
+
+/// The declaration is durable authority for what kind of location a binding may name.
+pub fn declared_connector(
+    scope: &mut dyn ReadScope,
+    collection: &str,
+) -> Result<Option<String>, mentis_record::RecordError> {
+    let mut connector = None;
+    scope.query(DECLARED, &[Param::Text(collection)], &mut |row| {
+        connector = row.value(0)?.text().map(str::to_owned);
+        Ok(Flow::Stop)
+    })?;
+    Ok(connector)
 }
 
 /// Bind after the caller has proved the collection is declared and supplied its connector.
