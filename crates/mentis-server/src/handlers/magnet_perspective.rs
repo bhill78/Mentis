@@ -69,7 +69,7 @@ const SUMMARY_RECORD: &str = "WITH RECURSIVE roots AS (\
                 AND a.caused_by=json_extract(b.detail,'$.data.request')) \
               OR EXISTS (SELECT 1 FROM operational a JOIN operational run ON a.caused_by=run.id \
                 WHERE run.act='execution-started' AND run.caused_by=json_extract(b.detail,'$.data.request') \
-                  AND (a.turn=p.id OR json_extract(a.detail,'$.reply_turn')=p.id)))))\
+                  AND (a.turn=p.id OR json_extract(a.detail,'$.reply_turn')=p.id))))\
     ), lineage(root,id,seq) AS (\
       SELECT id,id,seq FROM roots UNION SELECT l.root,n.id,n.seq FROM lineage l \
       JOIN entry s ON s.link_to=l.id AND s.link_relation='supersedes' JOIN entry n ON n.id=s.link_from\
