@@ -15,6 +15,7 @@ use std::process::{Command, ExitStatus};
 
 pub mod owner_auth;
 pub mod service;
+pub mod updater;
 
 pub const CONFIG_FORMAT: u32 = 1;
 pub const PACKAGE_FORMAT: u32 = 1;

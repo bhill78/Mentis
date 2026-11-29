@@ -1,5 +1,6 @@
 use mentis_install::owner_auth::Credential;
 use mentis_install::service::{self, Action};
+use mentis_install::updater::managed_update;
 use mentis_install::{Configuration, Layout, Mode, Refused, install, rollback, start, update};
 use mentis_record::{
     BackupKind, Brain, create_backup, discard_quarantine, migrate, plan_restore, restore_backup,
@@ -302,8 +303,17 @@ fn update_command(args: &[String]) -> Result<u8, Refused> {
         at += 2;
     }
     let config = Configuration::read(&required(config, "--config")?)?;
-    let changed = update(&required(package, "--package")?, &config)?;
-    println!("{}", changed.current_version);
+    let package = required(package, "--package")?;
+    if config.service.is_some() && config.mode.has_brain() {
+        let changed = managed_update(&package, &config)?;
+        println!(
+            "{}",
+            serde_json::json!({"update": changed.id, "version": changed.version, "backup": changed.backup, "migrations": changed.migrations})
+        );
+    } else {
+        let changed = update(&package, &config)?;
+        println!("{}", changed.current_version);
+    }
     Ok(0)
 }
 

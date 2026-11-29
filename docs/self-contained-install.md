@@ -61,12 +61,16 @@ and the schema mirror commits in one transaction; Python's verifier accepts the 
 startup never migrates silently. The managed updater takes and verifies the required backup first.
 
 `mentis update --package ... --config ...` verifies every package byte before changing the
-installation, stages the new application tree, retains the complete old tree under `releases/`,
-and records the reversible switch in `config/update-state.json`. `mentis rollback --config ...`
-verifies that retained tree and swaps back while retaining the release it leaves. Both operations
-leave configuration and Brain data untouched. These are the common offline activation primitives;
-the platform service wrapper still has to add drain/stop, Brain backup, restart and health checking
-before the packaging capability is ready for integration.
+installation. With an installed service it runs the durable common transaction: take the update
+lock; stop through the platform boundary (the Rust front drains); create and verify a stepped
+local-recovery backup; apply the Rust migrations; retain and activate application trees; start; and
+wait for an HTTP health answer. `config/update-journal.json` resumes an interruption at the last
+completed boundary. An interrupted `.partial` backup is retained and a fresh checked backup is
+taken. If health fails without a migration, the verified previous reader is switched back and
+checked. If this update migrated the Brain, compatibility is not guessed: the service stays stopped,
+both releases and the backup remain, and explicit attention is required. Completed journals move to
+`config/updates/`. The lower-level activation remains reversible, and `mentis rollback --config ...`
+verifies and swaps retained trees without deleting either one.
 
 `mentis backup create --config ... --dest ... [--portable]` takes the database through the
 existing stepped Rust writer backup, then writes the established `BACKUP.json` format. A local
