@@ -454,6 +454,15 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_server::turns::OUTCOME_STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }
+    // And a native Magnet activation's atomic commit: claim and stable-key candidates are bounded
+    // by act, an ordinary operation key by actor, and every other read is a point or chain-head look.
+    for sql in mentis_server::front::activate::NATIVE_COMMIT_STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
+    // The served Brain's instance binding is fixed at startup from its latest restore marker.
+    statements
+        .entry(mentis_server::front::brain::LAST_RESTORE.to_owned())
+        .or_default();
     // And the op key's look, which every keyed write asks, and `contribute` asks of the Brain's
     // Contributions Conversation (`opkeys::find`).
     statements
