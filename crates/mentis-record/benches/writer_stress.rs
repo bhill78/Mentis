@@ -188,8 +188,16 @@ fn config() -> WriterConfig {
         Ok("inline") => CheckpointPolicy::Inline,
         _ => CheckpointPolicy::Writer,
     };
+    let mut bounds = mentis_record::write::CheckpointBounds::default();
+    if let Some(n) = std::env::var("M2_STRESS_BUSY_FRAMES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        bounds.busy_frames = n;
+    }
     WriterConfig {
         checkpoints,
+        checkpoint_bounds: bounds,
         ..WriterConfig::default()
     }
 }
