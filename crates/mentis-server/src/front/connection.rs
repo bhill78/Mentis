@@ -26,6 +26,7 @@ use super::head::{self, Head, HeadEnd, Line, Reads, Refusal, python_reads};
 use super::lanes::Lane;
 use super::latency::unnamed_route;
 use super::owner;
+use super::owner_http;
 use super::probe;
 use super::source;
 use super::{Shared, say, secrets_match};
@@ -352,10 +353,36 @@ async fn request(
         return (give(client, answer).await, "refused".into());
     }
 
+    // Owner login and first-run setup belong to the Rust process, not to the Brain route table.
+    // They stay available in both compatibility and Python-free releases.
+    if owner_http::owns(&method, &path) {
+        if head.expects_continue() {
+            let _ = client.write_all(CONTINUE).await;
+        }
+        return match owner_http::answer(
+            client,
+            &head,
+            &method,
+            &path,
+            buffer,
+            still_unread,
+            shared,
+            client_closes,
+        )
+        .await
+        {
+            owner_http::Ended::Answered(answer) => {
+                (give(client, answer).await, "owner-auth:answered".into())
+            }
+            owner_http::Ended::ClientGone => (Next::End, "owner-auth:client gone".into()),
+        };
+    }
+
     // The table decides on the path as sent, and a target Python would have to read for itself
     // (`//x`, an absolute URL) is Python's to read. Multipart and the like are Python's whatever
     // the table says. Only a GET is ever answered here, and `POST /api/worker` and a Magnet's activation
-    // by their doors: nothing else here reads a request's body.
+    // by their doors, and the ordinary Record-only post by its exact body owner: nothing else here
+    // reads a request's body.
     let table = shared.table.current();
     let decision = if path.starts_with('/') && !path.starts_with("//") && !head.only_python_can_say
     {
@@ -368,7 +395,18 @@ async fn request(
         Decision::Rust { handler } => (*handler).to_owned(),
         Decision::Python { rule: Some(rule) } => (*rule).to_owned(),
         Decision::Python { rule: None } => unnamed_route(&path).to_owned(),
+        Decision::Unavailable { capability } => (*capability).to_owned(),
     };
+    if let Decision::Unavailable { capability } = decision {
+        if head.expects_continue() {
+            let _ = client.write_all(CONTINUE).await;
+        }
+        if !head.has_value("Transfer-Encoding") {
+            discard(client, buffer, &head, still_unread).await;
+        }
+        let answer = answers::capability_unavailable(capability, body_unread);
+        return (give(client, answer).await, format!("{filed}:unavailable"));
+    }
     if method == "POST" && path == super::session_door::PATH && shared.writes("session_grant") {
         let ended = super::session_door::answer(
             client,
@@ -590,6 +628,43 @@ async fn request(
                 )
                 .await;
                 return (next, format!("{filed}:{}:case", class.label()));
+            }
+        }
+    }
+    if let Decision::Rust { handler } = decision
+        && matches!(handler, "record-only-post" | "record-only-post-compat")
+        && method == "POST"
+        && path == "/fluid/api/posts"
+    {
+        if let Some(answer) = door_refuses(handlers::Door::FluidPost, &head, &method, &path,
+                                           body_unread, shared) {
+            if head.expects_continue() { let _ = client.write_all(CONTINUE).await; }
+            if !head.has_value("Transfer-Encoding") {
+                discard(client, buffer, &head, still_unread).await;
+            }
+            return (give(client, answer).await, filed);
+        }
+        if !shared.owner_write.admits_write(&head) {
+            if head.expects_continue() { let _ = client.write_all(CONTINUE).await; }
+            discard(client, buffer, &head, still_unread).await;
+            return (give(client, answers::owner_required(false)).await,
+                    format!("{filed}:refused"));
+        }
+        match super::post::post(client, &head, &target, buffer, still_unread, shared,
+                                client_closes).await {
+            super::post::Ended::Answered(answer) => return (give(client, answer).await, filed),
+            super::post::Ended::ClientGone =>
+                return (Next::End, format!("{filed}:client gone")),
+            super::post::Ended::NotOwned if handler == "record-only-post" => {
+                discard(client, buffer, &head, still_unread).await;
+                let answer = answers::capability_unavailable("record-only-post-shape", body_unread);
+                return (give(client, answer).await, format!("{filed}:unavailable"));
+            }
+            super::post::Ended::NotOwned => {
+                shared.forwards.forwarded(Class::Compat);
+                let next = send_on(client, peer, &head, buffer, shared, client_closes,
+                                   still_unread).await;
+                return (next, format!("{filed}:compat:case"));
             }
         }
     }

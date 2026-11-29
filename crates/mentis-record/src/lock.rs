@@ -31,6 +31,20 @@ impl OpenLock {
         os::lock_shared(&file)?;
         Ok(OpenLock { file })
     }
+
+    /// The maintenance hold used while a new Brain is made. It is the same byte and OS primitive
+    /// as Python's `brainlock.exclusive`, so readers, writers and either implementation exclude
+    /// one another.
+    pub(crate) fn exclusive(root: &Path) -> Result<OpenLock, NotTaken> {
+        let file = OpenOptions::new()
+            .read(true)
+            .append(true)
+            .create(true)
+            .open(root.join(OPEN_LOCK))
+            .map_err(NotTaken::Failed)?;
+        os::lock_exclusive(&file)?;
+        Ok(OpenLock { file })
+    }
 }
 
 /// `.mentis.writer.lock` (W0, `docs/rust/W0-design.md` section 3): exclusive on byte 0, taken around
@@ -101,6 +115,30 @@ mod os {
         }
     }
 
+    pub(super) fn lock_exclusive(file: &File) -> Result<(), NotTaken> {
+        let handle = file.as_raw_handle() as HANDLE;
+        // SAFETY: as in `lock_shared`.
+        let taken = unsafe {
+            let mut at: OVERLAPPED = std::mem::zeroed();
+            LockFileEx(
+                handle,
+                LOCKFILE_FAIL_IMMEDIATELY | LOCKFILE_EXCLUSIVE_LOCK,
+                0,
+                1,
+                0,
+                &mut at,
+            )
+        };
+        if taken != 0 {
+            return Ok(());
+        }
+        let failed = io::Error::last_os_error();
+        match failed.raw_os_error().map(|code| code as u32) {
+            Some(ERROR_LOCK_VIOLATION | ERROR_IO_PENDING) => Err(NotTaken::Exclusive),
+            _ => Err(NotTaken::Failed(failed)),
+        }
+    }
+
     pub(super) fn try_exclusive(file: &File) -> io::Result<bool> {
         let handle = file.as_raw_handle() as HANDLE;
         // SAFETY: as in `lock_shared`.
@@ -146,6 +184,18 @@ mod os {
     pub(super) fn lock_shared(file: &File) -> Result<(), NotTaken> {
         // SAFETY: the descriptor is open for as long as `file` is.
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } == 0 {
+            return Ok(());
+        }
+        let failed = io::Error::last_os_error();
+        match failed.raw_os_error() {
+            Some(libc::EWOULDBLOCK | libc::EACCES) => Err(NotTaken::Exclusive),
+            _ => Err(NotTaken::Failed(failed)),
+        }
+    }
+
+    pub(super) fn lock_exclusive(file: &File) -> Result<(), NotTaken> {
+        // SAFETY: the descriptor is open for as long as `file` is.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
             return Ok(());
         }
         let failed = io::Error::last_os_error();

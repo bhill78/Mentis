@@ -21,6 +21,8 @@ pub const REREAD_EVERY: Duration = Duration::from_secs(1);
 
 /// The table a front uses when it is given no file.
 pub const DEFAULT_TABLE: &str = include_str!("../route-table.default.json");
+/// The release/container table when the optional Python capability host is not installed.
+pub const NO_PYTHON_TABLE: &str = include_str!("../route-table.no-python.json");
 
 /// Who answers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -28,6 +30,7 @@ pub const DEFAULT_TABLE: &str = include_str!("../route-table.default.json");
 pub enum Owner {
     Rust,
     Python,
+    Unavailable,
 }
 
 /// One rule, as written in the file.
@@ -153,6 +156,8 @@ pub enum Decision<'a> {
     Rust { handler: &'a str },
     /// Forward unchanged. `rule` is `None` when no rule matched.
     Python { rule: Option<&'a str> },
+    /// This optional capability was deliberately not packaged.
+    Unavailable { capability: &'a str },
 }
 
 /// Why a table was not taken. The front keeps what it has and says this.
@@ -232,6 +237,9 @@ impl RouteTable {
                         "Python's handler is retired, so it can't be python".into(),
                     ));
                 }
+                Owner::Unavailable if rule.id == "static" => {
+                    return Err(refuse("the static surface cannot be unavailable".into()));
+                }
                 _ => {}
             }
             rules.push(Rule {
@@ -259,6 +267,9 @@ impl RouteTable {
                     Owner::Rust => Decision::Rust { handler: &rule.id },
                     Owner::Python => Decision::Python {
                         rule: Some(&rule.id),
+                    },
+                    Owner::Unavailable => Decision::Unavailable {
+                        capability: &rule.id,
                     },
                 };
             }
@@ -436,6 +447,55 @@ mod tests {
     }
 
     #[test]
+    fn the_no_python_table_keeps_rust_routes_and_declares_compatibility_unavailable() {
+        let t = RouteTable::parse(NO_PYTHON_TABLE, crate::HANDLERS).unwrap();
+        assert_eq!(
+            t.decide("GET", "/api/pulse"),
+            Decision::Rust { handler: "pulse" }
+        );
+        assert_eq!(
+            t.decide("GET", "/api/server"),
+            Decision::Unavailable {
+                capability: "python-capability-host-api"
+            }
+        );
+        assert_eq!(
+            t.decide("POST", "/fluid/api/posts"),
+            Decision::Rust {
+                handler: "record-only-post"
+            }
+        );
+        for (method, path, handler) in [
+            ("POST", "/api/sources/plan", "source-plan"),
+            ("POST", "/api/sources/bind", "source-bind"),
+            ("POST", "/api/sources/unbind", "source-unbind"),
+            (
+                "GET",
+                "/fluid/api/magnets/ent-m/perspectives/ent-p/history",
+                "magnet-perspective-history",
+            ),
+            (
+                "POST",
+                "/fluid/api/magnets/ent-m/perspectives",
+                "magnet-perspective-create",
+            ),
+            (
+                "POST",
+                "/fluid/api/magnets/ent-m/perspectives/selected",
+                "magnet-perspective-selected",
+            ),
+            (
+                "POST",
+                "/fluid/api/magnets/ent-m/perspectives/ent-p/rename",
+                "magnet-perspective-write",
+            ),
+        ] {
+            assert_eq!(t.decide(method, path), Decision::Rust { handler }, "{path}");
+        }
+        assert_eq!(t.decide("GET", "/"), Decision::Rust { handler: "static" });
+    }
+
+    #[test]
     fn the_shipped_default_owns_the_window_and_r41_routes() {
         let t = RouteTable::parse(DEFAULT_TABLE, crate::HANDLERS).unwrap();
         for (path, handler) in [
@@ -485,7 +545,9 @@ mod tests {
         }
         assert_eq!(
             t.decide("POST", "/fluid/api/posts"),
-            Decision::Python { rule: None }
+            Decision::Rust {
+                handler: "record-only-post-compat"
+            }
         );
     }
 

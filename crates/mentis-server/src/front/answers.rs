@@ -113,12 +113,38 @@ pub fn send(
     body_unread: bool,
     client_closes: bool,
 ) -> Written {
+    send_with_headers(
+        code,
+        content_type,
+        body,
+        body_unread,
+        client_closes,
+        &[],
+    )
+}
+
+/// `_send` plus response headers supplied by an owned route (cookies, CSP, or Location).
+pub fn send_with_headers(
+    code: u16,
+    content_type: &str,
+    body: &[u8],
+    body_unread: bool,
+    client_closes: bool,
+    headers: &[(&str, &str)],
+) -> Written {
     let closing = code >= 400 || body_unread;
     let mut head = status_block(code, phrase(code), closing);
     head.push_str(&format!(
-        "Content-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\n\r\n",
+        "Content-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\n",
         body.len()
     ));
+    for (name, value) in headers {
+        head.push_str(name);
+        head.push_str(": ");
+        head.push_str(value);
+        head.push_str("\r\n");
+    }
+    head.push_str("\r\n");
     let mut bytes = head.into_bytes();
     bytes.extend_from_slice(body);
     Written {
@@ -431,6 +457,20 @@ pub fn python_gone(why: PythonGone) -> Written {
     send_json(503, &json_object(&[("error", why.words())]), false, true)
 }
 
+/// A dependency was intentionally omitted from this installation. This is stable capability
+/// discovery, not a crashed core process and not a retryable busy response.
+pub fn capability_unavailable(capability: &str, body_unread: bool) -> Written {
+    let words = format!(
+        "The {capability} capability is unavailable in this installation; the core is still operating and nothing was done."
+    );
+    let body = format!(
+        "{{\"error\": {}, \"kind\": \"CapabilityUnavailable\", \"capability\": {}}}",
+        json_string(&words),
+        json_string(capability)
+    );
+    send_json(503, &body, body_unread, true)
+}
+
 /// Too many of the front's forwarded reads are already waiting on Python, so this one wasn't sent.
 /// `contracts/route-table.md`, "Forwarded reads". Nothing was done, so asking again is safe.
 pub fn busy(retry_after_s: u64) -> Written {
@@ -611,6 +651,16 @@ mod tests {
                 "{answer}"
             );
         }
+    }
+
+    #[test]
+    fn an_omitted_optional_capability_is_not_reported_as_a_crashed_core() {
+        let answer = text(&capability_unavailable("python-capability-host", false));
+        assert!(answer.starts_with("HTTP/1.1 503 Service Unavailable\r\n"));
+        assert!(answer.contains("\"kind\": \"CapabilityUnavailable\""));
+        assert!(answer.contains("\"capability\": \"python-capability-host\""));
+        assert!(answer.contains("the core is still operating and nothing was done"));
+        assert!(!answer.contains("Python is not answering"));
     }
 
     #[test]

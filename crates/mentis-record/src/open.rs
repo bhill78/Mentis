@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 
 use crate::lock::{NotTaken, OpenLock};
 use crate::scope::{Clock, Reaper, Scope};
@@ -72,6 +72,130 @@ fn open_connection(db: &Path) -> rusqlite::Result<Connection> {
     #[cfg(feature = "sql-trace")]
     let conn = crate::trace::switched_on(conn)?;
     conn.execute_batch(OPEN_PRAGMAS)?;
+    Ok(conn)
+}
+
+/// An existing Brain opened outside a serving process, while its cross-language OPEN lock is held
+/// exclusive.  Migration and restore use this door; the flags cannot create a missing database.
+const MAINTENANCE_FLAGS: OpenFlags = OpenFlags::SQLITE_OPEN_READ_WRITE
+    .union(OpenFlags::SQLITE_OPEN_NO_MUTEX)
+    .union(OpenFlags::SQLITE_OPEN_EXRESCODE);
+
+/// The one variation used to create a new Brain.  Creation is explicit at the API and still holds
+/// the exclusive OPEN lock for the connection's whole life.
+const CREATE_FLAGS: OpenFlags = MAINTENANCE_FLAGS.union(OpenFlags::SQLITE_OPEN_CREATE);
+
+/// Finished backup copies are not live Brains.  They have their own explicit read and maintenance
+/// doors so verification cannot accidentally create one and finalisation cannot open another file.
+const BACKUP_READ_FLAGS: OpenFlags = OpenFlags::SQLITE_OPEN_READ_ONLY
+    .union(OpenFlags::SQLITE_OPEN_NO_MUTEX)
+    .union(OpenFlags::SQLITE_OPEN_EXRESCODE);
+const BACKUP_WRITE_FLAGS: OpenFlags = OpenFlags::SQLITE_OPEN_READ_WRITE
+    .union(OpenFlags::SQLITE_OPEN_NO_MUTEX)
+    .union(OpenFlags::SQLITE_OPEN_EXRESCODE);
+
+/// The exclusive, cross-language maintenance hold.  A connection borrowed from it cannot outlive
+/// the hold, making the lock lifetime part of the type rather than a convention at each caller.
+pub(crate) struct Maintenance {
+    root: PathBuf,
+    _lock: OpenLock,
+}
+
+/// Recovery tooling's read of the live Brain.  It deliberately bypasses the deletion-ledger gate
+/// (so a damaged Brain can still be backed up) but uses the reader flags and holds the same shared
+/// OPEN lock as every ordinary reader.
+pub(crate) struct RecoveryRead {
+    db: PathBuf,
+    _lock: OpenLock,
+}
+
+impl RecoveryRead {
+    pub(crate) fn shared(root: &Path) -> Result<Self, NotTaken> {
+        Ok(Self {
+            db: root.join(CORPUS_DB),
+            _lock: OpenLock::shared(root)?,
+        })
+    }
+
+    pub(crate) fn connection(&self) -> rusqlite::Result<RecoveryConnection<'_>> {
+        Ok(RecoveryConnection {
+            conn: open_connection(&self.db)?,
+            _hold: self,
+        })
+    }
+}
+
+pub(crate) struct RecoveryConnection<'a> {
+    conn: Connection,
+    _hold: &'a RecoveryRead,
+}
+
+impl RecoveryConnection<'_> {
+    pub(crate) fn connection(&self) -> &Connection {
+        &self.conn
+    }
+}
+
+impl Maintenance {
+    pub(crate) fn exclusive(root: &Path) -> Result<Self, NotTaken> {
+        Ok(Self {
+            root: root.to_path_buf(),
+            _lock: OpenLock::exclusive(root)?,
+        })
+    }
+
+    pub(crate) fn existing(&self) -> rusqlite::Result<MaintenanceConnection<'_>> {
+        let conn = Connection::open_with_flags(self.root.join(CORPUS_DB), MAINTENANCE_FLAGS)?;
+        maintenance_pragmas(&conn)?;
+        Ok(MaintenanceConnection { conn, _hold: self })
+    }
+
+    pub(crate) fn create(&self) -> rusqlite::Result<MaintenanceConnection<'_>> {
+        let conn = Connection::open_with_flags(self.root.join(CORPUS_DB), CREATE_FLAGS)?;
+        maintenance_pragmas(&conn)?;
+        Ok(MaintenanceConnection { conn, _hold: self })
+    }
+}
+
+fn maintenance_pragmas(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; \
+         PRAGMA recursive_triggers=ON; PRAGMA synchronous=FULL;",
+    )
+}
+
+pub(crate) struct MaintenanceConnection<'a> {
+    conn: Connection,
+    _hold: &'a Maintenance,
+}
+
+impl MaintenanceConnection<'_> {
+    /// New and restored Brains are put in the writer's WAL mode before the immediate transaction.
+    pub(crate) fn begin_immediate_wal(&self) -> rusqlite::Result<()> {
+        self.conn
+            .execute_batch("PRAGMA journal_mode=WAL; BEGIN IMMEDIATE;")
+    }
+
+    pub(crate) fn connection(&self) -> &Connection {
+        &self.conn
+    }
+
+    pub(crate) fn connection_mut(&mut self) -> &mut Connection {
+        &mut self.conn
+    }
+}
+
+/// Open a finished backup copy read-only.  It has no OPEN lock because it is immutable recovery
+/// material, not the live Brain, and the flags cannot create or write it.
+pub(crate) fn backup_read(path: &Path) -> rusqlite::Result<Connection> {
+    Connection::open_with_flags(path, BACKUP_READ_FLAGS)
+}
+
+/// Open the just-created backup copy for final metadata reads and switching it back to a single
+/// DELETE-journal file.  The stepped writer backup created it; these flags cannot create another.
+pub(crate) fn backup_finalize(path: &Path) -> rusqlite::Result<Connection> {
+    let conn = Connection::open_with_flags(path, BACKUP_WRITE_FLAGS)?;
+    conn.pragma_update(None, "journal_mode", "DELETE")?;
     Ok(conn)
 }
 

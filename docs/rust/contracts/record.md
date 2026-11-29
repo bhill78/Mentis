@@ -10,6 +10,14 @@ Code: `crates/mentis-record/src/lib.rs`. P1.1 implements these traits and the re
   opens a write connection; reads stay read-only by construction.
 - **`corpus.db*` is opened only through SQLite.** Closing any other handle on it drops SQLite's POSIX locks. P1.1 adds a source check that fails the build's tests on any other open.
 - **Only `mentis-record` depends on `rusqlite`.** Nothing else can reach a connection.
+- **Offline maintenance still has one door.** New-Brain creation, migration and restore take the
+  cross-language `.mentis.lock` exclusive and borrow their explicitly flagged connection from
+  `open::Maintenance`; the connection's type cannot outlive the lock. Backup creation remains the
+  live-safe exception: it holds the OPEN lock shared and uses the writer's stepped SQLite backup.
+  Recovery listing uses the reader flags under that shared lock. Finished backup copies have
+  separate explicit read/finalise flags (never `CREATE`) because they are recovery material, not a
+  served Brain. `tests/front/test_wrote_nothing.py::SQLITE_DOORS` registers these exact doors and
+  their reasons; no operation module opens a connection itself.
 
 ## Opening
 

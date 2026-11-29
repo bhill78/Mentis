@@ -5,7 +5,9 @@ services:
   #   set MENTIS_TEST_BRAIN=C:\Work\Mentis-brains\live-copy-20261027
   #   docker compose run --rm dev python -m pytest -q -m brain
   dev:
-    build: .
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
     image: mentis-dev:0.1
     init: true
     working_dir: /work
