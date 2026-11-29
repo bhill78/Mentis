@@ -12,6 +12,8 @@
     {"id": "magnet-read", "method": "GET", "path": "/fluid/api/magnets/{}/read", "owner": "rust"},
     {"id": "magnet-activate", "method": "POST", "path": "/fluid/api/magnets/{}/activate", "owner": "rust"},
     {"id": "magnet-collection", "method": "GET", "path": "/fluid/api/magnets/{}/collection", "owner": "rust"},
+    {"id": "magnet-collection-history", "method": "GET", "path": "/fluid/api/magnets/{}/collection/history", "owner": "rust"},
+    {"id": "magnet-collection-new", "method": "GET", "path": "/fluid/api/magnets/{}/collection/new", "owner": "rust"},
     {"id": "references", "method": "GET", "path": "/api/references", "owner": "rust"},
     {"id": "post-search", "method": "GET", "path": "/fluid/api/search", "owner": "rust"},
     {"id": "object-refs", "method": "GET", "path": "/fluid/api/object-refs", "owner": "rust"},

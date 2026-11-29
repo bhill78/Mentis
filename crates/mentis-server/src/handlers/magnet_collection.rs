@@ -1,7 +1,7 @@
 //! A Magnet's latest retained collection. The bytes are the immutable activation artifact; no live
 //! source is consulted and every record lookup is a point read or scoped to the Magnet Conversation.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use mentis_ops::magnet::{MagnetDefinition, NotADefinition};
 use mentis_ops::{OpError, ReadClass};
@@ -9,7 +9,7 @@ use mentis_record::{Flow, Param, ReadScope, Row, Value};
 use serde_json::{Map, Value as Json};
 use sha2::{Digest, Sha256};
 
-use super::query::{Query, from_read_error};
+use super::query::{Query, bad_request, from_read_error};
 use super::{Ask, Context, Door, Reply, Route};
 
 pub const ROUTE: Route = Route {
@@ -17,18 +17,36 @@ pub const ROUTE: Route = Route {
     door: Door::FluidGet,
     answer,
 };
+pub const HISTORY_ROUTE: Route = Route {
+    name: "magnet-collection-history",
+    door: Door::FluidGet,
+    answer,
+};
+pub const NEW_ROUTE: Route = Route {
+    name: "magnet-collection-new",
+    door: Door::FluidGet,
+    answer,
+};
 
 const CLAIMED: &str = "SELECT conversation FROM operational INDEXED BY idx_operational_act \
     WHERE act = 'own-conversation-claimed' AND json_extract(detail, '$.magnet') = ?1 ORDER BY seq LIMIT 1";
-const LATEST: &str = "SELECT actor, turn, at, about, detail FROM operational \
+const LATEST: &str = "SELECT actor, turn, at, about, detail, seq FROM operational \
     INDEXED BY idx_operational_conversation WHERE conversation = ?1 AND act = 'magnet-extracted' \
     AND json_extract(detail, '$.magnet') = ?2 ORDER BY seq DESC LIMIT 1";
+const SELECTED: &str = "SELECT actor, turn, at, about, detail, seq FROM operational \
+    INDEXED BY idx_operational_conversation WHERE conversation = ?1 AND act = 'magnet-extracted' \
+    AND json_extract(detail, '$.magnet') = ?2 AND EXISTS \
+    (SELECT 1 FROM json_each(about) WHERE value = ?3) ORDER BY seq DESC LIMIT 1";
+const HISTORY: &str = "SELECT actor, turn, at, about, detail, seq FROM operational \
+    INDEXED BY idx_operational_conversation WHERE conversation = ?1 AND act = 'magnet-extracted' \
+    AND json_extract(detail, '$.magnet') = ?2 AND seq <= ?3 AND seq < ?4 \
+    ORDER BY seq DESC LIMIT ?5";
 const ADMISSION: &str = "SELECT family, body FROM entry WHERE id = ?1";
 const PURGED: &str = "SELECT 1 FROM entry INDEXED BY idx_entry_link_to \
     WHERE link_to = ?1 AND link_relation = 'purged' LIMIT 1";
 
 /// The plan guard checks these exact statements. No retained collection read walks the Brain.
-pub const STATEMENTS: [&str; 4] = [CLAIMED, LATEST, ADMISSION, PURGED];
+pub const STATEMENTS: [&str; 6] = [CLAIMED, LATEST, SELECTED, HISTORY, ADMISSION, PURGED];
 
 const UNREADABLE: &str = "this Magnet's latest retained collection is missing or invalid; no live source was substituted";
 
@@ -108,6 +126,7 @@ struct Act {
     at: Json,
     about: Json,
     detail: Json,
+    seq: i64,
 }
 
 fn one_text(
@@ -144,8 +163,81 @@ fn latest(
                 at,
                 about: json(row, 3).unwrap_or(Json::Null),
                 detail: json(row, 4).unwrap_or(Json::Null),
+                seq: row.value(5)?.integer().unwrap_or(0),
             });
             Ok(Flow::Stop)
+        },
+    )?;
+    Ok(got)
+}
+
+fn selected(
+    scope: &mut dyn ReadScope,
+    conversation: &str,
+    magnet: &str,
+    batch: &str,
+) -> Result<Option<Act>, OpError> {
+    let mut got = None;
+    scope.query(
+        SELECTED,
+        &[
+            Param::Text(conversation),
+            Param::Text(magnet),
+            Param::Text(batch),
+        ],
+        &mut |row| {
+            let at = match row.value(2)? {
+                Value::Integer(value) => Json::from(value),
+                Value::Real(value) if value.is_finite() => Json::from(value),
+                _ => return Ok(Flow::Stop),
+            };
+            got = Some(Act {
+                actor: text(row, 0).unwrap_or_default(),
+                turn: text(row, 1).unwrap_or_default(),
+                at,
+                about: json(row, 3).unwrap_or(Json::Null),
+                detail: json(row, 4).unwrap_or(Json::Null),
+                seq: row.value(5)?.integer().unwrap_or(0),
+            });
+            Ok(Flow::Stop)
+        },
+    )?;
+    Ok(got)
+}
+
+fn history_rows(
+    scope: &mut dyn ReadScope,
+    conversation: &str,
+    magnet: &str,
+    upper: i64,
+    before: i64,
+    limit: i64,
+) -> Result<Vec<Act>, OpError> {
+    let mut got = Vec::new();
+    scope.query(
+        HISTORY,
+        &[
+            Param::Text(conversation),
+            Param::Text(magnet),
+            Param::Integer(upper),
+            Param::Integer(before),
+            Param::Integer(limit),
+        ],
+        &mut |row| {
+            let at = match row.value(2)? {
+                Value::Integer(value) => Json::from(value),
+                Value::Real(value) if value.is_finite() => Json::from(value),
+                _ => return Ok(Flow::Continue),
+            };
+            got.push(Act {
+                actor: text(row, 0).unwrap_or_default(),
+                turn: text(row, 1).unwrap_or_default(),
+                at,
+                about: json(row, 3).unwrap_or(Json::Null),
+                detail: json(row, 4).unwrap_or(Json::Null),
+                seq: row.value(5)?.integer().unwrap_or(0),
+            });
+            Ok(Flow::Continue)
         },
     )?;
     Ok(got)
@@ -223,10 +315,9 @@ fn valid_page(magnet: &str, definition: &Json, page: &Json) -> Option<&'static s
 fn verified(
     root: &std::path::Path,
     magnet: &str,
-    current: &Json,
     act: &Act,
     admission: &Json,
-) -> Option<(Json, Json, Json)> {
+) -> Option<(Json, Json)> {
     let detail = act.detail.as_object()?;
     let recorded = detail.get("artifact")?.as_object()?;
     let reference = recorded.get("ref")?.as_str()?;
@@ -327,7 +418,7 @@ fn verified(
         "at": act.at.clone(),
         "state": state,
     });
-    Some((activation, page, current.clone()))
+    Some((activation, page))
 }
 
 fn canonical(value: &Json) -> Option<Vec<u8>> {
@@ -377,23 +468,292 @@ fn references(activation: &Json, page: &Json) -> Json {
     Json::Object(answer)
 }
 
+fn retained(
+    context: &Context,
+    scope: &mut dyn ReadScope,
+    magnet: &str,
+    act: &Act,
+) -> Result<(Json, Json), Reply> {
+    let Some(reference) = act.detail.pointer("/artifact/ref").and_then(Json::as_str) else {
+        return Err(unreadable());
+    };
+    let admission = match admission(scope, reference) {
+        Ok(Some(admission)) => admission,
+        Ok(None) => return Err(unreadable()),
+        Err(error) => return Err(from_read_error(error)),
+    };
+    verified(context.window.root(), magnet, act, &admission).ok_or_else(unreadable)
+}
+
+fn conversation(
+    scope: &mut dyn ReadScope,
+    config: &Json,
+    magnet: &str,
+) -> Result<Option<String>, Reply> {
+    match config.get("conversation").and_then(Json::as_str) {
+        Some(conversation) => Ok(Some(conversation.to_owned())),
+        None => one_text(scope, CLAIMED, magnet).map_err(from_read_error),
+    }
+}
+
+fn valid_batch(value: &str) -> bool {
+    value.len() == 16
+        && value.starts_with("adm-")
+        && value[4..]
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+}
+
+fn valid_digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+}
+
+fn latest_answer(
+    context: &Context,
+    ask: &Ask,
+    query: &Query,
+    id: &str,
+    config: Json,
+    scope: &mut dyn ReadScope,
+    conversation: Option<String>,
+) -> Reply {
+    let batch = query.first("batch");
+    let wanted = query.first("digest");
+    let blank = Query::sent_blank(&ask.query, "batch") || Query::sent_blank(&ask.query, "digest");
+    if blank
+        || batch.is_some() != wanted.is_some()
+        || batch.is_some_and(|batch| !valid_batch(batch))
+        || wanted.is_some_and(|digest| !valid_digest(digest))
+    {
+        return bad_request("historical collection needs batch=<adm-ref> and digest=<SHA-256>");
+    }
+    let Some(conversation) = conversation else {
+        return if batch.is_some() {
+            not_found(&ask.path)
+        } else {
+            sent(
+                200,
+                serde_json::json!({"magnet": id, "config": config, "activation": null, "page": null, "references": {}}),
+            )
+        };
+    };
+    let act = match batch {
+        Some(batch) => selected(scope, &conversation, id, batch),
+        None => latest(scope, &conversation, id),
+    };
+    let act = match act {
+        Ok(Some(act)) => act,
+        Ok(None) if batch.is_some() => return not_found(&ask.path),
+        Ok(None) => {
+            return sent(
+                200,
+                serde_json::json!({"magnet": id, "config": config, "activation": null, "page": null, "references": {}}),
+            );
+        }
+        Err(error) => return from_read_error(error),
+    };
+    if let Some(batch) = batch
+        && act.detail.pointer("/artifact/ref").and_then(Json::as_str) != Some(batch)
+    {
+        return not_found(&ask.path);
+    }
+    if let Some(wanted) = wanted
+        && act
+            .detail
+            .pointer("/artifact/digest")
+            .and_then(Json::as_str)
+            != Some(wanted)
+    {
+        return sent(
+            422,
+            serde_json::json!({"error": "the requested digest does not match this recorded collection", "kind": "Unreadable", "refused": true}),
+        );
+    }
+    let (activation, page) = match retained(context, scope, id, &act) {
+        Ok(retained) => retained,
+        Err(reply) => return reply,
+    };
+    let references = references(&activation, &page);
+    sent(
+        200,
+        serde_json::json!({"magnet": id, "config": config, "activation": activation, "page": page, "references": references}),
+    )
+}
+
+fn history_answer(
+    context: &Context,
+    query: &Query,
+    id: &str,
+    scope: &mut dyn ReadScope,
+    conversation: Option<String>,
+) -> Reply {
+    let limit = match query.first("limit").unwrap_or("20") {
+        raw if !raw.is_empty()
+            && raw.len() <= 2
+            && raw.bytes().all(|byte| byte.is_ascii_digit()) =>
+        {
+            raw.parse::<i64>().unwrap_or(0)
+        }
+        _ => 0,
+    };
+    if !(1..=20).contains(&limit) {
+        return bad_request("history limit is 1..20");
+    }
+    let position = scope.position().operational;
+    let (upper, before) = match query.first("cursor") {
+        None => {
+            let Ok(upper) = i64::try_from(position) else {
+                return bad_request("that collection history cursor is out of range");
+            };
+            let Some(before) = upper.checked_add(1) else {
+                return bad_request("that collection history cursor is out of range");
+            };
+            (upper, before)
+        }
+        Some(cursor) => {
+            let fields: Vec<&str> = cursor.split('.').collect();
+            let valid = match fields.as_slice() {
+                ["mc1", magnet, upper, before] => {
+                    *magnet == id
+                        && !upper.is_empty()
+                        && upper.len() <= 20
+                        && upper.bytes().all(|byte| byte.is_ascii_digit())
+                        && !before.is_empty()
+                        && before.len() <= 20
+                        && before.bytes().all(|byte| byte.is_ascii_digit())
+                }
+                _ => false,
+            };
+            if !valid {
+                return bad_request("that is not this Magnet's collection history cursor");
+            }
+            let upper = fields[2].parse::<i64>().unwrap_or(-1);
+            let before = fields[3].parse::<i64>().unwrap_or(-1);
+            if before <= 0 || before > upper.saturating_add(1) || upper >= i64::MAX {
+                return bad_request("that collection history cursor is out of range");
+            }
+            (upper, before)
+        }
+    };
+    let Some(conversation) = conversation else {
+        return sent(
+            200,
+            serde_json::json!({"magnet": id, "batches": [], "next": null}),
+        );
+    };
+    let rows = match history_rows(scope, &conversation, id, upper, before, limit + 1) {
+        Ok(rows) => rows,
+        Err(error) => return from_read_error(error),
+    };
+    let mut batches = Vec::new();
+    for act in rows.iter().take(limit as usize) {
+        match retained(context, scope, id, act) {
+            Ok((activation, _page)) => batches.push(activation),
+            Err(reply) => return reply,
+        }
+    }
+    let next = (rows.len() > limit as usize)
+        .then(|| format!("mc1.{id}.{upper}.{}", rows[limit as usize - 1].seq));
+    sent(
+        200,
+        serde_json::json!({"magnet": id, "batches": batches, "next": next}),
+    )
+}
+
+fn digest_set(references: &Json) -> HashSet<String> {
+    references
+        .as_object()
+        .into_iter()
+        .flat_map(|references| references.values())
+        .filter_map(|reference| {
+            reference
+                .get("digest")
+                .and_then(Json::as_str)
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+fn new_answer(
+    context: &Context,
+    ask: &Ask,
+    query: &Query,
+    id: &str,
+    scope: &mut dyn ReadScope,
+    conversation: Option<String>,
+) -> Reply {
+    let Some(since) = query.first("since").filter(|since| valid_batch(since)) else {
+        return bad_request("since=<adm-ref> names the collection batch last shown");
+    };
+    let Some(conversation) = conversation else {
+        return not_found(&ask.path);
+    };
+    let latest = match latest(scope, &conversation, id) {
+        Ok(Some(act)) => act,
+        Ok(None) => return not_found(&ask.path),
+        Err(error) => return from_read_error(error),
+    };
+    let (activation, page) = match retained(context, scope, id, &latest) {
+        Ok(retained) => retained,
+        Err(reply) => return reply,
+    };
+    let current = references(&activation, &page);
+    let Some(batch) = activation.pointer("/artifact/ref").and_then(Json::as_str) else {
+        return unreadable();
+    };
+    let earlier = if since == batch {
+        digest_set(&current)
+    } else {
+        let earlier = match selected(scope, &conversation, id, since) {
+            Ok(Some(act))
+                if act.detail.pointer("/artifact/ref").and_then(Json::as_str) == Some(since) =>
+            {
+                act
+            }
+            Ok(_) => return not_found(&ask.path),
+            Err(error) => return from_read_error(error),
+        };
+        let (activation, page) = match retained(context, scope, id, &earlier) {
+            Ok(retained) => retained,
+            Err(reply) => return reply,
+        };
+        digest_set(&references(&activation, &page))
+    };
+    let mut new = Vec::new();
+    if let Some(references) = current.as_object() {
+        for (id, reference) in references {
+            if reference
+                .get("digest")
+                .and_then(Json::as_str)
+                .is_some_and(|digest| !earlier.contains(digest))
+            {
+                new.push(id.clone());
+            }
+        }
+    }
+    sent(
+        200,
+        serde_json::json!({"magnet": id, "batch": batch, "new_count": new.len(), "new": new}),
+    )
+}
+
 fn answer(context: &Context, ask: &Ask) -> Reply {
     let Some(query) = Query::parse(&ask.query) else {
         return Reply::NotOwned;
     };
-    // Explicit historical selection, history and new-item diff move in the next bounded parts.
-    if query.first("batch").is_some()
-        || query.first("digest").is_some()
-        || Query::sent_blank(&ask.query, "batch")
-        || Query::sent_blank(&ask.query, "digest")
-    {
+    let Some(rest) = ask.path.strip_prefix("/fluid/api/magnets/") else {
         return Reply::NotOwned;
-    }
-    let Some(id) = ask
-        .path
-        .strip_prefix("/fluid/api/magnets/")
-        .and_then(|rest| rest.strip_suffix("/collection"))
-    else {
+    };
+    let (id, route) = if let Some(id) = rest.strip_suffix("/collection/history") {
+        (id, "history")
+    } else if let Some(id) = rest.strip_suffix("/collection/new") {
+        (id, "new")
+    } else if let Some(id) = rest.strip_suffix("/collection") {
+        (id, "latest")
+    } else {
         return Reply::NotOwned;
     };
     let Some((config, _raw)) = definition(context, id) else {
@@ -403,45 +763,14 @@ fn answer(context: &Context, ask: &Ask) -> Reply {
         Ok(scope) => scope,
         Err(error) => return from_read_error(OpError::Record(error)),
     };
-    let conversation = match config.get("conversation").and_then(Json::as_str) {
-        Some(conversation) => Some(conversation.to_owned()),
-        None => match one_text(&mut *scope, CLAIMED, id) {
-            Ok(conversation) => conversation,
-            Err(error) => return from_read_error(error),
-        },
+    let conversation = match conversation(&mut *scope, &config, id) {
+        Ok(conversation) => conversation,
+        Err(reply) => return reply,
     };
-    let Some(conversation) = conversation else {
-        return sent(
-            200,
-            serde_json::json!({"magnet": id, "config": config, "activation": null, "page": null, "references": {}}),
-        );
-    };
-    let act = match latest(&mut *scope, &conversation, id) {
-        Ok(act) => act,
-        Err(error) => return from_read_error(error),
-    };
-    let Some(act) = act else {
-        return sent(
-            200,
-            serde_json::json!({"magnet": id, "config": config, "activation": null, "page": null, "references": {}}),
-        );
-    };
-    let Some(reference) = act.detail.pointer("/artifact/ref").and_then(Json::as_str) else {
-        return unreadable();
-    };
-    let admission = match admission(&mut *scope, reference) {
-        Ok(Some(admission)) => admission,
-        Ok(None) => return unreadable(),
-        Err(error) => return from_read_error(error),
-    };
-    let Some((activation, page, config)) =
-        verified(context.window.root(), id, &config, &act, &admission)
-    else {
-        return unreadable();
-    };
-    let references = references(&activation, &page);
-    sent(
-        200,
-        serde_json::json!({"magnet": id, "config": config, "activation": activation, "page": page, "references": references}),
-    )
+    match route {
+        "latest" => latest_answer(context, ask, &query, id, config, &mut *scope, conversation),
+        "history" => history_answer(context, &query, id, &mut *scope, conversation),
+        "new" => new_answer(context, ask, &query, id, &mut *scope, conversation),
+        _ => unreachable!(),
+    }
 }
