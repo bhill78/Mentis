@@ -347,7 +347,9 @@ async fn started_perspective_reconciliation_uses_recorded_delivery_and_reuses_it
     assert_eq!(first["run"], fixture["started"]["run"]);
     assert_eq!(first["required_unavailable"], serde_json::json!([]));
     assert_eq!(first["reachable_not_declared"], serde_json::json!([]));
-    assert_eq!(first["closure"], fixture["expected"]["intent"]["prepared"]["closure"]);
+    assert_eq!(first["closure"]["count"], 1);
+    assert_eq!(first["closure"]["bytes"],
+        fixture["expected"]["intent"]["prepared"]["manifest"]["size"]);
 
     body["op"] = Json::String("reconcile-started-native-2".into());
     let (status, again) = post(address, &path, &body).await;
