@@ -157,6 +157,23 @@ fn reservation_plan(writer: &Writer) -> Vec<String> {
         .unwrap()
 }
 
+fn act_kind_plan(writer: &Writer) -> Vec<String> {
+    writer
+        .run(|tx| {
+            let mut plan = Vec::new();
+            tx.query(
+                "EXPLAIN QUERY PLAN SELECT id FROM operational WHERE act = ?1 ORDER BY seq",
+                &[Param::Null],
+                &mut |row| {
+                    plan.push(row.value(3)?.text().unwrap_or("").to_owned());
+                    Ok(Flow::Continue)
+                },
+            )?;
+            Ok(plan)
+        })
+        .unwrap()
+}
+
 fn runtime_defaults_plan(writer: &Writer) -> Vec<String> {
     writer
         .run(|tx| {
@@ -1091,6 +1108,106 @@ fn native_partial_claim_records_only_a_durable_continuation_source() {
         Some("owner-wait")
     );
     assert_eq!(count(&writer, "expectation-met", None), 0);
+    drop(writer);
+    task.join();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn independent_review_pass_can_verify_a_clean_claim_after_a_runtime_refusal() {
+    let (root, seeded) = seed_brain(None);
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let plan = act_kind_plan(&writer);
+    assert!(plan.iter().any(|line| line.contains("idx_operational_act")), "{plan:?}");
+    for index in 0..100 {
+        writer
+            .append_act(ActRecord {
+                id: format!("opr-native-review-noise-{index:03}"),
+                at: 1_796_299_000.0 + f64::from(index),
+                actor: "ent-review-noise".into(),
+                act: "unrelated-native-review-history".into(),
+                ..ActRecord::default()
+            })
+            .unwrap();
+    }
+    assert_eq!(act_kind_plan(&writer), plan);
+    let proposed = start(
+        &writer,
+        &root,
+        &seeded,
+        "opr-native-reviewed-start",
+        "exe-native-reviewed",
+    );
+    writer.append_act(proposed.clone()).unwrap();
+    let request = proposed.caused_by.clone().unwrap();
+    writer
+        .append_act(ActRecord {
+            id: "opr-native-review-request".into(),
+            at: 1_796_300_208.0,
+            actor: "ent-reviewer".into(),
+            act: "expectation-recorded".into(),
+            conversation: proposed.conversation.clone(),
+            turn: proposed.turn.clone(),
+            caused_by: Some(request.clone()),
+            detail: Some(pyjson::dict([
+                ("expects", Py::str("result")),
+                (
+                    "repository",
+                    pyjson::dict([("review_of", Py::str(&request))]),
+                ),
+            ])),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    writer
+        .append_act(ActRecord {
+            id: "opr-native-review-pass".into(),
+            at: 1_796_300_209.0,
+            actor: "ent-reviewer".into(),
+            act: "review-verdict".into(),
+            conversation: proposed.conversation.clone(),
+            caused_by: Some("opr-native-review-request".into()),
+            about: Some(Py::List(vec![Py::str("opr-native-review-request")])),
+            detail: Some(pyjson::dict([("verdict", Py::str("pass"))])),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    let returned = writer
+        .append_act(ActRecord {
+            id: "opr-native-reviewed-end".into(),
+            at: 1_796_300_212.0,
+            actor: proposed.actor.clone(),
+            act: "result-returned".into(),
+            conversation: proposed.conversation.clone(),
+            turn: Some("ent-native-reviewed-reply".into()),
+            execution: proposed.execution.clone(),
+            runtime: proposed.runtime.clone(),
+            caused_by: Some(proposed.id.clone()),
+            detail: Some(pyjson::dict([
+                ("response_owner", Py::str("dispatch-completion")),
+                (
+                    "collected_text",
+                    Py::str("Done.\n\n```outcome\nresult: met\nsummary: independently checked\n```"),
+                ),
+                (
+                    "runtime_evidence",
+                    pyjson::dict([(
+                        "denied",
+                        Py::List(vec![pyjson::dict([
+                            ("action", Py::str("shell")),
+                            ("command", Py::str("git status")),
+                        ])]),
+                    )]),
+                ),
+            ])),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    mentis_server::mars::completion::claim_after_end(&writer, &proposed, &returned)
+        .unwrap()
+        .expect("the claim is committed");
+    assert_eq!(count(&writer, "outcome-pending", None), 0);
+    assert_eq!(count(&writer, "expectation-met", None), 1);
     drop(writer);
     task.join();
     std::fs::remove_dir_all(root).unwrap();

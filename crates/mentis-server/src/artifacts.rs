@@ -89,6 +89,11 @@ const ACTS_OF_EXECUTION: &str = concat!(
     act_cols!(),
     " FROM operational WHERE execution = ?1 ORDER BY seq"
 );
+const ACTS_OF_KIND: &str = concat!(
+    "SELECT ",
+    act_cols!(),
+    " FROM operational WHERE act = ?1 ORDER BY seq"
+);
 const ENTRY_BY_ID: &str =
     "SELECT id, family, def_name, body, attributed_to, written_by FROM entry WHERE id = ?1";
 const LINKS_TO: &str =
@@ -107,13 +112,14 @@ const ANY_DRAWS_ON: &str =
     "SELECT 1 FROM entry WHERE def_name = 'draws-on' AND link_relation = 'draws-on' LIMIT 1";
 
 /// Every statement this module runs itself (the presented-version reads are `mentis-rules`').
-pub const STATEMENTS: [&str; 10] = [
+pub const STATEMENTS: [&str; 11] = [
     LINKS_FROM,
     KNOWING,
     ACT_BY_ID,
     ACTS_CAUSED_BY,
     ACTS_ON_TURN,
     ACTS_OF_EXECUTION,
+    ACTS_OF_KIND,
     ENTRY_BY_ID,
     LINKS_TO,
     RELATION_VERSION,
@@ -496,6 +502,11 @@ impl<'t, 's> Rec<'t, 's> {
 
     pub(crate) fn of_execution(&mut self, execution: &str) -> R<Vec<Act>> {
         self.acts_by(ACTS_OF_EXECUTION, execution)
+    }
+
+    /// Every act of one kind, in record order (`idx_operational_act`).
+    pub(crate) fn of_kind(&mut self, act: &str) -> R<Vec<Act>> {
+        self.acts_by(ACTS_OF_KIND, act)
     }
 
     /// `corpus.read([id])[0]`.

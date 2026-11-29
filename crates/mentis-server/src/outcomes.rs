@@ -525,6 +525,7 @@ pub(crate) fn native_reasons(
 ) -> R<(Vec<String>, Vec<String>)> {
     let mut reasons = Vec::new();
     let notes = Vec::new();
+    let review_passed = native_review_passed(rec, exp, claim)?;
     if let Some(bad) = claim.detail_get("outcome_unclaimed")? {
         let why = bad.get("why").and_then(Py::as_str).unwrap_or("the approval was refused");
         reasons.push(format!("approval refused: {why}"));
@@ -568,7 +569,7 @@ pub(crate) fn native_reasons(
                 named.push(words);
             }
         }
-        if !named.is_empty() {
+        if !named.is_empty() && !review_passed {
             reasons.push(format!(
                 "the runtime refused during its run: {}; an independent review must pass first",
                 named.join(", ")
@@ -626,7 +627,7 @@ pub(crate) fn native_reasons(
     {
         reasons.push("a detached operation has no report yet".into());
     }
-    if review_quiet(rec, exp).is_err() {
+    if review_quiet(rec, exp).is_err() && !review_passed {
         reasons.push("review required".into());
     }
     if says(exp, MARK)? {
@@ -639,6 +640,121 @@ pub(crate) fn native_reasons(
         }
     }
     Ok((unique, notes))
+}
+
+fn native_review_passed(rec: &mut Rec<'_, '_>, work: &Act, claim: &Act) -> R<bool> {
+    let own = own_acts(rec, &work.id)?;
+    let mut claimants = Vec::new();
+    let mut runs = Vec::new();
+    for act in &own {
+        if act.is(CLAIMED) && act.caused_by.as_deref() == Some(&work.id) {
+            if let Some(actor) = &act.actor {
+                claimants.push(actor.clone());
+            }
+            if let Some(participant) = act.detail_get("participant")?.and_then(Py::as_str) {
+                claimants.push(participant.to_owned());
+            }
+            if let Some(execution) = &act.execution {
+                runs.push(execution.clone());
+            }
+            if let Some(execution) = act.detail_get("claimed_by")?.and_then(Py::as_str) {
+                runs.push(execution.to_owned());
+            }
+        } else if act.is(MET) {
+            claimants.extend(act.actor.clone());
+            runs.extend(act.execution.clone());
+        }
+    }
+    claimants.extend(claim.actor.clone());
+    runs.extend(claim.execution.clone());
+    let mut newest: Option<Act> = None;
+    for verdict in rec.of_kind("review-verdict")? {
+        if verdict.actor.as_ref().is_some_and(|actor| claimants.contains(actor))
+            || verdict.execution.as_ref().is_some_and(|run| runs.contains(run))
+        {
+            continue;
+        }
+        let request = verdict
+            .about_first()?
+            .and_then(Py::as_str)
+            .or(verdict.caused_by.as_deref());
+        let Some(review) = rec.expectation(request)? else {
+            continue;
+        };
+        if !native_review_request(rec, &review)? {
+            continue;
+        }
+        let declared = review
+            .detail_get("repository")?
+            .and_then(|repo| repo.get("review_of"))
+            .and_then(Py::as_str);
+        let encloses = enclosing_work(rec, &review)?.as_deref() == Some(&work.id);
+        if declared != Some(&work.id) && !encloses {
+            continue;
+        }
+        if newest.as_ref().is_none_or(|held| verdict.seq > held.seq) {
+            newest = Some(verdict);
+        }
+    }
+    Ok(newest.is_some_and(|verdict| {
+        verdict
+            .detail_get("verdict")
+            .ok()
+            .flatten()
+            .and_then(Py::as_str)
+            .is_some_and(|word| word.eq_ignore_ascii_case("pass"))
+    }))
+}
+
+fn native_review_request(rec: &mut Rec<'_, '_>, exp: &Act) -> R<bool> {
+    if exp
+        .detail_get("repository")?
+        .and_then(|repo| repo.get("review_of"))
+        .and_then(Py::as_str)
+        .is_some_and(|id| !id.is_empty())
+    {
+        return Ok(true);
+    }
+    let mut persona = exp.detail_get("persona")?.cloned();
+    if persona.as_ref().is_none_or(|value| !value.truthy())
+        && let Some(parent) = exp.caused_by.as_deref()
+    {
+        for delegated in rec.children(parent)?.into_iter().filter(|act| act.is(DELEGATED)) {
+            if delegated.about_first()?.and_then(Py::as_str) == Some(&exp.id)
+                && delegated.detail_get("persona")?.is_some_and(Py::truthy)
+            {
+                persona = delegated.detail_get("persona")?.cloned();
+                break;
+            }
+        }
+    }
+    let name = persona_name(rec, persona.as_ref())?;
+    let text = exp
+        .turn
+        .as_deref()
+        .map(|turn| rec.presented_flow_text(turn))
+        .transpose()?
+        .flatten()
+        .map(Py::str)
+        .unwrap_or(Py::None);
+    let because = exp.because.as_deref().map(Py::str).unwrap_or(Py::None);
+    is_review([&text, &because], &name)
+}
+
+fn enclosing_work(rec: &mut Rec<'_, '_>, exp: &Act) -> R<Option<String>> {
+    let mut current = exp.caused_by.clone();
+    let mut seen = Vec::new();
+    while let Some(id) = current.filter(|id| !id.is_empty() && !seen.contains(id) && seen.len() < 64) {
+        seen.push(id.clone());
+        let Some(act) = rec.act(Some(&id))? else {
+            return Ok(None);
+        };
+        if act.is(EXPECTATION) {
+            return Ok(Some(act.id));
+        }
+        current = act.caused_by;
+    }
+    Ok(None)
 }
 
 fn expectation_answered(rec: &mut Rec<'_, '_>, expectation: &str) -> R<bool> {
