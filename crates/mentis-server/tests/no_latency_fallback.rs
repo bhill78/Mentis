@@ -155,6 +155,11 @@ fn scratch(name: &str) -> PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("dist")).unwrap();
     std::fs::write(dir.join("dist/index.html"), "<index>").unwrap();
+    std::fs::write(
+        dir.join("dist/render-check.js"),
+        "var MentisRenderCheck = {extractPost: function () { return {objects: []} }};",
+    )
+    .unwrap();
     dir
 }
 
@@ -237,16 +242,15 @@ async fn ask(front: SocketAddr, target: &str, lane: Option<&str>) -> (u16, bool,
     (status, busy, began.elapsed())
 }
 
-const ROUTES: [&str; 14] = [
-    "/api/pulse",
+const ROUTES: [&str; 13] = [
+    "/api/pulse?since=0.0.0",
     "/fluid/api/names?ids=ent-1",
     "/fluid/api/topics",
     "/fluid/api/posts?ids=ent-1",
     "/fluid/api/collections/conversation?id=ent-1",
     "/fluid/api/collections/thread?root=ent-1",
     "/fluid/api/objects?posts=ent-1",
-    "/fluid/api/objects/ent-1",
-    "/fluid/api/magnets/mag-a/read?mode=summary",
+    "/fluid/api/objects/live:ent-1:k",
     "/api/personas",
     "/api/turns/ent-1",
     "/api/intake",
@@ -255,8 +259,8 @@ const ROUTES: [&str; 14] = [
 ];
 
 /// Every read Rust owns runs out of its scope's time, on every attempt, with every core spinning,
-/// from three lanes at once. This includes pulse, names, topics, every post-window shape and a
-/// Magnet read. Python is sent nothing; every answer is busy, with the front's retry contract,
+/// from three lanes at once. This includes pulse asking what moved, names, topics and every
+/// post-window shape. Python is sent nothing; every answer is busy, with the front's retry contract,
 /// inside its lane's patience.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn reads_that_always_run_out_of_time_are_busy_within_the_lane_s_patience_and_never_forwarded()
@@ -282,6 +286,13 @@ async fn reads_that_always_run_out_of_time_are_busy_within_the_lane_s_patience_a
     .await;
     let (address, shared) = (running.address, running.shared.clone());
     tokio::spawn(running.serve());
+
+    // A bare pulse only reads the snapshot's position. It deliberately executes no statement, so
+    // this fixture must not mistake it for a timed-out read. The `since` pulse in `ROUTES` asks
+    // what moved, executes statements, and therefore exercises the bounded-patience path below.
+    let (status, busy, _) = ask(address, "/api/pulse", None).await;
+    assert_eq!(status, 200);
+    assert!(!busy);
 
     let _spinning = spin_every_core();
     let mut asks = Vec::new();
@@ -325,6 +336,43 @@ async fn reads_that_always_run_out_of_time_are_busy_within_the_lane_s_patience_a
     assert_eq!(forwards.busy_in(Lane::Interactive), 12);
     assert_eq!(forwards.busy_in(Lane::Agent), 24);
     assert_eq!(forwards.busy_in(Lane::External), 6);
+}
+
+/// A Magnet source may report its own unavailable state in a 200, but failure to acquire the
+/// request's background scope is pressure on the whole request. That waits within the caller's lane
+/// and answers with the front's Busy contract; it never becomes an availability forward.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_magnet_with_no_background_place_is_busy_and_never_forwarded() {
+    let full = Behaves {
+        places: 0,
+        snapshot: Duration::ZERO,
+        statement: Duration::ZERO,
+        expires: false,
+    };
+    let (python, seen) = counting_python().await;
+    let running = front(
+        "magnet-full",
+        python,
+        Reader(Arc::new(Contended {
+            foreground: full,
+            agent: full,
+            open: Default::default(),
+        })),
+        "read.interactive=1",
+    )
+    .await;
+    let (address, shared) = (running.address, running.shared.clone());
+    tokio::spawn(running.serve());
+
+    let (status, busy, took) =
+        ask(address, "/fluid/api/magnets/mag-a/read?mode=summary", None).await;
+    assert_eq!(status, 503);
+    assert!(busy);
+    assert!(took < Duration::from_millis(2500), "{took:?}");
+    assert!(seen.lock().unwrap().is_empty());
+    assert_eq!(shared.forwards().count(Class::Compat), 0);
+    assert_eq!(shared.forwards().count(Class::Availability), 0);
+    assert_eq!(shared.forwards().busy_in(Lane::Interactive), 1);
 }
 
 /// Sixteen agents saturate the agent pool (two places, each held 300 ms on a CPU-starved
