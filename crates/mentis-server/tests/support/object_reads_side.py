@@ -230,7 +230,8 @@ def change(brain):
     corpus.close()
     (pathlib.Path(brain) / "r5-1-world.json").write_text(json.dumps({
         "plain": plain, "latin": latin, "cuts": cuts, "junk": junk, "exact": exact,
-        "missing": missing, "corrupt": corrupt, "purged": purged, "known": known, "second": second,
+        "missing": missing, "corrupt": corrupt, "purged": purged, "owner": owner,
+        "known": known, "second": second,
         "owed_home": owed_home, "guidance": guidance, "knowledge": knowledge,
         "knowledge_cluster": knowledge_cluster,
         "experience_cluster": experience_cluster,
@@ -557,6 +558,12 @@ def wire(brain):
     asked("recall", "composition forwarded", {"work": "a durable record"},
           {"work": "a durable record", "limit": 2}, {"work": 3},
           {"work": "a durable record", "limit": "2"})
+
+    # -- brief: who is asking comes from the grant, never from the arguments -----------------------
+    asked("brief", "refused before composition", {}, {"conversation": None},
+          {"conversation": "  "}, {"conversation": w["plain_post"]},
+          {"conversation": "ent-000000000000"}, {"conversation": w["owed_home"]},
+          {"conversation": w["owed_home"], "participant": w["owner"]})
 
     # -- check_rendering -----------------------------------------------------------------------------
     good = BLOCK

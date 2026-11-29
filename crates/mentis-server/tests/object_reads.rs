@@ -233,6 +233,7 @@ fn every_read_is_python_s_bytes_or_forwarded() {
         ("find", "find"),
         ("recall", "refused before composition"),
         ("recall", "empty composition"),
+        ("brief", "refused before composition"),
         ("check_rendering", "checked"),
         ("check_rendering", "too long"),
         ("check_rendering", "nothing given"),
@@ -430,6 +431,49 @@ fn recall_cost_is_independent_of_tenfold_unrelated_history() {
             "tenfold unrelated-history guard ({work}): {small:?} -> {large:?}"
         );
     }
+}
+
+#[test]
+fn brief_uses_only_the_checked_grant_identity() {
+    let (brain, world) = world();
+    let context = context(brain);
+    let conversation = world["world"]["owed_home"].as_str().unwrap();
+    let owner = world["world"]["owner"].as_str().unwrap();
+    let args = Map::from_iter([
+        ("conversation".to_owned(), json!(conversation)),
+        // A caller-supplied Participant is never identity.
+        ("participant".to_owned(), json!(owner)),
+    ]);
+    let missing = object_worker_reads::read(
+        "brief",
+        &args,
+        &*context.record,
+        &context.window,
+        &NO_IDENTITY,
+    );
+    let Read::Body(missing) = missing else {
+        panic!("a missing identity is refused in Rust")
+    };
+    assert!(
+        String::from_utf8(missing)
+            .unwrap()
+            .contains("grant names no Participant")
+    );
+
+    let checked = object_worker_reads::ReadIdentity {
+        participant: Some(owner.to_owned()),
+    };
+    assert_eq!(
+        object_worker_reads::read(
+            "brief",
+            &args,
+            &*context.record,
+            &context.window,
+            &checked,
+        ),
+        Read::NotOwned,
+        "a valid brief forwards whole until CurrentWork is native"
+    );
 }
 
 #[test]

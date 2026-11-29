@@ -12,7 +12,7 @@ use mentis_ops::recall::{RecallArgs, recall};
 use mentis_ops::render_report::check_rendering;
 use mentis_ops::window::Window;
 use mentis_ops::{OpError, ReadClass};
-use mentis_record::RecordReader;
+use mentis_record::{Flow, Param, RecordReader};
 use serde_json::{Map, Value};
 
 use crate::worker_reads::Read;
@@ -22,7 +22,7 @@ use crate::worker_reads::Read;
 /// `recall` starts here with refusals decided entirely by its arguments, then gives the bounded
 /// native composer the valid Conversation-scoped shapes it can answer completely. Richer
 /// composition forwards whole; a native partial answer must never hide material from the caller.
-pub const MOVED: [&str; 3] = ["find", "check_rendering", "recall"];
+pub const MOVED: [&str; 4] = ["find", "check_rendering", "recall", "brief"];
 
 /// Identity already checked by the front door for this read.
 ///
@@ -120,12 +120,83 @@ fn recall_args(args: &Map<String, Value>) -> Result<Result<RecallArgs, Py>, OpEr
     }))
 }
 
+fn brief(
+    args: &Map<String, Value>,
+    record: &dyn RecordReader,
+    identity: &ReadIdentity,
+) -> Result<Py, OpError> {
+    let conversation = match args.get("conversation") {
+        Some(Value::String(conversation)) if !conversation.trim().is_empty() => conversation.trim(),
+        _ => {
+            return Ok(mentis_ops::pyjson::dict([
+                ("refused", Py::Bool(true)),
+                ("asked", Py::str("brief")),
+                (
+                    "why_not",
+                    Py::str(
+                        "brief needs `conversation`, a Conversation's ent-... id (`orient` lists \
+                         them)",
+                    ),
+                ),
+            ]));
+        }
+    };
+
+    // Python asks whether this exact id is a Conversation before it asks who the grant names.
+    // The primary-key lookup is independent of every unrelated entry in the Brain.
+    let mut scope = record.read_scope(ReadClass::Agent)?;
+    let mut is_conversation = false;
+    scope.query(
+        "SELECT family, def_name FROM entry WHERE id = ?1",
+        &[Param::Text(conversation)],
+        &mut |row| {
+            is_conversation = row.value(0)?.text() == Some("entry")
+                && row.value(1)?.text() == Some("conversation");
+            Ok(Flow::Stop)
+        },
+    )?;
+    if !is_conversation {
+        let shown = mentis_ops::python::repr(conversation)
+            .ok_or_else(|| forward("a Conversation id Python would represent differently"))?;
+        return Ok(mentis_ops::pyjson::dict([
+            ("refused", Py::Bool(true)),
+            ("asked", Py::str("brief")),
+            (
+                "why_not",
+                Py::str(&format!("{shown} is not a Conversation in this record")),
+            ),
+        ]));
+    }
+
+    if identity
+        .participant
+        .as_deref()
+        .is_none_or(|participant| participant.is_empty())
+    {
+        return Ok(mentis_ops::pyjson::dict([
+            ("refused", Py::Bool(true)),
+            ("asked", Py::str("brief")),
+            (
+                "why_not",
+                Py::str(
+                    "this caller's grant names no Participant, so there is nobody to compose the \
+                     brief for (what is owed to you depends on who you are)",
+                ),
+            ),
+        ]));
+    }
+
+    // A valid brief includes the kept CurrentWork projection. Until Rust owns that projection it
+    // forwards the whole answer; an empty list here would hide live work.
+    Err(forward("brief's kept CurrentWork projection has not moved yet"))
+}
+
 fn answered(
     op: &str,
     args: &Map<String, Value>,
     record: &dyn RecordReader,
     window: &Window,
-    _identity: &ReadIdentity,
+    identity: &ReadIdentity,
 ) -> Result<Py, OpError> {
     match op {
         "find" => find(record, ReadClass::Agent, &find_args(args)?),
@@ -134,6 +205,7 @@ fn answered(
             Err(refusal) => Ok(refusal),
             Ok(args) => recall(record, ReadClass::Agent, args),
         },
+        "brief" => brief(args, record, identity),
         _ => Err(forward("not one of these")),
     }
 }
