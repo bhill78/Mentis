@@ -491,7 +491,8 @@ impl Checkpointer {
     pub(crate) fn last(&mut self, writer: &Connection, counts: &CheckpointCounts) {
         if self.thread.is_some() {
             eprintln!(
-                "mentis-writer: closing; the longest a reader's snapshot held the write-ahead log              back was {} ms; {} checkpoints, the longest {} ms",
+                "mentis-writer: closing; the longest a reader's snapshot held the write-ahead log \
+                 back was {} ms; {} checkpoints, the longest {} ms",
                 counts.pinned_ms_max.load(Ordering::Relaxed),
                 counts.passive.load(Ordering::Relaxed),
                 counts.micros_max.load(Ordering::Relaxed) / 1000
