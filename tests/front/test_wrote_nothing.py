@@ -41,6 +41,7 @@ FILE_DOORS = {
     "mentis-record/src/trace.rs": (1, "`trace-<pid>.log` in `WORKLOAD_TRACE_DIR`, with `sql-trace`"),
     "mentis-server/src/front/held.rs": (1, "`.mentis.claim`, `.mentis.serve.lock` and `.mentis.owner.lock`, by name in `grants.rs` and `tail.rs`, read-only, never created"),
     "mentis-server/src/front/probe.rs": (7, "`trace.jsonl`, the stops and the limits, all in `MENTIS_TAIL_DIR`, with `tail-probe`"),
+    "mentis-server/src/session_grant.rs": (1, "`/dev/urandom`, read-only, on unix, for a session grant's token bytes"),
     "mentis-server/src/route_table.rs": (2, "`--route-table`'s file"),
     "mentis-server/src/front/mod.rs": (1, "the digest of `--route-table`'s file"),
     "mentis-server/src/handlers/magnet.rs": (1, "`presentation/magnets/<id>.json` under the Brain, `<id>` checked against `mag-[A-Za-z0-9_-]`, read-only"),
