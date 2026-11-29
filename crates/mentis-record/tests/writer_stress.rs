@@ -15,7 +15,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Barrier, mpsc};
 use std::time::{Duration, Instant};
 
-use mentis_record::write::{ActRecord, WriteError, Writer, WriterConfig};
+use mentis_record::write::{
+    ActRecord, CheckpointBounds, CheckpointPolicy, WriteError, Writer, WriterConfig,
+};
 use mentis_record::{Brain, BrainOpener, Flow, ReadClass, RecordReader};
 use stress::*;
 
@@ -72,6 +74,16 @@ fn child() {
     let threads: u32 = parts[3].parse().unwrap();
     let jobs: u32 = parts[4].parse().unwrap();
     let (writer, task) = Writer::open(root, WriterConfig::default()).unwrap();
+    if mode == "burst" {
+        // writes `jobs` 30-row groups as fast as it can, says so, then idles until killed: the
+        // writer's quiet checkpoint of a large log starts 100 ms after the last commit
+        for k in 0..jobs {
+            writer.run(move |tx| write_group(tx, tag, k, 27)).unwrap();
+            println!("ack {tag} {k}");
+        }
+        println!("burst {tag}");
+        std::thread::sleep(Duration::from_secs(600));
+    }
     let hold_at = if mode == "hold" { Some(jobs / 2) } else { None };
     let handles: Vec<_> = (0..threads)
         .map(|t| {
@@ -695,4 +707,202 @@ fn a_writer_killed_mid_transaction_recovers_with_nothing_torn() {
         acked_all.extend(acked);
     }
     assert_record(&copy.root, &acked_all);
+}
+
+fn wal_bytes(root: &Path) -> u64 {
+    std::fs::metadata(root.join("corpus.db-wal"))
+        .map(|m| m.len())
+        .unwrap_or(0)
+}
+
+/// A reader of its own, not a read scope: it holds one snapshot for as long as it is told.
+fn held_reader(root: &Path) -> rusqlite::Connection {
+    let c = rusqlite::Connection::open_with_flags(
+        root.join("corpus.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .unwrap();
+    c.execute_batch("BEGIN; SELECT COUNT(*) FROM operational;")
+        .unwrap();
+    c
+}
+
+/// (Step 3) Checkpoints come from commits: after a burst they run once commits go quiet, the log
+/// is all copied back, and an idle writer then runs none at all. Its close empties the log.
+#[test]
+fn checkpoints_follow_commits_and_an_idle_writer_runs_none() {
+    let copy = copy("ckpt-quiet");
+    let (writer, task) = Writer::open(&copy.root, WriterConfig::default()).unwrap();
+    for k in 0..300u32 {
+        writer.run(move |tx| write_group(tx, 0x71, k, 9)).unwrap();
+    }
+    let at_burst = writer.stats();
+    assert!(at_burst.wal_frames > 0);
+    std::thread::sleep(Duration::from_millis(400));
+    let quiet = writer.stats();
+    assert!(
+        quiet.checkpoints > at_burst.checkpoints,
+        "no checkpoint once commits went quiet"
+    );
+    // everything copied back: a reader's own PASSIVE finds nothing left to do
+    {
+        let c = rusqlite::Connection::open(copy.root.join("corpus.db")).unwrap();
+        let (_, log, done): (i64, i64, i64) = c
+            .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap();
+        assert_eq!(log, done, "frames were left in the log");
+    }
+    std::thread::sleep(Duration::from_secs(2));
+    let idle = writer.stats();
+    assert_eq!(
+        idle.checkpoints, quiet.checkpoints,
+        "an idle writer checkpointed"
+    );
+    assert_eq!(idle.checkpoint_micros_total, quiet.checkpoint_micros_total);
+    drop(writer);
+    task.join();
+    assert_eq!(
+        wal_bytes(&copy.root),
+        0,
+        "the writer's close did not empty the log"
+    );
+    assert_record(&copy.root, &[]);
+}
+
+/// (Step 3) A reader holding its snapshot keeps PASSIVE from copying past it, so the log grows; past
+/// the hard bound the writer escalates, and once the reader lets go the log is emptied and its
+/// file truncated. Readers were never blocked.
+#[test]
+fn a_long_reader_cannot_grow_the_log_without_bound() {
+    let copy = copy("ckpt-reader");
+    let bounds = CheckpointBounds {
+        busy_frames: 256,
+        hard_frames: 2048,
+    };
+    let (writer, task) = Writer::open(
+        &copy.root,
+        WriterConfig {
+            checkpoint_bounds: bounds,
+            ..WriterConfig::default()
+        },
+    )
+    .unwrap();
+    let reader = held_reader(&copy.root);
+    let mut grew = 0;
+    let mut k = 0u32;
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_secs(6) {
+        writer.run(move |tx| write_group(tx, 0x72, k, 27)).unwrap();
+        k += 1;
+        grew = grew.max(wal_bytes(&copy.root));
+        // the held reader still reads, while all this goes on
+        let n: i64 = reader
+            .query_row("SELECT COUNT(*) FROM entry", [], |r| r.get(0))
+            .unwrap();
+        assert!(n > 0);
+    }
+    let held = writer.stats();
+    assert!(
+        held.escalations_failed > 0,
+        "the escalation never met the held reader"
+    );
+    drop(reader);
+    for j in 0..50u32 {
+        writer.run(move |tx| write_group(tx, 0x73, j, 27)).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let after = writer.stats();
+    assert!(
+        after.escalations > held.escalations || wal_bytes(&copy.root) < grew,
+        "the log was not taken back once the reader let go"
+    );
+    let page = 4096 + 24;
+    eprintln!(
+        "long reader: log grew to {} MB with the reader held; after it let go {} MB; \
+         escalations {} done, {} held off",
+        grew / 1_000_000,
+        wal_bytes(&copy.root) / 1_000_000,
+        after.escalations,
+        after.escalations_failed
+    );
+    assert!(wal_bytes(&copy.root) <= (bounds.hard_frames as u64) * page * 2);
+    drop(writer);
+    task.join();
+    assert_record(&copy.root, &[]);
+}
+
+/// (Step 3) A writer process killed while its quiet checkpoint of a large log runs: SQLite's own
+/// checkpoint, so the next open recovers the log, every acknowledged group is whole, and both
+/// verifiers accept the record.
+#[test]
+fn a_writer_killed_mid_checkpoint_recovers() {
+    let copy = copy("ckpt-kill");
+    let mut acked_all = Vec::new();
+    for (round, delay_ms) in [105u64, 120, 150, 200, 300].into_iter().enumerate() {
+        let tag = 0x74 + round as u32;
+        let mut child = spawn_child("burst", &copy.root, tag, 1, 400);
+        let out = child.stdout.take().unwrap();
+        let (lines, got) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(out).lines().map_while(Result::ok) {
+                let _ = lines.send(line);
+            }
+        });
+        let mut acked = Vec::new();
+        loop {
+            let line = got
+                .recv_timeout(Duration::from_secs(120))
+                .expect("the burst ends");
+            let words = words_of(&line);
+            match words.as_slice() {
+                ["ack", t, k] => acked.push((t.parse::<u32>().unwrap(), k.parse::<u32>().unwrap())),
+                ["burst", _] => break,
+                _ => {}
+            }
+        }
+        let wal = wal_bytes(&copy.root);
+        std::thread::sleep(Duration::from_millis(delay_ms));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let reopened = Instant::now();
+        let (writer, task) = Writer::open(&copy.root, WriterConfig::default()).expect("reopens");
+        writer
+            .run(move |tx| write_group(tx, 0x7f, round as u32, 0))
+            .expect("writes at once");
+        let took = reopened.elapsed();
+        drop(writer);
+        task.join();
+        eprintln!(
+            "round {round}: killed {delay_ms} ms after the burst with a {} MB log; reopened and \
+             wrote in {took:?}",
+            wal / 1_000_000
+        );
+        assert_record(&copy.root, &acked);
+        acked_all.extend(acked);
+    }
+    assert_record(&copy.root, &acked_all);
+}
+
+/// (Step 3) SQLite's own checkpoints (the policy `Store` has) still work beside the default, for
+/// the bench to compare.
+#[test]
+fn the_inline_policy_still_writes_correctly() {
+    let copy = copy("ckpt-inline");
+    let (writer, task) = Writer::open(
+        &copy.root,
+        WriterConfig {
+            checkpoints: CheckpointPolicy::Inline,
+            ..WriterConfig::default()
+        },
+    )
+    .unwrap();
+    for k in 0..200u32 {
+        writer.run(move |tx| write_group(tx, 0x7e, k, 9)).unwrap();
+    }
+    assert_eq!(writer.stats().checkpoints, 0);
+    drop(writer);
+    task.join();
+    assert_record(&copy.root, &[]);
 }

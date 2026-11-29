@@ -38,7 +38,7 @@ use crate::lock::{NotTaken, OpenLock, WriterLockFile};
 use crate::pyjson::Py;
 use crate::{CORPUS_DB, OPEN_LOCK, OpenRefused, RESTORING};
 
-pub use checkpoint::Policy as CheckpointPolicy;
+pub use checkpoint::{Bounds as CheckpointBounds, Policy as CheckpointPolicy};
 pub use txn::Txn;
 
 /// The settings `Store.__init__` and `_configure` give a writable connection.
@@ -60,6 +60,8 @@ pub struct WriterConfig {
     pub lock_wait: Duration,
     /// Who runs checkpoints (`write/checkpoint.rs`): the writer task between jobs, by default.
     pub checkpoints: checkpoint::Policy,
+    /// The frame counts those checkpoints work to.
+    pub checkpoint_bounds: checkpoint::Bounds,
 }
 
 impl Default for WriterConfig {
@@ -68,6 +70,7 @@ impl Default for WriterConfig {
             queue: 256,
             lock_wait: Duration::from_secs(60),
             checkpoints: checkpoint::Policy::Writer,
+            checkpoint_bounds: checkpoint::Bounds::default(),
         }
     }
 }
@@ -435,6 +438,7 @@ impl Writer {
         let checkpoints = checkpoint::Checkpointer::install(
             &conn,
             config.checkpoints,
+            config.checkpoint_bounds,
             Arc::clone(&counts.checkpoints),
         )
         .map_err(unwritable)?;

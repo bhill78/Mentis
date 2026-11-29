@@ -41,6 +41,23 @@ pub const ESCALATE_WAIT: Duration = Duration::from_millis(2500);
 /// give its space back, when nobody is reading (~64 MB).
 pub const TRUNCATE_IDLE_FRAMES: i64 = 16384;
 
+/// The frame counts the writer's checkpoints work to. [`Bounds::default`] is the production pair;
+/// tests make them small to reach them quickly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bounds {
+    pub busy_frames: i64,
+    pub hard_frames: i64,
+}
+
+impl Default for Bounds {
+    fn default() -> Self {
+        Bounds {
+            busy_frames: BUSY_FRAMES,
+            hard_frames: HARD_FRAMES,
+        }
+    }
+}
+
 /// Who decides when checkpoints run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Policy {
@@ -78,6 +95,7 @@ unsafe extern "C" fn on_commit(
 
 pub(crate) struct Checkpointer {
     policy: Policy,
+    bounds: Bounds,
     /// Frames in the log, as the hook last said.
     log: Arc<AtomicI64>,
     /// Frames of the log a checkpoint has copied back since the log last restarted.
@@ -106,6 +124,7 @@ impl Checkpointer {
     pub(crate) fn install(
         conn: &Connection,
         policy: Policy,
+        bounds: Bounds,
         counts: Arc<CheckpointCounts>,
     ) -> rusqlite::Result<Checkpointer> {
         let log = Arc::new(AtomicI64::new(0));
@@ -124,6 +143,7 @@ impl Checkpointer {
         }
         Ok(Checkpointer {
             policy,
+            bounds,
             log,
             backfilled: 0,
             failed_at: None,
@@ -192,11 +212,12 @@ impl Checkpointer {
         if pending > 0 {
             self.dirty = true;
         }
-        if pending >= HARD_FRAMES {
+        let hard = self.bounds.hard_frames;
+        if pending >= hard {
             let retry = match self.failed_at {
                 None => true,
                 Some((at, when)) => {
-                    pending >= at + HARD_FRAMES / 4 || when.elapsed() >= Duration::from_secs(5)
+                    pending >= at + hard / 4 || when.elapsed() >= Duration::from_secs(5)
                 }
             };
             if retry {
@@ -204,7 +225,7 @@ impl Checkpointer {
                 return;
             }
         }
-        if pending >= BUSY_FRAMES {
+        if pending >= self.bounds.busy_frames {
             self.counts.passive.fetch_add(1, Ordering::Relaxed);
             self.checkpoint(conn, "PASSIVE");
         }
@@ -235,14 +256,17 @@ impl Checkpointer {
         self.counts.passive.fetch_add(1, Ordering::Relaxed);
         let all = self.checkpoint(conn, "PASSIVE");
         let log = self.log.load(Ordering::Relaxed);
-        if all && self.backfilled >= log && log >= TRUNCATE_IDLE_FRAMES {
+        if all
+            && self.backfilled >= log
+            && log >= TRUNCATE_IDLE_FRAMES.min(self.bounds.hard_frames / 2)
+        {
             // never waits: with a reader there it simply doesn't happen now
             let _ = conn.busy_timeout(Duration::ZERO);
             self.checkpoint(conn, "TRUNCATE");
             let _ = conn.busy_timeout(crate::BUSY_TIMEOUT);
         }
         let pending = self.pending();
-        if pending >= HARD_FRAMES {
+        if pending >= self.bounds.hard_frames {
             self.escalate(conn, pending);
         }
         // what a reader still pins waits for the next commit to arm the timer again
