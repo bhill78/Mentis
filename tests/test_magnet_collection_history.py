@@ -7,6 +7,7 @@ import zipfile
 import pytest
 
 from mentis.magnet import activation as X, collection as C, schema
+from mentis.spine import migrations
 from mentis.fluid import read as fluid
 from tests.test_magnet_activation import (
     MAGNET, World, artifact_of, define_from, ask_commit, ask_preflight, asked_body,
@@ -20,6 +21,10 @@ def test_authentic_prechange_brain_through_actual_collection_http(tmp_path):
     root = tmp_path / "legacy"
     with zipfile.ZipFile(LEGACY / "brain-12fecc01.zip") as archive:
         archive.extractall(root)
+    # This fixture predates the current additive schema. A real server upgrade migrates it before
+    # opening it for writes; do the same here so the retained batch is exercised through today's
+    # actual HTTP path rather than weakening the writable-Brain gate.
+    migrations.apply(str(root))
     receipt = json.loads((LEGACY / "receipt.json").read_text())
     assert receipt["baseline"] == "12fecc0172eaca0745fd0eeda3dba9a43d54df54"
     w = World(root)

@@ -63,15 +63,23 @@ def read(exe, brain, cwd, trace_dir=None):
     assert got.stdout.strip() == "connections 2"
 
 
-def test_no_manifest_turns_it_on():
+def test_no_release_manifest_turns_it_on():
     assert "default" not in tomllib.loads((CRATE / "Cargo.toml").read_text(encoding="utf-8"))["features"]
     for manifest in [REPO / "Cargo.toml", *(REPO / "crates").glob("*/Cargo.toml")]:
         if manifest.parent != CRATE:
-            assert "sql-trace" not in manifest.read_text(encoding="utf-8"), manifest
+            doc = tomllib.loads(manifest.read_text(encoding="utf-8"))
+            # A dev-dependency may enable the trace for an integration test which inspects query
+            # plans. Cargo does not build dev-dependencies into a release binary. No normal or
+            # build dependency -- including target-specific ones -- may turn it on.
+            release_sections = [doc.get("dependencies", {}), doc.get("build-dependencies", {})]
+            for target in doc.get("target", {}).values():
+                release_sections.extend((target.get("dependencies", {}),
+                                         target.get("build-dependencies", {})))
+            assert all("sql-trace" not in repr(section) for section in release_sections), manifest
 
 
-def test_no_workspace_build_has_it():
-    tree = subprocess.run(["cargo", "tree", "--locked", "--workspace", "-e", "features"], cwd=REPO,
+def test_no_release_workspace_build_has_it():
+    tree = subprocess.run(["cargo", "tree", "--locked", "--workspace", "-e", "normal,build,features"], cwd=REPO,
                           capture_output=True, text=True, check=True, timeout=120).stdout
     assert "mentis-record" in tree and "sql-trace" not in tree
 

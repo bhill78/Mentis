@@ -21,7 +21,6 @@ investigating, both in legacy interfaces, neither fixed: see the end.
 | H. Two readers of runs disagree | 1: `test_live_fields` | `agents_runs()` gained `workers` on 11-16 and `run_observations()` did not. Nothing reads the missing field today | PRODUCT, latent | add `workers` to `run_observations` and its Rust type, or state the exclusion in the contract |
 | J. A helper is not built | 2: `test_brainlock_claim` | needs `MENTIS_R3_CLAIM_READER` naming `claim_reader.exe`; with it set all 12 tests in the file pass | environment | build it and set the variable for suite runs |
 | K. Installer proof | 1: `test_windows_installer` (runs only because `-o addopts=""` drops the default deselection) | (a) the proof looks for a source line that changed on 11-13, so its migration steps cannot run; (b) `uninstall.exe /S` leaves files whose paths exceed 260 characters | harness (a), PRODUCT (b), installer only | fix the proof's marker; shorten the updater's damaged-copy path. Matters only if the Windows installer is shipped; the release path to DAY-TO-DAY and TEST does not use it |
-| L. A stale lock file | 4 errors: `tests/bench/test_sql_trace.py` | the probe's own `Cargo.lock` predates a dependency added on 11-13, so `cargo build --locked` refuses | test input | regenerate `tests/bench/trace_probe/Cargo.lock` |
 
 Groups A to D drive the archived Quiet Chat Mark 1 interface at `/quiet`, not the current one at
 `/quiet2`. While they fail, nothing in the suite covers, in a browser: answering an owner decision
@@ -34,6 +33,10 @@ Fixed on this branch on 2026-11-19 and no longer failing: the declared run shape
 (`test_quiet_brain_space_browser::test_choosing_moves_the_eye_in_the_hosted_graph`, which failed
 about one run in ten for test-side reasons: a hovering pointer, random star positions, and waits on
 this process's clock instead of the page's).
+
+Fixed on the Rust/server integration line on 2026-11-29: the SQL-trace probe lock now contains
+`mentis-record`'s current dependencies. Its release invariant distinguishes normal/build
+dependencies from the server's test-only query-plan tracer, and all seven trace tests pass.
 
 ## User-work-loss risks found while investigating (NOT fixed)
 
@@ -55,7 +58,6 @@ this process's clock instead of the page's).
 | `tests/test_brainlock_claim.py::test_the_buffered_control_fails_that_read` | fails |
 | `tests/test_activity_step.py::test_a_child_with_an_activity_is_given_its_step` | fails |
 | `tests/test_conversation_not_writable.py::test_a_deleted_conversation_refuses_everything` | 403 where 409 is expected |
-| `tests/bench/test_sql_trace.py` (4 tests) | error: Cargo.lock problem in the bench build |
 
 Load-sensitive under parallel runs (passes alone): `tests/test_result_destinations_scaling.py`.
 Client unit tests failing on the same baseline: `fluid_css_unit`, `fluid_magnet_activation_unit`,
