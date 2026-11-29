@@ -393,6 +393,7 @@ fn normalised(value: &Value, total: i64, ids: &mut HashMap<String, usize>, key: 
         Value::String(text)
             if text.starts_with("ent-")
                 || text.starts_with("adm-")
+                || text.starts_with("opr-")
                 || (text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit())) =>
         {
             let next = ids.len();
