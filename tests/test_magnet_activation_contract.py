@@ -389,13 +389,18 @@ def test_python_alone_has_no_private_activation_paths(door):
         assert got["status"] == want["status"] and got["body"].decode() == want["body"]
 
 
-def test_without_the_secret_the_private_port_says_what_it_says_today(door):
+def test_without_the_secret_a_private_activation_step_is_refused(door):
+    """Was `..._the_private_port_says_what_it_says_today`, asked of `GET /private/live`, which M1
+    retired (the front holds MARS and live run state; there is no snapshot poller). The private
+    activation step is still a private route, and without the secret it is refused the same way."""
     state = door["state"]
     httpd = ThreadingHTTPServer(("127.0.0.1", 0),
                                 type("H", (_Handler,), {"state": state, "boot_secret": "s3cret"}))
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     try:
-        got = send(httpd.server_address[1], "/private/live", [], b"", method="GET")
+        got = send(httpd.server_address[1], DOOR["private"]["public_port"]["targets"][0],
+                   [["X-Mentis-Client", "1"], ["Content-Type", "application/json"],
+                    ["Content-Length", "2"]], b"{}")
     finally:
         httpd.shutdown()
         httpd.server_close()

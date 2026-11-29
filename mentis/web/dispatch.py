@@ -591,6 +591,12 @@ def _started_act(cv, participant, conversation, turn, instance, selection,
                 # the request the owner gave it on (`operational.consent`).
                 **({"workspace": instance.workspace}
                    if getattr(instance, "workspace", None) else {}),
+                # THE EXECUTION NODE IT RUNS ON, when not the server's own MARS
+                # (`DEPLOYMENT-TOPOLOGIES.md`): absent is `local`, which older
+                # builds read as they always did. Set by M4's dispatch.
+                **({"node": instance.node}
+                   if getattr(instance, "node", None) not in (None, "", "local")
+                   else {}),
                 # WHO THIS RUN ACTED AS. The Persona was composed into what the
                 # run was told, and nothing recorded it: a post addressed with a
                 # Persona ran as it and its run could not say so afterwards

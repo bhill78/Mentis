@@ -470,10 +470,20 @@ impl Feed {
     }
 }
 
+/// A session as the front holds it: the execution node it runs on, and MARS's id for it there. Two
+/// nodes' MARS may give the same id, so neither is a session's name alone.
+type Key = (String, String);
+
+fn key(node: &str, session: &str) -> Key {
+    (node.to_owned(), session.to_owned())
+}
+
 /// One ACP session the front relays.
 #[derive(Debug)]
 struct Session {
     instance: String,
+    /// Set when its node went away with the session open: the run on it is over, `interrupted`.
+    interrupted: bool,
     /// The dispatcher's run it carries, once known.
     run: Option<String>,
     open: bool,
@@ -531,7 +541,7 @@ struct Dispatch {
 struct Inner {
     /// The dispatcher's latest word, and which relay client said it.
     dispatch: Option<(u64, Dispatch)>,
-    sessions: HashMap<String, Session>,
+    sessions: HashMap<Key, Session>,
     /// Instances with a session asked for or open: what `MarsExecution.running` answers.
     running: HashMap<String, u32>,
     opened: u64,
@@ -579,7 +589,7 @@ impl Inner {
             Some((_, dispatch)) => dispatch.runs.iter().map(|run| run.run.clone()).collect(),
             None => Vec::new(),
         };
-        let mut closed: Vec<(u64, String)> = self
+        let mut closed: Vec<(u64, Key)> = self
             .sessions
             .iter()
             .filter(|(_, session)| !session.open)
@@ -594,12 +604,22 @@ impl Inner {
         }
     }
 
-    fn event(&mut self, session: &str, kind: &str, what: String, at: f64) {
+    fn event(&mut self, session: &Key, kind: &str, what: String, at: f64) {
         if let Some(held) = self.sessions.get_mut(session) {
             held.last_event = Some((kind.to_owned(), at, what));
             self.version += 1;
         }
     }
+}
+
+/// A session on one node, as [`Runs::sessions_on`] says it.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct NodeSession {
+    pub session: String,
+    pub instance: String,
+    pub run: Option<String>,
+    pub open: bool,
+    pub interrupted: bool,
 }
 
 /// The front's live run state. One per front, shared by the relay and every reader.
@@ -686,13 +706,19 @@ impl Runs {
     }
 
     pub fn session_opened(&self, instance: &str, session: &str) {
+        self.session_opened_on(super::LOCAL, instance, session);
+    }
+
+    /// [`Runs::session_opened`], on execution node `node`.
+    pub fn session_opened_on(&self, node: &str, instance: &str, session: &str) {
         let mut inner = self.lock();
         inner.opened += 1;
         let order = inner.opened;
         inner.sessions.insert(
-            session.to_owned(),
+            key(node, session),
             Session {
                 instance: instance.to_owned(),
+                interrupted: false,
                 run: None,
                 open: true,
                 order,
@@ -706,8 +732,13 @@ impl Runs {
 
     /// `session/close` asked, or the session's client or MARS went.
     pub fn session_closed(&self, session: &str) {
+        self.session_closed_on(super::LOCAL, session);
+    }
+
+    /// [`Runs::session_closed`], on execution node `node`.
+    pub fn session_closed_on(&self, node: &str, session: &str) {
         let mut inner = self.lock();
-        let instance = match inner.sessions.get_mut(session) {
+        let instance = match inner.sessions.get_mut(&key(node, session)) {
             Some(held) if held.open => {
                 held.open = false;
                 held.instance.clone()
@@ -726,6 +757,12 @@ impl Runs {
 
     /// [`Runs::update`], as observed at `at`.
     pub fn update_at(&self, session: &str, update: &Value, at: f64) {
+        self.update_on(super::LOCAL, session, update, at);
+    }
+
+    /// [`Runs::update_at`], on execution node `node`.
+    pub fn update_on(&self, node: &str, session: &str, update: &Value, at: f64) {
+        let session = &key(node, session);
         let kind = update
             .get("sessionUpdate")
             .and_then(Value::as_str)
@@ -757,6 +794,12 @@ impl Runs {
 
     /// The client answered a `session/request_permission`: Python's `permission` event.
     pub fn permission_answered(&self, session: &str) {
+        self.permission_answered_on(super::LOCAL, session);
+    }
+
+    /// [`Runs::permission_answered`], on execution node `node`.
+    pub fn permission_answered_on(&self, node: &str, session: &str) {
+        let session = &key(node, session);
         let at = now();
         let mut inner = self.lock();
         if let Some(held) = inner.sessions.get_mut(session) {
@@ -770,6 +813,12 @@ impl Runs {
     /// A `session/prompt` answer: its `mars/usage`, when MARS gave one, is Python's `turn_usage`
     /// event.
     pub fn turn_ended(&self, session: &str, result: &Value) {
+        self.turn_ended_on(super::LOCAL, session, result);
+    }
+
+    /// [`Runs::turn_ended`], on execution node `node`.
+    pub fn turn_ended_on(&self, node: &str, session: &str, result: &Value) {
+        let session = &key(node, session);
         let usage = result
             .get("_meta")
             .and_then(|meta| meta.get("mars/usage"))
@@ -792,13 +841,77 @@ impl Runs {
 
     /// MARS has exited: no session of it is open, and nothing runs.
     pub fn mars_gone(&self) {
+        self.node_gone(super::LOCAL);
+    }
+
+    /// Execution node `node`'s MARS is gone (the local child exited, or a node's link dropped):
+    /// none of its sessions is open, and nothing runs on it. A session open on a remote node that
+    /// went is `interrupted`, as a run cut off with the front is. Returns those sessions' ids.
+    pub fn node_gone(&self, node: &str) -> Vec<String> {
         let mut inner = self.lock();
-        for session in inner.sessions.values_mut() {
-            session.open = false;
+        let mut cut = Vec::new();
+        let mut instances = Vec::new();
+        for ((on, id), session) in inner.sessions.iter_mut() {
+            if on == node && session.open {
+                session.open = false;
+                if node != super::LOCAL {
+                    session.interrupted = true;
+                }
+                cut.push(id.clone());
+                instances.push(session.instance.clone());
+            }
         }
-        inner.running.clear();
+        let others_open = inner
+            .sessions
+            .iter()
+            .any(|((on, _), session)| on != node && session.open);
+        if node == super::LOCAL && !others_open {
+            // One node: exactly as before nodes, nothing runs.
+            inner.running.clear();
+        } else {
+            for instance in &instances {
+                inner.not_running(instance);
+            }
+        }
         inner.prune();
         inner.version += 1;
+        cut.sort();
+        cut
+    }
+
+    /// The remote node a session was cut off on, if it was: what is said to it after is refused.
+    pub fn cut_off(&self, session: &str) -> Option<String> {
+        let inner = self.lock();
+        inner
+            .sessions
+            .iter()
+            .find(|((_, id), held)| id == session && held.interrupted)
+            .map(|((node, _), _)| node.clone())
+    }
+
+    /// Every session the front holds on node `node`, oldest first.
+    pub fn sessions_on(&self, node: &str) -> Vec<NodeSession> {
+        let mut inner = self.lock();
+        inner.bind();
+        let mut held: Vec<(u64, NodeSession)> = inner
+            .sessions
+            .iter()
+            .filter(|((on, _), _)| on == node)
+            .map(|((_, id), session)| {
+                (
+                    session.order,
+                    NodeSession {
+                        session: id.clone(),
+                        instance: session.instance.clone(),
+                        run: session.run.clone(),
+                        open: session.open,
+                        interrupted: session.interrupted,
+                    },
+                )
+            })
+            .collect();
+        held.sort_by_key(|(order, _)| *order);
+        held.into_iter().map(|(_, session)| session).collect()
     }
 
     /// Instances with a session asked for or open, sorted.
@@ -929,6 +1042,7 @@ impl Runs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mars::LOCAL;
     use serde_json::json;
 
     fn dispatch(run: &str, instance: &str, ended: Option<f64>) -> String {
@@ -1065,6 +1179,28 @@ mod tests {
         runs.client_gone(7);
         assert!(runs.observed().1.0.is_empty());
         assert!(runs.observed().0.is_empty());
+    }
+
+    #[test]
+    fn sessions_are_held_by_node_and_a_node_going_interrupts_only_its_own() {
+        let runs = Runs::new();
+        runs.session_asked("inst-local");
+        runs.session_opened("inst-local", "s-1");
+        runs.session_asked("inst-remote");
+        runs.session_opened_on("node-a", "inst-remote", "s-1");
+        runs.update_on("node-a", "s-1", &json!({"sessionUpdate": "agent_message_chunk"}), 1.0);
+        assert_eq!(runs.running(), ["inst-local", "inst-remote"]);
+        assert_eq!(runs.node_gone("node-a"), ["s-1"]);
+        assert_eq!(runs.running(), ["inst-local"], "the local run goes on");
+        let cut = runs.sessions_on("node-a");
+        assert_eq!(cut.len(), 1);
+        assert!(cut[0].interrupted && !cut[0].open);
+        assert!(!runs.sessions_on(LOCAL)[0].interrupted);
+        assert!(runs.sessions_on(LOCAL)[0].open);
+        assert_eq!(runs.cut_off("s-1").as_deref(), Some("node-a"));
+        runs.mars_gone();
+        assert!(runs.running().is_empty());
+        assert!(!runs.sessions_on(LOCAL)[0].interrupted, "the front's own MARS: as before nodes");
     }
 
     #[test]

@@ -50,6 +50,12 @@ fn refused_first(head: &Head, target: &str, shared: &Shared) -> Option<&'static 
     if !checks::host_allowed(head.get("Host"), &shared.allowed_hosts) {
         return Some("host");
     }
+    // AN EXPOSED SERVER HANDS OUT NO SESSION GRANT WITHOUT THE OWNER (server readiness): Python's
+    // `_owner_refused` asks a live owner session of this route there, and so the whole of it is
+    // Python's to decide. A loopback front (`owner` is `None`) is unchanged.
+    if shared.owner.is_some() {
+        return Some("an exposed server");
+    }
     if head.get(checks::GRANT_HEADER).is_some() {
         return Some("a worker grant presented");
     }

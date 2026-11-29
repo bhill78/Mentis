@@ -197,6 +197,19 @@ class _MarsClient:
     ) -> RequestPermissionResponse:
         return await self.owner._request_permission(session_id, tool_call, options)
 
+    async def ext_notification(self, method: str, params: dict[str, Any]) -> None:
+        """THE FRONT'S WORD OF AN EXECUTION NODE (`_mentis/node`, DEPLOYMENT-TOPOLOGIES.md).
+        `gone`: the node's runs were answered `interrupted` already. `linked` with `recover`:
+        a node that went with runs in it is back, so the recovery a returning front gets runs
+        once for it (`on_relinked`, `web.after_front_restart`, every bound unchanged)."""
+        if (method == "mentis/node" and isinstance(params, dict)
+                and params.get("state") == "linked" and params.get("recover") is True
+                and self.owner.on_relinked is not None):
+            log.info("execution node %s linked again: recovery runs once",
+                     params.get("node"))
+            asyncio.get_running_loop().run_in_executor(
+                self.owner._permission_pool(), self.owner._relinked)
+
 
 #: How long a cancel asked before a run's `perform` stays good.
 PRECANCEL_S = 300.0

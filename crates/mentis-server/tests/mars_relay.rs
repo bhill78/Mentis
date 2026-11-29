@@ -99,6 +99,7 @@ async fn up(name: &str, mars: Vec<String>) -> Up {
         drain_limit: Duration::from_secs(2),
         mars,
         lanes: None,
+        public_origin: None,
     };
     let running: Running = match front::start_with(config, Arc::new(NoRecord)).await {
         Ok(running) => running,
@@ -468,6 +469,7 @@ impl Killable {
                     drain_limit: Duration::from_secs(1),
                     mars: fake_mars(),
                     lanes: None,
+                    public_origin: None,
                 };
                 front::start_with(config, Arc::new(NoRecord)).await.unwrap()
             });

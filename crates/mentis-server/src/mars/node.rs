@@ -1,0 +1,738 @@
+//! The execution node's side (`mentis-server node ...`, `DEPLOYMENT-TOPOLOGIES.md` §2): the same
+//! binary, no new service.
+//!
+//! - `node pair --brain <brain> --origin <url> [--label <words>]` (the owner, at the server's
+//!   console, holding its owner credential): a one-time join code, good for 10 minutes.
+//! - `node join <code> --token-file <file>` (on the node): exchanges the code at the server's
+//!   `POST /api/node/pair` for a node token, written to `<file>` readable by this user only.
+//! - `node --server <url> --token-file <file> [--mars <command>] [--workspace <dir>]...`: dials the
+//!   server's `POST /api/node/link` (`Upgrade: mentis-acp`, `Authorization: Bearer <token>`), starts
+//!   `mars stdio` for the link exactly as the front starts its own, says hello (`_mentis/node`),
+//!   and pumps bytes until either end goes. MARS sees its stdin end with the link, which closes its
+//!   sessions and kills their process groups (MARS's own cleanup, contracted).
+//! - `node revoke --brain <brain> <node-id>`: ends that node's tokens in the credential. A running
+//!   server ends the link on its next line (or at once through `POST /private/node/revoke`).
+//!
+//! **Redial (owner decision 2026-11-28, bounded):** while `node` runs, a link that could not be
+//! made or that ended is dialled again after [`Backoff`]: 1 s, doubling to 60 s, back to 1 s once a
+//! link is made. Every attempt is logged. A server that refuses the token (401 or 403) is not
+//! dialled again: that is no transient failure, and the node stops saying so. It stops with the
+//! process; nothing else redials, and the server never dials a node.
+//!
+//! **Transport:** `http://` to loopback (an SSH tunnel) or the tailnet only: an address literal
+//! there, or a name (`localhost`, `*.ts.net`, or a bare MagicDNS name such as `brians-pc`) that
+//! **resolves** to loopback, 100.64.0.0/10 or fd7a:115c:a1e0::/48. The resolved address decides, never
+//! the name, and only such an address is dialled. Native TLS is deferred, so `https://` is refused in words rather than sent in the clear.
+
+use std::path::{Path, PathBuf};
+use std::process::{ExitCode, Stdio};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::sync::watch;
+
+use super::links::{self, Links};
+use super::{NODE_METHOD, UPGRADE, command_words};
+use crate::front::say;
+
+/// Where a node links.
+pub const LINK_PATH: &str = "/api/node/link";
+/// Where a node exchanges its join code for a token.
+pub const PAIR_PATH: &str = "/api/node/pair";
+/// The first wait before a redial.
+pub const FIRST_REDIAL: Duration = Duration::from_secs(1);
+/// The longest wait between redials.
+pub const MOST_REDIAL: Duration = Duration::from_secs(60);
+/// How long a dial may take to be answered.
+const DIAL_S: u64 = 10;
+/// How long MARS has to end by itself once its link has gone, before it is killed.
+const MARS_ENDS_S: u64 = 10;
+/// The most of a refusal's head and body read.
+const MOST_ANSWER: usize = 16 * 1024;
+
+const USAGE: &str = "mentis-server node --server <http://host:port> --token-file <file> [--mars <command>] [--workspace <dir>]...\n\
+     mentis-server node join <code> --token-file <file>\n\
+     mentis-server node pair (--brain <brain> | --credential <file>) --origin <http://host:port> [--label <words>]\n\
+     mentis-server node revoke (--brain <brain> | --credential <file>) <node-id>";
+
+/// The redial schedule: 1 s doubling to 60 s, and back to 1 s once a link is made.
+#[derive(Debug, Clone)]
+pub struct Backoff {
+    first: Duration,
+    most: Duration,
+    next: Duration,
+}
+
+impl Backoff {
+    pub fn new(first: Duration, most: Duration) -> Self {
+        Self {
+            first,
+            most,
+            next: first,
+        }
+    }
+
+    /// The wait before the next dial; each one twice the last, up to the most.
+    pub fn next_delay(&mut self) -> Duration {
+        let delay = self.next;
+        self.next = (self.next * 2).min(self.most);
+        delay
+    }
+
+    /// A link was made: the next wait is the first again.
+    pub fn reset(&mut self) {
+        self.next = self.first;
+    }
+}
+
+impl Default for Backoff {
+    fn default() -> Self {
+        Self::new(FIRST_REDIAL, MOST_REDIAL)
+    }
+}
+
+/// Whether `ip` is loopback or in the tailnet: 100.64.0.0/10, or Tailscale's fd7a:115c:a1e0::/48.
+pub fn loopback_or_tailnet(ip: std::net::IpAddr) -> bool {
+    let ip = ip.to_canonical();
+    if ip.is_loopback() {
+        return true;
+    }
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            a == 100 && (64..128).contains(&b)
+        }
+        std::net::IpAddr::V6(v6) => {
+            let s = v6.segments();
+            s[0] == 0xfd7a && s[1] == 0x115c && s[2] == 0xa1e0
+        }
+    }
+}
+
+/// Of the addresses `host` resolved to, those a node may dial, or why none. The resolved address
+/// decides: a name resolving outside loopback and the tailnet is refused whatever it is called.
+pub fn dialable(
+    host: &str,
+    resolved: impl IntoIterator<Item = std::net::SocketAddr>,
+) -> Result<Vec<std::net::SocketAddr>, String> {
+    let mut seen = Vec::new();
+    let mut ok = Vec::new();
+    for address in resolved {
+        seen.push(address.ip().to_string());
+        if loopback_or_tailnet(address.ip()) {
+            ok.push(address);
+        }
+    }
+    if ok.is_empty() {
+        return Err(format!(
+            "plain http:// to {host} ({}) is refused: a node links over loopback (an SSH tunnel) or \
+             the tailnet (100.64.0.0/10, fd7a:115c:a1e0::/48) until native TLS lands",
+            if seen.is_empty() {
+                "resolves to nothing".to_owned()
+            } else {
+                seen.join(", ")
+            }
+        ));
+    }
+    Ok(ok)
+}
+
+/// Resolve `host` and keep only what [`dialable`] allows.
+pub async fn resolve(host: &str, port: u16) -> Result<Vec<std::net::SocketAddr>, String> {
+    let resolved = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(|e| format!("cannot resolve {host}: {e}"))?;
+    dialable(host, resolved)
+}
+
+/// Connect to the first dialable address of `host`, within `limit`.
+async fn connect(host: &str, port: u16, limit: Duration) -> Result<TcpStream, String> {
+    let addresses = resolve(host, port).await?;
+    let attempt = async {
+        let mut last = None;
+        for address in &addresses {
+            match TcpStream::connect(address).await {
+                Ok(stream) => return Ok(stream),
+                Err(e) => last = Some(format!("cannot reach {host}:{port} ({address}): {e}")),
+            }
+        }
+        Err(last.unwrap_or_else(|| format!("cannot reach {host}:{port}")))
+    };
+    tokio::time::timeout(limit, attempt).await.map_err(|_| {
+        format!(
+            "no answer from {host}:{port} within {} s",
+            limit.as_secs_f64()
+        )
+    })?
+}
+
+/// The server a node may dial: (host, port), or why not.
+pub fn server_address(url: &str) -> Result<(String, u16), String> {
+    if url.starts_with("https://") {
+        return Err(
+            "https:// is not in this build yet (native TLS is deferred): reach the server over an \
+             SSH tunnel (http://127.0.0.1:<port>) or the tailnet"
+                .into(),
+        );
+    }
+    let rest = url
+        .strip_prefix("http://")
+        .ok_or_else(|| format!("{url} is not an http:// origin"))?;
+    let rest = rest.trim_end_matches('/');
+    if rest.contains('/') || rest.contains('?') || rest.contains('@') {
+        return Err(format!("{url} is an origin with more than a host and port"));
+    }
+    let (host, port) = match rest.rsplit_once(':') {
+        Some((host, port)) if !host.ends_with(']') || host.starts_with('[') => (
+            host,
+            port.parse::<u16>()
+                .map_err(|_| format!("{url}: {port} is not a port"))?,
+        ),
+        _ => (rest, 80),
+    };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    // A literal decides here; a name is checked on what it resolves to, when dialled. A dotted name
+    // other than `*.ts.net` is no tailnet name, so it is refused before it is looked up at all.
+    let allowed = match host.parse::<std::net::IpAddr>() {
+        Ok(ip) => loopback_or_tailnet(ip),
+        Err(_) => {
+            let lower = host.to_ascii_lowercase();
+            !lower.is_empty()
+                && (lower == "localhost" || lower.ends_with(".ts.net") || !lower.contains('.'))
+        }
+    };
+    if !allowed {
+        return Err(format!(
+            "plain http:// to {host} is refused: a node links over loopback (an SSH tunnel) or the \
+             tailnet (100.64.0.0/10, fd7a:115c:a1e0::/48, a MagicDNS name) until native TLS lands"
+        ));
+    }
+    Ok((host.to_owned(), port))
+}
+
+/// What a node is told to be.
+#[derive(Debug, Clone)]
+pub struct NodeConfig {
+    pub server: String,
+    pub token: String,
+    pub mars: Vec<String>,
+    pub workspaces: Vec<String>,
+    pub first_redial: Duration,
+    pub most_redial: Duration,
+    /// Dials made so far (each is also logged).
+    pub attempts: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// How long one dial may take, to connect and again to be answered ([`DIAL_S`]).
+    pub dial_timeout: Duration,
+    /// When each dial began, for the record of how redials were spaced.
+    pub dialled_at: std::sync::Arc<std::sync::Mutex<Vec<std::time::Instant>>>,
+}
+
+/// Why `serve` stopped.
+#[derive(Debug, PartialEq)]
+pub enum Stopped {
+    /// The process was told to stop.
+    Asked,
+    /// The server refused the token: dialling again would not help.
+    Refused(u16, String),
+}
+
+enum Dialled {
+    Linked(TcpStream, Vec<u8>),
+    Refused(u16, String),
+}
+
+/// One dial of the server's link: switched, or its refusal.
+async fn dial(config: &NodeConfig) -> Result<Dialled, String> {
+    let (host, port) = server_address(&config.server)?;
+    let limit = config.dial_timeout;
+    let mut stream = connect(&host, port, limit).await?;
+    let _ = stream.set_nodelay(true);
+    let head = format!(
+        "POST {LINK_PATH} HTTP/1.1\r\nHost: {host}:{port}\r\nAuthorization: Bearer {}\r\n\
+         Upgrade: {UPGRADE}\r\nConnection: Upgrade\r\nContent-Length: 0\r\n\r\n",
+        config.token
+    );
+    stream
+        .write_all(head.as_bytes())
+        .await
+        .map_err(|e| format!("the dial failed: {e}"))?;
+    let (status, rest) = tokio::time::timeout(limit, read_head(&mut stream))
+        .await
+        .map_err(|_| {
+            format!(
+                "the server did not answer the link within {} s",
+                limit.as_secs_f64()
+            )
+        })??;
+    if status == 101 {
+        return Ok(Dialled::Linked(stream, rest));
+    }
+    let mut body = rest;
+    let _ = tokio::time::timeout(Duration::from_secs(2), async {
+        let mut chunk = [0u8; 4096];
+        while body.len() < MOST_ANSWER {
+            match stream.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => body.extend_from_slice(&chunk[..n]),
+            }
+        }
+    })
+    .await;
+    Ok(Dialled::Refused(
+        status,
+        String::from_utf8_lossy(&body).trim().to_owned(),
+    ))
+}
+
+/// An HTTP answer's status and whatever came after its head.
+async fn read_head(stream: &mut TcpStream) -> Result<(u16, Vec<u8>), String> {
+    let mut got = Vec::new();
+    let mut chunk = [0u8; 1024];
+    loop {
+        if let Some(end) = got.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&got[..end]).into_owned();
+            let status = head
+                .lines()
+                .next()
+                .and_then(|line| line.split_whitespace().nth(1))
+                .and_then(|code| code.parse::<u16>().ok())
+                .ok_or_else(|| format!("not an HTTP answer: {head}"))?;
+            return Ok((status, got[end + 4..].to_vec()));
+        }
+        if got.len() > MOST_ANSWER {
+            return Err("an answer head past its limit".into());
+        }
+        match stream.read(&mut chunk).await {
+            Ok(0) => return Err("the server closed the connection before answering".into()),
+            Ok(n) => got.extend_from_slice(&chunk[..n]),
+            Err(e) => return Err(format!("reading the answer failed: {e}")),
+        }
+    }
+}
+
+/// What the node says of itself when it links.
+fn hello(config: &NodeConfig) -> String {
+    json!({"jsonrpc": "2.0", "method": NODE_METHOD, "params": {
+        "label": crate::session_grant::hostname(),
+        "flavour": if cfg!(windows) { "windows" } else { "posix" },
+        "workspaces": config.workspaces,
+        "mars": config.mars.first(),
+        "build": env!("CARGO_PKG_VERSION"),
+    }})
+    .to_string()
+}
+
+/// One link: `mars stdio` for it, the hello, and bytes both ways until either end goes. Says how it
+/// ended.
+async fn carry(stream: TcpStream, already: Vec<u8>, config: &NodeConfig) -> String {
+    let Some((program, args)) = config.mars.split_first() else {
+        return "no MARS command".into();
+    };
+    let mut start = tokio::process::Command::new(program);
+    start
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        start.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = match start.spawn() {
+        Ok(child) => child,
+        Err(e) => return format!("could not start MARS ({program}): {e}"),
+    };
+    say(&format!(
+        "node: MARS started for the link, pid {:?}",
+        child.id()
+    ));
+    let (Some(mut to_mars), Some(mut from_mars)) = (child.stdin.take(), child.stdout.take()) else {
+        return "MARS started without its pipes".into();
+    };
+    let (reader, mut writer) = stream.into_split();
+    let mut line = hello(config);
+    line.push('\n');
+    if writer.write_all(line.as_bytes()).await.is_err() {
+        return "the link went before the hello".into();
+    }
+    let up = async move {
+        let mut from_server = std::io::Cursor::new(already).chain(reader);
+        let _ = tokio::io::copy(&mut from_server, &mut to_mars).await;
+        // The server's end: MARS's stdin ends, and MARS closes its sessions.
+        drop(to_mars);
+    };
+    let down = async move {
+        let _ = tokio::io::copy(&mut from_mars, &mut writer).await;
+        let _ = writer.shutdown().await;
+    };
+    tokio::pin!(up, down);
+    let how = tokio::select! {
+        () = &mut up => "the server ended the link",
+        () = &mut down => "MARS ended",
+    };
+    match tokio::time::timeout(Duration::from_secs(MARS_ENDS_S), child.wait()).await {
+        Ok(status) => say(&format!("node: MARS exited ({status:?})")),
+        Err(_) => {
+            say(&format!(
+                "node: MARS had not exited {MARS_ENDS_S} s after its link went; killed"
+            ));
+            let _ = child.kill().await;
+        }
+    }
+    how.into()
+}
+
+/// Dial, carry, and redial as [`Backoff`] says, until `stop` is set or the token is refused.
+pub async fn serve(config: NodeConfig, mut stop: watch::Receiver<bool>) -> Stopped {
+    let mut backoff = Backoff::new(config.first_redial, config.most_redial);
+    let mut attempt: u64 = 0;
+    loop {
+        if *stop.borrow() {
+            return Stopped::Asked;
+        }
+        attempt += 1;
+        if let Ok(mut at) = config.dialled_at.lock() {
+            at.push(std::time::Instant::now());
+        }
+        config
+            .attempts
+            .store(attempt, std::sync::atomic::Ordering::Relaxed);
+        say(&format!(
+            "node: dialling {}{LINK_PATH}, attempt {attempt}",
+            config.server
+        ));
+        match dial(&config).await {
+            Ok(Dialled::Linked(stream, already)) => {
+                say(&format!(
+                    "node: linked to {} (attempt {attempt})",
+                    config.server
+                ));
+                backoff.reset();
+                let how = tokio::select! {
+                    how = carry(stream, already, &config) => how,
+                    _ = stop.wait_for(|stop| *stop) => "the node was told to stop".into(),
+                };
+                say(&format!("node: the link ended: {how}"));
+            }
+            Ok(Dialled::Refused(status @ (401 | 403), why)) => {
+                say(&format!(
+                    "node: the server refused this node ({status}): {why}. Not dialling again: \
+                     pair the node again (mentis-server node join)"
+                ));
+                return Stopped::Refused(status, why);
+            }
+            Ok(Dialled::Refused(status, why)) => {
+                say(&format!("node: the link was not taken ({status}): {why}"));
+            }
+            Err(why) => say(&format!("node: dial failed: {why}")),
+        }
+        let delay = backoff.next_delay();
+        say(&format!("node: redialling in {} s", delay.as_secs_f64()));
+        tokio::select! {
+            () = tokio::time::sleep(delay) => {}
+            _ = stop.wait_for(|stop| *stop) => return Stopped::Asked,
+        }
+    }
+}
+
+/// The token a token file holds: `{"token": ...}` as `join` writes it, or the token alone.
+pub fn read_token(file: &Path) -> Result<String, String> {
+    let text = std::fs::read_to_string(file)
+        .map_err(|e| format!("cannot read the token file {}: {e}", file.display()))?;
+    let token = match serde_json::from_str::<Value>(&text) {
+        Ok(Value::Object(held)) => held
+            .get("token")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_default(),
+        _ => text.trim().to_owned(),
+    };
+    if token.is_empty() {
+        return Err(format!("{} holds no node token", file.display()));
+    }
+    Ok(token)
+}
+
+/// Write `text` to `file` readable by this user only.
+fn write_private(file: &Path, text: &str) -> Result<(), String> {
+    if let Some(dir) = file.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+    }
+    let mut open = std::fs::OpenOptions::new();
+    open.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open.mode(0o600);
+    }
+    let mut out = open
+        .open(file)
+        .map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+    std::io::Write::write_all(&mut out, text.as_bytes())
+        .map_err(|e| format!("cannot write {}: {e}", file.display()))
+}
+
+/// `node join`: the code's secret for a token, at the origin the code names.
+pub async fn join(code: &str, token_file: &Path) -> Result<Value, String> {
+    let (origin, secret) = links::read_join_code(code)?;
+    let (host, port) = server_address(&origin)?;
+    let mut stream = connect(&host, port, Duration::from_secs(DIAL_S)).await?;
+    let body = json!({"code": secret}).to_string();
+    let head = format!(
+        "POST {PAIR_PATH} HTTP/1.1\r\nHost: {host}:{port}\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream
+        .write_all(head.as_bytes())
+        .await
+        .map_err(|e| format!("the pairing failed: {e}"))?;
+    let mut answer = Vec::new();
+    let _ =
+        tokio::time::timeout(Duration::from_secs(DIAL_S), stream.read_to_end(&mut answer)).await;
+    let text = String::from_utf8_lossy(&answer);
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+    let status = head.split_whitespace().nth(1).unwrap_or("?");
+    if status != "200" {
+        return Err(format!(
+            "the server refused the pairing ({status}): {}",
+            body.trim()
+        ));
+    }
+    let paired: Value =
+        serde_json::from_str(body.trim()).map_err(|_| format!("not a pairing answer: {body}"))?;
+    let (Some(node), Some(token)) = (
+        paired.get("node").and_then(Value::as_str),
+        paired.get("token").and_then(Value::as_str),
+    ) else {
+        return Err(format!("not a pairing answer: {body}"));
+    };
+    let held = json!({"node": node, "server": origin, "token": token,
+                      "label": paired.get("label")});
+    write_private(
+        token_file,
+        &serde_json::to_string_pretty(&held).unwrap_or_default(),
+    )?;
+    Ok(json!({"node": node, "server": origin, "token_file": token_file.display().to_string()}))
+}
+
+fn credential_of(brain: Option<&String>, credential: Option<&String>) -> Result<PathBuf, String> {
+    match (credential, brain) {
+        (Some(file), _) => Ok(PathBuf::from(file)),
+        (None, Some(brain)) => Ok(links::credential_path(Path::new(brain))),
+        (None, None) => Err(format!("--brain or --credential is needed.\n{USAGE}")),
+    }
+}
+
+fn refused(why: &str) -> ExitCode {
+    eprintln!("mentis-server node: {why}");
+    ExitCode::from(crate::launch::EXIT_REFUSED as u8)
+}
+
+/// `mentis-server node ...`.
+pub fn main(args: &[String]) -> ExitCode {
+    let mut words: Vec<String> = Vec::new();
+    let mut named: std::collections::HashMap<&str, Vec<String>> = Default::default();
+    let mut given = args.iter();
+    while let Some(arg) = given.next() {
+        match arg.as_str() {
+            flag @ ("--server" | "--token-file" | "--mars" | "--workspace" | "--brain"
+            | "--credential" | "--origin" | "--label") => match given.next() {
+                Some(value) => named.entry(flag).or_default().push(value.clone()),
+                None => return refused(&format!("{flag} needs a value.\n{USAGE}")),
+            },
+            other if other.starts_with("--") => {
+                return refused(&format!("{other} is not an argument.\n{USAGE}"));
+            }
+            other => words.push(other.to_owned()),
+        }
+    }
+    let one = |flag: &str| named.get(flag).and_then(|values| values.last());
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(e) => return refused(&format!("cannot start: {e}")),
+    };
+    match words.first().map(String::as_str) {
+        Some("pair") => {
+            let credential = match credential_of(one("--brain"), one("--credential")) {
+                Ok(file) => file,
+                Err(why) => return refused(&why),
+            };
+            let Some(origin) = one("--origin") else {
+                return refused(&format!("--origin is needed.\n{USAGE}"));
+            };
+            if let Err(why) = server_address(origin) {
+                return refused(&why);
+            }
+            let links = Links::new(credential);
+            match links.pair(one("--label").map_or("", String::as_str)) {
+                Ok((node, secret)) => {
+                    println!(
+                        "{}",
+                        json!({"node": node, "expires_in_s": links::PAIRING_TTL_S,
+                               "code": links::join_code(origin, &secret)})
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(why) => refused(&why),
+            }
+        }
+        Some("revoke") => {
+            let credential = match credential_of(one("--brain"), one("--credential")) {
+                Ok(file) => file,
+                Err(why) => return refused(&why),
+            };
+            let Some(node) = words.get(1) else {
+                return refused(&format!("revoke names a node.\n{USAGE}"));
+            };
+            match Links::new(credential).revoke(node) {
+                Ok(ended) => {
+                    println!("{}", json!({"node": node, "tokens_ended": ended}));
+                    ExitCode::SUCCESS
+                }
+                Err(why) => refused(&why),
+            }
+        }
+        Some("join") => {
+            let (Some(code), Some(file)) = (words.get(1), one("--token-file")) else {
+                return refused(&format!("join needs a code and --token-file.\n{USAGE}"));
+            };
+            match runtime.block_on(join(code, Path::new(file))) {
+                Ok(said) => {
+                    println!("{said}");
+                    ExitCode::SUCCESS
+                }
+                Err(why) => refused(&why),
+            }
+        }
+        None => {
+            let (Some(server), Some(file)) = (one("--server"), one("--token-file")) else {
+                return refused(&format!("--server and --token-file are needed.\n{USAGE}"));
+            };
+            if let Err(why) = server_address(server) {
+                return refused(&why);
+            }
+            let token = match read_token(Path::new(file)) {
+                Ok(token) => token,
+                Err(why) => return refused(&why),
+            };
+            let mars = one("--mars")
+                .cloned()
+                .or_else(|| std::env::var("MENTIS_MARS_COMMAND").ok())
+                .unwrap_or_else(|| "mars stdio".into());
+            let config = NodeConfig {
+                server: server.trim_end_matches('/').to_owned(),
+                token,
+                mars: command_words(&mars),
+                workspaces: named.get("--workspace").cloned().unwrap_or_default(),
+                first_redial: FIRST_REDIAL,
+                most_redial: MOST_REDIAL,
+                attempts: Default::default(),
+                dial_timeout: Duration::from_secs(DIAL_S),
+                dialled_at: Default::default(),
+            };
+            // It stops with the process: MARS's stdin is this process's pipe, so MARS sees it end
+            // and cleans up after itself, as it does when a link goes.
+            let (_stop, stopped) = watch::channel(false);
+            match runtime.block_on(serve(config, stopped)) {
+                Stopped::Asked => ExitCode::SUCCESS,
+                Stopped::Refused(..) => ExitCode::from(crate::launch::EXIT_REFUSED as u8),
+            }
+        }
+        Some(other) => refused(&format!("{other} is not a node command.\n{USAGE}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redial_waits_one_second_doubling_to_sixty_and_starts_over_once_linked() {
+        let mut backoff = Backoff::default();
+        let waits: Vec<u64> = (0..9).map(|_| backoff.next_delay().as_secs()).collect();
+        assert_eq!(waits, [1, 2, 4, 8, 16, 32, 60, 60, 60]);
+        backoff.reset();
+        assert_eq!(backoff.next_delay().as_secs(), 1);
+    }
+
+    #[test]
+    fn a_name_is_judged_by_the_address_it_resolves_to() {
+        let at = |ip: &str| std::net::SocketAddr::new(ip.parse().unwrap(), 9811);
+        // A bare MagicDNS name passes the syntax check, and only its resolution decides.
+        assert_eq!(
+            server_address("http://brians-pc:9811").unwrap(),
+            ("brians-pc".into(), 9811)
+        );
+        assert!(dialable("brians-pc", [at("100.120.152.15")]).is_ok());
+        assert!(dialable("brians-pc", [at("fd7a:115c:a1e0::1234")]).is_ok());
+        let lan = dialable("brians-pc", [at("192.168.7.10")]).unwrap_err();
+        assert!(
+            lan.contains("refused") && lan.contains("192.168.7.10"),
+            "{lan}"
+        );
+        assert_eq!(
+            dialable("brians-pc", [at("192.168.7.10"), at("100.120.152.15")]).unwrap(),
+            [at("100.120.152.15")],
+            "only the tailnet address is dialled"
+        );
+        assert!(
+            dialable("x.ts.net", [at("203.0.113.9")]).is_err(),
+            "a ts.net name too"
+        );
+        assert!(dialable("nothing", []).is_err());
+        assert!(
+            server_address("http://mentis.example.com:9811").is_err(),
+            "not a tailnet name"
+        );
+        assert!(loopback_or_tailnet(
+            "fd7a:115c:a1e0:ab12::1".parse().unwrap()
+        ));
+        assert!(!loopback_or_tailnet("fd7a:115c:a1e1::1".parse().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn localhost_resolves_to_loopback_and_is_dialable() {
+        let got = resolve("localhost", 9).await.unwrap();
+        assert!(got.iter().all(|a| a.ip().is_loopback()));
+    }
+
+    #[test]
+    fn a_node_dials_only_loopback_or_the_tailnet_and_never_https_in_this_build() {
+        assert_eq!(
+            server_address("http://127.0.0.1:8781").unwrap(),
+            ("127.0.0.1".into(), 8781)
+        );
+        assert_eq!(
+            server_address("http://[::1]:8781/").unwrap(),
+            ("::1".into(), 8781)
+        );
+        assert!(server_address("http://100.101.1.2:8773").is_ok());
+        assert!(server_address("http://desktop.tail1234.ts.net:8773").is_ok());
+        assert!(server_address("http://localhost:9").is_ok());
+        assert!(
+            server_address("http://192.168.7.20:8781")
+                .unwrap_err()
+                .contains("refused")
+        );
+        assert!(
+            server_address("http://100.128.0.1:1").is_err(),
+            "outside 100.64/10"
+        );
+        assert!(
+            server_address("https://mentis.example.ts.net")
+                .unwrap_err()
+                .contains("TLS")
+        );
+        assert!(server_address("http://127.0.0.1:1/api").is_err());
+        assert!(loopback_or_tailnet("::ffff:127.0.0.1".parse().unwrap()));
+        assert!(!loopback_or_tailnet("10.0.0.1".parse().unwrap()));
+    }
+}

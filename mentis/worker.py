@@ -9367,10 +9367,14 @@ def _session_post(via: str, path: str, body: dict) -> dict:
     """One owner request to `SESSION_ROUTE` or its `/end`. JSON in, JSON out."""
     import urllib.error
     import urllib.request
+    from mentis.owner_auth import client_headers
+    # The owner's bearer token when one is set (MENTIS_OWNER_TOKEN): a server reached over a
+    # network gives a hand-started session its grant only on the owner's session.
     req = urllib.request.Request(
         via.rstrip("/") + path, method="POST",
         data=json.dumps(body).encode("utf-8"),
-        headers={"Content-Type": "application/json", "X-Mentis-Client": "1"})
+        headers={"Content-Type": "application/json", "X-Mentis-Client": "1",
+                 **client_headers()})
     try:
         with urllib.request.urlopen(req, timeout=30) as fh:
             return json.loads(fh.read().decode("utf-8"))

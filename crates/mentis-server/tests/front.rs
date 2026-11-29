@@ -171,6 +171,7 @@ fn config(scratch: &Path, upstream: SocketAddr, table: Option<PathBuf>) -> Confi
         drain_limit: Duration::from_secs(5),
         mars: vec!["no-mars-here".into()],
         lanes: None,
+        public_origin: None,
     }
 }
 

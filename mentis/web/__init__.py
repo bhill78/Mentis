@@ -290,7 +290,15 @@ def _peer_gone(sock) -> bool:
     before work that costs seconds, never as a substitute for answering."""
     import select
     try:
-        ready, _, _ = select.select([sock], [], [], 0)
+        if hasattr(select, "poll"):
+            # POSIX: poll has no descriptor-number ceiling. select() refuses any fd >= 1024
+            # (FD_SETSIZE) with ValueError, which this function read as "gone", so a server
+            # holding more than ~1024 descriptors dropped every costly request unanswered.
+            p = select.poll()
+            p.register(sock, select.POLLIN | select.POLLHUP | select.POLLERR)
+            ready = p.poll(0)
+        else:
+            ready, _, _ = select.select([sock], [], [], 0)   # Windows: the limit is a count, not a number
         if not ready:
             return False
         return sock.recv(1, socket.MSG_PEEK) == b""
@@ -1247,8 +1255,14 @@ CLIENT_EXEMPT_GET = frozenset({"/api/server"})
 OWNER_LOGIN_ROUTE = "/api/owner/login"
 OWNER_LOGOUT_ROUTE = "/api/owner/logout"
 OWNER_AUTH_EXEMPT_POST = frozenset({
-    OWNER_LOGIN_ROUTE, OWNER_LOGOUT_ROUTE, "/api/worker",
+    OWNER_LOGIN_ROUTE, OWNER_LOGOUT_ROUTE, "/api/owner/setup", "/api/worker",
     "/api/worker/session", "/api/worker/session/end"})
+#: The API reads an EXPOSED server still answers without an owner session
+#: (`_Handler._owner_read_refused`): the identity probe and the session answer, which
+#: carry no record content and which a client needs before it has logged in.
+OWNER_READ_EXEMPT_GET = frozenset({"/api/server", "/api/owner/session"})
+OWNER_SESSIONS_ROUTE = "/api/owner/sessions"
+OWNER_SESSION_REVOKE_ROUTE = "/api/owner/sessions/revoke"
 #: From the Rust front, on the private port: who really asked, and the proof
 #: that it was this boot's front saying so (`docs/rust/contracts/launcher.md`).
 PEER_HEADER = "X-Mentis-Peer"
@@ -1294,6 +1308,11 @@ def _host_allowed(host: str | None) -> bool:
         pass
     extra = {h.strip().lower() for h in
              os.environ.get("MENTIS_ALLOWED_HOSTS", "").split(",") if h.strip()}
+    # The host of MENTIS_PUBLIC_ORIGIN, the name this server says browsers reach it by.
+    from mentis.owner_auth import public_host
+    named = public_host()
+    if named:
+        extra.add(named)
     return (name in extra or len(labels) == 1
             or name.endswith(".localhost") or name.endswith(".ts.net"))
 
@@ -7162,6 +7181,12 @@ class _Handler(BaseHTTPRequestHandler):
     #: process (`docs/rust/contracts/launcher.md`). None for Python alone, which
     #: then behaves as if none of what it guards existed.
     boot_secret: str | None = None
+    #: WHY THIS SERVER IS REACHED OVER A NETWORK (`owner_auth.exposure`), or None for a
+    #: loopback-only server. Set by `serve`. While set: no trusted-local, every API read needs
+    #: an owner session, and a write's Origin must be this server's.
+    exposed: str | None = None
+    #: The front this server stands behind (from the MARS relay's address), or None.
+    front_at: str | None = None
 
     def log_message(self, *a):
         pass
@@ -7280,6 +7305,7 @@ class _Handler(BaseHTTPRequestHandler):
         if session is None:
             return self._private_answer(segment, activation.refused(
                 segment, 401, owner_auth.required_answer(cred.configured(), state.path)))
+        due_only = session.get("kind") == owner_auth.SCHEDULED_ACTIVITY
         refusal = self._brain_refusal()
         if refusal:
             return self._private_answer(segment, activation.refused(segment, *refusal))
@@ -7289,7 +7315,7 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._private_answer(segment, activation.refused(
                     segment, 502, activation.internal_protocol_error(segment)))
             return self._private_answer(segment, activation.preflight(
-                state, segment, self._read_body(length)))
+                state, segment, self._read_body(length), due_only=due_only))
         if not activation.COMMIT_PLACE.acquire(blocking=False):
             return self._private_answer(segment, activation.refused(
                 segment, 503, activation.busy(segment)))
@@ -7304,7 +7330,7 @@ class _Handler(BaseHTTPRequestHandler):
                     segment, 502, activation.internal_protocol_error(segment)))
             return self._private_answer(segment, activation.commit(
                 state, segment, raw,
-                self.headers.get(activation.DIGEST_HEADER), ctype.lower()))
+                self.headers.get(activation.DIGEST_HEADER), ctype.lower(), due_only=due_only))
         finally:
             activation.COMMIT_PLACE.release()
 
@@ -7637,10 +7663,26 @@ class _Handler(BaseHTTPRequestHandler):
         # every admitted owner request the owner's; otherwise a live session is required. Every
         # owner door -- the owner gate, Magnet activation's private steps, the session answer --
         # asks here, so the front, Python, the UI and the CLI cannot disagree.
-        session = cred.check_request(token)
+        # Trusted-local is honoured only for a loopback caller on a loopback-only server
+        # (server readiness): `_peer` is the real caller, as the front says it.
+        session = cred.check_request(token, peer=self._peer(), exposed=self.exposed)
         if session is not None and session.get("kind") == owner_auth.TRUSTED_LOCAL:
             how = owner_auth.TRUSTED_LOCAL
+        elif session is None and token and self._scheduled_scope():
+            # THE SERVER'S OWN SCHEDULED-ACTIVITY AUTHORITY (owner decision 2026-11-28), on the
+            # two private activation steps alone, and only for a due slot's operation
+            # (`_activate_privately`, `activation.preflight(due_only=...)`).
+            session = cred.scheduled_session(token)
+            if session is not None:
+                how = owner_auth.SCHEDULED_ACTIVITY
         return cred, session, token, how
+
+    def _scheduled_scope(self) -> bool:
+        """Whether this request is one the scheduled-activity credential may be presented on:
+        a Magnet activation's private preflight or commit step, and nothing else."""
+        from mentis.magnet import activation
+        path = urllib.parse.urlsplit(self.path or "").path
+        return self.command == "POST" and activation.private_step(path) is not None
 
     def _other_brain(self) -> bool:
         """Refuse a write that names another Brain than this server serves. True if sent.
@@ -7680,7 +7722,14 @@ class _Handler(BaseHTTPRequestHandler):
         if self.headers.get(CAPABILITY_HEADER):
             return False
         from mentis.operational.detached import report_path
-        if path in OWNER_AUTH_EXEMPT_POST or report_path(path):
+        from mentis.worker import SESSION_ROUTE
+        if path == SESSION_ROUTE and self.exposed is not None:
+            # AN EXPOSED SERVER HANDS OUT NO STANDING AGENT GRANT TO ANY CALLER (server
+            # readiness): a manual-session grant reads the Brain through /api/worker, which
+            # would pass round the read gate. A hand-started session there sends the owner's
+            # bearer token (MENTIS_OWNER_TOKEN; `worker._session_post`). Fall through.
+            pass
+        elif path in OWNER_AUTH_EXEMPT_POST or report_path(path):
             # A detached report has its own operation-bound, one-time token.
             # This does not admit a worker grant outside /api/worker.
             return False
@@ -7702,9 +7751,11 @@ class _Handler(BaseHTTPRequestHandler):
         body = body if isinstance(body, dict) else {}
         want_token = body.get("token") is True
         try:
-            new, expires = cred.login(body.get("passphrase"),
+            new, expires = cred.login(body.get("passphrase"), code=body.get("code"),
                                       kind="bearer" if want_token else "cookie",
-                                      label=str(body.get("label") or "")[:80])
+                                      label=str(body.get("label") or "")[:80],
+                                      device=owner_auth.device_name(
+                                          self.headers.get("User-Agent")))
         except owner_auth.NotConfigured:
             if cred.trusted_local():
                 return self._send(200, {"ok": True, "mode": owner_auth.TRUSTED_LOCAL,
@@ -7715,6 +7766,8 @@ class _Handler(BaseHTTPRequestHandler):
                          "owner sets one at a console with "
                          f"`{owner_auth.set_command(self.state.path)}`",
                 "kind": "OwnerAuthNotConfigured"})
+        except owner_auth.SecondFactorRequired as exc:
+            return self._send(401, {"error": str(exc), "kind": "OwnerSecondFactorRequired"})
         except owner_auth.Throttled as exc:
             return self._send(429, {"error": str(exc), "kind": "OwnerAuthThrottled",
                                     "retry_after": exc.retry_after},
@@ -7734,6 +7787,10 @@ class _Handler(BaseHTTPRequestHandler):
         cred, session, _, how = self._owner_session()
         return self._send(200, {
             "configured": cred.configured(), "authenticated": session is not None,
+            "session": (owner_auth.session_id(session)
+                        if session and session.get("kind") != owner_auth.TRUSTED_LOCAL
+                        else None),
+            "exposed": self.exposed is not None,
             "mode": (owner_auth.TRUSTED_LOCAL if cred.trusted_local() else
                      "authenticated" if cred.configured() else None),
             "via": how if session is not None else None,
@@ -7741,14 +7798,98 @@ class _Handler(BaseHTTPRequestHandler):
                         if session and session.get("kind") != owner_auth.TRUSTED_LOCAL else None),
             "login": owner_auth.LOGIN_PAGE})
 
+    def _owner_sessions(self, body=None) -> None:
+        """`GET /api/owner/sessions`: the live sessions, one per device. `POST
+        /api/owner/sessions/revoke {id}`: end that one, every other unchanged. Both need an
+        owner session (the POST through the owner gate; the GET here, since reads are not
+        otherwise gated on a loopback server). Trusted-local lists what the file holds."""
+        from mentis import owner_auth
+        cred, session, token, _ = self._owner_session()
+        if session is None:
+            return self._send(401, owner_auth.required_answer(cred.configured(),
+                                                              self.state.path))
+        if body is None:
+            return self._send(200, {"sessions": cred.sessions(token)})
+        sid = body.get("id") if isinstance(body, dict) else None
+        # AN EXECUTION NODE'S TOKEN is ended by the front that holds its link, so the link is cut
+        # at once (`auth.nodes.front_revoke`); with no front to ask, the file alone, as before.
+        from mentis.auth import nodes as _nodes
+        node = next((r.get("node") for r in cred.sessions(token)
+                     if r["id"] == sid and r["principal"] == "node"), None)
+        if node and _nodes.front_revoke(self.front_at, self.boot_secret, node):
+            return self._send(200, {"ok": True, "ended": sid, "was_current": False})
+        if not cred.revoke_id(sid):
+            return self._send(404, {"error": "no live session has that id",
+                                    "kind": "NotFound"})
+        current = bool(token) and owner_auth.session_id(session) == sid
+        headers = ([("Set-Cookie", owner_auth.cleared_cookie(cred.cookie_name()))]
+                   if current and session.get("kind") == "cookie" else [])
+        return self._send(200, {"ok": True, "ended": sid, "was_current": current},
+                          headers=headers)
+
+    def _owner_read_refused(self, path: str) -> bool:
+        """On an EXPOSED server, refuse an API read without a live owner session (401
+        OwnerAuthRequired). True if sent. A loopback-only server is unchanged: its reads are
+        not gated (CONTRACT.md, "Round 3 final -- B3"). Open still: the identity probe, the
+        session answer, the login page and the interface's files, none of which carries
+        record content."""
+        if self.exposed is None:
+            return False
+        if not (path.startswith("/api/") or path.startswith("/fluid/api/")):
+            return False
+        if path in OWNER_READ_EXEMPT_GET:
+            return False
+        from mentis import owner_auth
+        cred, session, _, _ = self._owner_session()
+        if session is not None:
+            return False
+        self._send(401, owner_auth.required_answer(cred.configured(), self.state.path))
+        return True
+
+    def _server_probe_only(self) -> bool:
+        """On an EXPOSED server, `/api/server` without an owner session: which release and
+        commit it runs and whether it is draining, and nothing else. True if sent. The
+        launcher's readiness probe and `mentis_linux.healthy` need exactly that before any
+        login; the full answer (absolute paths of the Brain, workspace and release, the
+        Brain's corpus id, process id, start time, imported modules) is the owner's. A
+        loopback-only server, and any caller with a session, get the full answer as before."""
+        if self.exposed is None:
+            return False
+        _, session, _, _ = self._owner_session()
+        if session is not None:
+            return False
+        st = self.state
+        full = _identity.identity(workspace=st.workspace, corpus=st.path)
+        release = full.get("release") or {}
+        self._send(200, {
+            "release": {"release": release.get("release"), "commit": release.get("commit")},
+            "code": {"commit": (full.get("code") or {}).get("commit")},
+            "draining": _drain_now(st)["draining"],
+            "owner_session_required": True})
+        return True
+
+    def _refused_origin(self) -> bool:
+        """Answer 403 for a state-changing request from another origin. True if sent. See
+        `owner_auth.origin_refusal`: same-origin always passes, a tool sending no Origin is
+        left to the other checks, and only an exposed server is strict about local ones."""
+        from mentis import owner_auth
+        why = owner_auth.origin_refusal(self.headers.get("Origin"), self.headers.get("Host"),
+                                        self.exposed, host_allowed=_host_allowed)
+        if why is None:
+            return False
+        self._send(403, {"error": why, "kind": "PermissionError"})
+        return True
+
     def _owner_login_page(self) -> None:
         """`GET /owner/login`: one small same-origin page, no external assets."""
         from mentis import owner_auth
         nonce = secrets.token_urlsafe(16)
         cred = self._owner_credential()
+        from mentis.web import owner_routes as _owner_routes
         return self._send(200, raw=owner_auth.login_page(cred.configured(),
                                                          self.state.path, nonce,
-                                                         trusted=cred.trusted_local()),
+                                                         trusted=cred.trusted_local(),
+                                                         **_owner_routes.login_page_args(self)),
                           ctype="text/html; charset=utf-8",
                           headers=[("Content-Security-Policy",
                                     owner_auth.login_page_csp(nonce)),
@@ -7772,6 +7913,11 @@ class _Handler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         if self._refused_private(parsed.path, "GET"):
             return
+        # AN EXPOSED SERVER'S READS ARE THE OWNER'S, before any route reads.
+        if self._owner_read_refused(parsed.path):
+            return
+        if parsed.path == "/api/server" and self._server_probe_only():
+            return
         if parsed.path.startswith("/api/artifacts/"):
             return self._artifact(
                 parsed.path[len("/api/artifacts/"):],
@@ -7788,6 +7934,10 @@ class _Handler(BaseHTTPRequestHandler):
             return _fluid_get(self, parsed)
         if parsed.path == "/owner/login":
             return self._owner_login_page()
+        from mentis.web import owner_routes as _owner_routes
+        if parsed.path in _owner_routes.GET_PAGES:
+            return _owner_routes.get_page(self, parsed.path,
+                                          _owner_routes.parse_query(parsed.query))
         if parsed.path.startswith("/api/"):
             import re
             m_conv = re.match(r"^/api/conversations/([^/]+)/export$", parsed.path)
@@ -7800,6 +7950,10 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             if parsed.path == "/api/owner/session":
                 return self._owner_session_info()
+            if parsed.path == OWNER_SESSIONS_ROUTE:
+                return self._owner_sessions()
+            if parsed.path == _owner_routes.SECURITY_ROUTE:
+                return _owner_routes.security(self)
             return self._api(parsed, None, "GET")
         return self._static(parsed.path)
 
@@ -7826,6 +7980,9 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if self._refused_host():
+            return
+        # A WRITE FROM ANOTHER ORIGIN, refused before anything else is looked at.
+        if self._refused_origin():
             return
         # ONE FRAMING ONLY: a body is its Content-Length. Nothing here decodes
         # chunked bodies, so a request framed any other way is refused (and,
@@ -7877,6 +8034,11 @@ class _Handler(BaseHTTPRequestHandler):
         body = json.loads(raw or b"{}")
         if parsed.path in (OWNER_LOGIN_ROUTE, OWNER_LOGOUT_ROUTE):
             return self._owner_route(parsed.path, body)
+        if parsed.path == OWNER_SESSION_REVOKE_ROUTE:
+            return self._owner_sessions(body if isinstance(body, dict) else {})
+        from mentis.web import owner_routes as _owner_routes
+        if parsed.path in _owner_routes.POST_ROUTES:
+            return _owner_routes.post(self, parsed.path, body)
         return self._api(parsed, body, "POST")
 
     # -- artifacts: two routes with their own protections --------------------
@@ -8561,6 +8723,25 @@ def serve(corpus_path, *, host="127.0.0.1", port=8790, demo_activity=False,
     # the environment, so nothing this server starts inherits it
     from mentis.spine import writedoor as _writedoor
     _writedoor.SECRET = _Handler.boot_secret
+    # A SERVER REACHED OVER A NETWORK NEVER TRUSTS ITS "LOCAL" OWNER (server readiness):
+    # refused here, before the Brain is opened, rather than serving every caller as the owner.
+    from mentis import owner_auth as _exposure_auth
+    # Behind a front Python binds loopback; the front's public address is the one agents
+    # are told (`--answers-at`), so that address counts too.
+    _Handler.exposed = _exposure_auth.exposure(host) or (
+        _exposure_auth.exposure(urllib.parse.urlsplit(answers_at).hostname)
+        if answers_at else None)
+    if _Handler.exposed is not None:
+        _exp_cred = _exposure_auth.for_brain(os.path.abspath(corpus_path))
+        if _exp_cred.trusted_local():
+            raise _exposure_auth.RefusedExposure(
+                f"this server is reached over a network ({_Handler.exposed}) and its owner "
+                f"credential ({_exp_cred.path}) is in trusted-local mode, which would make "
+                "every caller the owner: set a passphrase with "
+                f"`{_exposure_auth.set_command(corpus_path)}`, or serve on 127.0.0.1 only")
+        print(f"reached over a network ({_Handler.exposed}): every API read and write needs "
+              "an owner session" + ("; the session cookie is Secure"
+                                    if _exposure_auth.cookie_secure() else ""))
     # ONE SERVER PER BRAIN, held by the OS for this process's whole life, so
     # a second server on the same Brain refuses before it opens anything
     # (`mentis.spine.brainlock`).
@@ -8584,6 +8765,11 @@ def serve(corpus_path, *, host="127.0.0.1", port=8790, demo_activity=False,
     # relay, never a `mars stdio` of this process's own. Taken out of the environment like the
     # secret, so nothing this process starts holds it.
     relay = os.environ.pop(MARS_RELAY_ENV, None) or None
+    # The front itself, for the owner's view of execution nodes (`auth.nodes.front_nodes`): the
+    # relay's own scheme, host and port, asked with the boot secret like every private route.
+    if relay and _Handler.boot_secret:
+        _relay = urllib.parse.urlsplit(relay)
+        _Handler.front_at = f"{_relay.scheme}://{_relay.netloc}"
     try:
         if execution is None:
             execution = mars_execution(
@@ -8641,6 +8827,10 @@ def serve(corpus_path, *, host="127.0.0.1", port=8790, demo_activity=False,
     if not _cred.configured():
         print(f"no owner passphrase is set ({_cred.path}): owner operations are refused "
               f"until the owner runs `{_owner_auth.set_command(_Handler.state.path)}`")
+        # FIRST RUN FROM A BROWSER (auth providers): the one-time setup code, for whoever installed
+        # this server to hand the owner (`/owner/setup?code=...`). Also kept beside the credential.
+        print(f"or sets it in a browser at /owner/setup with the setup code "
+              f"{_cred.setup_code()} (also in {_cred.setup_path()})")
     # Demo activity really starts executions. Not in the real Brain.
     if demo_activity and _role_at(corpus_path) == _DAY_TO_DAY:
         raise PermissionError(
@@ -8698,6 +8888,19 @@ def serve(corpus_path, *, host="127.0.0.1", port=8790, demo_activity=False,
           f"workspace={_Handler.state.workspace}")
     why = getattr(execution, "why", None)
     print(f"agents: MARS ({command})" if not why else f"agents: {why}")
+    # WHICH SOURCE BINDINGS THIS INSTANCE USES, and any it does not: bindings are per instance
+    # (`mentis.sources.bindings.store_path`), so bindings left in the legacy per-user file are
+    # said here rather than silently dropped or silently shared.
+    try:
+        from mentis.sources import bindings as _bindings
+        print(f"source bindings: {_bindings.store_path(_Handler.state.corpus)}")
+        legacy = _bindings.legacy_entries(_Handler.state.corpus)
+        if legacy:
+            print(f"source bindings NOT IN USE: {len(legacy)} for this Brain in the legacy "
+                  f"per-user file {_bindings.legacy_path()}. To keep them for this instance: "
+                  f"python -m mentis.sources.bindings adopt-legacy --brain {corpus_path}")
+    except Exception as e:      # reporting must never keep the Brain unserved
+        print(f"could not read the source-binding configuration: {e}")
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
@@ -8714,6 +8917,44 @@ def serve(corpus_path, *, host="127.0.0.1", port=8790, demo_activity=False,
     out = {"stopped": True}
     print(f"Mentis stopped: {out}", flush=True)
     return out
+
+
+#: The exit status that says the Brain can't be trusted AS THIS RELEASE FOUND IT: a failed
+#: integrity, chain or migration check (a rolled-back migration leaves the Brain unchanged, so it
+#: may be the release that is wrong), a damaged erasure ledger, or a database SQLite says is
+#: damaged. Raised at start, or if `serve()` itself raises; a handler thread's error never exits. Distinct from a
+#: refusal (3: missing, busy, not this build's, exposure refused) and from a crash, so that an
+#: opt-in recovery policy (`packaging/linux/recovery.conf`) never restarts into it.
+EXIT_BRAIN_UNTRUSTED = 4
+
+
+def brain_untrusted(exc: BaseException) -> bool:
+    """Whether `exc` says the Brain itself can't be trusted (`EXIT_BRAIN_UNTRUSTED`). A locked or
+    busy database is not: that is `sqlite3.OperationalError`, a refusal or a crash."""
+    import sqlite3
+    from mentis.spine.erasure import LedgerDamaged
+    from mentis.spine.migrations import MigrationFailed
+    if isinstance(exc, (MigrationFailed, LedgerDamaged)):
+        return True
+    # Exactly DatabaseError ("database disk image is malformed", "file is not a database"): its
+    # subclasses (closed database, integrity constraint, thread misuse, locked) are code bugs,
+    # races or busy, and a crash or refusal, not a Brain that can't be trusted.
+    return type(exc) is sqlite3.DatabaseError
+
+
+def _stop_on_sigterm():
+    """SIGTERM stops this server the way Ctrl-C does: the store closes (its WAL
+    checkpointed), `.mentis.serve.json` goes and the locks are given up. It is
+    what `systemctl stop`, `kill` and the launcher's `--foreground` stop send.
+    Without this, SIGTERM ends the process at once and none of that happens.
+    POSIX only: Windows stops Python by `taskkill` of its tree, as before. Only
+    the main thread may set a handler, so `serve()` run on another thread (the
+    tests) is unaffected."""
+    import signal
+    import threading
+    if sys.platform == "win32" or threading.current_thread() is not threading.main_thread():
+        return
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
 
 
 def main(argv=None):
@@ -8741,17 +8982,29 @@ def main(argv=None):
                     help="really start a few executions in this process so the "
                          "Activity surface has live work to show")
     args = ap.parse_args(argv)
+    _stop_on_sigterm()
     from mentis.spine.brainlock import BrainBusy
     from mentis.spine.migrations import BrainMissing, BrainNotWritable
+    from mentis.owner_auth import RefusedExposure
     try:
         serve(os.path.abspath(args.corpus), host=args.host, port=args.port,
               demo_activity=args.demo_activity, workspace=args.workspace,
               writable=tuple(args.writable_root), mars=args.mars,
               answers_at=args.answers_at)
-    except (BrainMissing, BrainNotWritable, BrainBusy) as exc:
+    except (BrainMissing, BrainNotWritable, BrainBusy, RefusedExposure) as exc:
         # REFUSED TO START, said in words, and the exit status says so too
         print(f"Mentis refused to start: {exc}", file=sys.stderr)
         raise SystemExit(3)
+    except BaseException as exc:
+        if not brain_untrusted(exc):
+            raise
+        # THE BRAIN CAN'T BE TRUSTED (server readiness, owner decision 2026-11-28): its own
+        # exit status, which the launcher passes on and a recovery policy never retries.
+        print(f"Mentis stopped: this release can't trust the Brain as it found it (not retried): "
+              f"{type(exc).__name__}: {exc}",
+              file=sys.stderr)
+        sys.stderr.flush()
+        raise SystemExit(EXIT_BRAIN_UNTRUSTED)
     # STOPPED: the Brain is closed, so the process ends now rather than
     # waiting on dispatch threads that would only find it closed.
     sys.stdout.flush()

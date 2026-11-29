@@ -736,7 +736,7 @@ fn urlsafe_base64(bytes: &[u8]) -> String {
 }
 
 #[cfg(unix)]
-mod os {
+pub(crate) mod os {
     use std::io::Read;
 
     pub fn random(bytes: &mut [u8]) -> std::io::Result<()> {
@@ -756,7 +756,7 @@ mod os {
 }
 
 #[cfg(windows)]
-mod os {
+pub(crate) mod os {
     use windows_sys::Win32::Security::Cryptography::{
         BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
     };

@@ -42,6 +42,7 @@
     "tests/quiet2_needs_inspect_unit.ts",
     "tests/draft_keep_unit.ts",
     "tests/brain_binding_unit.ts",
+    "tests/quiet_security_unit.ts",
     "tests/quiet2_result_targets_unit.ts",
     "tests/quiet2_result_opener_unit.ts",
     "tests/quiet2_result_viewable_unit.ts",

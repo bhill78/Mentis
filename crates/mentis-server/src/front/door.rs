@@ -322,6 +322,7 @@ async fn lease_answer(
         participant,
         execution: identity.instance,
         runtime: identity.runtime,
+        node: None,
     };
     let op = op.to_owned();
     let ran = tokio::task::spawn_blocking(move || {

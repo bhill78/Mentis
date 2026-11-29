@@ -156,6 +156,7 @@ async fn front(name: &str, upstream: SocketAddr, routes: Option<&str>) -> Socket
         drain_limit: Duration::from_secs(5),
         mars: vec!["no-mars-here".into()],
         lanes: None,
+        public_origin: None,
     };
     let running: Running = match front::start_with(config, Arc::new(NoRecord)).await {
         Ok(running) => running,
