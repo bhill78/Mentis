@@ -283,8 +283,14 @@ fn optional_web_survey_is_verified_retained_and_recorded_only_by_rust() {
     }
     let root = brain();
     let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let options = serde_json::json!({
+        "urls": ["https://e.example/"], "depth": 0
+    })
+    .as_object()
+    .unwrap()
+    .clone();
     let (collection, _) = writer
-        .run(|tx| {
+        .run(move |tx| {
             source_records::append_declaration(
                 tx,
                 1_795_000_250.25,
@@ -294,9 +300,7 @@ fn optional_web_survey_is_verified_retained_and_recorded_only_by_rust() {
                 "web",
                 &["*".into()],
                 &[],
-                Some(&serde_json::json!({
-                    "urls": ["https://e.example/"], "depth": 0
-                })),
+                Some(&options),
             )
         })
         .unwrap();
