@@ -183,6 +183,7 @@ async fn front(name: &str, upstream: SocketAddr, reader: Reader, lanes: &str) ->
         drain_limit: Duration::from_secs(5),
         mars: vec!["no-mars-here".into()],
         lanes: Some(lanes.into()),
+        public_origin: None,
     };
     match front::start_with(config, Arc::new(reader)).await {
         Ok(running) => running,

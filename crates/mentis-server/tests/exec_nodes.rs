@@ -496,13 +496,17 @@ async fn a_revoked_token_cuts_the_link_and_is_refused_on_redial() {
     }
 }
 
-/// Redial: with nothing to dial, every attempt is made after the last wait doubled, up to the most.
+/// Redial: when a transient endpoint answers nothing, each attempt follows a wait doubled to the most.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn redial_backs_off_doubling_to_its_bound() {
-    // A port with nothing listening.
-    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = gone.local_addr().unwrap().port();
-    drop(gone);
+    // A transient endpoint: it takes each connection and ends it before answering.
+    let transient = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = transient.local_addr().unwrap().port();
+    let ending = tokio::spawn(async move {
+        while let Ok((stream, _)) = transient.accept().await {
+            drop(stream);
+        }
+    });
     let config = NodeConfig {
         server: format!("http://127.0.0.1:{port}"),
         token: "t".into(),
@@ -522,6 +526,7 @@ async fn redial_backs_off_doubling_to_its_bound() {
     tokio::time::sleep(Duration::from_millis(2000)).await;
     stop.send_replace(true);
     assert_eq!(side.await.unwrap(), Stopped::Asked);
+    ending.abort();
     let made = attempts.load(std::sync::atomic::Ordering::Relaxed);
     assert!((6..=7).contains(&made), "{made} attempts");
 }

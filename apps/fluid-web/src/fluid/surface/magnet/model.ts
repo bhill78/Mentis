@@ -210,7 +210,7 @@ export function activationRefusal(c: MagnetConfig): { code: ActivationRefusalCod
   const code: ActivationRefusalCode | null =
     version != null && version !== 1 ? 'schema-version-not-supported'
     : c.activation?.mode !== 'manual' ? 'activation-not-supported'
-    : c.collection.mode !== 'one-time' ? 'collection-not-supported'
+    : !['one-time', 'scheduled'].includes(c.collection.mode) ? 'collection-not-supported'
     : c.synthesis.mode !== 'manual' ? 'synthesis-not-supported'
     : c.notifications.newItems || c.notifications.changes || c.notifications.failures ? 'notifications-not-supported'
     : operations.length !== 1 || operations[0].op !== 'extract' ? 'pipeline-not-supported'
