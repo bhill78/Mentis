@@ -771,6 +771,7 @@ fn a_long_reader_is_measured_and_its_log_is_taken_back() {
     let bounds = CheckpointBounds {
         busy_frames: 256,
         hard_frames: 2048,
+        ..CheckpointBounds::default()
     };
     let (writer, task) = Writer::open(
         &copy.root,

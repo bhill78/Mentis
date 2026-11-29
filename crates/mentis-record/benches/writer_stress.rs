@@ -195,6 +195,12 @@ fn config() -> WriterConfig {
     {
         bounds.busy_frames = n;
     }
+    if let Some(n) = std::env::var("M2_STRESS_BP_FRAMES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        bounds.backpressure_frames = n;
+    }
     WriterConfig {
         checkpoints,
         checkpoint_bounds: bounds,
