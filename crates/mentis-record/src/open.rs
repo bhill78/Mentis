@@ -38,6 +38,12 @@ pub const LEDGER: &[(&str, &str)] = &[
         "0004-entry-fts",
         "ebd80e808d5e028026162bc489e5c20d9bebaed864d5a4269ba5e67219e9ca85",
     ),
+    // Remove 0004's redundant relation-only index, which made Windows SQLite choose an
+    // unscoped reply-tree plan. The FTS tables and their maintenance triggers stay intact.
+    (
+        "0005-entry-fts-plan",
+        "32c4820270f176da24597309714e4eca8de6998a499c15cf8a21d533063c8b70",
+    ),
 ];
 
 /// The schema version this build reads to: the last of [`LEDGER`]. A Brain at a later version is
