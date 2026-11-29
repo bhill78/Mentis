@@ -20,7 +20,7 @@ import time
 import pytest
 
 from tests.front.pair import (CLIENT, PORT, REAL_MARS, Pair, advance, ask, conversation_named,
-                              post_json, rows, terminate, wait_gone)
+                              post_json, rows, terminate, trust_local_owner, wait_gone)
 from tools.r1 import common, door_recorder
 
 PRIVATE_PORT = PORT + 10000
@@ -32,6 +32,7 @@ PAST_THE_OLD_BOUNDS_S = 12.0
 def copy(brain_seed, tmp_path) -> pathlib.Path:
     brain = tmp_path / "brain"
     shutil.copytree(brain_seed, brain)
+    trust_local_owner(brain)  # `post` and `dispatch_something` post as the owner
     return brain
 
 

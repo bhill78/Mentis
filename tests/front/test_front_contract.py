@@ -26,7 +26,7 @@ import pytest
 from tests.front import request_forms
 from tests.front.pair import (CLIENT, PORT, PY_PORT, SPARE_PORTS, Answer, Pair, advance, ask,
                               conversation_named, exchange, memory, non_loopback_address, post_json,
-                              request, rows, wait_gone)
+                              request, rows, trust_local_owner, wait_gone)
 from tools.r1 import common, py_alone
 
 ALLOWED_ENTRY = "listed.example"
@@ -46,6 +46,9 @@ def seed_copy(brain_seed, parent, name: str):
     copy = parent / name / "brain"
     copy.parent.mkdir()
     shutil.copytree(brain_seed, copy)
+    # Trusting its local owner, as both sides of every case do: an owner POST is then answered as
+    # its route answers it, rather than as the 401 naming each copy's own path.
+    trust_local_owner(copy)
     return copy
 
 
@@ -155,8 +158,9 @@ def test_client_header_missing_on_post(py, pair):
     assert ours.json == {"error": "missing X-Mentis-Client", "kind": "PermissionError"}
 
 
-def test_api_server_is_exempt_from_the_client_header(py, pair):
-    theirs, ours = both(py, pair, request("GET", "/api/server"))
+def test_api_server_is_exempt_from_the_client_header(python_now, pair):
+    # This commit's Python, whose members the pair's Python has: PY-ALONE's are older.
+    theirs, ours = both(python_now, pair, request("GET", "/api/server"))
     assert ours.status == theirs.status == 200
     assert [h[0] for h in ours.headers] == [h[0] for h in theirs.headers]
     # It says where it is and which process it is, so those are the two sides' own.
@@ -305,6 +309,8 @@ class _Watched:
             threading.Thread(target=self._pump, args=(up, down, None), daemon=True).start()
 
     def _pump(self, source, sink, kept) -> None:
+        """One direction. Its end is passed on as a half-close only: a front that has sent all of a
+        request it forwards with close (HTTP/0.9, an odd line) still reads Python's answer."""
         try:
             while chunk := source.recv(1 << 16):
                 if kept is not None:
@@ -312,11 +318,12 @@ class _Watched:
                         kept.extend(chunk)
                 sink.sendall(chunk)
         except OSError:
-            pass
-        finally:
             for end in (source, sink):
                 with contextlib.suppress(OSError):
                     end.shutdown(socket.SHUT_RDWR)
+            return
+        with contextlib.suppress(OSError):
+            sink.shutdown(socket.SHUT_WR)
 
     def reached_python(self, data: bytes) -> bool:
         """Whether a request whose first line is `data`'s went up."""
@@ -751,8 +758,9 @@ def test_with_no_build_present_both_say_so(tmp_path, brain_seed):
 # -- Pulse, 7; Topics, 7; Names, 4: P1.3's, on a pair of their own ---------------------------------
 #
 # Each side on its own new copy of one seed, untouched by the writes the cases above make, so the two
-# records are at one position and every answer can be compared whole. A pulse is compared once the
-# front's snapshot is fresh: until then it has `live` beside the token, the one listed difference.
+# records are at one position and every answer can be compared whole. A pulse's live half is each
+# side's own (M1, `contracts/live-snapshot.md`: the front's is the digest of what it holds, not of
+# Python's `repr`), so it is held to its shape and everything else is compared whole.
 
 
 @pytest.fixture(scope="module")
@@ -767,18 +775,20 @@ def clean(brain_seed, tmp_path_factory):
         yield _Side(CLEAN_PY_PORT, theirs_copy), running
 
 
-def fresh(pair) -> None:
-    """Until the front's snapshot is fresh. A pulse is what starts its polling."""
-    deadline = time.monotonic() + 15
-    while "live" in ask(pair.port, "GET", "/api/pulse", headers=CLIENT).json:
-        assert time.monotonic() < deadline, "the front's snapshot never became fresh"
-        time.sleep(0.05)
-
-
 def same_pulse(clean, query: str = "") -> dict:
+    """Python's pulse but for the live half of its token, which is twelve hex digits on both."""
     py, pair = clean
-    fresh(pair)
-    return assert_same(py, pair, request("GET", f"/api/pulse{query}", headers=CLIENT)).json
+    theirs, ours = both(py, pair, request("GET", f"/api/pulse{query}", headers=CLIENT))
+
+    def but_the_live_half(answer: Answer) -> tuple:
+        durable, live = answer.json["token"].split("/")
+        assert re.fullmatch("[0-9a-f]{12}", live), answer
+        body = answer.body.replace(live.encode(), b"<live>", 1)
+        return (answer.status_line, [h for h in answer.headers if h[0] != "Date"], durable, body)
+
+    assert "live" not in ours.json, "a front's live state is always fresh"
+    assert but_the_live_half(ours) == but_the_live_half(theirs)
+    return ours.json
 
 
 def at(brain, behind: int = 0) -> str:
