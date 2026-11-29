@@ -84,6 +84,11 @@ def change(brain):
         basis=[owed_turn],
         context={"conversation": owed_home, "turn": owed_turn,
                  "execution": "opr-recall-provenance", "runtime": "codex"})["entry"]
+    provenance_outcomes = [ladder_writes.record(
+        cv, kind="outcome",
+        body={"text": f"trial {at}", "result": result, "attempted": at != 1}, by=owner,
+        outcome_of=recorded_provenance, in_context=owed_home)["entry"]
+        for at, result in enumerate(("worked", "failed", "inconclusive", "worked"))]
     adoption_requested = ladder_writes.record(
         cv, kind="lesson", body={"text": "Quasarrequested remains under review."}, by=owner,
         basis=[owed_turn])["entry"]
@@ -190,6 +195,7 @@ def change(brain):
         "knowledge_cluster": knowledge_cluster,
         "experience_cluster": experience_cluster,
         "recorded_provenance": recorded_provenance,
+        "provenance_outcomes": provenance_outcomes,
         "adoption_requested": adoption_requested, "adoption_declined": adoption_declined,
         "source": source, "attached": attached, "whole": whole, "holder": holder,
         "edited_holder": edited_holder, "deleted_holder": deleted_holder, "many": many,

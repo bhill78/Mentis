@@ -45,7 +45,7 @@ const KNOWLEDGE_LINK: &str = "SELECT 1 FROM entry WHERE link_relation IS NOT NUL
        OR (link_from IN (SELECT value FROM json_each(?1)) \
            AND link_relation IN ('derived-from','extracted-from','outcome-of','in-context')) \
        OR (link_to IN (SELECT value FROM json_each(?1)) \
-           AND link_relation IN ('proposes','declines'))) AND \
+           AND link_relation IN ('proposes','declines','outcome-of'))) AND \
      (link_from IN (SELECT value FROM json_each(?1)) \
       OR link_to IN (SELECT value FROM json_each(?1))) LIMIT 1";
 
@@ -62,9 +62,13 @@ const ADOPTION_LINKS: &str = "SELECT link_to,id,link_relation,body,recorded_at F
      WHERE link_to IN (SELECT value FROM json_each(?1)) \
        AND link_relation IN ('proposes','declines') ORDER BY seq";
 
+const OUTCOMES: &str = "SELECT l.link_to,e.id,e.body,e.recorded_at FROM entry l JOIN entry e ON e.id = l.link_from \
+     WHERE l.link_relation = 'outcome-of' AND l.link_to IN (SELECT value FROM json_each(?1)) \
+       AND e.family = 'entry' AND e.link_relation IS NULL ORDER BY l.seq";
+
 /// Statements whose narrow paths the door-wide EXPLAIN guard must prove even when its real Brain
 /// does not happen to contain this recall shape.
-pub const STATEMENTS: &[&str] = &[RECORDING_ACTS, BASIS_LINKS, ADOPTION_LINKS];
+pub const STATEMENTS: &[&str] = &[RECORDING_ACTS, BASIS_LINKS, ADOPTION_LINKS, OUTCOMES];
 
 /// Trigram FTS supplies a bounded superset of knowledge and guidance candidates. Composition then
 /// narrows them by current Kind, selected field and standing; 65 says the bounded reader must leave
@@ -427,6 +431,75 @@ fn adoption_statuses(
     Ok(out)
 }
 
+fn outcomes_of(
+    scope: &mut dyn ReadScope,
+    ids: &[String],
+) -> Result<HashMap<String, (Vec<Py>, usize)>, OpError> {
+    let list = mentis_rules::id_list(ids.iter().map(String::as_str));
+    let mut raw = Vec::new();
+    scope.query(OUTCOMES, &[Param::Text(&list)], &mut |row| {
+        raw.push((
+            text(row, 0)?.unwrap_or_default(),
+            text(row, 1)?.unwrap_or_default(),
+            text(row, 2)?.unwrap_or_default(),
+            reads::number(row, 3)?,
+        ));
+        Ok(Flow::Continue)
+    })?;
+    let outcome_ids: Vec<Id> = raw
+        .iter()
+        .map(|(_, outcome, _, _)| Id(outcome.clone()))
+        .collect();
+    let standing = standing_many(scope, &outcome_ids, None)?;
+    let in_context = reads::first_to(&reads::links_from(
+        scope,
+        "in-context",
+        &raw.iter()
+            .map(|(_, outcome, _, _)| outcome.as_str())
+            .collect::<Vec<_>>(),
+    )?);
+    let mut out: HashMap<String, Vec<Py>> = HashMap::new();
+    for (target, outcome, body, recorded_at) in raw {
+        if standing
+            .get(&Id(outcome.clone()))
+            .is_some_and(|state| !state.superseded_by.is_empty())
+        {
+            continue;
+        }
+        let body = loads(&body)
+            .filter(Py::is_dict)
+            .ok_or_else(|| OpError::NotOwned {
+                why: "an outcome body Python has to read".into(),
+            })?;
+        out.entry(target).or_default().push(dict([
+            ("id", Py::str(&outcome)),
+            ("result", body.get("result").cloned().unwrap_or(Py::None)),
+            (
+                "attempted",
+                body.get("attempted").cloned().unwrap_or(Py::None),
+            ),
+            ("text", body.get("text").cloned().unwrap_or(Py::None)),
+            (
+                "in_context",
+                Py::opt_str(in_context.get(&outcome).map(String::as_str)),
+            ),
+            ("recorded_at", recorded_at),
+        ]));
+    }
+    let mut answer = HashMap::new();
+    for id in ids {
+        let mut rows = out.remove(id).unwrap_or_default();
+        rows.sort_by(|left, right| {
+            let at = |row: &Py| row.get("recorded_at").map(reads::as_f64).unwrap_or(0.0);
+            at(right).total_cmp(&at(left))
+        });
+        let total = rows.len();
+        rows.truncate(3);
+        answer.insert(id.clone(), (rows, total));
+    }
+    Ok(answer)
+}
+
 fn material(
     scope: &mut dyn ReadScope,
     ids: &[String],
@@ -632,6 +705,7 @@ fn relevant(
     let acts = recording_acts(scope, &proposition_ids)?;
     let basis = basis_of(scope, &proposition_ids, &vocabulary)?;
     let adoption = adoption_statuses(scope, &proposition_ids)?;
+    let outcomes = outcomes_of(scope, &proposition_ids)?;
     let people: Vec<String> = propositions
         .iter()
         .filter_map(|entry| {
@@ -777,6 +851,10 @@ fn relevant(
         } else {
             adoption.get(&entry.id).copied().unwrap_or("recorded")
         };
+        let (latest_outcomes, outcomes_total) = outcomes
+            .get(&entry.id)
+            .cloned()
+            .unwrap_or_else(|| (Vec::new(), 0));
         let trailer = dict([
             ("recorded_by", recorded_by),
             (
@@ -784,8 +862,8 @@ fn relevant(
                 Py::List(basis.get(&entry.id).cloned().unwrap_or_default()),
             ),
             ("limits", Py::opt_str(limits)),
-            ("outcomes", Py::List(Vec::new())),
-            ("outcomes_total", Py::int(0)),
+            ("outcomes", Py::List(latest_outcomes)),
+            ("outcomes_total", Py::int(outcomes_total)),
             ("challenges", Py::List(Vec::new())),
             ("status", Py::str(status)),
         ]);
