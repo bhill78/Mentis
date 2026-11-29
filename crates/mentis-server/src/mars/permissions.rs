@@ -101,6 +101,8 @@ pub struct OperationEvidence {
     pub resources: Vec<String>,
     pub command: Option<String>,
     pub cwd: Option<String>,
+    /// Every simple command's category; consent must cover all of them, not only the strictest.
+    pub parts: Vec<String>,
 }
 
 /// The exact execution-started identity carried into permission callbacks. Keeping this separate
@@ -856,11 +858,9 @@ impl LivePolicy {
         } else {
             let tool = operation.within
                 && operation.category != "mentis"
-                && (operation.category == "other"
-                    || consent
-                        .categories
-                        .iter()
-                        .any(|category| category == &operation.category));
+                && operation.parts.iter().all(|part| {
+                    part == "other" || consent.categories.iter().any(|category| category == part)
+                });
             if tool {
                 options.push(OwnerOption {
                     label: format!("Allow {} for this run", operation.tool_label),
@@ -1570,6 +1570,7 @@ fn classify(
             .collect(),
         command,
         cwd,
+        parts: vec![category.into()],
     }
 }
 
@@ -1602,24 +1603,149 @@ fn classify_command(
         .and_then(Value::as_str)
         .filter(|shell| matches!(*shell, "bash" | "powershell"))
         .unwrap_or("shell");
-    let Some(words) = simple_command_words(&command) else {
-        return unknown_command(command, cwd, shell);
+    classify_command_text(&command, cwd, workspace, brain, consent, shell, 0)
+}
+
+fn classify_command_text(
+    command: &str,
+    cwd: Option<String>,
+    workspace: Option<&Path>,
+    brain: &Path,
+    consent: &Consent,
+    shell: &str,
+    depth: usize,
+) -> OperationEvidence {
+    if depth < 2 && looks_like_shell_wrapper(command) {
+        let Some((inner, inner_shell)) = unwrap_shell_wrapper(command) else {
+            return unreadable_command(command.into(), cwd, shell);
+        };
+        let mut operation = classify_command_text(
+            &inner,
+            cwd,
+            workspace,
+            brain,
+            consent,
+            inner_shell,
+            depth + 1,
+        );
+        operation.command = Some(command.to_owned());
+        return operation;
+    }
+    let Some(statements) = shell_statements(command, shell == "powershell") else {
+        return unreadable_command(command.into(), cwd, shell);
     };
+    if statements.len() > 1 {
+        let mut operations = Vec::with_capacity(statements.len());
+        let mut here = cwd.clone();
+        for statement in &statements {
+            let Some(statement) = executable_statement(statement) else {
+                continue;
+            };
+            operations.push(classify_command_text(
+                &statement,
+                here.clone(),
+                workspace,
+                brain,
+                consent,
+                shell,
+                depth + 2,
+            ));
+            if let Some(target) = command_directory_change(&statement, here.as_deref()) {
+                here = Some(target.to_string_lossy().into_owned());
+            }
+        }
+        let rank = |category: &str| {
+            [
+                "other",
+                "delete",
+                "network",
+                "install",
+                "git-remote",
+                "edit",
+                "git",
+                "run",
+                "build",
+                "test",
+                "research",
+                "read",
+            ]
+            .iter()
+            .position(|held| *held == category)
+            .unwrap_or(0)
+        };
+        let main = operations
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, operation)| rank(&operation.category))
+            .map(|(at, _)| at)
+            .unwrap_or(0);
+        let selected = operations[main].clone();
+        let mut outside = Vec::new();
+        let mut resources = Vec::new();
+        let mut parts = Vec::new();
+        for operation in &operations {
+            parts.extend(operation.parts.iter().cloned());
+            for reason in &operation.outside {
+                if !outside.contains(reason) {
+                    outside.push(reason.clone());
+                }
+            }
+            for resource in &operation.resources {
+                if !resources.contains(resource) {
+                    resources.push(resource.clone());
+                }
+            }
+        }
+        return OperationEvidence {
+            summary: selected.summary,
+            kind: "execute".into(),
+            category: selected.category,
+            tool: selected.tool,
+            tool_label: selected.tool_label,
+            within: outside.is_empty(),
+            outside,
+            resources,
+            command: Some(command.into()),
+            cwd,
+            parts,
+        };
+    }
+    let command = statements.first().map(String::as_str).unwrap_or(command);
+    let Some(words) = simple_command_words(&command) else {
+        return unreadable_command(command.into(), cwd, shell);
+    };
+    let mut words = words;
+    while words
+        .first()
+        .is_some_and(|word| is_environment_assignment(word))
+    {
+        words.remove(0);
+    }
     let Some(program) = words.first().map(|word| {
         Path::new(word.trim_matches(['\'', '"']))
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or(word)
             .to_ascii_lowercase()
+            .trim_end_matches(".exe")
+            .to_owned()
     }) else {
-        return unknown_command(command, cwd, shell);
+        return unknown_command(command.into(), cwd, shell);
     };
+    let program = program
+        .strip_suffix(".cmd")
+        .filter(|program| matches!(*program, "npm" | "npx" | "pnpm" | "yarn"))
+        .unwrap_or(&program)
+        .to_owned();
+    let args = words.iter().skip(1).map(String::as_str).collect::<Vec<_>>();
     let subcommand = words
         .iter()
         .skip(1)
         .find(|word| !word.starts_with('-'))
         .map(|word| word.trim_matches(['\'', '"']).to_ascii_lowercase());
     const READERS: &[&str] = &[
+        "ls",
+        "dir",
         "cat",
         "head",
         "tail",
@@ -1627,7 +1753,10 @@ fn classify_command(
         "more",
         "wc",
         "grep",
+        "egrep",
+        "fgrep",
         "rg",
+        "ag",
         "find",
         "fd",
         "tree",
@@ -1637,13 +1766,27 @@ fn classify_command(
         "df",
         "diff",
         "cmp",
+        "sort",
+        "uniq",
+        "cut",
+        "tr",
+        "column",
+        "comm",
         "jq",
         "yq",
+        "sed",
+        "awk",
+        "basename",
+        "dirname",
+        "realpath",
+        "readlink",
         "pwd",
         "echo",
         "printf",
         "true",
         "false",
+        "test",
+        "[",
         "which",
         "where",
         "date",
@@ -1652,16 +1795,43 @@ fn classify_command(
         "whoami",
         "hostname",
         "uname",
+        "sleep",
+        "nl",
+        "od",
+        "hexdump",
+        "xxd",
+        "md5sum",
+        "sha1sum",
+        "sha256sum",
+        "cd",
+        "pushd",
+        "popd",
+        "seq",
+        "tac",
+        "rev",
+        "fold",
+        "fmt",
+        "paste",
+        "join",
+        "expand",
+        "tee",
         "get-content",
+        "gc",
         "get-childitem",
+        "gci",
+        "get-item",
+        "gi",
         "select-string",
         "test-path",
         "get-location",
+        "gl",
+        "set-location",
+        "sl",
         "get-filehash",
     ];
     const TESTERS: &[&str] = &[
         "pytest", "py.test", "tox", "nox", "ruff", "mypy", "pyright", "vitest", "jest", "mocha",
-        "eslint", "prettier", "tsc", "ctest",
+        "flake8", "pylint", "black", "isort", "eslint", "prettier", "tsc", "ctest",
     ];
     const BUILDERS: &[&str] = &[
         "make", "cmake", "ninja", "msbuild", "vite", "esbuild", "webpack", "rollup", "gradle",
@@ -1706,42 +1876,98 @@ fn classify_command(
         "clean",
         "worktree",
     ];
-    let category = if READERS.contains(&program.as_str()) {
-        "read"
-    } else if TESTERS.contains(&program.as_str())
-        || program == "cargo" && subcommand.as_deref() == Some("test")
-    {
-        "test"
-    } else if BUILDERS.contains(&program.as_str())
-        || program == "cargo" && subcommand.as_deref() == Some("build")
-    {
-        "build"
-    } else if program == "cargo" && subcommand.as_deref() == Some("run") {
-        "run"
-    } else if program == "git"
-        && subcommand
-            .as_deref()
-            .is_some_and(|sub| GIT_READ.contains(&sub))
-    {
-        "read"
-    } else if program == "git"
-        && subcommand
-            .as_deref()
-            .is_some_and(|sub| GIT_LOCAL.contains(&sub))
-    {
-        "git"
-    } else {
-        return unknown_command(command, cwd, shell);
+    const NETWORK: &[&str] = &[
+        "curl",
+        "wget",
+        "invoke-webrequest",
+        "iwr",
+        "invoke-restmethod",
+        "irm",
+        "gh",
+        "ssh",
+        "scp",
+        "sftp",
+        "ftp",
+        "telnet",
+        "nc",
+        "ncat",
+        "start-bitstransfer",
+        "rsync",
+    ];
+    const WRITERS: &[&str] = &[
+        "mkdir",
+        "md",
+        "touch",
+        "cp",
+        "copy",
+        "mv",
+        "move",
+        "rm",
+        "del",
+        "erase",
+        "rmdir",
+        "rd",
+        "ln",
+        "chmod",
+        "unlink",
+        "truncate",
+        "patch",
+        "set-content",
+        "sc",
+        "add-content",
+        "ac",
+        "out-file",
+        "new-item",
+        "ni",
+        "remove-item",
+        "ri",
+        "copy-item",
+        "cpi",
+        "move-item",
+        "mi",
+        "rename-item",
+        "rni",
+        "clear-content",
+        "clc",
+        "expand-archive",
+        "compress-archive",
+    ];
+    let mut resources = redirection_paths(&args, cwd.as_deref(), false);
+    let redirects_write = !resources.is_empty() || redirect_has_unknown_target(&args);
+    let category = command_category(
+        &program,
+        &args,
+        subcommand.as_deref(),
+        READERS,
+        TESTERS,
+        BUILDERS,
+        NETWORK,
+        WRITERS,
+        GIT_READ,
+        GIT_LOCAL,
+    );
+    let Some(mut category) = category else {
+        return unknown_command(command.into(), cwd, shell);
     };
-    let mut resources = Vec::new();
+    if category == "read" && redirects_write {
+        category = "edit";
+    }
     if category == "read" && program != "git" {
-        for word in words.iter().skip(1).filter(|word| !word.starts_with('-')) {
-            let word = word.trim_matches(['\'', '"']);
-            if word.is_empty() || word.contains('$') || word.contains('%') {
-                continue;
+        for word in read_path_arguments(&program, &args) {
+            if let Some(path) = resolve_command_path(word, cwd.as_deref()) {
+                let path = path.to_string_lossy().into_owned();
+                if !resources.contains(&path) {
+                    resources.push(path);
+                }
             }
-            if let Some(path) = cwd.as_deref().map(|cwd| absolute(word, Some(cwd))) {
-                resources.push(path.to_string_lossy().into_owned());
+        }
+    } else if matches!(category, "edit" | "delete") {
+        for word in write_path_arguments(&program, &args) {
+            if let Some(path) = resolve_command_path(word, cwd.as_deref()) {
+                let path = path.to_string_lossy().into_owned();
+                if !resources.contains(&path) {
+                    resources.push(path);
+                }
             }
         }
     }
@@ -1751,6 +1977,12 @@ fn classify_command(
         .chain(consent.workspaces.iter().map(PathBuf::from))
         .collect::<Vec<_>>();
     let mut outside = Vec::new();
+    if let Some(secret) = recursive_search_secret(&program, &args, cwd.as_deref()) {
+        outside.push(format!(
+            "it searches files that hold secrets without excluding them, such as {}: it touches a protected location, and credentials are never part of a task",
+            secret.display()
+        ));
+    }
     if let Some(protected) = resources
         .iter()
         .map(Path::new)
@@ -1778,6 +2010,21 @@ fn classify_command(
                 "its kind of operation ({category}) is not permitted for this task"
             ));
         }
+        if matches!(category, "edit" | "delete") && resources.is_empty() {
+            outside.push(
+                "what it writes is held in a variable or not named, so it cannot be checked".into(),
+            );
+        }
+        if let Some(guarded) = resources.iter().map(Path::new).find(|path| {
+            roots
+                .iter()
+                .any(|root| path_within(path, root) && guarded_path(path, root))
+        }) {
+            outside.push(format!(
+                "it changes {}, which can run code or change permissions later",
+                guarded.display()
+            ));
+        }
     }
     let where_words = cwd.as_deref().map_or_else(
         || " in its shell's current directory (not reported)".to_owned(),
@@ -1790,6 +2037,11 @@ fn classify_command(
         "build" => format!("Build with {program}{where_words}"),
         "run" => format!("Run {program}{where_words}"),
         "git" => format!("Change the Git repository{where_words} ({program})"),
+        "git-remote" => format!("Talk to a Git remote{where_words} (fetch, pull or push)"),
+        "network" => format!("Reach the network with {program}"),
+        "install" => format!("Install or change packages with {program}{where_words}"),
+        "edit" => format!("Write files with {program}{where_words}"),
+        "delete" => format!("Delete files with {program}{where_words}"),
         _ => format!("Run {program}{where_words}"),
     };
     OperationEvidence {
@@ -1801,9 +2053,719 @@ fn classify_command(
         within: outside.is_empty(),
         outside,
         resources,
-        command: Some(command),
+        command: Some(command.into()),
         cwd,
+        parts: vec![category.into()],
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn command_category<'a>(
+    program: &str,
+    args: &[&str],
+    subcommand: Option<&str>,
+    readers: &[&str],
+    testers: &[&str],
+    builders: &[&str],
+    network: &[&str],
+    writers: &[&str],
+    git_read: &[&str],
+    git_local: &[&str],
+) -> Option<&'a str> {
+    let lower = args
+        .iter()
+        .map(|arg| arg.trim_matches(['\'', '"']).to_ascii_lowercase())
+        .collect::<Vec<_>>();
+    let sub = subcommand.unwrap_or_default();
+    if matches!(
+        program,
+        "bash"
+            | "sh"
+            | "zsh"
+            | "pwsh"
+            | "powershell"
+            | "cmd"
+            | "eval"
+            | "exec"
+            | "invoke-expression"
+            | "iex"
+            | "start-process"
+            | "saps"
+            | "start"
+            | "xargs"
+            | "sudo"
+            | "runas"
+            | "nohup"
+            | "invoke-command"
+            | "icm"
+            | "source"
+            | "."
+    ) {
+        return None;
+    }
+    if program == "git" {
+        let mut at = 0;
+        while at < lower.len() && lower[at].starts_with('-') {
+            if lower[at] == "-c" {
+                let key = lower
+                    .get(at + 1)
+                    .map(|arg| arg.split('=').next().unwrap_or_default())
+                    .unwrap_or_default();
+                if !matches!(
+                    key,
+                    "user.name"
+                        | "user.email"
+                        | "commit.gpgsign"
+                        | "core.autocrlf"
+                        | "color.ui"
+                        | "advice.detachedhead"
+                ) {
+                    return Some("other");
+                }
+            }
+            at += if matches!(lower[at].as_str(), "-c" | "-C") {
+                2
+            } else {
+                1
+            };
+        }
+        let sub = lower.get(at).map(String::as_str).unwrap_or_default();
+        let rest = lower.get(at + 1..).unwrap_or_default();
+        if matches!(
+            sub,
+            "fetch"
+                | "pull"
+                | "push"
+                | "clone"
+                | "ls-remote"
+                | "lfs"
+                | "archive"
+                | "send-email"
+                | "request-pull"
+        ) {
+            return Some("git-remote");
+        }
+        if sub == "remote" {
+            return Some(
+                if rest.is_empty() || matches!(rest[0].as_str(), "-v" | "show" | "get-url") {
+                    "read"
+                } else {
+                    "git-remote"
+                },
+            );
+        }
+        if sub == "submodule" {
+            return Some(if rest.first().is_some_and(|arg| arg == "status") {
+                "read"
+            } else {
+                "git-remote"
+            });
+        }
+        if sub == "config" {
+            return Some(
+                if rest.iter().any(|arg| {
+                    matches!(
+                        arg.as_str(),
+                        "--get" | "--list" | "-l" | "--get-all" | "--show-origin"
+                    )
+                }) {
+                    "read"
+                } else {
+                    "other"
+                },
+            );
+        }
+        if matches!(sub, "branch" | "tag" | "stash" | "worktree")
+            && (rest.is_empty()
+                || matches!(
+                    rest[0].as_str(),
+                    "--list"
+                        | "-l"
+                        | "-a"
+                        | "-r"
+                        | "-v"
+                        | "-vv"
+                        | "list"
+                        | "show"
+                        | "--show-current"
+                        | "--contains"
+                        | "--merged"
+                        | "--no-merged"
+                ))
+        {
+            return Some("read");
+        }
+        if git_read.contains(&sub) {
+            return Some("read");
+        }
+        if git_local.contains(&sub) {
+            let destructive = sub == "reset" && rest.iter().any(|arg| arg == "--hard")
+                || sub == "clean"
+                || sub == "branch" && rest.iter().any(|arg| arg == "-d")
+                || sub == "checkout" && rest.iter().any(|arg| matches!(arg.as_str(), "--" | "."))
+                || sub == "restore"
+                || sub == "stash"
+                    && rest
+                        .first()
+                        .is_some_and(|arg| matches!(arg.as_str(), "drop" | "clear"))
+                || sub == "worktree"
+                    && rest.first().is_some_and(|arg| arg == "remove")
+                    && rest.iter().any(|arg| arg == "--force");
+            return Some(if destructive { "delete" } else { "git" });
+        }
+        return Some("other");
+    }
+    if matches!(program, "python" | "python3" | "py") {
+        if lower.iter().any(|arg| matches!(arg.as_str(), "-c" | "-")) {
+            return Some("other");
+        }
+        if let Some(at) = lower.iter().position(|arg| arg == "-m") {
+            let module = lower
+                .get(at + 1)
+                .map(|arg| arg.split('.').next().unwrap_or_default())
+                .unwrap_or_default();
+            return Some(
+                if matches!(
+                    module,
+                    "pytest"
+                        | "unittest"
+                        | "doctest"
+                        | "ruff"
+                        | "mypy"
+                        | "pyflakes"
+                        | "pylint"
+                        | "black"
+                        | "isort"
+                        | "compileall"
+                        | "py_compile"
+                        | "tox"
+                        | "nox"
+                        | "coverage"
+                ) {
+                    "test"
+                } else if matches!(module, "pip" | "pipx" | "uv" | "poetry" | "ensurepip") {
+                    "install"
+                } else if matches!(
+                    module,
+                    "json" | "tabnanny" | "this" | "site" | "platform" | "sysconfig"
+                ) {
+                    "read"
+                } else if matches!(
+                    module,
+                    "http" | "venv" | "virtualenv" | "build" | "twine" | "webbrowser"
+                ) {
+                    "other"
+                } else {
+                    "run"
+                },
+            );
+        }
+        if lower
+            .iter()
+            .any(|arg| matches!(arg.as_str(), "--version" | "-v"))
+        {
+            return Some("read");
+        }
+        return Some(if lower.iter().any(|arg| !arg.starts_with('-')) {
+            "run"
+        } else {
+            "other"
+        });
+    }
+    if matches!(program, "node" | "deno" | "bun") {
+        if lower
+            .iter()
+            .any(|arg| matches!(arg.as_str(), "-e" | "-p" | "--eval" | "--print"))
+        {
+            return Some("other");
+        }
+        if lower.iter().any(|arg| arg == "--test") {
+            return Some("test");
+        }
+        if lower
+            .first()
+            .is_some_and(|arg| matches!(arg.as_str(), "--version" | "-v"))
+        {
+            return Some("read");
+        }
+        return Some(if lower.iter().any(|arg| !arg.starts_with('-')) {
+            "run"
+        } else {
+            "other"
+        });
+    }
+    if matches!(program, "npm" | "pnpm" | "yarn" | "npx") {
+        if program == "npx" {
+            let tool = sub.split('@').next().unwrap_or_default();
+            return Some(if testers.contains(&tool) {
+                "test"
+            } else if builders.contains(&tool) {
+                "build"
+            } else {
+                "other"
+            });
+        }
+        if matches!(sub, "test" | "t" | "tst") {
+            return Some("test");
+        }
+        if matches!(sub, "run" | "run-script") {
+            let script = lower
+                .iter()
+                .skip_while(|arg| arg.as_str() != sub)
+                .skip(1)
+                .find(|arg| !arg.starts_with('-'))
+                .map(String::as_str)
+                .unwrap_or_default();
+            return Some(if script.starts_with("build") {
+                "build"
+            } else {
+                "test"
+            });
+        }
+        if matches!(
+            sub,
+            "ls" | "list" | "outdated" | "view" | "why" | "explain" | "--version" | "-v"
+        ) {
+            return Some("read");
+        }
+        if sub == "config" {
+            return Some("other");
+        }
+        if matches!(
+            sub,
+            "install"
+                | "i"
+                | "ci"
+                | "add"
+                | "update"
+                | "upgrade"
+                | "remove"
+                | "uninstall"
+                | "rm"
+                | "dedupe"
+                | "audit"
+                | "link"
+        ) {
+            return Some("install");
+        }
+        if matches!(sub, "exec" | "x" | "dlx" | "publish" | "login" | "adduser") {
+            return Some("other");
+        }
+        return Some("build");
+    }
+    if matches!(
+        program,
+        "pip"
+            | "pip3"
+            | "uv"
+            | "poetry"
+            | "pipx"
+            | "conda"
+            | "choco"
+            | "winget"
+            | "scoop"
+            | "apt"
+            | "apt-get"
+            | "brew"
+            | "cargo-install"
+    ) {
+        return Some(if matches!(sub, "list" | "show" | "freeze" | "--version") {
+            "read"
+        } else {
+            "install"
+        });
+    }
+    if matches!(program, "cargo" | "go" | "dotnet") {
+        return Some(
+            if matches!(sub, "test" | "check" | "vet" | "clippy" | "fmt") {
+                "test"
+            } else if matches!(sub, "build" | "run") {
+                "build"
+            } else if matches!(sub, "install" | "get" | "add" | "restore") {
+                "install"
+            } else {
+                "other"
+            },
+        );
+    }
+    if testers.contains(&program) {
+        return Some("test");
+    }
+    if builders.contains(&program) {
+        return Some("build");
+    }
+    if network.contains(&program) {
+        return Some("network");
+    }
+    if writers.contains(&program) {
+        let recursive = lower.iter().any(|arg| {
+            matches!(
+                arg.as_str(),
+                "-r" | "-rf" | "-fr" | "-recurse" | "/s" | "-force" | "--recursive"
+            ) || arg.starts_with("-r")
+        });
+        let deleting = matches!(
+            program,
+            "rm" | "del" | "erase" | "rmdir" | "rd" | "remove-item" | "ri"
+        );
+        return Some(if deleting && recursive {
+            "delete"
+        } else {
+            "edit"
+        });
+    }
+    if readers.contains(&program) {
+        if program == "sed"
+            && lower
+                .iter()
+                .any(|arg| arg == "-i" || arg.starts_with("-i") || arg == "--in-place")
+        {
+            return Some("edit");
+        }
+        if program == "find"
+            && lower.iter().any(|arg| {
+                matches!(
+                    arg.as_str(),
+                    "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir" | "-fprint" | "-fls"
+                )
+            })
+        {
+            return Some("other");
+        }
+        if program == "tee" {
+            return Some("edit");
+        }
+        return Some("read");
+    }
+    None
+}
+
+fn is_environment_assignment(word: &str) -> bool {
+    let Some((name, _)) = word.split_once('=') else {
+        return false;
+    };
+    !name.is_empty()
+        && name.chars().enumerate().all(|(at, ch)| {
+            ch == '_' || ch.is_ascii_alphanumeric() && (at > 0 || ch.is_ascii_alphabetic())
+        })
+}
+
+fn resolve_command_path(word: &str, cwd: Option<&str>) -> Option<PathBuf> {
+    let word = word.trim_matches(['\'', '"']);
+    if word.is_empty()
+        || word.contains(['$', '`'])
+        || word.contains('%')
+        || matches!(
+            word.to_ascii_lowercase().as_str(),
+            "/dev/null" | "nul" | "$null" | "&1" | "&2"
+        )
+    {
+        return None;
+    }
+    Some(absolute(word, cwd))
+}
+
+fn redirection_paths(args: &[&str], cwd: Option<&str>, reads: bool) -> Vec<String> {
+    let mut paths = Vec::new();
+    let mut at = 0;
+    while at < args.len() {
+        let operator = args[at];
+        if (reads && operator == "<") || (!reads && matches!(operator, ">" | ">>" | "2>")) {
+            if let Some(path) = args
+                .get(at + 1)
+                .and_then(|word| resolve_command_path(word, cwd))
+            {
+                paths.push(path.to_string_lossy().into_owned());
+            }
+            at += 2;
+        } else {
+            at += 1;
+        }
+    }
+    paths
+}
+
+fn redirect_has_unknown_target(args: &[&str]) -> bool {
+    args.iter().enumerate().any(|(at, arg)| {
+        matches!(*arg, ">" | ">>" | "2>")
+            && args
+                .get(at + 1)
+                .is_none_or(|target| resolve_command_path(target, None).is_none())
+    })
+}
+
+fn read_path_arguments<'a>(program: &str, args: &'a [&str]) -> Vec<&'a str> {
+    let positional = args
+        .iter()
+        .copied()
+        .filter(|arg| !arg.starts_with('-') && !matches!(*arg, ">" | ">>" | "2>" | "<" | "2>&1"))
+        .collect::<Vec<_>>();
+    if matches!(
+        program,
+        "grep" | "egrep" | "fgrep" | "rg" | "ag" | "sed" | "awk" | "select-string" | "sls"
+    ) {
+        positional.into_iter().skip(1).collect()
+    } else {
+        positional
+    }
+}
+
+fn write_path_arguments<'a>(program: &str, args: &'a [&str]) -> Vec<&'a str> {
+    if matches!(
+        program,
+        "mkdir"
+            | "md"
+            | "touch"
+            | "cp"
+            | "copy"
+            | "mv"
+            | "move"
+            | "rm"
+            | "del"
+            | "erase"
+            | "rmdir"
+            | "rd"
+            | "ln"
+            | "chmod"
+            | "unlink"
+            | "truncate"
+            | "patch"
+            | "tee"
+    ) {
+        return args
+            .iter()
+            .copied()
+            .filter(|arg| {
+                !arg.starts_with('-') && !matches!(*arg, ">" | ">>" | "2>" | "<" | "2>&1")
+            })
+            .collect();
+    }
+    let mut targets = Vec::new();
+    let mut at = 0;
+    while at < args.len() {
+        let name = args[at].trim_start_matches('-').to_ascii_lowercase();
+        if args[at].starts_with('-')
+            && matches!(
+                name.as_str(),
+                "path"
+                    | "literalpath"
+                    | "filepath"
+                    | "destination"
+                    | "newname"
+                    | "target"
+                    | "destinationpath"
+                    | "lp"
+                    | "pspath"
+            )
+        {
+            if let Some(target) = args.get(at + 1) {
+                targets.push(*target);
+            }
+            at += 2;
+        } else if !args[at].starts_with('-') && targets.is_empty() {
+            targets.push(args[at]);
+            at += 1;
+        } else {
+            at += 1;
+        }
+    }
+    targets
+}
+
+fn command_directory_change(command: &str, cwd: Option<&str>) -> Option<PathBuf> {
+    let words = simple_command_words(command)?;
+    let program = words
+        .first()?
+        .trim_matches(['\'', '"'])
+        .to_ascii_lowercase();
+    if !matches!(
+        program.as_str(),
+        "cd" | "pushd" | "set-location" | "sl" | "push-location" | "chdir"
+    ) {
+        return None;
+    }
+    words
+        .iter()
+        .skip(1)
+        .find(|word| !word.starts_with('-'))
+        .and_then(|word| resolve_command_path(word, cwd))
+}
+
+fn recursive_search_secret(program: &str, args: &[&str], cwd: Option<&str>) -> Option<PathBuf> {
+    let recursive = program == "rg"
+        || matches!(program, "grep" | "egrep" | "fgrep")
+            && args.iter().any(|arg| {
+                matches!(
+                    arg.trim_matches(['\'', '"']).to_ascii_lowercase().as_str(),
+                    "-r" | "-R" | "--recursive" | "--dereference-recursive"
+                ) || arg.starts_with("-r")
+                    || arg.starts_with("-R")
+            });
+    if !recursive {
+        return None;
+    }
+    let mut targets = args
+        .iter()
+        .copied()
+        .filter(|arg| !arg.starts_with('-'))
+        .skip(1)
+        .filter_map(|arg| resolve_command_path(arg, cwd))
+        .filter(|path| path.is_dir())
+        .collect::<Vec<_>>();
+    if targets.is_empty() {
+        targets.extend(cwd.map(PathBuf::from));
+    }
+    let include_hidden = program != "rg"
+        || args.iter().any(|arg| {
+            matches!(
+                arg.trim_matches(['\'', '"']),
+                "--hidden" | "-." | "-uu" | "-uuu"
+            )
+        });
+    let mut seen = 0usize;
+    for target in targets {
+        if let Some(found) = secret_beneath(&target, args, include_hidden, &mut seen) {
+            return Some(found);
+        }
+        if seen >= 20_000 {
+            break;
+        }
+    }
+    None
+}
+
+fn secret_beneath(
+    root: &Path,
+    args: &[&str],
+    include_hidden: bool,
+    seen: &mut usize,
+) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(root).ok()?;
+    for entry in entries.flatten() {
+        *seen += 1;
+        if *seen >= 20_000 {
+            return None;
+        }
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if path.is_dir() {
+            if matches!(
+                name.to_ascii_lowercase().as_str(),
+                "node_modules"
+                    | ".venv"
+                    | "venv"
+                    | "site-packages"
+                    | ".git"
+                    | "__pycache__"
+                    | ".tox"
+                    | ".mypy_cache"
+            ) || search_name_excluded(&name, args, true)
+            {
+                continue;
+            }
+            if let Some(found) = secret_beneath(&path, args, include_hidden, seen) {
+                return Some(found);
+            }
+        } else if secret_path(&path)
+            && (include_hidden || !name.starts_with('.'))
+            && !search_name_excluded(&name, args, false)
+        {
+            return Some(path);
+        }
+    }
+    None
+}
+
+fn search_name_excluded(name: &str, args: &[&str], directory: bool) -> bool {
+    let mut excluded = false;
+    let mut has_include = false;
+    let mut at = 0;
+    while at < args.len() {
+        let raw = args[at].trim_matches(['\'', '"']);
+        let (kind, value, consumed) = if let Some(value) = raw.strip_prefix("--exclude=") {
+            ("exclude", value, 1)
+        } else if let Some(value) = raw.strip_prefix("--include=") {
+            ("include", value, 1)
+        } else if let Some(value) = raw.strip_prefix("--exclude-dir=") {
+            ("exclude-dir", value, 1)
+        } else if matches!(raw, "--exclude" | "--include" | "--exclude-dir") {
+            (
+                raw.trim_start_matches('-'),
+                args.get(at + 1)
+                    .map(|arg| arg.trim_matches(['\'', '"']))
+                    .unwrap_or_default(),
+                2,
+            )
+        } else if matches!(raw, "-g" | "--glob" | "--iglob") {
+            let value = args
+                .get(at + 1)
+                .map(|arg| arg.trim_matches(['\'', '"']))
+                .unwrap_or_default();
+            (
+                if value.starts_with('!') {
+                    "exclude"
+                } else {
+                    "include"
+                },
+                value.trim_start_matches('!'),
+                2,
+            )
+        } else {
+            at += 1;
+            continue;
+        };
+        let applies = glob_name_matches(name, value);
+        if kind == "include" {
+            has_include = true;
+            if applies {
+                excluded = false;
+            }
+        } else if applies && (kind != "exclude-dir" || directory) {
+            excluded = true;
+        }
+        at += consumed;
+    }
+    excluded
+        || has_include
+            && !args.iter().any(|arg| {
+                let raw = arg.trim_matches(['\'', '"']).trim_start_matches('!');
+                raw.contains('*') && glob_name_matches(name, raw)
+            })
+}
+
+fn glob_name_matches(name: &str, pattern: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let pattern = pattern.to_ascii_lowercase();
+    if pattern == "*" {
+        true
+    } else if let Some((prefix, suffix)) = pattern.split_once('*') {
+        name.starts_with(prefix) && name.ends_with(suffix)
+    } else {
+        name == pattern || name.ends_with(&format!("/{pattern}"))
+    }
+}
+
+fn executable_statement(statement: &str) -> Option<String> {
+    let trimmed = statement.trim();
+    if trimmed.is_empty()
+        || matches!(
+            trimmed.to_ascii_lowercase().as_str(),
+            "do" | "done" | "then" | "else" | "elif" | "fi" | "esac"
+        )
+        || trimmed.to_ascii_lowercase().starts_with("for ")
+            && trimmed.to_ascii_lowercase().contains(" in ")
+    {
+        return None;
+    }
+    for keyword in ["do ", "then ", "else ", "elif ", "! ", "time "] {
+        if trimmed
+            .get(..keyword.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(keyword))
+        {
+            return Some(trimmed[keyword.len()..].trim().to_owned());
+        }
+    }
+    Some(trimmed.to_owned())
 }
 
 fn unknown_command(command: String, cwd: Option<String>, shell: &str) -> OperationEvidence {
@@ -1820,27 +2782,199 @@ fn unknown_command(command: String, cwd: Option<String>, shell: &str) -> Operati
         resources: Vec::new(),
         command: Some(command),
         cwd,
+        parts: vec!["other".into()],
     }
+}
+
+fn unreadable_command(command: String, cwd: Option<String>, shell: &str) -> OperationEvidence {
+    let mut operation = unknown_command(command, cwd, shell);
+    operation.parts.clear();
+    operation
+}
+
+fn unwrap_shell_wrapper(command: &str) -> Option<(String, &'static str)> {
+    let words = simple_command_words(command)?;
+    let raw_program = words.first()?.trim_matches(['\'', '"']);
+    if !wrapper_program_allowed(raw_program) {
+        return None;
+    }
+    let program = Some(raw_program).and_then(|word| {
+        Path::new(word)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(|name| name.trim_end_matches(".exe").to_ascii_lowercase())
+    })?;
+    let (shell, quiet, script): (&str, &[&str], &[&str]) = match program.as_str() {
+        "powershell" | "pwsh" => (
+            "powershell",
+            &["-noprofile", "-nop", "-nologo", "-noninteractive", "-noni"],
+            &["-command", "-c"],
+        ),
+        "bash" | "sh" => (
+            "bash",
+            &["-l", "--login", "--noprofile", "--norc"],
+            &["-c", "-lc"],
+        ),
+        "cmd" => ("cmd", &["/d"], &["/c"]),
+        _ => return None,
+    };
+    let mut at = 1;
+    while words
+        .get(at)
+        .is_some_and(|word| quiet.contains(&word.to_ascii_lowercase().as_str()))
+    {
+        at += 1;
+    }
+    let flag = words.get(at)?.to_ascii_lowercase();
+    if !script.contains(&flag.as_str()) {
+        return None;
+    }
+    let rest = words.get(at + 1..)?;
+    if rest.is_empty() {
+        return None;
+    }
+    if shell == "cmd" {
+        // CMD searches the working directory for .bat/.cmd programs before PATH, so even a
+        // familiar bare program may be workspace-authored. Python's oracle refuses to unwrap it.
+        return None;
+    }
+    (rest.len() == 1 && !rest[0].trim().is_empty()).then(|| (rest[0].clone(), shell))
+}
+
+fn looks_like_shell_wrapper(command: &str) -> bool {
+    let words = simple_command_words(command).unwrap_or_else(|| {
+        command
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    });
+    let head = words
+        .first()
+        .map(String::as_str)
+        .unwrap_or_default()
+        .trim_matches(['\'', '"']);
+    let name = Path::new(head)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(head)
+        .trim_end_matches(".exe")
+        .to_ascii_lowercase();
+    matches!(name.as_str(), "powershell" | "pwsh" | "bash" | "sh" | "cmd")
+}
+
+fn wrapper_program_allowed(program: &str) -> bool {
+    let normalized = program.replace('\\', "/").to_ascii_lowercase();
+    if !normalized.contains('/') {
+        return true;
+    }
+    normalized.starts_with("c:/windows/system32/")
+        || normalized.starts_with("c:/windows/syswow64/")
+        || normalized.starts_with("c:/program files/")
+        || normalized.starts_with("c:/program files (x86)/")
+        || normalized.starts_with("/usr/bin/")
+        || normalized.starts_with("/bin/")
+        || normalized.starts_with("/mingw64/bin/")
+}
+
+/// Python's bounded shell token boundary, reduced to the raw simple statements needed by the
+/// native operation classifier. Quotes are retained in their statement; substitutions and
+/// here/process documents are unreadable, exactly as the oracle treats them.
+fn shell_statements(command: &str, powershell: bool) -> Option<Vec<String>> {
+    let bytes = command.as_bytes();
+    let mut statements = Vec::new();
+    let mut start = 0usize;
+    let mut at = 0usize;
+    let mut quote = None;
+    while at < bytes.len() {
+        let byte = bytes[at];
+        if let Some(held) = quote {
+            if byte == held {
+                quote = None;
+            } else if held == b'"' && byte == b'\\' && at + 1 < bytes.len() {
+                at += 1;
+            } else if held == b'"'
+                && (bytes[at..].starts_with(b"$(") || byte == b'`' && !powershell)
+            {
+                return None;
+            }
+            at += 1;
+            continue;
+        }
+        if matches!(byte, b'\'' | b'"') {
+            quote = Some(byte);
+            at += 1;
+            continue;
+        }
+        if bytes[at..].starts_with(b"$(")
+            || bytes[at..].starts_with(b"<(")
+            || bytes[at..].starts_with(b">(")
+            || bytes[at..].starts_with(b"<<")
+            || byte == b'`' && !powershell
+        {
+            return None;
+        }
+        if byte == b'\\' && !powershell && at + 1 < bytes.len() && bytes[at + 1] != b'\n' {
+            at += 2;
+            continue;
+        }
+        let two = bytes.get(at..at + 2);
+        let separator = matches!(two, Some(b"&&" | b"||"))
+            || matches!(byte, b';' | b'|' | b'&' | b'\n' | b'{' | b'}' | b'(' | b')');
+        if separator {
+            let statement = command[start..at].trim();
+            if !statement.is_empty() {
+                statements.push(statement.to_owned());
+            }
+            at += if matches!(two, Some(b"&&" | b"||")) {
+                2
+            } else {
+                1
+            };
+            start = at;
+            continue;
+        }
+        at += 1;
+    }
+    if quote.is_some() {
+        return None;
+    }
+    let statement = command[start..].trim();
+    if !statement.is_empty() {
+        statements.push(statement.to_owned());
+    }
+    Some(statements)
 }
 
 fn simple_command_words(command: &str) -> Option<Vec<String>> {
     if command.is_empty()
-        || [
-            "$(", "`", "<<", "<(", ">(", ";", "&&", "||", "|", "\n", ">", "<",
-        ]
-        .iter()
-        .any(|syntax| command.contains(syntax))
+        || ["$(", "`", "<<", "<(", ">("]
+            .iter()
+            .any(|syntax| command.contains(syntax))
     {
         return None;
     }
     let mut words = Vec::new();
     let mut word = String::new();
     let mut quote = None;
-    for character in command.chars() {
+    let characters = command.chars().collect::<Vec<_>>();
+    let mut at = 0;
+    while at < characters.len() {
+        let character = characters[at];
         match (quote, character) {
             (Some(held), current) if current == held => quote = None,
             (Some(_), current) => word.push(current),
             (None, '\'' | '"') => quote = Some(character),
+            (None, '>' | '<') => {
+                if !word.is_empty() {
+                    words.push(std::mem::take(&mut word));
+                }
+                let mut operator = character.to_string();
+                if character == '>' && characters.get(at + 1) == Some(&'>') {
+                    operator.push('>');
+                    at += 1;
+                }
+                words.push(operator);
+            }
             (None, current) if current.is_whitespace() => {
                 if !word.is_empty() {
                     words.push(std::mem::take(&mut word));
@@ -1848,6 +2982,7 @@ fn simple_command_words(command: &str) -> Option<Vec<String>> {
             }
             (None, current) => word.push(current),
         }
+        at += 1;
     }
     if quote.is_some() {
         return None;
@@ -1882,10 +3017,10 @@ fn live_verdict(request: &Value, operation: &OperationEvidence, consent: &Consen
     if option(request, "allow_once").is_some()
         && operation.within
         && ((matches!(consent.mode.as_str(), TASK | DENY)
-            && consent
-                .categories
+            && operation
+                .parts
                 .iter()
-                .any(|category| category == &operation.category))
+                .all(|part| consent.categories.iter().any(|category| category == part)))
             || consent.tools.iter().any(|tool| tool == &operation.tool))
     {
         return Verdict::Allow;
@@ -2672,6 +3807,7 @@ mod tests {
             resources: (0..8).map(|n| format!("resource-{n}")).collect(),
             command: Some("GH_TOKEN=secret git clone".into()),
             cwd: Some("C:\\repo".into()),
+            parts: vec!["network".into()],
         };
         let record = answered_record(
             "opr-answer",

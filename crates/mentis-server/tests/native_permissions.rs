@@ -71,6 +71,7 @@ fn operation() -> OperationEvidence {
         resources: vec!["https://host/repo".into()],
         command: Some("GH_TOKEN=secret git clone https://host/repo".into()),
         cwd: Some("C:\\repo".into()),
+        parts: vec!["network".into()],
     }
 }
 
@@ -109,10 +110,44 @@ fn clear_shell_decisions_match_the_python_operation_oracle() {
     let workspace =
         std::env::temp_dir().join(format!("native-shell-oracle-{}", std::process::id()));
     let brain = workspace.with_file_name("native-shell-oracle-brain");
-    let commands = [
+    std::fs::create_dir_all(workspace.join("src")).unwrap();
+    std::fs::write(workspace.join(".env"), "TOKEN=secret\n").unwrap();
+    std::fs::write(workspace.join("README.md"), "read me\n").unwrap();
+    let commands: &[&str] = &[
         "git status",
+        "cd src && grep -n 'def ' app.py | head -20",
+        "for d in a b; do echo $d; done",
+        "git fetch origin",
+        "git -c core.sshCommand=evil fetch",
+        "git reset --hard HEAD",
         "cargo test",
+        "cargo run",
+        "python -m pytest tests",
+        "python script.py",
+        "python -c 'print(1)'",
+        "node --test",
+        "npm run build:web",
+        "npm install",
+        "npx pytest",
+        "curl https://example.com",
+        "grep -r TOKEN .",
+        "grep -r --exclude=.env TOKEN .",
+        "rg TOKEN .",
+        "rg --hidden TOKEN .",
+        "mkdir generated",
+        "rm -rf generated",
+        "cat README.md > copy.txt",
+        "sed -i 's/x/y/' src/app.py",
+        "find . -name '*.pyc' -delete",
+        "cd crates && cargo check",
+        "bash -lc 'cargo test'",
+        "bash -c 'rm x'",
+        "bash -c 'rm x' && ls",
+        "cmd /c git status",
+        "powershell -NoProfile -Command 'Get-Content README.md'",
         "cat .env",
+        "git status && cargo test",
+        "git status && curl https://example.com",
         "git status && unknown-program",
     ];
     let script = r#"import json,sys
@@ -122,7 +157,7 @@ out=[]
 for command in commands:
     request={"shell_cwd":workspace,"shell":"bash","tool_call":{"kind":"execute","title":command,"raw_input":{"command":command},"_meta":{"mars/tool":{"name":"Bash","shell":"bash"}}}}
     op=describe(request,cwd=workspace,workspaces=[workspace],categories=DEFAULT_CATEGORIES,protected=[brain],run_workspace=workspace,shell="bash")
-    out.append({"category":op.category,"within":op.within})
+    out.append({"category":op.category,"within":op.within,"parts":op.parts})
 print(json.dumps(out,separators=(",",":")))"#;
     let oracle = Command::new(
         std::env::var_os("MENTIS_PARITY_PYTHON")
@@ -145,7 +180,7 @@ print(json.dumps(out,separators=(",",":")))"#;
     );
     let oracle: Vec<Value> = serde_json::from_slice(&oracle.stdout).unwrap();
     let consent = Consent::ask();
-    for (command, expected) in commands.into_iter().zip(oracle) {
+    for (command, expected) in commands.iter().copied().zip(oracle) {
         let request = json!({
             "shell_cwd": workspace,
             "shell": "bash",
@@ -171,7 +206,18 @@ print(json.dumps(out,separators=(",",":")))"#;
             expected["within"].as_bool().unwrap(),
             "{command}"
         );
+        assert_eq!(
+            got.parts,
+            expected["parts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|part| part.as_str().unwrap().to_owned())
+                .collect::<Vec<_>>(),
+            "{command}"
+        );
     }
+    std::fs::remove_dir_all(workspace).unwrap();
 }
 
 fn establish_owner(root: &Path) -> String {
