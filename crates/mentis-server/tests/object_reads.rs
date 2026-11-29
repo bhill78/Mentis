@@ -477,6 +477,62 @@ fn brief_uses_only_the_checked_grant_identity() {
 }
 
 #[test]
+fn brief_refusal_cost_is_independent_of_tenfold_unrelated_history() {
+    let brain = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "brief-tenfold");
+    on_brain("change", &brain);
+    let world: Value =
+        serde_json::from_slice(&std::fs::read(brain.join("r5-1-world.json")).unwrap()).unwrap();
+    let args = Map::from_iter([(
+        "conversation".to_owned(),
+        world["owed_home"].clone(),
+    )]);
+    let small_root = brain.with_file_name("brief-small");
+    let large_root = brain.with_file_name("brief-large");
+    copy_dir(&brain, &small_root);
+    copy_dir(&brain, &large_root);
+
+    let run = |root: &Path| {
+        let context = context(root);
+        let mut best = Duration::MAX;
+        let mut answer = None;
+        for _ in 0..5 {
+            let started = Instant::now();
+            let got = object_worker_reads::read(
+                "brief",
+                &args,
+                &*context.record,
+                &context.window,
+                &NO_IDENTITY,
+            );
+            best = best.min(started.elapsed());
+            answer = Some(match got {
+                Read::Body(body) => body,
+                other => panic!("brief refusal not answered: {other:?}"),
+            });
+        }
+        (answer.unwrap(), best)
+    };
+    let (before, small) = run(&small_root);
+    let grown: Value = serde_json::from_str(&side(&[
+        "grow-unrelated",
+        large_root.to_str().unwrap(),
+        "2000",
+    ]))
+    .unwrap();
+    assert_eq!(grown["turns"], 2000);
+    let (after, large) = run(&large_root);
+    assert_eq!(after, before, "unrelated history cannot change brief refusal");
+    eprintln!(
+        "brief refusal over +{} unrelated Turns: {:?} -> {:?}",
+        grown["turns"], small, large
+    );
+    assert!(
+        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+        "tenfold unrelated-history guard: {small:?} -> {large:?}"
+    );
+}
+
+#[test]
 fn turn_fields_cost_is_independent_of_unrelated_history() {
     let brain = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "turn-fields-tenfold");
     on_brain("change", &brain);
