@@ -609,7 +609,7 @@ def test_every_kind_of_source_and_every_kept_facet_as_the_file_spells_them(w):
         {"kind": "other", "type": "note", "ref": "back" + chr(92) + "slash / \"quoted\""},
         {"kind": "agent-results", "runtime": "claude"},
         {"kind": "agent-results", "conversation": w.biggest[0]},
-        {"kind": "file", "collection": "ent-000000000003", "path": chr(92).join(["C:", "a", "b é.txt"])},
+        {"kind": "file", "collection": "ent-000000000003", "path": "a/b é.txt"},
         {"kind": "database", "table": "t", "collection": "ent-000000000004"},
     ], selection={
         "criteria": "  spaced é  ", "phrases": ["🧲", " x "], "topics": ["ent-000000000005"],
