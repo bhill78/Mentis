@@ -1,10 +1,12 @@
 use mentis_install::owner_auth::Credential;
 use mentis_install::{Configuration, Layout, Mode, Refused, install, rollback, start, update};
-use mentis_record::{BackupKind, Brain, create_backup, verify_backup};
+use mentis_record::{
+    BackupKind, Brain, create_backup, plan_restore, restore_backup, resume_restore, verify_backup,
+};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "mentis install --package DIR --root DIR --mode MODE [--portable] [--config DIR] [--data DIR] [--host HOST] [--port PORT] [--public-origin URL] [--server URL]\nmentis update --package DIR --config FILE\nmentis rollback --config FILE\nmentis start --config FILE\nmentis show --config FILE\nmentis brain create --config FILE\nmentis backup create --config FILE --dest DIR [--portable]\nmentis backup verify --backup DIR [--config FILE]\nmentis owner set|token --config FILE --passphrase-env NAME";
+const USAGE: &str = "mentis install --package DIR --root DIR --mode MODE [--portable] [--config DIR] [--data DIR] [--host HOST] [--port PORT] [--public-origin URL] [--server URL]\nmentis update --package DIR --config FILE\nmentis rollback --config FILE\nmentis start --config FILE\nmentis show --config FILE\nmentis brain create --config FILE\nmentis backup create --config FILE --dest DIR [--portable]\nmentis backup verify --backup DIR [--config FILE]\nmentis backup restore-plan --backup DIR (--config FILE|--brain DIR)\nmentis backup restore --backup DIR (--config FILE|--brain DIR) --confirm DIGEST\nmentis backup resume (--config FILE|--brain DIR) --id ID [--reverse]\nmentis owner set|token --config FILE --passphrase-env NAME";
 
 fn main() -> ExitCode {
     match run(std::env::args().skip(1).collect()) {
@@ -57,12 +59,17 @@ fn backup_command(args: &[String]) -> Result<u8, Refused> {
     let mut config = None;
     let mut dest = None;
     let mut backup = None;
+    let mut brain = None;
+    let mut confirm = None;
+    let mut restore_id = None;
     let mut portable = false;
+    let mut reverse = false;
     let mut at = 1;
     while at < args.len() {
         let flag = args[at].as_str();
-        if flag == "--portable" {
-            portable = true;
+        if matches!(flag, "--portable" | "--reverse") {
+            portable |= flag == "--portable";
+            reverse |= flag == "--reverse";
             at += 1;
             continue;
         }
@@ -73,12 +80,25 @@ fn backup_command(args: &[String]) -> Result<u8, Refused> {
             "--config" => config = Some(PathBuf::from(value)),
             "--dest" => dest = Some(PathBuf::from(value)),
             "--backup" => backup = Some(PathBuf::from(value)),
+            "--brain" => brain = Some(PathBuf::from(value)),
+            "--confirm" => confirm = Some(value.clone()),
+            "--id" => restore_id = Some(value.clone()),
             _ => return Err(Refused(format!("unknown backup option {flag:?}"))),
         }
         at += 2;
     }
     match action {
         "create" => {
+            if backup.is_some()
+                || brain.is_some()
+                || confirm.is_some()
+                || restore_id.is_some()
+                || reverse
+            {
+                return Err(Refused(
+                    "backup create takes --config, --dest, and optional --portable".into(),
+                ));
+            }
             let config = Configuration::read(&required(config, "--config")?)?;
             let brain = config
                 .brain()
@@ -104,7 +124,13 @@ fn backup_command(args: &[String]) -> Result<u8, Refused> {
             );
         }
         "verify" => {
-            if portable || dest.is_some() {
+            if portable
+                || reverse
+                || dest.is_some()
+                || brain.is_some()
+                || confirm.is_some()
+                || restore_id.is_some()
+            {
                 return Err(Refused(
                     "backup verify takes --backup and optional --config".into(),
                 ));
@@ -127,9 +153,79 @@ fn backup_command(args: &[String]) -> Result<u8, Refused> {
                 return Ok(1);
             }
         }
+        "restore-plan" => {
+            if portable || reverse || dest.is_some() || confirm.is_some() || restore_id.is_some() {
+                return Err(Refused(
+                    "backup restore-plan takes --backup and --config or --brain".into(),
+                ));
+            }
+            let target = restore_target(config, brain)?;
+            let plan = plan_restore(&target, &required(backup, "--backup")?)
+                .map_err(|why| Refused(why.to_string()))?;
+            println!(
+                "{}",
+                serde_json::json!({
+                    "digest": plan.digest, "mode": plan.mode, "brain": plan.brain,
+                    "backup": plan.backup, "backup_id": plan.backup_id,
+                    "backup_kind": plan.backup_kind, "corpus_id": plan.corpus_id
+                })
+            );
+        }
+        "restore" => {
+            if portable || reverse || dest.is_some() || restore_id.is_some() {
+                return Err(Refused(
+                    "backup restore takes --backup, --config or --brain, and --confirm".into(),
+                ));
+            }
+            let target = restore_target(config, brain)?;
+            let done = restore_backup(
+                &target,
+                &required(backup, "--backup")?,
+                &required(confirm, "--confirm")?,
+            )
+            .map_err(|why| Refused(why.to_string()))?;
+            println!(
+                "{}",
+                serde_json::json!({
+                    "restored": true, "restore_id": done.restore_id,
+                    "brain": done.brain, "backup": done.backup,
+                    "quarantine": done.quarantine, "operational": done.operational
+                })
+            );
+        }
+        "resume" => {
+            if portable || dest.is_some() || backup.is_some() || confirm.is_some() {
+                return Err(Refused(
+                    "backup resume takes --config or --brain, --id, and optional --reverse".into(),
+                ));
+            }
+            let target = restore_target(config, brain)?;
+            let done = resume_restore(&target, &required(restore_id, "--id")?, reverse)
+                .map_err(|why| Refused(why.to_string()))?;
+            println!(
+                "{}",
+                serde_json::json!({
+                    "restore_id": done.restore_id, "brain": done.brain,
+                    "backup": done.backup, "quarantine": done.quarantine,
+                    "reversed": reverse, "operational": done.operational
+                })
+            );
+        }
         other => return Err(Refused(format!("unknown backup action {other:?}"))),
     }
     Ok(0)
+}
+
+fn restore_target(config: Option<PathBuf>, brain: Option<PathBuf>) -> Result<PathBuf, Refused> {
+    match (config, brain) {
+        (Some(config), None) => Configuration::read(&config)?
+            .brain()
+            .ok_or_else(|| Refused("this topology has no Brain to restore".into())),
+        (None, Some(brain)) => Ok(brain),
+        _ => Err(Refused(
+            "name exactly one restore target: --config FILE or --brain DIR".into(),
+        )),
+    }
 }
 
 fn update_command(args: &[String]) -> Result<u8, Refused> {

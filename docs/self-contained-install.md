@@ -59,5 +59,13 @@ recovery backup carries the database and auxiliary Brain state while verifying r
 files in the live Brain. A portable backup additionally carries every sound, non-purged stored
 file—including unnamed files—and reports corrupt, misplaced, or unfinished store entries without
 copying them. Both kinds are written as `.partial`, hash- and chain-checked, and renamed only after
-verification. `mentis backup verify --backup ... [--config ...]` is read-only. Restore/quarantine
-and retention are not yet moved, so backup/restore is not an integration-ready capability yet.
+verification. `mentis backup verify --backup ... [--config ...]` is read-only.
+
+Restore is also explicit: `backup restore-plan` writes nothing and returns a digest covering the
+backup and current target; `backup restore` requires that current digest. It takes the same
+cross-language exclusive maintenance lock, writes `.mentis.restoring` before moving anything,
+moves replaced state into a named quarantine, places `corpus.db` last without foreign SQLite
+sidecars, records a chained `brain-restored` act, and keeps the quarantine. An interrupted Rust
+restore is continued or reversed with `backup resume --id ... [--reverse]`; neither direction
+deletes the state it moves aside. Retention/pruning and the service/update orchestration are not yet
+moved, so backup/restore is not an integration-ready capability yet.

@@ -16,10 +16,10 @@ use crate::write::{Writer, WriterConfig};
 use crate::{Brain, BrainOpener, CHAINED_TABLES, CORPUS_DB, ChainVerifier, Chains, LEDGER};
 
 const FORMAT: u32 = 1;
-const MANIFEST: &str = "BACKUP.json";
+pub(crate) const MANIFEST: &str = "BACKUP.json";
 const PARTIAL: &str = ".partial";
-const AUX: [&str; 3] = ["instances", "mentis-corpus.json", "presentation"];
-const STORE: [&str; 2] = ["artifacts", "sha256"];
+pub(crate) const AUX: [&str; 3] = ["instances", "mentis-corpus.json", "presentation"];
+pub(crate) const STORE: [&str; 2] = ["artifacts", "sha256"];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BackupKind {
@@ -599,7 +599,7 @@ fn skipped(path: &Path) -> bool {
         || name.ends_with("-shm")
 }
 
-fn copy_item(source: &Path, target: &Path) -> Result<(), BackupRefused> {
+pub(crate) fn copy_item(source: &Path, target: &Path) -> Result<(), BackupRefused> {
     if source.is_dir() {
         fs::create_dir(target).map_err(failed)?;
         for entry in fs::read_dir(source).map_err(failed)? {
@@ -642,14 +642,14 @@ fn check_stored(root: &Path, digest: &str, size: Option<u64>, problems: &mut Vec
     }
 }
 
-fn stored_path(root: &Path, digest: &str) -> PathBuf {
+pub(crate) fn stored_path(root: &Path, digest: &str) -> PathBuf {
     root.join(STORE[0])
         .join(STORE[1])
         .join(&digest[..2])
         .join(digest)
 }
 
-fn is_digest(text: &str) -> bool {
+pub(crate) fn is_digest(text: &str) -> bool {
     text.len() == 64
         && text
             .bytes()

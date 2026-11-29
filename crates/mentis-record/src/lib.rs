@@ -16,6 +16,7 @@ mod open;
 mod probe;
 pub mod pyjson;
 pub mod pyunicode;
+mod restore;
 mod scope;
 #[cfg(feature = "sql-trace")]
 mod trace;
@@ -29,6 +30,9 @@ pub use backup::{BackupCheck, BackupCreated, BackupKind, BackupRefused, create_b
 pub use deletions::{LEDGER_SUFFIX, Signature, erase_set_dir, ledger_path};
 pub use new_brain::{CreateRefused, CreatedBrain};
 pub use open::{Brain, LEDGER, LEDGER_WATCH, READER_CAPS, READER_VERSION, Reader};
+pub use restore::{
+    RestoreDone, RestorePlan, RestoreRefused, plan_restore, restore_backup, resume_restore,
+};
 
 use std::fmt;
 use std::path::Path;

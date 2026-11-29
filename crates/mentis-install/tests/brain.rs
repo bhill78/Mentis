@@ -79,4 +79,32 @@ fn installed_configuration_creates_a_brain_without_python() {
         (checked["usable"].as_bool(), checked["intact"].as_bool()),
         (Some(true), Some(true))
     );
+
+    let restored = root.join("restored-brain");
+    let planned = Command::new(env!("CARGO_BIN_EXE_mentis"))
+        .args(["backup", "restore-plan", "--backup"])
+        .arg(&backup)
+        .args(["--brain"])
+        .arg(&restored)
+        .output()
+        .unwrap();
+    assert!(planned.status.success());
+    let planned: serde_json::Value = serde_json::from_slice(&planned.stdout).unwrap();
+    let restored_answer = Command::new(env!("CARGO_BIN_EXE_mentis"))
+        .args(["backup", "restore", "--backup"])
+        .arg(&backup)
+        .args(["--brain"])
+        .arg(&restored)
+        .args(["--confirm", planned["digest"].as_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        restored_answer.status.success(),
+        "{}",
+        String::from_utf8_lossy(&restored_answer.stderr)
+    );
+    assert_eq!(
+        Brain::open(&restored).unwrap().corpus_id(),
+        planned["corpus_id"].as_str().unwrap()
+    );
 }
