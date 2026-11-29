@@ -15,9 +15,9 @@ use mentis_ops::{Position, ReadClass, ReadRequest};
 use mentis_record::{Brain, BrainOpener};
 use serde_json::Value;
 
-fn world() -> (PathBuf, Value) {
-    let root =
-        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("views-{}", std::process::id()));
+fn world(label: &str) -> (PathBuf, Value) {
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("views-{}-{label}", std::process::id()));
     if root.exists() {
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -63,7 +63,7 @@ fn overlay(answer: &Value) -> Overlay {
 
 #[test]
 fn r42_fixture_views_match_python() {
-    let (brain, answer) = world();
+    let (brain, answer) = world("parity");
     let reader = Brain::open(&brain).unwrap();
     let live = overlay(&answer);
     assert_eq!(
@@ -385,6 +385,66 @@ fn r42_fixture_views_match_python() {
     )
     .unwrap_err();
     assert!(matches!(err, mentis_ops::OpError::NotOwned { .. }));
+}
+
+#[test]
+fn thread_cost_is_independent_of_tenfold_unrelated_history() {
+    let (brain, answer) = world("thread-tenfold");
+    let cid = answer["conversation"].as_str().unwrap().to_owned();
+    let root = answer["plain_thread_root"].as_str().unwrap().to_owned();
+    let live = overlay(&answer);
+    let run = || {
+        let reader = Brain::open(&brain).unwrap();
+        let mut best = Duration::MAX;
+        let mut body = None;
+        for _ in 0..5 {
+            let began = Instant::now();
+            let got = mentis_ops::run(
+                &ThreadView,
+                &reader,
+                ReadClass::Foreground,
+                &request(ThreadViewArgs {
+                    conversation: cid.clone(),
+                    root: root.clone(),
+                    overlay: live.clone(),
+                }),
+            )
+            .unwrap()
+            .rows
+            .pop()
+            .unwrap();
+            best = best.min(began.elapsed());
+            body = Some(got.0.dumps());
+        }
+        (body.unwrap(), best)
+    };
+    let (before, small) = run();
+    let script =
+        support::repo_root().join("crates/mentis-server/tests/support/object_reads_side.py");
+    let grown = support::python()
+        .arg(script)
+        .arg("grow-unrelated")
+        .arg(&brain)
+        .arg("2000")
+        .output()
+        .unwrap();
+    assert!(
+        grown.status.success(),
+        "{}",
+        String::from_utf8_lossy(&grown.stderr)
+    );
+    let grown: Value = serde_json::from_slice(&grown.stdout).unwrap();
+    assert_eq!(grown["turns"], 2000);
+    let (after, large) = run();
+    assert_eq!(after, before, "unrelated history changed the thread");
+    eprintln!(
+        "thread over +{} unrelated Turns: {:?} -> {:?}",
+        grown["turns"], small, large
+    );
+    assert!(
+        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+        "tenfold unrelated-history guard: {small:?} -> {large:?}"
+    );
 }
 
 /// Each Turn of a copied Brain: `ANSWERED`, or the words it forwards with. With a marker past
