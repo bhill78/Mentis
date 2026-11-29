@@ -542,6 +542,8 @@ async fn request(
                 | "source-revise-sweep"
                 | "source-run"
                 | "source-run-cancel"
+                | "source-bind"
+                | "source-unbind"
         )
         && let Some(route) = handlers::find(handler)
     {
@@ -559,7 +561,12 @@ async fn request(
         } else if method == "POST"
             && matches!(
                 handler,
-                "source-plan" | "source-sweep" | "source-revise-sweep" | "source-run-cancel"
+                "source-plan"
+                    | "source-sweep"
+                    | "source-revise-sweep"
+                    | "source-run-cancel"
+                    | "source-bind"
+                    | "source-unbind"
             )
         {
             if !shared.owner_write.admits_write(&head) {

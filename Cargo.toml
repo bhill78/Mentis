@@ -18,6 +18,7 @@ rust-version = "1.99"
 publish = false
 
 [workspace.dependencies]
+blake2 = "=0.10.6"
 # Exact pins, as in MARS. Licences: MIT / Apache-2.0 / BSD only (deny.toml).
 # Where MARS uses the same crate, the same version.
 serde = { version = "=1.0.228", features = ["derive"] }

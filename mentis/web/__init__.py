@@ -8856,10 +8856,14 @@ def serve(corpus_path, *, host="127.0.0.1", port=8790, demo_activity=False,
     # bound and before a request is served; ended when this server stops. An
     # idle server with no scheduled Magnet does nothing at all.
     from mentis.magnet import due as _magnet_due
-    try:
-        _magnet_due.start(_Handler.state)
-    except Exception as e:      # a bad record must not keep the Brain unserved
-        print(f"could not start the scheduled Magnet collection pass: {e}")
+    # The paired Rust front owns this keeper now. Python retains it only when it is itself the
+    # public server; the relay plus this boot's secret is the existing proof that a front exists.
+    _python_magnet_due = not (relay and _Handler.boot_secret)
+    if _python_magnet_due:
+        try:
+            _magnet_due.start(_Handler.state)
+        except Exception as e:      # a bad record must not keep the Brain unserved
+            print(f"could not start the scheduled Magnet collection pass: {e}")
     # STARTS HELD FOR A DEPLOYMENT by the server that stopped (or by this
     # Brain's previous server, on a rollback): released once, now, before a
     # request is served (`dispatch.release_held`; graceful draining). Before
@@ -8906,7 +8910,8 @@ def serve(corpus_path, *, host="127.0.0.1", port=8790, demo_activity=False,
     except KeyboardInterrupt:
         pass
     httpd.server_close()
-    _magnet_due.stop(_Handler.state)        # the due keeper ends with the server
+    if _python_magnet_due:
+        _magnet_due.stop(_Handler.state)    # the due keeper ends with the standalone server
     _Handler.state.agents.close()
     # The store's clean close checkpoints the WAL (TRUNCATE) and gives up the
     # OPEN lock; then this server's claim and the SERVE lock.
