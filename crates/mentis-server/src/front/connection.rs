@@ -27,6 +27,7 @@ use super::lanes::Lane;
 use super::latency::unnamed_route;
 use super::owner;
 use super::probe;
+use super::source;
 use super::{Shared, say, secrets_match};
 use crate::handlers::{self, Ask, Reply};
 use crate::launch::{SECRET_HEADER, STOP_PATH};
@@ -495,6 +496,95 @@ async fn request(
             Ended::Answered(answer) => (give(client, answer).await, filed),
             Ended::ClientGone => (Next::End, format!("{filed}:client gone")),
         };
+    }
+    if let Decision::Rust { handler } = decision
+        && matches!(
+            handler,
+            "source-plan"
+                | "source-sweep"
+                | "source-revise-sweep"
+                | "source-run"
+                | "source-run-cancel"
+        )
+        && let Some(route) = handlers::find(handler)
+    {
+        if let Some(answer) = door_refuses(route.door, &head, &method, &path, body_unread, shared) {
+            if head.expects_continue() {
+                let _ = client.write_all(CONTINUE).await;
+            }
+            if !head.has_value("Transfer-Encoding") {
+                discard(client, buffer, &head, still_unread).await;
+            }
+            return (give(client, answer).await, filed);
+        }
+        let ended = if method == "GET" && handler == "source-run" {
+            source::get_run(shared, &path, client_closes)
+        } else if method == "POST"
+            && matches!(
+                handler,
+                "source-plan" | "source-sweep" | "source-revise-sweep" | "source-run-cancel"
+            )
+        {
+            if !shared.owner_write.admits_write(&head) {
+                if head.expects_continue() {
+                    let _ = client.write_all(CONTINUE).await;
+                }
+                discard(client, buffer, &head, still_unread).await;
+                return (
+                    give(client, answers::owner_required(false)).await,
+                    format!("{filed}:refused"),
+                );
+            }
+            if head.expects_continue() {
+                let _ = client.write_all(CONTINUE).await;
+            }
+            if handler == "source-run-cancel" {
+                source::cancel(
+                    client,
+                    &head,
+                    &target,
+                    &path,
+                    buffer,
+                    still_unread,
+                    shared,
+                    client_closes,
+                )
+                .await
+            } else {
+                source::post(
+                    client,
+                    &head,
+                    &target,
+                    &path,
+                    buffer,
+                    still_unread,
+                    shared,
+                    client_closes,
+                )
+                .await
+            }
+        } else {
+            source::Ended::NotOwned
+        };
+        match ended {
+            source::Ended::Answered(answer) => return (give(client, answer).await, filed),
+            source::Ended::ClientGone => return (Next::End, format!("{filed}:client gone")),
+            source::Ended::NotOwned => {
+                let class = Class::Compat;
+                shared.forwards.forwarded(class);
+                let next = send_on(
+                    client,
+                    peer,
+                    &head,
+                    buffer,
+                    shared,
+                    client_closes,
+                    still_unread,
+                )
+                .await;
+                return (next, format!("{filed}:{}:case", class.label()));
+            }
+        }
     }
     if let Decision::Rust { handler } = decision
         && method == "GET"
