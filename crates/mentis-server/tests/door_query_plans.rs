@@ -231,6 +231,61 @@ fn window_on(reader: &dyn RecordReader, root: &Path, conversation: &str) {
     }
 }
 
+/// M5's secondary read of the Conversation's newest 64 Turns: statements, bytes and time, printed.
+fn secondary_on(reader: &dyn RecordReader, window: &Window, conversation: &str) {
+    use mentis_ops::ReadOp;
+    use mentis_ops::conversation_secondary::{ConversationSecondary, ConversationSecondaryArgs};
+    let mut scope = reader.read_scope(ReadClass::Foreground).unwrap();
+    let mut ids = Vec::new();
+    scope
+        .query(
+            "SELECT link_from FROM entry WHERE link_to = ?1 AND link_relation = 'in-conversation'              ORDER BY seq DESC LIMIT 64",
+            &[Param::Text(conversation)],
+            &mut |row| {
+                if let Some(t) = row.value(0)?.text() {
+                    ids.push(t.to_owned());
+                }
+                Ok(Flow::Continue)
+            },
+        )
+        .unwrap();
+    let before = scope.statements();
+    let started = std::time::Instant::now();
+    let got = ConversationSecondary {
+        window: Some(window),
+    }
+    .read(
+        scope.as_mut(),
+        &mentis_ops::ReadRequest {
+            args: ConversationSecondaryArgs {
+                conversation: conversation.to_owned(),
+                ids,
+                overlay: mentis_ops::overlay::Overlay::default().tolerant(std::sync::Arc::new(
+                    std::sync::atomic::AtomicBool::new(false),
+                )),
+            },
+            cursor: None,
+            limit: None,
+            deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        },
+    );
+    let statements = scope.statements() - before;
+    match got {
+        Ok(read) => {
+            let text = read.rows[0].0.dumps();
+            let json: Value = serde_json::from_str(&text).unwrap();
+            println!(
+                "secondary on {conversation}: {statements} statements, {} bytes, {} answered, {} pending, {:?}",
+                text.len(),
+                json["secondary"].as_array().unwrap().len(),
+                json["pending"].as_array().unwrap().len(),
+                started.elapsed(),
+            );
+        }
+        Err(e) => println!("secondary on {conversation}: forwarded ({e}), {statements} statements"),
+    }
+}
+
 fn scans_chained(line: &str) -> bool {
     let Some(rest) = line.strip_prefix("SCAN ") else {
         return false;
@@ -323,6 +378,7 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     // statements are in the trace, and what it costs there is printed for the record.
     let largest = largest_conversation(&root);
     window_on(&reader, &root, &largest);
+    secondary_on(&reader, &window, &largest);
 
     let mut statements = BTreeMap::<String, u32>::new();
     for file in std::fs::read_dir(&trace).unwrap() {
