@@ -1,7 +1,9 @@
 use mentis_install::owner_auth::Credential;
 use mentis_install::service::{self, Action};
 use mentis_install::updater::managed_update;
-use mentis_install::{Configuration, Layout, Mode, Refused, install, rollback, start, update};
+use mentis_install::{
+    Configuration, Layout, Mode, Refused, initialize_new_brain, install, rollback, start, update,
+};
 use mentis_record::{
     BackupKind, Brain, create_backup, discard_quarantine, list_backups, migrate, plan_restore,
     prune_backups, release_backup, restore_backup, resume_restore, verify_backup,
@@ -410,7 +412,11 @@ fn brain_command(args: &[String]) -> Result<u8, Refused> {
     };
     if action == "create" {
         let created = Brain::create(&root).map_err(|why| Refused(why.to_string()))?;
-        println!("{}", created.corpus_id);
+        let (owner, conversation) = initialize_new_brain(&root)?;
+        println!(
+            "{}",
+            serde_json::json!({"corpus_id": created.corpus_id, "owner": owner, "conversation": conversation})
+        );
     } else {
         let changed = migrate(&root).map_err(|why| Refused(why.to_string()))?;
         println!(
