@@ -116,6 +116,16 @@ Python's full Conversation form. A body shape Rust cannot render exactly forward
 does not inspect the Conversation's Turns, and its statement cost is unchanged by unrelated or
 older Conversation history.
 
+`linked` is the third independent piece:
+`GET /api/conversations/<cid>/linked`. It reads the current `linked-into` memberships and, in
+set-based statements for at most 64 linked Turns, their current plain text body, home number and
+name, author/linker aliases, replies, active memberships, acts, returned artifacts, addressees and
+agent-work classification. The answer is Python's full-form `linked` and `linked_total` shape; no
+statement is issued once per linked Turn. Edited/deleted or non-text Turns, Topic filings, parents,
+anchors, recovery/discovered-work/expectation shapes, unreadable returned artifacts, and more than
+64 active links forward the whole field so Python retains its complete rendering. Its statement
+cost is unchanged when the target Conversation grows from 300 to 3,000 unrelated Turns.
+
 ## Secondary
 
     GET /api/conversations/<cid>?window=secondary&ids=<turn>,<turn>,...&fields=name   (at most 64)
