@@ -7,6 +7,9 @@
 //! the owner's approve-all mode. File and shell rules remain server decisions because literal
 //! runtime paths cannot prove the real-path/protected-path checks made by Mentis.
 
+use mentis_record::pyjson::{self, Py};
+use mentis_record::write::{ActRecord, Appended, WriteError, Writer};
+use mentis_record::{Flow, Param};
 use serde_json::{Value, json};
 
 use super::PermissionDecision;
@@ -77,6 +80,187 @@ pub struct Consent {
     pub categories: Vec<String>,
     pub tools: Vec<String>,
     pub research: bool,
+}
+
+/// The bounded, human-readable operation evidence persisted for every answer. The classifier
+/// fills this from facts it has verified; the audit path deliberately accepts no raw request JSON.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OperationEvidence {
+    pub summary: String,
+    pub category: String,
+    pub tool: String,
+    pub tool_label: String,
+    pub within: bool,
+    pub outside: Vec<String>,
+    pub resources: Vec<String>,
+    pub command: Option<String>,
+    pub cwd: Option<String>,
+}
+
+/// The exact execution-started identity carried into permission callbacks. Keeping this separate
+/// from live projections prevents an answer from being attached to whichever run happens to be
+/// visible when the callback fires.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunIdentity {
+    pub run: String,
+    pub at: f64,
+    pub actor: String,
+    pub conversation: String,
+    pub turn: String,
+    pub execution: String,
+    pub runtime: String,
+}
+
+/// Synchronous permission auditing. Unlike Python's old write-behind queue, a successful return
+/// means the answer is committed and therefore already flushed. Production must not send an allow
+/// or refusal to MARS when this returns an error.
+#[derive(Clone)]
+pub struct NativeAudit {
+    writer: Writer,
+}
+
+impl NativeAudit {
+    pub fn new(writer: Writer) -> Self {
+        Self { writer }
+    }
+
+    pub fn record(
+        &self,
+        id: impl Into<String>,
+        at: f64,
+        run: &RunIdentity,
+        operation: &OperationEvidence,
+        answer: &str,
+        by: &str,
+        form: Option<&str>,
+    ) -> Result<Appended, String> {
+        let record = answered_record(id, at, run, operation, answer, by, form)?;
+        let run = run.clone();
+        self.writer
+            .run(move |tx| {
+                let mut exact = false;
+                tx.query(
+                    "SELECT 1 FROM operational WHERE id = ?1 AND act = 'execution-started' \
+                     AND actor = ?2 AND conversation = ?3 AND turn = ?4 AND execution = ?5 \
+                     AND runtime = ?6 AND at = ?7 LIMIT 1",
+                    &[
+                        Param::Text(&run.run),
+                        Param::Text(&run.actor),
+                        Param::Text(&run.conversation),
+                        Param::Text(&run.turn),
+                        Param::Text(&run.execution),
+                        Param::Text(&run.runtime),
+                        Param::Real(run.at),
+                    ],
+                    &mut |_| {
+                        exact = true;
+                        Ok(Flow::Stop)
+                    },
+                )?;
+                if !exact {
+                    return Err(WriteError::Refused {
+                        detail: "permission answer does not name the exact committed run".into(),
+                    });
+                }
+                tx.append_act(&record)
+            })
+            .map_err(|error| format!("permission answer was not committed: {error}"))
+    }
+}
+
+/// Build Python's `operation-answered` shape. All potentially secret text is redacted before the
+/// record exists, so a rejected append cannot leak it through diagnostics either.
+pub fn answered_record(
+    id: impl Into<String>,
+    at: f64,
+    run: &RunIdentity,
+    operation: &OperationEvidence,
+    answer: &str,
+    by: &str,
+    form: Option<&str>,
+) -> Result<ActRecord, String> {
+    let id = id.into();
+    if id.is_empty()
+        || !at.is_finite()
+        || run.run.is_empty()
+        || run.actor.is_empty()
+        || run.conversation.is_empty()
+        || run.turn.is_empty()
+        || run.execution.is_empty()
+        || run.runtime.is_empty()
+        || operation.summary.is_empty()
+        || operation.category.is_empty()
+        || operation.tool.is_empty()
+        || answer.is_empty()
+        || by.is_empty()
+        || form.is_some_and(str::is_empty)
+    {
+        return Err(
+            "a permission audit needs its complete run, operation and answer identity".into(),
+        );
+    }
+    let (summary, summary_redacted) = redact(&operation.summary);
+    let (command, command_redacted) = operation
+        .command
+        .as_deref()
+        .map(redact)
+        .unwrap_or_else(|| (String::new(), false));
+    let mut detail = pyjson::dict([
+        (
+            "operation",
+            pyjson::dict([
+                ("summary", Py::str(&summary)),
+                ("category", Py::str(&operation.category)),
+                ("tool", Py::str(&operation.tool)),
+                ("tool_label", Py::str(&operation.tool_label)),
+                ("within", Py::Bool(operation.within)),
+                (
+                    "outside",
+                    Py::List(operation.outside.iter().take(3).map(Py::str).collect()),
+                ),
+                (
+                    "resources",
+                    Py::List(operation.resources.iter().take(5).map(Py::str).collect()),
+                ),
+                (
+                    "command",
+                    if command.is_empty() {
+                        Py::None
+                    } else {
+                        Py::str(command.chars().take(2000).collect::<String>())
+                    },
+                ),
+                ("cwd", operation.cwd.as_deref().map_or(Py::None, Py::str)),
+            ]),
+        ),
+        ("answer", Py::str(answer)),
+        ("by", Py::str(by)),
+    ]);
+    if summary_redacted || command_redacted {
+        detail.set("redacted", Py::Bool(true));
+    }
+    if let Some(form) = form {
+        detail.set("form", Py::str(form));
+    }
+    Ok(ActRecord {
+        id,
+        at,
+        actor: run.actor.clone(),
+        act: "operation-answered".into(),
+        conversation: Some(run.conversation.clone()),
+        turn: Some(run.turn.clone()),
+        execution: Some(run.execution.clone()),
+        runtime: Some(run.runtime.clone()),
+        because: Some(
+            format!("{answer} by {by}: {summary}")
+                .chars()
+                .take(300)
+                .collect(),
+        ),
+        caused_by: Some(run.run.clone()),
+        detail: Some(detail),
+        ..ActRecord::default()
+    })
 }
 
 impl Consent {
@@ -250,6 +434,247 @@ fn refused(reason: &str) -> PermissionDecision {
     }
 }
 
+const SECRET_NAMES: [&str; 7] = [
+    "KEY",
+    "TOKEN",
+    "SECRET",
+    "PASSWORD",
+    "PASSWD",
+    "PWD",
+    "CREDENTIAL",
+];
+
+/// Python `mentis.redaction.redact_flag`, kept local to the native permission boundary. It is
+/// intentionally conservative: only values behind credential-shaped syntax or well-known token
+/// prefixes are replaced, while ordinary prose remains byte-identical.
+fn redact(text: &str) -> (String, bool) {
+    if text.is_empty() {
+        return (String::new(), false);
+    }
+    let bytes = text.as_bytes();
+    let lower = text.to_ascii_lowercase();
+    let mut spans = Vec::new();
+
+    // Environment assignments. Ordinary shell variable names are uppercase; PowerShell's
+    // `$env:` form is case-insensitive.
+    for (equal, _) in text.match_indices('=') {
+        let mut name_end = equal;
+        while name_end > 0 && bytes[name_end - 1].is_ascii_whitespace() {
+            name_end -= 1;
+        }
+        let mut name_start = name_end;
+        while name_start > 0
+            && (bytes[name_start - 1].is_ascii_alphanumeric() || bytes[name_start - 1] == b'_')
+        {
+            name_start -= 1;
+        }
+        let name = &text[name_start..name_end];
+        let env = name_start >= 5 && text[name_start - 5..name_start].eq_ignore_ascii_case("$env:");
+        let eligible = !name.is_empty()
+            && (env
+                || name
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_'))
+            && SECRET_NAMES
+                .iter()
+                .any(|word| name.to_ascii_uppercase().contains(word));
+        if eligible && let Some(span) = value_span(text, equal + 1, env) {
+            spans.push(span);
+        }
+    }
+
+    // Header and password flag values.
+    for marker in ["-h ", "--header "] {
+        for start in indices(&lower, marker) {
+            let tail = &text[start + marker.len()..];
+            let Some(colon) = tail.find(':') else {
+                continue;
+            };
+            let header = tail[..colon]
+                .trim_matches(['\'', '"', ' '])
+                .to_ascii_lowercase();
+            if ["authorization", "api-key", "apikey", "token", "secret"]
+                .iter()
+                .any(|kind| header.ends_with(kind))
+            {
+                let mut at = start + marker.len() + colon + 1;
+                at = skip_ascii_space(text, at);
+                for scheme in ["bearer ", "token ", "basic "] {
+                    if lower[at..].starts_with(scheme) {
+                        at += scheme.len();
+                        break;
+                    }
+                }
+                if let Some(span) = bare_span(text, at, b" \t\r\n'\"") {
+                    spans.push(span);
+                }
+            }
+        }
+    }
+    for start in indices(&lower, "bearer ") {
+        if let Some(span) = bare_span(text, start + 7, b" \t\r\n'\"")
+            && span.1 - span.0 >= 8
+        {
+            spans.push(span);
+        }
+    }
+    for marker in ["--password="] {
+        for start in indices(&lower, marker) {
+            if let Some(span) = value_span(text, start + marker.len(), false) {
+                spans.push(span);
+            }
+        }
+    }
+    for start in indices(&lower, "convertto-securestring ") {
+        let mut at = start + "convertto-securestring ".len();
+        if lower[at..].starts_with("-string ") {
+            at += 8;
+        }
+        if let Some(span) = value_span(text, at, true) {
+            spans.push(span);
+        }
+    }
+
+    // URL userinfo and curl-style `-u user:password`.
+    for scheme in ["://", "-u ", "--user "] {
+        for start in indices(&lower, scheme) {
+            let at = start + scheme.len();
+            let Some(colon) = text[at..].find(':').map(|n| at + n) else {
+                continue;
+            };
+            let stops: &[u8] = if scheme == "://" {
+                b"@ \t\r\n/'\""
+            } else {
+                b" \t\r\n'\""
+            };
+            if let Some(span) = bare_span(text, colon + 1, stops)
+                && (scheme != "://" || bytes.get(span.1) == Some(&b'@'))
+            {
+                spans.push(span);
+            }
+        }
+    }
+
+    // mysql's attached `-pPASSWORD` form.
+    for command in ["mysql ", "mysqldump ", "mysqladmin "] {
+        for start in indices(&lower, command) {
+            let tail_at = start + command.len();
+            let tail_end = text[tail_at..]
+                .find(['\n', ';', '|', '&'])
+                .map_or(text.len(), |n| tail_at + n);
+            if let Some(relative) = lower[tail_at..tail_end].find(" -p") {
+                let at = tail_at + relative + 3;
+                if let Some(span) = bare_span(text, at, b" \t\r\n'\"") {
+                    spans.push(span);
+                }
+            }
+        }
+    }
+
+    // High-confidence token shapes. Prefix and minimum lengths mirror Python; JWTs are recognized
+    // by their three URL-safe components.
+    for (start, token) in words(text) {
+        let len = token.len();
+        let known = (["ghp_", "gho_", "ghs_", "ghu_", "ghr_"]
+            .iter()
+            .any(|p| token.starts_with(p) && len >= p.len() + 16))
+            || (token.starts_with("github_pat_") && len >= 31)
+            || (token.starts_with("glpat-") && len >= 22)
+            || (token.starts_with("sk-ant-") && len >= 23)
+            || (token.starts_with("sk-") && len >= 23)
+            || (["xoxb-", "xoxp-", "xoxa-", "xoxs-"]
+                .iter()
+                .any(|p| token.starts_with(p) && len >= p.len() + 10))
+            || (token.starts_with("AKIA") && len == 20)
+            || (token.starts_with("npm_") && len >= 24)
+            || jwt(token);
+        if known {
+            spans.push((start, start + len));
+        }
+    }
+
+    if spans.is_empty() {
+        return (text.to_owned(), false);
+    }
+    spans.sort_unstable();
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for (start, end) in spans {
+        let start = start.max(at);
+        if start >= end {
+            continue;
+        }
+        out.push_str(&text[at..start]);
+        out.push_str("***");
+        at = end;
+    }
+    out.push_str(&text[at..]);
+    (out, true)
+}
+
+fn indices<'a>(text: &'a str, needle: &'a str) -> impl Iterator<Item = usize> + 'a {
+    text.match_indices(needle).map(|(at, _)| at)
+}
+
+fn skip_ascii_space(text: &str, mut at: usize) -> usize {
+    while text.as_bytes().get(at).is_some_and(u8::is_ascii_whitespace) {
+        at += 1;
+    }
+    at
+}
+
+fn value_span(text: &str, at: usize, spaces: bool) -> Option<(usize, usize)> {
+    let at = if spaces {
+        skip_ascii_space(text, at)
+    } else {
+        at
+    };
+    match text.as_bytes().get(at).copied()? {
+        quote @ (b'\'' | b'"') => {
+            let end = text.as_bytes()[at + 1..].iter().position(|b| *b == quote)? + at + 1;
+            (end > at + 1).then_some((at + 1, end))
+        }
+        _ => bare_span(text, at, b" \t\r\n'\";&|)"),
+    }
+}
+
+fn bare_span(text: &str, at: usize, stops: &[u8]) -> Option<(usize, usize)> {
+    let end = text.as_bytes()[at..]
+        .iter()
+        .position(|b| stops.contains(b))
+        .map_or(text.len(), |n| at + n);
+    (end > at).then_some((at, end))
+}
+
+fn words(text: &str) -> Vec<(usize, &str)> {
+    let allowed = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.');
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < text.len() {
+        while at < text.len() && !allowed(text.as_bytes()[at]) {
+            at += 1;
+        }
+        let start = at;
+        while at < text.len() && allowed(text.as_bytes()[at]) {
+            at += 1;
+        }
+        if at > start {
+            out.push((start, &text[start..at]));
+        }
+    }
+    out
+}
+
+fn jwt(token: &str) -> bool {
+    let mut parts = token.split('.');
+    let (Some(a), Some(b), Some(c), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    a.starts_with("eyJ") && a.len() >= 11 && b.len() >= 8 && !c.is_empty()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,6 +715,128 @@ mod tests {
         assert_eq!(
             answer(&ask, &request("mcp__mentis__recall")).result["outcome"]["optionId"],
             "yes"
+        );
+    }
+
+    #[test]
+    fn permission_audit_redacts_the_python_oracles_credential_shapes() {
+        let cases = [
+            (
+                "export OPENAI_API_KEY=abcdef1234567890",
+                "export OPENAI_API_KEY=***",
+            ),
+            (
+                "GH_TOKEN=abc123def456 gh pr list",
+                "GH_TOKEN=*** gh pr list",
+            ),
+            (
+                "$env:NPM_TOKEN='npm_abcdefabcdef1234567890'",
+                "$env:NPM_TOKEN='***'",
+            ),
+            ("set DB_PASSWORD=hunter2&& run", "set DB_PASSWORD=***&& run"),
+            (
+                "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG",
+                "AWS_SECRET_ACCESS_KEY=***",
+            ),
+            ("curl -u bob:hunter2 https://x", "curl -u bob:*** https://x"),
+            ("mysql -u root -phunter2", "mysql -u root -p***"),
+            ("mysql --password=hunter2 db", "mysql --password=*** db"),
+            (
+                "curl -H 'Authorization: token ghx_short123'",
+                "curl -H 'Authorization: token ***'",
+            ),
+            (
+                "curl -H \"X-Api-Key: abc123\" x",
+                "curl -H \"X-Api-Key: ***\" x",
+            ),
+            ("Bearer abcdefgh123", "Bearer ***"),
+            ("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig", "***"),
+            ("push glpat-abcdefghij1234567890 now", "push *** now"),
+            (
+                "git clone https://u:tok@github.com/x",
+                "git clone https://u:***@github.com/x",
+            ),
+            ("echo ghp_abcdefghijklmnopqrstuv1234", "echo ***"),
+            ("key sk-ant-api03-abcdefghijklmnop", "key ***"),
+            (
+                "ConvertTo-SecureString 'P@ss' -AsPlainText",
+                "ConvertTo-SecureString '***' -AsPlainText",
+            ),
+        ];
+        for (plain, masked) in cases {
+            assert_eq!(redact(plain), (masked.into(), true), "{plain}");
+        }
+        for plain in [
+            "git commit -m \"fix auth: handle expiry\"",
+            "Select-String -Pattern 'password=' src",
+            "python -c \"auth=None; print(auth)\"",
+            "rg 'token: ' -n",
+            "pytest -k test_password_reset",
+            "grep -rn KEY= .",
+        ] {
+            assert_eq!(redact(plain), (plain.into(), false), "{plain}");
+        }
+    }
+
+    #[test]
+    fn answered_record_is_exact_bounded_and_attached_to_the_run() {
+        let run = RunIdentity {
+            run: "opr-run".into(),
+            at: 1.0,
+            actor: "ent-agent".into(),
+            conversation: "ent-conversation".into(),
+            turn: "ent-turn".into(),
+            execution: "exe-run".into(),
+            runtime: "claude".into(),
+        };
+        let operation = OperationEvidence {
+            summary: "clone https://u:secret@host/x".into(),
+            category: "network".into(),
+            tool: "shell:git".into(),
+            tool_label: "git".into(),
+            within: false,
+            outside: (0..5).map(|n| format!("outside-{n}")).collect(),
+            resources: (0..8).map(|n| format!("resource-{n}")).collect(),
+            command: Some("GH_TOKEN=secret git clone".into()),
+            cwd: Some("C:\\repo".into()),
+        };
+        let record = answered_record(
+            "opr-answer",
+            2.0,
+            &run,
+            &operation,
+            "refused",
+            "owner",
+            Some("opr-form"),
+        )
+        .unwrap();
+        assert_eq!(record.act, "operation-answered");
+        assert_eq!(record.caused_by.as_deref(), Some("opr-run"));
+        assert_eq!(record.execution.as_deref(), Some("exe-run"));
+        assert!(!record.because.as_deref().unwrap().contains("secret"));
+        let detail = record.detail.unwrap();
+        assert_eq!(detail.get("redacted"), Some(&Py::Bool(true)));
+        assert_eq!(detail.get("form").and_then(Py::as_str), Some("opr-form"));
+        let operation = detail.get("operation").unwrap();
+        assert_eq!(
+            operation
+                .get("outside")
+                .and_then(Py::as_list)
+                .unwrap()
+                .len(),
+            3
+        );
+        assert_eq!(
+            operation
+                .get("resources")
+                .and_then(Py::as_list)
+                .unwrap()
+                .len(),
+            5
+        );
+        assert_eq!(
+            operation.get("command").and_then(Py::as_str),
+            Some("GH_TOKEN=*** git clone")
         );
     }
 }
