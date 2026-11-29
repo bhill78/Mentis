@@ -201,10 +201,7 @@ pub(super) async fn answer(
             "a native dispatch hand-off names its durable expectation",
         );
     };
-    let resumed_from = match request
-        .as_ref()
-        .and_then(|value| value.get("resumed_from"))
-    {
+    let resumed_from = match request.as_ref().and_then(|value| value.get("resumed_from")) {
         None | Some(Value::Null) => None,
         Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
         _ => return refuse(400, "resumed_from is absent or a durable act id"),
@@ -260,12 +257,65 @@ pub(super) fn recover_startup(shared: &std::sync::Arc<Shared>) {
         )),
     }
 
+    let release_pass = fresh("opr");
+    let root = shared.mirror.brain().to_path_buf();
+    let process = shared.native_process.clone();
+    let shared_for_release = shared.clone();
+    let release_writer = writer.clone();
+    let mut release_id = |prefix: &str| fresh(prefix);
+    let mut release = move |claimed: crate::mars::holds::Claimed| {
+        let resumed_from = claimed
+            .dispatch
+            .get("resumed_from")
+            .and_then(mentis_record::pyjson::Py::as_str)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
+        spawn_from_shared(
+            &shared_for_release,
+            release_writer.clone(),
+            claimed.expectation,
+            Vec::new(),
+            resumed_from,
+            format!("release {}", claimed.appended.id),
+        );
+        Ok(())
+    };
+    match crate::mars::holds::run_pass(
+        &writer,
+        &root,
+        now,
+        &release_pass,
+        &process,
+        "server started",
+        &mut release_id,
+        &mut release,
+    ) {
+        Ok(result)
+            if !result.released.is_empty()
+                || !result.not_released.is_empty()
+                || !result.errors.is_empty() =>
+        {
+            say(&format!(
+                "native startup held-dispatch release: {} started, {} closed, {} error(s)",
+                result.released.len(),
+                result.not_released.len(),
+                result.errors.len()
+            ));
+            for error in result.errors {
+                say(&format!("native startup held-dispatch release: {error}"));
+            }
+        }
+        Ok(_) => {}
+        Err(error) => say(&format!(
+            "native startup held-dispatch release failed: {error}"
+        )),
+    }
+
     let pass = fresh("opr");
     if pass.is_empty() {
         say("native startup delegation recovery could not make a pass identity");
         return;
     }
-    let root = shared.mirror.brain().to_path_buf();
     let mut new_id = |prefix: &str| fresh(prefix);
     let shared_for_start = shared.clone();
     let recovery_writer = writer.clone();

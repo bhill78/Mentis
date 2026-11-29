@@ -286,12 +286,18 @@ fn hold_record(
 
 fn held_dispatch(start: &ActRecord) -> Py {
     let detail = start.detail.as_ref();
+    let resumed_from = detail
+        .and_then(|detail| detail.get("dispatch_admission"))
+        .and_then(|admission| admission.get("resumed_from"))
+        .cloned()
+        .unwrap_or(Py::None);
     pyjson::dict([
         ("expectation", Py::opt_str(start.caused_by.as_deref())),
         ("participant", Py::str(&start.actor)),
         ("conversation", Py::opt_str(start.conversation.as_deref())),
         ("turn", Py::opt_str(start.turn.as_deref())),
         ("runtime", Py::opt_str(start.runtime.as_deref())),
+        ("resumed_from", resumed_from),
         (
             "workspace",
             detail

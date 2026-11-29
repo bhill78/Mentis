@@ -8,6 +8,7 @@
 use mentis_record::pyjson::Py;
 use mentis_record::write::{ActRecord, Appended, Txn, WriteError, Writer};
 use mentis_record::{Flow, Param};
+use std::path::Path;
 
 use super::drain::{DrainSnapshot, Phase};
 
@@ -65,6 +66,23 @@ pub struct PendingHold {
     pub newer: bool,
     pub claims: i64,
     pub claimed_by_process: bool,
+    pub conversation: Option<String>,
+    pub turn: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ReleasePassItem {
+    pub hold: String,
+    pub expectation: String,
+    pub act: String,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ReleasePass {
+    pub released: Vec<ReleasePassItem>,
+    pub not_released: Vec<ReleasePassItem>,
+    pub errors: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -190,12 +208,229 @@ pub fn pending(writer: &Writer, now: f64, process: &str) -> Result<Vec<PendingHo
                         newer: state.newer,
                         claims: state.claims,
                         claimed_by_process: state.mine > 0,
+                        conversation: hold.conversation,
+                        turn: hold.turn,
                     });
                 }
             }
             Ok(out)
         })
         .map_err(|error| format!("pending dispatch holds could not be read: {error}"))
+}
+
+/// One explicit bounded release pass. It is called only by startup or by the request that observes
+/// a drain ending; it creates no watcher, timer or retry loop.
+pub fn run_pass(
+    writer: &Writer,
+    root: &Path,
+    now: f64,
+    pass: &str,
+    process: &str,
+    why: &str,
+    new_id: &mut dyn FnMut(&str) -> String,
+    start: &mut dyn FnMut(Claimed) -> Result<(), String>,
+) -> Result<ReleasePass, String> {
+    if pass.is_empty() || process.is_empty() {
+        return Err("a held-dispatch release pass needs pass and process identities".into());
+    }
+    let waiting = pending(writer, now, process)?;
+    let mut result = ReleasePass::default();
+    let mut started = 0usize;
+    for item in waiting {
+        if item.claimed_by_process {
+            continue;
+        }
+        let reason = if item.started {
+            Some("started")
+        } else if item.newer {
+            Some("superseded")
+        } else if item.claims >= RELEASE_ATTEMPTS {
+            Some("attempts")
+        } else {
+            let policy = super::policy::NativeReleasePolicy::new(root, &item.expectation)?;
+            writer.run(move |tx| policy.status(tx)).map_err(|error| {
+                format!("held-dispatch release policy could not be read: {error}")
+            })?
+        };
+        let reason = reason.or((started >= RELEASE_LIMIT).then_some("limit"));
+        if let Some(reason) = reason {
+            let record = end_record(&item, new_id("opr"), now, pass, why, reason);
+            let check = end_check(root, &item, reason);
+            match (EndHold {
+                writer: writer.clone(),
+                hold: item.hold.clone(),
+                record,
+                check,
+            })
+            .commit()
+            {
+                Ok(appended) => result.not_released.push(ReleasePassItem {
+                    hold: item.hold,
+                    expectation: item.expectation,
+                    act: appended.id,
+                    reason: Some(reason.into()),
+                }),
+                Err(error) => result.errors.push(error),
+            }
+            continue;
+        }
+        let record = release_record(
+            &item,
+            new_id("opr"),
+            now,
+            pass,
+            process,
+            why,
+            item.claims + 1,
+        );
+        let check = super::policy::NativeReleasePolicy::new(root, &item.expectation)?.claim_check();
+        match (ReleaseClaim {
+            writer: writer.clone(),
+            hold: item.hold.clone(),
+            record,
+            process: process.into(),
+            check,
+        })
+        .commit()
+        {
+            Ok(claimed) => {
+                started += 1;
+                let evidence = ReleasePassItem {
+                    hold: item.hold,
+                    expectation: item.expectation,
+                    act: claimed.appended.id.clone(),
+                    reason: None,
+                };
+                result.released.push(evidence);
+                if let Err(error) = start(claimed) {
+                    result.errors.push(error);
+                }
+            }
+            Err(error) => result.errors.push(error),
+        }
+    }
+    Ok(result)
+}
+
+fn release_record(
+    item: &PendingHold,
+    id: String,
+    at: f64,
+    pass: &str,
+    process: &str,
+    why: &str,
+    attempt: i64,
+) -> ActRecord {
+    ActRecord {
+        id,
+        at,
+        actor: "mentis".into(),
+        act: RELEASED.into(),
+        conversation: item.conversation.clone(),
+        turn: item.turn.clone(),
+        caused_by: Some(item.expectation.clone()),
+        about: Some(Py::List(vec![
+            Py::str(&item.expectation),
+            Py::str(&item.hold),
+        ])),
+        because: Some(format!(
+            "held for a deployment; started now, as it was asked ({why})"
+        )),
+        detail: Some(mentis_record::pyjson::dict([
+            ("hold", Py::str(&item.hold)),
+            ("attempt", Py::int(attempt)),
+            ("pass", Py::str(pass)),
+            ("process", Py::str(process)),
+            ("why", Py::str(why)),
+        ])),
+        ..ActRecord::default()
+    }
+}
+
+fn end_record(
+    item: &PendingHold,
+    id: String,
+    at: f64,
+    pass: &str,
+    why: &str,
+    reason: &str,
+) -> ActRecord {
+    let words = match reason {
+        "withdrawn" => "the request was withdrawn",
+        "met" => "the request is already recorded met",
+        "owner-stopped-work" => "the owner stopped this work",
+        "started" => "a run of it was started since it was held",
+        "superseded" => "a later hold of the same request replaces it",
+        "attempts" => "it was released twice and no run was recorded starting",
+        "limit" => "more than 50 starts were held at once",
+        _ => "what it would have started could not be read",
+    };
+    ActRecord {
+        id,
+        at,
+        actor: "mentis".into(),
+        act: HOLD_ENDED.into(),
+        conversation: item.conversation.clone(),
+        turn: item.turn.clone(),
+        caused_by: Some(item.expectation.clone()),
+        about: Some(Py::List(vec![
+            Py::str(&item.expectation),
+            Py::str(&item.hold),
+        ])),
+        because: Some(format!(
+            "held for a deployment and not started when it was released: {words}{}",
+            if matches!(reason, "started" | "superseded") {
+                ""
+            } else {
+                "; continuing it is somebody's act"
+            }
+        )),
+        detail: Some(mentis_record::pyjson::dict([
+            ("hold", Py::str(&item.hold)),
+            ("reason", Py::str(reason)),
+            ("pass", Py::str(pass)),
+            ("why", Py::str(why)),
+        ])),
+        ..ActRecord::default()
+    }
+}
+
+fn end_check(root: &Path, item: &PendingHold, expected: &'static str) -> HoldCheck {
+    let root = root.to_path_buf();
+    let hold_id = item.hold.clone();
+    let expectation = item.expectation.clone();
+    Box::new(move |tx| {
+        let hold = stored_hold(tx, &hold_id)?
+            .ok_or_else(|| refused("the named dispatch hold does not exist"))?;
+        let state = standing(tx, &hold_id, &hold, "")?;
+        let standing_reason = if state.started {
+            Some("started")
+        } else if state.newer {
+            Some("superseded")
+        } else if state.claims >= RELEASE_ATTEMPTS {
+            Some("attempts")
+        } else {
+            None
+        };
+        if matches!(expected, "started" | "superseded" | "attempts") {
+            return (standing_reason == Some(expected))
+                .then_some(())
+                .ok_or_else(|| {
+                    refused(format!("the held dispatch closure changed from {expected}"))
+                });
+        }
+        if expected == "limit" {
+            if standing_reason.is_some() {
+                return Err(refused("the limited hold acquired another closure"));
+            }
+            return super::policy::NativeReleasePolicy::new(&root, expectation)
+                .map_err(refused)?
+                .claim_check()(tx);
+        }
+        super::policy::NativeReleasePolicy::new(&root, expectation)
+            .map_err(refused)?
+            .end_check(expected)(tx)
+    })
 }
 
 fn exact_request(

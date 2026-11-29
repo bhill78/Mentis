@@ -6,7 +6,7 @@ use std::process::Command;
 use mentis_record::pyjson::{Py, dict};
 use mentis_record::write::{ActRecord, WriteError, Writer, WriterConfig};
 use mentis_server::mars::drain::{DrainSnapshot, Phase};
-use mentis_server::mars::holds::{DurableHold, EndHold, ReleaseClaim, pending};
+use mentis_server::mars::holds::{DurableHold, EndHold, ReleaseClaim, pending, run_pass};
 use mentis_server::mars::policy::NativeReleasePolicy;
 use std::time::Duration;
 
@@ -348,6 +348,77 @@ fn holds_and_release_claims_share_the_writer_authority_boundary() {
     }
     .commit()
     .unwrap();
+
+    drop(writer);
+    task.join();
+}
+
+#[test]
+fn a_bounded_release_pass_claims_once_per_process_and_hands_off_the_exact_request() {
+    let root = brain();
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    writer
+        .append_act(ActRecord {
+            id: "opr-work".into(),
+            at: 1_796_002_000.0,
+            actor: "ent-owner".into(),
+            act: "expectation-recorded".into(),
+            conversation: Some("ent-conversation".into()),
+            turn: Some("ent-turn".into()),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    DurableHold {
+        writer: writer.clone(),
+        drain: drain(1_796_002_001.0),
+        record: hold("opr-held-for-pass", 1_796_002_001.0),
+        check: Box::new(|_| Ok(())),
+    }
+    .commit()
+    .unwrap();
+
+    let mut n = 0;
+    let mut id = |prefix: &str| {
+        n += 1;
+        format!("{prefix}-pass-{n}")
+    };
+    let mut handed = Vec::new();
+    let first = run_pass(
+        &writer,
+        &root,
+        1_796_002_002.0,
+        "opr-release-pass",
+        "server-process-a",
+        "server started",
+        &mut id,
+        &mut |claim| {
+            handed.push((claim.expectation, claim.dispatch));
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(first.released.len(), 1);
+    assert!(first.not_released.is_empty() && first.errors.is_empty());
+    assert_eq!(handed[0].0, "opr-work");
+    assert_eq!(
+        handed[0].1.get("runtime").and_then(Py::as_str),
+        Some("codex")
+    );
+
+    let second = run_pass(
+        &writer,
+        &root,
+        1_796_002_003.0,
+        "opr-release-pass-again",
+        "server-process-a",
+        "drain cleared",
+        &mut id,
+        &mut |_| panic!("one process never claims the same hold twice"),
+    )
+    .unwrap();
+    assert!(
+        second.released.is_empty() && second.not_released.is_empty() && second.errors.is_empty()
+    );
 
     drop(writer);
     task.join();
