@@ -4,22 +4,21 @@ set -euo pipefail
 
 image=${MENTIS_M7_IMAGE:-mentis-m7:test}
 work=$(mktemp -d "${TMPDIR:-/tmp}/mentis-m7-service.XXXXXX")
-container="mentis-m7-package-$$"
 unit="mentis-m7-test-$$"
 unit_path="$HOME/.config/systemd/user/$unit.service"
 cleanup() {
     systemctl --user disable --now "$unit.service" >/dev/null 2>&1 || true
     case "$unit_path" in "$HOME/.config/systemd/user/mentis-m7-test-"*.service) rm -f -- "$unit_path" ;; esac
     systemctl --user daemon-reload >/dev/null 2>&1 || true
-    docker rm -f "$container" >/dev/null 2>&1 || true
     case "$work" in "${TMPDIR:-/tmp}/mentis-m7-service."*) rm -rf -- "$work" ;; esac
 }
 trap cleanup EXIT INT TERM
 
-docker create --name "$container" "$image" >/dev/null
 mkdir -p "$work/package"
-docker cp "$container:/opt/mentis/app/." "$work/package/"
-docker rm "$container" >/dev/null
+# `docker cp` cannot archive a tree intentionally made immutable in the final image on every
+# storage driver. The unprivileged runtime user can read it, so stream the package bytes out.
+docker run --rm --entrypoint /bin/tar "$image" -C /opt/mentis/app -cf - . \
+    | tar -C "$work/package" -xf -
 
 files='{}'
 while IFS= read -r -d '' relative; do
