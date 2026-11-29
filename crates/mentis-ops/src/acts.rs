@@ -61,6 +61,31 @@ pub fn real(row: &dyn Row, column: usize) -> Result<f64, RecordError> {
 }
 
 impl Act {
+    /// An act proposed by a writer transaction but not appended yet. Pre-start policy projections
+    /// use this exact shape so opening a runtime does not require committing execution-started.
+    pub fn proposed(record: &mentis_record::write::ActRecord) -> Act {
+        Act {
+            id: record.id.clone(),
+            act: Some(record.act.clone()),
+            at: record.at,
+            actor: Some(record.actor.clone()),
+            conversation: record.conversation.clone(),
+            turn: record.turn.clone(),
+            execution: record.execution.clone(),
+            runtime: record.runtime.clone(),
+            because: record.because.clone(),
+            caused_by: record.caused_by.clone(),
+            about_stored: record
+                .about
+                .as_ref()
+                .and_then(|value| Stored::parse(&value.dumps())),
+            detail_stored: record
+                .detail
+                .as_ref()
+                .and_then(|value| Stored::parse(&value.dumps())),
+        }
+    }
+
     /// From [`COLUMNS`] columns starting at `from`.
     pub fn read(row: &dyn Row, from: usize) -> Result<Act, RecordError> {
         let column = |n: usize| text(row, from + n);

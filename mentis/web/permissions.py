@@ -724,6 +724,28 @@ def _record(cv, start, op, answer, by, form=None) -> None:
     _audit_for(cv).record(start, op, answer, by, form=form, wait=True)
 
 
+def _safe_operation(op, *, offers=None) -> dict:
+    """An operation safe to persist on a permission form.
+
+    Forms used to keep the raw summary and command while `operation-answered`
+    redacted the same two fields. A permission question is durable evidence too:
+    mask it before constructing any of its acts, and mark the operation when a
+    value was removed. Ordinary text remains byte-identical.
+    """
+    operation = dict(op.to_json())
+    hit = False
+    for name in ("summary", "command"):
+        value = operation.get(name)
+        if isinstance(value, str):
+            operation[name], redacted = redact_flag(value)
+            hit = hit or redacted
+    if offers is not None:
+        operation["offers"] = list(offers)
+    if hit:
+        operation["redacted"] = True
+    return operation
+
+
 def _write(cv, start, op, answer, by, form=None) -> None:
     if not start:
         return
@@ -1045,11 +1067,13 @@ def _ask_owner(st, cv, run, request, obs, op, consent, start, *, workspace=None,
         return cv.record_act(actor=actor, act=name, execution=start.get("execution"),
                              runtime=start.get("runtime"), **kw)
 
-    question = f"{alias} asks to {_lower_first(op.summary)}"
+    safe = _safe_operation(op, offers=choices)
+    summary = safe.get("summary") or op.summary
+    question = f"{alias} asks to {_lower_first(summary)}"
     if not op.within and op.outside:
         question += f" (outside this task: {op.outside[0]})"
     question = question[:480] + "?"
-    operation = {**op.to_json(), "offers": choices}
+    operation = safe
     try:
         got = _decision_form(
             cv, {"because": "the agent asked permission for this while it works",
@@ -1061,7 +1085,7 @@ def _ask_owner(st, cv, run, request, obs, op, consent, start, *, workspace=None,
             actor=actor, parent=start["caused_by"], here=start.get("conversation"),
             wrote=None, act=act, where=lambda c: c,
             form_detail={"permission": True, "run": run,
-                         "tool": {"title": op.summary, "kind": op.kind},
+                         "tool": {"title": summary, "kind": op.kind},
                          "operation": operation},
             execution=start.get("execution"))
     except NotPermitted:

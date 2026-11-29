@@ -338,7 +338,7 @@ def _record_asked(cv, run, why, cause=None, *, wait=True) -> None:
 HELD = "held"
 
 
-def restart_if_asked(st, run, dispatched: dict | None = None):
+def restart_if_asked(st, run, dispatched: dict | None = None, *, start=None):
     """After a run ended: if it was halted for stale rules, dispatch the same
     request again, fresh. Returns the dispatch keywords; `HELD` when it was
     halted but is not restarted (the cap, already restarted, running again);
@@ -424,8 +424,10 @@ def restart_if_asked(st, run, dispatched: dict | None = None):
                   effort=said.get("effort"), work=notice + "\n\n" + words,
                   question=words or None,
                   because=f"restarted fresh after consent narrowed ({asked[-1]['id']})")
-    import mentis.web as web
-    web.dispatch_soon(st, **kw)
+    if start is None:
+        from mentis.web import dispatch_soon
+        start = dispatch_soon
+    start(st, **kw)
     return kw
 
 

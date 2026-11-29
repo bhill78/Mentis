@@ -64,7 +64,9 @@ def _dispatched(world, runs, cid, who=None, **spec):
               dispatch=[{"participant": who or world["steward"],
                          "work": "the work", **spec}])
     assert "error" not in out, out
-    return out["expectations"][0], runs[-1]
+    expectation = out["expectations"][0]
+    return expectation, next(
+        grant for grant in reversed(runs) if grant["expectation"] == expectation)
 
 
 def _legacy(world, runs, cid):
@@ -84,7 +86,8 @@ def _legacy(world, runs, cid):
                 "origin": None})
     D.dispatch(world["state"], conversation=cid, turn=asked["turn"],
                participant=world["steward"], work="the work", expectation=exp)
-    return exp, runs[-1]
+    return exp, next(grant for grant in reversed(runs)
+                     if grant["expectation"] == exp)
 
 
 #: Work that may not be coordinated, every way: authority narrowed to
@@ -450,7 +453,7 @@ def test_a_pursued_finding_can_go_back_to_whoever_reported_it(world, runs):
     owner_chooses(_surface(world["state"]), coordinator["grant"], found)
     out = _delegate(world, coordinator["grant"], participant=bob,
                     work="take it", expectation=found)
-    web.dispatch_soon(world["state"], conversation=out["conversation"],
+    web.dispatch_oracle_soon(world["state"], conversation=out["conversation"],
                       turn=out["turn"], participant=bob, work="take it",
                       expectation=found)
     carrying = runs[-1]
@@ -477,11 +480,11 @@ def _carried_by_bob(world, runs, coordinator, found, bob):
     import mentis.web as web
     out = _delegate(world, coordinator["grant"], participant=bob,
                     work="take it", expectation=found)
-    web.dispatch_soon(world["state"], conversation=out["conversation"],
+    web.dispatch_oracle_soon(world["state"], conversation=out["conversation"],
                       turn=out["turn"], participant=bob, work="take it",
                       expectation=found)
-    assert runs[-1]["expectation"] == found
-    return runs[-1]
+    return next(grant for grant in reversed(runs)
+                if grant["expectation"] == found)
 
 
 def test_a_finding_pursued_under_follow_up_permission_can_go_back_to_its_reporter(
@@ -521,7 +524,7 @@ def test_no_run_at_any_depth_hands_work_to_the_owner_or_their_session(world,
     owner_chooses(_surface(world["state"]), coordinator["grant"], found)
     carrying = _carried_by_bob(world, runs, coordinator, found, bob)
     part = _delegate(world, carrying, participant=cy, work="a part")
-    web.dispatch_soon(world["state"], conversation=part["conversation"],
+    web.dispatch_oracle_soon(world["state"], conversation=part["conversation"],
                       turn=part["turn"], participant=cy, work="a part",
                       expectation=part["expectation"])
     deeper = runs[-1]

@@ -195,8 +195,8 @@ def _take_ended(slot: dict) -> dict | None:
 
 
 def _changed() -> None:
-    """The flag or the count moved: tell the front holding MARS (`live_dispatch`, M1, interim
-    until M4). Called outside `_LOCK`, since `peek` takes it. Never raises."""
+    """The retained Python-oracle flag or count moved. Called outside `_LOCK`, since `peek`
+    takes it. Native production drain publishes directly in the front. Never raises."""
     try:
         from mentis.execution import live_changed
         live_changed()
@@ -206,7 +206,7 @@ def _changed() -> None:
 
 def peek(st, *, mono: float | None = None) -> dict:
     """{"draining": None or the flag, "dispatches_held": admitted dispatches}, as they stand,
-    for the front (`MentisService.live_dispatch`). Unlike `read` it changes nothing: a flag past
+    for the retained oracle (`MentisService.live_dispatch`). Unlike `read` it changes nothing: a flag past
     its bound reads as None here and is cleared, and what it held released, by the next call
     that observes it, as before."""
     _, mono = _clocks(None, mono)

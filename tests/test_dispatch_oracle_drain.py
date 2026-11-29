@@ -1,8 +1,9 @@
-"""The drain, told to the front holding MARS (M1, interim until M4).
+"""Retained Python-dispatcher oracle coverage for drain projection.
 
 `/api/working` answers `draining` and `dispatches_held` beside its runs, and no record moves
 them. The front answers that route itself, so the dispatcher tells it both in
-`MentisService.live_dispatch`, read by `web.drain.peek`, and says so whenever either moves:
+`MentisService.live_dispatch`, read by `web.drain.peek`, still projects the oracle state whenever
+either moves. Production native drain no longer sends this state over `_mentis/live`:
 `admit`, `leave`, `request`, and a `read` that finds the drain past its bound.
 
 `peek` changes nothing: a drain past its bound reads as none, and is cleared -- with what it held

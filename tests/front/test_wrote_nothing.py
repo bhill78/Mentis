@@ -91,6 +91,9 @@ FILE_DOORS = {
             "once both have stopped"),
     "mentis-server/src/front/owner.rs": (1, "the owner credential file, `MENTIS_OWNER_AUTH_FILE` else `<brain>.owner-auth.json` beside the Brain, read-only, never written"),
     "mentis-server/src/front/oidc.rs": (4, "the configured OIDC provider's JWKS cache beside the owner credential: read, then atomically replaced through a create-new temporary with failed-temporary cleanup"),
+    "mentis-server/src/front/native_grants.rs": (
+        1, "the Brain-local `mcp-policy.json`, read-only, after the record root is supplied by the "
+           "native dispatcher; malformed or missing policy fails closed or uses the documented default"),
     "mentis-server/src/session_grant.rs": (1, "`/dev/urandom`, for a session grant's token, read-only"),
     "mentis-server/src/mars/links.rs": (4, "the owner credential file (`MENTIS_OWNER_AUTH_FILE`, else `<brain>.owner-auth.json`): its stamp and text read, and node pairing written by a temporary beside it and a rename, the temporary removed on failure"),
     "mentis-server/src/mars/node.rs": (2, "a node's own `--token-file`: read, and written once at `node join` (mode 0600 on POSIX)"),
@@ -100,9 +103,12 @@ FILE_DOORS = {
     "mentis-ops/src/object_reads.rs": (1, "a held file, `artifacts/sha256/<2>/<digest>` by `Window::held_path`, read-only"),
     "mentis-ops/src/render_report.rs": (1, "the bundle's build identity beside `render-check.js` (`Window::beside_bundle`), read-only"),
     "mentis-server/src/artifacts.rs": (
-        6, "held files under the Brain's `artifacts/sha256/` (`Rec::blob_path`): read and digest-checked, "
+        8, "held files under the Brain's `artifacts/sha256/` (`Rec::blob_path`): read and digest-checked, "
            "and a returned artifact's bytes written to a temporary there, hard-linked to its digest's name, "
            "the temporary removed"),
+    "mentis-server/src/mars/managed.rs": (
+        1, "a validated `presentation/magnets/<id>.json` definition under the Brain, read-only, "
+           "rechecked transactionally by native managed-context admission"),
     "mentis-server/src/logs.rs": (6, "`front.log`/`python.log` in the run directory: appended to, rotated to numbered copies"),
     "mentis-mcp/src/files.rs": (2, "the agent's workspace: a file it names for `return_artifact` (resolved and confined "
                                    "to its workroot), and an artifact's bytes saved there for `read_artifact`"),

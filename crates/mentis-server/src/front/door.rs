@@ -18,6 +18,7 @@ use super::checks;
 use super::grants::{BODY_LOOK, Granted, Serve};
 use super::head::Head;
 use super::held::{BrainFile, ProcessWatch};
+use super::native_grants;
 use super::probe;
 use super::tail::{self, OnFiles, Refused, SEND_BOUND, Tailed};
 use super::{Shared, say};
@@ -50,8 +51,22 @@ pub(super) enum Door {
 
 /// What an abort still holds until the socket has been closed.
 pub(super) struct AbortedHold {
-    pub hold: Option<tail::Held>,
+    pub hold: Option<TailHold>,
     pub id: u64,
+}
+
+pub(super) enum TailHold {
+    Mirrored(tail::Held),
+    Native(native_grants::Hold),
+}
+
+impl Drop for TailHold {
+    fn drop(&mut self) {
+        match self {
+            TailHold::Mirrored(hold) => { let _ = hold; }
+            TailHold::Native(hold) => { let _ = hold; }
+        }
+    }
 }
 
 /// The framing a body has to have for this door to read it. Otherwise it isn't read at all.
@@ -146,6 +161,47 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+enum DoorGrant {
+    Native(native_grants::Granted),
+    Mirrored(Granted<ProcessWatch, BrainFile>),
+}
+
+impl DoorGrant {
+    fn grant(&self) -> &super::grants::Grant {
+        match self {
+            Self::Native(g) => &g.grant,
+            Self::Mirrored(g) => &g.grant,
+        }
+    }
+    fn corpus(&self) -> &str {
+        match self {
+            Self::Native(g) => &g.grant.corpus,
+            Self::Mirrored(g) => &g.corpus,
+        }
+    }
+}
+
+fn check_grant(granted: &DoorGrant, shared: &Shared) -> Result<(), &'static str> {
+    match granted {
+        DoorGrant::Native(granted) => match tail::Barrier::check(granted) {
+            Ok(hold) => { drop(hold); Ok(()) }
+            Err(Refused::Discard(why) | Refused::Forward(why)) => Err(why),
+        },
+        DoorGrant::Mirrored(granted) => {
+            let barrier = OnFiles { brain: shared.mirror.brain(), boot: &granted.boot,
+                owner: &granted.owner, watch: &*granted.watch };
+            match tail::Barrier::check(&barrier) {
+                Ok(hold) => { drop(hold); Ok(()) }
+                Err(Refused::Discard(why)) => {
+                    shared.mirror.discard_boot(&granted.boot);
+                    Err(why)
+                }
+                Err(Refused::Forward(why)) => Err(why),
+            }
+        }
+    }
+}
+
 /// `Forward` unless this is a read the mirror answers for, then its whole answer through the tail.
 pub(super) async fn answer(
     client: &mut TcpStream,
@@ -171,17 +227,20 @@ pub(super) async fn answer(
         Ok(asked) => asked,
         Err(why) => return Door::Forward(why),
     };
-    let granted = match shared.mirror.serve(&key) {
-        Serve::Grant(granted) => granted,
-        Serve::Forward(why) => return Door::Forward(why),
+    let granted = match shared.native_grants.serve(&key) {
+        Some(granted) => DoorGrant::Native(granted),
+        None => match shared.mirror.serve(&key) {
+            Serve::Grant(granted) => DoorGrant::Mirrored(granted),
+            Serve::Forward(why) => return Door::Forward(why),
+        },
     };
     // Python resolves the path and words the refusal. Exactly the pull's says the same as it would.
-    if corpus.is_some_and(|corpus| corpus != granted.corpus) {
+    if corpus.is_some_and(|corpus| corpus != granted.corpus()) {
         return Door::Forward("corpus");
     }
     // Quick Ask's grant is mirrored for its `read_artifact` only: its other reads note deleted
     // material for the banner, in Python's memory.
-    if granted.grant.scope == rules::TRANSIENT_SCOPE
+    if granted.grant().scope == rules::TRANSIENT_SCOPE
         && !(op == "read_artifact" && shared.writes("artifacts"))
     {
         return Door::Forward("transient scope");
@@ -193,31 +252,20 @@ pub(super) async fn answer(
     let writes = (artifacts::MOVED.contains(&op.as_str()) && shared.writes("artifacts"))
         || (leases::MOVED.contains(&op.as_str()) && op != "resources" && shared.writes("leases"))
         || turn_writes(shared, &op);
-    if writes && granted.grant.corpus == granted.corpus {
-        let barrier = OnFiles {
-            brain: shared.mirror.brain(),
-            boot: &granted.boot,
-            owner: &granted.owner,
-            watch: &*granted.watch,
-        };
-        match tail::Barrier::check(&barrier) {
-            Ok(hold) => drop(hold),
-            Err(Refused::Discard(why)) => {
-                shared.mirror.discard_boot(&granted.boot);
-                return Door::Forward(why);
-            }
-            Err(Refused::Forward(why)) => return Door::Forward(why),
+    if writes && granted.grant().corpus == granted.corpus() {
+        if let Err(why) = check_grant(&granted, shared) {
+            return Door::Forward(why);
         }
     }
-    if !rules::repr_is_simple(&granted.grant.scope) || !rules::repr_is_simple(&op) {
+    if !rules::repr_is_simple(&granted.grant().scope) || !rules::repr_is_simple(&op) {
         return Door::Forward("repr");
     }
-    let (status, body) = if granted.grant.corpus != granted.corpus {
+    let (status, body) = if granted.grant().corpus != granted.corpus() {
         (403, rules::refused_body(rules::OTHER_CORPUS_WORDS))
     } else {
         let allowed = rules::permitted(
-            Some(&granted.grant.scope),
-            granted.grant.operations.as_deref(),
+            Some(&granted.grant().scope),
+            granted.grant().operations.as_deref(),
         );
         if allowed.contains(&op.as_str()) && artifacts::MOVED.contains(&op.as_str()) {
             match artifact_answer(&op, &args, &granted, shared).await {
@@ -277,7 +325,7 @@ pub(super) async fn answer(
                 }
             }
         } else {
-            let words = rules::not_permitted_words(&op, Some(&granted.grant.scope), &allowed);
+            let words = rules::not_permitted_words(&op, Some(&granted.grant().scope), &allowed);
             (403, rules::refused_body(&words))
         }
     };
@@ -301,11 +349,11 @@ pub(super) async fn answer(
 async fn lease_answer(
     op: &str,
     args: &Map<String, Value>,
-    granted: &Granted<ProcessWatch, BrainFile>,
+    granted: &DoorGrant,
     shared: &Shared,
 ) -> Result<(u16, String), &'static str> {
-    let identity = granted.grant.identity.clone().ok_or("no identity mirrored")?;
-    if granted.grant.scope == "manual-session" {
+    let identity = granted.grant().identity.clone().ok_or("no identity mirrored")?;
+    if granted.grant().scope == "manual-session" {
         return Err("a session's grant");
     }
     let participant = identity.participant.filter(|p| !p.is_empty()).ok_or("no participant")?;
@@ -345,12 +393,12 @@ async fn lease_answer(
 async fn artifact_answer(
     op: &str,
     args: &Map<String, Value>,
-    granted: &Granted<ProcessWatch, BrainFile>,
+    granted: &DoorGrant,
     shared: &Shared,
 ) -> Result<(u16, String), &'static str> {
-    let identity = granted.grant.identity.clone().ok_or("no identity mirrored")?;
-    let quick = granted.grant.scope == rules::TRANSIENT_SCOPE;
-    if !(quick || matches!(granted.grant.scope.as_str(), "worker" | "organising")) {
+    let identity = granted.grant().identity.clone().ok_or("no identity mirrored")?;
+    let quick = granted.grant().scope == rules::TRANSIENT_SCOPE;
+    if !(quick || matches!(granted.grant().scope.as_str(), "worker" | "organising")) {
         return Err("a scope whose reach is Python's");
     }
     if !quick && identity.participant.as_deref().is_none_or(str::is_empty) {
@@ -366,14 +414,14 @@ async fn artifact_answer(
     };
     let writer = shared.writer().ok_or("no writer")?;
     let grant = artifacts::Grant {
-        scope: granted.grant.scope.clone(),
+        scope: granted.grant().scope.clone(),
         participant: identity.participant,
         execution: identity.instance,
         runtime: identity.runtime,
         expectation: identity.expectation,
         conversation: identity.conversation,
-        delivered: granted.grant.delivered.clone(),
-        operations: granted.grant.operations.clone(),
+        delivered: granted.grant().delivered.clone(),
+        operations: granted.grant().operations.clone(),
         run: identity.run.clone(),
         persona: identity.persona.clone(),
         host: identity.host.clone(),
@@ -449,12 +497,12 @@ fn turn_writes(shared: &Shared, op: &str) -> bool {
 async fn turn_answer(
     op: &str,
     args: &Map<String, Value>,
-    granted: &Granted<ProcessWatch, BrainFile>,
+    granted: &DoorGrant,
     shared: &Shared,
 ) -> Result<(u16, String), &'static str> {
-    let identity = granted.grant.identity.clone().ok_or("no identity mirrored")?;
-    if !matches!(granted.grant.scope.as_str(), "worker" | "organising")
-        && !(granted.grant.scope == "manual-session" && turns::SESSION_SERVED.contains(&op))
+    let identity = granted.grant().identity.clone().ok_or("no identity mirrored")?;
+    if !matches!(granted.grant().scope.as_str(), "worker" | "organising")
+        && !(granted.grant().scope == "manual-session" && turns::SESSION_SERVED.contains(&op))
     {
         return Err("a scope whose reach is Python's");
     }
@@ -471,14 +519,14 @@ async fn turn_answer(
     let bundle = window.bundle().map_err(|_| "a render bundle Python words")?;
     let writer = shared.writer().ok_or("no writer")?;
     let grant = artifacts::Grant {
-        scope: granted.grant.scope.clone(),
+        scope: granted.grant().scope.clone(),
         participant: identity.participant,
         execution: identity.instance,
         runtime: identity.runtime,
         expectation: identity.expectation,
         conversation: identity.conversation,
-        delivered: granted.grant.delivered.clone(),
-        operations: granted.grant.operations.clone(),
+        delivered: granted.grant().delivered.clone(),
+        operations: granted.grant().operations.clone(),
         run: identity.run.clone(),
         persona: identity.persona.clone(),
         host: identity.host.clone(),
@@ -523,58 +571,72 @@ async fn through_the_tail(
     length: usize,
     still_unread: &mut bool,
     shared: &Shared,
-    granted: &Granted<ProcessWatch, BrainFile>,
+    granted: &DoorGrant,
     answered: Written,
     committed: bool,
 ) -> Door {
-    let barrier = OnFiles {
-        brain: shared.mirror.brain(),
-        boot: &granted.boot,
-        owner: &granted.owner,
-        watch: &*granted.watch,
-    };
-    let ended = if committed {
-        let (ended, refused) = tail::answer_committed(
-            &mut *client,
-            &answered.bytes,
-            &barrier,
-            probe::send_bound(SEND_BOUND),
-        )
-        .await;
-        if let Some(Refused::Discard(why)) = refused {
-            say(&format!("a committed write was answered past a refused check: {why}"));
-            shared.mirror.discard_boot(&granted.boot);
+    match granted {
+        DoorGrant::Native(granted) => {
+            let (ended, refused) = if committed {
+                tail::answer_committed(&mut *client, &answered.bytes, granted,
+                    probe::send_bound(SEND_BOUND)).await
+            } else {
+                (tail::answer(&mut *client, &answered.bytes, granted,
+                    probe::send_bound(SEND_BOUND)).await, None)
+            };
+            if let Some(refused) = refused {
+                say(&format!("a committed native-grant write passed a refused tail check: {refused:?}"));
+            }
+            finish_tail(ended, buffer, length, still_unread, answered.closes,
+                TailHold::Native, None, shared)
         }
-        ended
-    } else {
-        tail::answer(
-            &mut *client,
-            &answered.bytes,
-            &barrier,
-            probe::send_bound(SEND_BOUND),
-        )
-        .await
-    };
+        DoorGrant::Mirrored(granted) => {
+            let barrier = OnFiles { brain: shared.mirror.brain(), boot: &granted.boot,
+                owner: &granted.owner, watch: &*granted.watch };
+            let (ended, refused) = if committed {
+                tail::answer_committed(&mut *client, &answered.bytes, &barrier,
+                    probe::send_bound(SEND_BOUND)).await
+            } else {
+                (tail::answer(&mut *client, &answered.bytes, &barrier,
+                    probe::send_bound(SEND_BOUND)).await, None)
+            };
+            if let Some(Refused::Discard(why)) = refused {
+                say(&format!("a committed write was answered past a refused check: {why}"));
+                shared.mirror.discard_boot(&granted.boot);
+            }
+            finish_tail(ended, buffer, length, still_unread, answered.closes,
+                TailHold::Mirrored, Some(&granted.boot), shared)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments, reason = "the common result of two grant barriers")]
+fn finish_tail<H>(
+    ended: Tailed<H>, buffer: &mut Vec<u8>, length: usize, still_unread: &mut bool,
+    closes: bool, wrap: impl FnOnce(H) -> TailHold, mirrored_boot: Option<&str>, shared: &Shared,
+) -> Door {
     match ended {
         // Past the first accepted byte nothing forwards, so only these leave the buffer as it was.
         Tailed::Forward(Refused::Discard(why)) => {
-            shared.mirror.discard_boot(&granted.boot);
+            if let Some(boot) = mirrored_boot {
+                shared.mirror.discard_boot(boot);
+            }
             Door::Forward(why)
         }
         Tailed::Forward(Refused::Forward(why)) => Door::Forward(why),
         Tailed::Sent => {
             buffer.drain(..length);
             *still_unread = false;
-            Door::Answered {
-                closes: answered.closes,
-            }
+            Door::Answered { closes }
         }
         Tailed::ClientGone => {
             buffer.drain(..length);
             *still_unread = false;
             Door::ClientGone
         }
-        Tailed::Aborted { hold, id } => Door::Aborted(Box::new(AbortedHold { hold, id })),
+        Tailed::Aborted { hold, id } => Door::Aborted(Box::new(AbortedHold {
+            hold: hold.map(wrap), id,
+        })),
     }
 }
 

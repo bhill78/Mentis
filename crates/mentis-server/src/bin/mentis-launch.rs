@@ -987,6 +987,8 @@ fn front_args(
 ) -> Vec<String> {
     let mut args: Vec<String> = [
         brain,
+        "--workspace",
+        &remembered.workspace,
         "--host",
         host,
         "--port",
@@ -2431,7 +2433,7 @@ mod tests {
         );
         assert_eq!(
             front_args("b", "h", 8871, "http://127.0.0.1:18871", &remembered).join(" "),
-            "b --host h --port 8871 --upstream http://127.0.0.1:18871 --dist dist \
+            "b --workspace ws --host h --port 8871 --upstream http://127.0.0.1:18871 --dist dist \
              --route-table table --mars mars stdio"
         );
         assert_eq!(relay_url("0.0.0.0", 8871), "http://127.0.0.1:8871/private/mars");

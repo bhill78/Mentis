@@ -115,6 +115,7 @@ async fn grouped_list_and_inspection_keep_the_python_fallback() {
     let running = front::start_with(
         Config {
             brain: root.clone(),
+            workspace: root.clone(),
             host: "127.0.0.1".into(),
             port: 0,
             upstream: address,

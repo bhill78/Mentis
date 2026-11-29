@@ -89,6 +89,11 @@ const ACTS_OF_EXECUTION: &str = concat!(
     act_cols!(),
     " FROM operational WHERE execution = ?1 ORDER BY seq"
 );
+const ACTS_OF_KIND: &str = concat!(
+    "SELECT ",
+    act_cols!(),
+    " FROM operational WHERE act = ?1 ORDER BY seq"
+);
 const ENTRY_BY_ID: &str =
     "SELECT id, family, def_name, body, attributed_to, written_by FROM entry WHERE id = ?1";
 const LINKS_TO: &str =
@@ -107,13 +112,14 @@ const ANY_DRAWS_ON: &str =
     "SELECT 1 FROM entry WHERE def_name = 'draws-on' AND link_relation = 'draws-on' LIMIT 1";
 
 /// Every statement this module runs itself (the presented-version reads are `mentis-rules`').
-pub const STATEMENTS: [&str; 10] = [
+pub const STATEMENTS: [&str; 11] = [
     LINKS_FROM,
     KNOWING,
     ACT_BY_ID,
     ACTS_CAUSED_BY,
     ACTS_ON_TURN,
     ACTS_OF_EXECUTION,
+    ACTS_OF_KIND,
     ENTRY_BY_ID,
     LINKS_TO,
     RELATION_VERSION,
@@ -180,6 +186,7 @@ pub(crate) struct Act {
     pub(crate) conversation: Option<String>,
     pub(crate) turn: Option<String>,
     pub(crate) execution: Option<String>,
+    pub(crate) runtime: Option<String>,
     pub(crate) caused_by: Option<String>,
     pub(crate) because: Option<String>,
     /// `at`, as stored (a real; an integer read as one).
@@ -252,10 +259,21 @@ enum Possession {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct ManagedHeld {
+    pub(crate) digest: String,
+    pub(crate) size: Py,
+    pub(crate) media_type: Py,
+    pub(crate) source: Py,
+    pub(crate) door: Py,
+    pub(crate) bytes: Vec<u8>,
+}
+
+#[derive(Clone, Debug)]
 struct HeldBody {
     digest: String,
     size: Py,
     payload_type: Py,
+    source: Py,
     name: Py,
     door: Py,
     bulk: bool,
@@ -309,11 +327,11 @@ impl ReadScope for InTxn<'_, '_> {
 
 /// How a Turn now reads, as far as reach asks.
 #[derive(Clone, Debug)]
-struct Now {
-    body: Py,
-    deleted: bool,
+pub(crate) struct Now {
+    pub(crate) body: Py,
+    pub(crate) deleted: bool,
     /// `Some(edited_by)` when there is more than one version.
-    edited_by: Option<Option<String>>,
+    pub(crate) edited_by: Option<Option<String>>,
 }
 
 /// The record, read through the transaction, each question asked once per job.
@@ -376,6 +394,43 @@ impl<'t, 's> Rec<'t, 's> {
         Ok(self.presented(id)?.map(|n| n.body))
     }
 
+    /// `flow_text(versions.presented(...).body.parts)`, with a missing or deleted entry absent.
+    /// Inline references contribute their displayed characters exactly as Python's editor text.
+    pub(crate) fn presented_flow_text(&mut self, id: &str) -> R<Option<String>> {
+        let Some(now) = self.presented(id)? else {
+            return Ok(None);
+        };
+        if now.deleted {
+            return Ok(None);
+        }
+        let parts = match &now.body {
+            Py::Dict(_) => match now.body.get("parts") {
+                None | Some(Py::None) => return Ok(Some(String::new())),
+                Some(Py::List(parts)) => parts,
+                Some(_) => return fwd("presented Turn parts that aren't a list"),
+            },
+            _ => return fwd("a presented Turn body that isn't an object"),
+        };
+        let mut text = String::new();
+        for part in parts {
+            let Some(kind) = part.get("type").and_then(Py::as_str) else {
+                continue;
+            };
+            if matches!(
+                kind,
+                "text" | "topic" | "turn" | "conversation" | "acquired" | "object"
+            ) && let Some(value) = part.get("text")
+            {
+                match value {
+                    Py::Str(value) => text.push_str(value),
+                    Py::None => {}
+                    _ => return fwd("a presented Turn part whose text isn't text"),
+                }
+            }
+        }
+        Ok(Some(text))
+    }
+
     fn acts_by(&mut self, sql: &'static str, key: &str) -> R<Vec<Act>> {
         let mut out = Vec::new();
         let mut odd = false;
@@ -395,6 +450,7 @@ impl<'t, 's> Rec<'t, 's> {
                 conversation: text_col(row, 4)?,
                 turn: text_col(row, 5)?,
                 execution: text_col(row, 6)?,
+                runtime: text_col(row, 7)?,
                 caused_by: text_col(row, 9)?,
                 because: text_col(row, 8)?,
                 at: match row.value(2)? {
@@ -448,6 +504,11 @@ impl<'t, 's> Rec<'t, 's> {
 
     pub(crate) fn of_execution(&mut self, execution: &str) -> R<Vec<Act>> {
         self.acts_by(ACTS_OF_EXECUTION, execution)
+    }
+
+    /// Every act of one kind, in record order (`idx_operational_act`).
+    pub(crate) fn of_kind(&mut self, act: &str) -> R<Vec<Act>> {
+        self.acts_by(ACTS_OF_KIND, act)
     }
 
     /// `corpus.read([id])[0]`.
@@ -535,7 +596,7 @@ impl<'t, 's> Rec<'t, 's> {
     }
 
     /// `versions.presented(corpus, read([id])[0])`, as far as reach reads it.
-    fn presented(&mut self, id: &str) -> R<Option<Now>> {
+    pub(crate) fn presented(&mut self, id: &str) -> R<Option<Now>> {
         if let Some(got) = self.now.get(id) {
             return Ok(got.clone());
         }
@@ -624,6 +685,7 @@ impl<'t, 's> Rec<'t, 's> {
                         digest: digest.to_owned(),
                         size: get("size"),
                         payload_type: e.body.get("payload_type").cloned().unwrap_or(Py::None),
+                        source: e.body.get("source").cloned().unwrap_or(Py::None),
                         name: get("claimed_name"),
                         door: get("door"),
                         bulk,
@@ -639,6 +701,41 @@ impl<'t, 's> Rec<'t, 's> {
         }
         self.held.insert(r.to_owned(), got.clone());
         Ok(got)
+    }
+
+    /// The managed-send boundary's exact attachment/reference check. Merely naming a held
+    /// admission is insufficient: the bytes must still exist and hash to the frozen digest.
+    pub(crate) fn held_exact(&mut self, r: &str, expected: Option<&str>) -> R<bool> {
+        let Possession::Held(body) = self.held(r)? else {
+            return Ok(false);
+        };
+        if expected.is_some_and(|digest| digest != body.digest) {
+            return Ok(false);
+        }
+        Ok(std::fs::read(self.blob_path(&body.digest))
+            .is_ok_and(|bytes| sha256_hex(&bytes) == body.digest))
+    }
+
+    /// A managed collection's immutable retained bytes and the admission metadata Python's
+    /// `collection._retained` verifies before it interprets the extraction envelope.
+    pub(crate) fn managed_held(&mut self, r: &str) -> R<Option<ManagedHeld>> {
+        let Possession::Held(body) = self.held(r)? else {
+            return Ok(None);
+        };
+        let Ok(bytes) = std::fs::read(self.blob_path(&body.digest)) else {
+            return Ok(None);
+        };
+        if sha256_hex(&bytes) != body.digest {
+            return Ok(None);
+        }
+        Ok(Some(ManagedHeld {
+            digest: body.digest,
+            size: body.size,
+            media_type: body.payload_type,
+            source: body.source,
+            door: body.door,
+            bytes,
+        }))
     }
 
     /// Whether this admission is a Bulk Source acquisition, which forwards wherever it is asked.
@@ -1265,7 +1362,7 @@ fn drawn_on_by_governed(rec: &mut Rec<'_, '_>, delivered: &[String]) -> R<Vec<Py
     Ok(out)
 }
 
-fn restriction_of(rec: &mut Rec<'_, '_>, exp: Option<&str>) -> R<Option<String>> {
+pub(crate) fn restriction_of(rec: &mut Rec<'_, '_>, exp: Option<&str>) -> R<Option<String>> {
     let mut seen: HashSet<String> = HashSet::new();
     let mut cur = rec.expectation(exp)?;
     while let Some(c) = cur {
@@ -1341,7 +1438,7 @@ fn producer(made: &Act, full: bool) -> Py {
 }
 
 /// `in_conversation(corpus, cv, conversation, ref, reader=reader)`.
-fn in_conversation(
+pub(crate) fn in_conversation(
     rec: &mut Rec<'_, '_>,
     conversation: Option<&str>,
     r: &str,

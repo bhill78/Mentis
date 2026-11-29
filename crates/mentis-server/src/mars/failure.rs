@@ -1,0 +1,186 @@
+//! Durable evidence for a dispatch that failed before an execution existed.
+
+use mentis_record::pyjson::{self, Py};
+use mentis_record::write::{ActRecord, Appended, WriteError, Writer};
+use mentis_record::{Flow, Param};
+
+pub struct BeforeStartFailure {
+    pub writer: Writer,
+    pub request: String,
+    pub record: ActRecord,
+}
+
+#[derive(Clone, Debug)]
+pub struct FailureIdentity {
+    pub id: String,
+    pub at: f64,
+    pub participant: String,
+    pub conversation: String,
+    pub turn: String,
+    pub request: String,
+}
+
+pub fn record(
+    identity: FailureIdentity,
+    stage: impl Into<String>,
+    error: impl Into<String>,
+    requested: Py,
+    withdrawal: Option<String>,
+    traceback: impl Into<String>,
+) -> Result<ActRecord, String> {
+    let stage = stage.into();
+    let error = error.into();
+    let traceback = traceback.into();
+    for (name, value) in [
+        ("failure id", identity.id.as_str()),
+        ("participant", identity.participant.as_str()),
+        ("Conversation", identity.conversation.as_str()),
+        ("Turn", identity.turn.as_str()),
+        ("request", identity.request.as_str()),
+        ("stage", stage.as_str()),
+        ("error", error.as_str()),
+    ] {
+        if value.is_empty() {
+            return Err(format!("a before-start failure needs its {name}"));
+        }
+    }
+    if !identity.at.is_finite() {
+        return Err("a before-start failure needs a finite clock".into());
+    }
+    if !matches!(requested, Py::Dict(_)) {
+        return Err("a before-start failure's requested constraints must be an object".into());
+    }
+    if withdrawal.as_deref().is_some_and(str::is_empty) {
+        return Err("a before-start failure withdrawal must be absent or named".into());
+    }
+    let mut detail = pyjson::dict([
+        ("stage", Py::str(stage)),
+        ("before_execution_started", Py::Bool(true)),
+        ("requested", requested),
+        (
+            "traceback",
+            Py::str(
+                traceback
+                    .chars()
+                    .rev()
+                    .take(600)
+                    .collect::<String>()
+                    .chars()
+                    .rev()
+                    .collect::<String>(),
+            ),
+        ),
+    ]);
+    if let Some(withdrawal) = withdrawal {
+        detail.set("withdrawal", Py::str(withdrawal));
+    }
+    Ok(ActRecord {
+        id: identity.id,
+        at: identity.at,
+        actor: identity.participant,
+        act: "delivery-failed".into(),
+        conversation: Some(identity.conversation),
+        turn: Some(identity.turn),
+        because: Some(error),
+        caused_by: Some(identity.request),
+        detail: Some(detail),
+        ..ActRecord::default()
+    })
+}
+
+impl BeforeStartFailure {
+    pub fn new(writer: Writer, request: impl Into<String>, record: ActRecord) -> Self {
+        Self {
+            writer,
+            request: request.into(),
+            record,
+        }
+    }
+
+    pub fn commit(self) -> Result<Appended, String> {
+        if self.request.is_empty() || self.record.caused_by.as_deref() != Some(&self.request) {
+            return Err("a before-start failure must name its request".into());
+        }
+        let request = self.request;
+        let record = self.record;
+        self.writer
+            .run(move |tx| {
+                let mut identity = None;
+                tx.query(
+                    "SELECT conversation, turn FROM operational WHERE id = ?1 AND act = 'expectation-recorded' LIMIT 1",
+                    &[Param::Text(&request)],
+                    &mut |row| {
+                        identity = Some((
+                            row.value(0)?.text().map(str::to_owned),
+                            row.value(1)?.text().map(str::to_owned),
+                        ));
+                        Ok(Flow::Stop)
+                    },
+                )?;
+                let Some((conversation, turn)) = identity else {
+                    return Err(refused("the before-start failure's request does not exist"));
+                };
+                validate(&record, conversation.as_deref(), turn.as_deref())?;
+                if exists(tx, &record.id)? {
+                    return Err(refused("the before-start failure id is not fresh"));
+                }
+                tx.append_act(&record)
+            })
+            .map_err(|error| format!("before-start failure was not committed: {error}"))
+    }
+}
+
+fn validate(
+    record: &ActRecord,
+    conversation: Option<&str>,
+    turn: Option<&str>,
+) -> Result<(), WriteError> {
+    let detail = match record.detail.as_ref() {
+        Some(Py::Dict(fields)) => fields,
+        _ => return Err(refused("before-start failure detail must be an object")),
+    };
+    let get = |name: &str| {
+        detail
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value)
+    };
+    if record.id.is_empty()
+        || !record.at.is_finite()
+        || record.actor.is_empty()
+        || record.act != "delivery-failed"
+        || record.conversation.as_deref() != conversation
+        || record.turn.as_deref() != turn
+        || record.execution.is_some()
+        || record.runtime.is_some()
+        || record.because.as_deref().is_none_or(str::is_empty)
+        || get("stage").and_then(Py::as_str).is_none_or(str::is_empty)
+        || get("before_execution_started") != Some(&Py::Bool(true))
+        || !get("requested").is_some_and(Py::is_dict)
+        || !matches!(get("traceback"), Some(Py::Str(_)))
+    {
+        return Err(refused(
+            "before-start failure does not exactly name its request, stage and evidence",
+        ));
+    }
+    Ok(())
+}
+
+fn exists(tx: &mut mentis_record::write::Txn<'_>, id: &str) -> Result<bool, WriteError> {
+    let mut found = false;
+    tx.query(
+        "SELECT 1 FROM entry WHERE id = ?1 UNION ALL SELECT 1 FROM operational WHERE id = ?1 LIMIT 1",
+        &[Param::Text(id)],
+        &mut |_| {
+            found = true;
+            Ok(Flow::Stop)
+        },
+    )?;
+    Ok(found)
+}
+
+fn refused(detail: impl Into<String>) -> WriteError {
+    WriteError::Refused {
+        detail: detail.into(),
+    }
+}

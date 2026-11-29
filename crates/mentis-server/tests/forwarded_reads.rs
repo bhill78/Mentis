@@ -147,6 +147,7 @@ async fn front(name: &str, upstream: SocketAddr, routes: Option<&str>) -> Socket
     });
     let config = Config {
         brain: scratch.clone(),
+        workspace: scratch.clone(),
         host: "127.0.0.1".into(),
         port: 0,
         upstream,

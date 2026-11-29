@@ -6,6 +6,7 @@ mod support;
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
+use std::thread;
 use std::time::Duration;
 
 use mentis_record::pyjson::Py;
@@ -110,6 +111,33 @@ fn a_job_is_one_transaction_and_an_error_rolls_all_of_it_back() {
         })
         .unwrap();
     assert_eq!(seen, 1);
+    drop(writer);
+    task.join();
+}
+
+#[test]
+fn committed_jobs_wake_record_waiters_and_rollbacks_do_not() {
+    let root = new_brain("writer-commit-wake");
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let position = writer.commit_position();
+    let waiting = writer.clone();
+    let woke =
+        thread::spawn(move || waiting.wait_for_commit_after(position, Duration::from_secs(5)));
+    writer.append_act(act("opr-00000000000d", "probe")).unwrap();
+    assert!(woke.join().unwrap().is_some());
+
+    let position = writer.commit_position();
+    assert!(
+        writer
+            .run(|_| Err::<(), _>(WriteError::Refused {
+                detail: "no".into()
+            }))
+            .is_err()
+    );
+    assert_eq!(
+        writer.wait_for_commit_after(position, Duration::from_millis(50)),
+        None
+    );
     drop(writer);
     task.join();
 }

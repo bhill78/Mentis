@@ -90,6 +90,7 @@ async fn up(name: &str, mars: Vec<String>) -> Up {
     let dir = scratch(name);
     let config = Config {
         brain: dir.clone(),
+        workspace: dir.clone(),
         host: "127.0.0.1".into(),
         port: 0,
         upstream: "127.0.0.1:9".parse().unwrap(),
@@ -209,7 +210,7 @@ fn dispatch_text(run: &str, instance: &str) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_front_holds_what_mars_reports_of_an_open_run_and_lets_it_go_with_its_client() {
+async fn retired_live_notifications_are_ignored_while_relay_sessions_remain_owned() {
     let front = up("holds", fake_mars()).await;
     let runs = front.mars().runs().clone();
     let empty = runs.hash();
@@ -239,28 +240,17 @@ async fn the_front_holds_what_mars_reports_of_an_open_run_and_lets_it_go_with_it
         .until(|m| m.get("method") == Some(&json!("session/update")))
         .await;
     assert_eq!(update["params"]["sessionId"], json!(session));
-    eventually("the update is held", || {
-        runs.observed()
-            .1
-            .get("opr-1")
-            .is_some_and(|row| row.activity.as_deref() == Some("Writing"))
-    })
-    .await;
-    let (active, observed) = runs.observed();
-    let row = observed.get("opr-1").unwrap();
-    assert!(row.running, "MARS has the session open");
-    assert!(row.last_event.text().contains("the agent is writing"));
-    assert_eq!(active.len(), 1);
-    assert_ne!(runs.hash(), empty, "the pulse's live half moved");
+    eventually("the relay session is held", || runs.running() == ["inst-1"]).await;
+    assert_eq!(
+        runs.observed().1.0.len(),
+        0,
+        "the retired notification did not synthesize a dispatch"
+    );
     assert_eq!(runs.running(), ["inst-1"]);
 
     // The client goes with its run open: the front cancels the session, and what it said goes.
     drop(client);
     eventually("the session is let go", || runs.running().is_empty()).await;
-    eventually("the dispatcher's word goes with it", || {
-        runs.observed().1.0.is_empty()
-    })
-    .await;
     assert_eq!(runs.hash(), empty);
 
     // Another client is served by the same MARS: nothing was restarted.
@@ -268,7 +258,10 @@ async fn the_front_holds_what_mars_reports_of_an_open_run_and_lets_it_go_with_it
     let init = again
         .ask(7, "initialize", json!({"protocolVersion": 1}))
         .await;
-    assert!(init.get("result").is_some(), "the cached initialize is answered: {init}");
+    assert!(
+        init.get("result").is_some(),
+        "the cached initialize is answered: {init}"
+    );
     assert_eq!(front.mars().starts(), 1);
 }
 
@@ -280,10 +273,6 @@ async fn a_permission_goes_to_the_client_that_holds_the_session_and_its_answer_b
     client
         .ask(1, "initialize", json!({"protocolVersion": 1}))
         .await;
-    client
-        .send(json!({"jsonrpc": "2.0", "method": "_mentis/live",
-                     "params": {"text": dispatch_text("opr-2", "inst-2")}}))
-        .await;
     let opened = client
         .ask(
             2,
@@ -294,9 +283,11 @@ async fn a_permission_goes_to_the_client_that_holds_the_session_and_its_answer_b
         .await;
     let session = opened["result"]["sessionId"].as_str().unwrap().to_owned();
     client
-        .send(json!({"jsonrpc": "2.0", "id": 3, "method": "session/prompt",
+        .send(
+            json!({"jsonrpc": "2.0", "id": 3, "method": "session/prompt",
                      "params": {"sessionId": session,
-                                "prompt": [{"type": "text", "text": "permission"}]}}))
+                                "prompt": [{"type": "text", "text": "permission"}]}}),
+        )
         .await;
     let asked = client
         .until(|m| m.get("method") == Some(&json!("session/request_permission")))
@@ -317,19 +308,9 @@ async fn a_permission_goes_to_the_client_that_holds_the_session_and_its_answer_b
         said["params"]["update"]["content"]["text"],
         "permission:selected:no"
     );
-    let ended = client
-        .until(|m| m.get("id") == Some(&json!(3)))
-        .await;
+    let ended = client.until(|m| m.get("id") == Some(&json!(3))).await;
     assert_eq!(ended["result"]["stopReason"], "end_turn");
-    let (_, observed) = runs.observed();
-    assert!(
-        observed
-            .get("opr-2")
-            .unwrap()
-            .last_event
-            .text()
-            .contains("the agent is writing")
-    );
+    assert_eq!(runs.running(), ["inst-2"]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -343,7 +324,11 @@ async fn the_relay_is_only_for_this_machine_s_holder_of_the_secret() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_mars_that_cannot_start_refuses_the_relay_in_words() {
-    let front = up("cannot", vec!["/no/such/mars-binary".into(), "stdio".into()]).await;
+    let front = up(
+        "cannot",
+        vec!["/no/such/mars-binary".into(), "stdio".into()],
+    )
+    .await;
     let mut stream = TcpStream::connect(front.address).await.unwrap();
     let head = format!(
         "POST /private/mars HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Mentis-Boot-Secret: {SECRET}\r\n\
@@ -372,7 +357,11 @@ async fn mars_exiting_ends_every_relay_and_the_next_connection_starts_it_once_mo
     assert!(client.next().await.is_none(), "the relay ends with MARS");
     assert_eq!(front.mars().starts(), 1);
     let _again = Client::open(front.address).await;
-    assert_eq!(front.mars().starts(), 2, "one start for the new connection, none before it");
+    assert_eq!(
+        front.mars().starts(),
+        2,
+        "one start for the new connection, none before it"
+    );
 }
 
 /// Python's own `MarsExecution`, through the relay and as it ran MARS itself before M1: the same
@@ -460,6 +449,7 @@ impl Killable {
             let running = runtime.block_on(async {
                 let config = Config {
                     brain: dir.clone(),
+                    workspace: dir.clone(),
                     host: "127.0.0.1".into(),
                     port,
                     upstream: "127.0.0.1:9".parse().unwrap(),
