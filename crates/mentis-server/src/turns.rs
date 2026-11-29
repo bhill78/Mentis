@@ -31,7 +31,7 @@ use crate::artifacts::{
 use crate::leases::{Answer, Forward, plain_refusal, structured};
 
 /// The ops this module answers.
-pub const MOVED: [&str; 16] = [
+pub const MOVED: [&str; 17] = [
     "record_discovered_work",
     "respond",
     "request_decision",
@@ -46,6 +46,7 @@ pub const MOVED: [&str; 16] = [
     "propose_suitability",
     "propose_material",
     "request_adoption",
+    "propose_revision",
     "open_conversation",
     "open_topic",
 ];
@@ -87,7 +88,8 @@ pub fn family(op: &str) -> Option<&'static str> {
         | "withdraw_challenge"
         | "propose_suitability"
         | "propose_material"
-        | "request_adoption" => Some("ladder_writes"),
+        | "request_adoption"
+        | "propose_revision" => Some("ladder_writes"),
         "open_conversation" | "open_topic" => Some("conversation_writes"),
         "record_request" => Some("record_request"),
         "take_up" => Some("take_up"),
@@ -1197,6 +1199,7 @@ fn run(rec: &mut Rec<'_, '_>, op: &str, grant: &Grant, args: &Py, world: &mut Wo
         }
         "propose_material" => crate::ladder_writes::propose_material(rec, grant, args, world),
         "request_adoption" => crate::ladder_writes::request_adoption(rec, grant, args, world),
+        "propose_revision" => crate::ladder_writes::request_adoption(rec, grant, args, world),
         "open_conversation" => open_conversation(rec, grant, args, world),
         "open_topic" => open_topic(rec, grant, args, world),
         _ => fwd("not a Turn op this answers"),

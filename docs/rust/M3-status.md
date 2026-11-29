@@ -202,8 +202,17 @@ adoptable Kinds. Non-adoptable material returns Python's explicit `request: null
 adoptable material records the owner request atomically with the evidence. The ordinary
 `request_adoption(entry=...)` path is native too, for worker and hand-started-session grants, with
 its reason note, proposal link, owner-addressed Turn, decision expectation and act in one keyed
-transaction. Revision bodies and explicit/inferred replacement proposals still forward before
-writing. The session fallback Conversation is found through FTS5 and exact standing validation.
+transaction. An explicit `replaces` set is native: references are held, deduplicated, confined to a
+dispatched run's delivered material, linked as inert supersession proposals and carried unchanged in
+the owner request. This deliberately fixes the Python `propose_material` alias dropping that admitted
+argument. Inferred replacement proposals still forward before writing. The session fallback
+Conversation is found through FTS5 and exact standing validation.
+
+Common text-bodied revisions are native through both `request_adoption(of=..., body=...)` and its
+`propose_revision` compatibility alias. A dispatched run is confined to a predecessor it was
+delivered; the candidate, its derived-from ground and material act, inert supersession proposal,
+owner request and decision ask commit under one key. Richer bodies and `supports_with` revision
+evidence still forward before writing.
 
 **`challenge`, common form built** behind the same `MENTIS_RUST_WRITES=ladder_writes` family:
 worker and session grants may challenge one held target with a nonblank reason and plain held
@@ -233,6 +242,22 @@ and establish Conversations, join their opener, and create Topics in the permitt
 keyed transactions. Organising authority and session Topic placement are read at the writer's
 current record position; request fields never confer either. Parity and both tenfold guards are in
 `tests/turns.rs`; see `M5-conversation-writes.md`.
+
+**Turn secondary fields, built:** `/api/turns?ids=&fields=` now answers the requested subset of
+`addressees`, `expectations` and `returned_with` through the same constant-statement batched read as
+the Conversation secondary window. Any pending Turn forwards the request whole so Python preserves
+its per-id exception rows. The byte oracle covers selection, order, deduplication and refusals; a
+tenfold guard proves unrelated history does not affect output or cost.
+
+**Conversation origin, built:** `/api/conversations/<id>/origin` resolves deep-dive lineage in
+Rust through the same anchor/version/deletion reading as Turn anchor parts. It reads only the one
+`opened-from` link, anchor, anchored Turn and parent Conversation; an ordinary Conversation answers
+`origin: null`. The Python/Rust fixture covers both and a parent with tenfold unrelated history.
+
+**Conversation instructions, built:** `/api/conversations/<id>/instructions` serves the exact
+`instructions` piece of the legacy full form from active Conversation placements and current Kind
+declarations. It includes any Kind that declares `knowing: how` (including Persona behaviour), not
+only material named `conversation-instruction`; its bounded read never folds Turn history.
 
 **`record_request`, built** behind `MENTIS_RUST_WRITES=record_request` (`session_work.rs`), session
 only: the Turn in the named Conversation (`_named_conversation`), its lines (note, authorization
@@ -397,3 +422,10 @@ not in what a resend gets (`opkeys.writing` records the answer before either, as
 short of met (completion's
 `continuation`/`reconcile` and `knowledge.considered`), and the learning hook's evaluations and
 `dispatches` (M4).
+
+**M5 Conversation live-work pieces:** the legacy full form's `origin`, `instructions`, and
+`linked` fields now have independent Rust reads, so clients pay only for the piece asked. `linked`
+uses set-based reads for up to 64 current memberships and forwards whole for richer Turn shapes;
+its exact Python parity, unrelated-history guard, route oracle and door-wide EXPLAIN coverage live
+in `conversation_window.rs`, `object_reads.rs`, and `door_query_plans.rs`. `awaiting`, `failures`,
+and `owed` remain to move.

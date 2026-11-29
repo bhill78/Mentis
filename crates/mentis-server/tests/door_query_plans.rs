@@ -326,6 +326,60 @@ fn secondary_on(reader: &dyn RecordReader, window: &Window, conversation: &str) 
     }
 }
 
+/// M5's dedicated instructions piece: active placements and current Kind declarations only.
+fn instructions_on(reader: &dyn RecordReader, conversation: &str) {
+    use mentis_ops::ReadOp;
+    use mentis_ops::conversation_live::ConversationInstructions;
+    let mut scope = reader.read_scope(ReadClass::Foreground).unwrap();
+    let before = scope.statements();
+    let got = ConversationInstructions
+        .read(
+            scope.as_mut(),
+            &mentis_ops::ReadRequest {
+                args: conversation.to_owned(),
+                cursor: None,
+                limit: None,
+                deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            },
+        )
+        .unwrap();
+    let statements = scope.statements() - before;
+    println!(
+        "instructions on {conversation}: {statements} statements, {} bytes",
+        got.rows[0].0.dumps().len()
+    );
+}
+
+/// M5's linked-Turn piece: current memberships, homes and Turn rendering only.
+fn linked_on(reader: &dyn RecordReader, conversation: &str) {
+    use mentis_ops::ReadOp;
+    use mentis_ops::conversation_live::{ConversationLinked, ConversationLinkedArgs};
+    let mut scope = reader.read_scope(ReadClass::Foreground).unwrap();
+    let before = scope.statements();
+    let got = ConversationLinked { window: None }.read(
+        scope.as_mut(),
+        &mentis_ops::ReadRequest {
+            args: ConversationLinkedArgs {
+                conversation: conversation.to_owned(),
+                overlay: mentis_ops::overlay::Overlay::default(),
+            },
+            cursor: None,
+            limit: None,
+            deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        },
+    );
+    let statements = scope.statements() - before;
+    match got {
+        Ok(read) => println!(
+            "linked on {conversation}: {statements} statements, {} bytes",
+            read.rows[0].0.dumps().len()
+        ),
+        Err(error) => {
+            println!("linked on {conversation}: forwarded ({error}), {statements} statements")
+        }
+    }
+}
+
 fn scans_chained(line: &str) -> bool {
     let Some(rest) = line.strip_prefix("SCAN ") else {
         return false;
@@ -432,6 +486,24 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     let largest = largest_conversation(&root);
     window_on(&reader, &root, &largest);
     secondary_on(&reader, &window, &largest);
+    let placed = pick(
+        "SELECT l.link_to FROM entry l JOIN entry c ON c.id=l.link_to \
+         WHERE l.link_relation='scoped-to' AND c.family='entry' \
+           AND c.def_name='conversation' AND c.link_relation IS NULL \
+           AND NOT EXISTS (SELECT 1 FROM entry s WHERE s.link_to=l.id \
+                           AND s.link_relation='supersedes') \
+         ORDER BY l.seq DESC LIMIT 1",
+    );
+    instructions_on(&reader, if placed.is_empty() { &largest } else { &placed });
+    let linked = pick(
+        "SELECT l.link_to FROM entry l JOIN entry c ON c.id=l.link_to \
+         WHERE l.link_relation='linked-into' AND c.family='entry' \
+           AND c.def_name='conversation' AND c.link_relation IS NULL \
+           AND NOT EXISTS (SELECT 1 FROM entry s WHERE s.link_to=l.id \
+                           AND s.link_relation='supersedes') \
+         ORDER BY l.seq DESC LIMIT 1",
+    );
+    linked_on(&reader, if linked.is_empty() { &largest } else { &linked });
 
     let mut statements = BTreeMap::<String, u32>::new();
     for file in std::fs::read_dir(&trace).unwrap() {

@@ -89,6 +89,14 @@ def conversation(name, older):
     c = cv.open_conversation(name, about="window test")
     for p in (owner, nadia, vera):
         cv.join(p, c)
+    linked_home = cv.open_conversation("Linked home")
+    cv.join(nadia, linked_home)
+    linked_turn = cv.say(linked_home, nadia, text("a Turn in another Conversation"))
+    cv.link_into(linked_turn, c, by=owner)
+    cv.instruct_conversation(c, "Keep the read bounded.", about="performance",
+                             attributed_to=owner)
+    cv.place(w["personas"]["Designer"], c, by=owner,
+             because="design work here uses the Designer behaviour")
     for i in range(older):
         cv.say(c, owner if i % 3 else nadia, text(f"older {i}"))
     return c
@@ -111,6 +119,9 @@ def newest(c, extra=0):
     """The same content, newest in every Conversation; `extra` more folded roots among the newest."""
     topic = cv.open_topic(c, "Plans", attributed_to=owner)
     r1 = cv.say(c, owner, text("root one"), addressed_to=[nadia])
+    cv.say(c, owner, text("awaiting Vera"), addressed_to=[vera])
+    failed = cv.say(c, owner, text("could not reach Nadia"), addressed_to=[nadia])
+    cv.observe(failed, "delivery-failed", detail=f"{nadia}: no runtime")
     a = cv.say(c, nadia, text("reply to one"), replies_to=r1)
     b = cv.say(c, vera, text("reply to the reply"), replies_to=a)
     deep = cv.say(c, owner, text("deeper"), replies_to=b)
@@ -123,6 +134,8 @@ def newest(c, extra=0):
                                         "expected_excerpt": "before"}, by=owner)["anchor"]
     versions.edit(cv, edited, by=owner, text="after the edit")
     whole = anchors.create_anchor(cv, {"version": r1, "type": "version"}, by=nadia)["anchor"]
+    child = anchors.deep_dive(cv, whole, {"why": "inspect the anchored turn"}, by=owner)[
+        "conversation"]
     cv.say(c, nadia, [{"type": "text", "text": "on this version"},
                       {"type": "anchor", "ref": whole}], replies_to=r1)
     cv.say(c, vera, [{"type": "anchor", "ref": ranged}, {"type": "text", "text": "this word"}],
@@ -179,7 +192,7 @@ def newest(c, extra=0):
                 cv.say(c, nadia, text(f"agent follow-up {i}.{j}"), written_by="exe-fold")
         cv.say(c, owner if i % 2 else vera, text(f"newest root {i}"))
     return {"big": big, "deep": deep, "held": held, "edited": edited, "gone": gone,
-            "r1": r1, "mechanics": m, "topic": topic, "chained": f}
+            "r1": r1, "mechanics": m, "topic": topic, "chained": f, "child": child}
 
 
 def light(cid, since):
@@ -226,7 +239,11 @@ b_ids = newest(b)
 c = conversation("Window", H)
 c_ids = newest(c, EXTRA)
 out = {"a": a, "b": b, "c": c, "extra": EXTRA, "ids": {a: a_ids, b: b_ids, c: c_ids}, "views": {}, "roots": {}, "under": {},
-       "fields": {}, "batch": {}, "topic": {}}
+       "fields": {}, "batch": {}, "topic": {}, "instructions": {}, "linked": {},
+       "awaiting": {}, "failures": {},
+       "origin": {a: anchors.origin(cv, a),
+                  a_ids["child"]: anchors.origin(cv, a_ids["child"]),
+                  b_ids["child"]: anchors.origin(cv, b_ids["child"])}}
 for cid, since in ((a, 0), (b, 10 * H), (c, H)):
     views, roots, under = light(cid, since)
     out["views"].update(views)
@@ -235,6 +252,11 @@ for cid, since in ((a, 0), (b, 10 * H), (c, H)):
     out["fields"][cid] = _routes(st, f"/api/conversations/{cid}",
                                  {"fields": ["name,about,participants,topics"]}, {}, "GET")
     full = _routes(st, f"/api/conversations/{cid}", {"batch": [str(N)]}, {}, "GET")
+    out["instructions"][cid] = full["instructions"]
+    out["linked"][cid] = {"conversation": cid, "linked": full["linked"],
+                           "linked_total": full["linked_total"]}
+    out["awaiting"][cid] = {"conversation": cid, "awaiting": full["awaiting"]}
+    out["failures"][cid] = {"conversation": cid, "failures": full["failures"]}
     out["batch"][cid] = {k: full["batch"][k] for k in ("first", "last", "older", "units_total")}
     out["batch"][cid]["turns_total"] = full["turns_total"]
     topic = out["ids"][cid]["topic"]
