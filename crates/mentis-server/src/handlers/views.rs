@@ -1,6 +1,7 @@
 //! R4.2's owner-side durable views.
 
 use mentis_ops::conversation_secondary::{self, ConversationSecondary, ConversationSecondaryArgs};
+use mentis_ops::conversation_secondary::{TurnFields, TurnFieldsArgs};
 use mentis_ops::conversation_window::{self, ConversationWindow, ConversationWindowArgs, Mode};
 use mentis_ops::pyjson::{Py, dict};
 use mentis_ops::views::{
@@ -152,15 +153,50 @@ fn turns(context: &Context, ask: &Ask) -> Reply {
     let Some(query) = Query::parse(&ask.query) else {
         return Reply::NotOwned;
     };
-    // `?fields=` (M5) is its own form of this read, and Python's.
-    if !query.all("fields").is_empty() {
-        return Reply::NotOwned;
-    }
     let ids = match turn_ids(&query) {
         Ok(v) => v,
         Err(r) => return r,
     };
     let live = context.snapshots.for_read();
+    if query.first("fields").is_some() || Query::sent_blank(&ask.query, "fields") {
+        let raw = query.all("fields").join(",");
+        let mut fields = Vec::new();
+        for field in raw.split(',').map(python::strip).filter(|field| !field.is_empty()) {
+            if !fields.iter().any(|seen| seen == field) {
+                fields.push(field.to_owned());
+            }
+        }
+        if fields.is_empty() {
+            return refused("name the fields: ?fields=addressees,expectations,returned_with");
+        }
+        if let Some(unknown) = fields.iter().find(|field| {
+            !matches!(field.as_str(), "addressees" | "expectations" | "returned_with")
+        }) {
+            let Some(shown) = python::repr(unknown) else {
+                return Reply::NotOwned;
+            };
+            return refused(&format!(
+                "no such field: {shown}; ask for any of addressees, expectations, returned_with"
+            ));
+        }
+        let asked = TurnFieldsArgs {
+            ids,
+            fields,
+            overlay: live.overlay.clone(),
+        };
+        return match read(
+            context,
+            &TurnFields {
+                window: Some(&*context.window),
+            },
+            &asked,
+            None,
+        ) {
+            Ok(mut read) => answer(read.rows.pop().unwrap().0),
+            Err(OpError::NotOwned { .. }) => Reply::NotOwned,
+            Err(error) => failed(error),
+        };
+    }
     let asked = TurnsViewArgs {
         turns: ids,
         overlay: live.overlay.clone(),

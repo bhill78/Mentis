@@ -243,6 +243,12 @@ keyed transactions. Organising authority and session Topic placement are read at
 current record position; request fields never confer either. Parity and both tenfold guards are in
 `tests/turns.rs`; see `M5-conversation-writes.md`.
 
+**Turn secondary fields, built:** `/api/turns?ids=&fields=` now answers the requested subset of
+`addressees`, `expectations` and `returned_with` through the same constant-statement batched read as
+the Conversation secondary window. Any pending Turn forwards the request whole so Python preserves
+its per-id exception rows. The byte oracle covers selection, order, deduplication and refusals; a
+tenfold guard proves unrelated history does not affect output or cost.
+
 **`record_request`, built** behind `MENTIS_RUST_WRITES=record_request` (`session_work.rs`), session
 only: the Turn in the named Conversation (`_named_conversation`), its lines (note, authorization
 with the session's alias, repository, branch), the expectation of the session (`manual_session`,

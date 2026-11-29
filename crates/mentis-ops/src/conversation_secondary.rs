@@ -73,6 +73,13 @@ pub struct ConversationSecondaryArgs {
     pub overlay: Overlay,
 }
 
+#[derive(Clone, Debug)]
+pub struct TurnFieldsArgs {
+    pub ids: Vec<String>,
+    pub fields: Vec<String>,
+    pub overlay: Overlay,
+}
+
 /// The read. `window` is where a returned artifact's bytes are looked for; without one, a Turn a run
 /// returned something with is pending.
 #[derive(Clone, Copy, Default)]
@@ -148,13 +155,41 @@ impl ConversationSecondary<'_> {
         }
         let mut pending = Pending::default();
         let shown = self.shown_here(scope, &args.conversation, &asked)?;
-        let mut turns = read_turns(scope, &shown, &mut pending)?;
+        let (answered, mut why) = self.values(scope, &shown, &args.overlay, &mut pending)?;
+
+        // Pending in the order asked.
+        let order: HashMap<&str, usize> = asked
+            .iter()
+            .enumerate()
+            .map(|(n, id)| (id.as_str(), n))
+            .collect();
+        why.sort_by_key(|(id, _)| order.get(id.as_str()).copied().unwrap_or(usize::MAX));
+        let out = dict([
+            ("id", Py::str(&args.conversation)),
+            ("secondary", Py::List(answered)),
+            (
+                "pending",
+                Py::List(why.iter().map(|(id, _)| Py::str(id)).collect()),
+            ),
+        ]);
+        Ok((out, why))
+    }
+
+    /// The three exact `_turn_view` field values for `shown`, with anything not exact in `pending`.
+    fn values(
+        &self,
+        scope: &mut dyn ReadScope,
+        shown: &[String],
+        overlay: &Overlay,
+        pending: &mut Pending,
+    ) -> Result<(Vec<Py>, Why), OpError> {
+        let mut turns = read_turns(scope, shown, pending)?;
         let live: Vec<String> = shown
             .iter()
             .filter(|id| turns.contains_key(*id))
             .cloned()
             .collect();
-        edited_lines(scope, &live, &mut pending)?;
+        edited_lines(scope, &live, pending)?;
         turns.retain(|id, _| !pending.has(id));
         let ids: Vec<String> = shown
             .iter()
@@ -164,9 +199,9 @@ impl ConversationSecondary<'_> {
 
         let acts = turn_acts(scope, &ids)?;
 
-        let returned = self.returned(scope, &ids, &mut pending)?;
-        let addressees = addressees(scope, &ids, &turns, &acts, &mut pending)?;
-        let expectations = expectations(scope, &ids, &turns, &acts, &args.overlay, &mut pending)?;
+        let returned = self.returned(scope, &ids, pending)?;
+        let addressees = addressees(scope, &ids, &turns, &acts, pending)?;
+        let expectations = expectations(scope, &ids, &turns, &acts, overlay, pending)?;
 
         let mut answered = Vec::with_capacity(ids.len());
         for id in &ids {
@@ -189,23 +224,7 @@ impl ConversationSecondary<'_> {
                 ),
             ]));
         }
-        // Pending in the order asked.
-        let order: HashMap<&str, usize> = asked
-            .iter()
-            .enumerate()
-            .map(|(n, id)| (id.as_str(), n))
-            .collect();
-        let mut why = pending.0;
-        why.sort_by_key(|(id, _)| order.get(id.as_str()).copied().unwrap_or(usize::MAX));
-        let out = dict([
-            ("id", Py::str(&args.conversation)),
-            ("secondary", Py::List(answered)),
-            (
-                "pending",
-                Py::List(why.iter().map(|(id, _)| Py::str(id)).collect()),
-            ),
-        ]);
-        Ok((out, why))
+        Ok((answered, std::mem::take(&mut pending.0)))
     }
 
     /// The asked ids filed in this Conversation (home or linked into it), in the order asked. Any
@@ -294,6 +313,63 @@ impl ConversationSecondary<'_> {
             }
         }
         Ok(out)
+    }
+}
+
+/// Python's `/api/turns?ids=&fields=` form. Unlike Conversation secondary, every id is asked; if
+/// even one value is pending the route forwards whole so Python can preserve its per-id exception.
+#[derive(Clone, Copy, Default)]
+pub struct TurnFields<'w> {
+    pub window: Option<&'w Window>,
+}
+
+impl ReadOp for TurnFields<'_> {
+    type Args = TurnFieldsArgs;
+    type Row = ViewRow;
+    const NAME: &'static str = "turn-fields";
+    const BUDGET: Budget = Budget { statements: 80 };
+
+    fn read(
+        &self,
+        scope: &mut dyn ReadScope,
+        request: &ReadRequest<Self::Args>,
+    ) -> Result<ReadAnswer<ViewRow>, OpError> {
+        let asked = once(request.args.ids.iter().cloned());
+        if asked.len() > MOST {
+            return Err(python_says("more Turns than one fields read answers"));
+        }
+        let secondary = ConversationSecondary { window: self.window };
+        let mut pending = Pending::default();
+        let (rows, why) = secondary.values(scope, &asked, &request.args.overlay, &mut pending)?;
+        if !why.is_empty() {
+            return Err(python_says("a Turn fields value this can't read exactly"));
+        }
+        let turns = rows
+            .into_iter()
+            .map(|row| {
+                let id = row.get("id").cloned().unwrap_or(Py::None);
+                let mut turn = dict([("id", id.clone())]);
+                for field in &request.args.fields {
+                    if let Some(value) = row.get(field).cloned() {
+                        turn.set(field, value);
+                    }
+                }
+                dict([("id", id), ("turn", turn)])
+            })
+            .collect();
+        Ok(ReadAnswer {
+            rows: vec![ViewRow(dict([
+                ("turns", Py::List(turns)),
+                ("limit", Py::int(MOST as i64)),
+                (
+                    "fields",
+                    Py::List(request.args.fields.iter().map(Py::str).collect()),
+                ),
+            ]))],
+            as_of: scope.position(),
+            more: None,
+            not_searched: Vec::new(),
+        })
     }
 }
 
