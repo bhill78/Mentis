@@ -1113,6 +1113,53 @@ fn suitability_evidence_cost_is_independent_of_tenfold_unrelated_history() {
 }
 
 #[test]
+fn review_reconciliation_cost_is_independent_of_tenfold_unrelated_history() {
+    let (base, ids) = seeded("review-tenfold");
+    let s = |key: &str| ids[key].as_str().unwrap().to_owned();
+    let probe = json!({
+        "grant": grant(&s("reviewer"), "E-review", Some(&s("review_request")), &s("c1")),
+        "op": "record_verdict",
+        "args": {"verdict": "pass", "summary": "independent checks pass"},
+        "at": T0,
+        "ids": (0..12).map(|n| format!("review-cost-{n}")).collect::<Vec<_>>()
+    });
+    let small_root = base.with_file_name("review-small");
+    let large_root = base.with_file_name("review-large");
+    copy(&base, &small_root);
+    copy(&base, &large_root);
+    let run = |root: &Path| {
+        let w = window(root);
+        let (writer, task) = Writer::open(root, WriterConfig::default()).unwrap();
+        let started = Instant::now();
+        let answer = rust_answer(&writer, &w, &probe);
+        let elapsed = started.elapsed();
+        drop(writer);
+        task.join();
+        (answer, elapsed)
+    };
+    let (before, small) = run(&small_root);
+    assert_eq!(before["status"], 200, "{before}");
+    assert!(
+        rows(&small_root)["operational"].iter().any(|row| {
+            row.contains("\"expectation-met\"") && row.contains(&s("reviewed_claim"))
+        }),
+        "the pending claim was reconciled"
+    );
+    let grown = grow_unrelated(&large_root, 2_000);
+    assert_eq!(grown["turns"], 2_000);
+    let (after, large) = run(&large_root);
+    assert_eq!(after, before, "unrelated history cannot change review completion");
+    eprintln!(
+        "review reconciliation over +{} unrelated Turns: {:?} -> {:?}",
+        grown["turns"], small, large
+    );
+    assert!(
+        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+        "tenfold unrelated-history guard: {small:?} -> {large:?}"
+    );
+}
+
+#[test]
 fn adoption_lookup_cost_is_independent_of_tenfold_unrelated_history() {
     let (base, ids) = seeded("adoption-tenfold");
     let grant = session_grant(&ids, "S-adoption-cost", None);
