@@ -8,10 +8,11 @@ use std::path::Path;
 
 use mentis_record::pyjson::{self, Py};
 use mentis_record::write::{Txn, WriteError, Writer};
+use mentis_record::{Flow, Param};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::artifacts::{Act, Rec, Stop};
+use crate::artifacts::{Act, Rec, Stop, standings};
 use crate::session_work::{assigned_carrier, governed_named};
 use crate::turns::{authority_for_start, owner};
 
@@ -39,6 +40,7 @@ pub struct Authored {
     pub effort: Option<String>,
     pub requires: Vec<String>,
     pub governed: Vec<String>,
+    pub governing: Vec<Governed>,
     pub routing: Option<Py>,
     pub constraints: Option<Py>,
     pub repository: Option<Py>,
@@ -50,6 +52,15 @@ pub struct Authored {
     pub authority: Py,
     /// Exact non-secret record projection installed on the proposed start and re-read at send 1.
     pub projection: Py,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Governed {
+    pub id: String,
+    pub kind: String,
+    pub body: Py,
+    pub governs: bool,
+    pub persona: bool,
 }
 
 pub fn read(
@@ -158,6 +169,7 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
     let authority = authority_for_start(&mut rec, expectation).map_err(policy_read)?;
     let managed = managed_context(&mut rec, &turn)?;
     let execution_mode = execution_mode(&mut rec, expectation, owner.as_deref())?;
+    let governing = governing_components(&mut rec, &conversation, persona.as_deref(), &governed)?;
     let standing = model::standing(rec.tx)?;
     let projection = projection(
         expectation,
@@ -173,6 +185,7 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         effort.as_deref(),
         &unique,
         &governed,
+        &governing,
         routing.as_ref(),
         constraints.as_ref(),
         repository.as_ref(),
@@ -195,6 +208,7 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         effort,
         requires: unique,
         governed,
+        governing,
         routing,
         constraints,
         repository,
@@ -286,6 +300,94 @@ fn runtime_binding(
     Ok((None, Some("auto".into()), None))
 }
 
+fn governing_components(
+    rec: &mut Rec<'_, '_>,
+    conversation: &str,
+    persona: Option<&str>,
+    named: &[String],
+) -> Result<Vec<Governed>, WriteError> {
+    let mut candidates: Vec<(String, bool, bool)> = Vec::new();
+    let mut push = |id: String, named: bool, persona: bool| {
+        if let Some(held) = candidates.iter_mut().find(|(held, _, _)| held == &id) {
+            held.1 |= named;
+            held.2 |= persona;
+        } else {
+            candidates.push((id, named, persona));
+        }
+    };
+    if let Some(persona) = persona {
+        push(persona.to_owned(), true, true);
+        for id in placed_at(rec, persona)? {
+            push(id, true, false);
+        }
+    }
+    for id in named {
+        push(id.clone(), true, false);
+    }
+    for id in placed_at(rec, conversation)? {
+        push(id, false, false);
+    }
+    for brain in entries_of_kind(rec, "whole-brain")? {
+        for id in placed_at(rec, &brain)? {
+            push(id, false, false);
+        }
+    }
+    let ids: Vec<String> = candidates.iter().map(|(id, _, _)| id.clone()).collect();
+    let standing = standings(rec, &ids).map_err(policy_read)?;
+    let mut out = Vec::new();
+    for (id, named, persona) in candidates {
+        if !standing.get(&id).is_some_and(|state| state.0) {
+            continue;
+        }
+        let Some(entry) = rec.entry(&id).map_err(policy_read)? else {
+            continue;
+        };
+        let kind = entry.def_name.clone().unwrap_or_else(|| "material".into());
+        let definition = crate::turns::definition(rec, &kind).map_err(policy_read)?;
+        let governs = definition
+            .as_ref()
+            .and_then(|(_, body)| body.get("knowing"))
+            .and_then(Py::as_str)
+            == Some("how");
+        if !named && !governs {
+            continue;
+        }
+        out.push(Governed {
+            id,
+            kind,
+            body: entry.body,
+            governs,
+            persona,
+        });
+    }
+    Ok(out)
+}
+
+fn placed_at(rec: &mut Rec<'_, '_>, destination: &str) -> Result<Vec<String>, WriteError> {
+    let links = rec
+        .links_to(destination, "scoped-to")
+        .map_err(policy_read)?;
+    let link_ids: Vec<String> = links.iter().map(|(id, _)| id.clone()).collect();
+    let state = standings(rec, &link_ids).map_err(policy_read)?;
+    Ok(links
+        .into_iter()
+        .filter(|(link, _)| !state.get(link).is_some_and(|held| held.1))
+        .filter_map(|(_, from)| from)
+        .collect())
+}
+
+fn entries_of_kind(rec: &mut Rec<'_, '_>, kind: &str) -> Result<Vec<String>, WriteError> {
+    const IDS: &str = "SELECT id FROM entry WHERE family = 'entry' AND def_name = ?1 ORDER BY seq";
+    let mut ids = Vec::new();
+    rec.tx.query(IDS, &[Param::Text(kind)], &mut |row| {
+        if let Some(id) = row.value(0)?.text() {
+            ids.push(id.to_owned());
+        }
+        Ok(Flow::Continue)
+    })?;
+    Ok(ids)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn projection(
     expectation: &str,
@@ -301,6 +403,7 @@ fn projection(
     effort: Option<&str>,
     requires: &[String],
     governed: &[String],
+    governing: &[Governed],
     routing: Option<&Py>,
     constraints: Option<&Py>,
     repository: Option<&Py>,
@@ -325,6 +428,28 @@ fn projection(
         ("effort", Py::opt_str(effort)),
         ("requires", Py::List(requires.iter().map(Py::str).collect())),
         ("governed", Py::List(governed.iter().map(Py::str).collect())),
+        (
+            "governing_components",
+            Py::List(
+                governing
+                    .iter()
+                    .map(|component| {
+                        pyjson::dict([
+                            ("id", Py::str(&component.id)),
+                            ("kind", Py::str(&component.kind)),
+                            ("governs", Py::Bool(component.governs)),
+                            ("persona", Py::Bool(component.persona)),
+                            (
+                                "body_sha256",
+                                Py::str(hex(
+                                    Sha256::digest(component.body.dumps().as_bytes()).as_slice()
+                                )),
+                            ),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
         ("routing", routing.cloned().unwrap_or(Py::None)),
         ("constraints", constraints.cloned().unwrap_or(Py::None)),
         ("repository", repository.cloned().unwrap_or(Py::None)),

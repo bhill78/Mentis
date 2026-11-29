@@ -26,14 +26,21 @@ def seed(root: str) -> None:
     parts = [text(words)]
     turn = cv.say(conversation, owner, parts, addressed_to=[agent], written_by=owner)
     governed = None
-    if mode == "governed":
+    if mode in {"governed", "placed"}:
         governed = corpus.create_and_establish(
             kind="rule",
             body={"text": "Name the exact evidence before claiming completion."},
             attributed_to=owner,
         )
+        if mode == "placed":
+            cv.place(
+                governed,
+                conversation,
+                by=owner,
+                because="applies to this managed conversation",
+            )
     request_detail = {}
-    if governed:
+    if governed and mode == "governed":
         request_detail["governed"] = [governed]
     if mode == "execution-mode":
         request_detail["execution_mode"] = {

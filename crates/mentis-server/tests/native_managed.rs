@@ -328,7 +328,7 @@ fn native_prompt_delivers_named_standing_governance_and_fences_its_reference() {
     let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
     let authored = admission::read(&writer, &root, text(&seeded, "request")).unwrap();
     assert_eq!(authored.governed, vec![text(&seeded, "governed")]);
-    let prompt = mentis_server::mars::prompt::compose(&writer, &root, &authored).unwrap();
+    let prompt = mentis_server::mars::prompt::compose(&authored).unwrap();
     assert_eq!(prompt.delivered, vec![text(&seeded, "governed")]);
     assert!(
         prompt
@@ -336,6 +336,66 @@ fn native_prompt_delivers_named_standing_governance_and_fences_its_reference() {
             .contains("Name the exact evidence before claiming completion.")
     );
     assert!(prompt.full.contains(&text(&seeded, "governed")));
+    drop(writer);
+    task.join();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn native_prompt_delivers_standing_governance_placed_at_the_conversation() {
+    let (root, seeded) = seed_brain(Some("placed"));
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let authored = admission::read(&writer, &root, text(&seeded, "request")).unwrap();
+    assert!(authored.governed.is_empty());
+    let prompt = mentis_server::mars::prompt::compose(&authored).unwrap();
+    assert_eq!(prompt.delivered, vec![text(&seeded, "governed")]);
+    assert!(
+        prompt
+            .full
+            .contains("Name the exact evidence before claiming completion.")
+    );
+    drop(writer);
+    task.join();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn changed_governance_is_refused_by_the_start_transaction() {
+    let (root, seeded) = seed_brain(Some("governed"));
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let authored = admission::read(&writer, &root, text(&seeded, "request")).unwrap();
+    let mut proposed = start(
+        &writer,
+        &root,
+        &seeded,
+        "opr-native-governance-fence",
+        "exe-native-governance-fence",
+    );
+    proposed
+        .detail
+        .as_mut()
+        .unwrap()
+        .set("dispatch_admission", authored.projection);
+    let policy = NativeStartPolicy::from_start(&root, &proposed).unwrap();
+    writer
+        .append_act(ActRecord {
+            id: "opr-native-governance-restated".into(),
+            at: 1_796_300_188.0,
+            actor: text(&seeded, "owner"),
+            act: "expectation-assigned".into(),
+            conversation: Some(text(&seeded, "conversation")),
+            turn: Some(text(&seeded, "turn")),
+            caused_by: Some(text(&seeded, "request")),
+            about: Some(Py::List(vec![Py::str(text(&seeded, "agent"))])),
+            detail: Some(pyjson::dict([("governed", Py::List(Vec::new()))])),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    let error = writer
+        .run(move |tx| policy.admit(tx))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("authored dispatch facts changed"), "{error}");
     drop(writer);
     task.join();
     std::fs::remove_dir_all(root).unwrap();

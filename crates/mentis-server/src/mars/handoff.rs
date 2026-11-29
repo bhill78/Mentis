@@ -47,7 +47,7 @@ pub fn compose(
     environment: Environment<'_>,
 ) -> Result<Prepared, String> {
     let authored = admission::read(writer, environment.root, expectation)?;
-    let prompt = prompt::compose(writer, environment.root, &authored)?;
+    let prompt = prompt::compose(&authored)?;
     let run = fresh_id("opr")?;
     let execution = crate::session_grant::uuid4()
         .map_err(|error| format!("a native execution id could not be made: {error}"))?;
