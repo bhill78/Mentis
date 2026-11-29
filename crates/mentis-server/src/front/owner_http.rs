@@ -28,6 +28,7 @@ const MFA_BEGIN: &str = "/api/owner/mfa/begin";
 const MFA_CONFIRM: &str = "/api/owner/mfa/confirm";
 const MFA_DISABLE: &str = "/api/owner/mfa/disable";
 const MFA_RECOVERY: &str = "/api/owner/mfa/recovery";
+const NODE_PAIR: &str = "/api/owner/nodes/pair";
 const BODY_MOST: u64 = 64 * 1024;
 
 pub enum Ended {
@@ -53,6 +54,7 @@ pub fn owns(method: &str, path: &str) -> bool {
                 | MFA_CONFIRM
                 | MFA_DISABLE
                 | MFA_RECOVERY
+                | NODE_PAIR
         )
     )
 }
@@ -134,6 +136,25 @@ fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |value| value.as_secs())
+}
+
+fn iso(at: u64) -> String {
+    let (days, rest) = (at / 86_400, at % 86_400);
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let doe = z % 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + u64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}+00:00",
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60
+    )
 }
 
 fn page(title: &str, form: &str, script: &str, client_closes: bool) -> Written {
@@ -351,6 +372,17 @@ pub async fn answer(
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         presented(head, &credential).0.map(str::to_owned)
     };
+    let owner_origin = shared.owner_public_origin.clone().unwrap_or_else(|| {
+        format!(
+            "{}://{}",
+            if shared.owner_cookie_secure {
+                "https"
+            } else {
+                "http"
+            },
+            head.get("Host").unwrap_or("127.0.0.1")
+        )
+    });
     let credential = shared.owner_auth.clone();
     let path = path.to_owned();
     let exposed = shared.owner.is_some();
@@ -682,6 +714,36 @@ pub async fn answer(
             ),
             Err(error) => refused(error.0, "OwnerAuthFailed", 401, client_closes),
         },
+        NODE_PAIR => {
+            let Some(links) = mars.node_links() else {
+                return refused(
+                    "node links are off on this server (start it with MENTIS_NODE_LINKS=1)",
+                    "NodeLinksOff",
+                    409,
+                    client_closes,
+                );
+            };
+            match links.pair(field("label")) {
+                Ok((node, secret)) => {
+                    let code = crate::mars::links::join_code(&owner_origin, &secret);
+                    let commands = [
+                        format!(
+                            "mentis-server node join {code} --token-file ~/.mentis/node.token"
+                        ),
+                        format!(
+                            "mentis-server node --server {owner_origin} --token-file ~/.mentis/node.token"
+                        ),
+                    ];
+                    json_answer(
+                        200,
+                        json!({"ok": true, "node": node, "code": code, "commands": commands,
+                               "expires": iso(now() + crate::mars::links::PAIRING_TTL_S as u64)}),
+                        client_closes,
+                    )
+                }
+                Err(error) => refused(error, "NodePairingFailed", 500, client_closes),
+            }
+        }
         _ => unreachable!(),
     }
     })

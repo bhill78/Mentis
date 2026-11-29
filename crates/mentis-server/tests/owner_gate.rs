@@ -477,6 +477,15 @@ async fn device_settings_and_passphrase_change_are_rust_owned() {
     let picture = json_body(&security);
     assert_eq!(picture["devices"].as_array().unwrap().len(), 2, "{picture}");
     assert_eq!(picture["providers"], serde_json::json!([]));
+    let pairing_off = post(
+        front,
+        "/api/owner/nodes/pair",
+        r#"{"label":"devbox"}"#,
+        &format!("Cookie: {first}\r\n"),
+    )
+    .await;
+    assert!(status(&pairing_off).contains("409"), "{pairing_off}");
+    assert!(pairing_off.contains("NodeLinksOff"), "{pairing_off}");
     let tool = picture["devices"]
         .as_array()
         .unwrap()

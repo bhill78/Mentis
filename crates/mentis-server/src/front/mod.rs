@@ -201,6 +201,7 @@ pub struct Shared {
     /// The same credential's Rust writer, serialized for login, setup, and session changes.
     owner_auth: Arc<std::sync::Mutex<mentis_install::owner_auth::Credential>>,
     owner_cookie_secure: bool,
+    owner_public_origin: Option<String>,
     /// Pending MFA enrollment secrets, held for ten minutes and never written before confirmation.
     owner_mfa: Arc<std::sync::Mutex<std::collections::HashMap<String, (String, u64)>>>,
     /// Python's `brain_key`, fixed for this open Brain. An error means a bound write must be
@@ -388,6 +389,7 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         .map_err(|why| Refused(why.to_string()))?;
     // A FRONT REACHED OVER A NETWORK NEVER TRUSTS ITS "LOCAL" OWNER, and gates every API read.
     let exposure = owner::exposure(&config.host, config.public_origin.as_deref());
+    let owner_public_origin = config.public_origin.clone();
     let owner_cookie_secure = config
         .public_origin
         .as_deref()
@@ -476,6 +478,7 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         owner_write,
         owner_auth,
         owner_cookie_secure,
+        owner_public_origin,
         owner_mfa: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         brain_key,
         latency: Latency::default(),
