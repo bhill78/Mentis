@@ -8,16 +8,20 @@ use std::path::Path;
 
 use mentis_record::pyjson::{self, Py};
 use mentis_record::write::{Txn, WriteError, Writer};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::artifacts::{Act, Rec, Stop};
 use crate::session_work::assigned_carrier;
-use crate::turns::authority_for_start;
+use crate::turns::{authority_for_start, owner};
+
+use super::model;
 
 const ASSIGNED: &str = "expectation-assigned";
 const REASSIGNED: &str = "work-reassigned";
 const RETRIED: &str = "work-retried";
 const RUNTIME_BOUND: &str = "runtime-bound";
+const ROUTED: &str = "agent-request-routed";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Authored {
@@ -25,6 +29,7 @@ pub struct Authored {
     pub conversation: String,
     pub turn: String,
     pub participant: String,
+    pub by_owner: bool,
     pub work: String,
     pub persona: Option<String>,
     pub runtime: Option<String>,
@@ -36,6 +41,10 @@ pub struct Authored {
     pub routing: Option<Py>,
     pub constraints: Option<Py>,
     pub repository: Option<Py>,
+    pub managed: Option<Py>,
+    pub need: model::Need,
+    pub exploratory: bool,
+    pub standing: Vec<Value>,
     pub authority: Py,
     /// Exact non-secret record projection installed on the proposed start and re-read at send 1.
     pub projection: Py,
@@ -81,6 +90,7 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
     let turn = required(exp.turn.clone(), "request Turn")?;
     let (participant, _) = assigned_carrier(&mut rec, &exp).map_err(policy_read)?;
     let participant = required(participant, "request's current carrier")?;
+    let by_owner = owner(&mut rec).map_err(policy_read)?.as_deref() == exp.actor.as_deref();
     let work = rec
         .presented_flow_text(&turn)
         .map_err(policy_read)?
@@ -107,6 +117,8 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
     });
     let model = optional_field(constraints.as_ref(), "model")?;
     let effort = optional_field(constraints.as_ref(), "effort")?;
+    let need = model_need(routing.as_ref())?;
+    let exploratory = exploratory(routing.as_ref(), &need);
     let mut requires = string_list(exp.detail_get("requires").map_err(policy_read)?, "requires")?;
     requires.extend(string_list(
         constraints.as_ref().and_then(|value| value.get("requires")),
@@ -130,6 +142,8 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
     let (runtime, runtime_source, runtime_binding) =
         runtime_binding(&children, constraints.as_ref(), expectation)?;
     let authority = authority_for_start(&mut rec, expectation).map_err(policy_read)?;
+    let managed = managed_context(&mut rec, &turn)?;
+    let standing = model::standing(rec.tx)?;
     let projection = projection(
         expectation,
         &conversation,
@@ -146,6 +160,7 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         routing.as_ref(),
         constraints.as_ref(),
         repository.as_ref(),
+        managed.as_ref(),
         &authority,
     );
     Ok(Authored {
@@ -153,6 +168,7 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         conversation,
         turn,
         participant,
+        by_owner,
         work,
         persona,
         runtime,
@@ -164,6 +180,10 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         routing,
         constraints,
         repository,
+        managed,
+        need,
+        exploratory,
+        standing,
         authority,
         projection,
     })
@@ -264,6 +284,7 @@ fn projection(
     routing: Option<&Py>,
     constraints: Option<&Py>,
     repository: Option<&Py>,
+    managed: Option<&Py>,
     authority: &Py,
 ) -> Py {
     pyjson::dict([
@@ -285,8 +306,211 @@ fn projection(
         ("routing", routing.cloned().unwrap_or(Py::None)),
         ("constraints", constraints.cloned().unwrap_or(Py::None)),
         ("repository", repository.cloned().unwrap_or(Py::None)),
+        ("managed_context", managed.cloned().unwrap_or(Py::None)),
         ("authority", authority.clone()),
     ])
+}
+
+fn managed_context(rec: &mut Rec<'_, '_>, turn: &str) -> Result<Option<Py>, WriteError> {
+    let routes: Vec<Act> = rec
+        .on_turn(turn)
+        .map_err(policy_read)?
+        .into_iter()
+        .filter(|act| act.is(ROUTED))
+        .collect();
+    match routes.as_slice() {
+        [] => Ok(None),
+        [route] => match route.detail_get("managed_context").map_err(policy_read)? {
+            Some(context @ Py::Dict(_)) => Ok(Some(context.clone())),
+            _ => Err(refused(
+                "the routed native request has no managed context snapshot",
+            )),
+        },
+        _ => Err(refused(
+            "the native request Turn has more than one routed managed snapshot",
+        )),
+    }
+}
+
+fn model_need(routing: Option<&Py>) -> Result<model::Need, WriteError> {
+    let routing = routing.filter(|value| matches!(value, Py::Dict(_)));
+    let forced: Vec<String> = ["review", "authority_sensitive"]
+        .into_iter()
+        .filter(|name| {
+            routing
+                .and_then(|value| value.get(name))
+                .is_some_and(Py::truthy)
+        })
+        .map(str::to_owned)
+        .collect();
+    if !forced.is_empty() {
+        return Ok(model::Need {
+            level: "deep".into(),
+            open: true,
+            soft: false,
+            sources: forced,
+        });
+    }
+    if let Some(requirements) = routing
+        .and_then(|value| value.get("requirements"))
+        .filter(|value| matches!(value, Py::Dict(_)))
+    {
+        return structured_need(routing, requirements);
+    }
+    let tier = routing
+        .and_then(|value| value.get("required_tier"))
+        .and_then(Py::as_str)
+        .unwrap_or("coding");
+    let (level, open) = tier_need(tier)
+        .ok_or_else(|| refused(format!("the request's required tier {tier:?} is not known")))?;
+    let mut sources = string_list(
+        routing.and_then(|value| value.get("tier_sources")),
+        "routing.tier_sources",
+    )?;
+    if sources.is_empty() {
+        sources.push("default".into());
+    }
+    Ok(model::Need {
+        level: level.into(),
+        open,
+        soft: sources.iter().any(|source| source == "default"),
+        sources,
+    })
+}
+
+fn structured_need(routing: Option<&Py>, requirements: &Py) -> Result<model::Need, WriteError> {
+    let reasoning = requirements
+        .get("reasoning")
+        .filter(|value| matches!(value, Py::Dict(_)));
+    let solution = requirements
+        .get("solution")
+        .filter(|value| matches!(value, Py::Dict(_)));
+    let stated = reasoning
+        .and_then(|value| value.get("value"))
+        .and_then(Py::as_str)
+        .filter(|level| ["light", "substantial", "deep"].contains(level));
+    let mut level = stated.unwrap_or("substantial").to_owned();
+    let mut open = solution
+        .and_then(|value| value.get("value"))
+        .and_then(Py::as_str)
+        == Some("open");
+    let reasoning_source = reasoning
+        .and_then(|value| value.get("source"))
+        .and_then(Py::as_str);
+    let solution_source = solution
+        .and_then(|value| value.get("source"))
+        .and_then(Py::as_str);
+    let mut sources = Vec::new();
+    if stated.is_some() {
+        sources.push(format!("reasoning:{}", reasoning_source.unwrap_or("none")));
+    }
+    if open {
+        sources.push(format!("solution:{}", solution_source.unwrap_or("none")));
+    }
+    let mut floors = Vec::new();
+    for (source, field) in [
+        ("workflow_default", "workflow_default_tier"),
+        ("advisory", "advisory_tier"),
+    ] {
+        if let Some(tier) = routing
+            .and_then(|value| value.get(field))
+            .and_then(Py::as_str)
+            && let Some((floor, floor_open)) = tier_need(tier)
+        {
+            floors.push((source, floor, floor_open));
+        }
+    }
+    let legacy_only = stated.is_some()
+        && reasoning_source == Some("compat")
+        && matches!(solution_source, None | Some("compat" | "default"));
+    let mut is_stated = stated.is_some();
+    if legacy_only && !floors.is_empty() {
+        is_stated = false;
+        open = false;
+        sources.clear();
+    }
+    if !is_stated && !floors.is_empty() {
+        let strongest = floors
+            .iter()
+            .map(|(_, floor, _)| level_rank(floor))
+            .max()
+            .unwrap_or(1);
+        level = level_name(strongest).into();
+        for (source, floor, floor_open) in floors {
+            if level_rank(floor) == strongest || (floor_open && !open) {
+                sources.push(source.into());
+            }
+            open |= floor_open;
+        }
+        sources.sort();
+        sources.dedup();
+        return Ok(model::Need {
+            level,
+            open,
+            soft: false,
+            sources,
+        });
+    }
+    for (source, floor, floor_open) in floors {
+        let raises_level = level_rank(floor) > level_rank(&level);
+        let raises_open = floor_open && !open;
+        if raises_level {
+            level = floor.into();
+        }
+        if raises_open {
+            open = true;
+        }
+        if raises_level || raises_open {
+            sources.push(source.into());
+        }
+    }
+    let soft = !is_stated && !open;
+    if soft {
+        sources = vec!["default".into()];
+    }
+    sources.dedup();
+    Ok(model::Need {
+        level,
+        open,
+        soft,
+        sources,
+    })
+}
+
+fn exploratory(routing: Option<&Py>, need: &model::Need) -> bool {
+    let requirements = routing.and_then(|value| value.get("requirements"));
+    let exploratory = requirements.and_then(|value| value.get("exploratory"));
+    exploratory
+        .and_then(|value| value.get("value"))
+        .is_some_and(Py::truthy)
+        && exploratory
+            .and_then(|value| value.get("done_when"))
+            .is_some_and(Py::truthy)
+        && !routing.is_some_and(|value| {
+            value.get("review").is_some_and(Py::truthy)
+                || value.get("authority_sensitive").is_some_and(Py::truthy)
+        })
+        && !(need.level == "deep" && need.open)
+}
+
+fn tier_need(tier: &str) -> Option<(&'static str, bool)> {
+    match tier {
+        "economy" => Some(("light", false)),
+        "coding" => Some(("substantial", false)),
+        "frontier" => Some(("deep", true)),
+        _ => None,
+    }
+}
+
+fn level_rank(level: &str) -> usize {
+    ["light", "substantial", "deep"]
+        .iter()
+        .position(|held| *held == level)
+        .unwrap_or(1)
+}
+
+fn level_name(rank: usize) -> &'static str {
+    ["light", "substantial", "deep"][rank.min(2)]
 }
 
 fn object(value: Option<&Py>, name: &str) -> Result<Option<Py>, WriteError> {

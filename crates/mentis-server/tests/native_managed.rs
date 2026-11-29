@@ -162,11 +162,17 @@ fn native_handoff_derives_authored_facts_and_rechecks_them_at_send_one() {
     let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
     let authored = admission::read(&writer, &root, text(&seeded, "request")).unwrap();
     assert_eq!(authored.participant, text(&seeded, "agent"));
+    assert!(authored.by_owner);
     assert_eq!(authored.conversation, text(&seeded, "conversation"));
     assert_eq!(authored.turn, text(&seeded, "turn"));
     assert_eq!(authored.work, "Use this exact managed request.");
     assert_eq!(authored.runtime, None);
     assert_eq!(authored.requires, Vec::<String>::new());
+    assert!(authored.managed.is_some());
+    assert_eq!(authored.need.level, "substantial");
+    assert!(authored.need.soft);
+    assert!(!authored.exploratory);
+    assert!(!authored.standing.is_empty());
     assert_eq!(
         authored.authority.get("scope").and_then(Py::as_str),
         Some("worker")
