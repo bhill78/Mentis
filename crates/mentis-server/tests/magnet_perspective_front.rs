@@ -356,6 +356,45 @@ async fn ordinary_continuation_preparation_freezes_declared_and_durable_history(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn ordinary_preparation_requalifies_and_freezes_a_prior_answer() {
+    let root = root().with_file_name(format!("perspective-prepare-prior-{}",
+        std::process::id()));
+    let fixture = seed_mode(&root, Some("started"));
+    let address = front(&root).await;
+    let mid = fixture["magnet"].as_str().unwrap();
+    let topic = fixture["ordinary"].as_str().unwrap();
+    let intent = fixture["bind_intent"].as_str().unwrap();
+    let execution = fixture["started"]["execution"].as_str().unwrap();
+    let base = format!("/fluid/api/magnets/{mid}/perspectives/{topic}");
+
+    let (status, qualified) = post(address, &format!("{base}/reconcile"),
+        &serde_json::json!({"brain": fixture["brain"], "op": "prior-qualify-1",
+            "intent": intent, "execution": execution, "purpose": "display",
+            "declared_context": [fixture["declared"]["ref"].clone()]})).await;
+    assert_eq!(status, 200, "{qualified}");
+    assert_eq!(qualified["status"], "qualified", "{qualified}");
+    let (status, frozen) = post(address, &format!("{base}/finalize"),
+        &serde_json::json!({"brain": fixture["brain"], "op": "prior-finalize-1",
+            "intent": intent, "execution": execution, "answer": fixture["reply"]})).await;
+    assert_eq!(status, 200, "{frozen}");
+
+    let (status, prepared) = post(address, &format!("{base}/prepare"),
+        &serde_json::json!({"brain": fixture["brain"], "op": "prepare-prior-native-1",
+            "question": fixture["question"], "batches": [fixture["batch"].clone()],
+            "selections": [], "priors": [frozen["answer"]["ref"].clone()]})).await;
+    assert_eq!(status, 200, "{prepared}");
+    let references = prepared["artifacts"].as_array().unwrap().iter()
+        .filter_map(|artifact| artifact["ref"].as_str()).collect::<Vec<_>>();
+    assert!(references.contains(&frozen["answer"]["ref"].as_str().unwrap()));
+    let python = intent_oracle(&root, mid, topic, prepared["intent"].as_str().unwrap());
+    assert_eq!(python["intent"]["prepared"], prepared);
+    let reuse = python["history"]["events"].as_array().unwrap().iter()
+        .find(|event| event["event"] == "reconciled" && event["data"]["purpose"] == "reuse")
+        .expect("reuse reconciliation");
+    assert!(references.contains(&reuse["snapshot"]["ref"].as_str().unwrap()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn started_perspective_reconciliation_uses_recorded_delivery_and_reuses_its_receipt() {
     let root = root().with_file_name(format!("perspective-reconcile-{}", std::process::id()));
     let fixture = seed_mode(&root, Some("started"));

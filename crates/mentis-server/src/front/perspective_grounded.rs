@@ -189,9 +189,9 @@ fn prepared_answer(row: &Json, brain: &str, mid: &str, topic: &str) -> Json {
     })
 }
 
-/// Prepare an ordinary Perspective, including explicitly declared inputs and durable continuation
-/// history. Prior-answer reuse and the standing summary carry additional reconciliation/context
-/// semantics and remain unclaimed until their native readers compose with this same closure.
+/// Prepare an ordinary Perspective, including re-qualified prior answers, explicitly declared
+/// inputs and durable continuation history. The standing summary carries additional context
+/// semantics and remains unclaimed until its native reader composes with this same closure.
 pub fn prepare(
     tx: &mut Txn<'_>, root: &Path, at: f64, actor: &str, conversation: &str,
     mid: &str, topic: &str, body: &Json,
@@ -233,8 +233,49 @@ pub fn prepare(
             && question.get("perspective").and_then(Json::as_str) == Some(topic)
     }).and_then(|question| question.get("text").cloned())
         .ok_or_else(|| refusal("wrong-question", "the question belongs to a different Perspective", Json::Null))?;
-    let originals = perspective_evidence::originals(&captured,
+    let mut originals = perspective_evidence::originals(&captured,
         body.get("selections").unwrap_or(&Json::Null))?;
+    let priors = match body.get("priors") {
+        Some(value) => perspective_evidence::references(Some(value), "priors")?,
+        None => Vec::new(),
+    };
+    let mut reuse_receipts = Vec::new();
+    for reference in &priors {
+        closure.add(tx, reference, None, None)?;
+        let prior = closure.object(reference).cloned().filter(|prior|
+            prior.get("kind").and_then(Json::as_str) == Some("answer"))
+            .ok_or_else(|| refusal("wrong-package",
+                "a prior interpretation is not an immutable Perspective answer", Json::Null))?;
+        let prior_topic = prior.get("perspective").and_then(Json::as_str).unwrap_or("");
+        let prior_intent = prior.get("intent").and_then(Json::as_str).unwrap_or("");
+        let prior_execution = prior.get("execution").and_then(Json::as_str).unwrap_or("");
+        if prior_topic.is_empty() || prior_intent.is_empty() || prior_execution.is_empty() {
+            return Err(refusal("wrong-package",
+                "a prior interpretation is not an immutable Perspective answer", Json::Null));
+        }
+        let check = reconcile(tx, root, at, actor, conversation, mid, prior_topic,
+            &serde_json::json!({"brain": brain, "intent": prior_intent,
+                "execution": prior_execution, "purpose": "reuse"}), None)?;
+        if check.get("status").and_then(Json::as_str) != Some("qualified") {
+            return Err(refusal("prior-unqualified",
+                "this earlier interpretation is not currently qualified for reuse",
+                serde_json::json!({"ref": reference, "reconciliation": check})));
+        }
+        for context in check.get("declared_context").and_then(Json::as_array)
+            .into_iter().flatten().filter_map(Json::as_str)
+        {
+            closure.add(tx, context, None, Some(reference))?;
+        }
+        let receipt = check.get("receipt").cloned().unwrap_or(Json::Null);
+        let receipt_ref = receipt.get("ref").and_then(Json::as_str).unwrap_or("");
+        closure.add(tx, receipt_ref, Some(&receipt), None)?;
+        reuse_receipts.push(serde_json::json!({"prior": reference, "receipt": receipt}));
+        if let Some(prior_originals) = prior.get("originals").and_then(Json::as_array) {
+            for original in prior_originals {
+                if !originals.iter().any(|held| held == original) { originals.push(original.clone()); }
+            }
+        }
+    }
     let declared = match body.get("declared_context") {
         Some(value) => perspective_evidence::references(Some(value), "declared_context")?,
         None => Vec::new(),
@@ -274,12 +315,15 @@ pub fn prepare(
     let direct = batches.iter().cloned().map(Json::String)
         .chain([Json::String(question_ref.into()), definition.get("ref").cloned().unwrap_or(Json::Null),
             records_desc.get("ref").cloned().unwrap_or(Json::Null)])
+        .chain(priors.iter().cloned().map(Json::String))
         .chain(declared.iter().cloned().map(Json::String)).collect::<Vec<_>>();
     let support = if originals.is_empty() { "unsupported" } else { "supported" };
     let manifest = package(brain, mid, "manifest", serde_json::json!({
         "perspective": topic, "question": question_expected, "definition": definition,
         "batches": batches.iter().filter_map(|reference| closure.descriptor(reference)).collect::<Vec<_>>(),
-        "records": records_desc, "priors": [], "reuse_receipts": [],
+        "records": records_desc,
+        "priors": priors.iter().filter_map(|reference| closure.descriptor(reference)).collect::<Vec<_>>(),
+        "reuse_receipts": reuse_receipts,
         "declared_context": declared.iter().filter_map(|reference| closure.descriptor(reference)).collect::<Vec<_>>(),
         "originals": originals, "support": support,
         "omissions": omissions, "edges": closure.edges(), "direct": direct,

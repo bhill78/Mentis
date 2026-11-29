@@ -586,10 +586,6 @@ pub async fn post(
         buffer.drain(..length); *still_unread = false;
         return response(422, serde_json::json!({"refused": true, "code": error.code, "error": error.error}), client_closes);
     }
-    if matches!(asked, Asked::Prepare) {
-        let native_slice = body.get("priors").and_then(Json::as_array).is_none_or(Vec::is_empty);
-        if !native_slice { return Ended::NotOwned; }
-    }
     let brain = body.get("brain").and_then(Json::as_str);
     if shared.brain_key.as_ref().ok().and_then(|value| value.as_deref()) != brain {
         buffer.drain(..length); *still_unread = false;
