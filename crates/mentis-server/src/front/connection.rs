@@ -500,7 +500,11 @@ async fn request(
     if let Decision::Rust { handler } = decision
         && matches!(
             handler,
-            "source-plan" | "source-sweep" | "source-run" | "source-run-cancel"
+            "source-plan"
+                | "source-sweep"
+                | "source-revise-sweep"
+                | "source-run"
+                | "source-run-cancel"
         )
         && let Some(route) = handlers::find(handler)
     {
@@ -516,7 +520,10 @@ async fn request(
         let ended = if method == "GET" && handler == "source-run" {
             source::get_run(shared, &path, client_closes)
         } else if method == "POST"
-            && matches!(handler, "source-plan" | "source-sweep" | "source-run-cancel")
+            && matches!(
+                handler,
+                "source-plan" | "source-sweep" | "source-revise-sweep" | "source-run-cancel"
+            )
         {
             if !shared.owner_write.admits_write(&head) {
                 if head.expects_continue() {

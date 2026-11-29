@@ -36,11 +36,14 @@ fn binding(brain: &Path, corpus: &str, collection: &str) -> Result<(String, Path
 fn scope_json(
     scope: &source_filesystem::Scope,
     effective: &source_records::EffectiveScope,
+    revising: bool,
 ) -> Json {
     serde_json::json!({
         "include": scope.include, "exclude": scope.exclude,
         "act": effective.act, "declaration": effective.declaration,
-        "revision": effective.revision, "options": effective.options
+        "revision": if revising { Json::String("proposed".into()) } else {
+            effective.revision.clone().map_or(Json::Null, Json::String)
+        }, "options": effective.options
     })
 }
 
@@ -54,6 +57,24 @@ pub fn plan_existing(
     sensitive: BTreeMap<String, String>,
     categories: BTreeMap<String, String>,
     progress: Option<&dyn source_filesystem::SurveyProgress>,
+) -> Result<Json, String> {
+    plan_existing_with_scope(
+        record, brain, plans, now, collection, sensitive, categories, progress, None,
+    )
+}
+
+/// Preview an existing filesystem collection, optionally under a proposed replacement scope.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_existing_with_scope(
+    record: &dyn RecordReader,
+    brain: &Path,
+    plans: &Mutex<Plans>,
+    now: f64,
+    collection: &str,
+    sensitive: BTreeMap<String, String>,
+    categories: BTreeMap<String, String>,
+    progress: Option<&dyn source_filesystem::SurveyProgress>,
+    proposed: Option<source_filesystem::Scope>,
 ) -> Result<Json, String> {
     let corpus = record.corpus_id();
     let mut read = record
@@ -74,13 +95,22 @@ pub fn plan_existing(
         source_sweep::last_binding(&mut *read, collection).map_err(|error| error.to_string())?;
     drop(read);
 
+    if proposed.as_ref().is_some_and(|scope| {
+        scope.include == effective.include && scope.exclude == effective.exclude
+    }) {
+        return Err("that is already this collection's scope".into());
+    }
+    let under = proposed
+        .clone()
+        .unwrap_or_else(|| source_filesystem::Scope {
+            include: effective.include.clone(),
+            exclude: effective.exclude.clone(),
+        });
+
     let (binding, root) = binding(brain, corpus, collection)?;
     let survey = source_filesystem::survey_with_progress(
         &root,
-        &source_filesystem::Scope {
-            include: effective.include.clone(),
-            exclude: effective.exclude.clone(),
-        },
+        &under,
         &prior,
         &sensitive,
         &categories,
@@ -92,8 +122,18 @@ pub fn plan_existing(
     )?;
     let final_scope = survey
         .scope()
+        .cloned()
         .ok_or_else(|| "the folder survey lost its scope".to_string())?;
-    let scope = scope_json(final_scope, &effective);
+    let revising =
+        final_scope.include != effective.include || final_scope.exclude != effective.exclude;
+    let scope = scope_json(&final_scope, &effective, revising);
+    let mut basis_scope = scope.clone();
+    if let Some(requested) = &proposed {
+        basis_scope["requested"] = serde_json::json!({
+            "include": requested.include, "exclude": requested.exclude
+        });
+    }
+    basis_scope["revising"] = Json::Bool(revising);
     let basis = Basis {
         corpus: corpus.into(),
         source,
@@ -101,7 +141,7 @@ pub fn plan_existing(
         declaration: effective.declaration.clone(),
         binding: binding.clone(),
         scope_act: effective.act.clone(),
-        scope: scope.clone(),
+        scope: basis_scope,
     };
     let consent = serde_json::json!({
         "sensitive_decisions": sensitive, "category_decisions": categories
@@ -130,14 +170,26 @@ pub fn plan_existing(
             .unwrap_or(Json::Null),
     );
     answer.insert("scope".into(), scope);
-    answer.insert(
-        "confirm".into(),
-        serde_json::json!({
-            "plan": plan.id, "acknowledge_binding_change": binding_changed,
-            "sensitive_decisions": plan.survey.sensitive_decisions,
-            "category_decisions": plan.survey.category_decisions
-        }),
-    );
+    let mut confirm = serde_json::json!({
+        "plan": plan.id, "acknowledge_binding_change": binding_changed,
+        "sensitive_decisions": plan.survey.sensitive_decisions,
+        "category_decisions": plan.survey.category_decisions
+    });
+    if let Some(requested) = proposed {
+        confirm["scope"] = serde_json::json!({
+            "include": requested.include, "exclude": requested.exclude
+        });
+    }
+    answer.insert("confirm".into(), confirm);
+    if revising {
+        answer.insert(
+            "revising".into(),
+            serde_json::json!({
+                "from": {"include": effective.include, "exclude": effective.exclude, "act": effective.act},
+                "to": {"include": final_scope.include, "exclude": final_scope.exclude}
+            }),
+        );
+    }
     if binding_changed {
         answer.insert(
             "binding_note".into(),
@@ -185,6 +237,49 @@ pub fn sweep_existing(
     acknowledge_binding_change: bool,
     progress: Option<&crate::source_runs::Progress>,
 ) -> Result<Json, String> {
+    sweep_existing_with_revision(
+        record,
+        writer,
+        brain,
+        plans,
+        now,
+        collection,
+        plan_id,
+        actor,
+        written_by,
+        sensitive,
+        categories,
+        acknowledge_binding_change,
+        progress,
+        None,
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Revision {
+    pub scope: source_filesystem::Scope,
+    pub because: Option<String>,
+}
+
+/// Confirm a preview and, when it changed the effective scope, append the revision in the same
+/// writer transaction as the sweep.
+#[allow(clippy::too_many_arguments)]
+pub fn sweep_existing_with_revision(
+    record: &dyn RecordReader,
+    writer: &Writer,
+    brain: &Path,
+    plans: &Mutex<Plans>,
+    now: f64,
+    collection: &str,
+    plan_id: &str,
+    actor: &str,
+    written_by: Option<&str>,
+    sensitive: BTreeMap<String, String>,
+    categories: BTreeMap<String, String>,
+    acknowledge_binding_change: bool,
+    progress: Option<&crate::source_runs::Progress>,
+    revision: Option<Revision>,
+) -> Result<Json, String> {
     let corpus = record.corpus_id();
     let mut read = record
         .read_scope(ReadClass::Connector)
@@ -192,6 +287,9 @@ pub fn sweep_existing(
     let effective = source_records::effective_scope(&mut *read, collection)
         .map_err(|error| error.to_string())?
         .ok_or_else(|| format!("{collection:?} has no effective scope"))?;
+    let declaration = source_records::declaration(&mut *read, collection)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("{collection:?} is not a declared collection"))?;
     let source = format!("filesystem:{collection}");
     let prior = source_sweep::latest(&mut *read, &source).map_err(|error| error.to_string())?;
     let (last_binding, swept) =
@@ -218,6 +316,32 @@ pub fn sweep_existing(
         }
         plans.checked(now, corpus, plan_id, &candidate.basis, &consent, &prior)?
     };
+    let requested = plan
+        .basis
+        .scope
+        .get("requested")
+        .and_then(Json::as_object)
+        .map(|scope| source_filesystem::Scope {
+            include: scope
+                .get("include")
+                .and_then(Json::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Json::as_str)
+                .map(str::to_owned)
+                .collect(),
+            exclude: scope
+                .get("exclude")
+                .and_then(Json::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Json::as_str)
+                .map(str::to_owned)
+                .collect(),
+        });
+    if requested.as_ref() != revision.as_ref().map(|value| &value.scope) {
+        return Err("scope does not match the previewed revision; preview again".into());
+    }
     if !plan.survey.can_confirm() {
         return Err("undecided sensitive files or evidence categories: give each an include/exclude decision in a new preview".into());
     }
@@ -340,6 +464,35 @@ pub fn sweep_existing(
     let actor = actor.to_owned();
     let written_by = written_by.map(str::to_owned);
     let plan_for_job = plan.clone();
+    let declaration_for_job = declaration.clone();
+    let effective_for_job = effective.clone();
+    let revising = plan
+        .basis
+        .scope
+        .get("revising")
+        .and_then(Json::as_bool)
+        .unwrap_or(false);
+    let final_include = plan
+        .basis
+        .scope
+        .get("include")
+        .and_then(Json::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Json::as_str)
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let final_exclude = plan
+        .basis
+        .scope
+        .get("exclude")
+        .and_then(Json::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Json::as_str)
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let because = revision.and_then(|value| value.because);
     let applied = writer
         .run(move |tx| {
             let current_binding = source_bindings::binding(&root, &corpus_owned, &collection_owned)
@@ -370,6 +523,22 @@ pub fn sweep_existing(
                     detail: "the Source record changed since the preview; Plan again.".into(),
                 });
             }
+            let revision = if revising {
+                Some(source_records::append_revision(
+                    tx,
+                    now,
+                    &declaration_for_job,
+                    &effective_for_job,
+                    &actor,
+                    written_by.as_deref(),
+                    &final_include,
+                    &final_exclude,
+                    &effective_for_job.options,
+                    because.as_deref(),
+                )?)
+            } else {
+                current_scope.and_then(|(_, revision)| revision)
+            };
             crate::source_acquisition::apply(
                 tx,
                 &root,
@@ -379,7 +548,7 @@ pub fn sweep_existing(
                 &plan_for_job.survey,
                 &serde_json::json!({
                     "declaration": plan_for_job.basis.declaration,
-                    "revision": current_scope.and_then(|(_, revision)| revision),
+                    "revision": revision,
                     "within": null
                 }),
                 detail,

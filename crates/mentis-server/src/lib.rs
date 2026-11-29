@@ -82,6 +82,7 @@ pub const HANDLERS: &[&str] = &[
     "activity",
     "source-plan",
     "source-sweep",
+    "source-revise-sweep",
     "source-run",
     "source-run-cancel",
 ];

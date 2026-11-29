@@ -31,6 +31,7 @@ enum Asked {
         collection: String,
         sensitive: BTreeMap<String, String>,
         categories: BTreeMap<String, String>,
+        proposed: Option<crate::source_filesystem::Scope>,
     },
     Sweep {
         collection: String,
@@ -39,6 +40,7 @@ enum Asked {
         sensitive: BTreeMap<String, String>,
         categories: BTreeMap<String, String>,
         acknowledge_binding_change: bool,
+        revision: Option<crate::source_service::Revision>,
     },
     Unsupported(Option<String>),
 }
@@ -65,6 +67,41 @@ fn only(fields: &Map<String, Json>, names: &[&str]) -> bool {
     fields.keys().all(|name| names.contains(name.as_str()))
 }
 
+fn patterns(value: Option<&Json>, defaults: &[&str]) -> Option<Vec<String>> {
+    let values = match value {
+        None | Some(Json::Null) => None,
+        Some(Json::Array(values)) => Some(
+            values
+                .iter()
+                .map(|value| value.as_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>()?,
+        ),
+        _ => return None,
+    };
+    crate::source_records::patterns(values.as_deref(), defaults).ok()
+}
+
+fn scope(value: Option<&Json>) -> Option<Option<crate::source_filesystem::Scope>> {
+    let Some(value) = value else {
+        return Some(None);
+    };
+    if value.is_null() {
+        return Some(None);
+    }
+    let fields = value.as_object()?;
+    if !only(fields, &["include", "exclude", "options"])
+        || fields.get("options").is_some_and(|value| {
+            !value.is_null() && value.as_object().is_none_or(|v| !v.is_empty())
+        })
+    {
+        return None;
+    }
+    Some(Some(crate::source_filesystem::Scope {
+        include: patterns(fields.get("include"), &["*"])?,
+        exclude: patterns(fields.get("exclude"), &[])?,
+    }))
+}
+
 fn asked(path: &str, body: &[u8]) -> Asked {
     let Some(fields) = serde_json::from_slice::<Json>(body)
         .ok()
@@ -86,6 +123,7 @@ fn asked(path: &str, body: &[u8]) -> Asked {
                 "category_decisions",
                 "decision_plan",
                 "wait",
+                "scope",
             ],
         )
         && fields
@@ -97,26 +135,63 @@ fn asked(path: &str, body: &[u8]) -> Asked {
         && let Some(collection) = collection.clone()
         && let Some(sensitive) = decisions(fields.get("sensitive_decisions"))
         && let Some(categories) = decisions(fields.get("category_decisions"))
+        && let Some(proposed) = scope(fields.get("scope"))
     {
         return Asked::Plan {
             collection,
             sensitive,
             categories,
+            proposed,
         };
     }
-    if path == "/api/sources/sweep"
-        && only(
-            &fields,
-            &[
-                "collection",
-                "plan",
-                "by",
-                "sensitive_decisions",
-                "category_decisions",
-                "acknowledge_binding_change",
-                "wait",
-            ],
-        )
+    let sweep_fields = [
+        "collection",
+        "plan",
+        "by",
+        "sensitive_decisions",
+        "category_decisions",
+        "acknowledge_binding_change",
+        "wait",
+    ];
+    let revise_fields = [
+        "collection",
+        "plan",
+        "by",
+        "sensitive_decisions",
+        "category_decisions",
+        "acknowledge_binding_change",
+        "wait",
+        "include",
+        "exclude",
+        "options",
+        "because",
+    ];
+    let revision = if path == "/api/sources/sweep" && only(&fields, &sweep_fields) {
+        Some(None)
+    } else if path == "/api/sources/revise-scope"
+        && only(&fields, &revise_fields)
+        && fields
+            .get("options")
+            .is_none_or(|value| value.is_null() || value.as_object().is_some_and(Map::is_empty))
+        && fields
+            .get("because")
+            .is_none_or(|value| value.is_null() || value.is_string())
+    {
+        patterns(fields.get("include"), &["*"]).and_then(|include| {
+            patterns(fields.get("exclude"), &[]).map(|exclude| {
+                Some(crate::source_service::Revision {
+                    scope: crate::source_filesystem::Scope { include, exclude },
+                    because: fields
+                        .get("because")
+                        .and_then(Json::as_str)
+                        .map(str::to_owned),
+                })
+            })
+        })
+    } else {
+        None
+    };
+    if revision.is_some()
         && fields
             .get("wait")
             .is_none_or(|value| value.is_null() || value == false)
@@ -146,6 +221,7 @@ fn asked(path: &str, body: &[u8]) -> Asked {
                 .get("acknowledge_binding_change")
                 .and_then(Json::as_bool)
                 .unwrap_or(false),
+            revision: revision.flatten(),
         };
     }
     Asked::Unsupported(collection)
@@ -358,6 +434,7 @@ pub async fn post(
             collection,
             sensitive,
             categories,
+            proposed,
         } => {
             let record = shared.context.record.clone();
             let brain = shared.mirror.brain().to_path_buf();
@@ -369,7 +446,7 @@ pub async fn post(
                 "plan",
                 Some("unattributed-local-request"),
                 move |progress| {
-                    crate::source_service::plan_existing(
+                    crate::source_service::plan_existing_with_scope(
                         record.as_ref(),
                         &brain,
                         &plans,
@@ -378,6 +455,7 @@ pub async fn post(
                         sensitive,
                         categories,
                         Some(&progress),
+                        proposed,
                     )
                     .map_err(|detail| failure(&progress, detail))
                 },
@@ -393,6 +471,7 @@ pub async fn post(
             sensitive,
             categories,
             acknowledge_binding_change,
+            revision,
         } => {
             let writer = writer.expect("a sweep acquired its writer before taking the body");
             let record = shared.context.record.clone();
@@ -405,7 +484,7 @@ pub async fn post(
                 "sweep",
                 Some("unattributed-local-request"),
                 move |progress| {
-                    crate::source_service::sweep_existing(
+                    crate::source_service::sweep_existing_with_revision(
                         record.as_ref(),
                         &writer,
                         &brain,
@@ -419,6 +498,7 @@ pub async fn post(
                         categories,
                         acknowledge_binding_change,
                         Some(&progress),
+                        revision,
                     )
                     .map_err(|detail| failure(&progress, detail))
                 },
@@ -446,6 +526,16 @@ mod tests {
         ));
         assert!(matches!(
             asked(
+                "/api/sources/plan",
+                br#"{"collection":"col-a","scope":{"include":["*.md"],"exclude":[]}}"#,
+            ),
+            Asked::Plan {
+                proposed: Some(_),
+                ..
+            }
+        ));
+        assert!(matches!(
+            asked(
                 "/api/sources/sweep",
                 br#"{"collection":"col-a","plan":"plan-a","by":"ent-p","acknowledge_binding_change":true}"#,
             ),
@@ -453,7 +543,6 @@ mod tests {
         ));
         for body in [
             br#"{"draft":{"root":"x"}}"#.as_slice(),
-            br#"{"collection":"col-a","scope":{"include":["*"]}}"#.as_slice(),
             br#"{"collection":"col-a","within":"docs"}"#.as_slice(),
             br#"{"collection":"col-a","wait":true}"#.as_slice(),
         ] {

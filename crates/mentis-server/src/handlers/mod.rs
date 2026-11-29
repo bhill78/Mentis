@@ -76,6 +76,7 @@ pub const ROUTES: &[Route] = &[
     working::ACTIVITY,
     source::PLAN,
     source::SWEEP,
+    source::REVISE_SWEEP,
     source::RUN,
     source::CANCEL,
 ];

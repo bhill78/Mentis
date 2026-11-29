@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mentis_record::write::{Writer, WriterConfig};
@@ -90,8 +90,16 @@ async fn http(address: std::net::SocketAddr, method: &str, path: &str, body: &st
         .unwrap();
     let mut answer = Vec::new();
     stream.read_to_end(&mut answer).await.unwrap();
-    let split = answer.windows(4).position(|part| part == b"\r\n\r\n").unwrap() + 4;
-    assert!(answer.starts_with(b"HTTP/1.1 200 OK"), "{}", String::from_utf8_lossy(&answer));
+    let split = answer
+        .windows(4)
+        .position(|part| part == b"\r\n\r\n")
+        .unwrap()
+        + 4;
+    assert!(
+        answer.starts_with(b"HTTP/1.1 200 OK"),
+        "{}",
+        String::from_utf8_lossy(&answer)
+    );
     serde_json::from_slice(&answer[split..]).unwrap()
 }
 
@@ -527,10 +535,55 @@ async fn existing_folder_plan_and_sweep_stay_native_through_the_public_routes() 
     .await;
     let swept = run_to_end(address, &collection, initial).await;
     assert_eq!(swept["state"], "done", "{swept}");
-    assert_eq!(swept["result"]["admitted_by_action"]["new"], serde_json::json!(["note.txt"]));
+    assert_eq!(
+        swept["result"]["admitted_by_action"]["new"],
+        serde_json::json!(["note.txt"])
+    );
+
+    let initial = http(
+        address,
+        "POST",
+        "/api/sources/plan",
+        &serde_json::json!({
+            "collection": collection,
+            "scope": {"include": ["*"], "exclude": ["note.txt"]}
+        })
+        .to_string(),
+    )
+    .await;
+    let planned_revision = run_to_end(address, &collection, initial).await;
+    assert_eq!(planned_revision["state"], "done", "{planned_revision}");
+    assert_eq!(
+        planned_revision["result"]["revising"]["to"]["exclude"],
+        serde_json::json!(["note.txt"])
+    );
+    let plan = planned_revision["result"]["plan"].as_str().unwrap();
+    let initial = http(
+        address,
+        "POST",
+        "/api/sources/revise-scope",
+        &serde_json::json!({
+            "collection": collection, "plan": plan, "by": actor,
+            "include": ["*"], "exclude": ["note.txt"],
+            "because": "exclude the note", "acknowledge_binding_change": false
+        })
+        .to_string(),
+    )
+    .await;
+    let revised = run_to_end(address, &collection, initial).await;
+    assert_eq!(revised["state"], "done", "{revised}");
+    let reader = Brain::open(&root).unwrap();
+    let mut scope = reader.read_scope(ReadClass::Connector).unwrap();
+    let effective = source_records::effective_scope(&mut *scope, &collection)
+        .unwrap()
+        .unwrap();
+    assert_eq!(effective.exclude, ["note.txt"]);
+    assert_eq!(effective.revised_by.as_deref(), Some(actor.as_str()));
+    drop(scope);
+    drop(reader);
 
     let unsupported = serde_json::json!({
-        "collection": collection, "scope": {"include": ["*.txt"], "exclude": []}
+        "collection": collection, "within": "docs"
     })
     .to_string();
     let python = tokio::spawn(async move {
