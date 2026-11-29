@@ -186,6 +186,11 @@ pub struct Shared {
     context: Arc<Context>,
     mirror: Arc<Mirror>,
     pub(crate) native_grants: native_grants::NativeGrants,
+    /// The one production switch: native dispatch owns every new hand-off only when this is true.
+    native_dispatch: bool,
+    /// Process-wide lifecycle ownership for Rust-dispatched runs.
+    pub(crate) native_control: crate::mars::control::Control,
+    pub(crate) native_drain: crate::mars::drain::Drain,
     /// Forwarded reads of the front's own routes: shared, and only so many at once.
     flights: Arc<Flights>,
     upstream: SocketAddr,
@@ -216,6 +221,11 @@ pub struct Shared {
 }
 
 impl Shared {
+    /// Whether this boot has selected the native production dispatcher.
+    pub fn native_dispatch(&self) -> bool {
+        self.native_dispatch
+    }
+
     /// Whether this front answers `family`'s writes itself.
     pub(super) fn writes(&self, family: &str) -> bool {
         self.rust_writes.iter().any(|f| f == family)
@@ -356,6 +366,8 @@ pub async fn start(config: Config) -> Result<Running, Refused> {
 
 /// Bind and get ready, or refuse. Nothing has been served when this returns an error.
 pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result<Running, Refused> {
+    let native_dispatch = dispatch_setting(std::env::var(crate::launch::DISPATCH_ENV).ok().as_deref())
+        .map_err(Refused)?;
     let table = LiveRouteTable::start(config.route_table.as_deref(), HANDLERS)
         .map_err(|why| Refused(why.to_string()))?;
     // A FRONT REACHED OVER A NETWORK NEVER TRUSTS ITS "LOCAL" OWNER, and gates every API read.
@@ -424,6 +436,9 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
             config.brain,
         )),
         native_grants: native_grants::NativeGrants::default(),
+        native_dispatch,
+        native_control: crate::mars::control::Control::default(),
+        native_drain: crate::mars::drain::Drain::default(),
         flights: Arc::new(Flights::with_lanes(
             config.upstream,
             Arc::new(admission),
@@ -457,6 +472,9 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         "answering on {address}, forwarding to {}",
         shared.upstream
     ));
+    if shared.native_dispatch {
+        say("dispatch: native production owner");
+    }
     if let Some(gate) = &shared.owner {
         say(&format!(
             "reached over a network ({}): every API read needs an owner session ({})",
@@ -470,6 +488,17 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         listener,
         drain_limit: config.drain_limit,
     })
+}
+
+fn dispatch_setting(value: Option<&str>) -> Result<bool, String> {
+    match value.map(str::trim).filter(|value| !value.is_empty()) {
+        None => Ok(false),
+        Some("rust") => Ok(true),
+        Some(value) => Err(format!(
+            "{}={value:?} is not supported; use rust or leave it unset",
+            crate::launch::DISPATCH_ENV
+        )),
+    }
 }
 
 fn spawn_latency_log(shared: Arc<Shared>) -> tokio::task::JoinHandle<()> {
@@ -584,5 +613,14 @@ mod tests {
         assert!(!secrets_match("abd", "abc"));
         assert!(!secrets_match("ab", "abc"));
         assert!(!secrets_match("", "abc"));
+    }
+
+    #[test]
+    fn production_dispatch_has_one_explicit_switch() {
+        assert_eq!(dispatch_setting(None), Ok(false));
+        assert_eq!(dispatch_setting(Some("")), Ok(false));
+        assert_eq!(dispatch_setting(Some("rust")), Ok(true));
+        assert!(dispatch_setting(Some("python")).is_err());
+        assert!(dispatch_setting(Some("native")).is_err());
     }
 }
