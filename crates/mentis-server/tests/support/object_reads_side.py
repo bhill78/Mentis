@@ -289,7 +289,7 @@ def grow_unrelated(brain, count):
 
 
 def brief_work(brain):
-    """One bounded ordinary CurrentWork shape: owner work, agent work, and completed work."""
+    """Bounded ordinary CurrentWork, including a durable run and direct delegation."""
     corpus, cv = python_side._open(brain)
     owner = cv.resolve_participant("@r1-owner")
     agent = cv.create_participant("@Brief-worker")
@@ -321,6 +321,24 @@ def brief_work(brain):
     cv.record_act(actor=agent, act="delivery-failed", caused_by=failed,
                   conversation=home, because="no runtime",
                   detail={"before_execution_started": True})
+    running = cv.expect(
+        cv.say(home, owner, _text("Run the durable ordinary work")),
+        of=agent, kind="result", by=owner, conversation=home,
+    )
+    cv.record_act(actor=agent, act="execution-started", caused_by=running,
+                  conversation=home, execution="exe-brief-running")
+    delegated = cv.expect(
+        cv.say(home, owner, _text("Coordinate the delegated ordinary work")),
+        of=agent, kind="result", by=owner, conversation=home,
+    )
+    delegated_turn = cv.say(home, agent, _text("Do the direct delegated child"))
+    delegated_child = cv.expect(
+        delegated_turn, of=owner, kind="result", by=agent,
+        caused_by=delegated, conversation=home,
+    )
+    cv.record_act(actor=agent, act="work-delegated", caused_by=delegated,
+                  about=[delegated_child], turn=delegated_turn,
+                  conversation=home, detail={"participant": owner})
     completed = cv.expect(
         cv.say(home, owner, _text("Already completed work")),
         of=agent, kind="result", by=owner, conversation=home,
@@ -331,6 +349,8 @@ def brief_work(brain):
     print(json.dumps({"conversation": home, "owner": owner, "agent": agent,
                       "owner_work": owner_work, "agent_work": agent_work,
                       "continuation": continuation, "failed": failed,
+                      "running": running, "delegated": delegated,
+                      "delegated_child": delegated_child,
                       "completed": completed}))
 
 

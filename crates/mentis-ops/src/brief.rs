@@ -192,10 +192,12 @@ fn owner_replied_later(
 /// The ordinary, record-complete subset of CurrentWork used by a compact brief.
 ///
 /// Rich work remains one whole-answer forward. This owns only root result expectations with a
-/// plain, unedited text Turn and no open run, delegation, form, withdrawal or other live-only
-/// shape. Pending, replied, failed and explicitly met rows are record-complete; replied work also
-/// follows ordinary owner continuations. Reads are batched over at most 64 candidates already
-/// selected by the kept Conversation view, so unrelated history cannot affect their cost.
+/// plain, unedited text Turn and no form, withdrawal or other live-only shape. Pending, replied,
+/// failed and explicitly met rows are record-complete; replied work also follows ordinary owner
+/// continuations. A durable open run carried by a non-owner is complete for the compact brief (it
+/// changes neither id nor title), as is one unstarted direct delegated child rolled into its
+/// parent. Reads are batched over at most 64 candidates already selected by the kept Conversation
+/// view, so unrelated history cannot affect their cost.
 pub fn ordinary_outstanding(
     scope: &mut dyn ReadScope,
     recorded: &[RecordedWork],
@@ -209,8 +211,7 @@ pub fn ordinary_outstanding(
         return Ok(Vec::new());
     }
     let ordinary = recorded.iter().all(|work| {
-        work.caused_by.is_none()
-            && work.turn.as_deref().is_some_and(|turn| !turn.is_empty())
+        work.turn.as_deref().is_some_and(|turn| !turn.is_empty())
             && work.detail.as_deref().is_some_and(|detail| {
                 serde_json::from_str::<serde_json::Value>(detail)
                     .ok()
@@ -238,7 +239,50 @@ pub fn ordinary_outstanding(
     let owner = crate::window::classify::owner_of(scope)?.ok_or_else(|| OpError::NotOwned {
         why: "brief CurrentWork record names no owner".into(),
     })?;
+
+    let recorded_by_id: HashMap<&str, &RecordedWork> = recorded
+        .iter()
+        .map(|work| (work.id.as_str(), work))
+        .collect();
+    let mut delegated_children = HashMap::new();
     for state in &states {
+        for delegation in &state.delegations {
+            let child = delegation.expectation.string()?.ok_or_else(|| OpError::NotOwned {
+                why: "brief CurrentWork delegation does not name a child request".into(),
+            })?;
+            let child_work = recorded_by_id.get(child.as_str()).ok_or_else(|| {
+                OpError::NotOwned {
+                    why: "brief CurrentWork delegation leaves the Conversation view".into(),
+                }
+            })?;
+            if child_work.caused_by.as_deref() != Some(state.expectation.as_str())
+                || delegated_children
+                    .insert(child.clone(), state.expectation.clone())
+                    .is_some()
+            {
+                return Err(OpError::NotOwned {
+                    why: "brief CurrentWork has a non-ordinary delegation tree".into(),
+                });
+            }
+        }
+    }
+    for work in recorded {
+        match work.caused_by.as_deref() {
+            None => {}
+            Some(parent)
+                if delegated_children
+                    .get(work.id.as_str())
+                    .is_some_and(|held| held == parent) => {}
+            Some(_) => {
+                return Err(OpError::NotOwned {
+                    why: "brief CurrentWork has a non-ordinary child request".into(),
+                });
+            }
+        }
+    }
+
+    for state in &states {
+        let is_child = delegated_children.contains_key(state.expectation.as_str());
         if state.form.is_some()
             || state.input.is_some()
             || state.withdrawn.is_some()
@@ -246,8 +290,12 @@ pub fn ordinary_outstanding(
             || (state.response_present
                 && state.satisfied_by.is_empty()
                 && state.replies_from_expected.is_empty())
-            || !state.durable_open.is_empty()
-            || !state.delegations.is_empty()
+            || (!state.durable_open.is_empty()
+                && (is_child || state.expected_of.as_deref() == Some(owner.as_str())))
+            || (is_child
+                && (!state.delegations.is_empty()
+                    || state.response_present
+                    || !state.failures.is_empty()))
         {
             return Err(OpError::NotOwned {
                 why: "brief CurrentWork has live or rich state".into(),
@@ -289,6 +337,9 @@ pub fn ordinary_outstanding(
         .collect();
     let mut out = Vec::new();
     for work in recorded {
+        if delegated_children.contains_key(work.id.as_str()) {
+            continue;
+        }
         let state = by_id
             .get(work.id.as_str())
             .ok_or_else(|| OpError::NotOwned {
