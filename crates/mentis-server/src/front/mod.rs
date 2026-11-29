@@ -31,7 +31,7 @@ use std::io::Write as _;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mentis_ops::window::Window;
@@ -383,7 +383,9 @@ fn spawn_magnet_due(shared: Arc<Shared>) -> tokio::task::JoinHandle<()> {
             }
             let pass_shared = shared.clone();
             let pass_attempts = attempts.clone();
-            let pass = tokio::task::spawn_blocking(move || {
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let pass_cancelled = cancelled.clone();
+            let mut pass = tokio::task::spawn_blocking(move || {
                 let now = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .map_or(0.0, |value| value.as_secs_f64());
@@ -395,15 +397,42 @@ fn spawn_magnet_due(shared: Arc<Shared>) -> tokio::task::JoinHandle<()> {
                     pass_shared.owner_write.scheduled_allowed(),
                     true,
                     |collection, actor| {
-                        source::scheduled_refresh(&pass_shared, collection, actor)
+                        source::scheduled_refresh(
+                            &pass_shared,
+                            collection,
+                            actor,
+                            pass_cancelled.clone(),
+                        )
                     },
-                    |due| activate::scheduled_activate(&pass_shared, due),
+                    |due| {
+                        activate::scheduled_activate(&pass_shared, due, pass_cancelled.clone())
+                    },
                 )
             });
-            match pass.await {
+            let mut ending = false;
+            let result = tokio::select! {
+                result = &mut pass => result,
+                () = turned_on(&mut stopping) => {
+                    ending = true;
+                    cancelled.store(true, Ordering::Relaxed);
+                    pass.await
+                }
+                () = tokio::time::sleep(Duration::from_secs_f64(
+                    crate::magnet_due::ACTIVATE_WITHIN_S,
+                )) => {
+                    cancelled.store(true, Ordering::Relaxed);
+                    let result = pass.await;
+                    say("scheduled Magnet pass reached its 120 second bound");
+                    result
+                }
+            };
+            match result {
                 Ok(Ok(_)) => {}
                 Ok(Err(why)) => say(&format!("scheduled Magnet pass failed: {why}")),
                 Err(error) => say(&format!("scheduled Magnet pass failed: {error}")),
+            }
+            if ending {
+                break;
             }
             tokio::select! {
                 () = turned_on(&mut stopping) => break,

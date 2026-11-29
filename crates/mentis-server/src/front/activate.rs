@@ -2011,7 +2011,11 @@ fn said_json((status, body): Said) -> Result<(u16, Json), String> {
 pub(super) fn scheduled_activate(
     shared: &Shared,
     due: &crate::magnet_due::Due,
+    gone: Arc<AtomicBool>,
 ) -> Result<(u16, Json), String> {
+    if gone.load(Ordering::Relaxed) {
+        return Err("the scheduled Magnet pass ended before activation".into());
+    }
     let root = shared.mirror.brain();
     if !shared.owner_write.scheduled_allowed()
         || !crate::magnet_due::due_footing(
@@ -2036,12 +2040,12 @@ pub(super) fn scheduled_activate(
     let Ok(_place) = shared.activating.try_acquire() else {
         return said_json(busy(&due.magnet));
     };
-    let gone = Arc::new(AtomicBool::new(false));
     let (bytes, sha256) = match read_and_serialize(&shared.context, &due.magnet, &ready, &gone) {
         Ok(artifact) => artifact,
         Err(said) => return said_json(said),
     };
-    if !shared.owner_write.scheduled_allowed()
+    if gone.load(Ordering::Relaxed)
+        || !shared.owner_write.scheduled_allowed()
         || !crate::magnet_due::due_footing(
             shared.context.record.as_ref(),
             root,

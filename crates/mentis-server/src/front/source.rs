@@ -5,6 +5,8 @@
 //! view, but cannot start Python work beside a running native operation for the same collection.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use mentis_record::{Flow, Param, ReadClass, Value};
@@ -75,7 +77,27 @@ fn not_refreshed(collection: &str, why: impl Into<String>) -> Json {
 /// The due runner's only Source hook. It supplies no consent or binding decisions and reuses the
 /// ordinary filesystem plan and confirm path exactly once. A missing/non-native connector is clean
 /// unavailability for this pass, not a second acquisition implementation.
-pub(super) fn scheduled_refresh(shared: &Shared, collection: &str, actor: &str) -> Json {
+pub(super) fn scheduled_refresh(
+    shared: &Shared,
+    collection: &str,
+    actor: &str,
+    gone: Arc<AtomicBool>,
+) -> Json {
+    struct DueProgress(Arc<AtomicBool>);
+    impl crate::source_filesystem::SurveyProgress for DueProgress {
+        fn folder(&self, _relative: &str) {}
+        fn read(&self, _bytes: usize) {}
+        fn check(&self) -> Result<(), String> {
+            (!self.0.load(Ordering::Relaxed))
+                .then_some(())
+                .ok_or_else(|| {
+                    "the scheduled Magnet pass ended before anything was recorded".into()
+                })
+        }
+    }
+    if gone.load(Ordering::Relaxed) {
+        return not_refreshed(collection, "the scheduled Magnet pass ended");
+    }
     if !shared.owner_write.scheduled_allowed() {
         return not_refreshed(collection, "the owner has revoked scheduled activity");
     }
@@ -94,7 +116,7 @@ pub(super) fn scheduled_refresh(shared: &Shared, collection: &str, actor: &str) 
         collection,
         BTreeMap::new(),
         BTreeMap::new(),
-        None,
+        Some(&DueProgress(gone.clone())),
     ) {
         Ok(planned) => planned,
         Err(why) => return not_refreshed(collection, why),
@@ -115,6 +137,9 @@ pub(super) fn scheduled_refresh(shared: &Shared, collection: &str, actor: &str) 
     let Some(plan) = confirm.get("plan").and_then(Json::as_str) else {
         return not_refreshed(collection, "that plan cannot be confirmed");
     };
+    if gone.load(Ordering::Relaxed) {
+        return not_refreshed(collection, "the scheduled Magnet pass ended");
+    }
     if !shared.owner_write.scheduled_allowed() {
         return not_refreshed(collection, "the owner has revoked scheduled activity");
     }

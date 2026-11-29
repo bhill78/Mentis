@@ -18,6 +18,7 @@ pub const MAGNETS_MOST: usize = 5;
 pub const COLLECTIONS_MOST: usize = 5;
 pub const REFRESH_PER_COLLECTION_MOST: usize = 1;
 pub const ATTEMPTS_PER_SLOT_MOST: usize = 2;
+pub const ACTIVATE_WITHIN_S: f64 = 120.0;
 pub const CRON_BACK_MINUTES: i64 = 60 * 24 * 7;
 pub const DUE_OP_PREFIX: &str = "magnet-due:";
 pub const DUE_WRITER: &str = "scheduled:magnet-due";
