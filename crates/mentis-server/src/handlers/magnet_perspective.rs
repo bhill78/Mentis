@@ -409,8 +409,9 @@ fn artifact_json(
     }
     let raw = std::fs::read(root.join("artifacts").join("sha256").join(&digest[..2]).join(digest))
         .map_err(|_| refused("intent-unreadable", "the durable intent record no longer verifies"))?;
+    let actual: String = Sha256::digest(&raw).iter().map(|byte| format!("{byte:02x}")).collect();
     if descriptor.get("size").and_then(Json::as_u64) != Some(raw.len() as u64)
-        || format!("{:x}", Sha256::digest(&raw)) != digest
+        || actual != digest
     {
         return Err(refused("intent-unreadable", "the durable intent record no longer verifies"));
     }
