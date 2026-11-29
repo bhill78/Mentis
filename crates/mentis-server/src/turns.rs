@@ -31,7 +31,7 @@ use crate::artifacts::{
 use crate::leases::{Answer, Forward, plain_refusal, structured};
 
 /// The ops this module answers.
-pub const MOVED: [&str; 15] = [
+pub const MOVED: [&str; 16] = [
     "record_discovered_work",
     "respond",
     "request_decision",
@@ -47,12 +47,13 @@ pub const MOVED: [&str; 15] = [
     "propose_material",
     "request_adoption",
     "open_conversation",
+    "open_topic",
 ];
 
 /// The ops this module answers for a hand-started session (`manual-session`) too, with the
 /// session's annotations on every act (`_session_annotations`).
 /// (`request_input` is not among them: `permitted` gives a session no wait of its own.)
-pub const SESSION_SERVED: [&str; 11] = [
+pub const SESSION_SERVED: [&str; 12] = [
     "contribute",
     "record_material",
     "challenge",
@@ -64,13 +65,14 @@ pub const SESSION_SERVED: [&str; 11] = [
     "propose_material",
     "request_adoption",
     "open_conversation",
+    "open_topic",
 ];
 
 /// The ops whose admission the owner's later word can change (`ORGANISES`): the door doesn't
 /// refuse them from the mirror's operations; the job reads the authority in force and forwards
 /// what it doesn't admit, so Python words the refusal.
 pub fn admits_in_job(op: &str) -> bool {
-    matches!(op, "respond" | "open_conversation")
+    matches!(op, "respond" | "open_conversation" | "open_topic")
 }
 
 /// The `MENTIS_RUST_WRITES` family each op is opted into by.
@@ -86,7 +88,7 @@ pub fn family(op: &str) -> Option<&'static str> {
         | "propose_suitability"
         | "propose_material"
         | "request_adoption" => Some("ladder_writes"),
-        "open_conversation" => Some("conversation_writes"),
+        "open_conversation" | "open_topic" => Some("conversation_writes"),
         "record_request" => Some("record_request"),
         "take_up" => Some("take_up"),
         "request_input" => Some("request_input"),
@@ -939,6 +941,80 @@ fn open_conversation(
     ]) })
 }
 
+/// Open one established Topic in the grant's Conversation, or in a Conversation this session
+/// opened itself (read from the record, never taken from the argument on trust).
+fn open_topic(
+    rec: &mut Rec<'_, '_>,
+    grant: &Grant,
+    args: &Py,
+    world: &mut World<'_>,
+) -> R<Answer> {
+    if !admitted(rec, grant, "open_topic")? {
+        return fwd("open_topic not admitted by the authority in force");
+    }
+    let w = who(grant)?;
+    let conversation = if grant.scope == SESSION_SCOPE {
+        let Some(asked) = args.get("conversation").and_then(Py::as_str)
+            .map(|s| s.trim_matches(crate::leases::is_py_space))
+            .filter(|s| !s.is_empty())
+        else {
+            return fwd("a session Topic with no Conversation");
+        };
+        let opened = rec.of_execution(grant.execution.as_deref().unwrap_or(""))?
+            .into_iter().any(|a| a.is("conversation-opened")
+                && a.conversation.as_deref() == Some(asked));
+        if !opened {
+            return fwd("a Conversation this session did not open");
+        }
+        asked.to_owned()
+    } else {
+        let Some(here) = w.here.clone() else {
+            return fwd("a carried Topic with no Conversation");
+        };
+        here
+    };
+    let Some(destination) = rec.entry(&conversation)? else {
+        return fwd("a Topic destination Python diagnoses");
+    };
+    if destination.def_name.as_deref() != Some(CONVERSATION) {
+        return fwd("a Topic destination Python diagnoses");
+    }
+    let Some(name) = args.get("name").and_then(Py::as_str) else {
+        return fwd("a Topic name Python diagnoses");
+    };
+    let name = name.trim_matches(crate::leases::is_py_space);
+    if name.is_empty() {
+        return fwd("a blank Topic name Python diagnoses");
+    }
+    let about = match args.get("about") {
+        None | Some(Py::None) => "",
+        Some(Py::Str(about)) => about.as_str(),
+        Some(_) => return fwd("a Topic about value Python diagnoses"),
+    };
+    let Some((version, _)) = definition(rec, "topic")? else {
+        return fwd("a Brain without the Topic Kind");
+    };
+    let topic = (world.new_id)("ent");
+    rec.tx.append_entry(&EntryRecord {
+        id: topic.clone(), family: "entry".into(), def_name: Some("topic".into()),
+        def_version: Some(version), body: pyjson::dict([
+            ("name", Py::str(name)), ("about", Py::str(about)),
+        ]), attributed_to: w.actor.clone(), written_by: w.wrote.clone(),
+        recorded_at: world.now, origin: Some("human".into()), link_from: None, link_to: None,
+        link_relation: None, link_relation_version: None,
+    })?;
+    link(rec, world, &topic, &topic, "establishes", "created directly", &w.actor, &w.wrote)?;
+    link(rec, world, &topic, &conversation, TOPIC_OF, "organises this conversation",
+        &w.actor, &w.wrote)?;
+    act(rec, world, &w.actor, "topic-opened", Some(&conversation), None,
+        Some((&grant.execution, &grant.runtime)), Py::None, w.parent.as_deref(),
+        vec![Py::str(&topic)], Py::Dict(Vec::new()))?;
+    Ok(Answer { status: 200, body: pyjson::dict([
+        ("ok", Py::Bool(true)), ("topic", Py::str(&topic)),
+        ("conversation", Py::str(&conversation)),
+    ]) })
+}
+
 // -- respond ---------------------------------------------------------------------------------------
 
 const RESPOND_NOTE: &str = "a reply; the expectation is left open because nothing claimed it was met";
@@ -1122,6 +1198,7 @@ fn run(rec: &mut Rec<'_, '_>, op: &str, grant: &Grant, args: &Py, world: &mut Wo
         "propose_material" => crate::ladder_writes::propose_material(rec, grant, args, world),
         "request_adoption" => crate::ladder_writes::request_adoption(rec, grant, args, world),
         "open_conversation" => open_conversation(rec, grant, args, world),
+        "open_topic" => open_topic(rec, grant, args, world),
         _ => fwd("not a Turn op this answers"),
     }
 }
