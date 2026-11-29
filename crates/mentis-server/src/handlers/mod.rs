@@ -158,6 +158,9 @@ pub struct Context {
     /// Who carries each request, kept by position, for the owner's needs-you
     /// (`mentis_ops::needs_you::OwnerAsks`).
     pub needs_you: Arc<mentis_ops::working_views::Registry<mentis_ops::needs_you::OwnerAsks>>,
+    /// Conversation work candidates kept by operational position for complete brief composition.
+    pub conversation_work:
+        Arc<mentis_ops::working_views::Registry<mentis_ops::working_views::ConversationWork>>,
 }
 
 /// One request, as a handler sees it. Text is Latin-1 decoded, as Python's is.

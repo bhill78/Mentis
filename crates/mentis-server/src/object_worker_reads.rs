@@ -11,6 +11,7 @@ use mentis_ops::pyjson::Py;
 use mentis_ops::recall::{RecallArgs, recall};
 use mentis_ops::render_report::check_rendering;
 use mentis_ops::window::Window;
+use mentis_ops::working_views::{ConversationWork, Registry};
 use mentis_ops::{OpError, ReadClass};
 use mentis_record::{Flow, Param, RecordReader};
 use serde_json::{Map, Value};
@@ -124,6 +125,7 @@ fn brief(
     args: &Map<String, Value>,
     record: &dyn RecordReader,
     identity: &ReadIdentity,
+    work: &Registry<ConversationWork>,
 ) -> Result<Py, OpError> {
     let conversation = match args.get("conversation") {
         Some(Value::String(conversation)) if !conversation.trim().is_empty() => conversation.trim(),
@@ -186,9 +188,41 @@ fn brief(
         ]));
     }
 
-    // A valid brief includes the kept CurrentWork projection. Until Rust owns that projection it
-    // forwards the whole answer; an empty list here would hide live work.
-    Err(forward("brief's kept CurrentWork projection has not moved yet"))
+    for field in ["persona", "workflow", "work", "expectation", "follow_up"] {
+        if args.get(field).is_some_and(|value| match value {
+            Value::Null => false,
+            Value::String(value) => !value.is_empty(),
+            _ => true,
+        }) {
+            return Err(forward("rich brief composition has not moved yet"));
+        }
+    }
+    if args
+        .get("detail")
+        .is_some_and(|value| !matches!(value, Value::Null | Value::Bool(false)))
+    {
+        return Err(forward("detailed brief composition has not moved yet"));
+    }
+
+    // The kept view proves the empty case from this Conversation's indexed operational tail. Any
+    // recorded candidate still forwards until its changing CurrentWork state is projected; it is
+    // never silently treated as complete or absent.
+    let empty = work.with(&conversation.to_owned(), &mut *scope, |view, _| {
+        view.is_empty()
+    })?;
+    if !empty {
+        return Err(forward(
+            "brief has recorded CurrentWork candidates not projected yet",
+        ));
+    }
+    let participant = identity.participant.as_deref().unwrap();
+    let mut shared =
+        mentis_ops::brief::durable_foundation(record, ReadClass::Agent, conversation, "brain")?;
+    shared.set("outstanding_work", Py::List(Vec::new()));
+    let mine =
+        mentis_ops::brief::durable_agent(record, ReadClass::Agent, conversation, participant)?;
+    let alias = mentis_ops::brief::participant_alias(&shared, participant)?;
+    mentis_ops::brief::compact(&shared, &mine, participant, alias, false)
 }
 
 fn answered(
@@ -197,6 +231,7 @@ fn answered(
     record: &dyn RecordReader,
     window: &Window,
     identity: &ReadIdentity,
+    work: &Registry<ConversationWork>,
 ) -> Result<Py, OpError> {
     match op {
         "find" => find(record, ReadClass::Agent, &find_args(args)?),
@@ -205,21 +240,22 @@ fn answered(
             Err(refusal) => Ok(refusal),
             Ok(args) => recall(record, ReadClass::Agent, args),
         },
-        "brief" => brief(args, record, identity),
+        "brief" => brief(args, record, identity, work),
         _ => Err(forward("not one of these")),
     }
 }
 
 /// One of [`MOVED`], as the agent door asks it. Blocking.
-pub fn read(
+pub fn read_kept(
     op: &str,
     args: &Map<String, Value>,
     record: &dyn RecordReader,
     window: &Window,
     identity: &ReadIdentity,
+    work: &Registry<ConversationWork>,
 ) -> Read {
     let got = crate::pressure::patiently(crate::pressure::patience(), || {
-        answered(op, args, record, window, identity)
+        answered(op, args, record, window, identity, work)
     });
     match got {
         Ok(value) => Read::Body(value.dumps().into_bytes()),
@@ -227,6 +263,19 @@ pub fn read(
         Err(OpError::Record(_)) => Read::Unavailable,
         Err(_) => Read::NotOwned,
     }
+}
+
+/// A one-call adapter for tests and read sites that cannot keep a process registry. The serving
+/// agent door uses [`read_kept`]; this preserves the narrow read API for unrelated object reads.
+pub fn read(
+    op: &str,
+    args: &Map<String, Value>,
+    record: &dyn RecordReader,
+    window: &Window,
+    identity: &ReadIdentity,
+) -> Read {
+    let work = Registry::<ConversationWork>::new(1);
+    read_kept(op, args, record, window, identity, &work)
 }
 
 #[cfg(test)]

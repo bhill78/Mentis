@@ -310,6 +310,14 @@ def prepared(brain, conversation, participant):
     corpus.close()
 
 
+def compact_brief(brain, conversation, participant):
+    """The ordinary public compact brief, from a fresh cache."""
+    corpus, _ = python_side._open(brain)
+    surface = worker.Surface(brain, corpus=corpus)
+    print(json.dumps(surface.brief(conversation, participant), default=str))
+    corpus.close()
+
+
 def search_cost(brain, home, needle):
     """How long Python's own search takes, its best of three."""
     corpus, cv = python_side._open(brain)
@@ -712,4 +720,5 @@ if __name__ == "__main__":
          "grow-unrelated": grow_unrelated,
          "foundation": foundation,
          "prepared": prepared,
+         "compact-brief": compact_brief,
          "sample": sample, "search-cost": search_cost}[what](*rest)

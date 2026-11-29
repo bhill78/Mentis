@@ -12,22 +12,20 @@ use mentis_rules::standing_many;
 use sha2::{Digest, Sha256};
 
 use crate::owner_decisions::{OwnerDecisions, OwnerDecisionsArgs};
-use crate::pyjson::{dict, loads, Py};
+use crate::pyjson::{Py, dict, loads};
 use crate::vocabulary::{Ground, Vocabulary};
 use crate::window::reads::{self, text};
-use crate::{python, OpError, ReadOp, ReadRequest};
+use crate::{OpError, ReadOp, ReadRequest, python};
 
 const CONVERSATION: &str = "SELECT body FROM entry WHERE id = ?1 AND family = 'entry' \
      AND def_name = 'conversation' AND link_relation IS NULL LIMIT 1";
 const WHOLE_BRAIN: &str = "SELECT id FROM entry WHERE family = 'entry' \
      AND def_name = 'whole-brain' AND link_relation IS NULL ORDER BY seq";
-const PARTICIPANTS: &str =
-    "SELECT id,link_from FROM entry WHERE link_relation = 'participates-in' \
+const PARTICIPANTS: &str = "SELECT id,link_from FROM entry WHERE link_relation = 'participates-in' \
      AND link_to = ?1 ORDER BY seq LIMIT 65";
 const PARTICIPANT_BODIES: &str = "SELECT id,body FROM entry WHERE family = 'entry' \
      AND link_relation IS NULL AND id IN (SELECT value FROM json_each(?1)) ORDER BY seq";
-const PARTICIPANT_EXECUTIONS: &str =
-    "SELECT actor,detail FROM operational WHERE conversation = ?1 \
+const PARTICIPANT_EXECUTIONS: &str = "SELECT actor,detail FROM operational WHERE conversation = ?1 \
      AND act = 'execution-started' AND actor IN (SELECT value FROM json_each(?2)) ORDER BY seq";
 const PLACEMENTS: &str = "SELECT id,link_from,link_to,body,recorded_at FROM entry \
      WHERE link_relation = 'scoped-to' AND link_to IN (SELECT value FROM json_each(?1)) \
@@ -690,12 +688,11 @@ pub fn durable_agent(
                 why: "brief placement moved while read".into(),
             })?;
         let declared = body_string(placement, "delivery")?;
-        let declared_condition = match body_string(placement, "when")?
-            .filter(|value| !value.trim().is_empty())
-        {
-            Some(condition) => Some(condition),
-            None => body_string(body, "about")?.filter(|value| !value.trim().is_empty()),
-        };
+        let declared_condition =
+            match body_string(placement, "when")?.filter(|value| !value.trim().is_empty()) {
+                Some(condition) => Some(condition),
+                None => body_string(body, "about")?.filter(|value| !value.trim().is_empty()),
+            };
         let (level, why) = match declared.as_deref() {
             None => (
                 "full",
@@ -713,10 +710,13 @@ pub fn durable_agent(
             Some("conditional")
                 if declared_condition
                     .as_ref()
-                    .is_some_and(|value| value.chars().count() > 240) => (
-                "full",
-                "its condition is longer than 240 characters and cannot be represented safely in shorthand, so it is delivered in full",
-            ),
+                    .is_some_and(|value| value.chars().count() > 240) =>
+            {
+                (
+                    "full",
+                    "its condition is longer than 240 characters and cannot be represented safely in shorthand, so it is delivered in full",
+                )
+            }
             Some("conditional") => (
                 "conditional",
                 "placed conditional, and nothing says its condition applies to this work",
@@ -1085,4 +1085,78 @@ pub fn identifiers(shared: &Py, mine: &Py) -> Result<Py, OpError> {
             Py::List(ids_of(rows(shared, "applicable_disciplines")?, "id")?),
         ),
     ]))
+}
+
+/// Python's compact public brief shape for the ordinary durable composition.
+///
+/// The caller supplies the checked Participant's alias and the cache observation because neither
+/// is part of the durable composition itself. `blocks` remains the sole renderer, so the compact
+/// answer and the independently tested prepared form cannot drift.
+pub fn compact(
+    shared: &Py,
+    mine: &Py,
+    participant: &str,
+    alias: Option<&str>,
+    cache_hit: bool,
+) -> Result<Py, OpError> {
+    let blocks = blocks(shared, mine)?;
+    let rendered = blocks
+        .iter()
+        .map(|block| required(block, "text"))
+        .collect::<Result<Vec<_>, _>>()?
+        .join("\n\n---\n\n");
+    let summaries = blocks
+        .iter()
+        .map(|block| {
+            let text = required(block, "text")?;
+            Ok(dict([
+                ("tier", Py::str(required(block, "tier")?)),
+                ("digest", Py::str(required(block, "digest")?)),
+                ("chars", Py::int(text.chars().count() as i64)),
+            ]))
+        })
+        .collect::<Result<Vec<_>, OpError>>()?;
+    Ok(dict([
+        ("for", Py::str(participant)),
+        ("for_alias", Py::opt_str(alias)),
+        ("conversation", Py::str(required(shared, "conversation")?)),
+        ("name", Py::str(required(shared, "name")?)),
+        (
+            "task_gravity",
+            mine.get("task_gravity").cloned().unwrap_or(Py::None),
+        ),
+        (
+            "prepared",
+            dict([
+                ("blocks", Py::List(summaries)),
+                ("rendered", Py::str(&rendered)),
+                ("ids", identifiers(shared, mine)?),
+            ]),
+        ),
+        (
+            "detail",
+            Py::str("compact; pass detail=true for the structured brief and orientation"),
+        ),
+        (
+            "cache",
+            dict([("hit", Py::Bool(cache_hit)), ("coalesced", Py::Bool(false))]),
+        ),
+    ]))
+}
+
+/// The checked caller's alias when the durable foundation proves that caller is a current
+/// participant. A caller outside the Conversation needs the global alias reader and is not part of
+/// the ordinary compact slice yet.
+pub fn participant_alias<'a>(
+    shared: &'a Py,
+    participant: &str,
+) -> Result<Option<&'a str>, OpError> {
+    for row in rows(shared, "participants")? {
+        if row.get("id").and_then(Py::as_str) == Some(participant) {
+            return Ok(row.get("alias").and_then(Py::as_str));
+        }
+    }
+    Err(OpError::NotOwned {
+        why: "brief caller is not a current Conversation participant".into(),
+    })
 }

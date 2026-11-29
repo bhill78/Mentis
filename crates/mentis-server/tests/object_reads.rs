@@ -84,6 +84,7 @@ fn context(brain: &Path) -> Context {
         window: Arc::new(Window::new(brain, &dist())),
         runs: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
         needs_you: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
+        conversation_work: Arc::new(mentis_ops::working_views::Registry::new(8)),
     }
 }
 
@@ -542,6 +543,36 @@ fn brief_durable_agent_matches_python() {
 }
 
 #[test]
+fn compact_brief_without_recorded_work_matches_python() {
+    let (brain, world) = world();
+    let context = context(brain);
+    let conversation = world["world"]["known"].as_str().unwrap();
+    let participant = world["world"]["owner"].as_str().unwrap();
+    let expected = side(&[
+        "compact-brief",
+        brain.to_str().unwrap(),
+        conversation,
+        participant,
+    ]);
+    let args = Map::from_iter([("conversation".to_owned(), json!(conversation))]);
+    let identity = object_worker_reads::ReadIdentity {
+        participant: Some(participant.to_owned()),
+    };
+    let got = object_worker_reads::read_kept(
+        "brief",
+        &args,
+        &*context.record,
+        &context.window,
+        &identity,
+        &context.conversation_work,
+    );
+    let Read::Body(got) = got else {
+        panic!("an ordinary empty-work compact brief is native: {got:?}")
+    };
+    assert_eq!(String::from_utf8(got).unwrap(), expected.trim());
+}
+
+#[test]
 fn brief_durable_agent_is_independent_of_tenfold_unrelated_history() {
     let brain = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "brief-agent");
     on_brain("change", &brain);
@@ -850,6 +881,7 @@ fn a_missing_bundle_forwards_what_needs_it_and_answers_what_does_not() {
         window: Arc::new(Window::new(brain, "no-such-dist".as_ref())),
         runs: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
         needs_you: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
+        conversation_work: Arc::new(mentis_ops::working_views::Registry::new(8)),
     };
     let mut args = Map::new();
     args.insert("text".to_owned(), json!("plain words"));

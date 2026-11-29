@@ -250,6 +250,7 @@ mod tests {
             )),
             runs: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
             needs_you: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
+            conversation_work: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
         };
         let ask = |path: &str| Ask {
             gone: std::sync::Arc::default(),

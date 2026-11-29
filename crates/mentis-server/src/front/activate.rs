@@ -2503,6 +2503,7 @@ mod tests {
             window: Arc::new(mentis_ops::window::Window::new(&root, &root.join("dist"))),
             runs: Arc::new(mentis_ops::working_views::Registry::new(1)),
             needs_you: Arc::new(mentis_ops::working_views::Registry::new(1)),
+            conversation_work: Arc::new(mentis_ops::working_views::Registry::new(1)),
         };
         let ready = native_ready(
             &context,
