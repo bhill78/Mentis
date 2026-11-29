@@ -24,7 +24,7 @@ Branch `rust-m3-agent-door` (on `rust-m2-writer`). Frequencies are `observed` ca
 |---|---|---|---|
 | Leases | `claim_resource` (618), `release_resource` (233), `resources` (105) | **in Rust** behind `MENTIS_RUST_WRITES=leases` (`leases.rs`, parity in `tests/leases.rs`); forwarded for a session's lease in view, a path Windows resolves elsewhere, or words it can't spell | Python handler removed once TEST runs it |
 | Artifacts | `read_artifact` (352), `return_artifact` (321) | **in Rust** behind `MENTIS_RUST_WRITES=artifacts` (`artifacts.rs`, parity in `tests/artifacts.rs`); forwarded for a Magnet, session or Quick Ask grant, an acquired admission, an asking Turn with an object reference, a request that waits on other work, a mirror push without `delivered`, an attachment no longer on its first Turn, a decision-form question, base64 Python reads its own way, a corrupt held blob | Python handler removed once TEST runs it |
-| Conversation writes | `record_discovered_work` (285: **in Rust** behind `MENTIS_RUST_WRITES=discovered_work`; forwarded for `regarding`, a Conversation in Trash or a later version of one, a Topic of the request in another Conversation, a session or Magnet grant, a value `str()` would spell, a check only Python words), `record_material` (95), `respond` (52: **in Rust** behind `MENTIS_RUST_WRITES=respond` for a reply claiming nothing; see below), `record_verdict` (43), `summon_participant` (21), `request_decision` (15: **in Rust** behind `MENTIS_RUST_WRITES=decisions` for a form on no post yet; see below), `answer`, `request_input` (**in Rust** behind `MENTIS_RUST_WRITES=request_input`; see below), `timer`, `anchor`, `react`, `propose_*`, `request_adoption`, `challenge`, `withdraw_challenge`, `change_workflow`, `open_topic`, `open_conversation` | post-time render check, Conversation write guard and memos are Python; blockers below | end of M3 (simple acts), M5 (posting, governance) |
+| Conversation writes | `record_discovered_work` (285: **in Rust** behind `MENTIS_RUST_WRITES=discovered_work`; forwarded for `regarding`, a Conversation in Trash or a later version of one, a Topic of the request in another Conversation, a session or Magnet grant, a value `str()` would spell, a check only Python words), `record_material` (95: **common text-bodied form in Rust** behind `MENTIS_RUST_WRITES=ladder_writes`; see below), `challenge`, `withdraw_challenge`, `propose_suitability` and common `request_adoption` (**in Rust** behind the same family; see below), `open_conversation` and `open_topic` (**in Rust** behind `MENTIS_RUST_WRITES=conversation_writes`; see below), `respond` (52: **in Rust** behind `MENTIS_RUST_WRITES=respond` for a reply claiming nothing; see below), `record_verdict` (43), `summon_participant` (21), `request_decision` (15: **in Rust** behind `MENTIS_RUST_WRITES=decisions` for a form on no post yet; see below), `answer`, `request_input` (**in Rust** behind `MENTIS_RUST_WRITES=request_input`; see below), `timer`, `anchor`, `react`, the remaining `propose_*`, revision adoption, `change_workflow` | post-time render check, Conversation write guard and memos are Python; blockers below | end of M3 (simple acts), M5 (posting, governance) |
 | Work reads | `orient` (222), `work_overview` (55) | read CurrentWork and live run state, which Python holds | M4 (projections maintained on write) |
 | Composition and retrieval | `brief` (11), `recall` (11) | composition, condensation, ContextCache are Python | M5 |
 | Dispatch and coordination | `delegate` (158), `await_work` (19), `attach_follow_up` (5), `arm_detached` (2), `deep_dive`, `resume_intake`, `workspace_objects` | dispatch to MARS, reassessment, evidence | M4 |
@@ -173,15 +173,66 @@ runtime on its acts written with none (`session_of`). The mirror now carries the
 `turns::SESSION_SERVED` are served for a session; every other session op still forwards.
 
 **`contribute`, built** behind `MENTIS_RUST_WRITES=contribute` (`contribute.rs`), session only
-(the scope `permitted` gives it): `observation` and `proposed-work`, the Turn in the Brain's
-Contributions Conversation (found by its Brain-wide op key; the session joined to it first), the
-proposed work's expectation addressed to the owner, `contribution-recorded`, every refusal in
-Python's words. Forwarded with nothing written: `finding`/`problem` (governed material,
-`ladder_writes`, M5), `regarding`, a session's `under` (`_session_carries`), a Brain whose
-Contributions Conversation isn't opened yet. Parity in `tests/turns.rs` (60 steps): 5 served (with
-and without host and authorization, a join, evidence), a replay, 7 refusals; 16 concurrent sends of
-one key recorded once; 3 forwards write nothing. `door_query_plans.rs` now plans the op key's look
+(the scope `permitted` gives it): all four kinds (`finding`, `problem`, `observation`,
+`proposed-work`), the Turn in the Brain's Contributions Conversation (found by its Brain-wide op
+key; the session joined to it first), the
+proposed work's expectation addressed to the owner, or the finding/problem ladder entry with its
+Turn and held evidence as basis, `material-recorded`, `produced`, `contribution-recorded`, every
+refusal in Python's words. Forwarded with nothing written: artifact byte-range citations (held-file
+digest/range checks), `regarding`, a session's `under` (`_session_carries`), a Brain whose
+Contributions Conversation isn't opened yet. Parity in `tests/turns.rs` (168 steps): findings and
+problems are served beside observations/proposed work (with and without host and authorization, a
+join, and evidence), replays and refusals; 16 concurrent sends of
+one key record once; every forward writes nothing. `door_query_plans.rs` plans the op key's look
 (`opkeys::BY_KEY`): 56 of 56.
+
+**`record_material`, common form built** behind `MENTIS_RUST_WRITES=ladder_writes`
+(`ladder_writes.rs`): text-bodied `knowing: that|how` material for worker and session grants, with
+plain held basis references, the material entry, basis links, `material-recorded`, Persona
+provenance and optional `produced` edge in one keyed transaction. Session contextual outcomes with
+the declared `text`/`result`/boolean `attempted` body and held `outcome-of`/Turn-or-Conversation
+`in-context` are also native. Other richer bodies, a carried run's outcome placement, artifact
+byte-range citations and `regarding` still forward before writing. The mirror
+now carries additive `persona` identity provenance (older pushes default it to null). Parity in
+`tests/turns.rs`: 173 steps, response and every SQLite row equal; all forwarded cases leave the
+record unchanged. See `M5-record-material.md`.
+
+The compatibility alias `propose_material` owns this common form for both non-adoptable and
+adoptable Kinds. Non-adoptable material returns Python's explicit `request: null` and reason;
+adoptable material records the owner request atomically with the evidence. The ordinary
+`request_adoption(entry=...)` path is native too, for worker and hand-started-session grants, with
+its reason note, proposal link, owner-addressed Turn, decision expectation and act in one keyed
+transaction. Revision bodies and explicit/inferred replacement proposals still forward before
+writing. The session fallback Conversation is found through FTS5 and exact standing validation.
+
+**`challenge`, common form built** behind the same `MENTIS_RUST_WRITES=ladder_writes` family:
+worker and session grants may challenge one held target with a nonblank reason and plain held
+evidence. The established objection note, its `disputes` link (which owns the evidence),
+`material-disputed`, keyed receipt and returned standing are one writer transaction. It revokes
+nothing. `regarding`, malformed/inert references and legacy or renamed substrate vocabulary forward
+before commit so Python retains those diagnostics. `withdraw_challenge` likewise owns an open dispute
+attributed to the caller: it checks indexed resolution links, records the established withdrawal note,
+`withdraws` and `challenge-withdrawn`, and refuses to own another participant's or an already-resolved
+challenge. The returned standing is one indexed incoming-link read scoped to the target; unrelated
+history is never read. Parity in `tests/turns.rs` includes worker/session challenges, evidence
+deduplication, replay/conflict, withdrawal and forward rollback.
+See `M5-challenge.md`.
+
+**`propose_suitability`, built** behind `MENTIS_RUST_WRITES=ladder_writes`
+(`suitability_writes.rs`): worker, organising and hand-started-session grants validate the complete
+suitability statement, check each evidence id by indexed act/entry point lookup, override any claimed
+`proposed_by` with the grant Participant, and append `suitability-proposed` in the keyed transaction.
+It never establishes or changes suitability. Parity in `tests/turns.rs` compares worker/session
+proposals and validation refusals row-for-row with Python. The tenfold guard adds 2,000 unrelated
+Turns and bounds the unchanged evidence lookup; the door-wide plan guard remains index-only. See
+`M5-suitability.md`.
+
+**`open_conversation` and `open_topic`, built** behind
+`MENTIS_RUST_WRITES=conversation_writes`: carried organising work and hand-started sessions create
+and establish Conversations, join their opener, and create Topics in the permitted Conversation in
+keyed transactions. Organising authority and session Topic placement are read at the writer's
+current record position; request fields never confer either. Parity and both tenfold guards are in
+`tests/turns.rs`; see `M5-conversation-writes.md`.
 
 **`record_request`, built** behind `MENTIS_RUST_WRITES=record_request` (`session_work.rs`), session
 only: the Turn in the named Conversation (`_named_conversation`), its lines (note, authorization
@@ -341,7 +392,8 @@ not in what a resend gets (`opkeys.writing` records the answer before either, as
   (48-83 ms); Rust, 0.16-0.28 s (6-7 ms), with one slow request in some rounds (1.4-2.5 s, every
   configuration had one).
 
-**Remaining, in order:** `contribute`'s `finding`/`problem` (M5). After those,
-the claim path of `respond` and `record_outcome`'s claims short of met (completion's
+**Remaining, in order:** the rest of M5's ladder/governance write doors (the richer
+`record_material` forms, adoption and adoptable proposal aliases), then the claim path of `respond` and `record_outcome`'s claims
+short of met (completion's
 `continuation`/`reconcile` and `knowledge.considered`), and the learning hook's evaluations and
 `dispatches` (M4).

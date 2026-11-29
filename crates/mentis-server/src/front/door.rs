@@ -375,6 +375,7 @@ async fn artifact_answer(
         delivered: granted.grant.delivered.clone(),
         operations: granted.grant.operations.clone(),
         run: identity.run.clone(),
+        persona: identity.persona.clone(),
         host: identity.host.clone(),
     };
     let root = shared.mirror.brain().to_path_buf();
@@ -479,6 +480,7 @@ async fn turn_answer(
         delivered: granted.grant.delivered.clone(),
         operations: granted.grant.operations.clone(),
         run: identity.run.clone(),
+        persona: identity.persona.clone(),
         host: identity.host.clone(),
     };
     let op = op.to_owned();

@@ -287,7 +287,7 @@ def seed(root, disputed=False):
         "t_parked": t_parked, "t_elsewhere": t_elsewhere, "t_governed": t_governed,
         "t_deeper": t_deeper, "block_post": block_post, "cutover": cutover, "each": each,
         "s_close": s_close, "s_child": s_child, "s_corrected": s_corrected,
-        "s_changed": s_changed, "s_after": s_after, "s_named": s_named},
+        "s_changed": s_changed, "s_after": s_after, "s_named": s_named, "doubt": doubt},
         default=str))
 
 

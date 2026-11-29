@@ -289,6 +289,50 @@ fn every_read_is_python_s_bytes_or_forwarded() {
     println!("forwarded: {}", forwarded.len());
 }
 
+#[test]
+fn find_cost_is_independent_of_tenfold_unrelated_history() {
+    let brain = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "find-tenfold");
+    on_brain("change", &brain);
+    let ask = mentis_ops::find::FindAsk {
+        q: "needle".to_owned(),
+        limit: 40,
+        here: None,
+    };
+
+    let run = |brain: &Path| {
+        let record = Brain::open(brain).unwrap();
+        let mut best = Duration::MAX;
+        let mut answer = None;
+        for _ in 0..5 {
+            let started = Instant::now();
+            let got = mentis_ops::find::record_hits(&record, ReadClass::Agent, &ask)
+                .unwrap()
+                .dumps();
+            best = best.min(started.elapsed());
+            answer = Some(got);
+        }
+        (answer.unwrap(), best)
+    };
+
+    let (before, small) = run(&brain);
+    let grown: Value =
+        serde_json::from_str(&side(&["grow-unrelated", brain.to_str().unwrap(), "2000"])).unwrap();
+    assert_eq!(grown["turns"], 2000);
+    let (after, large) = run(&brain);
+    assert_eq!(
+        after, before,
+        "unrelated history cannot change find's answer"
+    );
+    eprintln!(
+        "find over +{} unrelated Turns: {:?} -> {:?}",
+        grown["turns"], small, large
+    );
+    assert!(
+        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+        "tenfold unrelated-history guard: {small:?} -> {large:?}"
+    );
+}
+
 fn cut(text: &str) -> String {
     let mut out: String = text.chars().take(600).collect();
     if out.len() < text.len() {
