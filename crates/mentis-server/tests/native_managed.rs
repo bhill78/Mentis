@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use mentis_ops::overlay::ActiveExecution;
 use mentis_record::pyjson::{self, Py};
@@ -13,12 +14,16 @@ use mentis_server::mars::authority;
 use mentis_server::mars::durable::DurableStart;
 use mentis_server::mars::managed;
 use mentis_server::mars::policy::NativeStartPolicy;
+use mentis_server::mars::production;
 use mentis_server::mars::runs::Runs;
+use mentis_server::mars::selection;
 use mentis_server::mars::start::{self, StartContext, StartDecision, StartIdentity};
 use mentis_server::mars::{
-    DeliveryEvidence, DeliveryState, PermissionDecision, Placement, PromptSpec,
+    DeliveryEvidence, DeliveryState, LOCAL, NodeOffer, PermissionDecision, Placement, PromptSpec,
 };
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
+
+use mentis_server::front::native_grants::NativeGrants;
 
 static NEXT_BRAIN: AtomicUsize = AtomicUsize::new(0);
 
@@ -177,6 +182,118 @@ fn prompt_spec(observer: managed::DeliveryObserver, reservation: Value) -> Promp
         gate: None,
         on_delivery: observer,
     }
+}
+
+#[test]
+fn production_composition_owns_the_managed_gate_permission_and_delivery_hooks() {
+    let (root, seeded) = seed_brain(None);
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let authority = authority::read(&writer, &root, &text(&seeded, "request")).unwrap();
+    let offer = NodeOffer {
+        node: LOCAL.into(),
+        generation: 11,
+        facts: None,
+        backends: vec![json!({
+            "id": "codex",
+            "available": true,
+            "capabilities": ["call_mentis_tools"],
+            "contract": {"execution_modes": {
+                "default": "sandboxed",
+                "modes": {"sandboxed": {"state": "supported", "mechanism": "workspace-write"}}
+            }}
+        })],
+        capacity: json!({"codex": {"state": "available"}}),
+        backends_error: None,
+        capacity_error: None,
+    };
+    let dispatch = production::compose(
+        &[offer],
+        &NativeGrants::default(),
+        production::Request {
+            identity: StartIdentity {
+                id: "opr-native-production-managed".into(),
+                at: 1_796_300_200.0,
+                participant: text(&seeded, "agent"),
+                conversation: text(&seeded, "conversation"),
+                turn: text(&seeded, "turn"),
+                request: text(&seeded, "request"),
+                execution: "exe-native-production-managed".into(),
+                runtime: String::new(),
+                because: "native production accepted the managed request".into(),
+            },
+            decision: StartDecision {
+                authority,
+                reused: false,
+                continuity: Vec::new(),
+                requested_runtime: Some("codex".into()),
+                requested_model: None,
+                selected_model: None,
+                requested_effort: None,
+                selected_effort: None,
+                effective_model: None,
+                provider: None,
+                runtime_chosen_by_caller: true,
+                runtime_source: Some("managed route".into()),
+                runtime_binding: None,
+                model_chosen_by_caller: false,
+                selection_inputs: Py::Dict(Vec::new()),
+                selection_because: "pending native selection".into(),
+            },
+            context: StartContext::default(),
+            selection: selection::Request {
+                runtime: Some("codex".into()),
+                ..selection::Request::default()
+            },
+            declared_workspace: None,
+            local_workspace: Some(root.clone()),
+            execution_mode: None,
+            request_by_owner: true,
+            grant: production::GrantContext::Managed(py(&seeded["context"])),
+            delivered: vec!["ent-governing-a".into(), "ent-governing-b".into()],
+            bridge: "mentis-mcp".into(),
+            corpus: text(&seeded, "brain"),
+            record: root.to_string_lossy().into_owned(),
+            via: "http://127.0.0.1:8760".into(),
+            project: None,
+            meta: Map::new(),
+            open_timeout: Duration::from_secs(20),
+            cleanup_timeout: Duration::from_secs(2),
+        },
+    )
+    .unwrap();
+    let lifecycle = dispatch
+        .lifecycle(
+            writer.clone(),
+            Arc::new(Runs::new()),
+            &root,
+            Duration::from_secs(30),
+            production::PromptRequest {
+                prompt: "do the exact managed work".into(),
+                turn_timeout: Some(Duration::from_secs(90)),
+                admission: production::PromptAdmission::Managed {
+                    prepared_payloads: py(&json!({
+                        "full": "f".repeat(64),
+                        "continuation": null
+                    })),
+                    reservation_id: Some("opr-native-production-reservation".into()),
+                },
+                on_update: Box::new(|_| {}),
+            },
+        )
+        .unwrap();
+    assert_eq!(lifecycle.run.placement.node, LOCAL);
+    assert_eq!(lifecycle.start.record.id, "opr-native-production-managed");
+    assert!(lifecycle.start.after_start.is_some());
+    assert!(lifecycle.start.on_refusal.is_some());
+    assert_eq!(
+        lifecycle.prompt.reservation.as_ref().unwrap()["id"],
+        "opr-native-production-reservation"
+    );
+    assert!(lifecycle.prompt.gate.is_none());
+    drop(lifecycle);
+    drop(writer);
+    task.join();
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 fn admission_error(mode: &str, suffix: &str) -> String {

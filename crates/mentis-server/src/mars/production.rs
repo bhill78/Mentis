@@ -6,24 +6,53 @@
 //! caller cannot accidentally select against one backend and open another.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
+use mentis_ops::overlay::ActiveExecution;
 use mentis_record::pyjson::{self, Py};
-use mentis_record::write::ActRecord;
+use mentis_record::write::{ActRecord, Writer};
 use serde_json::{Map, Value};
 
+use crate::front::grants::Grant;
 use crate::front::native_grants::{self, NativeGrants};
 
+use super::durable::DurableStart;
+use super::managed;
 use super::mode;
 use super::permissions::{LivePolicy, RunIdentity};
+use super::policy::NativeStartPolicy;
+use super::runs::Runs;
 use super::selection;
 use super::start::{self, StartContext, StartDecision, StartIdentity};
 use super::workspace;
-use super::{NodeOffer, Placement, RunSpec};
+use super::{NodeOffer, Placement, PromptSpec, RunSpec, TimedUpdate};
 
 pub enum GrantContext {
     Ordinary,
     Managed(Py),
+}
+
+enum AdmissionContext {
+    Ordinary,
+    Managed { frozen: Py, delivered: Vec<String> },
+}
+
+/// The payload facts computed for the exact prompt. Managed dispatch reserves their digests in the
+/// same transaction as its start; ordinary work must not carry a managed reservation by mistake.
+pub enum PromptAdmission {
+    Ordinary,
+    Managed {
+        prepared_payloads: Py,
+        reservation_id: Option<String>,
+    },
+}
+
+pub struct PromptRequest {
+    pub prompt: String,
+    pub turn_timeout: Option<Duration>,
+    pub admission: PromptAdmission,
+    pub on_update: Box<dyn FnMut(&TimedUpdate) + Send>,
 }
 
 pub struct Request {
@@ -50,18 +79,27 @@ pub struct Request {
 }
 
 pub struct PreparedDispatch {
-    pub start: ActRecord,
-    pub placement: Placement,
-    pub workspace: String,
-    pub selected: selection::Decision,
-    pub mode: mode::Decision,
-    pub grant: native_grants::Prepared,
+    start: ActRecord,
+    placement: Placement,
+    workspace: String,
+    grant: native_grants::Prepared,
+    run: RunSpec,
+    admission: AdmissionContext,
+    grant_record: Grant,
+    corpus: String,
+}
+
+/// Everything the production caller may open and perform. Its prompt has the concrete permission
+/// owner and exact managed delivery observer installed; its durable start owns the only gate.
+pub struct PreparedLifecycle {
     pub run: RunSpec,
+    pub start: DurableStart,
+    pub prompt: PromptSpec,
 }
 
 impl PreparedDispatch {
     /// Construct the only production permission callback from this exact decided start.
-    pub fn permissions(
+    fn permissions(
         &self,
         writer: mentis_record::write::Writer,
         root: impl AsRef<std::path::Path>,
@@ -98,6 +136,95 @@ impl PreparedDispatch {
             Some(std::path::Path::new(&self.workspace)),
             wait,
         )
+    }
+
+    /// Bind the already-decided pre-open facts to the one durable lifecycle. This consumes the
+    /// dispatch so its grant, placement, admission hooks and RunSpec cannot be split across runs.
+    pub fn lifecycle(
+        self,
+        writer: Writer,
+        runs: Arc<Runs>,
+        root: impl AsRef<std::path::Path>,
+        permission_wait: Duration,
+        request: PromptRequest,
+    ) -> Result<PreparedLifecycle, String> {
+        let root = root.as_ref().to_path_buf();
+        let permission = self.permissions(writer.clone(), &root, permission_wait)?;
+        let policy = NativeStartPolicy::from_start(&root, &self.start)?;
+        let active = active_from(&self.start)?;
+
+        let (check, after_start, on_refusal, reservation, on_delivery) =
+            match (self.admission, request.admission) {
+                (AdmissionContext::Ordinary, PromptAdmission::Ordinary) => (
+                    policy.check(),
+                    None,
+                    None,
+                    None,
+                    Box::new(|_: &super::DeliveryEvidence| {}) as managed::DeliveryObserver,
+                ),
+                (
+                    AdmissionContext::Managed { frozen, delivered },
+                    PromptAdmission::Managed {
+                        prepared_payloads,
+                        reservation_id,
+                    },
+                ) => {
+                    let hooks = managed::prepare(
+                        writer.clone(),
+                        &root,
+                        &self.corpus,
+                        &self.start,
+                        frozen,
+                        delivered,
+                        prepared_payloads,
+                        reservation_id,
+                        policy,
+                    )?;
+                    if hooks.grant != self.grant_record {
+                        return Err(String::from(
+                            "managed admission and the prepared grant do not describe one run",
+                        ));
+                    }
+                    (
+                        hooks.check,
+                        Some(hooks.after_start),
+                        Some(hooks.on_refusal),
+                        Some(hooks.reservation),
+                        hooks.on_delivery,
+                    )
+                }
+                _ => {
+                    return Err(
+                        "the prompt's managed admission does not match production composition"
+                            .into(),
+                    );
+                }
+            };
+        let start = DurableStart {
+            writer,
+            runs,
+            record: self.start,
+            active,
+            placement: self.placement,
+            check,
+            after_start,
+            on_refusal,
+            grant: Some(self.grant),
+        };
+        let prompt = PromptSpec {
+            prompt: request.prompt,
+            reservation,
+            turn_timeout: request.turn_timeout,
+            permission: permission.callback(),
+            on_update: request.on_update,
+            gate: None,
+            on_delivery,
+        };
+        Ok(PreparedLifecycle {
+            run: self.run,
+            start,
+            prompt,
+        })
     }
 }
 
@@ -177,18 +304,30 @@ pub fn compose(
     request.context.execution_mode = Some(to_py(&mode.record)?);
     let start = start::record(request.identity, request.decision, request.context)?;
 
-    let grant = match &request.grant {
-        GrantContext::Ordinary => native_grants::from_start(
-            &request.corpus,
-            &start,
-            native_grants::Scope::Recorded,
-            request.delivered,
-        )?,
+    let (grant_record, admission) = match request.grant {
+        GrantContext::Ordinary => (
+            native_grants::from_start(
+                &request.corpus,
+                &start,
+                native_grants::Scope::Recorded,
+                request.delivered,
+            )?,
+            AdmissionContext::Ordinary,
+        ),
         GrantContext::Managed(frozen) => {
-            native_grants::managed_from_start(&request.corpus, &start, frozen, request.delivered)?
+            let delivered = request.delivered;
+            (
+                native_grants::managed_from_start(
+                    &request.corpus,
+                    &start,
+                    &frozen,
+                    delivered.clone(),
+                )?,
+                AdmissionContext::Managed { frozen, delivered },
+            )
         }
     };
-    let grant = grants.prepare(grant)?;
+    let grant = grants.prepare(grant_record.clone())?;
     let mcp = grant.mcp(
         &request.bridge,
         &request.record,
@@ -230,10 +369,34 @@ pub fn compose(
         start,
         placement: selected.placement.clone(),
         workspace,
-        selected,
-        mode,
         grant,
         run,
+        admission,
+        grant_record,
+        corpus: request.corpus,
+    })
+}
+
+fn active_from(start: &ActRecord) -> Result<ActiveExecution, String> {
+    let detail = match start.detail.as_ref() {
+        Some(Py::Dict(fields)) => fields,
+        _ => return Err("the composed start has no detail object".into()),
+    };
+    let persona = detail
+        .iter()
+        .find(|(key, _)| key == "persona")
+        .and_then(|(_, value)| value.as_str())
+        .map(str::to_owned);
+    Ok(ActiveExecution {
+        reference: start
+            .execution
+            .clone()
+            .ok_or("the composed start has no execution")?,
+        participant: start.actor.clone(),
+        conversation: start.conversation.clone(),
+        runtime: start.runtime.clone(),
+        persona,
+        for_expectation: start.caused_by.clone(),
     })
 }
 
@@ -264,7 +427,7 @@ mod tests {
             },
             decision: StartDecision {
                 authority: pyjson::dict([
-                    ("scope", Py::str("work")),
+                    ("scope", Py::str("worker")),
                     ("organising", Py::List(Vec::new())),
                 ]),
                 reused: false,
@@ -331,7 +494,9 @@ mod tests {
             std::env::temp_dir().join(format!("mentis-native-production-{}", std::process::id()));
         std::fs::create_dir_all(&workspace).unwrap();
         let grants = NativeGrants::default();
-        let prepared = compose(&[offer()], &grants, request(workspace.clone())).unwrap();
+        let mut request = request(workspace.clone());
+        request.context.persona = Some("ent-persona".into());
+        let prepared = compose(&[offer()], &grants, request).unwrap();
         assert_eq!(prepared.placement.node, LOCAL);
         assert_eq!(prepared.placement.runtime, "claude");
         assert_eq!(prepared.start.runtime.as_deref(), Some("claude"));
@@ -340,6 +505,10 @@ mod tests {
         assert_eq!(prepared.run.mcp_servers.len(), 1);
         assert_eq!(prepared.run.meta["mars/options"], json!({}));
         assert!(prepared.run.meta["mars/mcp"].is_object());
+        assert_eq!(
+            active_from(&prepared.start).unwrap().persona.as_deref(),
+            Some("ent-persona")
+        );
         let detail = prepared.start.detail.as_ref().unwrap();
         assert_eq!(
             detail.get("workspace").and_then(Py::as_str),
