@@ -347,6 +347,24 @@ def brief_work(brain):
                       "completed": completed}))
 
 
+def brief_open_run(brain):
+    """A compact brief whose ordering depends on this server's live-run observation."""
+    corpus, cv = python_side._open(brain)
+    owner = cv.resolve_participant("@r1-owner")
+    agent = cv.create_participant("@Brief-live-worker")
+    home = cv.open_conversation("Brief live run")
+    cv.join(owner, home, attributed_to=owner)
+    cv.join(agent, home, attributed_to=owner)
+    request = cv.expect(
+        cv.say(home, owner, _text("Run the live-dependent work")),
+        of=agent, kind="result", by=owner, conversation=home,
+    )
+    cv.record_act(actor=agent, act="execution-started", caused_by=request,
+                  conversation=home, execution="exe-brief-live")
+    corpus.close()
+    print(json.dumps({"conversation": home, "owner": owner, "request": request}))
+
+
 def foundation(brain, conversation):
     """The durable part of a brief, before CurrentWork is attached."""
     from mentis.core.orientation import foundation as compose
@@ -781,4 +799,5 @@ if __name__ == "__main__":
          "prepared": prepared,
          "compact-brief": compact_brief,
          "brief-work": brief_work,
+         "brief-open-run": brief_open_run,
          "sample": sample, "search-cost": search_cost}[what](*rest)

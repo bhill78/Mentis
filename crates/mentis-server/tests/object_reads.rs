@@ -605,6 +605,30 @@ fn compact_brief_projects_ordinary_pending_and_met_work() {
 }
 
 #[test]
+fn compact_brief_with_a_durable_open_run_keeps_the_live_overlay_seam() {
+    let brain = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "brief-open-run");
+    on_brain("change", &brain);
+    let made: Value =
+        serde_json::from_str(&side(&["brief-open-run", brain.to_str().unwrap()])).unwrap();
+    let conversation = made["conversation"].as_str().unwrap();
+    let participant = made["owner"].as_str().unwrap();
+    let record = Brain::open(&brain).unwrap();
+    let window = Window::new(&brain, &dist());
+    let registry = mentis_ops::working_views::Registry::new(8);
+    let args = Map::from_iter([("conversation".to_owned(), json!(conversation))]);
+    let identity = object_worker_reads::ReadIdentity {
+        participant: Some(participant.to_owned()),
+    };
+    assert_eq!(
+        object_worker_reads::read_kept(
+            "brief", &args, &record, &window, &identity, &registry,
+        ),
+        Read::NotOwned,
+        "live observation decides the run's CurrentWork group and ordering",
+    );
+}
+
+#[test]
 fn compact_brief_ordinary_work_is_independent_of_tenfold_unrelated_history() {
     let brain = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "brief-work-cost");
     on_brain("change", &brain);
