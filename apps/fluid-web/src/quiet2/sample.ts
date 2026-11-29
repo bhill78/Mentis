@@ -86,6 +86,10 @@ export interface Post {
   text?: string
   /** real: read from a Brain, so its actions act on the record */
   real?: boolean
+  /** A FOLDED ROOT THE CONVERSATION WINDOW NAMED BUT DID NOT VIEW (M5):
+   *  who, when, its number and why it folds, no words. The fold counts it;
+   *  showing the fold reads its view (`real.ts` `readStubs`). */
+  stub?: boolean
 }
 
 /* -- pictures, drawn here so the sample needs no files ------------------- */

@@ -238,7 +238,7 @@ export default function MiniConversation({ resource, canWrite, onEvidence }: Min
         if (!inFlow) {
           const root = await threadRootOf(conversation, target)
           if (!live || !mineStill()) return
-          await readThread(conversation, root)
+          await readThread(conversation, root, { to: target })
           if (!live || !mineStill()) return
           const got = postOf(target)
           if (root !== target) { setThread(root); setAt(target) }

@@ -187,7 +187,10 @@ export function adapt(t: Turn, conversation: Id, topicName: (id: Id) => string |
   if (body) blocks.push({ kind: 'text', md: body })
   /* the words as the body draws them, for placing passages in them */
   sources.set(t.id, bodySource({ ...t, parts }, !!head))
-  seedStatus(t.id, factsOf(t))
+  /* A LIGHT VIEW (the conversation window, M5) carries neither list: it says
+     nothing about who was addressed, so what the status reader holds stands
+     until the secondary read (`wantSecondary`) brings them */
+  if (hasSecondary(t)) seedStatus(t.id, factsOf(t))
   if (pictures.length === 1) blocks.push({ kind: 'figure', image: pictures[0] })
   else if (pictures.length > 1) blocks.push({ kind: 'wide', images: pictures })
   return {
@@ -239,6 +242,14 @@ const read = (url: string) => fetch(url, { headers: CLIENT_HEADERS })
 /** The thread a post belongs to: the server names a reply's root when asked
  *  for the reply's thread. */
 export async function threadRootOf(conversation: Id, post: Id): Promise<Id> {
+  /* the window's light view names its root: one Turn read, not its thread */
+  if (windowed.has(conversation)) {
+    const got = await read(`${convPath(conversation)}?window=ids&ids=${encodeURIComponent(post)}&batch=0`).catch(() => null)
+    if (isWindowAnswer(got)) {
+      const v = (got.turns ?? []).find((t) => t?.id === post)
+      if (v) { holdLight([v], conversation); return v.root ?? post }
+    }
+  }
   const r = await fetch(`/api/conversations/${encodeURIComponent(conversation)}/thread/${encodeURIComponent(post)}`, { headers: CLIENT_HEADERS })
   if (!r.ok) throw new Error(`${r.status} ${r.statusText}`)
   const j = await r.json().catch(() => null) as { root?: string; turn?: unknown; error?: string } | null
@@ -254,23 +265,215 @@ interface FlowPart {
   units: number | null
   /** threads older than this batch, and where it begins (its first post's number) */
   older: number; first: number | null
+  /** read through the conversation window (M5): `older` counts posts, and
+   *  each post's secondary facts are read after it is drawn */
+  windowed: boolean
+}
+
+/* -- THE CONVERSATION WINDOW (M5, docs/rust/M5-conversation-window.md) -----
+   A conversation opens from a bounded window: its latest WINDOW drawn
+   top-level posts with the first REPLIES of each one's replies, nothing
+   older. The answer is light -- each post's words, author, place in its
+   thread -- and everything else a post shows (who it addressed, what it
+   asks, its anchors, what its run returned, ...) is SECONDARY, read for the
+   posts drawn through `/api/turns?ids=` once they are on the page
+   (`wantSecondary`), so nothing secondary stands between the reader and the
+   posts.
+
+   EVERY WINDOW READ ALSO SAYS ITS LEGACY BATCH. Where the server's Rust front
+   declines, the request is forwarded unchanged to Python, which ignores
+   `window` and answers its legacy batch read; `batch=` keeps that answer
+   exactly the one this page asked for before (and `batch=0` keeps a thread
+   or ids read that was declined as small as Python's read can be). An
+   answer with no `window` key is read as before (`flowOf`). */
+export const WINDOW = 20
+export const REPLIES = 20
+/** a thread or ids page after the first: the most one read gives */
+const PAGE_MOST = 64
+
+export interface WindowMeta {
+  mode: 'recent' | 'before' | 'around' | 'after' | 'thread' | 'ids'
+  size?: number; replies?: number
+  first: number | null; last: number | null
+  older: number; newer: number; turns_total: number
+  /** thread mode: descendants after this page */
+  more?: number
+}
+/** A folded root inside the window's span: never a view. */
+export interface FoldedStub {
+  id: Id; number: number; at: number; author: Id; author_alias: string
+  agent_work: Turn['agent_work']; thread_replies: number
+}
+/** A root's reply page: its descendants shown (in thread order) and after them. */
+export interface ReplyPage { shown: number; more: number }
+export type LightView = Turn & { reply_page?: ReplyPage }
+export interface WindowAnswer {
+  id: Id; name: string; about?: string
+  participants: Conversation['participants']; topics: Conversation['topics']
+  window: WindowMeta
+  turns: LightView[]
+  folded?: FoldedStub[]
+  pending?: Id[]
+}
+
+export const isWindowAnswer = (j: unknown): j is WindowAnswer =>
+  !!j && typeof j === 'object' && !!(j as { window?: unknown }).window && typeof (j as { window?: unknown }).window === 'object'
+
+const convPath = (c: Id) => `/api/conversations/${encodeURIComponent(c)}`
+
+/** Conversations whose last flow read was answered by the window. */
+const windowed = new Set<Id>()
+/** WHETHER `conversation` is read through the window (its last flow read was). */
+export const isWindowed = (conversation: Id | null | undefined): boolean => !!conversation && windowed.has(conversation)
+
+/** The last light view of each post, and the secondary keys read for it. */
+const lightViews = new Map<Id, LightView>()
+const secondaryOf = new Map<Id, Partial<Turn>>()
+/** the revision each post's secondary read was made at, so an edit reads again */
+const secondaryAt = new Map<Id, string>()
+
+/** WHAT THE WINDOW LEAVES OUT and `/api/turns?ids=` carries: merged into a
+ *  held light view as they arrive. */
+export const SECONDARY_KEYS = ['addressees', 'expectations', 'decision_forms', 'anchors', 'returned_with', 'recovered',
+  'execution', 'runtime', 'linked_into', 'chose', 'discovered_under', 'operational_acts', 'inspector'] as const
+
+const hasSecondary = (t: unknown): boolean => {
+  const x = t as { addressees?: unknown; expectations?: unknown }
+  return Array.isArray(x.addressees) || Array.isArray(x.expectations)
+}
+
+const revisionKey = (t: Turn): string => JSON.stringify(t.revision ?? null)
+
+const topicOf = (id: Id) => topicNames.get(id)
+
+/** A light view as Quiet draws it: what the secondary read said of it
+ *  already, laid over it. */
+function adaptLight(v: LightView, conversation: Id): Post {
+  lightViews.set(v.id, v)
+  const s = secondaryOf.get(v.id)
+  return adapt((s ? { ...v, ...s } : v) as Turn, conversation, topicOf)
+}
+
+/* THE REPLIES OF A ROOT AS FAR AS THEY ARE PAGED: `shown` of its
+   descendants (thread order) are held, `more` follow. Never fewer than were
+   paged: a newer window that carries the first page again leaves the pages
+   read after it standing, and the count after them stays exact
+   (`thread_replies` is the whole thread). */
+const replyPages = new Map<Id, ReplyPage>()
+export const replyPageOf = (root: Id): ReplyPage | undefined => replyPages.get(root)
+function setReplyPage(root: Id, reached: number, moreAfterReached: number) {
+  const had = replyPages.get(root)
+  const shown = Math.max(had?.shown ?? 0, reached)
+  replyPages.set(root, { shown, more: Math.max(0, moreAfterReached - (shown - reached)) })
+}
+
+/** PUTS WHAT A WINDOW READ: a stub never takes the place of a post held whole. */
+function putRead(ps: Post[]) {
+  putPosts(ps.filter((p) => !(p.stub && posts.get(p.id) && !posts.get(p.id)!.stub)).map((p) => {
+    /* the flow's read knows the topics' names; keep them where it had them */
+    const had = posts.get(p.id)
+    return had?.topics?.length && !p.topics?.length ? { ...p, topics: had.topics } : p
+  }))
+}
+
+/** Light views read some other way than a flow (one Turn, a thread page). */
+function holdLight(vs: LightView[], conversation: Id) {
+  putRead(vs.filter(Boolean).map((v) => adaptLight(v, conversation)))
+}
+
+function stubPost(s: FoldedStub, conversation: Id): Post {
+  return {
+    id: s.id, agentWork: s.agent_work ?? null,
+    by: { id: s.author, name: s.author_alias, agent: false },
+    at: when(s.at), atTime: s.at, weight: 'brief', blocks: [],
+    number: s.number, conversation, root: s.id, threadCount: s.thread_replies,
+    real: true, stub: true,
+  }
+}
+
+/** FULL TURN VIEWS of `ids` (`/api/turns?ids=`, at most 64 a read), in the
+ *  order asked as far as they are read. */
+async function readFull(ids: Id[], low = false): Promise<Turn[]> {
+  const out: Turn[] = []
+  for (let i = 0; i < ids.length; i += PAGE_MOST) {
+    const chunk = ids.slice(i, i + PAGE_MOST)
+    const r = await fetch('/api/turns?ids=' + chunk.map(encodeURIComponent).join(','),
+      { headers: CLIENT_HEADERS, ...(low ? { priority: 'low' as const } : {}) })
+    if (!r.ok) throw new Error(`${r.status} ${r.statusText}`)
+    const body = await r.json() as { turns?: { id: Id; turn?: Turn | null }[] }
+    for (const row of body.turns ?? []) if (row?.turn) out.push(row.turn)
+  }
+  return out
+}
+
+/** A post the window could not view exactly (`pending`), read whole: placed
+ *  under the post it answers where that is held. */
+function adaptPending(t: Turn, conversation: Id): Post {
+  const parent = t.answering ? posts.get(t.answering) : undefined
+  const root = t.root ?? (t.answering ? (parent?.root ?? (parent ? t.answering : undefined)) : t.id)
+  return adapt({ ...t, root } as Turn, conversation, topicOf)
+}
+
+/** A WINDOW ANSWER, held: its light views, its folded stubs and its pending
+ *  posts (read whole), and the flow it stands for. */
+export async function flowOfWindow(w: WindowAnswer, conversation: Id, readPending: (ids: Id[]) => Promise<Turn[]> = readFull): Promise<FlowPart> {
+  windowed.add(conversation)
+  for (const p of w.participants ?? []) names.set(p.participant, p.alias)
+  for (const x of w.topics ?? []) topicNames.set(x.id, x.name)
+  const views = (w.turns ?? []).filter(Boolean)
+  const adapted = views.map((v) => adaptLight(v, conversation))
+  putRead(adapted)
+  const pending = w.pending?.length ? (await readPending(w.pending).catch(() => [] as Turn[])).map((t) => adaptPending(t, conversation)) : []
+  const stubs = (w.folded ?? []).filter(Boolean).map((s) => stubPost(s, conversation))
+  putRead([...pending, ...stubs])
+  for (const v of views) if (v.reply_page) setReplyPage(v.id, v.reply_page.shown, v.reply_page.more)
+  const held = new Set([...adapted, ...pending].map((p) => p.id))
+  const isTop = (p: Post) => !p.replyTo || !(p.root && p.root !== p.id && held.has(p.root))
+  const tops = [...adapted, ...pending].filter(isTop).map((p) => p.id)
+  const byNumber = (a: Id, b: Id) => (posts.get(a)?.number ?? 0) - (posts.get(b)?.number ?? 0)
+  const top = [...new Set([...tops, ...stubs.map((s) => s.id)])].sort(byNumber)
+  return {
+    name: repairText(w.name), total: w.window.turns_total, top, all: [...adapted, ...pending, ...stubs].map((p) => p.id),
+    topics: (w.topics ?? []).map((x) => ({ id: x.id, key: x.name, name: x.name, count: x.turns })),
+    participants: w.participants ?? [],
+    units: null,
+    older: w.window.older ?? 0,
+    first: w.window.first ?? null,
+    windowed: true,
+  }
 }
 
 /** The flow of a conversation: its latest threads (or those around one
- *  number), each post held in the store. */
+ *  number), each post held in the store. A topic in force is the server's
+ *  own read of that topic's posts (the legacy batch); otherwise the window,
+ *  read as the legacy batch where the server answers that instead. */
 export async function readFlow(conversation: Id, around?: number, topic?: Id): Promise<FlowPart> {
-  /* a topic in force: the server's own read of that topic's posts */
-  const c = await read(`/api/conversations/${encodeURIComponent(conversation)}?batch=${around ? 6 : 30}${around ? `&around=${around}` : ''}${topic ? `&topic=${encodeURIComponent(topic)}` : ''}`) as Conversation
-  return flowOf(c, conversation)
+  if (topic) {
+    const c = await read(`${convPath(conversation)}?batch=${around ? 6 : 30}${around ? `&around=${around}` : ''}&topic=${encodeURIComponent(topic)}`) as Conversation
+    return flowOf(c, conversation)
+  }
+  const j = await read(`${convPath(conversation)}?window=${around ? 6 : WINDOW}&replies=${REPLIES}&batch=${around ? 6 : 30}${around ? `&around=${around}` : ''}`)
+  return answerOf(j, conversation)
 }
 
 /** The batch before post number `before`: older threads of the same flow. */
 export async function readEarlier(conversation: Id, before: number, topic?: Id): Promise<FlowPart> {
-  const c = await read(`/api/conversations/${encodeURIComponent(conversation)}?batch=30&before=${before}${topic ? `&topic=${encodeURIComponent(topic)}` : ''}`) as Conversation
-  return flowOf(c, conversation)
+  if (topic) {
+    const c = await read(`${convPath(conversation)}?batch=30&before=${before}&topic=${encodeURIComponent(topic)}`) as Conversation
+    return flowOf(c, conversation)
+  }
+  const j = await read(`${convPath(conversation)}?window=${WINDOW}&replies=${REPLIES}&batch=30&before=${before}`)
+  return answerOf(j, conversation)
 }
 
-function flowOf(c: Conversation, conversation: Id): FlowPart {
+/** Either shape of answer, as the flow it stands for. */
+export function answerOf(j: unknown, conversation: Id, readPending?: (ids: Id[]) => Promise<Turn[]>): Promise<FlowPart> {
+  if (isWindowAnswer(j)) return flowOfWindow(j, conversation, readPending)
+  windowed.delete(conversation)
+  return Promise.resolve(flowOf(j as Conversation, conversation))
+}
+
+export function flowOf(c: Conversation, conversation: Id): FlowPart {
   for (const p of c.participants ?? []) names.set(p.participant, p.alias)
   for (const x of c.topics ?? []) topicNames.set(x.id, x.name)
   const adapted = (c.turns ?? []).filter(Boolean).map((t) => adapt(t, conversation, (id) => topicNames.get(id)))
@@ -285,19 +488,133 @@ function flowOf(c: Conversation, conversation: Id): FlowPart {
     units: c.batch?.units_total ?? null,
     older: c.batch?.older ?? 0,
     first: c.batch?.first ?? null,
+    windowed: false,
   }
+}
+
+/* -- SECONDARY, AFTER THE POSTS ARE DRAWN ---------------------------------
+   Each post drawn from a light view is read whole once (again only when it
+   is edited), at most 64 a read, one read at a time, at low priority, and
+   what it adds is laid over the post held: the post object is replaced in
+   the store, its element and everything around it (the scroll, a draft) is
+   React's to keep, and nothing is read again on that account. A failed read
+   leaves the light post standing; it is asked again when it is next drawn. */
+const secondaryWanted = new Set<Id>()
+let secondaryTimer = 0
+let secondaryReading = false
+
+/** Asks the secondary read for those of `ids` drawn from a light view and
+ *  not yet read at their revision. */
+export function wantSecondary(ids: Id[]) {
+  for (const id of ids) {
+    const v = lightViews.get(id)
+    if (!v || secondaryAt.get(id) === revisionKey(v)) continue
+    secondaryWanted.add(id)
+  }
+  if (secondaryWanted.size && !secondaryTimer && !secondaryReading) secondaryTimer = setTimeout(flushSecondary, 60) as unknown as number
+}
+
+/** What a whole Turn view adds to the light view held. */
+export function mergeSecondary(full: Turn): Post | null {
+  const v = lightViews.get(full.id)
+  const p = posts.get(full.id)
+  if (!v || !p?.conversation) return null
+  const s: Partial<Turn> = {}
+  for (const k of SECONDARY_KEYS) if (k in full) (s as Record<string, unknown>)[k] = (full as unknown as Record<string, unknown>)[k]
+  secondaryOf.set(full.id, s)
+  secondaryAt.set(full.id, revisionKey(v))
+  const next = adapt({ ...v, ...s } as Turn, p.conversation, topicOf)
+  return p.topics?.length && !next.topics?.length ? { ...next, topics: p.topics } : next
+}
+
+async function flushSecondary() {
+  secondaryTimer = 0
+  if (secondaryReading) return
+  const batch = [...secondaryWanted].slice(0, PAGE_MOST)
+  batch.forEach((id) => secondaryWanted.delete(id))
+  if (!batch.length) return
+  secondaryReading = true
+  try {
+    const got = await readFull(batch, true)
+    const merged = got.map(mergeSecondary).filter((p): p is Post => !!p)
+    if (merged.length) putPosts(merged)
+  } catch { /* the light posts stand; drawn again, they are asked again */ } finally {
+    secondaryReading = false
+    if (secondaryWanted.size) secondaryTimer = setTimeout(flushSecondary, 60) as unknown as number
+  }
+}
+
+/* -- FOLDED ROOTS, SHOWN ------------------------------------------------- */
+const stubsReading = new Set<Id>()
+
+/** THE VIEWS OF FOLDED ROOTS the reader asked to see (`window=ids`, at most
+ *  64 a read); where the server answers no window, their whole views. */
+export async function readStubs(conversation: Id, ids: Id[]): Promise<void> {
+  const want = ids.filter((id) => posts.get(id)?.stub && !stubsReading.has(id))
+  if (!want.length) return
+  want.forEach((id) => stubsReading.add(id))
+  try {
+    for (let i = 0; i < want.length; i += PAGE_MOST) {
+      const chunk = want.slice(i, i + PAGE_MOST)
+      const j = await read(`${convPath(conversation)}?window=ids&ids=${chunk.map(encodeURIComponent).join(',')}&batch=0`).catch(() => null)
+      if (isWindowAnswer(j)) {
+        holdLight(j.turns ?? [], conversation)
+        for (const v of j.turns ?? []) if (v?.reply_page) setReplyPage(v.id, v.reply_page.shown, v.reply_page.more)
+        const left = [...new Set([...(j.pending ?? []), ...chunk.filter((id) => posts.get(id)?.stub && !(j.pending ?? []).includes(id))])]
+        if (left.length) putRead((await readFull(left)).map((t) => adaptPending(t, conversation)))
+      } else {
+        putRead((await readFull(chunk)).map((t) => adaptPending(t, conversation)))
+      }
+    }
+  } finally { want.forEach((id) => stubsReading.delete(id)) }
 }
 
 interface ThreadRead { conversation: Id; root: Id; turn: Turn; replies_total: number; replies: Turn[] }
 
-/** A whole thread, every post in it held in the store. */
-export async function readThread(conversation: Id, root: Id): Promise<void> {
-  const t = await read(`/api/conversations/${encodeURIComponent(conversation)}/thread/${encodeURIComponent(root)}`) as ThreadRead
-  putPosts([t.turn, ...(t.replies ?? [])].filter(Boolean).map((x) => adapt(x, conversation, (id) => topicNames.get(id))).map((p) => {
-    /* the flow's read knows the topics' names; keep them where it had them */
-    const had = posts.get(p.id)
-    return had?.topics?.length && !p.topics?.length ? { ...p, topics: had.topics } : p
-  }))
+/** HOW A THREAD IS READ AGAIN: from its start through what is held (an edit,
+ *  a post, an open), its newest held page and after (the pulse: `tail`),
+ *  and as far as one post in it (`to`: a search result, a referenced post). */
+export interface ThreadAsk { to?: Id; tail?: boolean }
+
+/** A thread, every post in it held in the store: through the window, one
+ *  page of replies at a time (`replyPageOf` says how many more), or whole
+ *  through the thread route where the conversation is not read by window. */
+export async function readThread(conversation: Id, root: Id, ask: ThreadAsk = {}): Promise<void> {
+  if (windowed.has(conversation) && await readThreadWindow(conversation, root, ask)) return
+  const t = await read(`${convPath(conversation)}/thread/${encodeURIComponent(root)}`) as ThreadRead
+  putRead([t.turn, ...(t.replies ?? [])].filter(Boolean).map((x) => adapt(x, conversation, topicOf)))
+}
+
+/** THE NEXT PAGE OF A ROOT'S REPLIES ("N more replies"). */
+export async function readMoreReplies(conversation: Id, root: Id): Promise<void> {
+  const page = replyPages.get(root)
+  if (!page) { await readThread(conversation, root); return }
+  await readThreadWindow(conversation, root, {}, page.shown)
+}
+
+/** Pages of `window=thread`; false where the server answered no window. */
+async function readThreadWindow(conversation: Id, root: Id, ask: ThreadAsk, moreFrom?: number): Promise<boolean> {
+  const held = replyPages.get(root)?.shown ?? 0
+  let skip = moreFrom ?? (ask.tail ? Math.max(0, held - REPLIES) : 0)
+  let size = moreFrom !== undefined || ask.tail || held > REPLIES || ask.to ? PAGE_MOST : REPLIES
+  for (let page = 0; page < 200; page++) {
+    const j = await read(`${convPath(conversation)}?window=thread&root=${encodeURIComponent(root)}&skip=${skip}&replies=${size}&batch=0`)
+    if (!isWindowAnswer(j)) return false
+    const views = (j.turns ?? []).filter(Boolean)
+    holdLight(views, conversation)
+    const pend = j.pending ?? []
+    if (pend.length) putRead((await readFull(pend).catch(() => [] as Turn[])).map((t) => adaptPending(t, conversation)))
+    const reached = skip + views.filter((v) => v.id !== root).length + pend.filter((id) => id !== root).length
+    const more = j.window.more ?? 0
+    setReplyPage(root, reached, more)
+    putPosts([])                       // the count moved: drawn again
+    if (more <= 0 || reached <= skip) break
+    skip = reached
+    if (moreFrom !== undefined) break
+    if ((!ask.to || posts.has(ask.to)) && reached >= held) break
+    size = PAGE_MOST
+  }
+  return true
 }
 
 /* -- THE THREAD BEING READ FOLLOWS THE RECORD TOO -------------------------
@@ -359,9 +676,12 @@ export function useThread(root: Id | null): { loading: boolean; error: string | 
     let live = true
     const again = readingAgain(was.current, root, advance)
     was.current = { root, advance }
+    /* ITS FIRST PAGE OF REPLIES CAME WITH THE WINDOW: nothing to read until
+       the record moves (then the newest held page and after, `tail`) */
+    if (!again && windowed.has(conversation) && replyPages.has(root)) { setState({ loading: false, error: null }); return }
     if (!again) setState({ loading: true, error: null })
     began.current = Date.now()
-    readThread(conversation, root).then(() => { if (live) setState({ loading: false, error: null }) })
+    readThread(conversation, root, again ? { tail: true } : {}).then(() => { if (live) setState({ loading: false, error: null }) })
       /* a reread that fails changes nothing: what was read is still true */
       .catch((e: unknown) => { if (live && !again) setState({ loading: false, error: String(e) }) })
     return () => { live = false }
@@ -387,6 +707,8 @@ export interface FlowRead {
   /** threads older than those read, and the number to read before */
   older: number
   first: number | null
+  /** read through the conversation window (M5): `older` counts posts */
+  windowed?: boolean
 }
 
 /* THE LONG-FORM REEL: real posts chosen from the dev Brain for what they hold
@@ -483,6 +805,21 @@ export function keepingEarlier(shown: FlowRead | null, got: FlowRead, held: (id:
   }
 }
 
+/** WHAT READING EARLIER SHOWS: the earlier page's top-level posts ahead of
+ *  what is shown, each once, in order, and how much is older still as the
+ *  earlier page says. A reply shown alone (its root not read yet) goes under
+ *  its root once that arrives. */
+export function withEarlier(g: FlowRead, f: Pick<FlowPart, 'top' | 'older' | 'first' | 'participants'>, held: (id: Id) => Post | undefined = postOf): FlowRead {
+  const known = new Set(g.top)
+  const top = [...f.top.filter((x) => !known.has(x)), ...g.top]
+  const tops = new Set(top)
+  const under = (x: Id) => { const p = held(x); return !!(p?.replyTo && p.root && p.root !== x && tops.has(p.root)) }
+  return {
+    ...g, top: top.filter((x) => !under(x)), older: f.older, first: f.first,
+    participants: [...new Map([...g.participants, ...f.participants.map((p) => ({ id: p.participant, name: p.alias }))].map((p) => [p.id, p])).values()],
+  }
+}
+
 /** A real conversation's latest posts (`conversation`), or the reel. A new
  *  `reread` reads it again (after a post), keeping what is shown meanwhile;
  *  it also reads again, by itself, when the pulse says this conversation's
@@ -537,29 +874,26 @@ export function useRealFlow(mode: 'real' | 'long' | null, conversation: Id | nul
           top: all.map((x) => x.id).filter((x): x is Id => !!x),
           topics: [],
           participants: [...new Map(all.flatMap((x) => people(x.f.participants)).map((p) => [p.id, p])).values()],
-          conversation: null, older: 0, first: null, units: null, topic: null,
+          conversation: null, older: 0, first: null, units: null, topic: null, windowed: false,
         }))
     job.then((r) => { if (live) setGot((g) => (keep ? keepingEarlier(g, r) : r)) })
       .catch((e: unknown) => { if (live) setError(String(e)) })
     return () => { live = false }
   }, [mode, conversation, reread, around, topic, advance]) // eslint-disable-line react-hooks/exhaustive-deps
+  /* SECONDARY, ONCE THE POSTS ARE DRAWN (effects run after the paint): the
+     top-level posts read from a light view are read whole, at low priority;
+     replies are asked for as their fold draws them (Thread.tsx `ReplyTree`) */
+  useEffect(() => { if (got?.windowed) wantSecondary(got.top) }, [got])
   /* EARLIER POSTS: the batch before the first read, put ahead of it */
   const earlier = mode === 'real' && conversation && got && got.topic === (topic ?? null) && got.older > 0 && got.first !== null && !more
     ? async () => {
         setMore(true)
         try {
           const f = await readEarlier(conversation, got.first!, got.topic ?? undefined)
-          const known = new Set(got.top)
           setGot((g) => {
             if (!g || g.conversation !== conversation || g.topic !== got.topic) return g
-            /* a reply shown alone (its root not read yet) goes under its root once that arrives */
-            const top = [...f.top.filter((x) => !known.has(x)), ...g.top]
-            const tops = new Set(top)
-            const under = (x: Id) => { const p = postOf(x); return !!(p?.replyTo && p.root && p.root !== x && tops.has(p.root)) }
-            return {
-            ...g, top: top.filter((x) => !under(x)), older: f.older, first: f.first,
-            participants: [...new Map([...g.participants, ...f.participants.map((p) => ({ id: p.participant, name: p.alias }))].map((p) => [p.id, p])).values()],
-          } })
+            return withEarlier(g, f)
+          })
         } catch (e) { setError(`Could not read earlier posts: ${String(e)}`) } finally { setMore(false) }
       }
     : null

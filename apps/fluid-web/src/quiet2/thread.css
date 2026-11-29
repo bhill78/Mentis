@@ -92,3 +92,6 @@ li.q2-tree-flat > .q2-tree-mark { left: -15px; }
   ol.q2-tree-level > li.q2-reply.q2-tree-level::after,
   ol.q2-tree-flat > li.q2-reply.q2-tree-flat::after { transition: border-color .12s; }
 }
+
+/* "N more replies" (M5): the next page of a long thread's replies */
+.q2-more-replies { margin: 8px 0 4px; padding-left: var(--q2-indent, 36px); font: var(--type-meta); color: var(--text-faint); }
