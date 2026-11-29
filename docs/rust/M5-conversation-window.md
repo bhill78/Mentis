@@ -100,6 +100,14 @@ and `expectations` (its status) and `returned_with` (what its run returned): the
 after the window is drawn. Conversation-level `owed`, `awaiting`, `failures`, `instructions`,
 `origin`, `linked` are not part of the window.
 
+`origin` has its own Rust-owned lineage read:
+`GET /api/conversations/<cid>/origin`. It resolves only the child's first `opened-from` link, its
+anchor and immutable selector/version, the anchored Turn and its home Conversation's current name.
+It shares the anchor-part source/deletion resolver, including excerpt withholding after deletion,
+and uses the child Conversation's recorded opening reason when erasure blanked the link. A
+Conversation opened from nothing answers `origin: null`. Its cost follows that one lineage and is
+independent of either Conversation's unrelated history.
+
 ## Secondary
 
     GET /api/conversations/<cid>?window=secondary&ids=<turn>,<turn>,...&fields=name   (at most 64)

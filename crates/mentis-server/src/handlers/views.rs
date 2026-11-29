@@ -1,5 +1,6 @@
 //! R4.2's owner-side durable views.
 
+use mentis_ops::annotations::ConversationOrigin;
 use mentis_ops::conversation_secondary::{self, ConversationSecondary, ConversationSecondaryArgs};
 use mentis_ops::conversation_secondary::{TurnFields, TurnFieldsArgs};
 use mentis_ops::conversation_window::{self, ConversationWindow, ConversationWindowArgs, Mode};
@@ -307,6 +308,15 @@ fn conversation_fields(context: &Context, ask: &Ask) -> Reply {
     let Some(rest) = ask.path.strip_prefix("/api/conversations/") else {
         return Reply::NotOwned;
     };
+    if let Some(conversation) = rest.strip_suffix("/origin") {
+        if !plain_id(conversation) {
+            return Reply::NotOwned;
+        }
+        return match read(context, &ConversationOrigin, &conversation.to_owned(), None) {
+            Ok(mut result) => answer(result.rows.pop().unwrap().0),
+            Err(error) => failed(error),
+        };
+    }
     if !plain_id(rest) {
         return Reply::NotOwned;
     }

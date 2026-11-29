@@ -249,6 +249,11 @@ the Conversation secondary window. Any pending Turn forwards the request whole s
 its per-id exception rows. The byte oracle covers selection, order, deduplication and refusals; a
 tenfold guard proves unrelated history does not affect output or cost.
 
+**Conversation origin, built:** `/api/conversations/<id>/origin` resolves deep-dive lineage in
+Rust through the same anchor/version/deletion reading as Turn anchor parts. It reads only the one
+`opened-from` link, anchor, anchored Turn and parent Conversation; an ordinary Conversation answers
+`origin: null`. The Python/Rust fixture covers both and a parent with tenfold unrelated history.
+
 **`record_request`, built** behind `MENTIS_RUST_WRITES=record_request` (`session_work.rs`), session
 only: the Turn in the named Conversation (`_named_conversation`), its lines (note, authorization
 with the session's alias, repository, branch), the expectation of the session (`manual_session`,
