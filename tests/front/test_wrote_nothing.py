@@ -54,6 +54,12 @@ FILE_DOORS = {
     "mentis-server/src/handlers/magnet_collection.rs": (
         2, "a validated `presentation/magnets/<id>.json` definition and an admitted held artifact "
            "at `artifacts/sha256/<2>/<digest>`, both under the Brain and read-only"),
+    "mentis-server/src/handlers/magnet_perspective.rs": (
+        2, "a validated `presentation/magnets/<id>.json` definition under the Brain, read-only, "
+           "for indexed Perspective reads and summary freshness"),
+    "mentis-server/src/front/perspective.rs": (
+        1, "a validated `presentation/magnets/<id>.json` definition under the Brain, read-only, "
+           "before an owner-authorized Perspective lifecycle write"),
     "mentis-server/src/source_acquisition.rs": (
         5, "digest-named files in the verified private Source preview staging directory, and "
            "admitted held Source artifacts at `artifacts/sha256/<2>/<digest>` for relational "
