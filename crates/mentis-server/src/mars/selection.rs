@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
+use super::model;
 use super::{NodeOffer, Placement};
 
 const KNOWN_CAPABILITIES: [&str; 18] = [
@@ -50,6 +51,11 @@ pub struct Request {
     pub prefer: Option<Placement>,
     /// Process-local selection ordinals, keyed by `node\0runtime`; lower is older.
     pub last_selected: BTreeMap<String, u64>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub need: Option<model::Need>,
+    pub standing: Vec<Value>,
+    pub exploratory: bool,
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -58,6 +64,7 @@ pub struct Decision {
     /// Stable, bounded evidence suitable for `selection_inputs`.
     pub considered: Vec<Considered>,
     pub because: Vec<String>,
+    pub model: Option<model::Decision>,
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -77,6 +84,7 @@ struct Candidate {
     node: String,
     runtime: String,
     capacity: Capacity,
+    model: Option<model::Decision>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -280,6 +288,55 @@ pub fn select(offers: &[NodeOffer], request: &Request) -> Result<Decision, Strin
                 });
                 continue;
             }
+            let model = if let Some(need) = request.need.as_ref() {
+                if request.model.is_some()
+                    && request.runtime.is_none()
+                    && !model::candidates_of(backend).iter().any(|candidate| {
+                        candidate.model.as_deref() == request.model.as_deref()
+                            || candidate
+                                .aliases
+                                .iter()
+                                .any(|alias| Some(alias.as_str()) == request.model.as_deref())
+                    })
+                {
+                    considered.push(Considered {
+                        node: offer.node.clone(),
+                        runtime: runtime.to_owned(),
+                        outcome: "excluded",
+                        why: "the named model is not in this runtime's catalogue".into(),
+                        capacity: cap.word(),
+                    });
+                    continue;
+                }
+                match model::select(
+                    backend,
+                    &request.standing,
+                    &model::Request {
+                        need: need.clone(),
+                        model: request.model.clone(),
+                        effort: request.effort.clone(),
+                        runtime_named: request.runtime.as_deref() == Some(runtime),
+                        exploratory: request.exploratory,
+                    },
+                ) {
+                    Ok(decision) => Some(decision),
+                    Err(error) if request.runtime.as_deref() == Some(runtime) => {
+                        return Err(error);
+                    }
+                    Err(error) => {
+                        considered.push(Considered {
+                            node: offer.node.clone(),
+                            runtime: runtime.to_owned(),
+                            outcome: "excluded",
+                            why: error,
+                            capacity: cap.word(),
+                        });
+                        continue;
+                    }
+                }
+            } else {
+                None
+            };
             candidates.push(Candidate {
                 node_order,
                 runtime_order,
@@ -287,6 +344,7 @@ pub fn select(offers: &[NodeOffer], request: &Request) -> Result<Decision, Strin
                 node: offer.node.clone(),
                 runtime: runtime.to_owned(),
                 capacity: cap,
+                model,
             });
         }
     }
@@ -339,6 +397,50 @@ pub fn select(offers: &[NodeOffer], request: &Request) -> Result<Decision, Strin
         }
     }
 
+    if request.model.is_none() && request.need.is_some() {
+        let category = |candidate: &Candidate| match candidate.model.as_ref() {
+            Some(model) if request.exploratory && model.exploratory => 0,
+            Some(model) if model.verdict.as_deref() == Some("established") => {
+                if request.exploratory { 1 } else { 0 }
+            }
+            Some(_) => 2,
+            None => 3,
+        };
+        let least = candidates
+            .iter()
+            .map(|candidate| {
+                (
+                    category(candidate),
+                    candidate
+                        .model
+                        .as_ref()
+                        .map_or((u8::MAX, i8::MAX, true, usize::MAX), |model| model.rank),
+                )
+            })
+            .min()
+            .expect("placement has candidates");
+        let sufficient: Vec<Candidate> = candidates
+            .iter()
+            .filter(|candidate| {
+                (
+                    category(candidate),
+                    candidate
+                        .model
+                        .as_ref()
+                        .map_or((u8::MAX, i8::MAX, true, usize::MAX), |model| model.rank),
+                ) == least
+            })
+            .cloned()
+            .collect();
+        if sufficient.len() < candidates.len() {
+            because.push(
+                "least sufficient native model/effort candidates retained before node choice"
+                    .into(),
+            );
+            candidates = sufficient;
+        }
+    }
+
     let chosen = if let Some(prefer) = request.prefer.as_ref() {
         if let Some(candidate) = candidates
             .iter()
@@ -381,6 +483,7 @@ pub fn select(offers: &[NodeOffer], request: &Request) -> Result<Decision, Strin
         },
         considered,
         because,
+        model: chosen.model,
     })
 }
 
@@ -644,5 +747,92 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("node-b"));
+    }
+
+    #[test]
+    fn model_standing_is_applied_per_runtime_before_node_then_runtime_choice() {
+        let offers = vec![
+            offer(
+                "local",
+                1,
+                json!([{"id":"local", "available":true, "modelCatalogue":{"models":[
+                    {"id":"large", "status":"listed", "efforts":["medium"]}
+                ]}}]),
+                json!({"local":{"state":"available"}}),
+            ),
+            offer(
+                "node-devbox",
+                2,
+                json!([{"id":"codex", "available":true, "modelCatalogue":{"models":[
+                    {"id":"fitting", "status":"listed", "efforts":["medium"]}
+                ]}}]),
+                json!({"codex":{"state":"available"}}),
+            ),
+        ];
+        let got = select(
+            &offers,
+            &Request {
+                need: Some(model::Need {
+                    level: "substantial".into(),
+                    open: false,
+                    soft: false,
+                    sources: vec!["stated".into()],
+                }),
+                standing: vec![
+                    json!({"id":"large-rule","source":"owner","pattern":"large","runtimes":["local"],
+                        "reasoning_max":"deep","open":true}),
+                    json!({"id":"fit-rule","source":"owner","pattern":"fitting","runtimes":["codex"],
+                        "reasoning_max":"substantial","open":false}),
+                ],
+                ..Request::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(got.placement.node, "node-devbox");
+        assert_eq!(got.placement.runtime, "codex");
+        assert_eq!(got.model.unwrap().model.as_deref(), Some("fitting"));
+        assert!(
+            got.because
+                .iter()
+                .any(|why| why.contains("least sufficient"))
+        );
+    }
+
+    #[test]
+    fn a_named_model_is_placed_only_where_that_node_runtime_offers_it() {
+        let offers = vec![
+            offer(
+                "local",
+                1,
+                json!([{"id":"codex", "available":true, "modelCatalogue":{"models":[
+                    {"id":"other", "status":"listed", "efforts":["medium"]}
+                ]}}]),
+                json!({"codex":{"state":"available"}}),
+            ),
+            offer(
+                "node-devbox",
+                2,
+                json!([{"id":"codex", "available":true, "modelCatalogue":{"models":[
+                    {"id":"wanted", "status":"refused", "efforts":["medium"]}
+                ]}}]),
+                json!({"codex":{"state":"available"}}),
+            ),
+        ];
+        let got = select(
+            &offers,
+            &Request {
+                model: Some("wanted".into()),
+                need: Some(model::Need {
+                    level: "substantial".into(),
+                    open: false,
+                    soft: false,
+                    sources: vec!["stated".into()],
+                }),
+                ..Request::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(got.placement.node, "node-devbox");
+        assert_eq!(got.model.unwrap().model.as_deref(), Some("wanted"));
     }
 }

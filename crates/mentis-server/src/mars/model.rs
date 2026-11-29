@@ -237,6 +237,37 @@ pub struct Judged {
     pub effort_floor_unverified: bool,
 }
 
+#[derive(Clone, Debug)]
+pub struct Request {
+    pub need: Need,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// A fixed runtime is never replaced because its model standing is weak or unknown.
+    pub runtime_named: bool,
+    /// Already validated structured exploratory work with a bounded `done_when`.
+    pub exploratory: bool,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct Decision {
+    /// What is sent to MARS; `None` means the runtime's own default.
+    pub model: Option<String>,
+    /// What is sent to MARS; `None` means its own default or effort embedded in the model id.
+    pub effort: Option<String>,
+    pub effective_model: Option<String>,
+    pub selected_effort: Option<String>,
+    pub attempt: Option<&'static str>,
+    pub exploratory: bool,
+    pub effort_floor_unverified: bool,
+    pub verdict: Option<String>,
+    pub by: Option<String>,
+    pub statement: Option<String>,
+    pub why: String,
+    /// Internal least-sufficient ordering; serialized evidence uses the candidate fields above.
+    #[serde(skip)]
+    pub rank: (u8, i8, bool, usize),
+}
+
 impl Judged {
     /// Python `_sel.rank`: verified effort, weaker sufficient statement, lesser effort.
     pub fn rank(&self) -> (u8, i8, bool, usize) {
@@ -745,6 +776,207 @@ pub fn judged(
     Ok(rows)
 }
 
+/// Choose model and effort inside an already-selected runtime.
+///
+/// This is the Python selector's suitability/unknown policy without capacity (capacity belongs to
+/// node/runtime placement and its model-group layer). Named fields are never substituted. Unknown
+/// models are automatic only for validated exploratory work, soft/light fallback, or a demanding
+/// non-critical unverified attempt from MARS's discovered catalogue. Review and authority-sensitive
+/// work never automatically runs on unknown standing.
+pub fn select(
+    backend: &Value,
+    statements: &[Value],
+    request: &Request,
+) -> Result<Decision, String> {
+    request.need.validate()?;
+    let runtime = backend
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if runtime.is_empty() {
+        return Err("model selection needs the selected runtime's catalogue".into());
+    }
+    if effort_conflicts(backend, request.model.as_deref(), request.effort.as_deref()) {
+        return Err("the named model and effort conflict on the selected runtime; refused, and nothing was substituted".into());
+    }
+    let rows = judged(
+        backend,
+        statements,
+        &request.need,
+        request.model.as_deref(),
+        request.effort.as_deref(),
+    )?;
+    if let Some(model) = request.model.as_deref() {
+        let row = rows.first();
+        let (effort, selected_effort, floor) = row.map_or(
+            (request.effort.clone(), request.effort.clone(), false),
+            |row| {
+                let fill = if row.usable && row.verdict == "established" {
+                    row.send_effort.clone()
+                } else {
+                    request.effort.clone()
+                };
+                (
+                    request.effort.clone().or(fill),
+                    row.effort.clone(),
+                    row.effort_floor_unverified,
+                )
+            },
+        );
+        let recorded = row.filter(|row| row.usable && row.verdict == "established");
+        return Ok(decision(
+            Some(model.to_owned()),
+            effort,
+            Some(model.to_owned()),
+            selected_effort,
+            None,
+            false,
+            floor,
+            recorded,
+            "model was requested explicitly; run exactly as named, not substituted",
+        ));
+    }
+
+    let forced = request
+        .need
+        .sources
+        .iter()
+        .any(|source| matches!(source.as_str(), "review" | "authority_sensitive"));
+    let models_exist = rows.iter().any(|row| row.candidate.model.is_some());
+    let unknown =
+        |row: &&Judged| row.candidate.model.is_some() && row.verdict == "unknown" && row.usable;
+    let (picked, attempt, exploratory, why): (Option<&Judged>, _, _, &str) = if request.exploratory
+        && !forced
+        && !(request.need.level == "deep" && request.need.open)
+    {
+        if let Some(row) = rows.iter().find(unknown) {
+            (
+                Some(row),
+                None,
+                true,
+                "not established; preferred for exploratory work (D2)",
+            )
+        } else {
+            (
+                established_route(&rows),
+                None,
+                false,
+                "established and chosen",
+            )
+        }
+    } else if let Some(row) = established_route(&rows) {
+        (Some(row), None, false, "established and chosen")
+    } else if forced && models_exist {
+        return Err(format!(
+            "{} work is never run automatically where no model has established suitability",
+            request
+                .need
+                .sources
+                .iter()
+                .filter(|source| matches!(source.as_str(), "review" | "authority_sensitive"))
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" and ")
+        ));
+    } else if request.need.soft || (request.need.level == "light" && !request.need.open) {
+        (
+            rows.iter().find(unknown),
+            Some("unverified"),
+            false,
+            "suitability not established; fallback for soft or light work",
+        )
+    } else {
+        let discovered = rows.iter().find(|row| {
+            unknown(row)
+                && row.by.is_none()
+                && row.candidate.source == "catalogue"
+                && row.candidate.model.is_some()
+        });
+        if discovered.is_none() && models_exist {
+            return Err("no model with established suitability survives, and no discovered model nothing is established for can be tried; the need is not lowered".into());
+        }
+        (
+            discovered,
+            discovered.map(|_| "unverified"),
+            false,
+            "unverified attempt: no model with established suitability for this need was available",
+        )
+    };
+    let Some(row) = picked else {
+        // An older runtime that advertises no model retains its own default. There is nothing to
+        // judge and Python records `no_catalogue_metadata` rather than inventing a selector.
+        if !models_exist {
+            return Ok(Decision {
+                model: None,
+                effort: request.effort.clone(),
+                effective_model: default_model(backend).map(str::to_owned),
+                selected_effort: request.effort.clone(),
+                attempt: None,
+                exploratory: false,
+                effort_floor_unverified: false,
+                verdict: None,
+                by: None,
+                statement: None,
+                why: "no catalogue model can be judged; the runtime's own default is used".into(),
+                rank: (u8::MAX, i8::MAX, true, usize::MAX),
+            });
+        }
+        return Err("no usable model survives native suitability and effort policy".into());
+    };
+    decision_from_row(backend, row, attempt, exploratory, why)
+}
+
+fn decision_from_row(
+    backend: &Value,
+    row: &Judged,
+    attempt: Option<&'static str>,
+    exploratory: bool,
+    why: &str,
+) -> Result<Decision, String> {
+    let model = row.candidate.model.clone();
+    Ok(decision(
+        model.clone(),
+        row.send_effort.clone(),
+        model.or_else(|| default_model(backend).map(str::to_owned)),
+        row.effort.clone(),
+        attempt,
+        exploratory,
+        row.effort_floor_unverified,
+        Some(row),
+        why,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decision(
+    model: Option<String>,
+    effort: Option<String>,
+    effective_model: Option<String>,
+    selected_effort: Option<String>,
+    attempt: Option<&'static str>,
+    exploratory: bool,
+    effort_floor_unverified: bool,
+    row: Option<&Judged>,
+    why: &str,
+) -> Decision {
+    Decision {
+        model,
+        effort,
+        effective_model,
+        selected_effort,
+        attempt,
+        exploratory,
+        effort_floor_unverified,
+        verdict: row.map(|row| row.verdict.clone()),
+        by: row.and_then(|row| row.by.clone()),
+        statement: row.and_then(|row| row.statement.clone()),
+        why: why.into(),
+        rank: row
+            .map(Judged::rank)
+            .unwrap_or((u8::MAX, i8::MAX, true, usize::MAX)),
+    }
+}
+
 /// The best established, usable tuple on this backend. Unknown handling remains a separate
 /// production-policy step because exploratory, soft fallback and unverified attempts differ.
 pub fn established_route<'a>(rows: &'a [Judged]) -> Option<&'a Judged> {
@@ -903,5 +1135,103 @@ mod tests {
         assert!(!got.iter().any(|row| row["id"] == "opr-one"));
         assert!(!got.iter().any(|row| row["id"] == "legacy-tier:gpt-6-luna"));
         assert_eq!(got.len(), 6);
+    }
+
+    #[test]
+    fn unknown_models_are_bounded_by_exploration_need_and_owner_standing() {
+        let backend = json!({"id":"codex", "effectiveDefaultModel":"new-default",
+        "modelCatalogue":{"models":[
+            {"id":"new-default", "status":"listed", "efforts":["low","medium","high"]},
+            {"id":"known", "status":"listed", "efforts":["medium","high"]}
+        ]}});
+        let standing = vec![
+            json!({"id":"known-rule", "source":"owner", "pattern":"known",
+            "runtimes":["codex"], "reasoning_max":"substantial", "open":false}),
+        ];
+        let base = Request {
+            need: need(),
+            model: None,
+            effort: None,
+            runtime_named: false,
+            exploratory: false,
+        };
+        let ordinary = select(&backend, &standing, &base).unwrap();
+        assert_eq!(ordinary.model.as_deref(), Some("known"));
+        assert_eq!(ordinary.attempt, None);
+
+        let exploratory = select(
+            &backend,
+            &standing,
+            &Request {
+                exploratory: true,
+                ..base.clone()
+            },
+        )
+        .unwrap();
+        assert_eq!(exploratory.model.as_deref(), Some("new-default"));
+        assert!(exploratory.exploratory);
+        assert_eq!(exploratory.attempt, None);
+
+        let unverified = select(
+            &backend,
+            &[],
+            &Request {
+                need: Need {
+                    level: "deep".into(),
+                    open: false,
+                    soft: false,
+                    sources: vec!["stated".into()],
+                },
+                ..base.clone()
+            },
+        )
+        .unwrap();
+        assert_eq!(unverified.model.as_deref(), Some("new-default"));
+        assert_eq!(unverified.attempt, Some("unverified"));
+
+        let critical = select(
+            &backend,
+            &[],
+            &Request {
+                need: Need {
+                    level: "deep".into(),
+                    open: true,
+                    soft: false,
+                    sources: vec!["review".into()],
+                },
+                ..base
+            },
+        )
+        .unwrap_err();
+        assert!(critical.contains("never run automatically"));
+    }
+
+    #[test]
+    fn named_model_and_effort_are_kept_or_refused_never_substituted() {
+        let backend = json!({"id":"antigravity", "models":["m-low","m-high"],
+        "modelCatalogue":{"models":[
+            {"id":"m-low", "status":"refused", "efforts":null, "effortInId":true},
+            {"id":"m-high", "status":"listed", "efforts":null, "effortInId":true}
+        ]}});
+        let request = Request {
+            need: need(),
+            model: Some("m-low".into()),
+            effort: Some("low".into()),
+            runtime_named: true,
+            exploratory: false,
+        };
+        let got = select(&backend, &[], &request).unwrap();
+        assert_eq!(got.model.as_deref(), Some("m-low"));
+        assert_eq!(got.effort.as_deref(), Some("low"));
+        let conflict = select(
+            &backend,
+            &[],
+            &Request {
+                effort: Some("high".into()),
+                ..request
+            },
+        )
+        .unwrap_err();
+        assert!(conflict.contains("conflict"));
     }
 }

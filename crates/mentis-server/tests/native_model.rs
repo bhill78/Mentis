@@ -298,3 +298,67 @@ fn current_standing_is_read_inside_the_writer_transaction_with_a_bounded_plan() 
     drop(writer);
     task.join();
 }
+
+#[test]
+fn unknown_exploratory_and_named_policy_matches_python_selection() {
+    let backend = json!({"id":"codex", "available":true, "capabilities":[], "lacks":{},
+    "supports":{"mcp":["stdio"]}, "effectiveDefaultModel":"new-default",
+    "models":["new-default","known","refused"], "efforts":["low","medium","high"],
+    "modelCatalogue":{"complete":true,"models":[
+        {"id":"new-default","status":"listed","efforts":["low","medium","high"]},
+        {"id":"known","status":"listed","efforts":["medium","high"]},
+        {"id":"refused","status":"refused","efforts":["medium"]}
+    ]}});
+    let statement = json!({"id":"known-rule","source":"owner","pattern":"known",
+        "runtimes":["codex"],"reasoning_max":"substantial","open":false,
+        "insufficient":false,"basis":"measured","evidence":[]});
+    let cases = json!([
+        {"select":true,"backend":backend,"need":{"level":"substantial","open":false,"soft":false,"sources":["stated"]},
+         "requirements":{},"statements":[statement]},
+        {"select":true,"backend":backend,"need":{"level":"substantial","open":false,"soft":false,"sources":["stated"]},
+         "requirements":{"exploratory":{"value":true,"done_when":"a bounded check","source":"stated"}},"statements":[statement]},
+        {"select":true,"backend":backend,"need":{"level":"deep","open":false,"soft":false,"sources":["stated"]},
+         "requirements":{},"statements":[]},
+        {"select":true,"backend":backend,"need":{"level":"deep","open":true,"soft":false,"sources":["review"]},
+         "requirements":{},"statements":[]},
+        {"select":true,"backend":backend,"need":{"level":"substantial","open":false,"soft":false,"sources":["stated"]},
+         "requirements":{},"statements":[],"runtime_named":true,"model":"refused"}
+    ]);
+    let expected = python(&cases);
+    let mut actual = Vec::new();
+    for case in cases.as_array().unwrap() {
+        let request = model::Request {
+            need: need(&case["need"]),
+            model: case.get("model").and_then(Value::as_str).map(str::to_owned),
+            effort: case
+                .get("effort")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            runtime_named: case
+                .get("runtime_named")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            exploratory: case
+                .get("requirements")
+                .and_then(|value| value.get("exploratory"))
+                .is_some_and(|value| {
+                    value.get("value") == Some(&Value::Bool(true))
+                        && value.get("done_when").and_then(Value::as_str).is_some()
+                }),
+        };
+        match model::select(
+            &case["backend"],
+            case["statements"].as_array().unwrap(),
+            &request,
+        ) {
+            Ok(got) => actual.push(json!({
+                "model":got.model,"effort":got.effort,"effective_model":got.effective_model,
+                "attempt":got.attempt,"exploratory":got.exploratory,
+                "effort_floor_unverified":got.effort_floor_unverified,
+                "verdict":got.verdict,"by":got.by,"statement":got.statement
+            })),
+            Err(_) => actual.push(json!({"error":"Unsupported"})),
+        }
+    }
+    assert_eq!(Value::Array(actual), expected);
+}
