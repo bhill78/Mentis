@@ -1,6 +1,7 @@
 use mentis_install::owner_auth::{Credential, credential_path};
 use serde_json::Value;
 use std::fs;
+use std::process::Command;
 
 fn path(name: &str) -> std::path::PathBuf {
     let top = std::env::temp_dir().join(format!("mentis-m7-auth-{}-{name}", std::process::id()));
@@ -71,4 +72,50 @@ fn credential_is_beside_not_inside_the_brain() {
         credential_path(&brain, None),
         brain.parent().unwrap().join("brain.owner-auth.json")
     );
+}
+
+#[test]
+fn python_and_rust_owner_credentials_are_interchangeable() {
+    let Some(python) = std::env::var_os("MENTIS_PARITY_PYTHON") else {
+        eprintln!("skipped: MENTIS_PARITY_PYTHON is not set");
+        return;
+    };
+    let file = path("python-parity");
+    let credential = Credential::new(file.clone());
+    credential
+        .set_passphrase("the Rust-created owner passphrase")
+        .unwrap();
+    let token = credential.issue("bearer", "Rust").unwrap();
+    let check = Command::new(&python)
+        .args([
+            "-c",
+            "import pathlib,sys; from mentis.owner_auth import Credential; c=Credential(pathlib.Path(sys.argv[1])); raise SystemExit(0 if c._verify(sys.argv[2]) and c.check(sys.argv[3]) else 1)",
+        ])
+        .arg(&file)
+        .args(["the Rust-created owner passphrase", &token])
+        .status()
+        .unwrap();
+    assert!(check.success(), "Python refused Rust's credential contract");
+
+    let make = Command::new(python)
+        .args([
+            "-c",
+            "import pathlib,sys; from mentis.owner_auth import Credential; c=Credential(pathlib.Path(sys.argv[1])); c.set_passphrase(sys.argv[2]); print(c.issue(kind='bearer')[0])",
+        ])
+        .arg(&file)
+        .arg("the Python-created owner passphrase")
+        .output()
+        .unwrap();
+    assert!(
+        make.status.success(),
+        "{}",
+        String::from_utf8_lossy(&make.stderr)
+    );
+    let python_token = String::from_utf8(make.stdout).unwrap();
+    assert!(
+        credential
+            .verify_passphrase("the Python-created owner passphrase")
+            .unwrap()
+    );
+    assert!(credential.admits(python_token.trim()).unwrap());
 }
