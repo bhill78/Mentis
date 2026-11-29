@@ -122,13 +122,11 @@ impl PreparedLifecycle {
         child_of: &[String],
         resumed: bool,
         cancellation: Cancellation,
-        end: super::coordinator::EndBuilder,
     ) -> Result<DispatchOutcome, String> {
         let expectation = self.start.record.caused_by.clone();
         match drain.admit(expectation, child_of, resumed) {
             super::drain::Admission::Accepted(admission) => Ok(DispatchOutcome::Performed(
-                self.perform(mars, control, admission, cancellation, end)
-                    .await,
+                self.perform(mars, control, admission, cancellation).await,
             )),
             super::drain::Admission::Held { drain, expired } => {
                 let record = hold_record(&self.start.record, &drain)?;
@@ -170,7 +168,6 @@ impl PreparedLifecycle {
         control: &super::control::Control,
         admission: super::drain::Admitted,
         cancellation: Cancellation,
-        end: super::coordinator::EndBuilder,
     ) -> super::coordinator::CoordinatedOutcome {
         let start = self.start.record.clone();
         let writer = self.start.writer.clone();
@@ -178,6 +175,13 @@ impl PreparedLifecycle {
         let request = start.caused_by.clone().unwrap_or_default();
         match mars.open(self.run, cancellation.clone()).await {
             NativeOpen::Ready(session) => {
+                let end = match super::completion::end_builder(writer.clone(), &start) {
+                    Ok(end) => end,
+                    Err(error) => {
+                        let outcome = session.refuse(error.clone(), None).await;
+                        return before_start_outcome(writer, &start, outcome, error);
+                    }
+                };
                 let controlled = match control.register(&run, &request, cancellation) {
                     Ok(controlled) => controlled,
                     Err(error) => {

@@ -20,7 +20,8 @@ use mentis_server::mars::runs::Runs;
 use mentis_server::mars::selection;
 use mentis_server::mars::start::{self, StartContext, StartDecision, StartIdentity};
 use mentis_server::mars::{
-    DeliveryEvidence, DeliveryState, LOCAL, NodeOffer, PermissionDecision, Placement, PromptSpec,
+    DeliveryEvidence, DeliveryState, LOCAL, NativeOutcome, NodeOffer, PermissionDecision,
+    Placement, PromptSpec, TimedUpdate,
 };
 use serde_json::{Map, Value, json};
 
@@ -203,6 +204,74 @@ fn native_handoff_derives_authored_facts_and_rechecks_them_at_send_one() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("authored dispatch facts changed"), "{error}");
+    drop(writer);
+    task.join();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn production_completion_posts_one_fallback_answer_and_owns_the_end() {
+    let (root, seeded) = seed_brain(None);
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let proposed = start(
+        &writer,
+        &root,
+        &seeded,
+        "opr-native-completion-start",
+        "exe-native-completion",
+    );
+    writer.append_act(proposed.clone()).unwrap();
+    let end = mentis_server::mars::completion::end_builder(writer.clone(), &proposed).unwrap();
+    let returned = end(&NativeOutcome {
+        instance: "exe-native-completion".into(),
+        placement: Placement {
+            node: LOCAL.into(),
+            runtime: "codex".into(),
+            generation: 1,
+        },
+        session: Some("session-native-completion".into()),
+        opened: Some(json!({"sessionId": "session-native-completion"})),
+        updates: vec![TimedUpdate {
+            at: 1_796_300_210.0,
+            message: json!({"params": {"update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "Native answer."}
+            }}}),
+        }],
+        answer: Some(json!({"result": {"stopReason": "end_turn"}})),
+        delivery: DeliveryEvidence {
+            state: DeliveryState::Supplied,
+            reservation: None,
+            detail: None,
+            acknowledged: true,
+            sent_at: Some(1_796_300_209.0),
+            acknowledged_at: Some(1_796_300_210.0),
+        },
+        error: None,
+        cleanup_error: None,
+        acknowledged: true,
+        channel_truncated: 0,
+        retention_truncated: 0,
+    })
+    .unwrap();
+    assert_eq!(returned.act, "result-returned");
+    assert_eq!(
+        returned
+            .detail
+            .as_ref()
+            .and_then(|detail| detail.get("response_owner"))
+            .and_then(Py::as_str),
+        Some("dispatch-completion")
+    );
+    assert_eq!(count(&writer, "turn-said", None), 1);
+    assert_eq!(
+        returned
+            .detail
+            .as_ref()
+            .and_then(|detail| detail.get("collected_text"))
+            .and_then(Py::as_str),
+        Some("Native answer.")
+    );
     drop(writer);
     task.join();
     std::fs::remove_dir_all(root).unwrap();

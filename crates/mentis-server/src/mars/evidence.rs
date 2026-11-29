@@ -127,6 +127,31 @@ impl EndIdentity {
     }
 
     pub fn failed(&self, boundary: Boundary, outcome: &NativeOutcome) -> Result<ActRecord, String> {
+        self.failed_with_answer(boundary, None, None, outcome)
+    }
+
+    pub fn failed_answered(
+        &self,
+        boundary: Boundary,
+        reply_turn: impl Into<String>,
+        response_owner: impl Into<String>,
+        outcome: &NativeOutcome,
+    ) -> Result<ActRecord, String> {
+        self.failed_with_answer(
+            boundary,
+            Some(reply_turn.into()),
+            Some(response_owner.into()),
+            outcome,
+        )
+    }
+
+    fn failed_with_answer(
+        &self,
+        boundary: Boundary,
+        reply_turn: Option<String>,
+        response_owner: Option<String>,
+        outcome: &NativeOutcome,
+    ) -> Result<ActRecord, String> {
         if boundary.id.is_empty() || !boundary.at.is_finite() {
             return Err("a native failed boundary needs its id and finite clock".into());
         }
@@ -164,8 +189,8 @@ impl EndIdentity {
                 ("run", Py::str(&self.start)),
                 ("request", Py::str(&self.request)),
                 ("request_turn", Py::str(&self.request_turn)),
-                ("reply_turn", Py::None),
-                ("response_owner", Py::None),
+                ("reply_turn", reply_turn.map_or(Py::None, Py::str)),
+                ("response_owner", response_owner.map_or(Py::None, Py::str)),
                 ("collected_text", Py::str(measured.text.clone())),
                 ("terminal", Py::str(failed_terminal(outcome))),
                 ("error", error),
