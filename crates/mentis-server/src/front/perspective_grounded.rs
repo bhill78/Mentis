@@ -909,8 +909,9 @@ pub fn direct_answer(
                     .and_then(Json::as_str) == Some(id))
                 {
                     let row = got.get("row").unwrap_or(&Json::Null);
+                    let title = excerpt(&captured_text(row), 100);
                     citations.push(serde_json::json!({"n": n, "item": id,
-                        "title": excerpt(&captured_text(row), 100), "url": null}));
+                        "title": if title.is_empty() { "Collected item" } else { &title }, "url": null}));
                 } else if let Some(context) = &context {
                     if let Some(post) = context.get("conversation").and_then(|value| value.get("posts"))
                         .and_then(Json::as_array).into_iter().flatten()
