@@ -3,7 +3,13 @@
 //! This module does not start work. It only turns the already-recorded cadence and a time into the
 //! stable operation-key slot the append-only record uses to make one collection per slot.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::sync::Mutex;
+
+use mentis_ops::magnet::MagnetDefinition;
+use mentis_record::{Flow, Param, ReadClass, ReadScope, RecordReader};
+use serde_json::Value as Json;
 
 pub const PASS_EVERY_S: f64 = 300.0;
 pub const CADENCE_LEAST_S: f64 = 300.0;
@@ -14,6 +20,208 @@ pub const ATTEMPTS_PER_SLOT_MOST: usize = 2;
 pub const CRON_BACK_MINUTES: i64 = 60 * 24 * 7;
 pub const DUE_OP_PREFIX: &str = "magnet-due:";
 pub const DUE_WRITER: &str = "scheduled:magnet-due";
+
+const AUTHOR: &str = "SELECT actor FROM operational INDEXED BY idx_operational_conversation \
+    WHERE conversation = ?1 AND act = 'magnet-extracted' \
+    AND json_extract(detail, '$.magnet') = ?2 ORDER BY seq DESC LIMIT 1";
+const COLLECTED: &str = "SELECT 1 FROM operational INDEXED BY idx_operational_actor \
+    WHERE actor = ?1 AND act = 'operation-keyed' \
+    AND json_extract(detail, '$.op') = ?2 ORDER BY seq LIMIT 1";
+
+pub const STATEMENTS: [&str; 2] = [AUTHOR, COLLECTED];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Scheduled {
+    pub magnet: String,
+    pub config: Json,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Due {
+    pub magnet: String,
+    pub config: Json,
+    pub slot: String,
+    pub author: String,
+    pub op: String,
+}
+
+/// This server process's attempt count, one entry per Magnet and only for its current slot.
+#[derive(Debug, Default)]
+pub struct Attempts {
+    held: Mutex<BTreeMap<String, (String, usize)>>,
+}
+
+impl Attempts {
+    pub fn of(&self, magnet: &str, slot: &str) -> usize {
+        self.held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(magnet)
+            .filter(|(held, _)| held == slot)
+            .map_or(0, |(_, count)| *count)
+    }
+
+    /// Count before anything is fetched or activated, so a partial failure is not a free attempt.
+    pub fn attempted(&self, magnet: &str, slot: &str) -> usize {
+        let mut held = self
+            .held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let count = held
+            .get(magnet)
+            .filter(|(held, _)| held == slot)
+            .map_or(1, |(_, count)| count.saturating_add(1));
+        held.insert(magnet.to_owned(), (slot.to_owned(), count));
+        count
+    }
+
+    pub fn forget(&self) {
+        self.held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+
+    pub fn len(&self) -> usize {
+        self.held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+fn magnet_id(value: &str) -> bool {
+    value.len() > 4
+        && value.len() <= 64
+        && value.starts_with("mag-")
+        && value[4..]
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+/// Every readable scheduled definition, in id order. This is the whole of an idle pass.
+pub fn scheduled(root: &Path) -> Vec<Scheduled> {
+    let folder = root.join("presentation").join("magnets");
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    let mut paths = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().and_then(|extension| extension.to_str()) == Some("json"))
+        .collect::<Vec<_>>();
+    paths.sort();
+    paths
+        .into_iter()
+        .filter_map(|path| {
+            let magnet = path.file_stem()?.to_str()?.to_owned();
+            if !magnet_id(&magnet) {
+                return None;
+            }
+            let raw = std::fs::read_to_string(path).ok()?;
+            MagnetDefinition::parse(&magnet, &raw).ok()?;
+            let mut config: Json = serde_json::from_str(&raw).ok()?;
+            config.as_object_mut()?.remove("schema_version");
+            (config.get("collection")?.get("mode")?.as_str()? == "scheduled")
+                .then_some(Scheduled { magnet, config })
+        })
+        .collect()
+}
+
+fn text(row: &dyn mentis_record::Row, at: usize) -> Option<String> {
+    row.value(at).ok()?.text().map(str::to_owned)
+}
+
+fn author_of(
+    scope: &mut dyn ReadScope,
+    magnet: &str,
+    config: &Json,
+) -> Result<Option<String>, String> {
+    let Some(conversation) = config.get("conversation").and_then(Json::as_str) else {
+        return Ok(None);
+    };
+    let mut author = None;
+    scope
+        .query(
+            AUTHOR,
+            &[Param::Text(conversation), Param::Text(magnet)],
+            &mut |row| {
+                author = text(row, 0).filter(|author| !author.trim().is_empty());
+                Ok(Flow::Stop)
+            },
+        )
+        .map_err(|error| error.to_string())?;
+    Ok(author)
+}
+
+fn already_collected(scope: &mut dyn ReadScope, author: &str, op: &str) -> Result<bool, String> {
+    let mut found = false;
+    scope
+        .query(
+            COLLECTED,
+            &[Param::Text(author), Param::Text(op)],
+            &mut |_row| {
+                found = true;
+                Ok(Flow::Stop)
+            },
+        )
+        .map_err(|error| error.to_string())?;
+    Ok(found)
+}
+
+/// At most five due definitions. With no scheduled definition this opens no record scope.
+pub fn due(
+    record: &dyn RecordReader,
+    root: &Path,
+    now: f64,
+    attempted: impl Fn(&str, &str) -> usize,
+) -> Result<Vec<Due>, String> {
+    let scheduled = scheduled(root);
+    if scheduled.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut scope = record
+        .read_scope(ReadClass::Background)
+        .map_err(|error| error.to_string())?;
+    let mut out = Vec::new();
+    for scheduled in scheduled {
+        let Some(schedule) = scheduled
+            .config
+            .get("collection")
+            .and_then(|collection| collection.get("schedule"))
+            .and_then(Json::as_str)
+        else {
+            continue;
+        };
+        let Some(slot) = slot_of(schedule, now) else {
+            continue;
+        };
+        let Some(author) = author_of(&mut *scope, &scheduled.magnet, &scheduled.config)? else {
+            continue;
+        };
+        let op = op_for(&scheduled.magnet, &slot);
+        if already_collected(&mut *scope, &author, &op)?
+            || attempted(&scheduled.magnet, &slot) >= ATTEMPTS_PER_SLOT_MOST
+        {
+            continue;
+        }
+        out.push(Due {
+            magnet: scheduled.magnet,
+            config: scheduled.config,
+            slot,
+            author,
+            op,
+        });
+        if out.len() >= MAGNETS_MOST {
+            break;
+        }
+    }
+    Ok(out)
+}
 
 fn iso_seconds(value: &str) -> Option<u64> {
     let value = value.strip_prefix('P')?;
@@ -165,6 +373,111 @@ pub fn op_for(magnet: &str, slot: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use mentis_record::{Position, RecordError, Row, Value};
+
+    fn root(name: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "mentis-magnet-due-{name}-{}-{}",
+            std::process::id(),
+            crate::mars::links::random_hex(4).unwrap()
+        ));
+        std::fs::create_dir_all(root.join("presentation/magnets")).unwrap();
+        root
+    }
+
+    fn definition(id: &str, mode: &str) -> Json {
+        serde_json::json!({
+            "id": id,
+            "conversation": "ent-magnet-conversation",
+            "sources": [{"kind": "conversation", "conversation": "ent-2865e11386f6"}],
+            "selection": {"informationTypes": ["post"]},
+            "collection": if mode == "scheduled" {
+                serde_json::json!({"mode": "scheduled", "schedule": "PT1H"})
+            } else {
+                serde_json::json!({"mode": "one-time"})
+            },
+            "synthesis": {"mode": "manual"},
+            "notifications": {"newItems": false, "changes": false, "failures": false},
+            "presentation": {"renderer": "disc"},
+            "activation": {"mode": "manual"},
+            "processing": {"operations": [{"op": "extract"}]},
+            "schema_version": 1
+        })
+    }
+
+    struct NoRecord;
+
+    impl RecordReader for NoRecord {
+        fn read_scope(
+            &self,
+            _class: ReadClass,
+        ) -> Result<Box<dyn ReadScope>, mentis_record::RecordError> {
+            panic!("an idle due pass opened the record")
+        }
+
+        fn corpus_id(&self) -> &str {
+            "corpus-idle"
+        }
+    }
+
+    struct OneRow(String);
+
+    impl Row for OneRow {
+        fn column_count(&self) -> usize {
+            1
+        }
+
+        fn value(&self, column: usize) -> Result<Value<'_>, RecordError> {
+            if column == 0 {
+                Ok(Value::Text(self.0.as_bytes()))
+            } else {
+                Err(RecordError::NoSuchColumn { column })
+            }
+        }
+    }
+
+    struct DueScope(Arc<AtomicUsize>);
+
+    impl ReadScope for DueScope {
+        fn position(&self) -> Position {
+            Position::default()
+        }
+
+        fn query(
+            &mut self,
+            sql: &'static str,
+            _params: &[Param<'_>],
+            each: &mut dyn FnMut(&dyn Row) -> Result<Flow, RecordError>,
+        ) -> Result<(), RecordError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            if sql == AUTHOR {
+                each(&OneRow("ent-author".into()))?;
+            } else {
+                assert_eq!(sql, COLLECTED);
+            }
+            Ok(())
+        }
+
+        fn statements(&self) -> u32 {
+            self.0.load(Ordering::SeqCst) as u32
+        }
+    }
+
+    struct DueRecord(Arc<AtomicUsize>);
+
+    impl RecordReader for DueRecord {
+        fn read_scope(&self, class: ReadClass) -> Result<Box<dyn ReadScope>, RecordError> {
+            assert_eq!(class, ReadClass::Background);
+            Ok(Box::new(DueScope(self.0.clone())))
+        }
+
+        fn corpus_id(&self) -> &str {
+            "corpus-due"
+        }
+    }
 
     #[test]
     fn iso_slots_have_the_python_floor_and_identity() {
@@ -228,5 +541,78 @@ mod tests {
             op_for("mag-a", "every300s@7"),
             "magnet-due:mag-a:every300s@7"
         );
+    }
+
+    #[test]
+    fn scheduled_catalogue_is_strict_ordered_and_idle_opens_no_record() {
+        let root = root("catalogue");
+        let folder = root.join("presentation/magnets");
+        for (id, mode) in [
+            ("mag-b1c7e2f09b3d4e68", "scheduled"),
+            ("mag-a1c7e2f09b3d4e68", "one-time"),
+        ] {
+            std::fs::write(
+                folder.join(format!("{id}.json")),
+                serde_json::to_vec(&definition(id, mode)).unwrap(),
+            )
+            .unwrap();
+        }
+        std::fs::write(folder.join("mag-copy.from-x.json"), b"{}").unwrap();
+        assert_eq!(
+            scheduled(&root)
+                .iter()
+                .map(|row| row.magnet.as_str())
+                .collect::<Vec<_>>(),
+            ["mag-b1c7e2f09b3d4e68"]
+        );
+        std::fs::write(
+            folder.join("mag-b1c7e2f09b3d4e68.json"),
+            serde_json::to_vec(&definition("mag-b1c7e2f09b3d4e68", "one-time")).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            due(&NoRecord, &root, 1_000_000_800.0, |_, _| 0)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn attempts_are_bounded_to_one_current_slot_per_magnet() {
+        let attempts = Attempts::default();
+        assert_eq!(attempts.of("mag-a", "slot-1"), 0);
+        assert_eq!(attempts.attempted("mag-a", "slot-1"), 1);
+        assert_eq!(attempts.attempted("mag-a", "slot-1"), 2);
+        assert_eq!(attempts.of("mag-a", "slot-1"), 2);
+        assert_eq!(attempts.attempted("mag-a", "slot-2"), 1);
+        assert_eq!(attempts.of("mag-a", "slot-1"), 0);
+        assert_eq!(attempts.len(), 1);
+        attempts.forget();
+        assert!(attempts.is_empty());
+    }
+
+    #[test]
+    fn due_discovery_stops_at_five_and_uses_two_scoped_reads_each() {
+        let root = root("due-bound");
+        let folder = root.join("presentation/magnets");
+        for at in 0..8 {
+            let id = format!("mag-{at:016x}");
+            std::fs::write(
+                folder.join(format!("{id}.json")),
+                serde_json::to_vec(&definition(&id, "scheduled")).unwrap(),
+            )
+            .unwrap();
+        }
+        let statements = Arc::new(AtomicUsize::new(0));
+        let found = due(
+            &DueRecord(statements.clone()),
+            &root,
+            1_000_000_800.0,
+            |_, _| 0,
+        )
+        .unwrap();
+        assert_eq!(found.len(), MAGNETS_MOST);
+        assert_eq!(statements.load(Ordering::SeqCst), MAGNETS_MOST * 2);
+        assert!(found.iter().all(|due| due.author == "ent-author"));
     }
 }
