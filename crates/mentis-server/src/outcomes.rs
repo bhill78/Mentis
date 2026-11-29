@@ -203,7 +203,7 @@ fn entry_ids(text: &str) -> Vec<String> {
 // -- the record, read in the job -------------------------------------------------------------------
 
 /// `cv._own_acts(expectation)`: everything under it, not through another expectation, by `at`.
-fn own_acts(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Vec<Act>> {
+pub(crate) fn own_acts(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Vec<Act>> {
     let mut out: Vec<Act> = Vec::new();
     let mut seen: Vec<String> = vec![expectation.to_owned()];
     let mut frontier = vec![expectation.to_owned()];

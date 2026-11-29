@@ -218,14 +218,29 @@ this run may act in (`_where`); the `kind="input"` expectation of the owner (or 
 `ready_now` from the set's heads and its last marked-ready (`state`'s `ready`).
 - *Refused in Python's words:* no carried request, `under`, not a response set, no block named, a
   post in no Conversation, somebody else's own set, a Conversation that isn't one.
-- *Forwarded with nothing written (transitional):* a set to open (`open_set` checks the block's
-  rules with the render engine: next), an earlier wait of the request on the same set (whether it
-  is answered is `expectation_state`'s `_input_given`: next), a post with versions or a deletion on
-  its line (`post_root`, `inert_refusal`), another Conversation opened under the request (Python
-  words the place refusal in its own sentence), a `part` that isn't a plain whole number, a
-  `because` that isn't text, a set whose block part `state` can't read after the commit.
-- Parity in `tests/turns.rs` (121 steps): 3 served (with `ready_now`), a replay, 6 refusals; 16
-  concurrent sends of one key wait once; 4 forwards write nothing. `door_query_plans.rs`: 61 of 61.
+- *A block with no set yet* has one opened (`responses.open_set`): the shared set found by
+  Python's `==` on `part` (a float equal to a whole number finds it), else the block's rules checked
+  first by the UI's own fill check (`checkAnswers` through the render engine, `mentisAnswers`, the
+  same wrapper Python compiles), refused in `_one`'s, `_block_check`'s and `_refuse_unsaveable`'s
+  words (no such Turn, not a Turn, no such text part -- a `part` that isn't a whole number among
+  them -- no block of that name, not saveable, refused), then the set, its `responds-to` link and
+  `response-set-opened`.
+- *An earlier wait of the request on the same set* is answered as Python answers it (`already`,
+  nothing written) unless the owner answered it (`_input_given`: a marked-ready since the wait by
+  the person it is owed by, or their withdrawal), when a new wait is recorded.
+- *A `because` that is a whole number* is stored as its digits, as SQLite's text column keeps
+  Python's `7` (and the chain hashes `str(7)`).
+- *Forwarded with nothing written (transitional):* a post with versions or a deletion on its line
+  (`post_root`, `inert_refusal`), another Conversation opened under the request (Python words the
+  place refusal in its own sentence), a `part` of `True`/`False` compared with a set's (an int to
+  Python), a fill check the engine could not run (Python words the exception), a `because` that is
+  a float, a bool, a list or an object (Python stores a float or bool through SQLite's own text
+  conversion, and fails in its store with a 500 on a list or an object: there are no refusal words
+  to match), a set whose block part `state` can't read after the commit.
+- Parity in `tests/turns.rs` (148 steps): 7 served (with `ready_now`; a set opened and then found;
+  a whole-number `because`; a wait the owner answered, waited on again), 2 answered `already`, a
+  replay, 9 refusals; 16 concurrent sends of one key wait once; 2 forwards write nothing.
+  `door_query_plans.rs`: 64 of 64.
 
 **`record_outcome`, built** behind `MENTIS_RUST_WRITES=record_outcome` (`outcomes.rs`), session only:
 the outcome Turn under the request's own post, `manual-session-outcome-recorded` (references,
@@ -267,8 +282,7 @@ not in what a resend gets (`opkeys.writing` records the answer before either, as
   `door_query_plans.rs`: 64 of 64 (the record's challenges by `idx_entry_definition`, the links
   closing one, a carrier's deliveries).
 
-**Remaining, in order:** `request_input`'s set opening and earlier-wait reads, `request_decision`'s
-transitional forwards, `record_request`'s, `contribute`'s `finding`/`problem` (M5). After those,
+**Remaining, in order:** `request_decision`'s transitional forwards, `record_request`'s, `contribute`'s `finding`/`problem` (M5). After those,
 the claim path of `respond` and `record_outcome`'s claims short of met (completion's
 `continuation`/`reconcile` and `knowledge.considered`), and the learning hook's evaluations and
 `dispatches` (M4).

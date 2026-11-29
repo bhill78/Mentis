@@ -392,6 +392,18 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&unrestricted, op, json!({"post": "ent-ffffffffffff", "block": "x", "op_key": "w6"}));
     step(&none, op, json!({"set": s("cutover"), "op_key": "w7"}));
     step(&unrestricted, op, json!({"set": s("cutover"), "under": "opr-x", "op_key": "w8"}));
+    // A wait it already holds, unanswered, is answered again with nothing written; one the owner
+    // answered (selfish's) is not, so a new one is recorded. A block with no set has one opened,
+    // its rules checked; then found by the next. Refused in `open_set`'s words.
+    step(&plain, op, json!({"set": s("cutover"), "op_key": "w9"}));
+    step(&plain, op, json!({"post": s("block_post"), "block": "later", "op_key": "w10"}));
+    step(&deep, op, json!({"post": s("block_post"), "block": "later", "op_key": "w11"}));
+    step(&plain, op, json!({"post": s("block_post"), "block": "nosuch", "op_key": "w12"}));
+    step(&plain, op, json!({"post": s("block_post"), "block": "cutover", "part": 5, "op_key": "w13"}));
+    step(&plain, op, json!({"post": s("block_post"), "block": "cutover", "part": "0", "op_key": "w14"}));
+    step(&unrestricted, op, json!({"set": s("cutover"), "because": 7, "op_key": "w15"}));
+    step(&selfish, op, json!({"set": s("cutover"), "op_key": "w16"}));
+    step(&plain, op, json!({"post": s("block_post"), "block": "cutover", "part": 0.0, "op_key": "w17"}));
     step(&widened, op, json!({"set": s("cutover")}));
 
     // `record_outcome` by a hand-started session: its claim reconciled met where nothing holds it,
@@ -719,6 +731,13 @@ fn the_rust_door_writes_turns_as_python_s_door_does() {
     assert!(outcomes.iter().any(|p| p["body"]["reconciled"]["already"] == json!(true)));
     assert!(outcomes.iter().any(|p| p["body"].get("claim_why_not").is_some()), "one not claimed");
     assert!(outcomes.iter().any(|p| p["body"]["remaining"].as_array().is_some_and(|r| r.len() == 2)));
+    // `request_input`: a wait already held answered again, and a set opened for a block.
+    assert!(python_says.iter().any(|p| p["body"]["already"] == json!(true)), "a wait already held");
+    let opened = rows(&b)["operational"]
+        .iter()
+        .filter(|r| r.contains("\"response-set-opened\""))
+        .count();
+    assert_eq!(opened, 3, "the seed's two sets and the one a wait opened");
     same_rows(&a, &b);
 
     // What Rust wrote, Python answers again from its key, and the other way round.
@@ -1101,14 +1120,10 @@ fn what_rust_forwards_it_leaves_unwritten() {
     ] {
         cases.push((cli.clone(), args));
     }
-    // `request_input`: a set to open, a wait the request already holds, a part spelled as text, a
-    // `because` that isn't text.
-    let selfish = grant(&s("coach"), "E-self", Some(&s("selfish")), &c1);
+    // `request_input`: a `because` its store fails on, a part `True` compared with a set's.
     for (g, args) in [
-        (plain.clone(), json!({"post": s("block_post"), "block": "later", "op_key": "l1"})),
-        (selfish, json!({"set": s("cutover"), "op_key": "l2"})),
-        (plain.clone(), json!({"post": s("block_post"), "block": "cutover", "part": "0", "op_key": "l3"})),
-        (plain.clone(), json!({"set": s("cutover"), "because": 7, "op_key": "l4"})),
+        (plain.clone(), json!({"set": s("cutover"), "because": ["x"], "op_key": "l1"})),
+        (plain.clone(), json!({"post": s("block_post"), "block": "cutover", "part": true, "op_key": "l2"})),
     ] {
         cases.push((g, args));
     }

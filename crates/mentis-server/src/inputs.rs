@@ -3,20 +3,28 @@
 //! the requester) on the block's post, caused by the carried request and naming the response set
 //! and the marked-ready entries it already holds, and the `input-requested` act. No Turn.
 //!
-//! **Forwarded before anything is written** (the job rolls back regardless): a set that would be
-//! opened (`responses.open_set` checks the block's rules with the render engine first), a post
-//! with versions or a deletion on its line (`post_root`, `inert_refusal`), a post whose block part
-//! the set's `state` could not read, a `part` that isn't a plain whole number, an earlier wait of
-//! the request on the same set (`expectation_state(...)["response_present"]` decides whether it is
-//! answered), a carried request that isn't an expectation, and a `because` that isn't text.
+//! A block with no set yet has one opened (`responses.open_set`): its rules checked first with the
+//! UI's own fill check (`checkAnswers`, the render engine's `mentisAnswers`), every refusal in
+//! Python's words, then the set, its `responds-to` link and `response-set-opened`. An earlier wait
+//! of the request on the same set that is not answered yet (`_input_given`: a marked-ready since it,
+//! by the person it is owed by, or their withdrawal) is answered as Python answers it, with nothing
+//! written.
+//!
+//! **Forwarded before anything is written** (the job rolls back regardless): a post with versions
+//! or a deletion on its line (`post_root`, `inert_refusal`), a post whose block part the set's
+//! `state` could not read, a fill check the engine could not run (Python words its exception), a
+//! `part` given as `True` or `False`, a carried request that isn't an expectation, and a `because`
+//! that is neither text nor a whole number (Python stores a number as its text; a list or an object
+//! fails in its store).
 
 use mentis_record::pyjson::{self, Py};
+use mentis_record::write::EntryRecord;
 use mentis_record::{Flow, Param};
 
-use crate::artifacts::{Grant, R, Rec, fwd, repr, text_arg};
+use crate::artifacts::{Act, Grant, R, Rec, fwd, repr, text_arg};
 use crate::leases::{Answer, plain_refusal, structured};
 use crate::turns::{
-    EXPECTATION, IN_CONVERSATION, SUPERSEDES, World, act, links_from, owner, who,
+    EXPECTATION, IN_CONVERSATION, SUPERSEDES, World, act, definition, link, links_from, owner, who,
 };
 
 const RESPONSE_SET: &str = "response-set";
@@ -174,6 +182,231 @@ fn where_refused(
     fwd("a Conversation this run may not act in (its place refusal)")
 }
 
+/// `cv.expectation_state(a)["response_present"]` of an input wait: its set marked ready since the
+/// wait was declared, by the person it is owed by, or their withdrawal of it (`_input_given`).
+fn input_given(rec: &mut Rec<'_, '_>, a: &Act) -> R<bool> {
+    let responder = crate::session_work::assigned_carrier(rec, a)?.0;
+    let Some(responder) = responder.filter(|r| !r.is_empty()) else {
+        return Ok(false);
+    };
+    for m in crate::outcomes::own_acts(rec, &a.id)? {
+        if m.is("expectation-met")
+            && m.actor.as_deref() == Some(responder.as_str())
+            && m.detail_get("withdrawn")?.is_some_and(Py::truthy)
+        {
+            return Ok(true);
+        }
+    }
+    let sid = match a.detail_get("response_set")? {
+        None => return Ok(false),
+        Some(v) if !v.truthy() => return Ok(false),
+        Some(Py::Str(s)) => s.clone(),
+        Some(_) => return fwd("a wait naming its set by something odd"),
+    };
+    let before = strings(a.detail_get("ready_before")?)?;
+    for (id, _, by, _) in members(rec, &sid, MARKED_READY)? {
+        if !before.contains(&id) && by.as_deref() == Some(responder.as_str()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// `stored == asked` of a set's `part` and the one asked for (Python's `==`: a whole number, or a
+/// float equal to one). `True` and `False` compare as numbers there, so they forward.
+fn same_part(stored: Option<&Py>, asked: &Py) -> R<bool> {
+    let stored = stored.unwrap_or(&Py::None);
+    Ok(match (stored, asked) {
+        (Py::Int(a), Py::Int(b)) => match (a.parse::<i128>(), b.parse::<i128>()) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => return fwd("a part too large to compare"),
+        },
+        (Py::Int(a), Py::Float(b)) | (Py::Float(b), Py::Int(a)) => match a.parse::<i64>() {
+            Ok(a) => (a as f64) == *b && (a as f64) as i64 == a,
+            Err(_) => return fwd("a part too large to compare"),
+        },
+        (Py::Float(a), Py::Float(b)) => a == b,
+        (Py::Bool(_), _) | (_, Py::Bool(_)) => return fwd("a part Python compares as a number"),
+        (a, b) => a == b,
+    })
+}
+
+/// `responses.open_set(cv, post, block=block, part=part, by=actor)` of a post that stands alone:
+/// the shared set for the block if one is open, else one opened, the block's rules checked first.
+/// A refusal is Python's (`Refused`'s `error`, which the op says as `NotPermitted`).
+fn open_set(
+    rec: &mut Rec<'_, '_>,
+    world: &mut World<'_>,
+    by: &str,
+    post: &str,
+    block: &str,
+    part: &Py,
+    wrote: &Option<String>,
+) -> R<Result<String, Answer>> {
+    let participant = rec.entry(by)?.is_some_and(|e| {
+        e.family.as_deref() == Some("entry") && e.def_name.as_deref() == Some("participant")
+    });
+    if !participant {
+        return fwd("a run whose Participant the record doesn't hold as one");
+    }
+    let turn = rec.entry(post)?;
+    match &turn {
+        Some(e) if e.family.as_deref() == Some("entry") && e.def_name.as_deref() == Some("contribution") => {}
+        Some(e) if e.family.as_deref() == Some("entry") => {
+            return Ok(Err(plain_refusal(format!("{post} is not a Turn"))));
+        }
+        _ => return Ok(Err(plain_refusal("the record holds no such Turn".into()))),
+    }
+    for (_, from) in rec.links_to(post, RESPONDS_TO)? {
+        let Some(from) = from else { continue };
+        let Some(e) = rec.entry(&from)? else { continue };
+        if e.def_name.as_deref() != Some(RESPONSE_SET) {
+            continue;
+        }
+        let b = &e.body;
+        if same_part(b.get("part"), part)?
+            && b.get("block").and_then(Py::as_str) == Some(block)
+            && b.get("mode").and_then(Py::as_str) == Some("shared")
+            && matches!(b.get("holder"), None | Some(Py::None))
+            && !b.get("started_from").is_some_and(Py::truthy)
+        {
+            return Ok(Ok(from));
+        }
+    }
+    // `_block_check`: the part's text on the post's current version (the post itself: it stands
+    // alone), then the fill rules for no values.
+    let index = match part {
+        Py::Int(n) => n.parse::<usize>().ok(),
+        _ => None,
+    };
+    let parts = match turn.as_ref().and_then(|e| e.body.get("parts")) {
+        Some(Py::List(items)) => items.clone(),
+        None | Some(Py::None) => Vec::new(),
+        Some(_) => return fwd("a Turn whose parts aren't a list"),
+    };
+    let text = match index.and_then(|i| parts.get(i)) {
+        Some(p) if p.is_dict() && p.get("type").and_then(Py::as_str) == Some("text") => {
+            match p.get("text") {
+                Some(Py::Str(t)) => Some(t.clone()),
+                None | Some(Py::None) => None,
+                Some(_) => return fwd("a text part whose text `str()` would spell"),
+            }
+        }
+        _ => None,
+    };
+    let Some(text) = text else {
+        return Ok(Err(plain_refusal("that post has no such text part".into())));
+    };
+    let asked = pyjson::dict([
+        ("text", Py::str(&text)),
+        ("name", Py::str(block)),
+        ("values", Py::Dict(Vec::new())),
+    ]);
+    let answer = world
+        .window
+        .engines()
+        .answers(world.bundle, &asked.dumps())
+        .map_err(|_| crate::artifacts::Stop::Forward("a fill check the engine could not run"))?;
+    let check = match pyjson::loads(&answer) {
+        Some(c @ Py::Dict(_))
+            if matches!(c.get("found"), Some(Py::Bool(_)))
+                && matches!(c.get("fields"), Some(Py::List(_))) =>
+        {
+            c
+        }
+        _ => return fwd("a fill check's malformed result (Python words it)"),
+    };
+    // `_refuse_unsaveable`.
+    if check.get("found") == Some(&Py::Bool(false)) {
+        return Ok(Err(plain_refusal(format!("no block in this post says name={block}"))));
+    }
+    match check.get("saveable") {
+        Some(Py::Bool(true)) => {}
+        Some(Py::Bool(false)) => {
+            let why = strings(check.get("why"))?;
+            return Ok(Err(plain_refusal(format!(
+                "what is filled in this block cannot be saved: {}",
+                why.join("; ")
+            ))));
+        }
+        _ => return fwd("a fill check saying nothing of what is saveable"),
+    }
+    match check.get("refused") {
+        Some(v) if !v.truthy() => {}
+        Some(Py::List(items)) => {
+            let mut said = Vec::new();
+            for r in items {
+                match r.get("msg") {
+                    Some(Py::Str(m)) => said.push(m.clone()),
+                    _ => return fwd("a fill refusal with no words"),
+                }
+            }
+            return Ok(Err(plain_refusal(said.join("; "))));
+        }
+        _ => return fwd("a fill check whose refusals aren't a list"),
+    }
+    let Some((version, kind)) = definition(rec, RESPONSE_SET)? else {
+        return fwd("no response-set Kind");
+    };
+    let body = pyjson::dict([
+        ("post", Py::str(post)),
+        ("version", Py::str(post)),
+        ("part", part.clone()),
+        ("block", Py::str(block)),
+        ("type", check.get("type").cloned().unwrap_or(Py::None)),
+        ("mode", Py::str("shared")),
+        ("holder", Py::None),
+    ]);
+    match kind.get("fields") {
+        None | Some(Py::None) => {}
+        Some(Py::List(fields)) => {
+            if let Py::Dict(items) = &body
+                && !items.iter().all(|(k, _)| fields.iter().any(|f| f.as_str() == Some(k)))
+            {
+                return fwd("a response-set Kind whose fields don't hold a set (seam.write words it)");
+            }
+        }
+        Some(_) => return fwd("a Kind's fields this can't read"),
+    }
+    let sid = (world.new_id)("ent");
+    rec.tx.append_entry(&EntryRecord {
+        id: sid.clone(),
+        family: "entry".into(),
+        def_name: Some(RESPONSE_SET.into()),
+        def_version: Some(version),
+        body,
+        attributed_to: by.into(),
+        written_by: wrote.clone(),
+        recorded_at: world.now,
+        origin: None,
+        link_from: None,
+        link_to: None,
+        link_relation: None,
+        link_relation_version: None,
+    })?;
+    link(rec, world, &sid, post, RESPONDS_TO, "responds to this post", by, wrote)?;
+    let conversation = conversation_of(rec, post)?;
+    act(
+        rec,
+        world,
+        by,
+        "response-set-opened",
+        conversation.as_deref(),
+        Some(post),
+        None,
+        Py::None,
+        None,
+        vec![Py::str(&sid), Py::str(post)],
+        pyjson::dict([
+            ("block", Py::str(block)),
+            ("part", part.clone()),
+            ("mode", Py::str("shared")),
+        ]),
+    )?;
+    rec.forget();
+    Ok(Ok(sid))
+}
+
 /// The `request_input` branch.
 pub(crate) fn request_input(
     rec: &mut Rec<'_, '_>,
@@ -201,13 +434,10 @@ pub(crate) fn request_input(
         ));
     };
     let mut sid = text_arg(args, "set")?;
+    // `args.get("part", 0)`, read only where a set is found or opened by its block.
     let part = match args.get("part") {
-        None | Some(Py::None) => 0i64,
-        Some(Py::Int(n)) => match n.parse::<i64>() {
-            Ok(n) => n,
-            Err(_) => return fwd("a part too large to hold"),
-        },
-        Some(_) => return fwd("a part that isn't a plain whole number"),
+        None | Some(Py::None) => Py::int(0),
+        Some(p) => p.clone(),
     };
     let root = if !sid.is_empty() {
         let Some(s) = rec.entry(&sid)?.filter(|e| e.def_name.as_deref() == Some(RESPONSE_SET)) else {
@@ -241,35 +471,11 @@ pub(crate) fn request_input(
     }
     if sid.is_empty() {
         // `open_set` finds the shared set for this block, or opens one.
-        let post_is_turn = rec.entry(&root)?.is_some_and(|e| {
-            e.family.as_deref() == Some("entry") && e.def_name.as_deref() == Some("contribution")
-        });
-        if !post_is_turn {
-            return fwd("a block on something that isn't a Turn (open_set's words)");
-        }
         let block = text_arg(args, "block")?;
-        let mut found = None;
-        for (_, from) in rec.links_to(&root, RESPONDS_TO)? {
-            let Some(from) = from else { continue };
-            let Some(e) = rec.entry(&from)? else { continue };
-            if e.def_name.as_deref() != Some(RESPONSE_SET) {
-                continue;
-            }
-            let b = &e.body;
-            let same = matches!(b.get("part"), Some(Py::Int(p)) if p.parse::<i64>().ok() == Some(part))
-                && b.get("block").and_then(Py::as_str) == Some(block.as_str())
-                && b.get("mode").and_then(Py::as_str) == Some("shared")
-                && matches!(b.get("holder"), None | Some(Py::None))
-                && !b.get("started_from").is_some_and(Py::truthy);
-            if same {
-                found = Some(from);
-                break;
-            }
+        match open_set(rec, world, &w.actor, &root, &block, &part, &w.wrote)? {
+            Ok(found) => sid = found,
+            Err(refused) => return Ok(refused),
         }
-        let Some(found) = found else {
-            return fwd("a response set to open (the block's rules are the render engine's)");
-        };
-        sid = found;
     }
     let Some(set) = rec.entry(&sid)? else {
         return fwd("a response set the record doesn't hold");
@@ -295,8 +501,23 @@ pub(crate) fn request_input(
         if a.is(EXPECTATION)
             && a.detail_get("expects")?.and_then(Py::as_str) == Some(INPUT)
             && a.detail_get("response_set")?.and_then(Py::as_str) == Some(sid.as_str())
+            && !input_given(rec, &a)?
         {
-            return fwd("an earlier wait on this set (whether it is answered is expectation_state's)");
+            return Ok(Answer {
+                status: 200,
+                body: pyjson::dict([
+                    ("ok", Py::Bool(true)),
+                    ("expectation", Py::str(&a.id)),
+                    ("set", Py::str(&sid)),
+                    ("post", Py::str(&root)),
+                    ("of", Py::opt_str(of.as_deref())),
+                    ("already", Py::Bool(true)),
+                    (
+                        "note",
+                        Py::str("this work already waits for that input; nothing new was recorded"),
+                    ),
+                ]),
+            });
         }
     }
     // `state(sid)` reads the block's part on the post's current version after the commit: a part
@@ -322,7 +543,10 @@ pub(crate) fn request_input(
     let because = match args.get("because") {
         Some(v) if v.truthy() => match v {
             Py::Str(s) => Py::Str(s.clone()),
-            _ => return fwd("a because that isn't text"),
+            // SQLite keeps a whole number in the text column as its digits, and the chain hashes
+            // `str(7)`: the same text.
+            Py::Int(n) => Py::Str(n.clone()),
+            _ => return fwd("a because that is neither text nor a whole number"),
         },
         _ => Py::str("input only the owner can give"),
     };
