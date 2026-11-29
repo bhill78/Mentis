@@ -640,6 +640,12 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_server::handlers::magnet_collection::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }
+    for sql in mentis_server::handlers::magnet_perspective::STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
+    for sql in mentis_server::front::perspective::STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
     // A binding's connector comes only from this collection's indexed declaration candidates.
     for sql in mentis_server::source_bindings::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();

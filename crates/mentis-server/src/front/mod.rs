@@ -20,6 +20,7 @@ pub mod held;
 pub mod lanes;
 pub mod latency;
 pub mod owner;
+pub mod perspective;
 mod probe;
 mod session_door;
 pub mod source;
