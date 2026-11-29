@@ -8,7 +8,8 @@ use mentis_record::Flow;
 use mentis_record::pyjson::Py;
 use mentis_record::write::{ActRecord, Writer, WriterConfig};
 use mentis_server::mars::permissions::{
-    NativeAudit, OperationEvidence, RunIdentity, retire_unconsumable,
+    NativeAudit, OperationEvidence, OwnerOption, OwnerQuestion, RunIdentity, open_owner_question,
+    retire_unconsumable,
 };
 
 fn repo_root() -> PathBuf {
@@ -57,6 +58,7 @@ fn run() -> RunIdentity {
 fn operation() -> OperationEvidence {
     OperationEvidence {
         summary: "clone https://user:secret@host/repo".into(),
+        kind: "execute".into(),
         category: "network".into(),
         tool: "shell:git".into(),
         tool_label: "git".into(),
@@ -267,6 +269,121 @@ fn restart_retires_only_permission_questions_still_open_at_the_write_lock() {
         Some(open_form.as_str())
     );
     assert_ne!(lapsed[0].0.as_deref(), Some(answered_question.as_str()));
+
+    drop(writer);
+    drop(task);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn owner_question_commits_one_complete_needs_you_form_for_the_exact_run() {
+    let root = brain();
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let run = run();
+    writer
+        .append_act(ActRecord {
+            id: "opr-request".into(),
+            at: run.at - 1.0,
+            actor: "ent-owner".into(),
+            act: "expectation-recorded".into(),
+            conversation: Some(run.conversation.clone()),
+            turn: Some(run.turn.clone()),
+            detail: Some(mentis_record::pyjson::dict([(
+                "expects",
+                Py::str("result"),
+            )])),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    writer
+        .append_act(ActRecord {
+            id: run.run.clone(),
+            at: run.at,
+            actor: run.actor.clone(),
+            act: "execution-started".into(),
+            conversation: Some(run.conversation.clone()),
+            turn: Some(run.turn.clone()),
+            execution: Some(run.execution.clone()),
+            runtime: Some(run.runtime.clone()),
+            caused_by: Some("opr-request".into()),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    let opened = open_owner_question(
+        &writer,
+        &root,
+        run.at + 1.0,
+        &run,
+        &operation(),
+        &OwnerQuestion {
+            alias: "the agent".into(),
+            question: "The agent asks to clone the repository?".into(),
+            options: vec![
+                OwnerOption {
+                    label: "Allow once".into(),
+                    consequence: "This request proceeds once.".into(),
+                },
+                OwnerOption {
+                    label: "Deny".into(),
+                    consequence: "This request is refused.".into(),
+                },
+            ],
+            offers: vec!["once".into(), "deny".into()],
+        },
+    )
+    .unwrap();
+
+    let ids = [
+        opened.form.clone(),
+        opened.expectation.clone(),
+        opened.requested.clone(),
+    ];
+    let rows = writer
+        .run(move |tx| {
+            let mut rows = Vec::new();
+            for id in ids {
+                tx.query(
+                    "SELECT act, caused_by, conversation, turn, execution, runtime, about, detail FROM operational WHERE id = ?1 LIMIT 1",
+                    &[mentis_record::Param::Text(&id)],
+                    &mut |row| {
+                        rows.push((
+                            id.clone(),
+                            row.value(0)?.text().map(str::to_owned),
+                            row.value(1)?.text().map(str::to_owned),
+                            row.value(6)?.text().and_then(mentis_record::pyjson::loads),
+                            row.value(7)?.text().and_then(mentis_record::pyjson::loads),
+                        ));
+                        Ok(Flow::Stop)
+                    },
+                )?;
+            }
+            Ok(rows)
+        })
+        .unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0].1.as_deref(), Some("decision-form"));
+    assert_eq!(rows[1].1.as_deref(), Some("expectation-recorded"));
+    assert_eq!(rows[2].1.as_deref(), Some("decision-requested"));
+    assert!(
+        rows.iter()
+            .all(|row| row.2.as_deref() == Some("opr-request"))
+    );
+    let form_detail = rows[0].4.as_ref().unwrap();
+    assert_eq!(form_detail.get("permission"), Some(&Py::Bool(true)));
+    assert_eq!(
+        form_detail.get("run").and_then(Py::as_str),
+        Some(run.run.as_str())
+    );
+    assert!(!form_detail.dumps().contains("secret"));
+    let question_detail = rows[1].4.as_ref().unwrap();
+    assert_eq!(
+        question_detail.get("form").and_then(Py::as_str),
+        Some(opened.form.as_str())
+    );
+    assert_eq!(
+        rows[1].3.as_ref().unwrap().as_list().unwrap()[0].as_str(),
+        Some("ent-owner")
+    );
 
     drop(writer);
     drop(task);

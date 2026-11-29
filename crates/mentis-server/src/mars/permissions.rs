@@ -7,6 +7,9 @@
 //! the owner's approve-all mode. File and shell rules remain server decisions because literal
 //! runtime paths cannot prove the real-path/protected-path checks made by Mentis.
 
+use std::path::Path;
+
+use crate::artifacts::{Rec, Stop};
 use mentis_record::pyjson::{self, Py};
 use mentis_record::write::{ActRecord, Appended, WriteError, Writer};
 use mentis_record::{Flow, Param};
@@ -87,6 +90,7 @@ pub struct Consent {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OperationEvidence {
     pub summary: String,
+    pub kind: String,
     pub category: String,
     pub tool: String,
     pub tool_label: String,
@@ -117,6 +121,28 @@ pub struct RunIdentity {
 #[derive(Clone)]
 pub struct NativeAudit {
     writer: Writer,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnerOption {
+    pub label: String,
+    pub consequence: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnerQuestion {
+    pub alias: String,
+    pub question: String,
+    pub options: Vec<OwnerOption>,
+    /// Stable policy words (`once`, `tool`, `task`, `research-task`, `deny`) in option order.
+    pub offers: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenedQuestion {
+    pub form: String,
+    pub expectation: String,
+    pub requested: String,
 }
 
 /// At server start, close permission questions whose asking callback died with the previous
@@ -213,6 +239,202 @@ fn permission_id() -> Result<String, WriteError> {
             .map(char::from)
             .collect::<String>()
     ))
+}
+
+/// Open the one Needs You question for a permission request. The exact committed run, its carried
+/// request, the Brain owner and all three form acts are checked/written under one writer lock.
+pub fn open_owner_question(
+    writer: &Writer,
+    root: impl AsRef<Path>,
+    at: f64,
+    run: &RunIdentity,
+    operation: &OperationEvidence,
+    question: &OwnerQuestion,
+) -> Result<OpenedQuestion, String> {
+    if !at.is_finite()
+        || operation.summary.is_empty()
+        || operation.kind.is_empty()
+        || question.question.trim().is_empty()
+        || question.options.is_empty()
+        || question.options.len() != question.offers.len()
+        || question
+            .options
+            .iter()
+            .any(|option| option.label.trim().is_empty() || option.consequence.trim().is_empty())
+        || question.offers.iter().any(|offer| offer.is_empty())
+    {
+        return Err(
+            "an owner permission question needs its operation, words and paired options".into(),
+        );
+    }
+    let root = root.as_ref().to_path_buf();
+    let run = run.clone();
+    let operation = operation.clone();
+    let question = question.clone();
+    writer
+        .run(move |tx| {
+            let mut request = None;
+            tx.query(
+                "SELECT r.caused_by, e.actor FROM operational r \
+                 JOIN operational e ON e.id = r.caused_by AND e.act = 'expectation-recorded' \
+                 WHERE r.id = ?1 AND r.act = 'execution-started' AND r.at = ?2 \
+                   AND r.actor = ?3 AND r.conversation = ?4 AND r.turn = ?5 \
+                   AND r.execution = ?6 AND r.runtime = ?7 LIMIT 1",
+                &[
+                    Param::Text(&run.run),
+                    Param::Real(run.at),
+                    Param::Text(&run.actor),
+                    Param::Text(&run.conversation),
+                    Param::Text(&run.turn),
+                    Param::Text(&run.execution),
+                    Param::Text(&run.runtime),
+                ],
+                &mut |row| {
+                    request = Some((
+                        row.value(0)?.text().map(str::to_owned),
+                        row.value(1)?.text().map(str::to_owned),
+                    ));
+                    Ok(Flow::Stop)
+                },
+            )?;
+            let Some((Some(request), Some(requester))) = request else {
+                return Err(WriteError::Refused {
+                    detail: "permission question does not name an exact committed run and request"
+                        .into(),
+                });
+            };
+            let owner = {
+                let mut rec = Rec::new(tx, &root);
+                crate::turns::owner(&mut rec).map_err(|stop| match stop {
+                    Stop::Write(error) => error,
+                    Stop::Forward(detail) => WriteError::Refused {
+                        detail: format!("the Brain owner could not be read: {detail}"),
+                    },
+                })?
+            };
+            let asked_of = owner.unwrap_or_else(|| requester.clone());
+            let form = permission_id()?;
+            let expectation = permission_id()?;
+            let requested = permission_id()?;
+            let (summary, _) = redact(&operation.summary);
+            let (command, _) = operation
+                .command
+                .as_deref()
+                .map(redact)
+                .unwrap_or_else(|| (String::new(), false));
+            let options = Py::List(
+                question
+                    .options
+                    .iter()
+                    .map(|option| {
+                        pyjson::dict([
+                            ("label", Py::str(&option.label)),
+                            ("consequence", Py::str(&option.consequence)),
+                        ])
+                    })
+                    .collect(),
+            );
+            let operation_detail = pyjson::dict([
+                ("summary", Py::str(&summary)),
+                ("kind", Py::str(&operation.kind)),
+                ("category", Py::str(&operation.category)),
+                ("tool", Py::str(&operation.tool)),
+                ("tool_label", Py::str(&operation.tool_label)),
+                ("within", Py::Bool(operation.within)),
+                (
+                    "outside",
+                    Py::List(operation.outside.iter().map(Py::str).collect()),
+                ),
+                (
+                    "resources",
+                    Py::List(operation.resources.iter().map(Py::str).collect()),
+                ),
+                (
+                    "command",
+                    if command.is_empty() {
+                        Py::None
+                    } else {
+                        Py::str(command)
+                    },
+                ),
+                ("cwd", operation.cwd.as_deref().map_or(Py::None, Py::str)),
+                (
+                    "offers",
+                    Py::List(question.offers.iter().map(Py::str).collect()),
+                ),
+            ]);
+            tx.append_act(&ActRecord {
+                id: form.clone(),
+                at,
+                actor: run.actor.clone(),
+                act: "decision-form".into(),
+                conversation: Some(run.conversation.clone()),
+                turn: Some(run.turn.clone()),
+                execution: Some(run.execution.clone()),
+                runtime: Some(run.runtime.clone()),
+                because: Some("the agent asked permission for this while it works".into()),
+                caused_by: Some(request.clone()),
+                detail: Some(pyjson::dict([
+                    ("questions", Py::int(1)),
+                    ("on", Py::str(&run.turn)),
+                    ("requester", Py::str(&requester)),
+                    ("permission", Py::Bool(true)),
+                    ("run", Py::str(&run.run)),
+                    (
+                        "tool",
+                        pyjson::dict([
+                            ("title", Py::str(&summary)),
+                            ("kind", Py::str(&operation.kind)),
+                        ]),
+                    ),
+                    ("operation", operation_detail),
+                ])),
+                ..ActRecord::default()
+            })?;
+            tx.append_act(&ActRecord {
+                id: expectation.clone(),
+                at,
+                actor: run.actor.clone(),
+                act: "expectation-recorded".into(),
+                conversation: Some(run.conversation.clone()),
+                turn: Some(run.turn.clone()),
+                because: Some(
+                    "the agent asked permission for this while it works; it waits for your answer"
+                        .into(),
+                ),
+                caused_by: Some(request.clone()),
+                about: Some(Py::List(vec![Py::str(asked_of)])),
+                detail: Some(pyjson::dict([
+                    ("options", options),
+                    ("form", Py::str(&form)),
+                    ("index", Py::int(0)),
+                    ("question", Py::str(question.question.trim())),
+                    ("requester", Py::str(&requester)),
+                    ("expects", Py::str("decision")),
+                ])),
+                ..ActRecord::default()
+            })?;
+            tx.append_act(&ActRecord {
+                id: requested.clone(),
+                at,
+                actor: run.actor.clone(),
+                act: "decision-requested".into(),
+                conversation: Some(run.conversation.clone()),
+                turn: Some(run.turn.clone()),
+                execution: Some(run.execution.clone()),
+                runtime: Some(run.runtime.clone()),
+                caused_by: Some(request.clone()),
+                about: Some(Py::List(vec![Py::str(&expectation), Py::str(&form)])),
+                detail: Some(pyjson::dict([("form", Py::str(&form))])),
+                ..ActRecord::default()
+            })?;
+            Ok(OpenedQuestion {
+                form,
+                expectation,
+                requested,
+            })
+        })
+        .map_err(|error| format!("owner permission question was not committed: {error}"))
 }
 
 impl NativeAudit {
@@ -887,6 +1109,7 @@ mod tests {
         };
         let operation = OperationEvidence {
             summary: "clone https://u:secret@host/x".into(),
+            kind: "execute".into(),
             category: "network".into(),
             tool: "shell:git".into(),
             tool_label: "git".into(),
