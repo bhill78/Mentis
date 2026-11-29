@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use mentis_record::write::{Txn, WriteError};
-use mentis_record::{Flow, Param, Row};
+use mentis_record::{Flow, Param, Row, Value};
 use serde_json::Value as Json;
 use sha2::{Digest, Sha256};
 
@@ -19,6 +19,10 @@ pub const MAX_BYTES: usize = 8 * 1024 * 1024;
 pub const ADMISSION: &str = "SELECT family,body FROM entry WHERE id=?1";
 pub const PURGED: &str = "SELECT 1 FROM entry INDEXED BY idx_entry_link_to \
     WHERE link_to=?1 AND link_relation='purged' LIMIT 1";
+pub const BATCH_EVENT: &str = "SELECT actor,turn,at,about,detail FROM operational \
+    INDEXED BY idx_operational_conversation WHERE conversation=?1 AND act='magnet-extracted' \
+    AND json_extract(detail,'$.magnet')=?2 AND EXISTS \
+    (SELECT 1 FROM json_each(about) WHERE value=?3) ORDER BY seq LIMIT 2";
 
 fn text(row: &dyn Row, at: usize) -> Option<String> {
     row.value(at).ok()?.text().map(str::to_owned)
@@ -49,6 +53,7 @@ pub struct Descriptor {
     pub media_type: String,
     pub door: String,
     pub source: String,
+    body: Json,
 }
 
 impl Descriptor {
@@ -136,6 +141,7 @@ fn descriptor(tx: &mut Txn<'_>, reference: &str) -> Result<Descriptor, WriteErro
             .and_then(Json::as_str)
             .unwrap_or("")
             .into(),
+        body,
     })
 }
 
@@ -192,6 +198,7 @@ pub struct Closure {
     root: PathBuf,
     brain: String,
     magnet: String,
+    conversation: String,
     reserve_refs: usize,
     nodes: HashMap<String, Descriptor>,
     objects: HashMap<String, Json>,
@@ -203,11 +210,18 @@ pub struct Closure {
 }
 
 impl Closure {
-    pub fn new(root: &Path, brain: &str, magnet: &str, reserve_refs: usize) -> Self {
+    pub fn new(
+        root: &Path,
+        brain: &str,
+        magnet: &str,
+        conversation: &str,
+        reserve_refs: usize,
+    ) -> Self {
         Self {
             root: root.into(),
             brain: brain.into(),
             magnet: magnet.into(),
+            conversation: conversation.into(),
             reserve_refs,
             nodes: HashMap::new(),
             objects: HashMap::new(),
@@ -292,6 +306,59 @@ impl Closure {
                     )
                 })?,
             }
+        } else if held.door == "magnet-extract" {
+            let mut rows = Vec::new();
+            tx.query(
+                BATCH_EVENT,
+                &[
+                    Param::Text(&self.conversation),
+                    Param::Text(&self.magnet),
+                    Param::Text(reference),
+                ],
+                &mut |row| {
+                    let at = match row.value(2).ok() {
+                        Some(Value::Integer(value)) => Json::from(value),
+                        Some(Value::Real(value)) if value.is_finite() => Json::from(value),
+                        _ => Json::Null,
+                    };
+                    rows.push((
+                        text(row, 0).unwrap_or_default(),
+                        text(row, 1).unwrap_or_default(),
+                        at,
+                        text(row, 3)
+                            .and_then(|raw| serde_json::from_str(&raw).ok())
+                            .unwrap_or(Json::Null),
+                        text(row, 4)
+                            .and_then(|raw| serde_json::from_str(&raw).ok())
+                            .unwrap_or(Json::Null),
+                    ));
+                    Ok(Flow::Continue)
+                },
+            )?;
+            let valid = rows.len() == 1
+                && crate::handlers::magnet_collection::verify_batch(
+                    &self.root,
+                    &self.magnet,
+                    rows[0].0.clone(),
+                    rows[0].1.clone(),
+                    rows[0].2.clone(),
+                    rows[0].3.clone(),
+                    rows[0].4.clone(),
+                    &held.body,
+                );
+            if held.source != format!("magnet:{}", self.magnet) || !valid {
+                return Err(refusal(
+                    "invalid-batch",
+                    "the retained batch's captured definition, operation or ranges are invalid",
+                    serde_json::json!({"ref": reference}),
+                ));
+            }
+            let mut found = Vec::new();
+            attachments(object.get("page").unwrap_or(&Json::Null), &mut found);
+            found
+                .into_iter()
+                .map(|reference| serde_json::json!({"ref": reference}))
+                .collect()
         } else {
             Vec::new()
         };
@@ -331,6 +398,34 @@ impl Closure {
     }
 }
 
+fn attachments(value: &Json, found: &mut Vec<String>) {
+    match value {
+        Json::Object(object) => {
+            let reference = object
+                .get("type")
+                .and_then(Json::as_str)
+                .filter(|kind| matches!(*kind, "file" | "image" | "artifact"))
+                .and_then(|_| object.get("ref"))
+                .and_then(Json::as_str)
+                .filter(|value| valid_ref(value));
+            if let Some(reference) = reference
+                && !found.iter().any(|held| held == reference)
+            {
+                found.push(reference.into());
+            }
+            for child in object.values() {
+                attachments(child, found);
+            }
+        }
+        Json::Array(values) => {
+            for child in values {
+                attachments(child, found);
+            }
+        }
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -343,5 +438,22 @@ mod tests {
         assert!(!valid_ref("ent-abcdef"));
         assert!(!valid_ref("adm-abcdef_"));
         assert!(!valid_ref(&format!("adm-{}", "a".repeat(41))));
+    }
+
+    #[test]
+    fn only_structured_artifact_parts_become_batch_dependencies() {
+        let value = serde_json::json!({
+            "prose": "adm-incidental is only text",
+            "parts": [
+                {"type": "file", "ref": "adm-abcdef"},
+                {"type": "image", "ref": "adm-ghijkl"},
+                {"type": "artifact", "ref": "adm-abcdef"},
+                {"type": "held-source", "ref": "adm-mnopqr"},
+                {"type": "file", "ref": "ent-notone"}
+            ]
+        });
+        let mut found = Vec::new();
+        attachments(&value, &mut found);
+        assert_eq!(found, ["adm-abcdef", "adm-ghijkl"]);
     }
 }

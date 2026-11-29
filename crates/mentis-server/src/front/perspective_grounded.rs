@@ -92,7 +92,7 @@ fn prepared(
         .get("ref")
         .and_then(Json::as_str)
         .ok_or_else(unreadable)?;
-    let mut closure = Closure::new(root, brain, mid, 0);
+    let mut closure = Closure::new(root, brain, mid, conversation, 0);
     closure
         .add(tx, reference, Some(descriptor), None)
         .map_err(|_| unreadable())?;
