@@ -14,7 +14,7 @@ use mentis_record::write::{ActRecord, Txn, WriteError, Writer};
 use mentis_record::{Flow, Param, sha256_hex};
 use serde_json::Value;
 
-use crate::artifacts::{Rec, Stop};
+use crate::artifacts::{Rec, Stop, in_conversation, restriction_of};
 use crate::session_grant;
 
 use super::durable::{StartCheck, StartCommit, StartRefusal};
@@ -37,6 +37,15 @@ pub const PERSPECTIVE_EVENT_READ: &str = "SELECT seq, detail FROM operational \
 /// A Topic's authoritative Conversation is its `topic-of` link, not its mutable label.
 pub const PERSPECTIVE_HOME_READ: &str = "SELECT link_to FROM entry WHERE link_from = ?1 \
      AND link_relation = 'topic-of' ORDER BY seq LIMIT 1";
+pub const POST_HOME_READ: &str = "SELECT link_to FROM entry WHERE link_from = ?1 \
+     AND link_relation = 'in-conversation' ORDER BY seq LIMIT 1";
+/// The newest extraction of this exact retained Admission by this Magnet. The reference index
+/// bounds the read by the selected batch before operational detail is decoded.
+pub const COLLECTION_ACT_READ: &str = "SELECT o.at, o.actor, o.turn, o.caused_by, o.about, o.detail \
+     FROM ref_index r JOIN operational o ON o.id = r.src \
+     WHERE r.target = ?1 AND r.kind = 'act:magnet-extracted' \
+     AND o.act = 'magnet-extracted' AND json_extract(o.detail, '$.magnet') = ?2 \
+     ORDER BY o.seq DESC LIMIT 1";
 
 pub type DeliveryObserver = Box<dyn FnMut(&DeliveryEvidence) + Send + 'static>;
 
@@ -289,6 +298,7 @@ fn verify(tx: &mut Txn<'_>, i: &Identity) -> Result<(), WriteError> {
             "the frozen Magnet configuration digest does not match",
         ));
     }
+    verify_current_definition(i)?;
     let asking = i
         .frozen
         .get("asking")
@@ -338,6 +348,55 @@ fn verify(tx: &mut Txn<'_>, i: &Identity) -> Result<(), WriteError> {
     Ok(())
 }
 
+fn verify_current_definition(i: &Identity) -> Result<(), WriteError> {
+    let magnet = i.frozen.get("magnet").and_then(Py::as_str).unwrap_or("");
+    if magnet.is_empty()
+        || magnet.contains(['/', '\\'])
+        || !magnet
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return Err(refused(
+            "the managed context has an invalid Magnet identity",
+        ));
+    }
+    let path = i
+        .root
+        .join("presentation")
+        .join("magnets")
+        .join(format!("{magnet}.json"));
+    let bytes =
+        std::fs::read(path).map_err(|_| refused("the current Magnet definition is unavailable"))?;
+    if bytes.len() > 64 * 1024
+        || i.frozen.get("definition_file_sha256").and_then(Py::as_str)
+            != Some(sha256_hex(&bytes).as_str())
+    {
+        return Err(refused("the Magnet definition changed after this request"));
+    }
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|_| refused("the current Magnet definition is not UTF-8"))?;
+    let mut definition = pyjson::loads(text)
+        .ok_or_else(|| refused("the current Magnet definition is not exact JSON"))?;
+    remove(&mut definition, "conversation");
+    remove(&mut definition, "schema_version");
+    let canonical = definition_json(&definition)
+        .ok_or_else(|| refused("the current Magnet definition is not canonical"))?;
+    if i.frozen
+        .get("configuration")
+        .and_then(definition_json)
+        .as_deref()
+        != Some(canonical.as_str())
+        || i.frozen.get("configuration_digest").and_then(Py::as_str)
+            != Some(sha256_hex(canonical.as_bytes()).as_str())
+        || i.frozen.get("definition_revision") != i.frozen.get("configuration_digest")
+    {
+        return Err(refused(
+            "the current Magnet definition changed after this request",
+        ));
+    }
+    Ok(())
+}
+
 fn verify_selector(rec: &mut Rec<'_, '_>, i: &Identity) -> Result<(), WriteError> {
     let selector = i
         .frozen
@@ -359,7 +418,17 @@ fn verify_selector(rec: &mut Rec<'_, '_>, i: &Identity) -> Result<(), WriteError
     if references.len() > 16 {
         return Err(refused("managed context selects more than 16 references"));
     }
-    for reference in references {
+    let hydrated = i
+        .frozen
+        .get("references")
+        .and_then(Py::as_list)
+        .ok_or_else(|| refused("managed hydrated references are not a list"))?;
+    if hydrated.len() != references.len() {
+        return Err(refused(
+            "managed hydrated references disagree with the selector",
+        ));
+    }
+    for (index, reference) in references.iter().enumerate() {
         let kind = reference.get("kind").and_then(Py::as_str).unwrap_or("");
         let named = reference.get("ref").and_then(Py::as_str).unwrap_or("");
         let expected = reference.get("digest").and_then(Py::as_str).unwrap_or("");
@@ -383,21 +452,517 @@ fn verify_selector(rec: &mut Rec<'_, '_>, i: &Identity) -> Result<(), WriteError
                     || now.deleted
                     || now.edited_by.is_some()
                     || digest(&parts) != expected
+                    || post_home(rec, named)?.as_deref() != Some(i.conversation.as_str())
                 {
                     return Err(refused("a selected post changed or is unavailable"));
                 }
             }
-            "artifact" if rec.held_exact(named, Some(expected)).map_err(read_error)? => {}
+            "artifact" if rec.held_exact(named, Some(expected)).map_err(read_error)? => {
+                if in_conversation(rec, Some(&i.conversation), named, Some(&i.request))
+                    .map_err(read_error)?
+                    .is_err()
+                {
+                    return Err(refused("a selected artifact is restricted or unavailable"));
+                }
+            }
             "artifact" => return Err(refused("a selected artifact changed or is unavailable")),
             "collected_item" => {
-                return Err(refused(
-                    "native managed admission cannot confirm this collected item yet",
-                ));
+                verify_collected(rec, i, reference, &hydrated[index])?;
             }
             _ => return Err(refused("a managed reference is malformed")),
         }
     }
     Ok(())
+}
+
+#[derive(Debug)]
+struct CollectionAct {
+    at: f64,
+    actor: String,
+    turn: String,
+    caused_by: Option<String>,
+    about: Py,
+    detail: Py,
+}
+
+fn verify_collected(
+    rec: &mut Rec<'_, '_>,
+    i: &Identity,
+    selected: &Py,
+    frozen: &Py,
+) -> Result<(), WriteError> {
+    let named = selected.get("ref").and_then(Py::as_str).unwrap_or("");
+    let batch = selected.get("version").and_then(Py::as_str).unwrap_or("");
+    let wanted = selected.get("digest").and_then(Py::as_str).unwrap_or("");
+    if !artifact_id(batch) {
+        return Err(refused(
+            "a collected record is not selected at a recorded batch identity",
+        ));
+    }
+    let magnet = i.frozen.get("magnet").and_then(Py::as_str).unwrap_or("");
+    let act = collection_act(rec, batch, magnet)?.ok_or_else(|| {
+        refused("the selected collected record changed or is not in that collection")
+    })?;
+    let artifact = act.detail.get("artifact").unwrap_or(&Py::None);
+    if artifact.get("ref").and_then(Py::as_str) != Some(batch)
+        || !act
+            .about
+            .as_list()
+            .is_some_and(|about| about.iter().any(|value| value.as_str() == Some(batch)))
+        || act.turn.is_empty()
+        || act.detail.get("mode").and_then(Py::as_str) != Some("m1-page")
+    {
+        return Err(refused(
+            "the selected collected record changed or is not in that collection",
+        ));
+    }
+    if act
+        .caused_by
+        .as_deref()
+        .is_some_and(|value| !value.is_empty())
+        && restriction_of(rec, act.caused_by.as_deref())
+            .map_err(read_error)?
+            .is_some()
+    {
+        return Err(refused(
+            "that collection was recorded under restricted work",
+        ));
+    }
+    let held = rec
+        .managed_held(batch)
+        .map_err(read_error)?
+        .ok_or_else(|| {
+            refused("the selected collected record changed or is not in that collection")
+        })?;
+    if held.source.as_str() != Some(format!("magnet:{magnet}").as_str())
+        || held.door.as_str() != Some("magnet-extract")
+        || held.media_type.as_str() != Some("application/json")
+        || artifact.get("digest").and_then(Py::as_str) != Some(held.digest.as_str())
+        || artifact.get("size") != Some(&held.size)
+        || integer(&held.size).and_then(|size| usize::try_from(size).ok()) != Some(held.bytes.len())
+        || held.bytes.len() > 25 * 1024 * 1024
+    {
+        return Err(refused(
+            "the selected collected record changed or is not in that collection",
+        ));
+    }
+    let envelope = verify_extraction(&held.bytes, magnet, &act)?;
+    let page = envelope
+        .get("page")
+        .ok_or_else(|| refused("the retained collection page is unavailable"))?;
+    let mut named_rows = Vec::new();
+    for source in page.get("sources").and_then(Py::as_list).unwrap_or(&[]) {
+        for row in source.get("results").and_then(Py::as_list).unwrap_or(&[]) {
+            if row.get("id").and_then(Py::as_str) == Some(named) {
+                named_rows.push(row);
+            }
+        }
+    }
+    if named_rows.len() != 1 || row_digest(named_rows[0]).as_deref() != Some(wanted) {
+        return Err(refused(
+            "the selected collected record changed or is not in that collection",
+        ));
+    }
+    let expected = hydrated_collected(selected, named_rows[0]);
+    if expected.as_ref().map(canonical).as_deref() != Some(canonical(frozen).as_str()) {
+        return Err(refused(
+            "the frozen collected record does not match its retained batch",
+        ));
+    }
+    Ok(())
+}
+
+fn collection_act(
+    rec: &mut Rec<'_, '_>,
+    batch: &str,
+    magnet: &str,
+) -> Result<Option<CollectionAct>, WriteError> {
+    let mut found = None;
+    rec.tx.query(
+        COLLECTION_ACT_READ,
+        &[Param::Text(batch), Param::Text(magnet)],
+        &mut |row| {
+            let at = match row.value(0)? {
+                mentis_record::Value::Integer(value) => value as f64,
+                mentis_record::Value::Real(value) => value,
+                _ => f64::NAN,
+            };
+            found = Some(CollectionAct {
+                at,
+                actor: row.value(1)?.text().unwrap_or("").to_owned(),
+                turn: row.value(2)?.text().unwrap_or("").to_owned(),
+                caused_by: row.value(3)?.text().map(str::to_owned),
+                about: row
+                    .value(4)?
+                    .text()
+                    .and_then(pyjson::loads)
+                    .unwrap_or(Py::None),
+                detail: row
+                    .value(5)?
+                    .text()
+                    .and_then(pyjson::loads)
+                    .unwrap_or(Py::None),
+            });
+            Ok(Flow::Stop)
+        },
+    )?;
+    Ok(found)
+}
+
+fn verify_extraction(bytes: &[u8], magnet: &str, act: &CollectionAct) -> Result<Py, WriteError> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| refused("the retained collection is not UTF-8 JSON"))?;
+    let envelope =
+        pyjson::loads(text).ok_or_else(|| refused("the retained collection is not exact JSON"))?;
+    if !exact_fields(
+        &envelope,
+        &[
+            "format",
+            "version",
+            "mode",
+            "magnet",
+            "request",
+            "definition",
+            "operation",
+            "page",
+        ],
+    ) || envelope.get("format").and_then(Py::as_str) != Some("mentis.magnet-extract")
+        || envelope.get("version").and_then(integer) != Some(1)
+        || envelope.get("mode").and_then(Py::as_str) != Some("m1-page")
+        || envelope.get("magnet").and_then(Py::as_str) != Some(magnet)
+    {
+        return Err(refused("the retained collection envelope is invalid"));
+    }
+    let request = envelope.get("request").unwrap_or(&Py::None);
+    let op = request.get("op").and_then(Py::as_str).unwrap_or("");
+    if !exact_fields(request, &["author", "op", "identity"])
+        || request.get("author").and_then(Py::as_str) != Some(act.actor.as_str())
+        || op.trim().is_empty()
+        || op.len() > 200
+        || request
+            .get("identity")
+            .and_then(|identity| identity.get("route"))
+            .and_then(Py::as_str)
+            != Some("fluid-magnet-activate")
+        || request
+            .get("identity")
+            .and_then(|identity| identity.get("magnet"))
+            .and_then(Py::as_str)
+            != Some(magnet)
+    {
+        return Err(refused(
+            "the retained collection request identity is invalid",
+        ));
+    }
+    let definition = envelope.get("definition").unwrap_or(&Py::None);
+    let raw = definition.get("raw").and_then(Py::as_str).unwrap_or("");
+    let stated_definition = definition.get("sha256").and_then(Py::as_str).unwrap_or("");
+    let mut parsed_definition = pyjson::loads(raw)
+        .ok_or_else(|| refused("the retained collection definition is invalid"))?;
+    remove(&mut parsed_definition, "schema_version");
+    if !exact_fields(definition, &["sha256", "raw", "value"])
+        || raw.len() > 64 * 1024
+        || sha256_hex(raw.as_bytes()) != stated_definition
+        || json_identity(&parsed_definition) != definition.get("value").and_then(json_identity)
+    {
+        return Err(refused("the retained collection definition is invalid"));
+    }
+    let value = definition.get("value").unwrap_or(&Py::None);
+    let operation = envelope.get("operation").unwrap_or(&Py::None);
+    let named = value
+        .get("processing")
+        .and_then(|processing| processing.get("operations"))
+        .and_then(Py::as_list)
+        .and_then(|operations| operations.first())
+        .unwrap_or(&Py::None);
+    if !exact_fields(operation, &["index", "op", "mode", "name", "options"])
+        || operation.get("index").and_then(integer) != Some(0)
+        || operation.get("op").and_then(Py::as_str) != Some("extract")
+        || operation.get("mode").and_then(Py::as_str) != Some("m1-page")
+        || operation.get("name") != named.get("name").or(Some(&Py::None))
+        || json_identity(operation.get("options").unwrap_or(&Py::None))
+            != json_identity(named.get("options").unwrap_or(&Py::Dict(Vec::new())))
+    {
+        return Err(refused("the retained collection operation is invalid"));
+    }
+    let page = envelope.get("page").unwrap_or(&Py::None);
+    let configured = value
+        .get("sources")
+        .and_then(Py::as_list)
+        .ok_or_else(|| refused("the retained collection definition has no sources"))?;
+    let sources = page
+        .get("sources")
+        .and_then(Py::as_list)
+        .ok_or_else(|| refused("the retained collection page has no sources"))?;
+    if page.get("magnet").and_then(Py::as_str) != Some(magnet)
+        || page.get("mode").and_then(Py::as_str) != Some("page")
+        || !valid_cursor(page.get("cursor").and_then(Py::as_str).unwrap_or(""))
+        || !page
+            .get("kept")
+            .is_some_and(|kept| kept.as_list().is_some())
+        || sources.len() != configured.len()
+    {
+        return Err(refused("the retained collection page is invalid"));
+    }
+    let mut useful = 0usize;
+    let mut all_ok = true;
+    for (one, configured) in sources.iter().zip(configured) {
+        let results = one
+            .get("results")
+            .and_then(Py::as_list)
+            .ok_or_else(|| refused("a retained collection source has no result list"))?;
+        let status = one.get("status").and_then(Py::as_str).unwrap_or("");
+        if json_identity(one.get("source").unwrap_or(&Py::None)) != json_identity(configured)
+            || one.get("key").and_then(Py::as_str) != Some(source_key(configured).as_str())
+            || one.get("summary").is_none_or(Py::truthy)
+            || !matches!(status, "ok" | "partial" | "busy" | "unavailable")
+            || (matches!(status, "busy" | "unavailable") && !results.is_empty())
+        {
+            return Err(refused("a retained collection source is invalid"));
+        }
+        all_ok &= status == "ok";
+        useful += usize::from(!results.is_empty());
+        for row in results {
+            if !row.is_dict()
+                || !["kind", "version", "conversation", "author", "at"]
+                    .iter()
+                    .all(|name| row.get(name).is_some())
+                || (configured.get("kind").and_then(Py::as_str) == Some("conversation")
+                    && row.get("via").and_then(Py::as_str) == Some("home")
+                    && row.get("conversation") != configured.get("conversation"))
+            {
+                return Err(refused("a retained collection row is invalid"));
+            }
+        }
+    }
+    if useful == 0 {
+        return Err(refused("the retained collection has no readable source"));
+    }
+    let state = if all_ok
+        && page
+            .get("kept")
+            .and_then(Py::as_list)
+            .is_some_and(|kept| kept.is_empty())
+    {
+        "complete"
+    } else {
+        "partial"
+    };
+    let detail_operation = act.detail.get("operation").unwrap_or(&Py::None);
+    if detail_operation.get("index") != operation.get("index")
+        || detail_operation.get("name") != operation.get("name")
+        || act.detail.get("definition_sha256").and_then(Py::as_str) != Some(stated_definition)
+        || act
+            .detail
+            .get("page")
+            .and_then(|page| page.get("state"))
+            .and_then(Py::as_str)
+            != Some(state)
+        || !act.at.is_finite()
+    {
+        return Err(refused(
+            "the retained collection does not match its extraction record",
+        ));
+    }
+    Ok(envelope)
+}
+
+fn hydrated_collected(selected: &Py, row: &Py) -> Option<Py> {
+    let mut out = selected.clone();
+    let value = row.get("value");
+    let mut cite = value
+        .and_then(|value| value.get("citation"))
+        .and_then(Py::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            ["version", "id"]
+                .into_iter()
+                .filter_map(|name| row.get(name).and_then(Py::as_str))
+                .find(|value| value.starts_with("ent-") || value.starts_with("adm-"))
+                .map(str::to_owned)
+        });
+    if let Some(words) = value
+        .and_then(|value| value.get("text"))
+        .and_then(Py::as_str)
+    {
+        let bytes = words.as_bytes();
+        let mut end = bytes.len().min(8 * 1024);
+        while !words.is_char_boundary(end) {
+            end -= 1;
+        }
+        out.set("text", Py::str(&words[..end]));
+        if end < bytes.len() {
+            out.set("shortened", Py::Bool(true));
+            out.set("omitted_bytes", Py::int(bytes.len() - end));
+            cite = cite.map(|said| narrowed_cite(&said, end));
+        }
+    }
+    if let Some(cite) = cite {
+        out.set("cite", Py::str(cite));
+    }
+    Some(out)
+}
+
+fn row_digest(row: &Py) -> Option<String> {
+    compact_json(row).map(|bytes| sha256_hex(bytes.as_bytes()))
+}
+
+fn compact_json(value: &Py) -> Option<String> {
+    Some(match value {
+        Py::None => "null".into(),
+        Py::Bool(true) => "true".into(),
+        Py::Bool(false) => "false".into(),
+        Py::Int(value) => value.clone(),
+        Py::Float(value) if value.is_finite() => pyjson::float_repr(*value),
+        Py::Float(_) => return None,
+        Py::Str(value) => serde_json::to_string(value).ok()?,
+        Py::List(values) => format!(
+            "[{}]",
+            values
+                .iter()
+                .map(compact_json)
+                .collect::<Option<Vec<_>>>()?
+                .join(",")
+        ),
+        Py::Dict(values) => {
+            let mut values = values.iter().collect::<Vec<_>>();
+            values.sort_by(|left, right| left.0.cmp(&right.0));
+            format!(
+                "{{{}}}",
+                values
+                    .into_iter()
+                    .map(|(key, value)| Some(format!(
+                        "{}:{}",
+                        serde_json::to_string(key).ok()?,
+                        compact_json(value)?
+                    )))
+                    .collect::<Option<Vec<_>>>()?
+                    .join(",")
+            )
+        }
+    })
+}
+
+fn definition_json(value: &Py) -> Option<String> {
+    Some(match value {
+        Py::None => "null".into(),
+        Py::Bool(true) => "true".into(),
+        Py::Bool(false) => "false".into(),
+        Py::Int(value) => {
+            let number = value.parse::<i64>().ok()?;
+            if !(-((1_i64 << 53) - 1)..=(1_i64 << 53) - 1).contains(&number) {
+                return None;
+            }
+            number.to_string()
+        }
+        Py::Float(value)
+            if value.is_finite()
+                && value.fract() == 0.0
+                && value.abs() <= ((1_u64 << 53) - 1) as f64 =>
+        {
+            format!("{value:.0}")
+        }
+        Py::Float(_) => return None,
+        Py::Str(value) => serde_json::to_string(value).ok()?,
+        Py::List(values) => format!(
+            "[{}]",
+            values
+                .iter()
+                .map(definition_json)
+                .collect::<Option<Vec<_>>>()?
+                .join(",")
+        ),
+        Py::Dict(values) => {
+            let mut values = values.iter().collect::<Vec<_>>();
+            if values.iter().any(|(key, _)| {
+                key.is_empty()
+                    || key.len() > 40
+                    || !key.bytes().enumerate().all(|(index, byte)| {
+                        byte.is_ascii_alphabetic()
+                            || byte == b'_'
+                            || (index > 0 && byte.is_ascii_digit())
+                    })
+            }) {
+                return None;
+            }
+            values.sort_by(|left, right| left.0.cmp(&right.0));
+            format!(
+                "{{{}}}",
+                values
+                    .into_iter()
+                    .map(|(key, value)| Some(format!(
+                        "{}:{}",
+                        serde_json::to_string(key).ok()?,
+                        definition_json(value)?
+                    )))
+                    .collect::<Option<Vec<_>>>()?
+                    .join(",")
+            )
+        }
+    })
+}
+
+fn json_identity(value: &Py) -> Option<String> {
+    compact_json(value)
+}
+
+fn exact_fields(value: &Py, names: &[&str]) -> bool {
+    matches!(value, Py::Dict(fields) if fields.iter().map(|(name, _)| name.as_str()).eq(names.iter().copied()))
+}
+
+fn valid_cursor(value: &str) -> bool {
+    let mut parts = value.split('.');
+    parts.next() == Some("f1")
+        && parts.clone().count() == 3
+        && parts.all(|part| {
+            !part.is_empty()
+                && part.len() <= 20
+                && part.bytes().all(|byte| byte.is_ascii_digit())
+                && (part == "0" || !part.starts_with('0'))
+        })
+}
+
+fn source_key(source: &Py) -> String {
+    let value = |name| source.get(name).and_then(Py::as_str).unwrap_or("");
+    let kind = value("kind");
+    let names: &[&str] = match kind {
+        "brain" => &["brain"],
+        "conversation" => &["conversation"],
+        "connector" => &["connector", "location"],
+        "web" => &["url", "domain"],
+        "other" => &["type", "ref"],
+        "agent-results" => &["conversation", "runtime"],
+        "file" => &["collection", "path"],
+        "database" => &["collection", "table"],
+        _ => &[],
+    };
+    std::iter::once(kind)
+        .chain(names.iter().map(|name| value(name)))
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+fn narrowed_cite(value: &str, end: usize) -> String {
+    let Some((prefix, tail)) = value.rsplit_once("[0:") else {
+        return value.to_owned();
+    };
+    if tail.strip_suffix(']').is_some_and(|digits| {
+        !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+    }) {
+        format!("{prefix}[0:{end}]")
+    } else {
+        value.to_owned()
+    }
+}
+
+fn artifact_id(value: &str) -> bool {
+    value.len() == 16
+        && value.starts_with("adm-")
+        && value[4..]
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
 }
 
 fn verify_perspective(
@@ -503,6 +1068,16 @@ fn perspective_home(
             Ok(Flow::Stop)
         },
     )?;
+    Ok(found)
+}
+
+fn post_home(rec: &mut Rec<'_, '_>, post: &str) -> Result<Option<String>, WriteError> {
+    let mut found = None;
+    rec.tx
+        .query(POST_HOME_READ, &[Param::Text(post)], &mut |row| {
+            found = row.value(0)?.text().map(str::to_owned);
+            Ok(Flow::Stop)
+        })?;
     Ok(found)
 }
 

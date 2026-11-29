@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import sys
+from pathlib import Path
+from types import SimpleNamespace
 
 from mentis.api import brain, create_corpus
 from mentis.conversation import text
@@ -23,15 +25,23 @@ def seed(root: str) -> None:
     parts = [text(words)]
     turn = cv.say(conversation, owner, parts, addressed_to=[agent], written_by=owner)
     request = cv.expect(turn, of=agent, kind="result", by=owner)
-    configuration = {"sources": [], "collection": {"mode": "one-time"}}
-    configuration_digest = M.digest(configuration)
+    magnet = "mag-a1c7e2f09b3d4e68"
+    fixture = Path(__file__).parents[4] / "tests" / "fixtures" / "magnet-conformance" / "activation" / "artifacts" / "complete.bin"
+    fixture_envelope = json.loads(fixture.read_bytes())
+    definition_file = Path(root) / "presentation" / "magnets" / f"{magnet}.json"
+    definition_file.parent.mkdir(parents=True, exist_ok=True)
+    definition_file.write_text(fixture_envelope["definition"]["raw"], encoding="utf-8")
+    from mentis.magnet import snapshot as S
+
+    definition = S.take(corpus.root, magnet)
+    configuration = json.loads(definition.canonical)
+    configuration_digest = definition.digest
     mode = sys.argv[2] if len(sys.argv) > 2 else None
     perspective = None
     question = None
     if mode in {"perspective", "retired-perspective"}:
         from mentis import artifacts
 
-        magnet = "ent-magnet-native"
         topic = cv.open_topic(conversation, "Saved native question", attributed_to=owner)
         held = artifacts.hold(
             corpus,
@@ -70,36 +80,96 @@ def seed(root: str) -> None:
             },
         )
         question = {**perspective, "question": "What did this Magnet retain?"}
+    references = []
+    selected_references = []
+    if mode == "post-reference":
+        selected = {"kind": "post", "ref": turn, "version": turn, "digest": M.digest(parts)}
+        selected_references = [selected]
+        references = [{**selected, "parts": parts}]
+    if mode in {"collected", "collected-corrupt"}:
+        import hashlib
+        from mentis import artifacts
+        from mentis.conversation import text as text_part
+        from mentis.magnet import activation as X
+        from mentis.magnet import collection as C
+        from mentis.spine import held
+
+        envelope = fixture_envelope
+        envelope["request"]["author"] = owner
+        raw = json.dumps(envelope, ensure_ascii=False, separators=(",", ":")).encode()
+        digest = hashlib.sha256(raw).hexdigest()
+        verified = X._verified(SimpleNamespace(cv=cv, corpus=corpus), magnet, raw, digest, X.MEDIA_TYPE)
+        held.put(corpus.root, raw)
+        with corpus.atomic():
+            admission = artifacts.admit_generated(
+                corpus,
+                digest,
+                len(raw),
+                source=f"magnet:{magnet}",
+                door="magnet-extract",
+                name=f"{magnet}-extract.json",
+                media_type=X.MEDIA_TYPE,
+                actor=owner,
+            )
+            post = cv.say(
+                conversation,
+                owner,
+                [text_part("Retained collection"), {"type": "file", "ref": admission, "media_type": X.MEDIA_TYPE}],
+                written_by=owner,
+            )
+            summary = verified["summary"]
+            artifacts.record_generated(
+                corpus,
+                cv,
+                admission,
+                act=X.MAGNET_EXTRACTED,
+                actor=owner,
+                conversation=conversation,
+                turn=post,
+                because="test retained collection",
+                detail={
+                    "magnet": magnet,
+                    "mode": X.MODE,
+                    "operation": {"index": verified["operation"]["index"], "name": verified["operation"]["name"]},
+                    "definition_sha256": verified["definition_sha256"],
+                    "page": {"cursor": summary["cursor"], "state": verified["state"], "results": summary["results"], "statuses": summary["statuses"]},
+                    "artifact": {"ref": admission, "digest": digest, "size": len(raw)},
+                },
+            )
+        row = envelope["page"]["sources"][0]["results"][0]
+        selected = {"kind": "collected_item", "ref": row["id"], "version": admission, "digest": C.row_digest(row)}
+        selected_references = [selected]
+        references = [C.hydrated(SimpleNamespace(cv=cv, corpus=corpus), magnet, selected)]
     base = {
         "managed_context_version": M.VERSION,
         "policy": M.POLICY,
         "policy_version": M.POLICY,
         "brain": brain_key(corpus),
         "corpus": corpus.corpus_id,
-        "magnet": "ent-magnet-native",
+        "magnet": magnet,
         "brain_instance": brain_key(corpus),
         "configuration_digest": configuration_digest,
         "configuration": configuration,
         "definition_digest": configuration_digest,
-        "definition_revision": "ent-definition-native",
-        "definition_file_sha256": "a" * 64,
+        "definition_revision": definition.revision,
+        "definition_file_sha256": definition.file_sha256,
         "conversation": conversation,
         "selector": {
             "version": 1,
             "mode": "ordinary",
             "configuration_digest": configuration_digest,
             "perspective": perspective,
-            "references": [],
+            "references": selected_references,
         },
         "question": question,
-        "references": [],
+        "references": references,
         "submitted_form": "omitted",
         "selections": {
             "version": 1,
             "mode": "ordinary",
             "configuration_digest": configuration_digest,
             "perspective": perspective,
-            "references": [],
+            "references": selected_references,
         },
         "author": owner,
         "action": "ask-participant",
@@ -113,7 +183,7 @@ def seed(root: str) -> None:
         conversation=conversation,
         writer=owner,
         op="native-managed",
-        origin=("magnet", "ent-magnet-native"),
+        origin=("magnet", magnet),
         destination=None,
         fence="opr-native-managed-fence",
         authored_parts=parts,
@@ -139,12 +209,16 @@ def seed(root: str) -> None:
             act="magnet-perspective-event",
             conversation=conversation,
             about=[perspective["id"]],
-            detail={"magnet": "ent-magnet-native", "perspective": perspective["id"], "event": "retired", "data": {"reason": "test"}},
+            detail={"magnet": magnet, "perspective": perspective["id"], "event": "retired", "data": {"reason": "test"}},
         )
     if mode == "edited":
         from mentis.conversation import versions
 
         versions.edit(cv, turn, text="changed after the managed snapshot", by=owner)
+    if mode == "configuration-changed":
+        definition_file.write_bytes(definition_file.read_bytes() + b"\n")
+    if mode == "collected-corrupt":
+        held.path(corpus.root, digest).write_bytes(b"changed after acceptance")
     print(
         json.dumps(
             {

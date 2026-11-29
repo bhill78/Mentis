@@ -106,7 +106,7 @@ fn start(writer: &Writer, root: &Path, seeded: &Value, run: &str, execution: &st
 
 fn grant(seeded: &Value, run: &str, execution: &str) -> Py {
     py(&json!({
-        "scope": "magnet:ent-magnet-native",
+        "scope": format!("magnet:{}", seeded["context"]["magnet"].as_str().unwrap()),
         "operations": null,
         "instance": execution,
         "participant": seeded["agent"],
@@ -190,6 +190,41 @@ fn prompt_spec(observer: managed::DeliveryObserver, reservation: Value) -> Promp
         gate: None,
         on_delivery: observer,
     }
+}
+
+fn admission_error(mode: &str, suffix: &str) -> String {
+    let (root, seeded) = seed_brain(Some(mode));
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let run = format!("opr-native-managed-{suffix}");
+    let execution = format!("exe-native-managed-{suffix}");
+    let record = start(&writer, &root, &seeded, &run, &execution);
+    let policy = NativeStartPolicy::from_start(&root, &record).unwrap();
+    let hooks = managed::prepare(
+        writer.clone(),
+        &root,
+        text(&seeded, "brain"),
+        &record,
+        py(&seeded["context"]),
+        grant(&seeded, &run, &execution),
+        py(&json!({"full": "f".repeat(64), "continuation": null})),
+        None,
+        policy,
+    )
+    .unwrap();
+    let managed::ManagedHooks {
+        check,
+        after_start,
+        on_refusal,
+        reservation: _,
+        on_delivery,
+    } = hooks;
+    let error = writer.run(move |tx| check(tx)).unwrap_err().to_string();
+    drop(after_start);
+    drop(on_refusal);
+    drop(on_delivery);
+    drop(writer);
+    task.join();
+    error
 }
 
 #[test]
@@ -527,6 +562,147 @@ fn saved_perspective_is_reestablished_from_bounded_record_reads() {
     drop(after_start);
     drop(on_refusal);
     drop(on_delivery);
+    drop(writer);
+    task.join();
+}
+
+#[test]
+fn collected_row_is_reestablished_from_its_verified_immutable_batch() {
+    let (root, seeded) = seed_brain(Some("collected"));
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let record = start(
+        &writer,
+        &root,
+        &seeded,
+        "opr-native-managed-collected",
+        "exe-native-managed-collected",
+    );
+    let policy = NativeStartPolicy::from_start(&root, &record).unwrap();
+    let hooks = managed::prepare(
+        writer.clone(),
+        &root,
+        text(&seeded, "brain"),
+        &record,
+        py(&seeded["context"]),
+        grant(
+            &seeded,
+            "opr-native-managed-collected",
+            "exe-native-managed-collected",
+        ),
+        py(&json!({"full": "f".repeat(64), "continuation": null})),
+        None,
+        policy,
+    )
+    .unwrap();
+    let managed::ManagedHooks {
+        check,
+        after_start,
+        on_refusal,
+        reservation: _,
+        on_delivery,
+    } = hooks;
+    writer.run(move |tx| check(tx)).unwrap();
+    drop(after_start);
+    drop(on_refusal);
+    drop(on_delivery);
+
+    let before = perspective_plan(&writer, managed::COLLECTION_ACT_READ, 2);
+    assert!(
+        before
+            .iter()
+            .any(|line| line.contains("ref_index") && line.contains("target")),
+        "{before:?}"
+    );
+    for n in 0..100 {
+        writer
+            .append_act(ActRecord {
+                id: format!("opr-native-collection-unrelated-{n:03}"),
+                at: 1_796_102_000.0 + f64::from(n),
+                actor: text(&seeded, "owner"),
+                act: "unrelated-collection-history".into(),
+                detail: Some(Py::Dict(Vec::new())),
+                ..ActRecord::default()
+            })
+            .unwrap();
+    }
+    assert_eq!(
+        perspective_plan(&writer, managed::COLLECTION_ACT_READ, 2),
+        before
+    );
+    drop(writer);
+    task.join();
+}
+
+#[test]
+fn changed_definition_and_corrupt_retained_batch_are_refused() {
+    let changed = admission_error("configuration-changed", "changed-definition");
+    assert!(changed.contains("definition changed"), "{changed}");
+    let corrupt = admission_error("collected-corrupt", "corrupt-collection");
+    assert!(corrupt.contains("collected record changed"), "{corrupt}");
+}
+
+#[test]
+fn selected_post_still_belongs_to_the_magnet_conversation() {
+    let (root, seeded) = seed_brain(Some("post-reference"));
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let record = start(
+        &writer,
+        &root,
+        &seeded,
+        "opr-native-managed-post",
+        "exe-native-managed-post",
+    );
+    let policy = NativeStartPolicy::from_start(&root, &record).unwrap();
+    let hooks = managed::prepare(
+        writer.clone(),
+        &root,
+        text(&seeded, "brain"),
+        &record,
+        py(&seeded["context"]),
+        grant(
+            &seeded,
+            "opr-native-managed-post",
+            "exe-native-managed-post",
+        ),
+        py(&json!({"full": "f".repeat(64), "continuation": null})),
+        None,
+        policy,
+    )
+    .unwrap();
+    let managed::ManagedHooks {
+        check,
+        after_start,
+        on_refusal,
+        reservation: _,
+        on_delivery,
+    } = hooks;
+    writer.run(move |tx| check(tx)).unwrap();
+    drop(after_start);
+    drop(on_refusal);
+    drop(on_delivery);
+    let before = perspective_plan(&writer, managed::POST_HOME_READ, 1);
+    assert!(
+        before
+            .iter()
+            .any(|line| line.contains("entry") && line.contains("link_from")),
+        "{before:?}"
+    );
+    for n in 0..100 {
+        writer
+            .append_act(ActRecord {
+                id: format!("opr-native-post-unrelated-{n:03}"),
+                at: 1_796_103_000.0 + f64::from(n),
+                actor: text(&seeded, "owner"),
+                act: "unrelated-post-history".into(),
+                detail: Some(Py::Dict(Vec::new())),
+                ..ActRecord::default()
+            })
+            .unwrap();
+    }
+    assert_eq!(
+        perspective_plan(&writer, managed::POST_HOME_READ, 1),
+        before
+    );
     drop(writer);
     task.join();
 }

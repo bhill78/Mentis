@@ -250,10 +250,21 @@ enum Possession {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct ManagedHeld {
+    pub(crate) digest: String,
+    pub(crate) size: Py,
+    pub(crate) media_type: Py,
+    pub(crate) source: Py,
+    pub(crate) door: Py,
+    pub(crate) bytes: Vec<u8>,
+}
+
+#[derive(Clone, Debug)]
 struct HeldBody {
     digest: String,
     size: Py,
     payload_type: Py,
+    source: Py,
     name: Py,
     door: Py,
     bulk: bool,
@@ -639,6 +650,7 @@ impl<'t, 's> Rec<'t, 's> {
                         digest: digest.to_owned(),
                         size: get("size"),
                         payload_type: e.body.get("payload_type").cloned().unwrap_or(Py::None),
+                        source: e.body.get("source").cloned().unwrap_or(Py::None),
                         name: get("claimed_name"),
                         door: get("door"),
                         bulk,
@@ -667,6 +679,28 @@ impl<'t, 's> Rec<'t, 's> {
         }
         Ok(std::fs::read(self.blob_path(&body.digest))
             .is_ok_and(|bytes| sha256_hex(&bytes) == body.digest))
+    }
+
+    /// A managed collection's immutable retained bytes and the admission metadata Python's
+    /// `collection._retained` verifies before it interprets the extraction envelope.
+    pub(crate) fn managed_held(&mut self, r: &str) -> R<Option<ManagedHeld>> {
+        let Possession::Held(body) = self.held(r)? else {
+            return Ok(None);
+        };
+        let Ok(bytes) = std::fs::read(self.blob_path(&body.digest)) else {
+            return Ok(None);
+        };
+        if sha256_hex(&bytes) != body.digest {
+            return Ok(None);
+        }
+        Ok(Some(ManagedHeld {
+            digest: body.digest,
+            size: body.size,
+            media_type: body.payload_type,
+            source: body.source,
+            door: body.door,
+            bytes,
+        }))
     }
 
     /// Whether this admission is a Bulk Source acquisition, which forwards wherever it is asked.
@@ -1293,7 +1327,7 @@ fn drawn_on_by_governed(rec: &mut Rec<'_, '_>, delivered: &[String]) -> R<Vec<Py
     Ok(out)
 }
 
-fn restriction_of(rec: &mut Rec<'_, '_>, exp: Option<&str>) -> R<Option<String>> {
+pub(crate) fn restriction_of(rec: &mut Rec<'_, '_>, exp: Option<&str>) -> R<Option<String>> {
     let mut seen: HashSet<String> = HashSet::new();
     let mut cur = rec.expectation(exp)?;
     while let Some(c) = cur {
@@ -1369,7 +1403,7 @@ fn producer(made: &Act, full: bool) -> Py {
 }
 
 /// `in_conversation(corpus, cv, conversation, ref, reader=reader)`.
-fn in_conversation(
+pub(crate) fn in_conversation(
     rec: &mut Rec<'_, '_>,
     conversation: Option<&str>,
     r: &str,
