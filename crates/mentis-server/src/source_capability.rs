@@ -16,6 +16,7 @@ pub enum Outcome {
     Survey {
         survey: Survey,
         at: Json,
+        metadata: Json,
         requirements: Json,
     },
     Refused(String),
@@ -87,7 +88,7 @@ fn unavailable(why: impl Into<String>) -> Outcome {
     Outcome::Unavailable(why.into())
 }
 
-fn verified(connector: &str, scope: &Json, answer: Answer) -> Outcome {
+fn verified(connector: &str, scope: &Json, root: Option<&str>, answer: Answer) -> Outcome {
     let value = match answer {
         Answer::Unavailable(why) => return Outcome::Unavailable(why),
         Answer::Available(value) => value,
@@ -104,6 +105,7 @@ fn verified(connector: &str, scope: &Json, answer: Answer) -> Outcome {
     }
     if value.get("outcome").and_then(Json::as_str) != Some("survey")
         || value.get("scope") != Some(scope)
+        || root.is_some_and(|root| value.get("root").and_then(Json::as_str) != Some(root))
     {
         return unavailable("the optional Source host changed or omitted the checked scope");
     }
@@ -163,7 +165,10 @@ fn verified(connector: &str, scope: &Json, answer: Answer) -> Outcome {
         }
         if row.get("state").and_then(Json::as_str) != Some("present")
             || row.get("retention").and_then(Json::as_str) != Some("held")
-            || row.get("payload_type").and_then(Json::as_str) != Some("text/plain")
+            || row
+                .get("payload_type")
+                .and_then(Json::as_str)
+                .is_none_or(str::is_empty)
             || !row.get("encoding").is_some_and(Json::is_object)
             || !row.get("relations").is_some_and(Json::is_array)
             || !row.get("native").is_some_and(Json::is_object)
@@ -226,6 +231,10 @@ fn verified(connector: &str, scope: &Json, answer: Answer) -> Outcome {
             unexamined,
         ),
         at: Json::Object(at),
+        metadata: result
+            .get("metadata")
+            .cloned()
+            .unwrap_or_else(|| Json::Object(Map::new())),
         requirements: requirements.clone(),
     }
 }
@@ -234,7 +243,31 @@ pub fn survey(connector: &str, scope: &Json) -> Outcome {
     verified(
         connector,
         scope,
+        None,
         capability_host::source_web_survey(connector, scope),
+    )
+}
+
+pub fn survey_local(
+    connector: &str,
+    root: &str,
+    scope: &Json,
+    remote: Option<&str>,
+    sensitive_decisions: &Json,
+    partial_confirmed: bool,
+) -> Outcome {
+    verified(
+        connector,
+        scope,
+        Some(root),
+        capability_host::source_local_survey(
+            connector,
+            root,
+            scope,
+            remote,
+            sensitive_decisions,
+            partial_confirmed,
+        ),
     )
 }
 
@@ -262,7 +295,7 @@ mod tests {
     #[test]
     fn custody_is_recomputed_and_private_protocol_fields_are_removed() {
         let scope = serde_json::json!({"include": ["*"], "exclude": [], "options": {"urls": ["https://e.example/"]}});
-        let Outcome::Survey { survey, .. } = verified("web", &scope, answer(b"one")) else {
+        let Outcome::Survey { survey, .. } = verified("web", &scope, None, answer(b"one")) else {
             panic!("valid survey")
         };
         assert_eq!(survey.observations.len(), 1);
@@ -278,11 +311,11 @@ mod tests {
         };
         changed["survey"]["observations"][0]["size"] = Json::from(4);
         assert!(matches!(
-            verified("web", &scope, Answer::Available(changed)),
+            verified("web", &scope, None, Answer::Available(changed)),
             Outcome::Unavailable(_)
         ));
         assert!(matches!(
-            verified("rss-atom", &scope, answer(b"one")),
+            verified("rss-atom", &scope, None, answer(b"one")),
             Outcome::Unavailable(_)
         ));
     }

@@ -97,6 +97,33 @@ fn parse(bytes: &[u8], capability: &str) -> Answer {
                 Answer::Available(value)
             }
         }
+        Some("available") if capability == "source-local-survey" => {
+            let connector = object.get("connector").and_then(Json::as_str);
+            let outcome = object.get("outcome").and_then(Json::as_str);
+            let valid = match outcome {
+                Some("refused") => object.get("why").and_then(Json::as_str).is_some(),
+                Some("survey") => {
+                    object.get("root").and_then(Json::as_str).is_some()
+                        && object
+                            .get("survey")
+                            .and_then(Json::as_object)
+                            .is_some_and(|survey| {
+                                survey.get("observations").is_some_and(Json::is_array)
+                                    && survey.get("withheld").is_some_and(Json::is_object)
+                                    && survey.get("visible").is_some_and(Json::is_array)
+                                    && survey.get("refused").is_some_and(Json::is_array)
+                                    && survey.get("unexamined").is_some_and(Json::is_array)
+                                    && survey.get("metadata").is_some_and(Json::is_object)
+                            })
+                }
+                _ => false,
+            };
+            if !matches!(connector, Some("git" | "sqlite")) || !valid {
+                unavailable("the optional local Source capability answer is malformed")
+            } else {
+                Answer::Available(value)
+            }
+        }
         Some("unavailable") => unavailable(
             object
                 .get("why")
@@ -144,6 +171,70 @@ pub fn source_web_survey(connector: &str, scope: &Json) -> Answer {
         Err(why) => return unavailable(why),
     };
     source_web_survey_with(&words, connector, scope)
+}
+
+/// Ask the optional host to acquire one machine-local Git or SQLite scope.
+/// The path is the current per-instance binding selected by Rust; no Brain
+/// path, binding token, declaration, authority or write decision is sent.
+pub fn source_local_survey(
+    connector: &str,
+    root: &str,
+    scope: &Json,
+    remote: Option<&str>,
+    sensitive_decisions: &Json,
+    partial_confirmed: bool,
+) -> Answer {
+    if !matches!(connector, "git" | "sqlite") {
+        return unavailable(format!(
+            "the optional capability host does not provide {connector:?}"
+        ));
+    }
+    let request = serde_json::json!({
+        "version": 1, "capability": "source-local-survey",
+        "connector": connector, "root": root, "scope": scope,
+        "remote": remote, "sensitive_decisions": sensitive_decisions,
+        "partial_confirmed": partial_confirmed,
+    });
+    if serde_json::to_vec(&request).map_or(true, |bytes| bytes.len() > SOURCE_REQUEST_BYTES_MOST) {
+        return unavailable(format!(
+            "the optional local Source request is over {SOURCE_REQUEST_BYTES_MOST} bytes"
+        ));
+    }
+    let words = match command() {
+        Ok(words) => words,
+        Err(why) => return unavailable(why),
+    };
+    source_local_survey_with(
+        &words,
+        connector,
+        root,
+        scope,
+        remote,
+        sensitive_decisions,
+        partial_confirmed,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn source_local_survey_with(
+    words: &[String],
+    connector: &str,
+    root: &str,
+    scope: &Json,
+    remote: Option<&str>,
+    sensitive_decisions: &Json,
+    partial_confirmed: bool,
+) -> Answer {
+    if !matches!(connector, "git" | "sqlite") {
+        return unavailable("that is not an optional local Source connector");
+    }
+    let request = serde_json::json!({
+        "version": 1, "capability": "source-local-survey",
+        "connector": connector, "root": root, "scope": scope,
+        "remote": remote, "sensitive_decisions": sensitive_decisions,
+        "partial_confirmed": partial_confirmed,
+    });
+    call_with(words, request, "source-local-survey")
 }
 
 pub(crate) fn source_web_survey_with(words: &[String], connector: &str, scope: &Json) -> Answer {
@@ -290,6 +381,19 @@ mod tests {
         ));
         assert!(matches!(
             parse(br#"{"version":1,"capability":"source-web-survey","state":"available","connector":"git","outcome":"survey","survey":{}}"#, "source-web-survey"),
+            Answer::Unavailable(_)
+        ));
+    }
+
+    #[test]
+    fn local_source_protocol_requires_a_path_and_metadata() {
+        let survey = br#"{"version":1,"capability":"source-local-survey","state":"available","connector":"git","root":"/repo","outcome":"survey","survey":{"observations":[],"withheld":{},"visible":[],"refused":[],"unexamined":[],"metadata":{}}}"#;
+        assert!(matches!(
+            parse(survey, "source-local-survey"),
+            Answer::Available(_)
+        ));
+        assert!(matches!(
+            parse(br#"{"version":1,"capability":"source-local-survey","state":"available","connector":"git","outcome":"survey","survey":{"observations":[]}}"#, "source-local-survey"),
             Answer::Unavailable(_)
         ));
     }

@@ -327,6 +327,7 @@ pub fn plan_existing_web(
         crate::source_capability::Outcome::Survey {
             survey,
             at,
+            metadata: _,
             requirements,
         } => (survey, at, requirements),
         crate::source_capability::Outcome::Refused(why) => return Err(why),

@@ -1099,7 +1099,7 @@ def _collect_subtrees(cat: _Objects, root_tree_id: str, paths: list[str],
 
 def _survey(corpus, scope, root, *, keep: bool, progress=None,
             missing: str = NOT_LOCAL, collection: str | None = None,
-            prior: dict | None = None) -> dict:
+            prior: dict | None = None, capture: dict | None = None) -> dict:
     """Read the repository at the scope's ref. `keep` puts the exact bytes in
     the held store (a sweep); without it they are only hashed (a plan).
     `missing` is what an object the repository does not hold is said to be:
@@ -1176,7 +1176,7 @@ def _survey(corpus, scope, root, *, keep: bool, progress=None,
                                          relations=None,
                                          native={"blob": obj, "mode": mode,
                                                  "ref": ref, "commit": head},
-                                         withheld=withheld))
+                                         withheld=withheld, capture=capture))
             progress.read(size)
         n = int(opts.get("commits") or 0)
         shas = (_out(root, "rev-list", f"--max-count={n}", head).split()
@@ -1234,7 +1234,7 @@ def _survey(corpus, scope, root, *, keep: bool, progress=None,
                 relations=rels,
                 native={"commit": sha, "ref": ref,
                         "label": f"{sha[:7]} {_subject(data)}"},
-                withheld=withheld))
+                withheld=withheld, capture=capture))
             progress.read(len(data))
 
             # Stage H: Change evidence for commits in window
@@ -1322,7 +1322,7 @@ def _survey(corpus, scope, root, *, keep: bool, progress=None,
                 native={"tree": t_id, "label": f"tree {t_id[:7]}",
                         "nature": "change evidence",
                         "claim_or_evidence": "change evidence"},
-                withheld=evidence_withheld)
+                withheld=evidence_withheld, capture=capture)
             if obs:
                 observations.append(obs)
                 progress.read(len(t_data))
@@ -1369,7 +1369,7 @@ def _survey(corpus, scope, root, *, keep: bool, progress=None,
                 native={"blob": b_id, "label": f"blob {b_id[:7]}",
                         "nature": "change evidence",
                         "claim_or_evidence": "change evidence"},
-                withheld=evidence_withheld)
+                withheld=evidence_withheld, capture=capture)
             if obs:
                 observations.append(obs)
                 progress.read(len(b_data))
@@ -1529,7 +1529,7 @@ def _survey(corpus, scope, root, *, keep: bool, progress=None,
             obs_cr = _present(
                 corpus, change_key, cr["raw"], keep=keep,
                 payload_type=CHANGE_TYPE, relations=c_rels,
-                native=native_cr, withheld=evidence_withheld)
+                native=native_cr, withheld=evidence_withheld, capture=capture)
             if obs_cr:
                 observations.append(obs_cr)
                 progress.read(len(cr["raw"]))
@@ -1565,7 +1565,7 @@ def _survey(corpus, scope, root, *, keep: bool, progress=None,
                 obs_rn = _present(
                     corpus, rn_key, cr["renames_raw"], keep=keep,
                     payload_type=CHANGE_TYPE, relations=rn_rels,
-                    native=rn_native, withheld=evidence_withheld)
+                    native=rn_native, withheld=evidence_withheld, capture=capture)
                 if obs_rn:
                     observations.append(obs_rn)
                     progress.read(len(cr["renames_raw"]))
@@ -1605,7 +1605,7 @@ def _survey(corpus, scope, root, *, keep: bool, progress=None,
 
 
 def _present(corpus, key, data, *, keep, payload_type, relations, native,
-             withheld) -> dict | None:
+             withheld, capture=None) -> dict | None:
     if len(data) > held.MAX_BYTES:
         withheld[key] = OVER_HELD_LIMIT
         return None
@@ -1617,6 +1617,8 @@ def _present(corpus, key, data, *, keep, payload_type, relations, native,
             return None
     else:
         digest = hashlib.sha256(data).hexdigest()
+    if capture is not None:
+        capture.setdefault(digest, data)
     enc = encoding_of(data)
     if relations is None:
         relations = (links_of(key, data.decode("utf-8"))
