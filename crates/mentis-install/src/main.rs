@@ -7,7 +7,7 @@ use mentis_record::{
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "mentis install --package DIR --root DIR --mode MODE [--portable] [--config DIR] [--data DIR] [--host HOST] [--port PORT] [--public-origin URL] [--server URL]\nmentis update --package DIR --config FILE\nmentis rollback --config FILE\nmentis start --config FILE\nmentis show --config FILE\nmentis brain create|migrate --config FILE\nmentis backup create --config FILE --dest DIR [--portable]\nmentis backup verify --backup DIR [--config FILE]\nmentis backup restore-plan --backup DIR (--config FILE|--brain DIR)\nmentis backup restore --backup DIR (--config FILE|--brain DIR) --confirm DIGEST\nmentis backup resume (--config FILE|--brain DIR) --id ID [--reverse]\nmentis backup discard-quarantine (--config FILE|--brain DIR) --id ID --confirm ID\nmentis owner set|token --config FILE --passphrase-env NAME [--code-env NAME]";
+const USAGE: &str = "mentis install --package DIR --root DIR --mode MODE [--portable] [--config DIR] [--data DIR] [--host HOST] [--port PORT] [--public-origin URL] [--server URL]\nmentis update --package DIR --config FILE\nmentis rollback --config FILE\nmentis start --config FILE\nmentis show --config FILE\nmentis brain create --config FILE\nmentis brain migrate (--config FILE|--brain DIR)\nmentis backup create --config FILE --dest DIR [--portable]\nmentis backup verify --backup DIR [--config FILE]\nmentis backup restore-plan --backup DIR (--config FILE|--brain DIR)\nmentis backup restore --backup DIR (--config FILE|--brain DIR) --confirm DIGEST\nmentis backup resume (--config FILE|--brain DIR) --id ID [--reverse]\nmentis backup discard-quarantine (--config FILE|--brain DIR) --id ID --confirm ID\nmentis owner set|token --config FILE --passphrase-env NAME [--code-env NAME]";
 
 fn main() -> ExitCode {
     match run(std::env::args().skip(1).collect()) {
@@ -275,18 +275,25 @@ fn update_command(args: &[String]) -> Result<u8, Refused> {
 fn brain_command(args: &[String]) -> Result<u8, Refused> {
     let [action, flag, path] = args else {
         return Err(Refused(
-            "brain needs create or migrate, then --config FILE".into(),
+            "brain needs create --config FILE, or migrate with --config FILE or --brain DIR".into(),
         ));
     };
-    if flag != "--config" || !matches!(action.as_str(), "create" | "migrate") {
+    if !matches!(action.as_str(), "create" | "migrate")
+        || !matches!(flag.as_str(), "--config" | "--brain")
+        || (action == "create" && flag != "--config")
+    {
         return Err(Refused(
-            "brain needs create or migrate, then --config FILE".into(),
+            "brain needs create --config FILE, or migrate with --config FILE or --brain DIR".into(),
         ));
     }
-    let config = Configuration::read(Path::new(path))?;
-    let root = config
-        .brain()
-        .ok_or_else(|| Refused(format!("{:?} mode has no Brain", config.mode)))?;
+    let root = if flag == "--brain" {
+        PathBuf::from(path)
+    } else {
+        let config = Configuration::read(Path::new(path))?;
+        config
+            .brain()
+            .ok_or_else(|| Refused(format!("{:?} mode has no Brain", config.mode)))?
+    };
     if action == "create" {
         let created = Brain::create(&root).map_err(|why| Refused(why.to_string()))?;
         println!("{}", created.corpus_id);

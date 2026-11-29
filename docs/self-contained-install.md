@@ -45,6 +45,14 @@ as readers and writers. It writes the current schema ledger, the five chained mi
 acts, and the schema mirror in one transaction. It refuses an existing Brain or an interrupted
 restore and does not turn ordinary startup into an implicit creation path.
 
+An existing adopted Brain is advanced explicitly with `mentis brain migrate --config ...` (or
+`--brain ...` for an offline maintenance rig). The Rust runner holds the cross-language exclusive
+maintenance lock and ports the frozen migration definitions: attested erasure and the reference
+index, the operational-act index, both FTS indexes and their transactional triggers, and the query-
+plan correction. Every pending ledger row, chained `schema-migrated` evidence act, index backfill,
+and the schema mirror commits in one transaction; Python's verifier accepts the result. Ordinary
+startup never migrates silently. The managed updater takes and verifies the required backup first.
+
 `mentis update --package ... --config ...` verifies every package byte before changing the
 installation, stages the new application tree, retains the complete old tree under `releases/`,
 and records the reversible switch in `config/update-state.json`. `mentis rollback --config ...`

@@ -23,6 +23,11 @@ cp -a "$brain" "$mounted"
 # A bind mount keeps host numeric ownership. This disposable copy is writable by the image's
 # unprivileged user; the source Brain is never opened for writing or changed.
 chmod -R a+rwX "$mounted"
+# The retained fixture is deliberately an old reader's Brain. Migration is an explicit maintenance
+# action against this disposable copy; ordinary container startup never changes schema silently.
+docker run --rm --entrypoint /opt/mentis/app/bin/mentis \
+    -v "$mounted:/var/lib/mentis/brain" "$image" \
+    brain migrate --brain /var/lib/mentis/brain >/dev/null
 docker run -d --name "$name" -p 127.0.0.1::8760 \
     -v "$mounted:/var/lib/mentis/brain" "$image" >/dev/null
 
