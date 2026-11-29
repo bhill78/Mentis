@@ -90,15 +90,16 @@ pub struct NodeOffer {
 }
 
 impl NodeOffer {
-    /// Choose `runtime` on this already-chosen node. An unavailable backend or an exhausted
-    /// capacity reading is not a placement; missing capacity is unknown and remains eligible.
+    /// Choose `runtime` on this already-chosen node. Only a backend explicitly advertised as
+    /// available is eligible. An exhausted capacity reading is not a placement; missing capacity
+    /// is unknown and remains eligible.
     pub fn place(&self, runtime: &str) -> Result<Placement, String> {
         let backend = self
             .backends
             .iter()
             .find(|backend| backend.get("id").and_then(Value::as_str) == Some(runtime))
             .ok_or_else(|| format!("execution node {} offers no runtime {runtime}", self.node))?;
-        if backend.get("available") == Some(&Value::Bool(false)) {
+        if backend.get("available") != Some(&Value::Bool(true)) {
             return Err(format!(
                 "runtime {runtime} is not available on execution node {}",
                 self.node
@@ -298,6 +299,47 @@ impl Mars {
         Ok(link)
     }
 
+    /// Complete (or join) this link's one shared ACP initialization before native traffic uses it.
+    /// Relay clients use the same coalescing state, so their later initialize is answered from the
+    /// cached result. A remote link starts the request eagerly; this also waits for that request.
+    async fn initialized(&self, link: &Arc<Link>) -> Result<(), String> {
+        let client = self.clients.fetch_add(1, Ordering::Relaxed) + 1;
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        if !link.add_client(client, sender) {
+            return Err(format!("execution node {} is not linked", link.node()));
+        }
+        let client = NativeClient {
+            link: link.clone(),
+            id: client,
+        };
+        let id = json!("mentis-native-initialize");
+        let Value::Object(initialize) = json!({
+            "jsonrpc": "2.0", "id": id, "method": "initialize",
+            "params": node_initialize()
+        }) else {
+            unreachable!("built as an object")
+        };
+        link.take(client.id, initialize);
+        let answer = native_answer(
+            link,
+            &mut receiver,
+            client.id,
+            &id,
+            &mut Vec::new(),
+            tokio::time::Instant::now() + std::time::Duration::from_secs(OWN_ASK_S),
+        )
+        .await?;
+        if answer.get("result").is_some() {
+            return Ok(());
+        }
+        Err(answer
+            .get("error")
+            .and_then(|error| error.get("message"))
+            .and_then(Value::as_str)
+            .unwrap_or("MARS did not initialize")
+            .to_owned())
+    }
+
     /// The node link and pairing, when configured.
     pub fn node_links(&self) -> Option<Arc<links::Links>> {
         self.links
@@ -486,6 +528,7 @@ impl Mars {
             self.remote(node)
                 .ok_or_else(|| format!("execution node {node} is not linked"))?
         };
+        self.initialized(&link).await?;
         let (tell, told) = oneshot::channel();
         link.own_request(method, params, Some(tell));
         match tokio::time::timeout(std::time::Duration::from_secs(OWN_ASK_S), told).await {
@@ -559,6 +602,7 @@ impl Mars {
             self.remote(&spec.placement.node)
                 .ok_or_else(|| format!("execution node {} is not linked", spec.placement.node))?
         };
+        self.initialized(&link).await?;
         let client = self.clients.fetch_add(1, Ordering::Relaxed) + 1;
         let (sender, mut receiver) = mpsc::unbounded_channel();
         if !link.add_client(client, sender) {
@@ -1006,8 +1050,8 @@ fn error_with(id: &Value, code: i64, message: &str, data: Value) -> String {
     .to_string()
 }
 
-/// The `initialize` the front sends a remote node's MARS itself: a client's is answered by the
-/// local MARS, and none reaches a node.
+/// The `initialize` the front sends a node's MARS itself. Relay clients are answered from its
+/// cached result, and none of their initialize requests reaches a node.
 fn node_initialize() -> Value {
     json!({"protocolVersion": 1,
            "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false},
@@ -1729,8 +1773,9 @@ mod tests {
             node: "node-a".into(),
             facts: None,
             backends: vec![
-                json!({"id": "ready"}),
+                json!({"id": "ready", "available": true}),
                 json!({"id": "off", "available": false}),
+                json!({"id": "unknown"}),
             ],
             capacity: json!({"ready": {"state": "available"},
                              "tired": {"state": "exhausted"}}),
@@ -1747,16 +1792,91 @@ mod tests {
         assert!(offer.place("off").unwrap_err().contains("not available"));
         assert!(
             offer
+                .place("unknown")
+                .unwrap_err()
+                .contains("not available")
+        );
+        assert!(
+            offer
                 .place("missing")
                 .unwrap_err()
                 .contains("offers no runtime")
         );
 
         let exhausted = NodeOffer {
-            backends: vec![json!({"id": "tired"})],
+            backends: vec![json!({"id": "tired", "available": true})],
             ..offer
         };
         assert!(exhausted.place("tired").unwrap_err().contains("exhausted"));
+    }
+
+    #[tokio::test]
+    async fn native_local_operations_initialize_before_any_other_request() {
+        async fn request(sent: &mut mpsc::UnboundedReceiver<String>, method: &str) -> Value {
+            let message: Value = serde_json::from_str(&sent.recv().await.unwrap()).unwrap();
+            assert_eq!(message["method"], method);
+            message
+        }
+
+        fn respond(link: &Link, request: &Value, result: Value) {
+            link.from_mars(
+                json!({"jsonrpc": "2.0", "id": request["id"], "result": result})
+                    .to_string()
+                    .as_bytes(),
+            );
+        }
+
+        let mars = Arc::new(Mars::new(vec!["unused".into()], Arc::new(Runs::new())));
+        let (link, mut sent) = Link::wire(LOCAL, None, mars.runs().clone());
+        *mars.link.lock().await = Some(link.clone());
+
+        let asking = {
+            let mars = mars.clone();
+            tokio::spawn(async move { mars.offers().await })
+        };
+        let initialize = request(&mut sent, "initialize").await;
+        respond(&link, &initialize, json!({"protocolVersion": 1}));
+        let backends = request(&mut sent, "_mars/backends").await;
+        respond(
+            &link,
+            &backends,
+            json!({"backends": [{"id": "runtime-a", "available": true}]}),
+        );
+        let capacity = request(&mut sent, "_mars/capacity").await;
+        respond(&link, &capacity, json!({"capacity": {}}));
+        let offers = asking.await.unwrap();
+        assert_eq!(offers[0].place("runtime-a").unwrap().runtime, "runtime-a");
+
+        let performing = {
+            let mars = mars.clone();
+            tokio::spawn(async move {
+                mars.perform(RunSpec {
+                    instance: "instance-a".into(),
+                    placement: Placement {
+                        node: LOCAL.into(),
+                        runtime: "runtime-a".into(),
+                    },
+                    cwd: "/work".into(),
+                    mcp_servers: vec![],
+                    prompt: "hello".into(),
+                    meta: serde_json::Map::new(),
+                    timeout: std::time::Duration::from_secs(2),
+                })
+                .await
+            })
+        };
+        let opened = request(&mut sent, "session/new").await;
+        respond(
+            &link,
+            &opened,
+            json!({"sessionId": "session-a", "mars": {"resume": true}}),
+        );
+        let prompted = request(&mut sent, "session/prompt").await;
+        respond(&link, &prompted, json!({"stopReason": "end_turn"}));
+        let closed = request(&mut sent, "session/close").await;
+        respond(&link, &closed, json!({}));
+        let turn = performing.await.unwrap().unwrap();
+        assert_eq!(turn.opened["result"]["mars"]["resume"], true);
     }
 
     #[tokio::test]
