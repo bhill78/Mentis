@@ -40,6 +40,12 @@ until TEST has verified the door.
    rolls back. After commit or rollback the connection stays open for the store's next
    transaction.
 
+## Backups
+
+`{"backup": {"path": ..., "corpus_id": ...}}` (not a transaction) makes the front's writer copy the
+database to a new file, in steps from its own connection (`Writer::backup_to`). With the door on,
+`Store.snapshot` uses it, so a backup never pins the write-ahead log.
+
 ## What `Store` keeps exactly
 
 - **Its checks:** the read-beside-writer refusal, read-only refusals and the deletion-ledger

@@ -28,28 +28,26 @@ route uses it yet**, and nothing here changes what Python writes.
   `Writer::submit/run(|tx| ...)` for an atomic multi-write over `Txn::{append_act, append_entry,
   append_entries, append_delivery, erase, query}`.
 
-## Checkpoints (`write/checkpoint.rs`)
+## Checkpoints (`write/checkpoint.rs`) and backups (`write/backup.rs`)
 
-- **Not inside commits:** `wal_autocheckpoint` is off on the write connection. A WAL hook counts the
-  frames each commit leaves.
-- **When it runs:** the writer task checkpoints between jobs. Normally that is a PASSIVE checkpoint
-  once commits go quiet (100 ms after the last one). Under sustained writes it runs once 4,096 frames
-  are waiting.
-- **Escalation:** past 32,768 frames (a reader held its snapshot) the writer escalates to TRUNCATE,
-  waiting at most 250 ms for readers. If a reader holds it off, it backs off: 1 s, then doubling to
-  30 s.
-- **Large log files:** once commits are quiet and everything is copied back, a log file past 64 MB
-  is truncated, if nobody is reading.
+- **Not in commits:** `wal_autocheckpoint` is off on the write connection. A WAL hook signals each
+  commit's frame count to a checkpoint thread.
+- **The checkpoint thread:** the writer starts it, it has a `query_only` connection of its own, and
+  it is stopped at close. It runs PASSIVE concurrently with commits, past 1,024 waiting frames and
+  when commits go quiet (100 ms). It sleeps on that signal: no idle CPU.
+- **The writer never waits for it:** it copies a short remainder itself (≤512 frames, only when the
+  thread is idle) so the log can restart.
+- **TRUNCATE:** only when commits are quiet and everything is copied, to give a file past 64 MB its
+  space back.
+- **Back-pressure:** past about 1 GB the thread hasn't copied, each job is slowed by up to 20 ms.
+  Not while a reader pins the log.
 - **At close:** a final TRUNCATE.
-- **No CPU when idle:** the quiet timer is armed only by a commit. An idle writer blocks on its
-  queue.
-- **Unchanged:** every checkpoint is SQLite's own, on the one write connection. `synchronous` stays
-  `NORMAL`, and a kill mid-checkpoint is recovered by SQLite on the next open.
-- **The old behaviour stays selectable:** `WriterConfig::checkpoints = CheckpointPolicy::Inline` is
-  SQLite's own autocheckpoint, kept for comparison. The bounds are `checkpoint_bounds`.
-- **Not bounded: a reader that never lets go.** SQLite can't restart the log past a snapshot still
-  in use, so the log grows for as long as the reader holds it. It is truncated once the reader
-  lets go. Rust's read scopes end within 2.5 s.
+- **The longest reader hold** is measured, and said in the log at each doubling past 1 s.
+- **Unchanged:** `synchronous`, and kill safety (SQLite's own checkpoints).
+- **Selectable:** `CheckpointPolicy::Inline` is SQLite's own autocheckpoint, for comparison.
+- **Backups:** `Writer::backup_to(path)` is SQLite's online backup in steps from the write
+  connection, between jobs. No snapshot is held across steps, and commits made meanwhile are in the
+  copy. `Store.snapshot` uses it through the write door.
 
 ## Byte parity with `Store`
 
