@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use mentis_record::{Flow, Id, Param, ReadClass, ReadScope, RecordReader};
 use mentis_rules::standing_many;
+use sha2::{Digest, Sha256};
 
 use crate::owner_decisions::{OwnerDecisions, OwnerDecisionsArgs};
 use crate::pyjson::{dict, loads, Py};
@@ -428,4 +429,239 @@ pub fn durable_foundation(
         ("standing_governance", Py::List(governing)),
         ("recent_context", Py::List(recent)),
     ]))
+}
+
+fn rows<'a>(value: &'a Py, field: &str) -> Result<&'a [Py], OpError> {
+    match value.get(field) {
+        None | Some(Py::None) => Ok(&[]),
+        Some(Py::List(rows)) => Ok(rows),
+        _ => Err(OpError::NotOwned {
+            why: format!("brief {field} is not a list"),
+        }),
+    }
+}
+
+fn required<'a>(value: &'a Py, field: &str) -> Result<&'a str, OpError> {
+    value
+        .get(field)
+        .and_then(Py::as_str)
+        .ok_or_else(|| OpError::NotOwned {
+            why: format!("brief {field} is not text"),
+        })
+}
+
+fn brain_wide(row: &Py) -> Result<bool, OpError> {
+    let placed = rows(row, "scope")?;
+    Ok(!placed.is_empty()
+        && placed
+            .iter()
+            .all(|scope| scope.as_str().is_some_and(|scope| scope.contains("whole"))))
+}
+
+fn digest(text: &str) -> String {
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .take(8)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Render the three stable-prefix blocks from a durable foundation plus its caller-specific part.
+/// The caller-specific composer is still moving; keeping this pure makes its parity independently
+/// testable and prevents the eventual live CurrentWork attachment from changing rendering rules.
+pub fn blocks(shared: &Py, mine: &Py) -> Result<Vec<Py>, OpError> {
+    let mut governance: Vec<&Py> = rows(shared, "standing_governance")?.iter().collect();
+    governance.sort_by_key(|row| row.get("id").and_then(Py::as_str).unwrap_or(""));
+    let line = |row: &Py| -> Result<String, OpError> {
+        Ok(format!(
+            "- {} [{}] {}",
+            required(row, "id")?,
+            row.get("delivery")
+                .and_then(Py::as_str)
+                .filter(|value| !value.is_empty())
+                .unwrap_or("full"),
+            required(row, "title")?
+        ))
+    };
+    let mut brain = vec!["# Standing on the whole Brain".to_owned()];
+    for row in &governance {
+        if brain_wide(row)? {
+            brain.push(line(row)?);
+        }
+    }
+
+    let mut conversation = vec![format!("# Conversation: {}", required(shared, "name")?)];
+    if let Some(about) = shared
+        .get("about")
+        .and_then(Py::as_str)
+        .filter(|value| !value.is_empty())
+    {
+        conversation.push(about.to_owned());
+    }
+    let mut here = Vec::new();
+    for row in &governance {
+        if !brain_wide(row)? {
+            here.push(line(row)?);
+        }
+    }
+    if !here.is_empty() {
+        conversation.push("\n## Standing governance here".to_owned());
+        conversation.extend(here);
+    }
+    for (label, field) in [
+        (
+            "Workflows that apply (by reference)",
+            "applicable_workflows",
+        ),
+        (
+            "Disciplines that apply (by reference)",
+            "applicable_disciplines",
+        ),
+    ] {
+        let mut applicable: Vec<&Py> = rows(shared, field)?.iter().collect();
+        applicable.sort_by_key(|row| row.get("id").and_then(Py::as_str).unwrap_or(""));
+        if !applicable.is_empty() {
+            conversation.push(format!("\n## {label}"));
+            for row in applicable {
+                conversation.push(format!(
+                    "- {} {}",
+                    required(row, "id")?,
+                    required(row, "title")?
+                ));
+            }
+        }
+    }
+    conversation.push("\n## Participants".to_owned());
+    let mut participants: Vec<&Py> = rows(shared, "participants")?.iter().collect();
+    participants.sort_by_key(|row| row.get("id").and_then(Py::as_str).unwrap_or(""));
+    for row in participants {
+        let id = required(row, "id")?;
+        let alias = row
+            .get("alias")
+            .and_then(Py::as_str)
+            .filter(|value| !value.is_empty())
+            .unwrap_or(id);
+        let persona = row
+            .get("persona")
+            .and_then(Py::as_str)
+            .filter(|value| !value.is_empty());
+        conversation.push(match persona {
+            Some(persona) => format!("- {alias} (as Persona {persona})"),
+            None => format!("- {alias}"),
+        });
+    }
+    if let Some(why) = shared
+        .get("outstanding_work_why_not")
+        .and_then(Py::as_str)
+        .filter(|value| !value.is_empty())
+    {
+        conversation.push("\n## Outstanding work".to_owned());
+        conversation.push(format!("- not available yet: {why}"));
+    } else {
+        let outstanding = rows(shared, "outstanding_work")?;
+        if !outstanding.is_empty() {
+            conversation.push("\n## Outstanding work".to_owned());
+            let mut shown = 0usize;
+            let mut used = 0usize;
+            for row in outstanding.iter().take(20) {
+                let mut item = format!("- {} {}", required(row, "id")?, required(row, "title")?);
+                if row.get("recorded_since").is_some_and(Py::truthy) {
+                    item.push_str(" (recorded just now; its state is not read yet)");
+                }
+                if let Some(replied) = row.get("owner_replied").and_then(Py::as_str) {
+                    item.push_str(&format!(
+                        " [{replied}: the owner has since replied to a later round of this work]"
+                    ));
+                }
+                if shown > 0 && used + item.chars().count() > 4000 {
+                    break;
+                }
+                used += item.chars().count() + 1;
+                shown += 1;
+                conversation.push(item);
+            }
+            if outstanding.len() > shown {
+                conversation.push(format!(
+                    "- and {} more not shown; work_overview conversation={} lists them",
+                    outstanding.len() - shown,
+                    required(shared, "conversation")?
+                ));
+            }
+        }
+    }
+    if let Some(Py::Dict(_)) = shared.get("outstanding_work_standing") {
+        let standing = shared.get("outstanding_work_standing").unwrap();
+        let mut line = format!(
+            "- (as of {}; the record is at {}",
+            required(standing, "as_of")?,
+            required(standing, "record_at")?
+        );
+        if let Some(failed) = standing.get("failed").and_then(Py::as_str) {
+            line.push_str(&format!("; the last update failed: {failed}"));
+        }
+        line.push(')');
+        conversation.push(line);
+    }
+    let decisions = rows(shared, "open_owner_decisions")?;
+    if !decisions.is_empty() {
+        conversation.push("\n## Open owner decisions".to_owned());
+        for row in decisions {
+            conversation.push(format!(
+                "- {} {}",
+                required(row, "id")?,
+                required(row, "title")?
+            ));
+        }
+    }
+    let recent = rows(shared, "recent_context")?;
+    if !recent.is_empty() {
+        conversation.push("\n## Recent posts".to_owned());
+        for row in recent {
+            conversation.push(format!(
+                "- {} {}",
+                required(row, "id")?,
+                required(row, "summary")?
+            ));
+        }
+    }
+
+    let gravity = mine.get("task_gravity").unwrap_or(&Py::None);
+    let label = gravity.get("label").and_then(Py::as_str).unwrap_or("None");
+    let generation = gravity
+        .get("generation")
+        .map(Py::dumps)
+        .unwrap_or_else(|| "0".to_owned());
+    let mut agent = vec![
+        "# For you".to_owned(),
+        format!("Task Gravity for this run: {label} (this work is generation {generation})."),
+    ];
+    if let Some(reply) = mine
+        .get("in_reply_to")
+        .and_then(Py::as_str)
+        .filter(|value| !value.is_empty())
+    {
+        agent.extend([String::new(), reply.to_owned()]);
+    }
+    if let Some(delivered) = mine
+        .get("delivered")
+        .and_then(Py::as_str)
+        .filter(|value| !value.is_empty())
+    {
+        agent.extend([String::new(), delivered.to_owned()]);
+    }
+
+    Ok([
+        ("brain", brain.join("\n")),
+        ("conversation", conversation.join("\n")),
+        ("agent", agent.join("\n")),
+    ]
+    .into_iter()
+    .map(|(tier, text)| {
+        dict([
+            ("tier", Py::str(tier)),
+            ("text", Py::str(&text)),
+            ("digest", Py::str(digest(&text))),
+        ])
+    })
+    .collect())
 }

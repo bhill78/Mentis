@@ -297,6 +297,18 @@ def foundation(brain, conversation):
     corpus.close()
 
 
+def prepared(brain, conversation, participant):
+    """Durable foundation and caller composition rendered as prepared blocks."""
+    from mentis.core.orientation import blocks, for_agent, foundation as compose
+    corpus, _ = python_side._open(brain)
+    surface = worker.Surface(brain, corpus=corpus)
+    shared = compose(surface.brain, conversation, scope="brain")
+    mine = for_agent(surface.brain, shared, participant=participant)
+    print(json.dumps({"shared": shared, "mine": mine, "blocks": blocks(shared, mine)},
+                     default=str))
+    corpus.close()
+
+
 def search_cost(brain, home, needle):
     """How long Python's own search takes, its best of three."""
     corpus, cv = python_side._open(brain)
@@ -698,4 +710,5 @@ if __name__ == "__main__":
         {"change": change, "wire": wire, "declare": declare, "grow": grow,
          "grow-unrelated": grow_unrelated,
          "foundation": foundation,
+         "prepared": prepared,
          "sample": sample, "search-cost": search_cost}[what](*rest)

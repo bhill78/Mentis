@@ -494,6 +494,25 @@ fn brief_durable_foundation_matches_python() {
 }
 
 #[test]
+fn brief_prepared_blocks_match_python() {
+    let (brain, world) = world();
+    let conversation = world["world"]["owed_home"].as_str().unwrap();
+    let participant = world["world"]["owner"].as_str().unwrap();
+    let expected: Value = serde_json::from_str(&side(&[
+        "prepared",
+        brain.to_str().unwrap(),
+        conversation,
+        participant,
+    ]))
+    .unwrap();
+    let shared = mentis_ops::pyjson::loads(&expected["shared"].to_string()).unwrap();
+    let mine = mentis_ops::pyjson::loads(&expected["mine"].to_string()).unwrap();
+    let got = mentis_ops::brief::blocks(&shared, &mine).unwrap();
+    let got: Value = serde_json::from_str(&mentis_ops::pyjson::Py::List(got).dumps()).unwrap();
+    assert_eq!(got, expected["blocks"], "prepared prefix blocks");
+}
+
+#[test]
 fn brief_durable_foundation_is_independent_of_tenfold_unrelated_history() {
     let brain = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "brief-foundation");
     on_brain("change", &brain);
