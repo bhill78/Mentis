@@ -511,7 +511,30 @@ fn review_anywhere(s: &[u8]) -> bool {
     false
 }
 
-/// `stage.is_review(brief, because, persona_name)`, for text outside ASCII a forward.
+/// One byte per character of `line`, so the ASCII matchers above read it as `re.I` does.
+///
+/// The review patterns are ASCII letters, `\s`, `\S` and `\b`. Under `re.I` a `str` pattern's ASCII letter
+/// matches exactly four characters outside ASCII (Python 3.12, checked over every code point): U+0130 and
+/// U+0131 match `i`, U+017F `s`, U+212A `k`; those become that letter. Any other character outside ASCII
+/// matches no letter of the patterns, and keeps only its class: a word character (`\w`, by the oracle's
+/// own tables) becomes `_`, a space (`\s`) a space, anything else `!` (neither; `\S` still accepts it).
+/// `first_line` has already removed `_`, so `_` here stands only for such a character.
+fn fold_for_review(line: &str) -> Vec<u8> {
+    use mentis_record::pyunicode::{is_word, isspace};
+    line.chars()
+        .map(|c| match c {
+            c if c.is_ascii() => (c as u8).to_ascii_lowercase(),
+            '\u{130}' | '\u{131}' => b'i',
+            '\u{17f}' => b's',
+            '\u{212a}' => b'k',
+            c if is_word(c) => b'_',
+            c if isspace(c) => b' ',
+            _ => b'!',
+        })
+        .collect()
+}
+
+/// `stage.is_review(brief, because, persona_name)`.
 fn is_review(texts: [&Py; 2], persona: &str) -> R<bool> {
     let lowered: String = persona.chars().map(|c| c.to_ascii_lowercase()).collect();
     if lowered.contains("review") {
@@ -526,11 +549,8 @@ fn is_review(texts: [&Py; 2], persona: &str) -> R<bool> {
         let Some(line) = first_line(text) else {
             continue;
         };
-        if !line.is_ascii() {
-            return fwd("an activity's words outside ASCII (`re.I`'s folding)");
-        }
-        let low = line.to_ascii_lowercase();
-        if review_brief(low.as_bytes()) || review_anywhere(low.as_bytes()) {
+        let low = fold_for_review(&line);
+        if review_brief(&low) || review_anywhere(&low) {
             return Ok(true);
         }
     }
@@ -2141,4 +2161,44 @@ pub(crate) fn record_outcome(
     body.set("note", Py::str(NOTE));
     rec.after = Some((expectation, text));
     Ok(Answer { status: 200, body })
+}
+
+#[cfg(test)]
+mod review_folding_tests {
+    use super::*;
+
+    /// `stage.is_review(line, None, "")` from Python 3.12, for lines outside ASCII that native completion
+    /// once forwarded (there is no forward under native dispatch: the claim went uncommitted).
+    #[test]
+    fn a_review_outside_ascii_is_read_as_python_reads_it() {
+        let cases = [
+            ("Please re-review the change", true),
+            ("Caf\u{e9} review of the menu", false),
+            ("Rev\u{131}ew this (dotless i)", true),
+            ("RE-REV\u{130}EW now", true),
+            ("Inde\u{17f}pendent check", false),
+            ("independent\u{3000}check the build", true),
+            ("Write the r\u{e9}sum\u{e9}, then review", false),
+            ("review\u{e9} is not a word end", false),
+            ("review\u{301} combining mark", true),
+            ("na\u{ef}ve independent check here", true),
+            ("@ana: please review", true),
+            ("@\u{e9}mile, review the spec", true),
+            ("Fix the bug \u{2014} no review", false),
+            ("\u{2014} re-review", true),
+            ("the \u{212a}ey review", false),
+            ("a reviewer\u{b2} squared", false),
+            ("d\u{e9}j\u{e0} vu, re-review it", true),
+            ("\u{131}ndependent check", true),
+            ("Now \u{e9} review", false),
+            ("\u{e9} re-review", true),
+            ("review\u{2167} roman numeral", false),
+        ];
+        for (line, python) in cases {
+            let brief = Py::str(line);
+            let none = Py::None;
+            let got = is_review([&brief, &none], "").unwrap_or_else(|_| panic!("forwarded: {line:?}"));
+            assert_eq!(got, python, "{line:?}");
+        }
+    }
 }
