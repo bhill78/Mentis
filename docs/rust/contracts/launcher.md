@@ -10,9 +10,11 @@ What changes from the order below (`crates/mentis-server/src/mars`, `MIGRATION-P
   `mars stdio`). Python no longer gets `--mars`; it gets `MENTIS_MARS_RELAY=http://127.0.0.1:<public
   port>/private/mars` and reaches MARS through the front (`POST /private/mars`, loopback with the
   boot secret, `Upgrade: mentis-acp`, then ACP as on `mars stdio`).
-- **Order:** Python is started, then the front at once, before Python answers, so the relay is there
-  when Python first asks for MARS; then Python is waited for (240 s) and the front (30 s). A failure
-  of either stops both.
+- **Order (integration line, with M2):** the front is started first, so the relay is there when
+  Python first asks for MARS; with `MENTIS_WRITE_DOOR=rust` its write door is waited for too, since
+  Python's start writes through it. Then Python, with `MENTIS_MARS_RELAY` and, door on,
+  `MENTIS_WRITE_DOOR_AT`; then Python is waited for (240 s) and `GET /api/server` through the front
+  (30 s). A failure of either stops both; a front that refuses starts no Python.
 - **MARS is started once per relay connection when none is running**, never by a timer. If it exits,
   every relay closes and Python's next call opens a new connection, which starts it once.
 - **A front stop now ends active runs:** MARS's stdin closes with the front. `deploy-front.ps1`'s
