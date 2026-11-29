@@ -36,6 +36,7 @@ pub mod coordinator;
 pub mod drain;
 pub mod durable;
 pub mod evidence;
+pub mod failure;
 pub mod holds;
 pub mod links;
 pub mod node;

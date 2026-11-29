@@ -12,6 +12,7 @@ use mentis_record::write::{ActRecord, WriteError, Writer, WriterConfig};
 use mentis_record::{Flow, Param};
 use mentis_server::mars::authority;
 use mentis_server::mars::durable::DurableStart;
+use mentis_server::mars::failure::{self, BeforeStartFailure, FailureIdentity};
 use mentis_server::mars::policy::NativeStartPolicy;
 use mentis_server::mars::runs::Runs;
 use mentis_server::mars::start::{self, StartContext, StartDecision, StartIdentity};
@@ -353,6 +354,30 @@ fn durable_gate_orders_transaction_transport_and_live_projection() {
     let policy = NativeStartPolicy::from_start(&root, &changed).unwrap();
     let error = writer.run(move |tx| policy.admit(tx)).unwrap_err();
     assert!(error.to_string().contains("authority changed"), "{error}");
+    let failed = failure::record(
+        FailureIdentity {
+            id: "opr-before-start-failed".into(),
+            at: 1_796_000_104.5,
+            participant: "ent-participant".into(),
+            conversation: "ent-conversation".into(),
+            turn: "ent-request-turn".into(),
+            request: "opr-authority".into(),
+        },
+        "workflow-authority",
+        "AuthorityChanged: authority changed before start",
+        Py::Dict(vec![("runtime".into(), Py::str("codex"))]),
+        None,
+        "native policy refusal",
+    )
+    .unwrap();
+    BeforeStartFailure::new(writer.clone(), "opr-authority", failed.clone())
+        .commit()
+        .unwrap();
+    let duplicate = BeforeStartFailure::new(writer.clone(), "opr-authority", failed)
+        .commit()
+        .unwrap_err();
+    assert!(duplicate.contains("not fresh"), "{duplicate}");
+    assert_eq!(count(&writer, "delivery-failed"), 1);
 
     expectation(&writer, "opr-routed", "ent-request-turn");
     writer
