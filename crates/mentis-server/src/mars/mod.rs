@@ -50,6 +50,7 @@ pub mod runs;
 pub mod selection;
 pub mod start;
 pub mod stop;
+pub mod workspace;
 
 use std::collections::{HashMap, VecDeque};
 use std::process::Stdio;
