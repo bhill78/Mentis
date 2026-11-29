@@ -429,4 +429,7 @@ uses set-based reads for up to 64 current memberships and forwards whole for ric
 its exact Python parity, unrelated-history guard, route oracle and door-wide EXPLAIN coverage live
 in `conversation_window.rs`, `object_reads.rs`, and `door_query_plans.rs`. `awaiting` and
 `failures` now share a set-based original-addressee status read with exact Python wording. `owed`
-remains to move on the current-work projection.
+is likewise independent: one Conversation-scoped expectation selection feeds the existing batched
+state projection, live overlay, reply ancestry and alias reads. It returns the full outstanding
+Python rows without folding unrelated history. Together these endpoints complete the legacy full
+form's Conversation-level live-work pieces.
