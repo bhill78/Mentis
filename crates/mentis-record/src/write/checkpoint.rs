@@ -110,6 +110,9 @@ struct Shared {
     wake: Condvar,
     /// Frames the checkpoint thread's last PASSIVE copied back, for the writer to finish the rest.
     backfilled: std::sync::atomic::AtomicI64,
+    /// Held by whichever connection is checkpointing, so the writer's finishing PASSIVE waits for
+    /// the thread's current one instead of being refused by it.
+    running: Mutex<()>,
 }
 
 /// The WAL hook, after each commit on the writer connection.
@@ -188,7 +191,15 @@ impl Worker {
 
     fn passive(&mut self) {
         self.counts.passive.fetch_add(1, Ordering::Relaxed);
-        let Some((_, log, done)) = run(&self.conn, false, &self.counts) else {
+        let got = {
+            let _running = self
+                .shared
+                .running
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            run(&self.conn, false, &self.counts)
+        };
+        let Some((_, log, done)) = got else {
             return;
         };
         if log < 0 || done < 0 {
@@ -230,7 +241,15 @@ impl Worker {
         {
             return;
         }
-        match run(&self.conn, true, &self.counts) {
+        let got = {
+            let _running = self
+                .shared
+                .running
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            run(&self.conn, true, &self.counts)
+        };
+        match got {
             Some((0, _, _)) => {
                 self.counts.truncated.fetch_add(1, Ordering::Relaxed);
                 self.truncate_failed = None;
@@ -350,26 +369,44 @@ impl Checkpointer {
     }
 
     /// After a job, on the writer's thread. **The log restarts only when a commit finds every frame
-    /// copied back**, which a checkpoint running beside a busy writer never quite manages. So once
-    /// the log is past four busy bounds and the checkpoint thread has copied all but the last half
-    /// bound, the writer copies that short remainder itself (a PASSIVE of a few hundred frames, which
-    /// returns at once if the checkpoint thread is mid-copy), and its next commit restarts the log.
-    /// Past the hard bound, the thread having fallen behind, the writer copies the whole backlog:
-    /// the one stall left, there only so the log can't grow without end.
+    /// copied back**, which a checkpoint running beside a busy writer never quite manages: it is
+    /// always copying the frames the writer has just added. So the writer finishes it itself:
+    ///
+    /// - past four busy bounds, when the checkpoint thread is idle and has copied all but half a
+    ///   bound, the writer copies that short remainder (a few hundred frames) at no wait;
+    /// - past the hard bound it waits for the thread's current checkpoint and copies the rest. That
+    ///   is the one stall left, once per hard bound of log, and it is what bounds the log under
+    ///   sustained writes.
+    ///
+    /// Either way its next commit restarts the log from the beginning.
     pub(crate) fn after_job(&self, writer: &Connection, bounds: Bounds, counts: &CheckpointCounts) {
         if self.thread.is_none() {
             return;
         }
         let log = self.shared.signal.lock().map(|s| s.log).unwrap_or(0);
         let copied = self.shared.backfilled.load(Ordering::Relaxed).min(log);
-        let short = log - copied <= bounds.busy_frames / 2;
-        if (log >= bounds.busy_frames * 4 && short) || log >= bounds.hard_frames {
+        let finish = |_running: std::sync::MutexGuard<'_, ()>| {
             counts.writer_passive.fetch_add(1, Ordering::Relaxed);
-            let began = Instant::now();
             let _ = writer.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()));
-            let us = began.elapsed().as_micros() as u64;
-            counts.writer_micros_max.fetch_max(us, Ordering::Relaxed);
+        };
+        let began = Instant::now();
+        if log >= bounds.hard_frames {
+            finish(
+                self.shared
+                    .running
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner()),
+            );
+        } else if log >= bounds.busy_frames * 4 && log - copied <= bounds.busy_frames / 2 {
+            match self.shared.running.try_lock() {
+                Ok(running) => finish(running),
+                Err(_) => return,
+            }
+        } else {
+            return;
         }
+        let us = began.elapsed().as_micros() as u64;
+        counts.writer_micros_max.fetch_max(us, Ordering::Relaxed);
     }
 
     /// The writer is closing: the checkpoint thread stops, the hook goes, and the writer
