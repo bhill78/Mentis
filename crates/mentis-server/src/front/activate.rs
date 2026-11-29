@@ -22,9 +22,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use mentis_ops::magnet::{MagnetDefinition, NotADefinition};
+use mentis_ops::magnet::{MagnetDefinition, NotADefinition, is_information_type};
 use mentis_ops::pyjson::{self, Py, dict};
 use mentis_ops::{OpError, RecordError};
+use mentis_record::{Flow, Param, ReadClass, Value};
+use serde_json::Value as Json;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -68,6 +70,16 @@ const ARTIFACT_HEADER: &str = "X-Mentis-Artifact-SHA256";
 /// The most `Cookie` lines a private request carries on: well inside `http.server`'s 100 headers with the
 /// head's own five. Past it the owner's cookie may not reach Python, which then refuses: never wider.
 const COOKIE_LINES_MOST: usize = 64;
+
+/// A Participant by its durable id. The primary key answers the entry; the second statement uses
+/// `idx_entry_link_from`, so a renamed Participant's superseding link is found without a history scan.
+const AUTHOR: &str = "SELECT family, def_name FROM entry WHERE id = ?1";
+const AUTHOR_SUPERSEDED: &str = "SELECT 1 FROM entry INDEXED BY idx_entry_link_from \
+    WHERE link_from = ?1 AND link_relation = 'supersedes' LIMIT 1";
+/// `anchors.prior_outcome`'s ordinary scope: this actor's acts through `idx_operational_actor`.
+/// A matching key stays Python's until the native commit owns replay and collision wording too.
+const PRIOR_KEY: &str = "SELECT detail FROM operational INDEXED BY idx_operational_actor \
+    WHERE actor = ?1 AND act = 'operation-keyed' ORDER BY seq";
 
 /// How a request this door took ended.
 pub(super) enum Ended {
@@ -344,6 +356,221 @@ fn identity_of(magnet: &str) -> Py {
         ("route", Py::str(IDENTITY_ROUTE)),
         ("magnet", Py::str(magnet)),
     ])
+}
+
+fn text_col(row: &dyn mentis_record::Row, at: usize) -> Option<String> {
+    match row.value(at).ok()? {
+        Value::Text(bytes) => std::str::from_utf8(bytes).ok().map(str::to_owned),
+        _ => None,
+    }
+}
+
+/// The deliberately narrow first native preflight slice. It accepts the ordinary one-time
+/// Conversation-source definition the UI writes, including the optional activation fields whose
+/// meaning M1 already implements. Anything outside this fully checked shape goes through Python's
+/// preflight unchanged; accepting less is safe, accepting a definition Rust has not checked is not.
+fn native_definition(asked: &str, raw: &str) -> Option<(Py, Py, Py, MagnetDefinition)> {
+    let value: Json = serde_json::from_str(raw).ok()?;
+    let object = value.as_object()?;
+    const TOP: &[&str] = &[
+        "id", "sources", "selection", "collection", "synthesis", "notifications",
+        "presentation", "activation", "processing", "schema_version", "ai", "outputs",
+        "destinations",
+    ];
+    if object.keys().any(|key| !TOP.contains(&key.as_str()))
+        || object.get("id")?.as_str()? != asked
+        || object
+            .get("schema_version")
+            .is_some_and(|version| version.as_u64() != Some(1))
+    {
+        return None;
+    }
+    let sources = object.get("sources")?.as_array()?;
+    if sources.is_empty()
+        || sources.iter().any(|source| {
+            source.as_object().is_none_or(|source| {
+                source.len() != 2
+                    || source.get("kind").and_then(Json::as_str) != Some("conversation")
+                    || source
+                        .get("conversation")
+                        .and_then(Json::as_str)
+                        .is_none_or(str::is_empty)
+            })
+        })
+    {
+        return None;
+    }
+    let selection = object.get("selection")?.as_object()?;
+    if selection.len() != 1
+        || selection
+            .get("informationTypes")?
+            .as_array()?
+            .iter()
+            .any(|kind| kind.as_str().is_none_or(|kind| !is_information_type(kind)))
+    {
+        return None;
+    }
+    let exactly = |name: &str, field: &str, word: &str| {
+        object.get(name).and_then(Json::as_object).is_some_and(|value| {
+            value.len() == 1 && value.get(field).and_then(Json::as_str) == Some(word)
+        })
+    };
+    if !exactly("collection", "mode", "one-time")
+        || !exactly("synthesis", "mode", "manual")
+        || !exactly("presentation", "renderer", "disc")
+        || !exactly("activation", "mode", "manual")
+    {
+        return None;
+    }
+    let notifications = object.get("notifications")?.as_object()?;
+    if notifications.len() != 3
+        || ["newItems", "changes", "failures"]
+            .iter()
+            .any(|name| notifications.get(*name).and_then(Json::as_bool) != Some(false))
+    {
+        return None;
+    }
+    let operations = object
+        .get("processing")?
+        .as_object()
+        .filter(|processing| processing.len() == 1)?
+        .get("operations")?
+        .as_array()?;
+    let [operation] = operations.as_slice() else {
+        return None;
+    };
+    let operation = operation.as_object()?;
+    if operation.len() > 3
+        || operation.get("op").and_then(Json::as_str) != Some("extract")
+        || operation
+            .get("name")
+            .is_some_and(|name| name.as_str().is_none())
+    {
+        return None;
+    }
+    let options = operation.get("options");
+    if options.is_some_and(|options| {
+        options.as_object().is_none_or(|options| {
+            !(options.is_empty()
+                || (options.len() == 1
+                    && options.get("mode").and_then(Json::as_str) == Some("m1-page")))
+        })
+    }) {
+        return None;
+    }
+    if object.get("ai").is_some() && !exactly("ai", "mode", "none") {
+        return None;
+    }
+    if object.get("outputs").is_some_and(|outputs| {
+        outputs.as_array().is_none_or(|outputs| {
+            outputs.as_slice() != [Json::String("records".into())]
+        })
+    }) {
+        return None;
+    }
+    if object.get("destinations").is_some_and(|destinations| {
+        destinations.as_array().is_none_or(|destinations| {
+            destinations.len() != 1
+                || destinations[0].as_object().is_none_or(|destination| {
+                    destination.len() != 1
+                        || destination.get("kind").and_then(Json::as_str)
+                            != Some("magnet-conversation")
+                })
+        })
+    }) {
+        return None;
+    }
+    let magnet = MagnetDefinition::parse(asked, raw).ok()?;
+    let mut checked = pyjson::loads(raw)?;
+    let Py::Dict(fields) = &mut checked else {
+        return None;
+    };
+    fields.retain(|(name, _)| name != "schema_version");
+    let name = operation
+        .get("name")
+        .and_then(Json::as_str)
+        .map_or(Py::None, Py::str);
+    let options = options
+        .and_then(|options| pyjson::loads(&options.to_string()))
+        .unwrap_or_else(|| Py::Dict(Vec::new()));
+    Some((checked, name, options, magnet))
+}
+
+/// A fresh, ordinary manual activation that Rust can prove is ready. Replays, collisions, malformed
+/// requests and definitions outside [`native_definition`] deliberately return `None` and keep the
+/// existing private preflight as their oracle. Every record read is index-led and one bounded scope.
+fn native_ready(context: &crate::handlers::Context, asked: &str, body: &[u8]) -> Option<Ready> {
+    let body = pyjson::loads(std::str::from_utf8(body).ok()?)?;
+    let Py::Dict(fields) = &body else {
+        return None;
+    };
+    if fields.iter().any(|(name, _)| name != "author" && name != "op") {
+        return None;
+    }
+    let author = body.get("author")?.as_str()?.trim().to_owned();
+    let op = body.get("op")?.as_str()?.to_owned();
+    if author.is_empty() || op.trim().is_empty() || op.chars().count() > 200 {
+        return None;
+    }
+    let mut scope = context.record.read_scope(ReadClass::Background).ok()?;
+    let mut participant = false;
+    scope
+        .query(AUTHOR, &[Param::Text(&author)], &mut |row| {
+            participant = text_col(row, 0).as_deref() == Some("entry")
+                && text_col(row, 1).as_deref() == Some("Participant");
+            Ok(Flow::Stop)
+        })
+        .ok()?;
+    if !participant {
+        return None;
+    }
+    let mut superseded = false;
+    scope
+        .query(AUTHOR_SUPERSEDED, &[Param::Text(&author)], &mut |_row| {
+            superseded = true;
+            Ok(Flow::Stop)
+        })
+        .ok()?;
+    if superseded {
+        return None;
+    }
+    let mut prior = false;
+    scope
+        .query(PRIOR_KEY, &[Param::Text(&author)], &mut |row| {
+            let same = text_col(row, 0)
+                .and_then(|detail| pyjson::loads(&detail))
+                .and_then(|detail| detail.get("op").and_then(Py::as_str).map(str::to_owned))
+                .as_deref()
+                == Some(op.as_str());
+            prior |= same;
+            Ok(if same { Flow::Stop } else { Flow::Continue })
+        })
+        .ok()?;
+    if prior {
+        return None;
+    }
+    let path = context
+        .window
+        .root()
+        .join("presentation")
+        .join("magnets")
+        .join(format!("{asked}.json"));
+    let meta = std::fs::metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() > DEFINITION_MOST as u64 {
+        return None;
+    }
+    let raw = std::fs::read_to_string(path).ok()?;
+    let (value, name, options, magnet) = native_definition(asked, &raw)?;
+    Some(Ready {
+        author,
+        op,
+        sha256: sha256_hex(raw.as_bytes()),
+        raw,
+        value,
+        name,
+        options,
+        magnet,
+    })
 }
 
 fn int_is(value: Option<&Py>, want: &str) -> bool {
@@ -880,10 +1107,34 @@ pub(super) async fn activate(
     };
     let (upstream, secret) = (shared.upstream, shared.secret.as_str());
     let credentials = credentials(head);
-    let exchange = preflight(upstream, secret, magnet, &public_body, &credentials).await;
-    let ready = match preflight_decides(magnet, &exchange) {
-        Preflight::Says(said) => return answered(said),
-        Preflight::Ready(ready) => Arc::new(*ready),
+    // Scheduled activity remains on Python's deliberately scoped credential until the Rust due
+    // runner owns that authority. A Brain-bound request remains there too until Rust owns the
+    // instance-key check. Fresh manual activations of the fully checked native shape need no
+    // private preflight round trip; commit still rechecks the owner session and every artifact fact.
+    let native = shared.owner_write.admits_write(head)
+        && head.get("X-Mentis-Brain").is_none()
+        && head.get("X-Mentis-Lane") != Some("background");
+    let ready = if native {
+        let context = shared.context.clone();
+        let asked = magnet.to_owned();
+        let body = public_body.clone();
+        tokio::task::spawn_blocking(move || native_ready(&context, &asked, &body))
+            .await
+            .ok()
+            .flatten()
+            .map(Arc::new)
+    } else {
+        None
+    };
+    let ready = match ready {
+        Some(ready) => ready,
+        None => {
+            let exchange = preflight(upstream, secret, magnet, &public_body, &credentials).await;
+            match preflight_decides(magnet, &exchange) {
+                Preflight::Says(said) => return answered(said),
+                Preflight::Ready(ready) => Arc::new(*ready),
+            }
+        }
     };
     let Ok(_place) = shared.activating.try_acquire() else {
         return answered(busy(magnet));
@@ -934,6 +1185,9 @@ pub(super) async fn activate(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use mentis_record::{Position, ReadScope, RecordReader, Row};
     use tokio::net::TcpListener;
 
     use super::*;
@@ -961,6 +1215,132 @@ mod tests {
 
     fn parsed(text: &[u8]) -> Head {
         super::super::head::parse(text.to_vec())
+    }
+
+    #[test]
+    fn native_definition_accepts_only_the_fully_checked_first_slice() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/magnet-conformance/activation/definitions.json");
+        let fixture: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let magnet = fixture["magnet"].as_str().unwrap();
+        let native = [
+            "plain",
+            "no-schema-version",
+            "operation-named",
+            "options-empty",
+            "options-m1-page",
+            "ai-none",
+            "outputs-records",
+            "destination-own",
+        ];
+        for row in fixture["executable"].as_array().unwrap() {
+            let id = row["id"].as_str().unwrap();
+            let raw = row["definition"].to_string();
+            let got = native_definition(magnet, &raw);
+            assert_eq!(got.is_some(), native.contains(&id), "{id}");
+            if let Some((checked, _, _, _)) = got {
+                assert!(checked.get("schema_version").is_none(), "{id}");
+            }
+        }
+    }
+
+    struct NativeRow(Vec<String>);
+
+    impl Row for NativeRow {
+        fn column_count(&self) -> usize {
+            self.0.len()
+        }
+
+        fn value(&self, column: usize) -> Result<Value<'_>, RecordError> {
+            self.0
+                .get(column)
+                .map(|value| Value::Text(value.as_bytes()))
+                .ok_or(RecordError::NoSuchColumn { column })
+        }
+    }
+
+    struct NativeScope;
+
+    impl ReadScope for NativeScope {
+        fn position(&self) -> Position {
+            Position::default()
+        }
+
+        fn query(
+            &mut self,
+            sql: &'static str,
+            _params: &[Param<'_>],
+            each: &mut dyn FnMut(&dyn Row) -> Result<Flow, RecordError>,
+        ) -> Result<(), RecordError> {
+            if sql == AUTHOR {
+                let row = NativeRow(vec!["entry".into(), "Participant".into()]);
+                let _ = each(&row)?;
+            } else if sql != AUTHOR_SUPERSEDED && sql != PRIOR_KEY {
+                panic!("unscoped native preflight statement: {sql}");
+            }
+            Ok(())
+        }
+
+        fn statements(&self) -> u32 {
+            3
+        }
+    }
+
+    struct NativeRecord;
+
+    impl RecordReader for NativeRecord {
+        fn read_scope(&self, class: ReadClass) -> Result<Box<dyn ReadScope>, RecordError> {
+            assert_eq!(class, ReadClass::Background);
+            Ok(Box::new(NativeScope))
+        }
+
+        fn corpus_id(&self) -> &str {
+            "native-preflight"
+        }
+    }
+
+    #[test]
+    fn fresh_native_preflight_reads_three_scoped_statements_and_the_exact_definition() {
+        let root = std::env::temp_dir().join(format!(
+            "mentis-native-preflight-{}",
+            std::process::id()
+        ));
+        let folder = root.join("presentation").join("magnets");
+        std::fs::create_dir_all(&folder).unwrap();
+        let fixture: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tests/fixtures/magnet-conformance/activation/definitions.json"),
+        ).unwrap()).unwrap();
+        let magnet = fixture["magnet"].as_str().unwrap();
+        let raw = fixture["executable"]
+            .as_array().unwrap()
+            .iter().find(|row| row["id"] == "plain").unwrap()["definition"].to_string();
+        std::fs::write(folder.join(format!("{magnet}.json")), &raw).unwrap();
+        let record: Arc<dyn RecordReader> = Arc::new(NativeRecord);
+        let context = crate::handlers::Context {
+            dist: root.join("dist"),
+            record,
+            snapshots: Arc::new(
+                super::super::snapshot::Snapshots::held_without_record_for_server_test(Arc::new(
+                    crate::mars::runs::Runs::new(),
+                )),
+            ),
+            window: Arc::new(mentis_ops::window::Window::new(&root, &root.join("dist"))),
+            runs: Arc::new(mentis_ops::working_views::Registry::new(1)),
+            needs_you: Arc::new(mentis_ops::working_views::Registry::new(1)),
+        };
+        let ready = native_ready(
+            &context,
+            magnet,
+            br#"{"author":" ent-author ","op":"activate-native"}"#,
+        ).unwrap();
+        assert_eq!(ready.author, "ent-author");
+        assert_eq!(ready.op, "activate-native");
+        assert_eq!(ready.raw, raw);
+        assert_eq!(ready.sha256, sha256_hex(raw.as_bytes()));
+        assert!(ready.value.get("schema_version").is_none());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
