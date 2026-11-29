@@ -405,6 +405,8 @@ fn prompt_spec(prompt: &str, timeout: Option<Duration>) -> PromptSpec {
             reason: "the execution-node test refuses permissions".into(),
         }),
         on_update: Box::new(|_| {}),
+        gate: Some(Box::new(|| Ok(()))),
+        on_delivery: Box::new(|_| {}),
     }
 }
 
@@ -505,6 +507,8 @@ async fn native_permissions_and_updates_are_explicit_and_retained() {
             on_update: Box::new(move |_| {
                 update_count.fetch_add(1, Ordering::SeqCst);
             }),
+            gate: Some(Box::new(|| Ok(()))),
+            on_delivery: Box::new(|_| panic!("audit observer unavailable")),
         })
         .finish()
         .await;
@@ -577,6 +581,7 @@ async fn a_native_turn_interrupted_on_its_node_does_not_fall_back_local() {
         result.answer.as_ref().unwrap()["error"]["data"]["mentis/node"],
         id
     );
+    assert_eq!(result.error.unwrap().kind, NativeErrorKind::Interrupted);
     assert_eq!(mars.starts(), 0, "interruption did not fall back to local");
 }
 
@@ -608,7 +613,11 @@ async fn a_cancellation_handle_returns_evidence_and_closes_its_remote_session() 
     cancel.cancel();
     let outcome = running.await.unwrap();
     assert_eq!(outcome.error.unwrap().kind, NativeErrorKind::Cancelled);
-    assert_eq!(outcome.delivery.state, DeliveryState::Unconfirmed);
+    assert_eq!(
+        outcome.delivery.state,
+        DeliveryState::Supplied,
+        "the update acknowledged delivery before cancellation"
+    );
     eventually("the cancelled native session closes", || {
         mars.runs()
             .sessions_on(&id)
@@ -642,7 +651,11 @@ async fn a_native_turn_deadline_cancels_and_closes_its_remote_session() {
     )
     .await;
     assert_eq!(outcome.error.unwrap().kind, NativeErrorKind::Timeout);
-    assert_eq!(outcome.delivery.state, DeliveryState::Unconfirmed);
+    assert_eq!(
+        outcome.delivery.state,
+        DeliveryState::Supplied,
+        "the update acknowledged delivery before timeout"
+    );
     eventually("the timed-out native session closes", || {
         let sessions = mars.runs().sessions_on(&id);
         !sessions.is_empty()

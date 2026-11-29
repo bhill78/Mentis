@@ -69,6 +69,8 @@ pub const NODE_METHOD: &str = "_mentis/node";
 const NODE_ASK_PREFIX: &str = "mentis-node:";
 /// How long the front waits for a node's answer to a question of its own ([`Mars::ask_node`]).
 const OWN_ASK_S: u64 = 10;
+const NATIVE_EVENT_CHANNEL: usize = 256;
+const NATIVE_EVENT_RETAINED: usize = 128;
 static NEXT_LINK_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// One execution node and one MARS backend on it. Runtime names are only unique within their node.
@@ -139,6 +141,9 @@ pub enum NativeErrorKind {
     Transport,
     Protocol,
     Permission,
+    Interrupted,
+    BackendUnavailable,
+    AdmissionRefused,
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -185,6 +190,9 @@ pub struct NativeOutcome {
     pub delivery: DeliveryEvidence,
     pub error: Option<NativeError>,
     pub cleanup_error: Option<NativeError>,
+    pub acknowledged: bool,
+    pub channel_truncated: u64,
+    pub retention_truncated: u64,
 }
 
 pub enum NativeOpen {
@@ -201,10 +209,16 @@ pub struct Cancellation {
 struct CancellationState {
     cancelled: std::sync::atomic::AtomicBool,
     notify: tokio::sync::Notify,
+    gate: Mutex<()>,
 }
 
 impl Cancellation {
     pub fn cancel(&self) {
+        let _gate = self
+            .state
+            .gate
+            .lock()
+            .expect("cancellation gate was poisoned");
         if !self.state.cancelled.swap(true, Ordering::SeqCst) {
             self.state.notify.notify_waiters();
         }
@@ -236,12 +250,17 @@ pub struct PromptSpec {
     pub turn_timeout: Option<std::time::Duration>,
     pub permission: Box<dyn FnMut(&Value) -> PermissionDecision + Send>,
     pub on_update: Box<dyn FnMut(&TimedUpdate) + Send>,
+    /// Synchronous durable gate, executed while cancellation is serialized with the send.
+    pub gate: Option<Box<dyn FnOnce() -> Result<(), String> + Send>>,
+    /// Audit-only observer. Panics are contained and never change execution.
+    pub on_delivery: Box<dyn FnMut(&DeliveryEvidence) + Send>,
 }
 
 /// Dropping native session ownership is cancellation: its client gives back every session it owns.
 struct NativeClient {
     link: Arc<Link>,
     id: u64,
+    dropped: Arc<AtomicU64>,
 }
 
 impl Drop for NativeClient {
@@ -254,7 +273,7 @@ impl Drop for NativeClient {
 pub struct NativeSession {
     link: Arc<Link>,
     client: NativeClient,
-    receiver: mpsc::UnboundedReceiver<String>,
+    receiver: mpsc::Receiver<String>,
     outcome: NativeOutcome,
     cleanup_timeout: std::time::Duration,
     cancel: Cancellation,
@@ -277,6 +296,7 @@ impl NativeSession {
             detail: Some(reason.into()),
         };
         self.cleanup().await;
+        self.outcome.channel_truncated = self.client.dropped.load(Ordering::Relaxed);
         self.outcome
     }
 
@@ -285,11 +305,46 @@ impl NativeSession {
     /// `Link::take`.
     pub fn prompt(mut self, mut spec: PromptSpec) -> NativeTurn {
         self.outcome.delivery.reservation = spec.reservation.take();
+        if let Some(timeout) = spec.turn_timeout
+            && let Err(error) = checked_deadline(timeout, "prompt")
+        {
+            self.outcome.delivery.state = DeliveryState::Refused;
+            self.outcome.error = Some(error);
+            return NativeTurn {
+                session: self,
+                spec,
+                sent: false,
+            };
+        }
+        let cancellation = self.cancel.state.clone();
+        let _gate_guard = cancellation
+            .gate
+            .lock()
+            .expect("cancellation gate was poisoned");
         if self.cancel.is_cancelled() {
             self.outcome.error = Some(native_error(
                 NativeErrorKind::Cancelled,
                 "delivery",
                 "delivery was cancelled before the prompt was sent",
+                None,
+            ));
+            return NativeTurn {
+                session: self,
+                spec,
+                sent: false,
+            };
+        }
+        let gated = spec.gate.take().map_or(Ok(()), |gate| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(gate))
+                .unwrap_or_else(|_| Err("the durable delivery gate panicked".into()))
+        });
+        if let Err(reason) = gated {
+            self.outcome.delivery.state = DeliveryState::Refused;
+            self.outcome.delivery.detail = Some(reason.clone());
+            self.outcome.error = Some(native_error(
+                NativeErrorKind::AdmissionRefused,
+                "delivery",
+                reason,
                 None,
             ));
             return NativeTurn {
@@ -307,6 +362,7 @@ impl NativeSession {
         };
         self.outcome.delivery.state = DeliveryState::Sent;
         self.link.take(self.client.id, prompt);
+        observe_delivery(&mut spec.on_delivery, &self.outcome.delivery);
         NativeTurn {
             session: self,
             spec,
@@ -316,9 +372,21 @@ impl NativeSession {
 
     async fn cleanup(&mut self) {
         let Some(session) = self.outcome.session.clone() else {
+            self.outcome.cleanup_error = Some(native_error(
+                NativeErrorKind::Protocol,
+                "cleanup",
+                "cleanup was not attempted because no session was opened",
+                None,
+            ));
             return;
         };
         if self.link.is_dead() {
+            self.outcome.cleanup_error = Some(native_error(
+                NativeErrorKind::Transport,
+                "cleanup",
+                "cleanup was not attempted because the execution link is dead",
+                None,
+            ));
             return;
         }
         let id = json!(3);
@@ -328,23 +396,47 @@ impl NativeSession {
         }) else {
             unreachable!("built as an object")
         };
+        let deadline = match checked_deadline(self.cleanup_timeout, "cleanup") {
+            Ok(deadline) => deadline,
+            Err(error) => {
+                self.outcome.cleanup_error = Some(error);
+                return;
+            }
+        };
         self.link.take(self.client.id, close);
-        let deadline = tokio::time::Instant::now() + self.cleanup_timeout;
-        if let Err(mut error) = native_wait(
+        match native_wait(
             &self.link,
             &mut self.receiver,
             self.client.id,
             &id,
             &mut self.outcome.updates,
+            &mut self.outcome.retention_truncated,
+            &mut self.outcome.acknowledged,
             deadline,
+            "cleanup",
             None,
             None,
         )
         .await
         {
-            error.phase = "cleanup";
-            self.outcome.cleanup_error = Some(error);
+            Ok(answer) if answer.get("error").is_some() => {
+                self.outcome.cleanup_error = Some(error_from_answer("cleanup", answer));
+            }
+            Err(error) => self.outcome.cleanup_error = Some(error),
+            _ => {}
         }
+    }
+
+    fn cancel_wire(&self) {
+        let Some(session) = self.outcome.session.clone() else {
+            return;
+        };
+        let Value::Object(cancel) = json!({
+            "jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session}
+        }) else {
+            unreachable!()
+        };
+        self.link.take(self.client.id, cancel);
     }
 }
 
@@ -358,20 +450,40 @@ impl NativeTurn {
     pub async fn finish(mut self) -> NativeOutcome {
         if !self.sent {
             self.session.outcome.delivery.state = DeliveryState::Refused;
+            observe_delivery(&mut self.spec.on_delivery, &self.session.outcome.delivery);
             self.session.cleanup().await;
+            self.session.outcome.channel_truncated =
+                self.session.client.dropped.load(Ordering::Relaxed);
             return self.session.outcome;
         }
-        let deadline = self
+        let deadline = match self
             .spec
             .turn_timeout
-            .map(|timeout| tokio::time::Instant::now() + timeout);
+            .map(|timeout| checked_deadline(timeout, "prompt"))
+            .transpose()
+        {
+            Ok(deadline) => deadline,
+            Err(error) => {
+                self.session.outcome.delivery.state = DeliveryState::Unconfirmed;
+                self.session.outcome.error = Some(error);
+                self.session.cancel_wire();
+                observe_delivery(&mut self.spec.on_delivery, &self.session.outcome.delivery);
+                self.session.cleanup().await;
+                self.session.outcome.channel_truncated =
+                    self.session.client.dropped.load(Ordering::Relaxed);
+                return self.session.outcome;
+            }
+        };
         let wait = native_wait_optional(
             &self.session.link,
             &mut self.session.receiver,
             self.session.client.id,
             &json!(2),
             &mut self.session.outcome.updates,
+            &mut self.session.outcome.retention_truncated,
+            &mut self.session.outcome.acknowledged,
             deadline,
+            "prompt",
             Some(&self.session.cancel),
             Some((&mut self.spec.permission, &mut self.spec.on_update)),
         )
@@ -383,26 +495,27 @@ impl NativeTurn {
             }
             Ok(answer) => {
                 self.session.outcome.delivery.state = DeliveryState::Failed;
-                self.session.outcome.error = Some(native_error(
-                    NativeErrorKind::Protocol,
-                    "prompt",
-                    "MARS refused the prompt",
-                    Some(answer.clone()),
-                ));
+                self.session.outcome.error = Some(error_from_answer("prompt", answer.clone()));
                 self.session.outcome.answer = Some(answer);
             }
             Err(error) => {
-                self.session.outcome.delivery.state = if error.kind == NativeErrorKind::Cancelled
+                self.session.outcome.delivery.state = if self.session.outcome.acknowledged {
+                    DeliveryState::Supplied
+                } else {
+                    DeliveryState::Unconfirmed
+                };
+                if error.kind == NativeErrorKind::Cancelled
                     || error.kind == NativeErrorKind::Timeout
                 {
-                    DeliveryState::Unconfirmed
-                } else {
-                    DeliveryState::Failed
-                };
+                    self.session.cancel_wire();
+                }
                 self.session.outcome.error = Some(error);
             }
         }
+        observe_delivery(&mut self.spec.on_delivery, &self.session.outcome.delivery);
         self.session.cleanup().await;
+        self.session.outcome.channel_truncated =
+            self.session.client.dropped.load(Ordering::Relaxed);
         self.session.outcome
     }
 }
@@ -419,6 +532,63 @@ fn native_error(
         message: message.into(),
         raw,
     }
+}
+
+fn checked_deadline(
+    duration: std::time::Duration,
+    phase: &'static str,
+) -> Result<tokio::time::Instant, NativeError> {
+    if duration.is_zero() {
+        return Err(native_error(
+            NativeErrorKind::Protocol,
+            phase,
+            format!("{phase} timeout must be greater than zero"),
+            None,
+        ));
+    }
+    tokio::time::Instant::now()
+        .checked_add(duration)
+        .ok_or_else(|| {
+            native_error(
+                NativeErrorKind::Protocol,
+                phase,
+                format!("{phase} timeout is too large"),
+                None,
+            )
+        })
+}
+
+fn error_from_answer(phase: &'static str, answer: Value) -> NativeError {
+    let kind = match answer
+        .pointer("/error/data/mars/kind")
+        .and_then(Value::as_str)
+    {
+        Some("interrupted") => NativeErrorKind::Interrupted,
+        Some("backend_unavailable") => NativeErrorKind::BackendUnavailable,
+        Some(kind) if kind.contains("admission") => NativeErrorKind::AdmissionRefused,
+        _ => NativeErrorKind::Protocol,
+    };
+    let message = answer
+        .pointer("/error/message")
+        .and_then(Value::as_str)
+        .unwrap_or("MARS returned a JSON-RPC error")
+        .to_owned();
+    native_error(kind, phase, message, Some(answer))
+}
+
+fn retain_event(events: &mut Vec<TimedUpdate>, truncated: &mut u64, event: TimedUpdate) {
+    if events.len() < NATIVE_EVENT_RETAINED {
+        events.push(event);
+    } else {
+        *truncated += 1;
+    }
+}
+
+fn observe_delivery(
+    observer: &mut Box<dyn FnMut(&DeliveryEvidence) + Send>,
+    evidence: &DeliveryEvidence,
+) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| observer(evidence)));
 }
 
 fn run_meta(
@@ -563,13 +733,15 @@ impl Mars {
     /// cached result. A remote link starts the request eagerly; this also waits for that request.
     async fn initialized(&self, link: &Arc<Link>) -> Result<(), String> {
         let client = self.clients.fetch_add(1, Ordering::Relaxed) + 1;
-        let (sender, mut receiver) = mpsc::unbounded_channel();
-        if !link.add_client(client, sender) {
+        let (sender, mut receiver) = mpsc::channel(NATIVE_EVENT_CHANNEL);
+        let dropped = Arc::new(AtomicU64::new(0));
+        if !link.add_native_client(client, sender, dropped.clone()) {
             return Err(format!("execution node {} is not linked", link.node()));
         }
         let client = NativeClient {
             link: link.clone(),
             id: client,
+            dropped,
         };
         let id = json!("mentis-native-initialize");
         let Value::Object(initialize) = json!({
@@ -579,13 +751,21 @@ impl Mars {
             unreachable!("built as an object")
         };
         link.take(client.id, initialize);
+        let mut updates = Vec::new();
+        let mut truncated = 0;
+        let mut acknowledged = false;
+        let deadline = checked_deadline(std::time::Duration::from_secs(OWN_ASK_S), "initialize")
+            .map_err(|error| error.message)?;
         let answer = native_wait(
             link,
             &mut receiver,
             client.id,
             &id,
-            &mut Vec::new(),
-            tokio::time::Instant::now() + std::time::Duration::from_secs(OWN_ASK_S),
+            &mut updates,
+            &mut truncated,
+            &mut acknowledged,
+            deadline,
+            "initialize",
             None,
             None,
         )
@@ -891,6 +1071,9 @@ impl Mars {
             },
             error: None,
             cleanup_error: None,
+            acknowledged: false,
+            channel_truncated: 0,
+            retention_truncated: 0,
         };
         if cancel.is_cancelled() {
             outcome.error = Some(native_error(
@@ -942,7 +1125,13 @@ impl Mars {
             ));
             return NativeOpen::Ended(outcome);
         }
-        let deadline = tokio::time::Instant::now() + spec.open_timeout;
+        let deadline = match checked_deadline(spec.open_timeout, "open") {
+            Ok(deadline) => deadline,
+            Err(error) => {
+                outcome.error = Some(error);
+                return NativeOpen::Ended(outcome);
+            }
+        };
         let initialized = tokio::select! {
             _ = cancel.cancelled() => Err(native_error(NativeErrorKind::Cancelled, "initialize", "open was cancelled during initialization", None)),
             result = tokio::time::timeout_at(deadline, self.initialized(&link)) => match result {
@@ -956,8 +1145,9 @@ impl Mars {
             return NativeOpen::Ended(outcome);
         }
         let client = self.clients.fetch_add(1, Ordering::Relaxed) + 1;
-        let (sender, mut receiver) = mpsc::unbounded_channel();
-        if !link.add_client(client, sender) {
+        let (sender, mut receiver) = mpsc::channel(NATIVE_EVENT_CHANNEL);
+        let dropped = Arc::new(AtomicU64::new(0));
+        if !link.add_native_client(client, sender, dropped.clone()) {
             outcome.error = Some(native_error(
                 NativeErrorKind::Transport,
                 "open",
@@ -969,6 +1159,7 @@ impl Mars {
         let client = NativeClient {
             link: link.clone(),
             id: client,
+            dropped,
         };
 
         let meta = run_meta(spec.meta, &spec.placement, spec.instance.clone());
@@ -988,7 +1179,10 @@ impl Mars {
             client.id,
             &opened_id,
             &mut outcome.updates,
+            &mut outcome.retention_truncated,
+            &mut outcome.acknowledged,
             deadline,
+            "open",
             Some(&cancel),
             None,
         )
@@ -1008,12 +1202,16 @@ impl Mars {
             .map(str::to_owned);
         outcome.session = session;
         if outcome.session.is_none() {
-            outcome.error = Some(native_error(
-                NativeErrorKind::Protocol,
-                "open",
-                "MARS did not open a session",
-                Some(opened),
-            ));
+            outcome.error = Some(if opened.get("error").is_some() {
+                error_from_answer("open", opened)
+            } else {
+                native_error(
+                    NativeErrorKind::Protocol,
+                    "open",
+                    "MARS did not open a session",
+                    Some(opened),
+                )
+            });
             return NativeOpen::Ended(outcome);
         };
         outcome.delivery.state = DeliveryState::Prepared;
@@ -1198,11 +1396,14 @@ fn refuse(
 
 async fn native_wait(
     link: &Arc<Link>,
-    receiver: &mut mpsc::UnboundedReceiver<String>,
+    receiver: &mut mpsc::Receiver<String>,
     client: u64,
     wanted: &Value,
     updates: &mut Vec<TimedUpdate>,
+    retention_truncated: &mut u64,
+    acknowledged: &mut bool,
     deadline: tokio::time::Instant,
+    phase: &'static str,
     cancel: Option<&Cancellation>,
     callbacks: Option<(
         &mut Box<dyn FnMut(&Value) -> PermissionDecision + Send>,
@@ -1215,7 +1416,10 @@ async fn native_wait(
         client,
         wanted,
         updates,
+        retention_truncated,
+        acknowledged,
         Some(deadline),
+        phase,
         cancel,
         callbacks,
     )
@@ -1224,11 +1428,14 @@ async fn native_wait(
 
 async fn native_wait_optional(
     link: &Arc<Link>,
-    receiver: &mut mpsc::UnboundedReceiver<String>,
+    receiver: &mut mpsc::Receiver<String>,
     client: u64,
     wanted: &Value,
     updates: &mut Vec<TimedUpdate>,
+    retention_truncated: &mut u64,
+    acknowledged: &mut bool,
     deadline: Option<tokio::time::Instant>,
+    phase: &'static str,
     cancel: Option<&Cancellation>,
     mut callbacks: Option<(
         &mut Box<dyn FnMut(&Value) -> PermissionDecision + Send>,
@@ -1239,8 +1446,8 @@ async fn native_wait_optional(
         if cancel.is_some_and(Cancellation::is_cancelled) {
             return Err(native_error(
                 NativeErrorKind::Cancelled,
-                "prompt",
-                "turn was cancelled",
+                phase,
+                format!("{phase} was cancelled"),
                 None,
             ));
         }
@@ -1254,7 +1461,7 @@ async fn native_wait_optional(
         };
         let line = if let Some(cancel) = cancel {
             tokio::select! {
-                _ = cancel.cancelled() => return Err(native_error(NativeErrorKind::Cancelled, "prompt", "turn was cancelled", None)),
+                _ = cancel.cancelled() => return Err(native_error(NativeErrorKind::Cancelled, phase, format!("{phase} was cancelled"), None)),
                 line = received => line,
             }
         } else {
@@ -1265,7 +1472,7 @@ async fn native_wait_optional(
             Ok(None) => {
                 return Err(native_error(
                     NativeErrorKind::Transport,
-                    "prompt",
+                    phase,
                     format!("execution node {} went before it answered", link.node()),
                     None,
                 ));
@@ -1273,7 +1480,7 @@ async fn native_wait_optional(
             Err(()) => {
                 return Err(native_error(
                     NativeErrorKind::Timeout,
-                    "prompt",
+                    phase,
                     format!(
                         "execution node {} did not answer before the deadline",
                         link.node()
@@ -1287,10 +1494,13 @@ async fn native_wait_optional(
         };
         if message.get("method") == Some(&json!("session/update")) {
             let update = TimedUpdate { at: now(), message };
+            if phase == "prompt" {
+                *acknowledged = true;
+            }
             if let Some((_, on_update)) = callbacks.as_mut() {
                 on_update(&update);
             }
-            updates.push(update);
+            retain_event(updates, retention_truncated, update);
             continue;
         }
         if message.get("method") == Some(&json!("session/request_permission"))
@@ -1305,7 +1515,7 @@ async fn native_wait_optional(
                 link.take(client, answer);
                 return Err(native_error(
                     NativeErrorKind::Permission,
-                    "permission",
+                    phase,
                     "permission request had no explicit handler and was refused",
                     Some(message),
                 ));
@@ -1328,10 +1538,13 @@ async fn native_wait_optional(
             if let Some((_, on_update)) = callbacks.as_mut() {
                 on_update(&evidence);
             }
-            updates.push(evidence);
+            retain_event(updates, retention_truncated, evidence);
             continue;
         }
         if message.get("id") == Some(wanted) && message.get("method").is_none() {
+            if phase == "prompt" {
+                *acknowledged = true;
+            }
             return Ok(message);
         }
     }
@@ -1397,7 +1610,7 @@ struct Ask {
 struct State {
     next_id: u64,
     pending: HashMap<u64, Pending>,
-    clients: HashMap<u64, mpsc::UnboundedSender<String>>,
+    clients: HashMap<u64, ClientSender>,
     /// Session -> the client that opened it.
     sessions: HashMap<String, u64>,
     /// MARS's requests to a client, by the id's JSON the client was given.
@@ -1406,6 +1619,15 @@ struct State {
     dead: bool,
     /// A remote node's hello.
     facts: Option<Value>,
+}
+
+#[derive(Debug)]
+enum ClientSender {
+    Relay(mpsc::UnboundedSender<String>),
+    Native {
+        sender: mpsc::Sender<String>,
+        dropped: Arc<AtomicU64>,
+    },
 }
 
 /// What a remote link does when it ends: told the link and how many runs it cut off.
@@ -1684,7 +1906,23 @@ impl Link {
         if state.dead {
             return false;
         }
-        state.clients.insert(client, sender);
+        state.clients.insert(client, ClientSender::Relay(sender));
+        true
+    }
+
+    fn add_native_client(
+        &self,
+        client: u64,
+        sender: mpsc::Sender<String>,
+        dropped: Arc<AtomicU64>,
+    ) -> bool {
+        let mut state = self.lock();
+        if state.dead {
+            return false;
+        }
+        state
+            .clients
+            .insert(client, ClientSender::Native { sender, dropped });
         true
     }
 
@@ -1706,7 +1944,19 @@ impl Link {
 
     fn send_client(state: &State, client: u64, line: String) {
         if let Some(sender) = state.clients.get(&client) {
-            let _ = sender.send(line);
+            match sender {
+                ClientSender::Relay(sender) => {
+                    let _ = sender.send(line);
+                }
+                ClientSender::Native { sender, dropped } => {
+                    if matches!(
+                        sender.try_send(line),
+                        Err(mpsc::error::TrySendError::Full(_))
+                    ) {
+                        dropped.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            }
         }
     }
 
@@ -2235,6 +2485,23 @@ mod tests {
         assert_eq!(exhausted.place("tired").unwrap().runtime, "tired");
     }
 
+    #[test]
+    fn native_json_errors_preserve_raw_kind_and_phase() {
+        for (raw, expected) in [
+            ("interrupted", NativeErrorKind::Interrupted),
+            ("backend_unavailable", NativeErrorKind::BackendUnavailable),
+            ("admission_refused", NativeErrorKind::AdmissionRefused),
+        ] {
+            let error = error_from_answer(
+                "open",
+                json!({"error": {"message": raw, "data": {"mars": {"kind": raw}}}}),
+            );
+            assert_eq!(error.kind, expected);
+            assert_eq!(error.phase, "open");
+            assert_eq!(error.raw.unwrap()["error"]["data"]["mars"]["kind"], raw);
+        }
+    }
+
     #[tokio::test]
     async fn native_local_operations_initialize_before_any_other_request() {
         async fn request(sent: &mut mpsc::UnboundedReceiver<String>, method: &str) -> Value {
@@ -2317,6 +2584,8 @@ mod tests {
                 reason: "unit test".into(),
             }),
             on_update: Box::new(|_| {}),
+            gate: Some(Box::new(|| Ok(()))),
+            on_delivery: Box::new(|_| {}),
         });
         let prompted = request(&mut sent, "session/prompt").await;
         respond(&link, &prompted, json!({"stopReason": "end_turn"}));
@@ -2365,6 +2634,8 @@ mod tests {
                     turn_timeout: None,
                     permission: Box::new(|_| unreachable!()),
                     on_update: Box::new(|_| {}),
+                    gate: Some(Box::new(|| Ok(()))),
+                    on_delivery: Box::new(|_| {}),
                 })
                 .finish()
                 .await
@@ -2406,7 +2677,13 @@ mod tests {
         let refusing =
             tokio::spawn(session.refuse("durable gate refused", Some(json!({"opkey": "refused"}))));
         let close = request(&mut sent, "session/close").await;
-        respond(&link, &close, json!({}));
+        link.from_mars(
+            json!({"jsonrpc": "2.0", "id": close["id"], "error": {
+                "code": -32603, "message": "close refused"
+            }})
+            .to_string()
+            .as_bytes(),
+        );
         let refused = refusing.await.unwrap();
         assert_eq!(refused.delivery.state, DeliveryState::Refused);
         assert_eq!(
@@ -2414,6 +2691,84 @@ mod tests {
             Some("durable gate refused")
         );
         assert_eq!(refused.delivery.reservation.unwrap()["opkey"], "refused");
+        assert_eq!(
+            refused.cleanup_error.unwrap().raw.unwrap()["error"]["message"],
+            "close refused"
+        );
+
+        let race_cancel = Cancellation::default();
+        let racing = {
+            let mars = mars.clone();
+            let cancel = race_cancel.clone();
+            let generation = link.generation();
+            tokio::spawn(async move {
+                mars.open(
+                    RunSpec {
+                        instance: "instance-race".into(),
+                        placement: Placement {
+                            node: LOCAL.into(),
+                            runtime: "runtime-a".into(),
+                            generation,
+                        },
+                        cwd: "/work".into(),
+                        mcp_servers: vec![],
+                        meta: serde_json::Map::new(),
+                        open_timeout: std::time::Duration::from_secs(2),
+                        cleanup_timeout: std::time::Duration::from_secs(2),
+                    },
+                    cancel,
+                )
+                .await
+            })
+        };
+        let opened = request(&mut sent, "session/new").await;
+        respond(&link, &opened, json!({"sessionId": "session-race"}));
+        let NativeOpen::Ready(session) = racing.await.unwrap() else {
+            panic!("session did not open")
+        };
+        let rendezvous = Arc::new(std::sync::Barrier::new(2));
+        let gate_rendezvous = rendezvous.clone();
+        let cancel_rendezvous = rendezvous.clone();
+        let cancelling = race_cancel.clone();
+        let observed = Arc::new(Mutex::new(Vec::<DeliveryState>::new()));
+        let observing = observed.clone();
+        // The gate and cancel rendezvous while prompt owns the cancellation mutex. Cancellation
+        // cannot return until the synchronous gate and Link::take have completed.
+        let sending = std::thread::spawn(move || {
+            session.prompt(PromptSpec {
+                prompt: "raced".into(),
+                reservation: Some(json!({"opkey": "race"})),
+                turn_timeout: None,
+                permission: Box::new(|_| unreachable!()),
+                on_update: Box::new(|_| {}),
+                gate: Some(Box::new(move || {
+                    gate_rendezvous.wait();
+                    Ok(())
+                })),
+                on_delivery: Box::new(move |evidence| {
+                    observing.lock().unwrap().push(evidence.state.clone())
+                }),
+            })
+        });
+        let cancelling = std::thread::spawn(move || {
+            cancel_rendezvous.wait();
+            cancelling.cancel();
+        });
+        let turn = sending.join().unwrap();
+        cancelling.join().unwrap();
+        let prompt = request(&mut sent, "session/prompt").await;
+        assert_eq!(prompt["params"]["prompt"][0]["text"], "raced");
+        let finishing = tokio::spawn(turn.finish());
+        let cancel = request(&mut sent, "session/cancel").await;
+        assert_eq!(cancel["params"]["sessionId"], "session-race");
+        let close = request(&mut sent, "session/close").await;
+        respond(&link, &close, json!({}));
+        let raced = finishing.await.unwrap();
+        assert_eq!(raced.delivery.state, DeliveryState::Unconfirmed);
+        assert_eq!(
+            *observed.lock().unwrap(),
+            [DeliveryState::Sent, DeliveryState::Unconfirmed]
+        );
 
         let stale = mars
             .open(
@@ -2532,5 +2887,69 @@ mod tests {
         assert_eq!(line["params"]["_meta"]["mars/backend"], "runtime-a");
         assert!(line["params"]["_meta"].get("mentis/instance").is_none());
         assert!(line["params"]["_meta"].get("mentis/node").is_none());
+    }
+
+    #[tokio::test]
+    async fn native_event_bounds_report_channel_and_retention_truncation() {
+        let (link, _sent) = Link::wire(LOCAL, None, Arc::new(Runs::new()));
+        let (sender, mut receiver) = mpsc::channel(NATIVE_EVENT_CHANNEL);
+        let dropped = Arc::new(AtomicU64::new(0));
+        assert!(link.add_native_client(91, sender, dropped.clone()));
+        for n in 0..200 {
+            Link::send_client(
+                &link.lock(),
+                91,
+                json!({"jsonrpc": "2.0", "method": "session/update", "params": {
+                    "sessionId": "s", "update": {"n": n}
+                }})
+                .to_string(),
+            );
+        }
+        Link::send_client(
+            &link.lock(),
+            91,
+            json!({"jsonrpc": "2.0", "id": 2, "result": {"stopReason": "end_turn"}}).to_string(),
+        );
+        let mut retained = Vec::new();
+        let mut truncated = 0;
+        let mut acknowledged = false;
+        let seen = Arc::new(AtomicU64::new(0));
+        let counted = seen.clone();
+        let mut permission: Box<dyn FnMut(&Value) -> PermissionDecision + Send> =
+            Box::new(|_| unreachable!());
+        let mut on_update: Box<dyn FnMut(&TimedUpdate) + Send> = Box::new(move |_| {
+            counted.fetch_add(1, Ordering::Relaxed);
+        });
+        native_wait_optional(
+            &link,
+            &mut receiver,
+            91,
+            &json!(2),
+            &mut retained,
+            &mut truncated,
+            &mut acknowledged,
+            None,
+            "prompt",
+            None,
+            Some((&mut permission, &mut on_update)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            seen.load(Ordering::Relaxed),
+            200,
+            "callback saw every accepted event"
+        );
+        assert_eq!(retained.len(), NATIVE_EVENT_RETAINED);
+        assert_eq!(truncated, 200 - NATIVE_EVENT_RETAINED as u64);
+        assert!(acknowledged);
+
+        let (sender, _receiver) = mpsc::channel(NATIVE_EVENT_CHANNEL);
+        let channel_dropped = Arc::new(AtomicU64::new(0));
+        assert!(link.add_native_client(92, sender, channel_dropped.clone()));
+        for n in 0..(NATIVE_EVENT_CHANNEL + 10) {
+            Link::send_client(&link.lock(), 92, n.to_string());
+        }
+        assert_eq!(channel_dropped.load(Ordering::Relaxed), 10);
     }
 }
