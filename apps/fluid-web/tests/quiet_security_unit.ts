@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { encode, svgPath } from '../src/quiet2/security/qr'
-import { client, deviceName, lastUsedWords, ordered, passphraseProblem, providerProblem, Refused, securityOffered, signedInWith, type Device, type Fetch, type Security } from '../src/quiet2/security/model'
+import { client, deviceName, lastUsedWords, nodeStatusWords, ordered, passphraseProblem, providerProblem, Refused, securityOffered, signedInWith, type Device, type Fetch, type Security } from '../src/quiet2/security/model'
 import SecurityDialog, { QrPicture } from '../src/quiet2/security/Security'
 import BrandMenu from '../src/surfaces/BrandMenu'
 
@@ -102,5 +102,15 @@ for (const words of ['Signed-in devices', 'Execution nodes', 'Sign-in methods', 
 const menu = (onSecurity?: () => void) => createElement(BrandMenu, { name: 'b', atBrain: false, clickOnly: true, onSecurity })
 ok(!renderToStaticMarkup(menu()).includes('Security'), 'no Security row unless offered')
 void ({} as Security)
+
+/* -- an execution node's link, as the front reports it (exec-nodes, `GET /private/nodes`) -------- */
+{
+  const now = Date.parse('2026-11-28T12:00:00Z')
+  eq(nodeStatusWords({ status: 'linked', last_seen: '2026-11-28T12:00:00Z', runs: 0 }, now), 'linked now', 'a linked node')
+  eq(nodeStatusWords({ status: 'linked', last_seen: '2026-11-28T12:00:00Z', runs: 2 }, now), 'linked now · 2 runs', 'a linked node with runs')
+  eq(nodeStatusWords({ status: 'not linked', last_seen: '2026-11-28T10:00:00Z' }, now), 'not linked · last seen 2 hours ago', 'a node whose link went')
+  eq(nodeStatusWords({ status: 'not linked', last_seen: null }, now), 'not linked · never seen', 'a node never linked')
+  eq(nodeStatusWords({}, now), 'link status unknown', 'no front answered')
+}
 
 console.log(`quiet security: ${checks} checks`)

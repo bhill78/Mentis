@@ -89,6 +89,7 @@ def security(h) -> None:
     if session is None:
         return h._send(401, owner_auth.required_answer(cred.configured(), h.state.path))
     rows = cred.sessions(token)
+    held = _nodes.front_nodes(getattr(h, "front_at", None), getattr(h, "boot_secret", None))
     trusted = cred.trusted_local()
     providers = _oidc.settings(h.state.path)
     bound = [b for b in cred.bindings() if not b.get("implicit")]
@@ -99,8 +100,13 @@ def security(h) -> None:
         "current": (owner_auth.session_id(session)
                     if session.get("kind") != owner_auth.TRUSTED_LOCAL else None),
         "devices": [r for r in rows if r["principal"] == "device"],
-        "nodes": [r for r in rows if r["principal"] == "node"],
-        "node_links": _nodes.links_on(),
+        # Paired nodes from the credential, with whether each is linked and when it was last seen
+        # from the front that holds the links (`auth.nodes.front_nodes`; `unknown` without one).
+        "nodes": _nodes.with_status([r for r in rows if r["principal"] == "node"], held,
+                                    owner_auth._now(), owner_auth._iso),
+        # The front's word when it answered (it always lists node `local` with links on), else
+        # this process's environment, which the launcher gave both.
+        "node_links": _nodes.links_on() if held is None else bool(held),
         "passphrase": {"set": not trusted and cred.configured(),
                        "set_at": (cred.data() or {}).get("set_at")},
         "mfa": cred.mfa_state(),

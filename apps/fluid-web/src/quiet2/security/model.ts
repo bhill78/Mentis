@@ -22,6 +22,12 @@ export interface NodeRow {
   created: string | null
   last_used: string | null
   expires: string
+  /** from the front that holds the links: `unknown` when no front answered */
+  status?: 'linked' | 'not linked' | 'unknown'
+  /** now while linked, else when its link went; null when never linked or unknown */
+  last_seen?: string | null
+  /** runs it carries now, when the front said */
+  runs?: number
 }
 
 export interface Provider {
@@ -165,4 +171,11 @@ export async function securityOffered(fetcher: Fetch = (u, i) => fetch(u, i)): P
     const j = await r.json() as { mode?: string | null; configured?: boolean }
     return j.mode === 'authenticated' && !!j.configured
   } catch { return false }
+}
+
+/** How one node's link stands, in the page's words: the front's status and when it was last seen. */
+export function nodeStatusWords(n: Pick<NodeRow, 'status' | 'last_seen' | 'runs'>, now: number = Date.now()): string {
+  if (n.status === 'linked') return n.runs ? `linked now · ${n.runs} run${n.runs === 1 ? '' : 's'}` : 'linked now'
+  if (n.status === 'not linked') return n.last_seen ? `not linked · last seen ${lastUsedWords(n.last_seen, now)}` : 'not linked · never seen'
+  return 'link status unknown'
 }

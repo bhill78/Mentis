@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { client, deviceName, lastUsedWords, loginHref, ordered, passphraseProblem, providerProblem, Refused, signedInWith, TRUSTED_WORDS, type Client, type Security as Picture } from './model'
+import { client, deviceName, lastUsedWords, loginHref, nodeStatusWords, ordered, passphraseProblem, providerProblem, Refused, signedInWith, TRUSTED_WORDS, type Client, type Security as Picture } from './model'
 import { encode, svgPath } from './qr'
 import './security.css'
 
@@ -120,7 +120,7 @@ function Nodes({ pic, api, reread }: Part) {
         ? <ul className="q2-sec-list">{pic.nodes.map((n) => (
             <li key={n.id} className="q2-sec-row">
               <span className="q2-sec-row-text"><b>{n.label || n.node}</b>
-                <span className="q2-sec-sub">{n.node} · paired {lastUsedWords(n.created)} · last seen {lastUsedWords(n.last_used)}</span></span>
+                <span className="q2-sec-sub">{n.node} · paired {lastUsedWords(n.created)} · {nodeStatusWords(n)}</span></span>
               {revoking === n.id
                 ? <span className="q2-sec-confirm">Revoke it? Its link closes and it must be paired again.
                     <button type="button" className="q2-sec-danger" disabled={act.busy} onClick={() => act.run(() => api.signOut(n.id), () => { setRevoking(null); reread(`${n.label || n.node} is revoked.`) })}>Revoke</button>

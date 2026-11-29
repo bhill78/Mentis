@@ -15,12 +15,15 @@
 //! `owner_auth.check` takes of a bearer token, and `check` skips `kind: "node"` besides: presented
 //! anywhere else it is no owner session, no worker grant, no door.
 //!
-//! **Reconciliation point** (branch `server-readiness`, `mentis/owner_auth.py`, not merged): that
-//! module's `check` must skip `kind: "node"` as this base's does (its digest already can't match),
-//! its `issue` keeps the last `MOST_SESSIONS` (64) entries and so may drop node entries behind 64
-//! owner logins, and its `sessions()` lists node entries with their label. A Python write racing one
-//! of these can lose one or the other (both rewrite the whole file); pairing and revocation are
-//! owner acts, rare and at a console.
+//! **One credential model with Python's** (`mentis.owner_auth`, `mentis.auth.nodes`,
+//! `mentis.auth.principals`): only a device kind (`cookie`, `bearer`) is an owner session there and
+//! in `front/owner.rs`, so a `kind: "node"` entry never is; `issue` prunes device sessions alone
+//! past `MOST_SESSIONS`, a login change keeps node entries and `node_pairing`, and the owner's
+//! Security settings issue pairing codes in this module's exact form and list node entries with
+//! their label. Whether a node is linked, and when it was last seen, is this front's alone: Python
+//! reads it from `GET /private/nodes` and revokes through `POST /private/node/revoke`, so a revoke
+//! from the settings cuts the link at once. A Python write racing one of these can still lose one
+//! or the other (both rewrite the whole file); pairing and revocation are owner acts, and rare.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;

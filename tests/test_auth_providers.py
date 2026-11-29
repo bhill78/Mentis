@@ -347,6 +347,139 @@ def test_the_security_answer_lists_devices_and_nodes_apart(server, monkeypatch):
     assert call(port, "GET", owner_routes.SECURITY_ROUTE, headers=a)["json"]["nodes"] == []
 
 
+
+class _StandInFront:
+    """The front's two private node routes (exec-nodes, `connection.rs::node_private`), as it answers
+    them: `GET /private/nodes` and `POST /private/node/revoke?node=`, the boot secret required. Its
+    revoke ends the node's tokens in the credential file, as `Links::revoke` does."""
+
+    def __init__(self, cred, nodes_body, links_on=True):
+        self.asked = []
+        front = self
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def _answer(self, code, body):
+                raw = json.dumps(body).encode()
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def _go(self, method):
+                front.asked.append((method, self.path, self.headers.get(nodes.SECRET_HEADER)))
+                if self.headers.get(nodes.SECRET_HEADER) != SECRET or not links_on:
+                    return self._answer(404, {"error": "no such semantic surface"})
+                if method == "GET" and self.path == "/private/nodes":
+                    return self._answer(200, nodes_body)
+                if method == "POST" and self.path.startswith("/private/node/revoke?node="):
+                    node = urllib.parse.unquote(self.path.split("=", 1)[1])
+                    d = json.loads(cred.path.read_text())
+                    before = len(d["sessions"])
+                    d["sessions"] = [r for r in d["sessions"]
+                                     if not (r.get("kind") == "node" and r.get("node") == node)]
+                    cred.path.write_text(json.dumps(d))
+                    return self._answer(200, {"node": node, "tokens_ended": before - len(d["sessions"])})
+                return self._answer(404, {"error": "no such semantic surface"})
+
+            def do_GET(self):
+                self._go("GET")
+
+            def do_POST(self):
+                self._go("POST")
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        self.at = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+
+    def close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+def _front_server(brain, front):
+    handler = type("H", (_Handler,), {"state": brain["st"], "exposed": "bound to 192.0.2.10",
+                                      "boot_secret": SECRET, "front_at": front.at})
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return httpd
+
+
+def test_the_nodes_tab_reads_each_node_s_link_from_the_front(brain):
+    """ONE CREDENTIAL MODEL, TWO HOLDERS OF WHAT IT MEANS: the owner file says which nodes are paired
+    (`kind: "node"`), and the front that holds the links says which are linked and when each was
+    last seen. The Security answer joins them; a revoke from it goes to the front, which cuts the
+    link at once, and a node's token still opens nothing of the owner's."""
+    cred = brain["cred"]
+    cred.set_passphrase(PASSPHRASE)
+    _add_rows(cred, _node_entry("t1", node="node-aaaaaaaaaaaa"),
+              _node_entry("t2", node="node-bbbbbbbbbbbb"), _node_entry("t3", node="node-cccccccccccc"))
+    gone = time.time() - 7200
+    front = _StandInFront(cred, {"nodes": [
+        {"node": "local", "linked": True, "known": None, "sessions": []},
+        {"node": "node-aaaaaaaaaaaa", "linked": True,
+         "known": {"linked": True, "links": 1, "linked_at": time.time() - 60, "gone_at": None},
+         "sessions": [{"session": "s1"}, {"session": "s2"}]},
+        {"node": "node-bbbbbbbbbbbb", "linked": False,
+         "known": {"linked": False, "links": 2, "linked_at": gone - 600, "gone_at": gone},
+         "sessions": []}], "paired": []})
+    httpd = _front_server(brain, front)
+    port = httpd.server_address[1]
+    try:
+        a = login(port)
+        j = call(port, "GET", owner_routes.SECURITY_ROUTE, headers=a)["json"]
+        by = {n["node"]: n for n in j["nodes"]}
+        assert j["node_links"] is True
+        assert by["node-aaaaaaaaaaaa"]["status"] == "linked" and by["node-aaaaaaaaaaaa"]["runs"] == 2
+        assert by["node-aaaaaaaaaaaa"]["last_seen"] is not None
+        assert by["node-bbbbbbbbbbbb"]["status"] == "not linked"
+        assert by["node-bbbbbbbbbbbb"]["last_seen"] == owner_auth._iso(gone)
+        assert by["node-cccccccccccc"]["status"] == "not linked"
+        assert by["node-cccccccccccc"]["last_seen"] is None
+        assert all(secret == SECRET for _, _, secret in front.asked)
+        # the front ends the token and its link; the node is gone from the list
+        got = call(port, "POST", owner_auth.SESSION_REVOKE_ROUTE,
+                   {"id": by["node-aaaaaaaaaaaa"]["id"]}, a)
+        assert got["status"] == 200, got
+        assert ("POST", "/private/node/revoke?node=node-aaaaaaaaaaaa", SECRET) in front.asked
+        left = call(port, "GET", owner_routes.SECURITY_ROUTE, headers=a)["json"]["nodes"]
+        assert sorted(n["node"] for n in left) == ["node-bbbbbbbbbbbb", "node-cccccccccccc"]
+        # a node's token is still no owner session
+        assert call(port, "GET", owner_routes.SECURITY_ROUTE,
+                    headers={"Authorization": "Bearer t2"})["status"] == 401
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        front.close()
+
+
+def test_with_node_links_off_at_the_front_or_no_front_the_status_is_said_not_guessed(brain):
+    cred = brain["cred"]
+    cred.set_passphrase(PASSPHRASE)
+    _add_rows(cred, _node_entry("t1"))
+    front = _StandInFront(cred, {}, links_on=False)
+    httpd = _front_server(brain, front)
+    port = httpd.server_address[1]
+    try:
+        a = login(port)
+        j = call(port, "GET", owner_routes.SECURITY_ROUTE, headers=a)["json"]
+        assert j["node_links"] is False
+        assert [(n["status"], n["last_seen"]) for n in j["nodes"]] == [("not linked", None)]
+        # revoking falls back to the file when the front won't take it
+        got = call(port, "POST", owner_auth.SESSION_REVOKE_ROUTE, {"id": j["nodes"][0]["id"]}, a)
+        assert got["status"] == 200
+        assert call(port, "GET", owner_routes.SECURITY_ROUTE, headers=a)["json"]["nodes"] == []
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        front.close()
+    # no front at all (Python alone): unknown, and nothing is asked
+    assert nodes.front_nodes(None, SECRET) is None
+    assert nodes.with_status([{"node": "n"}], None, 0.0, owner_auth._iso) == [
+        {"node": "n", "status": "unknown", "last_seen": None}]
+
 def test_changing_the_passphrase_keeps_this_device_and_ends_the_others(server):
     port = server["port"]
     a, b = login(port), login(port)

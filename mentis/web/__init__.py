@@ -7153,6 +7153,8 @@ class _Handler(BaseHTTPRequestHandler):
     #: loopback-only server. Set by `serve`. While set: no trusted-local, every API read needs
     #: an owner session, and a write's Origin must be this server's.
     exposed: str | None = None
+    #: The front this server stands behind (from the MARS relay's address), or None.
+    front_at: str | None = None
 
     def log_message(self, *a):
         pass
@@ -7777,6 +7779,13 @@ class _Handler(BaseHTTPRequestHandler):
         if body is None:
             return self._send(200, {"sessions": cred.sessions(token)})
         sid = body.get("id") if isinstance(body, dict) else None
+        # AN EXECUTION NODE'S TOKEN is ended by the front that holds its link, so the link is cut
+        # at once (`auth.nodes.front_revoke`); with no front to ask, the file alone, as before.
+        from mentis.auth import nodes as _nodes
+        node = next((r.get("node") for r in cred.sessions(token)
+                     if r["id"] == sid and r["principal"] == "node"), None)
+        if node and _nodes.front_revoke(self.front_at, self.boot_secret, node):
+            return self._send(200, {"ok": True, "ended": sid, "was_current": False})
         if not cred.revoke_id(sid):
             return self._send(404, {"error": "no live session has that id",
                                     "kind": "NotFound"})
@@ -8724,6 +8733,11 @@ def serve(corpus_path, *, host="127.0.0.1", port=8790, demo_activity=False,
     # relay, never a `mars stdio` of this process's own. Taken out of the environment like the
     # secret, so nothing this process starts holds it.
     relay = os.environ.pop(MARS_RELAY_ENV, None) or None
+    # The front itself, for the owner's view of execution nodes (`auth.nodes.front_nodes`): the
+    # relay's own scheme, host and port, asked with the boot secret like every private route.
+    if relay and _Handler.boot_secret:
+        _relay = urllib.parse.urlsplit(relay)
+        _Handler.front_at = f"{_relay.scheme}://{_relay.netloc}"
     try:
         if execution is None:
             execution = mars_execution(
