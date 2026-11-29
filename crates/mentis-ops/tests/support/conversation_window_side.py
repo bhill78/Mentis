@@ -89,7 +89,10 @@ def conversation(name, older):
     c = cv.open_conversation(name, about="window test")
     for p in (owner, nadia, vera):
         cv.join(p, c)
-    cv.link_into(far, c, by=owner)
+    linked_home = cv.open_conversation("Linked home")
+    cv.join(nadia, linked_home)
+    linked_turn = cv.say(linked_home, nadia, text("a Turn in another Conversation"))
+    cv.link_into(linked_turn, c, by=owner)
     cv.instruct_conversation(c, "Keep the read bounded.", about="performance",
                              attributed_to=owner)
     cv.place(w["personas"]["Designer"], c, by=owner,
