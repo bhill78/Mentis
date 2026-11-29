@@ -39,8 +39,9 @@ route uses it yet**, and nothing here changes what Python writes.
   thread is idle) so the log can restart.
 - **TRUNCATE:** only when commits are quiet and everything is copied, to give a file past 64 MB its
   space back.
-- **Back-pressure:** past about 1 GB the thread hasn't copied, each job is slowed by up to 20 ms.
-  Not while a reader pins the log.
+- **The log's size:** at half the back-pressure bound (~48 MB) the writer has the thread leave a
+  gap and copies the last few MB itself, so the log restarts. If the thread is further behind,
+  each job slows by up to 20 ms until it catches up. Not while a reader pins the log.
 - **At close:** a final TRUNCATE.
 - **The longest reader hold** is measured, and said in the log at each doubling past 1 s.
 - **Unchanged:** `synchronous`, and kill safety (SQLite's own checkpoints).
