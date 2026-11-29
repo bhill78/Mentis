@@ -104,21 +104,6 @@ fn research_request() -> Value {
     })
 }
 
-fn private_fetch_request() -> Value {
-    json!({
-        "tool_call": {
-            "kind": "fetch",
-            "title": "Read a private service",
-            "raw_input": {"url": "http://127.0.0.1:8080/status"},
-            "_meta": {"mars/tool": {"name": "WebFetch"}}
-        },
-        "options": [
-            {"optionId": "allow-fetch", "kind": "allow_once"},
-            {"optionId": "reject-fetch", "kind": "reject_once"}
-        ]
-    })
-}
-
 fn establish_owner(root: &Path) -> String {
     let made = Command::new(
         std::env::var_os("MENTIS_PARITY_PYTHON")
@@ -904,9 +889,10 @@ fn owner_routine_task_choice_is_committed_before_the_runtime_answer() {
         Duration::from_secs(5),
     )
     .unwrap();
+    let target = workspace.join("obsolete.txt");
     let asking = thread::spawn(move || {
         let mut policy = policy;
-        policy.handle(&private_fetch_request())
+        policy.handle(&permission_request("delete", &target.to_string_lossy()))
     });
     let question = (0..100)
         .find_map(|_| {
@@ -947,7 +933,7 @@ fn owner_routine_task_choice_is_committed_before_the_runtime_answer() {
         })
         .unwrap();
     let answer = asking.join().unwrap();
-    assert_eq!(answer.result["outcome"]["optionId"], "allow-fetch");
+    assert_eq!(answer.result["outcome"]["optionId"], "allow-it");
     let durable = writer
         .run(|tx| {
             let mut durable = false;

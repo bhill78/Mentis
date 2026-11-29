@@ -1518,6 +1518,12 @@ fn classify(
         outside.push("web research is not part of this request".into());
     } else if category == "other" {
         outside.push("Mentis does not recognise this operation safely".into());
+    } else if !matches!(category, "read" | "mentis" | "research")
+        && !consent.categories.iter().any(|allowed| allowed == category)
+    {
+        outside.push(format!(
+            "its kind of operation ({category}) is not permitted for this task"
+        ));
     }
     let summary = if name.starts_with("mcp__mentis__") {
         format!(
