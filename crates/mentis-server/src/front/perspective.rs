@@ -122,7 +122,7 @@ fn hold(
 ) -> Result<Json, WriteError> {
     let data = serde_json::to_vec(value).map_err(|error| WriteError::Unsure { detail: error.to_string() })?;
     let digest: String = Sha256::digest(&data).iter().map(|byte| format!("{byte:02x}")).collect();
-    crate::artifacts::put(&artifact_path(root, &digest), &data, &digest).map_err(|stop| match stop {
+    let fresh = crate::artifacts::put(&artifact_path(root, &digest), &data, &digest).map_err(|stop| match stop {
         crate::artifacts::Stop::Write(error) => error,
         crate::artifacts::Stop::Forward(why) => WriteError::Unsure { detail: why.into() },
     })?;
@@ -152,7 +152,7 @@ fn hold(
         about: Some(Py::List(vec![Py::str(&admission)])),
         detail: Some(pyjson::dict([
             ("digest", Py::str(&digest)), ("size", Py::int(data.len())),
-            ("claimed_name", Py::str(format!("{mid}-{name}.json"))), ("new_blob", Py::Bool(true)),
+            ("claimed_name", Py::str(format!("{mid}-{name}.json"))), ("new_blob", Py::Bool(fresh)),
         ])), ..ActRecord::default()
     })?;
     append_link(tx, at, &act, &admission, "produced", "bytes crossed into Mentis", actor)?;
@@ -162,14 +162,14 @@ fn hold(
 
 fn event(
     tx: &mut Txn<'_>, root: &Path, at: f64, actor: &str, conversation: &str,
-    mid: &str, topic: Option<&str>, verb: &str, data: Json, snapshot: Option<Json>,
+    mid: &str, brain: &str, topic: Option<&str>, verb: &str, data: Json, snapshot: Option<Json>,
 ) -> Result<Json, WriteError> {
     tx.ensure_writable(&topic.map_or(vec![conversation], |topic| vec![conversation, topic]))?;
     let snapshot = match snapshot {
         Some(snapshot) => snapshot,
         None => hold(tx, root, at, actor, mid, &serde_json::json!({
             "format": "mentis.magnet-perspective", "version": 1, "kind": "event",
-            "brain": null, "magnet": mid, "perspective": topic, "event": verb, "data": data
+            "brain": brain, "magnet": mid, "perspective": topic, "event": verb, "data": data
         }), "record")?,
     };
     let label = data.get("text").or_else(|| data.get("name")).or_else(|| data.get("reason"))
@@ -260,6 +260,7 @@ fn operation(
     mid: &str, topic_id: Option<&str>, asked: &Asked, body: &Json,
 ) -> Result<Json, WriteError> {
     let reason = body.get("reason").cloned().unwrap_or(Json::Null);
+    let brain = body.get("brain").and_then(Json::as_str).unwrap_or("");
     match asked {
         Asked::Create { parent } => {
             if body.get("standing").and_then(Json::as_bool) == Some(true)
@@ -290,14 +291,14 @@ fn operation(
             if body.get("standing").and_then(Json::as_bool) == Some(true) {
                 created_data["standing"] = Json::Bool(true);
             }
-            event(tx, root, at, actor, conversation, mid, Some(&topic), "created", created_data, None)?;
+            event(tx, root, at, actor, conversation, mid, brain, Some(&topic), "created", created_data, None)?;
             let question_value = serde_json::json!({
                 "format": "mentis.magnet-perspective", "version": 1, "kind": "question",
-                "brain": null, "magnet": mid, "perspective": topic,
+                "brain": brain, "magnet": mid, "perspective": topic,
                 "text": question_words, "reason": reason
             });
             let snapshot = hold(tx, root, at, actor, mid, &question_value, "question")?;
-            let row = event(tx, root, at, actor, conversation, mid, Some(&topic), "question",
+            let row = event(tx, root, at, actor, conversation, mid, brain, Some(&topic), "question",
                 serde_json::json!({"text": question_words, "reason": reason}), Some(snapshot.clone()))?;
             let mut out = serde_json::json!({"perspective": topic, "question": snapshot, "event": row});
             if body.get("standing").and_then(Json::as_bool) == Some(true) { out["standing"] = Json::Bool(true); }
@@ -313,7 +314,7 @@ fn operation(
                     return Err(WriteError::Refused { detail: "Resume this Perspective before selecting it".into() });
                 }
             }
-            let row = event(tx, root, at, actor, conversation, mid, selected, "selected",
+            let row = event(tx, root, at, actor, conversation, mid, brain, selected, "selected",
                 serde_json::json!({"selected": selected}), None)?;
             Ok(serde_json::json!({"selected": selected, "event": row}))
         }
@@ -324,15 +325,15 @@ fn operation(
                 Asked::Question => {
                     let words = body.get("text").and_then(Json::as_str).unwrap();
                     let value = serde_json::json!({"format": "mentis.magnet-perspective", "version": 1,
-                        "kind": "question", "brain": null, "magnet": mid, "perspective": topic_id,
+                        "kind": "question", "brain": brain, "magnet": mid, "perspective": topic_id,
                         "text": words, "reason": reason});
                     let snapshot = hold(tx, root, at, actor, mid, &value, "question")?;
-                    let row = event(tx, root, at, actor, conversation, mid, Some(topic_id), "question",
+                    let row = event(tx, root, at, actor, conversation, mid, brain, Some(topic_id), "question",
                         serde_json::json!({"text": words, "reason": reason}), Some(snapshot.clone()))?;
                     Ok(serde_json::json!({"perspective": topic_id, "question": snapshot, "event": row}))
                 }
                 Asked::Rename => {
-                    let row = event(tx, root, at, actor, conversation, mid, Some(topic_id), "rename",
+                    let row = event(tx, root, at, actor, conversation, mid, brain, Some(topic_id), "rename",
                         serde_json::json!({"name": body.get("name").cloned().unwrap()}), None)?;
                     Ok(serde_json::json!({"perspective": topic_id, "event": row}))
                 }
@@ -341,11 +342,11 @@ fn operation(
                     let mut data = Map::new();
                     if let Some(value) = body.get("text") { data.insert("text".into(), value.clone()); }
                     if body.get("reason").is_some() { data.insert("reason".into(), reason.clone()); }
-                    let row = event(tx, root, at, actor, conversation, mid, Some(topic_id), verb, Json::Object(data), None)?;
+                    let row = event(tx, root, at, actor, conversation, mid, brain, Some(topic_id), verb, Json::Object(data), None)?;
                     if matches!(other, Asked::Retire)
                         && selected(tx, conversation, mid)? == Some(Json::String(topic_id.into()))
                     {
-                        event(tx, root, at, actor, conversation, mid, None, "selected",
+                        event(tx, root, at, actor, conversation, mid, brain, None, "selected",
                             serde_json::json!({"selected": null}), None)?;
                     }
                     Ok(serde_json::json!({"perspective": topic_id, "event": row}))
