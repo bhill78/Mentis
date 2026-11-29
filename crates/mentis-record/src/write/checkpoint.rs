@@ -109,6 +109,8 @@ pub(crate) struct Checkpointer {
     wal_path: std::path::PathBuf,
     /// Whether frames may be waiting: the quiet timer runs only then.
     dirty: bool,
+    /// The log size before which no busy-bound checkpoint runs again.
+    next_busy: i64,
     counts: Arc<CheckpointCounts>,
 }
 
@@ -154,6 +156,7 @@ impl Checkpointer {
             backfilled: 0,
             failed_at: None,
             wal_path,
+            next_busy: 0,
             // a WAL left by a process that died is checkpointed at the first quiet moment
             dirty: policy == Policy::Writer,
             counts,
@@ -173,6 +176,9 @@ impl Checkpointer {
     /// Frames written since the log last restarted that no checkpoint has copied back.
     fn pending(&mut self) -> i64 {
         let log = self.log.load(Ordering::Relaxed);
+        if log < self.next_busy - self.bounds.busy_frames {
+            self.next_busy = 0; // the log restarted
+        }
         self.counts
             .log_frames
             .store(log.max(0) as u64, Ordering::Relaxed);
@@ -222,9 +228,17 @@ impl Checkpointer {
         if self.maybe_escalate(conn, pending) {
             return;
         }
-        if pending >= self.bounds.busy_frames {
+        let log = self.log.load(Ordering::Relaxed);
+        if pending >= self.bounds.busy_frames && log >= self.next_busy {
             self.counts.passive.fetch_add(1, Ordering::Relaxed);
             self.checkpoint(conn, "PASSIVE");
+            // one a reader kept from copying everything is not run again for nothing: only once
+            // another busy bound's worth of frames has come
+            self.next_busy = if self.backfilled >= self.log.load(Ordering::Relaxed) {
+                0
+            } else {
+                log + self.bounds.busy_frames
+            };
         }
     }
 
