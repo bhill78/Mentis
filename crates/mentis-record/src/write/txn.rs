@@ -204,6 +204,7 @@ pub(crate) struct State {
 }
 
 impl State {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         conn: Connection,
         root: PathBuf,

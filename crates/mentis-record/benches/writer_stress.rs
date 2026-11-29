@@ -226,7 +226,7 @@ fn point_with(submitters: u32, size: Size, reader_threads: usize, label: &str) {
             let mut at = 0u32;
             while !stop.load(Ordering::Relaxed) {
                 seen.push(writer.stats().queued());
-                if at % 50 == 0 {
+                if at.is_multiple_of(50) {
                     wal = wal.max(wal_bytes(&root));
                 }
                 at += 1;
