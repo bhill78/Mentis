@@ -102,6 +102,56 @@ fn now() -> Result<f64, String> {
         .map_err(|error| error.to_string())
 }
 
+fn load(root: &Path, source_digest: &str, id: &str) -> Result<Option<Extracted>, String> {
+    let dir = key_dir(root, source_digest, id);
+    if !dir.exists() {
+        return Ok(None);
+    }
+    let mut names = std::fs::read_dir(&dir)
+        .map_err(|error| error.to_string())?
+        .map(|entry| {
+            entry
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .map_err(|error| error.to_string())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    names.sort();
+    if names != ["manifest", "map", "text"] {
+        return Err(format!(
+            "{id} under {} holds {names:?}, not exactly the extraction files",
+            &source_digest[..12]
+        ));
+    }
+    let text = std::fs::read(dir.join("text")).map_err(|error| error.to_string())?;
+    let map = std::fs::read(dir.join("map")).map_err(|error| error.to_string())?;
+    let manifest: Json = serde_json::from_slice(
+        &std::fs::read(dir.join("manifest")).map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| error.to_string())?;
+    if manifest.get("source_digest").and_then(Json::as_str) != Some(source_digest)
+        || manifest.get("extractor_id").and_then(Json::as_str) != Some(id)
+    {
+        return Err("the extraction manifest names another source or identity".into());
+    }
+    let representation_digest = sha256(&text);
+    let map_digest = sha256(&map);
+    if manifest.get("representation_digest").and_then(Json::as_str)
+        != Some(representation_digest.as_str())
+        || manifest.get("map_digest").and_then(Json::as_str) != Some(map_digest.as_str())
+    {
+        return Err("the stored PDF extraction does not match its manifest digests".into());
+    }
+    let status = manifest
+        .get("status")
+        .and_then(Json::as_str)
+        .ok_or_else(|| "the extraction manifest has no status".to_string())?;
+    Ok(Some(Extracted::Stored {
+        extractor_id: id.into(),
+        status: status.into(),
+        representation_digest,
+    }))
+}
+
 fn publish(root: &Path, source_digest: &str, answer: Json) -> Result<Extracted, String> {
     if !digest(source_digest) {
         return Err("not a source digest".into());
@@ -156,12 +206,8 @@ fn publish(root: &Path, source_digest: &str, answer: Json) -> Result<Extracted, 
     }
 
     let final_dir = key_dir(root, source_digest, id);
-    if final_dir.join("manifest").is_file() {
-        return Ok(Extracted::Stored {
-            extractor_id: id.into(),
-            status: status.into(),
-            representation_digest: sha256(text.as_bytes()),
-        });
+    if let Some(stored) = load(root, source_digest, id)? {
+        return Ok(stored);
     }
     let parent = final_dir
         .parent()
@@ -196,7 +242,10 @@ fn publish(root: &Path, source_digest: &str, answer: Json) -> Result<Extracted, 
         sync_file(&temp.join("manifest"), &canonical(&manifest)?)?;
         match std::fs::rename(&temp, &final_dir) {
             Ok(()) => {}
-            Err(_) if final_dir.join("manifest").is_file() => {}
+            Err(_) if final_dir.join("manifest").is_file() => {
+                return load(root, source_digest, id)?
+                    .ok_or_else(|| "the competing extraction disappeared".to_string());
+            }
             Err(error) => return Err(error.to_string()),
         }
         Ok(Extracted::Stored {
