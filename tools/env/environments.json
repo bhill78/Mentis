@@ -46,7 +46,8 @@
         "MARS_DATA_DIR": "C:\\Work\\Mentis-env\\test\\mars-data",
         "MARS_RESUME_KEY_FILE": "C:\\Work\\Mentis-env\\test\\mars-data\\resume.key",
         "MENTIS_PROTECTED_PATHS": "C:\\Work\\Mentis-env\\test\\brain",
-        "MENTIS_WRITE_DOOR": "rust"
+        "MENTIS_WRITE_DOOR": "rust",
+        "MENTIS_RUST_WRITES": "leases,artifacts,discovered_work,respond,decisions,contribute,record_request,take_up,request_input,record_outcome"
       },
       "unset": [
         "MENTIS_OWNER_AUTH_FILE",
