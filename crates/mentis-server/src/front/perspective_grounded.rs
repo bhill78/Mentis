@@ -81,7 +81,7 @@ pub const SUMMARY_QUESTION: &str = "SELECT detail FROM operational INDEXED BY id
 pub const LATEST_ACTIVATION: &str = "SELECT at,detail FROM operational INDEXED BY idx_operational_conversation \
     WHERE conversation=?1 AND act='magnet-extracted' AND json_extract(detail,'$.magnet')=?2 \
     ORDER BY seq DESC LIMIT 1";
-pub const LAST_ANSWER: &str = "SELECT 1 FROM operational INDEXED BY idx_operational_conversation \
+pub const LAST_ANSWER: &str = "SELECT detail FROM operational INDEXED BY idx_operational_conversation \
     WHERE conversation=?1 AND act='magnet-perspective-event' AND json_extract(detail,'$.magnet')=?2 \
     AND json_extract(detail,'$.perspective')=?3 AND json_extract(detail,'$.event')='answered' \
     ORDER BY seq DESC LIMIT 1";
@@ -772,23 +772,32 @@ pub fn direct_answer(
     tx: &mut Txn<'_>, root: &Path, at: f64, actor: &str, conversation: &str,
     mid: &str, topic: &str, body: &Json,
 ) -> Result<Json, WriteError> {
-    if body.get("text").is_some() || body.get("regenerate").and_then(Json::as_bool) == Some(true) {
-        return Err(WriteError::Unsure { detail: NOT_OWNED.into() });
-    }
-    let mut prior = false;
+    let fresh = body.get("text").and_then(Json::as_str);
+    let regenerate = body.get("regenerate").and_then(Json::as_bool).unwrap_or(false);
+    let mut prior = None;
     tx.query(LAST_ANSWER, &[Param::Text(conversation), Param::Text(mid), Param::Text(topic)],
-        &mut |_row| { prior = true; Ok(Flow::Stop) })?;
-    if prior { return Err(WriteError::Unsure { detail: NOT_OWNED.into() }); }
-    let brain = body.get("brain").and_then(Json::as_str).unwrap_or("");
-    let mut question_event = None;
-    tx.query(SUMMARY_QUESTION, &[Param::Text(conversation), Param::Text(mid), Param::Text(topic)],
-        &mut |row| { question_event = text(row, 0).and_then(|raw| serde_json::from_str::<Json>(&raw).ok());
+        &mut |row| { prior = text(row, 0).and_then(|raw| serde_json::from_str::<Json>(&raw).ok());
             Ok(Flow::Stop) })?;
-    let question_event = question_event.ok_or_else(|| refusal("question-required",
-        "this Perspective has no saved question to answer", Json::Null))?;
-    let question = question_event.get("snapshot").cloned().unwrap_or(Json::Null);
-    let question_text = question_event.get("data").and_then(|data| data.get("text"))
-        .and_then(Json::as_str).unwrap_or("");
+    let brain = body.get("brain").and_then(Json::as_str).unwrap_or("");
+    let (question, question_text) = if let Some(words) = fresh {
+        let reason = body.get("reason").cloned().unwrap_or(Json::Null);
+        let value = package(brain, mid, "question", serde_json::json!({"perspective": topic,
+            "text": words, "reason": reason}));
+        let snapshot = perspective::hold(tx, root, at, actor, mid, &value, "question")?;
+        perspective::event(tx, root, at, actor, conversation, mid, brain, Some(topic), "question",
+            serde_json::json!({"text": words, "reason": reason}), Some(snapshot.clone()))?;
+        (snapshot, words.to_owned())
+    } else {
+        let mut question_event = None;
+        tx.query(SUMMARY_QUESTION, &[Param::Text(conversation), Param::Text(mid), Param::Text(topic)],
+            &mut |row| { question_event = text(row, 0).and_then(|raw| serde_json::from_str::<Json>(&raw).ok());
+                Ok(Flow::Stop) })?;
+        let question_event = question_event.ok_or_else(|| refusal("question-required",
+            "this Perspective has no saved question to answer", Json::Null))?;
+        (question_event.get("snapshot").cloned().unwrap_or(Json::Null),
+            question_event.get("data").and_then(|data| data.get("text"))
+                .and_then(Json::as_str).unwrap_or("").to_owned())
+    };
     let mut activation = None;
     tx.query(LATEST_ACTIVATION, &[Param::Text(conversation), Param::Text(mid)], &mut |row| {
         activation = Some((row_number(row, 0), text(row, 1)
@@ -811,7 +820,7 @@ pub fn direct_answer(
     tx.query(STANDING, &[Param::Text(conversation), Param::Text(mid)], &mut |row| {
         standing = text(row, 0); Ok(Flow::Stop)
     })?;
-    let is_summary = standing.as_deref() == Some(topic);
+    let is_summary = standing.as_deref() == Some(topic) && fresh.is_none();
     let mut context = None;
     let mut context_desc = None;
     if is_summary {
@@ -828,7 +837,23 @@ pub fn direct_answer(
         closure.add(tx, held.get("ref").and_then(Json::as_str).unwrap_or(""), Some(&held), None)?;
         context = Some(value); context_desc = Some(held);
     }
-    let mut lines = direct_lines(question_text, &rows, context.as_ref());
+    if prior.is_some() && fresh.is_none() && !regenerate {
+        let before = prior.as_ref().and_then(|value| value.get("data")).and_then(|data| data.get("basis"));
+        if is_summary {
+            let old = before.and_then(|basis| basis.get("summary_context"));
+            let current = context.as_ref().and_then(|value| value.get("basis"));
+            if old == current {
+                return Err(refusal("nothing-new", "this collection holds no record the standing answer did not already read, so nothing was re-answered. The answer recorded against this question still stands.",
+                    serde_json::json!({"batch": batch_ref, "new_count": 0})));
+            }
+        } else if before.and_then(|basis| basis.get("batch")).and_then(Json::as_str) == Some(batch_ref) {
+            return Err(refusal("nothing-new", "this collection holds no record the standing answer did not already read, so nothing was re-answered. The answer recorded against this question still stands.",
+                serde_json::json!({"batch": batch_ref, "new_count": 0})));
+        } else {
+            return Err(WriteError::Unsure { detail: NOT_OWNED.into() });
+        }
+    }
+    let mut lines = direct_lines(&question_text, &rows, context.as_ref());
     let selections = direct_selections(batch_ref, &rows, &lines);
     let originals = perspective_evidence::originals(&[(batch_ref.into(), closure.object(batch_ref)
         .cloned().unwrap_or(Json::Null))], &Json::Array(selections))?;
@@ -903,10 +928,13 @@ pub fn direct_answer(
     let held_manifest = perspective::hold(tx, root, at, actor, mid, &manifest, "manifest")?;
     let provenance = serde_json::json!({"grounded_in": "collection", "outside_authorized": [],
         "outside_reads": [], "explored_outside": false});
+    let since = prior.as_ref().and_then(|value| value.get("data")).and_then(|data| data.get("basis"))
+        .and_then(|basis| basis.get("batch")).cloned().unwrap_or(Json::Null);
+    let new_count = if since.as_str() == Some(batch_ref) { Json::from(0) } else { Json::Null };
     let mut basis = serde_json::json!({"batch": batch_ref,
         "digest": activation.get("artifact").and_then(|value| value.get("digest")).cloned().unwrap_or(Json::Null),
         "collected_at": collected_at, "state": page.get("state").cloned().unwrap_or(Json::Null),
-        "rows": rows.len(), "new_count": null, "new": [], "since": null}).as_object().cloned().unwrap();
+        "rows": rows.len(), "new_count": new_count, "new": [], "since": since}).as_object().cloned().unwrap();
     if let Some(context) = &context {
         basis.insert("summary_context".into(), context.get("basis").cloned().unwrap_or(Json::Null));
     }

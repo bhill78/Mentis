@@ -80,9 +80,10 @@ P.event(state, mid, ordinary["perspective"], "bound",
 answer = P.hold(state, mid, {"format": P.FORMAT, "version": 1, "kind": "answer",
     "brain": brain, "magnet": mid, "perspective": ordinary["perspective"],
     "intent": intent, "text": "It changed."}, by, name="answer")
-P.event(state, mid, ordinary["perspective"], "answered",
-    {"intent": intent, "answer": answer, "text": "It changed."}, by,
-    written_by="unattributed-local-request")
+if mode != "direct":
+    P.event(state, mid, ordinary["perspective"], "answered",
+        {"intent": intent, "answer": answer, "text": "It changed."}, by,
+        written_by="unattributed-local-request")
 # A second immutable intent and the actual ordinary request that carries it are left unbound for
 # the Rust write-door acceptance.  The request itself is produced by the mature Composer writer,
 # so its operation-key, work reach, attachments and attribution are the real record shapes.

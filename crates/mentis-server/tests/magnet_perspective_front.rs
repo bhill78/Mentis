@@ -473,9 +473,36 @@ async fn first_extractively_written_standing_answer_stays_in_rust() {
     assert_eq!(status, 200, "{replayed}");
     assert_eq!(replayed["answer"], answer["answer"]);
     assert_eq!(replayed["replayed"], true);
+    let (status, regenerated) = post(address, &path, &serde_json::json!({
+        "brain": fixture["brain"], "op": "direct-answer-native-2", "regenerate": true})).await;
+    assert_eq!(status, 200, "{regenerated}");
+    assert_ne!(regenerated["answer"], answer["answer"]);
+    assert_eq!(regenerated["basis"]["new_count"], 0);
+    assert_eq!(regenerated["basis"]["since"], fixture["batch"]);
     let (status, detail) = get(address, &format!("/fluid/api/magnets/{mid}/perspectives/{topic}")).await;
     assert_eq!(status, 200, "{detail}");
     assert_eq!(detail["freshness"]["status"], "current", "{detail}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fresh_extractive_question_records_its_revision_and_answer_in_rust() {
+    let root = root().with_file_name(format!("perspective-direct-question-{}",
+        std::process::id()));
+    let fixture = seed_mode(&root, Some("direct"));
+    let address = front(&root).await;
+    let mid = fixture["magnet"].as_str().unwrap();
+    let topic = fixture["ordinary"].as_str().unwrap();
+    let base = format!("/fluid/api/magnets/{mid}/perspectives/{topic}");
+    let (status, answer) = post(address, &format!("{base}/answer"), &serde_json::json!({
+        "brain": fixture["brain"], "op": "direct-question-native-1",
+        "text": "What changed now?", "reason": "new evidence"})).await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["standing"], false);
+    assert_eq!(answer["question"]["ref"], answer["event"]["data"]["question"]["ref"]);
+    let (status, detail) = get(address, &base).await;
+    assert_eq!(status, 200, "{detail}");
+    assert_eq!(detail["current_question"]["text"], "What changed now?");
+    assert_eq!(detail["question"], answer["question"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
