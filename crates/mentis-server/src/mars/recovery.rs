@@ -5,6 +5,7 @@
 //! It starts nothing, schedules nothing and owns no timer or retry loop.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use mentis_record::pyjson::{self, Py};
 use mentis_record::write::{ActRecord, Appended, Txn, WriteError, Writer};
@@ -222,6 +223,35 @@ pub struct ClaimedRecovery {
     pub attempt: i64,
 }
 
+/// The exact ordinary-dispatch inputs recovered from the same record position as the claim.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecoveryStart {
+    pub conversation: String,
+    pub turn: String,
+    pub participant: String,
+    pub work: String,
+    pub persona: Option<String>,
+    pub runtime: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub requires: Vec<String>,
+    pub expectation: String,
+    pub because: String,
+}
+
+pub struct NativeRecoveryClaim {
+    pub writer: Writer,
+    pub root: PathBuf,
+    pub delegation: String,
+    pub record: ActRecord,
+}
+
+#[derive(Clone, Debug)]
+pub struct PreparedRecovery {
+    pub claim: ClaimedRecovery,
+    pub start: RecoveryStart,
+}
+
 #[derive(Clone, Debug)]
 struct StoredDelegation {
     seq: i64,
@@ -281,6 +311,47 @@ impl RecoveryClaim {
                 })
             })
             .map_err(|error| format!("delegation-recovered was not committed: {error}"))
+    }
+}
+
+impl NativeRecoveryClaim {
+    /// Claim and recover the dispatch inputs at one writer position. This still starts nothing;
+    /// the caller hands `start` through the ordinary native selection/start path after commit.
+    pub fn commit(self) -> Result<PreparedRecovery, String> {
+        let dispatch = pending_dispatch(&self.writer, &self.delegation)?;
+        let policy = NativeRecoveryPolicy::from_dispatch(&self.root, &dispatch)?;
+        let root = self.root;
+        let claim_id = self.record.id.clone();
+        let captured: Arc<Mutex<Option<RecoveryStart>>> = Arc::new(Mutex::new(None));
+        let write_captured = Arc::clone(&captured);
+        let compose_dispatch = dispatch.clone();
+        let claim = RecoveryClaim {
+            writer: self.writer,
+            delegation: self.delegation,
+            record: self.record,
+            check: Box::new(move |tx| {
+                match policy.status(tx)? {
+                    None => {}
+                    Some(reason) => {
+                        return Err(refused(format!(
+                            "the delegation is no longer recoverable: {reason}"
+                        )));
+                    }
+                }
+                let start = compose_start(tx, &root, &compose_dispatch, &claim_id)?;
+                *write_captured
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(start);
+                Ok(())
+            }),
+        }
+        .commit()?;
+        let start = captured
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .ok_or_else(|| "the recovery claim committed without its dispatch inputs".to_owned())?;
+        Ok(PreparedRecovery { claim, start })
     }
 }
 
@@ -344,6 +415,17 @@ pub fn pending(writer: &Writer, now: f64) -> Result<Vec<PendingDelegation>, Stri
             Ok(out)
         })
         .map_err(|error| format!("pending delegations could not be read: {error}"))
+}
+
+fn pending_dispatch(writer: &Writer, id: &str) -> Result<RecoveryDispatch, String> {
+    let id = id.to_owned();
+    writer
+        .run(move |tx| {
+            let delegation = stored(tx, &id)?
+                .ok_or_else(|| refused("the named work delegation does not exist"))?;
+            Ok(dispatch(id, delegation))
+        })
+        .map_err(|error| format!("the recovery dispatch could not be read: {error}"))
 }
 
 fn stored(tx: &mut Txn<'_>, id: &str) -> Result<Option<StoredDelegation>, WriteError> {
@@ -452,6 +534,97 @@ fn dispatch(id: String, delegation: StoredDelegation) -> RecoveryDispatch {
         delegating_execution: delegation.execution,
         parent: delegation.parent,
         detail: delegation.detail,
+    }
+}
+
+fn compose_start(
+    tx: &mut Txn<'_>,
+    root: &Path,
+    dispatch: &RecoveryDispatch,
+    claim: &str,
+) -> Result<RecoveryStart, WriteError> {
+    let detail = match &dispatch.detail {
+        Py::Dict(fields) => fields.as_slice(),
+        _ => return Err(refused("the work delegation detail is not an object")),
+    };
+    let participant = required_text(get_fields(detail, "participant"), "delegation participant")?;
+    let persona = optional_string(get_fields(detail, "persona"), "delegation persona")?;
+    let constraints = match get_fields(detail, "constraints") {
+        None | Some(Py::None) => &[][..],
+        Some(Py::Dict(fields)) => fields.as_slice(),
+        Some(_) => return Err(refused("delegation constraints are not an object")),
+    };
+    let runtime = optional_string(get_fields(constraints, "runtime"), "requested runtime")?;
+    let model = optional_string(get_fields(constraints, "model"), "requested model")?;
+    let effort = optional_string(get_fields(constraints, "effort"), "requested effort")?;
+    let requires = string_list(get_fields(detail, "requires"), "delegation requirements")?;
+    let conversation = dispatch
+        .conversation
+        .clone()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| refused("the work delegation has no Conversation"))?;
+    let source_turn = dispatch
+        .turn
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| refused("the work delegation has no asking Turn"))?;
+    let mut rec = Rec::new(tx, root);
+    let turn = if get_fields(detail, "picked_up").is_some_and(Py::truthy) {
+        rec.act(Some(&dispatch.child))
+            .map_err(policy_read)?
+            .and_then(|act| act.turn)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| refused("the picked-up child request has no Turn"))?
+    } else {
+        source_turn.to_owned()
+    };
+    let work = rec
+        .presented_flow_text(source_turn)
+        .map_err(policy_read)?
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| refused("the delegation's asking Turn is deleted or empty"))?;
+    Ok(RecoveryStart {
+        conversation,
+        turn,
+        participant,
+        work,
+        persona,
+        runtime,
+        model,
+        effort,
+        requires,
+        expectation: dispatch.child.clone(),
+        because: format!(
+            "recovered by {claim}: delegated in {}, recorded before the server stopped and never started",
+            dispatch.delegation
+        ),
+    })
+}
+
+fn required_text(value: Option<&Py>, name: &str) -> Result<String, WriteError> {
+    optional_string(value, name)?.ok_or_else(|| refused(format!("{name} is required")))
+}
+
+fn optional_string(value: Option<&Py>, name: &str) -> Result<Option<String>, WriteError> {
+    match value {
+        None | Some(Py::None) => Ok(None),
+        Some(Py::Str(value)) if !value.is_empty() => Ok(Some(value.clone())),
+        Some(Py::Str(_)) => Ok(None),
+        Some(_) => Err(refused(format!("{name} is not text"))),
+    }
+}
+
+fn string_list(value: Option<&Py>, name: &str) -> Result<Vec<String>, WriteError> {
+    match value {
+        None | Some(Py::None) => Ok(Vec::new()),
+        Some(Py::List(items)) => items
+            .iter()
+            .map(|item| match item {
+                Py::Str(value) if !value.is_empty() => Ok(value.clone()),
+                _ => Err(refused(format!("{name} contain a non-text value"))),
+            })
+            .collect(),
+        Some(_) => Err(refused(format!("{name} are not a list"))),
     }
 }
 

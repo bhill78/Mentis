@@ -8,8 +8,8 @@ use mentis_record::pyjson::{Py, dict};
 use mentis_record::write::{ActRecord, EntryRecord, WriteError, Writer, WriterConfig};
 use mentis_record::{Flow, Param};
 use mentis_server::mars::recovery::{
-    ATTEMPTS, EndRecovery, NOT_RECOVERED, NativeRecoveryPolicy, RECOVERED, RecoveryClaim,
-    START_LIMIT, WINDOW_SECONDS, pending,
+    ATTEMPTS, EndRecovery, NOT_RECOVERED, NativeRecoveryClaim, NativeRecoveryPolicy, RECOVERED,
+    RecoveryClaim, START_LIMIT, WINDOW_SECONDS, pending,
 };
 
 const NOW: f64 = 1_796_002_000.0;
@@ -59,6 +59,19 @@ fn delegation(id: &str, child: &str, at: f64) -> ActRecord {
         detail: Some(dict([
             ("participant", Py::str("ent-helper")),
             ("work", Py::str("draw the chart")),
+            ("persona", Py::str("chart specialist")),
+            (
+                "constraints",
+                dict([
+                    ("runtime", Py::str("codex")),
+                    ("model", Py::str("gpt-5")),
+                    ("effort", Py::str("high")),
+                ]),
+            ),
+            (
+                "requires",
+                Py::List(vec![Py::str("read_artifact"), Py::str("respond")]),
+            ),
         ])),
         ..ActRecord::default()
     }
@@ -371,19 +384,40 @@ fn recovery_policy_rechecks_owner_words_and_assignment_in_the_write() {
     );
 
     for attempt in 1..=ATTEMPTS {
-        RecoveryClaim {
-            writer: writer.clone(),
-            delegation: dispatch.delegation.clone(),
-            record: claim(
-                &format!("opr-policy-attempt-{attempt}"),
-                &dispatch.delegation,
-                &dispatch.child,
-                attempt,
-            ),
-            check: Box::new(|_| Ok(())),
+        let record = claim(
+            &format!("opr-policy-attempt-{attempt}"),
+            &dispatch.delegation,
+            &dispatch.child,
+            attempt,
+        );
+        if attempt == 1 {
+            let prepared = NativeRecoveryClaim {
+                writer: writer.clone(),
+                root: root.clone(),
+                delegation: dispatch.delegation.clone(),
+                record,
+            }
+            .commit()
+            .unwrap();
+            assert_eq!(prepared.start.work, "draw the chart");
+            assert_eq!(prepared.start.participant, "ent-helper");
+            assert_eq!(prepared.start.expectation, "opr-child");
+            assert_eq!(prepared.start.persona.as_deref(), Some("chart specialist"));
+            assert_eq!(prepared.start.runtime.as_deref(), Some("codex"));
+            assert_eq!(prepared.start.model.as_deref(), Some("gpt-5"));
+            assert_eq!(prepared.start.effort.as_deref(), Some("high"));
+            assert_eq!(prepared.start.requires, ["read_artifact", "respond"]);
+            assert!(prepared.start.because.contains("opr-policy-attempt-1"));
+        } else {
+            RecoveryClaim {
+                writer: writer.clone(),
+                delegation: dispatch.delegation.clone(),
+                record,
+                check: Box::new(|_| Ok(())),
+            }
+            .commit()
+            .unwrap();
         }
-        .commit()
-        .unwrap();
     }
     assert_eq!(status(&writer).as_deref(), Some("attempts"));
     EndRecovery {
