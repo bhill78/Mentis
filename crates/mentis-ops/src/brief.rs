@@ -192,10 +192,10 @@ fn owner_replied_later(
 /// The ordinary, record-complete subset of CurrentWork used by a compact brief.
 ///
 /// Rich work remains one whole-answer forward. This owns only root result expectations with a
-/// plain, unedited text Turn and no reply, run, delegation, assignment history, form, withdrawal or
-/// failure. Such a row is either still pending or explicitly met; Python's projection has no live
-/// input for that distinction. Reads are batched over at most 64 candidates already selected by the
-/// kept Conversation view, so unrelated history cannot affect their cost.
+/// plain, unedited text Turn and no open run, delegation, form, withdrawal or other live-only
+/// shape. Pending, replied, failed and explicitly met rows are record-complete; replied work also
+/// follows ordinary owner continuations. Reads are batched over at most 64 candidates already
+/// selected by the kept Conversation view, so unrelated history cannot affect their cost.
 pub fn ordinary_outstanding(
     scope: &mut dyn ReadScope,
     recorded: &[RecordedWork],
