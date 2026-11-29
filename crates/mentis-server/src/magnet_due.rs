@@ -223,6 +223,139 @@ pub fn due(
     Ok(out)
 }
 
+fn bound_collections(config: &Json) -> Vec<String> {
+    let mut out = Vec::new();
+    for collection in config
+        .get("sources")
+        .and_then(Json::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|source| source.get("collection"))
+        .filter_map(Json::as_str)
+        .map(str::trim)
+        .filter(|collection| !collection.is_empty())
+    {
+        if !out.iter().any(|held| held == collection) {
+            out.push(collection.to_owned());
+        }
+    }
+    out
+}
+
+fn truthy(value: Option<&Json>) -> bool {
+    match value {
+        None | Some(Json::Null) => false,
+        Some(Json::Bool(value)) => *value,
+        Some(Json::Number(value)) => value.as_f64() != Some(0.0),
+        Some(Json::String(value)) => !value.is_empty(),
+        Some(Json::Array(value)) => !value.is_empty(),
+        Some(Json::Object(value)) => !value.is_empty(),
+    }
+}
+
+/// One bounded synchronous pass. Hooks are the one Source refresh path and the one activation path;
+/// this function adds neither transport nor retry and counts an attempt before invoking either.
+#[allow(clippy::too_many_arguments)]
+pub fn one_pass(
+    record: &dyn RecordReader,
+    root: &Path,
+    now: f64,
+    attempts: &Attempts,
+    scheduled_allowed: bool,
+    acquire: bool,
+    mut refresh: impl FnMut(&str, &str) -> Json,
+    mut activate: impl FnMut(&Due) -> Result<(u16, Json), String>,
+) -> Result<Json, String> {
+    let found = due(record, root, now, |magnet, slot| attempts.of(magnet, slot))?;
+    let mut collected = Vec::new();
+    let mut refreshed = Vec::new();
+    let mut not_collected = Vec::new();
+    let mut answer = serde_json::json!({
+        "at": now,
+        "due": found.iter().map(|due| due.magnet.clone()).collect::<Vec<_>>(),
+        "collected": collected,
+        "refreshed": refreshed,
+        "not_collected": not_collected,
+        "magnets_most": MAGNETS_MOST,
+        "attempts_most": ATTEMPTS_PER_SLOT_MOST
+    });
+    if found.is_empty() {
+        return Ok(answer);
+    }
+    if !scheduled_allowed {
+        answer["not_collected"] = Json::Array(
+            found
+                .iter()
+                .map(|due| serde_json::json!({
+                    "magnet": due.magnet,
+                    "why": "the owner has revoked scheduled activity on this installation (`python -m mentis.owner_auth scheduled allow` restores it)"
+                }))
+                .collect(),
+        );
+        answer["revoked"] = Json::Bool(true);
+        return Ok(answer);
+    }
+
+    let mut already = BTreeSet::new();
+    let mut fetched = 0usize;
+    for due in found {
+        let attempt = attempts.attempted(&due.magnet, &due.slot);
+        if acquire {
+            for collection in bound_collections(&due.config) {
+                if already.contains(&collection) {
+                    refreshed.push(serde_json::json!({
+                        "collection": collection, "refreshed": false,
+                        "why": "this pass has already refreshed it for another Magnet"
+                    }));
+                    continue;
+                }
+                if fetched >= COLLECTIONS_MOST {
+                    refreshed.push(serde_json::json!({
+                        "collection": collection, "refreshed": false,
+                        "why": format!("this pass has refreshed {COLLECTIONS_MOST}")
+                    }));
+                    continue;
+                }
+                already.insert(collection.clone());
+                fetched += REFRESH_PER_COLLECTION_MOST;
+                refreshed.push(refresh(&collection, &due.author));
+            }
+        }
+        match activate(&due) {
+            Err(why) => not_collected.push(serde_json::json!({
+                "magnet": due.magnet, "why": why, "attempt": attempt,
+                "attempts_most": ATTEMPTS_PER_SLOT_MOST
+            })),
+            Ok((status, said))
+                if matches!(status, 200 | 201)
+                    && !truthy(said.get("refused"))
+                    && !truthy(said.get("error")) =>
+            {
+                collected.push(serde_json::json!({
+                    "magnet": due.magnet, "slot": due.slot, "status": status,
+                    "post": said.get("post").cloned().unwrap_or(Json::Null),
+                    "batch": said.pointer("/artifact/ref").cloned().unwrap_or(Json::Null)
+                }));
+            }
+            Ok((status, said)) => {
+                let why = said
+                    .get("error")
+                    .filter(|error| truthy(Some(error)))
+                    .cloned()
+                    .unwrap_or_else(|| Json::String(format!("answered {status}")));
+                not_collected.push(serde_json::json!({
+                    "magnet": due.magnet, "status": status, "why": why,
+                    "attempt": attempt, "attempts_most": ATTEMPTS_PER_SLOT_MOST
+                }));
+            }
+        }
+    }
+    answer["collected"] = Json::Array(collected);
+    answer["refreshed"] = Json::Array(refreshed);
+    answer["not_collected"] = Json::Array(not_collected);
+    Ok(answer)
+}
+
 fn iso_seconds(value: &str) -> Option<u64> {
     let value = value.strip_prefix('P')?;
     if value.is_empty() {
@@ -614,5 +747,94 @@ mod tests {
         assert_eq!(found.len(), MAGNETS_MOST);
         assert_eq!(statements.load(Ordering::SeqCst), MAGNETS_MOST * 2);
         assert!(found.iter().all(|due| due.author == "ent-author"));
+    }
+
+    #[test]
+    fn one_pass_bounds_refreshes_attempts_and_revocation() {
+        let root = root("pass-bound");
+        let folder = root.join("presentation/magnets");
+        for at in 0..5 {
+            let id = format!("mag-{at:016x}");
+            let mut config = definition(&id, "scheduled");
+            config["sources"] = serde_json::json!([
+                {"kind": "conversation", "conversation": "ent-2865e11386f6"},
+                {"kind": "file", "collection": "col-shared"},
+                {"kind": "file", "collection": format!("col-{at}")}
+            ]);
+            std::fs::write(
+                folder.join(format!("{id}.json")),
+                serde_json::to_vec(&config).unwrap(),
+            )
+            .unwrap();
+        }
+        let record = DueRecord(Arc::new(AtomicUsize::new(0)));
+        let attempts = Attempts::default();
+        let mut refreshes = Vec::new();
+        let mut activations = 0usize;
+        let pass = one_pass(
+            &record,
+            &root,
+            1_000_000_800.0,
+            &attempts,
+            true,
+            true,
+            |collection, _| {
+                refreshes.push(collection.to_owned());
+                serde_json::json!({"collection": collection, "refreshed": true})
+            },
+            |_| {
+                activations += 1;
+                Ok((
+                    201,
+                    serde_json::json!({"post": "ent-post", "artifact": {"ref": "adm-batch"}}),
+                ))
+            },
+        )
+        .unwrap();
+        assert_eq!(activations, MAGNETS_MOST);
+        assert_eq!(refreshes.len(), COLLECTIONS_MOST);
+        assert_eq!(pass["collected"].as_array().unwrap().len(), MAGNETS_MOST);
+        assert!(attempts.len() <= MAGNETS_MOST);
+
+        let before = attempts.len();
+        let revoked = one_pass(
+            &record,
+            &root,
+            1_000_004_400.0,
+            &attempts,
+            false,
+            true,
+            |_, _| panic!("revocation fetched a Source"),
+            |_| panic!("revocation activated a Magnet"),
+        )
+        .unwrap();
+        assert_eq!(revoked["revoked"], true);
+        assert_eq!(attempts.len(), before, "revocation spends no attempt");
+
+        for _ in 0..2 {
+            let _ = one_pass(
+                &record,
+                &root,
+                1_000_008_000.0,
+                &attempts,
+                true,
+                false,
+                |_, _| unreachable!(),
+                |_| Err("activation failed".into()),
+            )
+            .unwrap();
+        }
+        let spent = one_pass(
+            &record,
+            &root,
+            1_000_008_000.0,
+            &attempts,
+            true,
+            false,
+            |_, _| unreachable!(),
+            |_| panic!("a third slot attempt ran"),
+        )
+        .unwrap();
+        assert!(spent["due"].as_array().unwrap().is_empty());
     }
 }
