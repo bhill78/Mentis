@@ -475,6 +475,31 @@ impl<W: Ended, O> State<W, O> {
         Serve::Grant(granted)
     }
 
+    /// The one current mirrored grant whose immutable run identity is `run`.
+    ///
+    /// This is a product reconciliation read, not admission: it never returns a token and grants
+    /// no operation.  It observes the same process, generation and lease fences as [`serve`], and
+    /// ambiguity is no fact at all.  Perspective reconciliation uses it only to report what the
+    /// actual run was delivered; the artifact door still recomputes reach from the record.
+    pub fn grant_for_run(&mut self, run: &str, now: Instant) -> Option<Grant> {
+        let held = match &self.phase {
+            Phase::Held(held) => held,
+            Phase::Empty | Phase::Locating { .. } | Phase::Pulling { .. } => return None,
+        };
+        if held.behind || now.saturating_duration_since(held.confirmed_sent) > LEASE {
+            return None;
+        }
+        if held.watch.ended() {
+            self.discard();
+            return None;
+        }
+        let mut found = held.table.values().filter(|grant| {
+            grant.identity.as_ref().and_then(|identity| identity.run.as_deref()) == Some(run)
+        });
+        let grant = found.next()?.clone();
+        found.next().is_none().then_some(grant)
+    }
+
     #[cfg(test)]
     fn generation(&self) -> Option<u64> {
         match &self.phase {
@@ -541,6 +566,11 @@ impl Mirror {
             self.wake.notify_one();
         }
         served
+    }
+
+    /// A current live grant by its recorded `execution-started` id, without exposing its token.
+    pub fn grant_for_run(&self, run: &str) -> Option<Grant> {
+        self.locked().grant_for_run(run, Instant::now())
     }
 
     pub fn discard_boot(&self, boot: &str) {

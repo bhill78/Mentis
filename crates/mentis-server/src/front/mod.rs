@@ -24,6 +24,8 @@ mod oidc;
 pub mod owner;
 mod owner_http;
 pub mod perspective;
+mod perspective_grounded;
+mod perspective_evidence;
 pub mod post;
 mod probe;
 mod session_door;

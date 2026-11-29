@@ -421,6 +421,35 @@ fn verified(
     Some((activation, page))
 }
 
+/// Verify one retained batch with the same parser and identity checks as the collection surface.
+/// Perspective input closure supplies the already-scoped record row and Admission body so it does
+/// not need a second implementation of the Magnet artifact format.
+pub(crate) fn verify_batch(
+    root: &std::path::Path,
+    magnet: &str,
+    actor: String,
+    turn: String,
+    at: Json,
+    about: Json,
+    detail: Json,
+    admission: &Json,
+) -> bool {
+    verified(
+        root,
+        magnet,
+        &Act {
+            actor,
+            turn,
+            at,
+            about,
+            detail,
+            seq: 0,
+        },
+        admission,
+    )
+    .is_some()
+}
+
 fn canonical(value: &Json) -> Option<Vec<u8>> {
     // `serde_json::Map` is key-sorted without `preserve_order`, matching Python's `sort_keys=True`.
     serde_json::to_vec(value).ok()

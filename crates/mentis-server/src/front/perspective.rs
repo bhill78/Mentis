@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use mentis_record::pyjson::{self, Py};
 use mentis_record::write::{ActRecord, EntryRecord, Txn, WriteError};
-use mentis_record::{Flow, Param};
+use mentis_record::{Flow, Param, ReadClass};
 use serde_json::{Map, Value as Json};
 use sha2::{Digest, Sha256};
 use tokio::net::TcpStream;
@@ -44,12 +44,33 @@ const STANDING: &str = "SELECT json_extract(detail,'$.perspective') FROM operati
     INDEXED BY idx_operational_conversation WHERE conversation=?1 AND act='magnet-perspective-event' \
     AND json_extract(detail,'$.magnet')=?2 AND json_extract(detail,'$.event')='created' \
     AND json_extract(detail,'$.data.standing') IS 1 ORDER BY seq LIMIT 1";
-const PRIOR_KEY: &str = "SELECT id,detail FROM operational INDEXED BY idx_operational_actor \
+pub(super) const PRIOR_KEY: &str = "SELECT id,detail FROM operational INDEXED BY idx_operational_actor \
     WHERE actor=?1 AND act='operation-keyed' AND json_extract(detail,'$.op')=?2 ORDER BY seq";
 
-pub const STATEMENTS: [&str; 9] = [
+pub const STATEMENTS: [&str; 36] = [
     OWNER, DEFINITION, NODE_KIND, TOPIC_HOME, LAST_EVENT, LAST_TOPIC_EVENT, LAST_MAGNET_EVENT,
-    STANDING, PRIOR_KEY,
+    STANDING, PRIOR_KEY, super::perspective_grounded::INTENT_EVENT,
+    super::perspective_grounded::INTENT_BINDING,
+    super::perspective_grounded::REQUEST_ACT, super::perspective_grounded::REQUEST_TURN,
+    super::perspective_evidence::ADMISSION, super::perspective_evidence::PURGED,
+    super::perspective_evidence::BATCH_EVENT,
+    super::perspective_grounded::QUESTION_EVENT, super::perspective_grounded::TOPIC_THROUGH,
+    super::perspective_grounded::TOPIC_EVENTS, super::perspective_grounded::STANDING,
+    super::perspective_grounded::START_FOR_REQUEST, super::perspective_grounded::RECEIPT_EVENT,
+    super::perspective_grounded::START_FOR_EXECUTION,
+    super::perspective_grounded::STARTS_FOR_ACTOR,
+    super::perspective_grounded::OFFERED_FOR_RUN,
+    super::perspective_grounded::DELIVERIES_FOR_ACTOR,
+    super::perspective_grounded::RETURNED_FOR_REQUEST,
+    super::perspective_grounded::ANSWER_ENTRY,
+    super::perspective_grounded::ANSWER_HOME,
+    super::perspective_grounded::ANSWER_ACTS,
+    super::perspective_grounded::RUN_ENDS,
+    super::perspective_grounded::SUMMARY_CURRENT_POST,
+    super::perspective_grounded::SUMMARY_CUTOFF,
+    super::perspective_grounded::SUMMARY_QUESTION,
+    super::perspective_grounded::LATEST_ACTIVATION,
+    super::perspective_grounded::LAST_ANSWER,
 ];
 
 pub enum Ended {
@@ -67,6 +88,11 @@ enum Asked {
     Challenge,
     Retire,
     Resume,
+    Prepare,
+    Bind,
+    Reconcile,
+    Finalize,
+    Answer,
 }
 
 fn now() -> f64 {
@@ -100,7 +126,7 @@ fn definition(tx: &mut Txn<'_>, name: &str) -> Result<i64, WriteError> {
     found.ok_or_else(|| WriteError::Unsure { detail: format!("the record defines no {name}") })
 }
 
-fn append_link(
+pub(super) fn append_link(
     tx: &mut Txn<'_>, at: f64, from: &str, to: &str, relation: &str,
     reason: &str, actor: &str,
 ) -> Result<String, WriteError> {
@@ -117,11 +143,27 @@ fn append_link(
     Ok(id)
 }
 
-fn artifact_path(root: &Path, digest: &str) -> std::path::PathBuf {
+pub(super) fn artifact_path(root: &Path, digest: &str) -> std::path::PathBuf {
     root.join("artifacts").join("sha256").join(&digest[..2]).join(digest)
 }
 
-fn hold(
+pub(super) fn held_bytes(root: &Path, digest: &str) -> Option<Vec<u8>> {
+    if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()) {
+        return None;
+    }
+    std::fs::read(artifact_path(root, digest)).ok()
+}
+
+pub(super) fn definition_bytes(root: &Path, mid: &str) -> Option<Vec<u8>> {
+    if !mid.starts_with("mag-") || mid.len() > 64
+        || !mid[4..].bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+    {
+        return None;
+    }
+    std::fs::read(root.join("presentation").join("magnets").join(format!("{mid}.json"))).ok()
+}
+
+pub(super) fn hold(
     tx: &mut Txn<'_>, root: &Path, at: f64, actor: &str, mid: &str,
     value: &Json, name: &str,
 ) -> Result<Json, WriteError> {
@@ -165,7 +207,48 @@ fn hold(
         "media_type": "application/json"}))
 }
 
-fn event(
+pub(super) fn hold_bytes(
+    tx: &mut Txn<'_>, root: &Path, at: f64, actor: &str, bytes: &[u8], source: &str,
+    door: &str, claimed_name: &str, media_type: &str,
+) -> Result<Json, WriteError> {
+    let digest: String = Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect();
+    let fresh = crate::artifacts::put(&artifact_path(root, &digest), bytes, &digest).map_err(|stop| match stop {
+        crate::artifacts::Stop::Write(error) => error,
+        crate::artifacts::Stop::Forward(why) => WriteError::Unsure { detail: why.into() },
+    })?;
+    let admission = super::door::new_id("adm");
+    tx.append_entry(&EntryRecord {
+        id: admission.clone(), family: "admission".into(), def_name: Some("admission".into()),
+        def_version: Some(1),
+        body: pyjson::dict([
+            ("source", Py::str(source)), ("locator", Py::str(format!("sha256:{digest}"))),
+            ("observed_at", Py::None), ("admitted_at", Py::Float(at)), ("payload", Py::None),
+            ("payload_type", Py::str(media_type)),
+            ("envelope", pyjson::dict([
+                ("size", Py::int(bytes.len())), ("door", Py::str(door)),
+                ("claimed_name", Py::str(claimed_name)), ("claimed_media_type", Py::str(media_type)),
+            ])),
+            ("content", Py::str("held")), ("batch", Py::None),
+        ]),
+        attributed_to: actor.into(), written_by: Some("unattributed-local-request".into()),
+        recorded_at: at, origin: None, link_from: None, link_to: None,
+        link_relation: None, link_relation_version: None,
+    })?;
+    let act = super::door::new_id("opr");
+    tx.append_act(&ActRecord {
+        id: act.clone(), at, actor: actor.into(), act: "artifact-submitted".into(),
+        about: Some(Py::List(vec![Py::str(&admission)])),
+        detail: Some(pyjson::dict([
+            ("digest", Py::str(&digest)), ("size", Py::int(bytes.len())),
+            ("claimed_name", Py::str(claimed_name)), ("new_blob", Py::Bool(fresh)),
+        ])), ..ActRecord::default()
+    })?;
+    append_link(tx, at, &act, &admission, "produced", "bytes crossed into Mentis", actor)?;
+    Ok(serde_json::json!({"ref": admission, "digest": digest, "size": bytes.len(),
+        "media_type": media_type}))
+}
+
+pub(super) fn event(
     tx: &mut Txn<'_>, root: &Path, at: f64, actor: &str, conversation: &str,
     mid: &str, brain: &str, topic: Option<&str>, verb: &str, data: Json, snapshot: Option<Json>,
 ) -> Result<Json, WriteError> {
@@ -276,7 +359,7 @@ fn selected(tx: &mut Txn<'_>, conversation: &str, mid: &str) -> Result<Option<Js
     Ok(found)
 }
 
-fn topic(tx: &mut Txn<'_>, conversation: &str, mid: &str, topic: &str) -> Result<(), WriteError> {
+pub(super) fn topic(tx: &mut Txn<'_>, conversation: &str, mid: &str, topic: &str) -> Result<(), WriteError> {
     if one_text(tx, TOPIC_HOME, &[Param::Text(topic)])?.as_deref() != Some(conversation)
         || last_event(tx, conversation, mid, Some(topic), "created")?.is_none()
     {
@@ -288,6 +371,7 @@ fn topic(tx: &mut Txn<'_>, conversation: &str, mid: &str, topic: &str) -> Result
 fn operation(
     tx: &mut Txn<'_>, root: &Path, at: f64, actor: &str, conversation: &str,
     mid: &str, topic_id: Option<&str>, asked: &Asked, body: &Json,
+    live_grant: Option<&crate::artifacts::Grant>,
 ) -> Result<Json, WriteError> {
     let reason = body.get("reason").cloned().unwrap_or(Json::Null);
     let brain = body.get("brain").and_then(Json::as_str).unwrap_or("");
@@ -352,6 +436,16 @@ fn operation(
             let topic_id = topic_id.ok_or_else(|| WriteError::Refused { detail: "a Perspective is required".into() })?;
             topic(tx, conversation, mid, topic_id)?;
             match other {
+                Asked::Prepare => super::perspective_grounded::prepare(
+                    tx, root, at, actor, conversation, mid, topic_id, body),
+                Asked::Bind => super::perspective_grounded::bind(
+                    tx, root, at, actor, conversation, mid, topic_id, body),
+                Asked::Reconcile => super::perspective_grounded::reconcile(
+                    tx, root, at, actor, conversation, mid, topic_id, body, live_grant),
+                Asked::Finalize => super::perspective_grounded::finalize(
+                    tx, root, at, actor, conversation, mid, topic_id, body, live_grant),
+                Asked::Answer => super::perspective_grounded::direct_answer(
+                    tx, root, at, actor, conversation, mid, topic_id, body),
                 Asked::Question => {
                     let words = body.get("text").and_then(Json::as_str).unwrap();
                     let value = serde_json::json!({"format": "mentis.magnet-perspective", "version": 1,
@@ -398,6 +492,11 @@ fn parse_path(path: &str) -> Option<(String, Option<String>, Asked)> {
         [mid, "perspectives", topic, "challenge"] => Some(((*mid).into(), Some((*topic).into()), Asked::Challenge)),
         [mid, "perspectives", topic, "retire"] => Some(((*mid).into(), Some((*topic).into()), Asked::Retire)),
         [mid, "perspectives", topic, "resume"] => Some(((*mid).into(), Some((*topic).into()), Asked::Resume)),
+        [mid, "perspectives", topic, "prepare"] => Some(((*mid).into(), Some((*topic).into()), Asked::Prepare)),
+        [mid, "perspectives", topic, "bind"] => Some(((*mid).into(), Some((*topic).into()), Asked::Bind)),
+        [mid, "perspectives", topic, "reconcile"] => Some(((*mid).into(), Some((*topic).into()), Asked::Reconcile)),
+        [mid, "perspectives", topic, "finalize"] => Some(((*mid).into(), Some((*topic).into()), Asked::Finalize)),
+        [mid, "perspectives", topic, "answer"] => Some(((*mid).into(), Some((*topic).into()), Asked::Answer)),
         [mid, "perspectives", topic, "branch"] => Some(((*mid).into(), None, Asked::Create { parent: Some((*topic).into()) })),
         _ => None,
     }
@@ -422,6 +521,11 @@ fn validate(asked: &Asked, body: &Json) -> Result<(), Invalid> {
         Asked::Rename => &["brain", "op", "name"],
         Asked::Challenge => &["brain", "op", "text", "reason"],
         Asked::Retire | Asked::Resume => &["brain", "op", "reason"],
+        Asked::Prepare => &["brain", "op", "question", "batches", "selections", "priors", "declared_context", "continuation"],
+        Asked::Bind => &["brain", "op", "intent", "request"],
+        Asked::Reconcile => &["brain", "op", "intent", "execution", "declared_context", "purpose"],
+        Asked::Finalize => &["brain", "op", "intent", "execution", "answer"],
+        Asked::Answer => &["brain", "op", "text", "reason", "regenerate"],
     };
     if object.keys().any(|key| !allowed.contains(&key.as_str())) {
         return Err(invalid("invalid-fields", "this Perspective operation carries unsupported fields"));
@@ -440,6 +544,47 @@ fn validate(asked: &Asked, body: &Json) -> Result<(), Invalid> {
         Asked::Create { .. } => { checked("name", false)?; checked("question", false)?; }
         Asked::Question | Asked::Challenge => checked("text", false)?,
         Asked::Rename => checked("name", false)?,
+        Asked::Prepare => {
+            checked("question", false)?;
+            for field in ["batches", "selections"] {
+                if !object.get(field).is_some_and(Json::is_array) {
+                    return Err(invalid("invalid-fields", format!("{field} is a list")));
+                }
+            }
+            for field in ["priors", "declared_context"] {
+                if object.contains_key(field) && !object.get(field).is_some_and(Json::is_array) {
+                    return Err(invalid("invalid-fields", format!("{field} is a list")));
+                }
+            }
+            if object.contains_key("continuation") && !object.get("continuation").is_some_and(Json::is_boolean) {
+                return Err(invalid("invalid-continuation", "continuation is true or false"));
+            }
+        }
+        Asked::Reconcile => {
+            checked("intent", false)?;
+            if !matches!(object.get("purpose").and_then(Json::as_str),
+                Some("resume" | "attach" | "display" | "reuse"))
+            {
+                return Err(invalid("purpose-required", "reconcile for resume, attach, display or reuse"));
+            }
+            if object.contains_key("declared_context") && !object.get("declared_context").is_some_and(Json::is_array) {
+                return Err(invalid("invalid-fields", "declared_context is a list"));
+            }
+            if object.contains_key("execution")
+                && !object.get("execution").is_some_and(|value| value.is_null() || value.is_string())
+            {
+                return Err(invalid("invalid-fields", "execution is text or null"));
+            }
+        }
+        Asked::Finalize => {
+            for field in ["intent", "execution", "answer"] { checked(field, false)?; }
+        }
+        Asked::Answer => {
+            if object.contains_key("text") { checked("text", false)?; }
+            if object.contains_key("regenerate") && !object.get("regenerate").is_some_and(Json::is_boolean) {
+                return Err(invalid("invalid-regenerate", "regenerate is true or false"));
+            }
+        }
         _ => {}
     }
     if object.contains_key("reason") && !object.get("reason").is_some_and(|value| value.is_null() || value.as_str().is_some_and(|value| value.len() <= TEXT_MAX)) {
@@ -478,27 +623,73 @@ pub async fn post(
         buffer.drain(..length); *still_unread = false;
         return response(422, serde_json::json!({"refused": true, "code": "wrong-brain", "error": "this intent belongs to another Brain instance"}), client_closes);
     }
-    let definition_path = shared.mirror.brain().join("presentation").join("magnets").join(format!("{mid}.json"));
-    let definition: Json = match std::fs::read(&definition_path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()) {
+    let definition: Json = match definition_bytes(shared.mirror.brain(), &mid)
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok()) {
         Some(value) => value, None => { buffer.drain(..length); *still_unread = false; return response(422, serde_json::json!({"refused": true, "code": "missing-magnet", "error": "this Magnet has no definition"}), client_closes); }
     };
     let Some(conversation) = definition.get("conversation").and_then(Json::as_str).map(str::to_owned) else {
         buffer.drain(..length); *still_unread = false;
         return response(422, serde_json::json!({"refused": true, "code": "conversation-required", "error": "Open the Magnet's own Conversation before creating a Perspective"}), client_closes);
     };
+    let live_grant = if matches!(asked, Asked::Reconcile | Asked::Finalize) {
+        let mut run = None;
+        if let Ok(mut scope) = shared.context.record.read_scope(ReadClass::Foreground) {
+            if let Some(execution) = body.get("execution").and_then(Json::as_str) {
+                let _ = scope.query(super::perspective_grounded::START_FOR_EXECUTION,
+                    &[Param::Text(execution)], &mut |row| {
+                        run = text_col(row, 0); Ok(Flow::Stop)
+                    });
+            } else {
+                let identity = body.get("intent").and_then(Json::as_str).unwrap_or("");
+                let mut request = None;
+                let binding = scope.query(super::perspective_grounded::INTENT_BINDING, &[
+                    Param::Text(&conversation), Param::Text(&mid),
+                    Param::Text(topic_id.as_deref().unwrap_or("")), Param::Text(identity),
+                ], &mut |row| {
+                    request = text_col(row, 0).and_then(|raw| serde_json::from_str::<Json>(&raw).ok())
+                        .and_then(|detail| detail.get("data")?.get("request")?.as_str().map(str::to_owned));
+                    Ok(Flow::Stop)
+                });
+                if binding.is_ok() {
+                    if let Some(request) = request {
+                        let _ = scope.query(super::perspective_grounded::START_FOR_REQUEST,
+                            &[Param::Text(&request)], &mut |row| {
+                                run = text_col(row, 0); Ok(Flow::Stop)
+                            });
+                    }
+                }
+            }
+        }
+        run.as_deref().and_then(|run| shared.mirror.grant_for_run(run)).and_then(|grant| {
+            let identity = grant.identity?;
+            Some(crate::artifacts::Grant {
+                scope: grant.scope, participant: identity.participant,
+                execution: identity.instance, runtime: identity.runtime,
+                expectation: identity.expectation, conversation: identity.conversation,
+                delivered: grant.delivered, operations: grant.operations, run: identity.run,
+                persona: identity.persona, host: identity.host,
+            })
+        })
+    } else { None };
     let Some(writer) = shared.writer() else { return Ended::NotOwned; };
     let request = serde_json::json!({"route": "magnet-perspective", "magnet": mid,
         "perspective": topic_id, "verb": match &asked {
             Asked::Create { parent: None } => "create", Asked::Create { parent: Some(_) } => "branch",
             Asked::Selected => "selected", Asked::Question => "question", Asked::Rename => "rename",
             Asked::Challenge => "challenge", Asked::Retire => "retire", Asked::Resume => "resume",
+            Asked::Prepare => "prepare",
+            Asked::Bind => "bind",
+            Asked::Reconcile => "reconcile",
+            Asked::Finalize => "finalize",
+            Asked::Answer => "answer",
         }, "body": body});
     let request_py = match json_py(&request) { Ok(value) => value, Err(error) => return response(422, serde_json::json!({"refused": true, "error": error}), client_closes) };
     let wanted = mentis_record::write::opkeys::digest(&request_py);
     let op = format!("perspective:{}", body.get("op").and_then(Json::as_str).unwrap());
     let root = shared.mirror.brain().to_path_buf();
     let at = now();
-    buffer.drain(..length); *still_unread = false;
+    let defer_drain = matches!(asked, Asked::Reconcile | Asked::Finalize | Asked::Answer);
+    if !defer_drain { buffer.drain(..length); *still_unread = false; }
     let result = writer.run(move |tx| {
         let actor = one_text(tx, OWNER, &[])?.ok_or_else(|| WriteError::Refused { detail: "this record names no owner".into() })?;
         if one_text(tx, NODE_KIND, &[Param::Text(&conversation)])?.as_deref() != Some("conversation") {
@@ -519,7 +710,8 @@ pub async fn post(
             return Ok(Json::Object(replay));
         }
         if let Asked::Create { parent: Some(parent) } = &asked { topic(tx, &conversation, &mid, parent)?; }
-        let mut out = operation(tx, &root, at, &actor, &conversation, &mid, topic_id.as_deref(), &asked, &body)?;
+        let mut out = operation(tx, &root, at, &actor, &conversation, &mid,
+            topic_id.as_deref(), &asked, &body, live_grant.as_ref())?;
         out.as_object_mut().unwrap().insert("brain".into(), body.get("brain").cloned().unwrap());
         let about = out.as_object().unwrap().values().filter_map(|value| value.as_str())
             .filter(|value| value.starts_with("ent-")).take(8).map(Py::str).collect();
@@ -533,8 +725,20 @@ pub async fn post(
         Ok(out)
     });
     match result {
-        Ok(value) => response(200, value, client_closes),
-        Err(WriteError::WriterLockBusy | WriteError::QueueFull) => response(503, serde_json::json!({"error": "the record is busy"}), client_closes),
-        Err(error) => response(422, serde_json::json!({"refused": true, "error": error.to_string()}), client_closes),
+        Err(WriteError::Unsure { detail }) if detail == super::perspective_grounded::NOT_OWNED => Ended::NotOwned,
+        Ok(value) => {
+            if defer_drain { buffer.drain(..length); *still_unread = false; }
+            response(200, value, client_closes)
+        }
+        Err(WriteError::WriterLockBusy | WriteError::QueueFull) => {
+            if defer_drain { buffer.drain(..length); *still_unread = false; }
+            response(503, serde_json::json!({"error": "the record is busy"}), client_closes)
+        }
+        Err(error) => {
+            if defer_drain { buffer.drain(..length); *still_unread = false; }
+            let detail = error.to_string();
+            response(422, serde_json::from_str(&detail)
+                .unwrap_or_else(|_| serde_json::json!({"refused": true, "error": detail})), client_closes)
+        },
     }
 }
