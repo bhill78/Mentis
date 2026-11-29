@@ -15,6 +15,8 @@ use mentis_record::{Flow, Param, sha256_hex};
 use serde_json::Value;
 
 use crate::artifacts::{Rec, Stop, in_conversation, restriction_of};
+use crate::front::grants::Grant;
+use crate::front::native_grants;
 use crate::session_grant;
 
 use super::durable::{StartCheck, StartCommit, StartRefusal};
@@ -56,6 +58,8 @@ pub struct ManagedHooks {
     pub on_refusal: StartRefusal,
     pub reservation: Value,
     pub on_delivery: DeliveryObserver,
+    /// The exact grant derived from the decided start and frozen managed selector.
+    pub grant: Grant,
 }
 
 #[derive(Clone)]
@@ -75,8 +79,9 @@ struct Identity {
     reservation_id: String,
 }
 
-/// Build the managed hooks from already-frozen routed provenance and the grant that will be in
-/// force for this exact run. Construction validates shape only; record truth is checked in `check`.
+/// Build the managed hooks from already-frozen routed provenance and the governing ids composition
+/// will deliver. The grant's identity and scope are derived here; no caller-shaped grant crosses
+/// this boundary. Construction validates shape only; record truth is checked in `check`.
 #[allow(clippy::too_many_arguments)]
 pub fn prepare(
     writer: Writer,
@@ -84,14 +89,18 @@ pub fn prepare(
     brain: impl Into<String>,
     start: &ActRecord,
     frozen: Py,
-    grant: Py,
+    delivered: Vec<String>,
     prepared_payloads: Py,
     reservation_id: Option<String>,
     policy: NativeStartPolicy,
 ) -> Result<ManagedHooks, String> {
+    let brain = brain.into();
+    let grant = native_grants::managed_from_start(&brain, start, &frozen, delivered)?;
+    let brain = grant.corpus.clone();
+    let grant_py = grant_to_py(&grant)?;
     let identity = Identity {
         root: root.as_ref().to_path_buf(),
-        brain: required_text(brain.into(), "serving Brain")?,
+        brain: required_text(brain, "serving Brain")?,
         request: required(start.caused_by.as_deref(), "start.caused_by")?.into(),
         turn: required(start.turn.as_deref(), "start.turn")?.into(),
         conversation: required(start.conversation.as_deref(), "start.conversation")?.into(),
@@ -100,7 +109,7 @@ pub fn prepare(
         participant: required(Some(start.actor.as_str()), "start.actor")?.into(),
         runtime: required(start.runtime.as_deref(), "start.runtime")?.into(),
         frozen,
-        grant,
+        grant: grant_py,
         payloads: prepared_payloads,
         reservation_id: reservation_id.unwrap_or_else(fresh_id),
     };
@@ -190,7 +199,51 @@ pub fn prepare(
         on_refusal,
         reservation,
         on_delivery,
+        grant,
     })
+}
+
+fn grant_to_py(grant: &Grant) -> Result<Py, String> {
+    let identity = grant
+        .identity
+        .as_ref()
+        .ok_or_else(|| "managed native grant has no identity".to_owned())?;
+    Ok(pyjson::dict([
+        ("scope", Py::str(&grant.scope)),
+        (
+            "operations",
+            grant.operations.as_ref().map_or(Py::None, |values| {
+                Py::List(values.iter().map(Py::str).collect())
+            }),
+        ),
+        (
+            "instance",
+            identity.instance.as_ref().map_or(Py::None, Py::str),
+        ),
+        (
+            "participant",
+            identity.participant.as_ref().map_or(Py::None, Py::str),
+        ),
+        (
+            "runtime",
+            identity.runtime.as_ref().map_or(Py::None, Py::str),
+        ),
+        (
+            "expectation",
+            identity.expectation.as_ref().map_or(Py::None, Py::str),
+        ),
+        (
+            "conversation",
+            identity.conversation.as_ref().map_or(Py::None, Py::str),
+        ),
+        ("run", identity.run.as_ref().map_or(Py::None, Py::str)),
+        (
+            "delivered",
+            grant.delivered.as_ref().map_or(Py::None, |values| {
+                Py::List(values.iter().map(Py::str).collect())
+            }),
+        ),
+    ]))
 }
 
 fn validate_static(i: &Identity) -> Result<(), String> {
@@ -235,7 +288,21 @@ fn validate_grant(i: &Identity) -> Result<(), String> {
     }
     let scope = field(grant, "scope").and_then(Py::as_str).unwrap_or("");
     let magnet = i.frozen.get("magnet").and_then(Py::as_str).unwrap_or("");
-    if scope != "worker" && scope != format!("magnet:{magnet}") {
+    let synthesis = i
+        .frozen
+        .get("selector")
+        .and_then(|selector| selector.get("perspective"))
+        .is_some_and(|perspective| !matches!(perspective, Py::None));
+    let expected_scope = format!(
+        "{}{}",
+        if synthesis {
+            "magnet-synthesis:"
+        } else {
+            "magnet:"
+        },
+        magnet
+    );
+    if scope != expected_scope {
         return Err("managed run grant has the wrong scope".into());
     }
     Ok(())

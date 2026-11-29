@@ -104,19 +104,6 @@ fn start(writer: &Writer, root: &Path, seeded: &Value, run: &str, execution: &st
     .unwrap()
 }
 
-fn grant(seeded: &Value, run: &str, execution: &str) -> Py {
-    py(&json!({
-        "scope": format!("magnet:{}", seeded["context"]["magnet"].as_str().unwrap()),
-        "operations": null,
-        "instance": execution,
-        "participant": seeded["agent"],
-        "runtime": "codex",
-        "expectation": seeded["request"],
-        "conversation": seeded["conversation"],
-        "run": run
-    }))
-}
-
 fn count(writer: &Writer, act: &str, id: Option<&str>) -> i64 {
     let act = act.to_owned();
     let id = id.map(str::to_owned);
@@ -205,7 +192,7 @@ fn admission_error(mode: &str, suffix: &str) -> String {
         text(&seeded, "brain"),
         &record,
         py(&seeded["context"]),
-        grant(&seeded, &run, &execution),
+        vec!["ent-governing-a".into(), "ent-governing-b".into()],
         py(&json!({"full": "f".repeat(64), "continuation": null})),
         None,
         policy,
@@ -217,6 +204,7 @@ fn admission_error(mode: &str, suffix: &str) -> String {
         on_refusal,
         reservation: _,
         on_delivery,
+        grant: _,
     } = hooks;
     let error = writer.run(move |tx| check(tx)).unwrap_err().to_string();
     drop(after_start);
@@ -242,12 +230,24 @@ fn accepted_snapshot_start_reservation_and_acknowledgement_are_one_boundary() {
         text(&seeded, "brain"),
         &record,
         py(&seeded["context"]),
-        grant(&seeded, run, execution),
+        vec!["ent-governing-a".into(), "ent-governing-b".into()],
         py(&json!({"full": "f".repeat(64), "continuation": null})),
         Some("opr-native-managed-reservation".into()),
         policy,
     )
     .unwrap();
+    assert_eq!(
+        hooks.grant.scope,
+        format!("magnet:{}", seeded["context"]["magnet"].as_str().unwrap())
+    );
+    assert_eq!(
+        hooks.grant.delivered.as_deref(),
+        Some(["ent-governing-a".into(), "ent-governing-b".into()].as_slice())
+    );
+    let identity = hooks.grant.identity.as_ref().unwrap();
+    assert_eq!(identity.instance.as_deref(), Some(execution));
+    assert_eq!(identity.run.as_deref(), Some(run));
+    assert_eq!(identity.expectation.as_deref(), seeded["request"].as_str());
     let reservation = hooks.reservation.clone();
     let (mut prompt, receipt) = DurableStart {
         writer: writer.clone(),
@@ -346,7 +346,7 @@ fn accepted_snapshot_start_reservation_and_acknowledgement_are_one_boundary() {
         text(&seeded, "brain"),
         &second,
         py(&seeded["context"]),
-        grant(&seeded, second_run, second_execution),
+        Vec::new(),
         py(&json!({"full": "f".repeat(64), "continuation": null})),
         Some("opr-native-managed-reservation".into()),
         policy,
@@ -400,7 +400,7 @@ fn an_edit_after_the_frozen_route_refuses_and_commits_neither_start_nor_reservat
         text(&seeded, "brain"),
         &record,
         py(&seeded["context"]),
-        grant(&seeded, run, execution),
+        Vec::new(),
         py(&json!({"full": "f".repeat(64), "continuation": null})),
         Some("opr-native-managed-edited-reservation".into()),
         policy,
@@ -467,22 +467,26 @@ fn saved_perspective_is_reestablished_from_bounded_record_reads() {
         text(&seeded, "brain"),
         &record,
         py(&seeded["context"]),
-        grant(
-            &seeded,
-            "opr-native-managed-perspective",
-            "exe-native-managed-perspective",
-        ),
+        Vec::new(),
         py(&json!({"full": "f".repeat(64), "continuation": null})),
         None,
         policy,
     )
     .unwrap();
+    assert_eq!(
+        hooks.grant.scope,
+        format!(
+            "magnet-synthesis:{}",
+            seeded["context"]["magnet"].as_str().unwrap()
+        )
+    );
     let managed::ManagedHooks {
         check,
         after_start,
         on_refusal,
         reservation: _,
         on_delivery,
+        grant: _,
     } = hooks;
     writer.run(move |tx| check(tx)).unwrap();
     drop(after_start);
@@ -543,11 +547,7 @@ fn saved_perspective_is_reestablished_from_bounded_record_reads() {
         text(&seeded, "brain"),
         &record,
         py(&seeded["context"]),
-        grant(
-            &seeded,
-            "opr-native-managed-retired",
-            "exe-native-managed-retired",
-        ),
+        Vec::new(),
         py(&json!({"full": "f".repeat(64), "continuation": null})),
         None,
         policy,
@@ -559,6 +559,7 @@ fn saved_perspective_is_reestablished_from_bounded_record_reads() {
         on_refusal,
         reservation: _,
         on_delivery,
+        grant: _,
     } = hooks;
     let error = writer.run(move |tx| check(tx)).unwrap_err();
     assert!(error.to_string().contains("changed or is unavailable"));
@@ -587,11 +588,7 @@ fn collected_row_is_reestablished_from_its_verified_immutable_batch() {
         text(&seeded, "brain"),
         &record,
         py(&seeded["context"]),
-        grant(
-            &seeded,
-            "opr-native-managed-collected",
-            "exe-native-managed-collected",
-        ),
+        Vec::new(),
         py(&json!({"full": "f".repeat(64), "continuation": null})),
         None,
         policy,
@@ -603,6 +600,7 @@ fn collected_row_is_reestablished_from_its_verified_immutable_batch() {
         on_refusal,
         reservation: _,
         on_delivery,
+        grant: _,
     } = hooks;
     writer.run(move |tx| check(tx)).unwrap();
     drop(after_start);
@@ -662,11 +660,7 @@ fn selected_post_still_belongs_to_the_magnet_conversation() {
         text(&seeded, "brain"),
         &record,
         py(&seeded["context"]),
-        grant(
-            &seeded,
-            "opr-native-managed-post",
-            "exe-native-managed-post",
-        ),
+        Vec::new(),
         py(&json!({"full": "f".repeat(64), "continuation": null})),
         None,
         policy,
@@ -678,6 +672,7 @@ fn selected_post_still_belongs_to_the_magnet_conversation() {
         on_refusal,
         reservation: _,
         on_delivery,
+        grant: _,
     } = hooks;
     writer.run(move |tx| check(tx)).unwrap();
     drop(after_start);

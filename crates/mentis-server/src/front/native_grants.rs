@@ -6,6 +6,8 @@
 //! through the socket tail, so revocation and the last accepted response byte are ordered.
 
 use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use mentis_record::pyjson::Py;
@@ -45,6 +47,25 @@ pub struct NativeGrants {
 pub enum Scope<'a> {
     Recorded,
     Magnet { id: &'a str, synthesis: bool },
+}
+
+const MCP_POLICY_FILE: &str = "mcp-policy.json";
+const MCP_POLICY_FORMAT: &str = "mentis.mcp-policy";
+const MCP_POLICY_VERSION: u64 = 1;
+const DEFAULT_MENTIS_SERVERS: [&str; 5] = [
+    "127.0.0.1:8760",
+    "127.0.0.1:18760",
+    "127.0.0.1:8770",
+    "127.0.0.1:8773",
+    "127.0.0.1:8790",
+];
+
+/// The complete MCP input for one native MARS session: its only client server and the policy
+/// statement that excludes unintended user-level Mentis registrations.
+#[derive(Debug, PartialEq)]
+pub struct RunMcp {
+    pub servers: Vec<Value>,
+    pub statement: Value,
 }
 
 /// Build the exact door grant from a complete decided start. No caller supplies identity,
@@ -100,6 +121,29 @@ pub fn from_start(
         }),
         delivered: Some(delivered),
     })
+}
+
+/// Build a managed grant from the frozen selector itself. In particular, a saved Perspective is
+/// synthesis and cannot be widened to an ordinary Magnet scope by a caller-shaped grant.
+pub fn managed_from_start(
+    corpus: &str,
+    start: &ActRecord,
+    frozen: &Py,
+    delivered: Vec<String>,
+) -> Result<Grant, String> {
+    let fields = object(Some(frozen), "managed context")?;
+    let magnet = text(field(fields, "magnet"), "managed context.magnet")?;
+    let selector = object(field(fields, "selector"), "managed context.selector")?;
+    let synthesis = !matches!(field(selector, "perspective"), None | Some(Py::None));
+    from_start(
+        corpus,
+        start,
+        Scope::Magnet {
+            id: magnet,
+            synthesis,
+        },
+        delivered,
+    )
 }
 
 /// An opaque token reserved for one execution but not yet accepted by the worker door.
@@ -273,6 +317,21 @@ impl Prepared {
         Ok(json!({"name": "mentis", "command": bridge, "args": args, "env": []}))
     }
 
+    /// Compose the bridge and the record-adjacent owner MCP policy as one session input. An
+    /// unreadable policy fails closed for user servers exactly as Python's `mcp_policy.statement`.
+    pub fn mcp(
+        &self,
+        bridge: &str,
+        record: &str,
+        via: &str,
+        project: Option<&str>,
+    ) -> Result<RunMcp, String> {
+        Ok(RunMcp {
+            servers: vec![self.mcp_server(bridge, record, via, project)?],
+            statement: mcp_statement(record, via, &self.inner.execution),
+        })
+    }
+
     /// Make this exact prepared grant current. A second activation is refused.
     pub fn activate(&self) -> Result<(), String> {
         let entry = self
@@ -301,6 +360,176 @@ impl Prepared {
         self.inner
             .table
             .remove(&self.inner.key, &self.inner.execution);
+    }
+}
+
+/// Python `mentis.execution.mcp_policy.statement`, including its fail-closed file handling.
+pub fn mcp_statement(record: &str, server: &str, execution: &str) -> Value {
+    let (user, servers, unreadable) = read_mcp_policy(record);
+    let mut intended = serde_json::Map::new();
+    if !record.is_empty() {
+        intended.insert("brain".into(), Value::String(record.into()));
+    }
+    if !server.is_empty() {
+        intended.insert("server".into(), Value::String(server.into()));
+    }
+    if !execution.is_empty() {
+        intended.insert("execution".into(), Value::String(execution.into()));
+    }
+    let mut out = serde_json::Map::from_iter([
+        ("user".into(), user),
+        ("intended".into(), Value::Object(intended)),
+        (
+            "mentis_servers".into(),
+            Value::Array(servers.into_iter().map(Value::String).collect()),
+        ),
+    ]);
+    if let Some(why) = unreadable {
+        out.insert("policy_unreadable".into(), Value::String(why));
+    }
+    Value::Object(out)
+}
+
+fn read_mcp_policy(record: &str) -> (Value, Vec<String>, Option<String>) {
+    let defaults = || {
+        DEFAULT_MENTIS_SERVERS
+            .iter()
+            .map(|server| (*server).to_owned())
+            .collect::<Vec<_>>()
+    };
+    let path = Path::new(record).join(MCP_POLICY_FILE);
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return (json!({"default": "allow"}), defaults(), None);
+        }
+        Err(error) => {
+            let kind = if path.is_dir() {
+                "IsADirectoryError"
+            } else if error.kind() == std::io::ErrorKind::PermissionDenied {
+                "PermissionError"
+            } else {
+                "OSError"
+            };
+            return closed_mcp_policy(
+                defaults(),
+                format!("mcp-policy.json could not be read ({kind})"),
+            );
+        }
+    };
+    let text = match std::str::from_utf8(&bytes) {
+        Ok(text) => text,
+        Err(_) => {
+            return closed_mcp_policy(
+                defaults(),
+                "mcp-policy.json could not be read (UnicodeDecodeError)".into(),
+            );
+        }
+    };
+    let value: Value = match serde_json::from_str(text) {
+        Ok(value) => value,
+        Err(_) => {
+            return closed_mcp_policy(
+                defaults(),
+                "mcp-policy.json could not be read (JSONDecodeError)".into(),
+            );
+        }
+    };
+    match parse_mcp_policy(&value, defaults()) {
+        Ok((user, servers)) => (user, servers, None),
+        Err(detail) => {
+            let why = format!("mcp-policy.json is not an MCP policy: {detail}");
+            closed_mcp_policy(defaults(), why)
+        }
+    }
+}
+
+fn closed_mcp_policy(defaults: Vec<String>, why: String) -> (Value, Vec<String>, Option<String>) {
+    (json!({"default": "deny"}), defaults, Some(why))
+}
+
+fn parse_mcp_policy(
+    value: &Value,
+    mut servers: Vec<String>,
+) -> Result<(Value, Vec<String>), String> {
+    let root = value
+        .as_object()
+        .ok_or_else(|| format!("it is not {MCP_POLICY_FORMAT} version {MCP_POLICY_VERSION}"))?;
+    let version_is_one = root.get("version").is_some_and(|version| match version {
+        Value::Bool(value) => *value,
+        Value::Number(value) => value.as_f64() == Some(MCP_POLICY_VERSION as f64),
+        _ => false,
+    });
+    if root.get("format").and_then(Value::as_str) != Some(MCP_POLICY_FORMAT) || !version_is_one {
+        return Err(format!(
+            "it is not {MCP_POLICY_FORMAT} version {MCP_POLICY_VERSION}"
+        ));
+    }
+    let unknown = root
+        .keys()
+        .filter(|key| {
+            !matches!(
+                key.as_str(),
+                "format" | "version" | "user_servers" | "mentis_servers"
+            )
+        })
+        .map(|key| format!("'{key}'"))
+        .collect::<Vec<_>>();
+    if !unknown.is_empty() {
+        return Err(format!("unknown keys [{}]", unknown.join(", ")));
+    }
+    let user = match root.get("user_servers") {
+        None | Some(Value::Null) => serde_json::Map::new(),
+        Some(Value::Object(user)) => user.clone(),
+        Some(_) => {
+            return Err("user_servers must be an object of default/allow/deny/other_brains".into());
+        }
+    };
+    for key in user.keys() {
+        if !matches!(key.as_str(), "default" | "allow" | "deny" | "other_brains") {
+            return Err("user_servers must be an object of default/allow/deny/other_brains".into());
+        }
+    }
+    let mode = user
+        .get("default")
+        .and_then(Value::as_str)
+        .unwrap_or("allow");
+    if !matches!(mode, "allow" | "deny") {
+        return Err("user_servers.default must be \"allow\" or \"deny\"".into());
+    }
+    let mut parsed_user =
+        serde_json::Map::from_iter([("default".into(), Value::String(mode.into()))]);
+    for key in ["allow", "deny", "other_brains"] {
+        let names = string_list(user.get(key), &format!("user_servers.{key}"))?;
+        if !names.is_empty() {
+            parsed_user.insert(
+                key.into(),
+                Value::Array(names.into_iter().map(Value::String).collect()),
+            );
+        }
+    }
+    for server in string_list(root.get("mentis_servers"), "mentis_servers")? {
+        if !servers.contains(&server) {
+            servers.push(server);
+        }
+    }
+    Ok((Value::Object(parsed_user), servers))
+}
+
+fn string_list(value: Option<&Value>, name: &str) -> Result<Vec<String>, String> {
+    match value {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(values)) => values
+            .iter()
+            .map(|value| {
+                value
+                    .as_str()
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned)
+                    .ok_or_else(|| format!("{name} must be a list of names"))
+            })
+            .collect(),
+        Some(_) => Err(format!("{name} must be a list of names")),
     }
 }
 
@@ -501,6 +730,24 @@ mod tests {
         let identity = format!("execution-a:{}", &prepared.key()[..16]);
         assert_eq!(args[11].as_str(), Some(identity.as_str()));
         assert!(!server.to_string().contains(&prepared.key()[16..]));
+
+        let composed = prepared
+            .mcp(
+                "/release/bin/mentis-mcp",
+                "C:/Brain",
+                "http://127.0.0.1:8760",
+                Some("C:/Work"),
+            )
+            .unwrap();
+        assert_eq!(composed.servers, [server]);
+        assert_eq!(
+            composed.statement["intended"],
+            json!({
+                "brain": "C:/Brain",
+                "server": "http://127.0.0.1:8760",
+                "execution": "execution-a"
+            })
+        );
     }
 
     #[test]
