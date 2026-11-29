@@ -94,10 +94,12 @@ fn wildcard(pattern: &str, value: &str) -> bool {
                         || (vi < value.len() && matches(pattern, value, pi, vi + 1, memo))
                 }
                 '?' => vi < value.len() && matches(pattern, value, pi + 1, vi + 1, memo),
-                '[' if vi < value.len() => class(&pattern[pi + 1..], value[vi]).map_or_else(
-                    || value[vi] == '[' && matches(pattern, value, pi + 1, vi + 1, memo),
-                    |(yes, used)| yes && matches(pattern, value, pi + 1 + used, vi + 1, memo),
-                ),
+                '[' if vi < value.len() => match class(&pattern[pi + 1..], value[vi]) {
+                    Some((yes, used)) => {
+                        yes && matches(pattern, value, pi + 1 + used, vi + 1, memo)
+                    }
+                    None => value[vi] == '[' && matches(pattern, value, pi + 1, vi + 1, memo),
+                },
                 literal => {
                     vi < value.len()
                         && literal == value[vi]
