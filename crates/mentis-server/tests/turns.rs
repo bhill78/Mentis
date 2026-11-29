@@ -1139,11 +1139,19 @@ fn review_reconciliation_cost_is_independent_of_tenfold_unrelated_history() {
     };
     let (before, small) = run(&small_root);
     assert_eq!(before["status"], 200, "{before}");
+    let review_rows: Vec<&String> = rows(&small_root)["operational"]
+        .iter()
+        .filter(|row| {
+            row.contains("\"review-verdict\"")
+                || row.contains("\"outcome-pending\"")
+                || row.contains("\"expectation-met\"")
+        })
+        .collect();
     assert!(
-        rows(&small_root)["operational"].iter().any(|row| {
+        review_rows.iter().any(|row| {
             row.contains("\"expectation-met\"") && row.contains(&s("reviewed_claim"))
         }),
-        "the pending claim was reconciled"
+        "the pending claim was reconciled: {review_rows:#?}"
     );
     let grown = grow_unrelated(&large_root, 2_000);
     assert_eq!(grown["turns"], 2_000);
