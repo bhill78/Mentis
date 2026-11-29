@@ -141,7 +141,7 @@
       "tests/test_server_drain.py",
       "tests/test_release_drain.py",
       "tests/test_delegation_recovery.py",
-      "tests/test_live_dispatch_drain.py"
+      "tests/test_dispatch_oracle_drain.py"
     ],
     "projections": [
       "tests/test_current_work.py",
