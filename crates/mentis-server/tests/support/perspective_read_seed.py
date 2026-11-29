@@ -19,7 +19,9 @@ artifact = json.loads(pathlib.Path(
 ).read_text(encoding="utf-8"))
 path = root / "presentation" / "magnets" / f"{mid}.json"
 path.parent.mkdir(parents=True, exist_ok=True)
-path.write_text(artifact["definition"]["raw"], encoding="utf-8")
+definition = json.loads(artifact["definition"]["raw"])
+definition["conversation"] = definition["sources"][0]["conversation"]
+path.write_text(json.dumps(definition), encoding="utf-8")
 brain = brain_key(state.corpus)
 by = _owner(state.cv)
 
