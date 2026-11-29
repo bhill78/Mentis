@@ -1,0 +1,138 @@
+//! Every forward of a request Rust owns, by class, and every busy answer Rust gave instead
+//! (owner, 2026-11-29; `contracts/route-table.md`, "Forwards, by class").
+//!
+//! There are two classes and **no third**: a request Rust owns goes to Python only because Rust
+//! can't give Python's exact answer to that case yet (*compatibility*), or because Rust can't read
+//! the Brain or reach the writer or its fence for it (*availability*). Being slow, busy or out of
+//! time is never a reason: such a read is waited out within its lane's patience and then answered
+//! busy (`crate::pressure`). The type has no variant for it, so no path here can forward for it.
+//!
+//! The latency log files each forward as `<route>:forward:<class>:<reason>` and each busy answer as
+//! `<route>:busy:rust:<lane or reason>`, every ten seconds, and these counts are the same, for tests.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use super::lanes::Lane;
+
+/// Why a request Rust owns went to Python.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Class {
+    /// Rust can't give Python's exact answer to this case yet.
+    Compat,
+    /// Rust can't read the Brain, or reach the writer or the fence, for it.
+    Availability,
+}
+
+impl Class {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Class::Compat => "forward:compat",
+            Class::Availability => "forward:availability",
+        }
+    }
+}
+
+/// The agent door's and the session door's reasons that are availability: the writer isn't
+/// there, the record couldn't be read, or the fence (the Brain's claim and locks, Python's process
+/// watch) can't be confirmed. Every other reason a door gives is a case Python answers.
+const AVAILABILITY: &[&str] = &[
+    "no writer",
+    "record unreadable",
+    "the write job panicked",
+    "the writer did not take it",
+    "claim unreadable",
+    "claim busy",
+    "serve lock unreadable",
+    "serve lock held exclusive",
+    "owner lock unreadable",
+    "owner lock released",
+    "another claim",
+    "watch ended",
+];
+
+/// A door's reason, classed.
+pub fn of_door(why: &str) -> Class {
+    if AVAILABILITY.contains(&why) {
+        Class::Availability
+    } else {
+        Class::Compat
+    }
+}
+
+/// Since this front started.
+#[derive(Debug, Default)]
+pub struct Forwards {
+    compat: AtomicUsize,
+    availability: AtomicUsize,
+    busy: [AtomicUsize; 4],
+}
+
+impl Forwards {
+    pub fn forwarded(&self, class: Class) {
+        match class {
+            Class::Compat => &self.compat,
+            Class::Availability => &self.availability,
+        }
+        .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// A Rust-owned request answered busy in `lane` rather than forwarded.
+    pub fn busy(&self, lane: Lane) {
+        self.busy[Lane::ALL.iter().position(|l| *l == lane).unwrap_or(0)]
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn count(&self, class: Class) -> usize {
+        match class {
+            Class::Compat => &self.compat,
+            Class::Availability => &self.availability,
+        }
+        .load(Ordering::Relaxed)
+    }
+
+    pub fn busy_in(&self, lane: Lane) -> usize {
+        self.busy[Lane::ALL.iter().position(|l| *l == lane).unwrap_or(0)].load(Ordering::Relaxed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_door_s_reasons_are_classed_and_none_is_latency() {
+        assert_eq!(of_door("no writer"), Class::Availability);
+        assert_eq!(of_door("claim busy"), Class::Availability);
+        for compat in [
+            "framing",
+            "op",
+            "not owned",
+            "transient scope",
+            "behind",
+            "repr",
+        ] {
+            assert_eq!(of_door(compat), Class::Compat, "{compat}");
+        }
+        // A busy writer or record is answered busy (`Door::Busy`), so it is no forward's reason.
+        for busy in [
+            super::super::door::WRITER_BUSY,
+            super::super::door::READ_BUSY,
+        ] {
+            assert!(!AVAILABILITY.contains(&busy), "{busy}");
+        }
+    }
+
+    #[test]
+    fn busy_answers_are_counted_by_lane() {
+        let forwards = Forwards::default();
+        forwards.busy(Lane::Agent);
+        forwards.busy(Lane::Agent);
+        forwards.busy(Lane::Interactive);
+        forwards.forwarded(Class::Compat);
+        assert_eq!(forwards.busy_in(Lane::Agent), 2);
+        assert_eq!(forwards.busy_in(Lane::Interactive), 1);
+        assert_eq!(forwards.busy_in(Lane::External), 0);
+        assert_eq!(forwards.count(Class::Compat), 1);
+        assert_eq!(forwards.count(Class::Availability), 0);
+    }
+}

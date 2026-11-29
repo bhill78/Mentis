@@ -12,6 +12,7 @@ pub mod leases;
 pub mod live;
 pub mod logs;
 pub mod mars;
+pub mod pressure;
 pub mod object_worker_reads;
 #[cfg(test)]
 mod oracle;

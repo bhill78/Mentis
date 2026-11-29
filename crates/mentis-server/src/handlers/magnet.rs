@@ -241,7 +241,7 @@ mod tests {
     fn says(reply: Reply) -> (u16, String) {
         match reply {
             Reply::Answer { status, body, .. } => (status, String::from_utf8(body).unwrap()),
-            Reply::NotOwned => panic!("not owned"),
+            other => panic!("{other:?}"),
         }
     }
 

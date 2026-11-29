@@ -431,6 +431,24 @@ pub fn busy_for_agent(retry_after_s: u64) -> Written {
     )
 }
 
+/// A read Rust owns, too busy or slow to answer within its lane's patience: told so rather than
+/// forwarded (owner, 2026-11-29). Python's own busy answer's shape, `{"error", "kind": "Busy"}`.
+pub fn busy_reading(retry_after_s: u64) -> Written {
+    busy_saying(
+        "Mentis is busy: the record could not answer this read in time, so nothing was done. Ask again shortly.",
+        retry_after_s,
+    )
+}
+
+/// An agent's write the writer could not take just now (its queue full, its lock held, its wait
+/// out): nothing was written, and it is told so rather than forwarded.
+pub fn busy_writing(retry_after_s: u64) -> Written {
+    busy_saying(
+        "Mentis is busy: the writer could not take this operation just now, so nothing was done. Ask again shortly.",
+        retry_after_s,
+    )
+}
+
 fn busy_saying(words: &str, retry_after_s: u64) -> Written {
     let body = json_object(&[("error", words), ("kind", "Busy")]);
     let mut head = status_block(503, phrase(503), true);

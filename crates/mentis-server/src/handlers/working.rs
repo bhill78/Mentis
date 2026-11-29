@@ -60,6 +60,17 @@ fn held(context: &Context) -> Option<WorkingArgs> {
     Some(args)
 }
 
+/// Why [`held`] gave nothing: no dispatcher has said yet (availability: the live half isn't here),
+/// or a drain is in progress, which Python words (compatibility, until M4 makes the drain the
+/// front's).
+fn unheld(context: &Context) -> Reply {
+    if context.snapshots.runs().drain().is_none() {
+        Reply::Unavailable
+    } else {
+        Reply::NotOwned
+    }
+}
+
 fn working(context: &Context, ask: &Ask) -> Reply {
     let Some(q) = Query::parse(&ask.query) else {
         return Reply::NotOwned;
@@ -69,7 +80,7 @@ fn working(context: &Context, ask: &Ask) -> Reply {
     }
     match held(context) {
         Some(args) => run(context, &Working, args, None, false),
-        None => Reply::NotOwned,
+        None => unheld(context),
     }
 }
 
@@ -80,7 +91,7 @@ fn activity(context: &Context, ask: &Ask) -> Reply {
     }
     match held(context) {
         Some(working) => run(context, &Activity, ActivityArgs { working }, None, false),
-        None => Reply::NotOwned,
+        None => unheld(context),
     }
 }
 
@@ -186,7 +197,7 @@ mod tests {
         let runs = Arc::new(Runs::new());
         assert_eq!(
             asking(runs.clone(), ""),
-            Reply::NotOwned,
+            Reply::Unavailable,
             "no dispatcher has said"
         );
         runs.dispatch(
@@ -218,7 +229,7 @@ mod tests {
         let runs = Arc::new(Runs::new());
         assert_eq!(
             activity_of(runs.clone()),
-            Reply::NotOwned,
+            Reply::Unavailable,
             "no dispatcher has said"
         );
         runs.dispatch(

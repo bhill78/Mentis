@@ -8,7 +8,7 @@ use mentis_ops::views::{
     IntakeViewArgs, Personas, ThreadView, ThreadViewArgs, TurnView, TurnViewArgs, TurnsView,
     TurnsViewArgs,
 };
-use mentis_ops::{OpError, RecordError, python};
+use mentis_ops::{OpError, python};
 
 use super::query::{Query, from_error};
 use super::r41::{marked, read};
@@ -52,11 +52,12 @@ pub const DECISIONS: Route = Route {
     answer: decisions,
 };
 
-/// A read that can't finish in its time, or at all just now, even after [`read`]'s patience, is one
-/// Python can still answer: no route here is left worse off than forwarding.
+/// A read that can't finish in its time, or at all just now, even after [`read`]'s patience, is
+/// answered busy (`503`, `Retry-After`) and **never forwarded** (owner, 2026-11-29): Python is slow
+/// for the same reason, and a forward only moves the queue onto its one interpreter.
 fn failed(error: OpError) -> Reply {
     match error {
-        OpError::Busy { .. } | OpError::Record(RecordError::ScopeExpired) => Reply::NotOwned,
+        error if crate::pressure::under_pressure(&error) => Reply::Busy,
         other => from_error(other),
     }
 }
@@ -485,14 +486,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn running_out_of_time_forwards_and_nothing_else_does() {
+    fn running_out_of_time_is_busy_and_nothing_forwards() {
+        use mentis_ops::RecordError;
         for gave_up in [
             OpError::Record(RecordError::ScopeExpired),
             OpError::Busy {
                 why: "turns-view ran past its deadline".into(),
             },
         ] {
-            assert_eq!(failed(gave_up), Reply::NotOwned);
+            assert_eq!(failed(gave_up), Reply::Busy);
         }
         assert!(matches!(
             failed(OpError::Record(RecordError::Sqlite {

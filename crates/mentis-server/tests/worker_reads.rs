@@ -135,6 +135,7 @@ fn every_moved_read_is_python_s_bytes_or_forwarded() {
                     }
                 }
             }
+            other => failures.push(format!("{op} {args:?}: {other:?}")),
         }
     }
 

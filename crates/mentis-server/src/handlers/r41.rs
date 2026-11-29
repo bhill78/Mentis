@@ -1,7 +1,7 @@
 //! R4.1's remaining durable Fluid reads.  Query parsing lives here; the record work is shared
 //! through `mentis-ops` and every cursor is minted from that operation's own read position.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use mentis_ops::annotations::{Anchors, AnchorsArgs};
 use mentis_ops::changes::{Changes, ChangesArgs};
@@ -11,7 +11,9 @@ use mentis_ops::response_sets::{ResponseRead, ResponseSets};
 use mentis_ops::window::collections::PyRow;
 use mentis_ops::window::reads::change_cursor;
 use mentis_ops::{OpError, ReadAnswer, ReadClass, ReadRequest};
-use mentis_record::{READ_SCOPE_LIMIT, RecordError};
+use mentis_record::READ_SCOPE_LIMIT;
+
+use crate::pressure;
 
 use crate::front::snapshot::LiveRead;
 use crate::live::Liveness;
@@ -70,19 +72,9 @@ pub(super) fn request<A>(args: A, limit: Option<u32>) -> ReadRequest<A> {
     }
 }
 
-/// How long a Rust-owned read waits on Rust's own record before it gives up (M0). Under load the
-/// foreground pool is full for moments at a time; waiting for a place there is far cheaper than
-/// sending the read to a Python that is slow for the same reason.
-pub const READ_PATIENCE: Duration = Duration::from_secs(8);
-/// An attempt that fails faster than this met a full pool rather than ran out of time.
-const FAILED_FAST: Duration = Duration::from_millis(50);
-/// A read that ran out of its scope's time is tried once more, on a fresh scope.
-const RETRIES_OUT_OF_TIME: u32 = 1;
-
-/// `op` on the foreground pool, patiently (M0): a full pool or a read that ran out of its scope's
-/// time is tried again, each attempt with its own [`READ_SCOPE_LIMIT`] and the scope limit never
-/// raised, until [`READ_PATIENCE`] is spent. A full pool is waited out; running out of time is
-/// tried [`RETRIES_OUT_OF_TIME`] more times. Every other answer is the first attempt's.
+/// `op` on the foreground pool, patiently (`crate::pressure`): a full pool or a read that ran out
+/// of its scope's time is tried again, each attempt with its own [`READ_SCOPE_LIMIT`] and the scope
+/// limit never raised, within the asking lane's patience. Every other answer is the first attempt's.
 pub(super) fn read<O>(
     context: &Context,
     op: &O,
@@ -93,7 +85,7 @@ where
     O: mentis_ops::ReadOp,
     O::Args: Clone,
 {
-    patiently(READ_PATIENCE, || {
+    pressure::patiently(pressure::patience(), || {
         mentis_ops::run(
             op,
             &*context.record,
@@ -103,45 +95,15 @@ where
     })
 }
 
-fn gave_up(error: &OpError) -> bool {
-    matches!(
-        error,
-        OpError::Busy { .. } | OpError::Record(RecordError::ScopeExpired)
-    )
-}
-
-pub(super) fn patiently<T>(
-    patience: Duration,
-    mut attempt: impl FnMut() -> Result<T, OpError>,
-) -> Result<T, OpError> {
-    let began = Instant::now();
-    let mut pause = Duration::from_millis(5);
-    let mut out_of_time = 0;
-    loop {
-        let tried = Instant::now();
-        let error = match attempt() {
-            Err(error) if gave_up(&error) => error,
-            done => return done,
-        };
-        if tried.elapsed() >= FAILED_FAST {
-            out_of_time += 1;
-            if out_of_time > RETRIES_OUT_OF_TIME {
-                return Err(error);
-            }
-        }
-        if began.elapsed() + pause >= patience {
-            return Err(error);
-        }
-        std::thread::sleep(pause);
-        pause = (pause * 2).min(Duration::from_millis(200));
-    }
-}
-
-/// What a read couldn't answer is Python's, but for the route's own refusal. A read that is still
-/// out of time or busy after [`read`]'s patience forwards rather than say so.
+/// What a read couldn't answer. The route's own refusal is answered; **a read still busy or out
+/// of time after [`read`]'s patience is answered busy, never forwarded** (owner, 2026-11-29); a
+/// record Rust can't read is Python's (availability); every other case is Python's too
+/// (compatibility).
 pub(super) fn failed(error: OpError) -> Reply {
     match error {
         OpError::BadRequest { .. } => from_error(error),
+        error if pressure::under_pressure(&error) => Reply::Busy,
+        OpError::Record(_) => Reply::Unavailable,
         _ => Reply::NotOwned,
     }
 }
@@ -420,83 +382,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_route_s_own_refusal_is_answered_when_a_read_fails() {
+    fn a_read_that_fails_is_answered_busy_or_its_refusal_and_only_a_case_or_the_record_forwards() {
         match failed(OpError::BadRequest { why: "no".into() }) {
             Reply::Answer { status: 400, .. } => {}
             other => panic!("{other:?}"),
         }
-        for error in [
+        for pressed in [
             OpError::Record(RecordError::ScopeExpired),
             OpError::Busy { why: "busy".into() },
+        ] {
+            assert_eq!(failed(pressed), Reply::Busy);
+        }
+        assert_eq!(
+            failed(OpError::Record(RecordError::Sqlite {
+                detail: "disk I/O error".into()
+            })),
+            Reply::Unavailable
+        );
+        for error in [
             OpError::NotFound { what: "x".into() },
             OpError::NotOwned { why: "x".into() },
         ] {
             assert_eq!(failed(error), Reply::NotOwned);
         }
-    }
-
-    fn pool_full() -> OpError {
-        OpError::Busy {
-            why: "the foreground readers are all in use".into(),
-        }
-    }
-
-    #[test]
-    fn a_full_pool_is_waited_out_rather_than_forwarded() {
-        let mut tries = 0;
-        let got = patiently(READ_PATIENCE, || {
-            tries += 1;
-            if tries < 6 {
-                Err(pool_full())
-            } else {
-                Ok(tries)
-            }
-        });
-        assert_eq!(got, Ok(6));
-    }
-
-    #[test]
-    fn a_full_pool_is_given_up_once_the_patience_is_spent() {
-        let began = Instant::now();
-        let got: Result<(), _> = patiently(Duration::from_millis(300), || Err(pool_full()));
-        assert_eq!(got, Err(pool_full()));
-        let took = began.elapsed();
-        assert!(took < Duration::from_millis(600), "{took:?}");
-    }
-
-    #[test]
-    fn a_read_out_of_time_is_tried_once_more_and_no_more() {
-        let mut tries = 0;
-        let got: Result<(), _> = patiently(READ_PATIENCE, || {
-            tries += 1;
-            std::thread::sleep(FAILED_FAST);
-            Err(OpError::Record(RecordError::ScopeExpired))
-        });
-        assert_eq!(got, Err(OpError::Record(RecordError::ScopeExpired)));
-        assert_eq!(tries, 1 + RETRIES_OUT_OF_TIME);
-        let mut tries = 0;
-        let got = patiently(READ_PATIENCE, || {
-            tries += 1;
-            std::thread::sleep(FAILED_FAST);
-            if tries == 1 {
-                Err(OpError::Busy {
-                    why: "turns-view ran past its deadline".into(),
-                })
-            } else {
-                Ok(tries)
-            }
-        });
-        assert_eq!(got, Ok(2));
-    }
-
-    #[test]
-    fn every_other_answer_is_the_first_attempt_s() {
-        let mut tries = 0;
-        let got: Result<(), _> = patiently(READ_PATIENCE, || {
-            tries += 1;
-            Err(OpError::NotFound { what: "x".into() })
-        });
-        assert!(matches!(got, Err(OpError::NotFound { .. })));
-        assert_eq!(tries, 1);
     }
 }

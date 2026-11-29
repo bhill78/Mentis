@@ -28,6 +28,20 @@
 //!
 //! This replaces `flights`' one semaphore of four. It decides only who may wait for Python, never
 //! what anyone may do: authority is the door's, unchanged.
+//!
+//! **A read Rust owns waits on Rust, never on Python** (owner, 2026-11-29). Each lane also has a
+//! *read patience*: how long a Rust-owned read asked in that lane is tried again on Rust's own record
+//! when the record is busy or slow, before it is answered busy (`crate::pressure`). It is never
+//! forwarded for being slow.
+//!
+//! | Lane | Read patience |
+//! |---|---|
+//! | interactive | 8 s (M0's) |
+//! | agent | 25 s, inside the worker's own 30 s |
+//! | background | 10 s |
+//! | external | 8 s |
+//!
+//! `--lanes` sets them too: `read.agent=20`, in seconds.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -133,6 +147,15 @@ impl Lane {
         }
     }
 
+    /// How long a Rust-owned read in this lane is tried on Rust's record before it is busy.
+    pub const fn read_patience(self) -> Duration {
+        match self {
+            Lane::Interactive | Lane::External => crate::pressure::READ_PATIENCE,
+            Lane::Agent => Duration::from_secs(25),
+            Lane::Background => Duration::from_secs(10),
+        }
+    }
+
     /// The places a lane is always given while it has fewer, interactive waiting or not.
     pub const fn floor(self) -> usize {
         match self {
@@ -189,6 +212,7 @@ impl State {
 #[derive(Debug)]
 pub struct Lanes {
     budgets: [Budget; 4],
+    reads: [Duration; 4],
     floors: [usize; 4],
     total: usize,
     kept: usize,
@@ -227,6 +251,7 @@ impl Lanes {
     pub fn with_floors(total: usize, kept: usize, budgets: [Budget; 4], floors: [usize; 4]) -> Self {
         Self {
             budgets,
+            reads: Lane::ALL.map(Lane::read_patience),
             floors,
             total,
             kept,
@@ -250,6 +275,7 @@ impl Lanes {
         let mut budgets = Lane::ALL.map(Lane::budget);
         let mut floors = Lane::ALL.map(Lane::floor);
         let (mut total, mut kept) = (TOTAL, KEPT_FOR_INTERACTIVE);
+        let mut reads = Lane::ALL.map(Lane::read_patience);
         let number = |text: &str, what: &str| {
             text.trim()
                 .parse::<f64>()
@@ -264,6 +290,11 @@ impl Lanes {
             match name.trim() {
                 "total" => total = number(value, "total")? as usize,
                 "kept" => kept = number(value, "kept")? as usize,
+                read if read.starts_with("read.") => {
+                    let lane = Lane::named(&read["read.".len()..])
+                        .ok_or_else(|| format!("--lanes: {read:?} is not a lane's read patience"))?;
+                    reads[lane.at()] = Duration::from_secs_f64(number(value, "read patience")?);
+                }
                 other => {
                     let lane = Lane::named(other)
                         .ok_or_else(|| format!("--lanes: {other:?} is not a lane"))?;
@@ -301,7 +332,9 @@ impl Lanes {
                 total - kept
             ));
         }
-        Ok(Lanes::with_floors(total, kept, budgets, floors))
+        let mut lanes = Lanes::with_floors(total, kept, budgets, floors);
+        lanes.reads = reads;
+        Ok(lanes)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -310,6 +343,11 @@ impl Lanes {
 
     pub fn budget(&self, lane: Lane) -> Budget {
         self.budgets[lane.at()]
+    }
+
+    /// How long a Rust-owned read asked in `lane` is tried on Rust's record before it is busy.
+    pub fn read_patience(&self, lane: Lane) -> Duration {
+        self.reads[lane.at()]
     }
 
     /// How many of `lane`'s are in Python's hands now. For tests and reports.
@@ -494,6 +532,11 @@ mod tests {
             }
         );
         assert_eq!((lanes.total, lanes.kept, lanes.floors[1]), (10, 2, 2));
+        assert_eq!(lanes.read_patience(Lane::Agent), Duration::from_secs(25));
+        let lanes = Lanes::parse("read.agent=0.5,read.interactive=2").unwrap();
+        assert_eq!(lanes.read_patience(Lane::Agent), Duration::from_millis(500));
+        assert_eq!(lanes.read_patience(Lane::Interactive), Duration::from_secs(2));
+        assert_eq!(lanes.read_patience(Lane::Background), Duration::from_secs(10));
         for refused in [
             "agent",
             "pilot=1/1",
@@ -503,6 +546,8 @@ mod tests {
             "kept=9",
             "agent=4/1/4,background=1/1/1,external=2/1/2",
             "agent=1/1/1/1",
+            "read.pilot=1",
+            "read.agent=x",
         ] {
             assert!(Lanes::parse(refused).is_err(), "{refused}");
         }

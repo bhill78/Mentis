@@ -20,6 +20,7 @@ use super::checks;
 use super::door::{self, AbortedHold, Door};
 use super::flights::{self, Got, Landed};
 use super::forward::{self, Body, Forwarded};
+use super::forwards::{self, Class};
 use super::grants::GRANTS_PATH;
 use super::head::{self, Head, HeadEnd, Line, Reads, Refusal, python_reads};
 use super::lanes::Lane;
@@ -319,7 +320,15 @@ async fn request(
             ),
             Door::ClientGone => (Next::End, "session_grant:client gone".to_owned()),
             Door::Aborted(aborted) => (Next::Aborted(aborted), "session_grant:aborted".to_owned()),
+            Door::Busy(why) => {
+                shared.forwards.busy(Lane::Agent);
+                discard(client, buffer, &head, still_unread).await;
+                let answer = answers::busy_writing(flights::RETRY_AFTER_S);
+                (give(client, answer).await, format!("session_grant:busy:rust:{why}"))
+            }
             Door::Forward(why) => {
+                let class = forwards::of_door(why);
+                shared.forwards.forwarded(class);
                 probe::trace(0, &format!("session-forward:{why}"));
                 let next = send_on(
                     client,
@@ -331,7 +340,7 @@ async fn request(
                     still_unread,
                 )
                 .await;
-                (next, format!("{filed}:forwarded:{why}"))
+                (next, format!("{filed}:{}:{why}", class.label()))
             }
         };
     }
@@ -356,7 +365,20 @@ async fn request(
             ),
             Door::ClientGone => (Next::End, format!("{filed}:client gone")),
             Door::Aborted(aborted) => (Next::Aborted(aborted), format!("{filed}:aborted")),
+            Door::Busy(why) => {
+                // Rust owns it and couldn't do it just now: told so, never forwarded.
+                shared.forwards.busy(Lane::Agent);
+                discard(client, buffer, &head, still_unread).await;
+                let answer = if why == super::door::WRITER_BUSY {
+                    answers::busy_writing(flights::RETRY_AFTER_S)
+                } else {
+                    answers::busy_reading(flights::RETRY_AFTER_S)
+                };
+                (give(client, answer).await, format!("{filed}:busy:rust:{why}"))
+            }
             Door::Forward(why) => {
+                let class = forwards::of_door(why);
+                shared.forwards.forwarded(class);
                 probe::trace(0, &format!("door-forward:{why}"));
                 // In the agents' lane: a place in Python's hands, or a sure "nothing was done".
                 let Some(_place) = shared.flights.lanes().admit(Lane::Agent).await else {
@@ -374,7 +396,7 @@ async fn request(
                     still_unread,
                 )
                 .await;
-                (next, format!("{filed}:forwarded:{why}"))
+                (next, format!("{filed}:{}:{why}", class.label()))
             }
         };
     }
@@ -437,7 +459,12 @@ async fn request(
         };
         let context = shared.context.clone();
         let answer = route.answer;
-        let task = tokio::task::spawn_blocking(move || answer(&context, &ask));
+        // A read Rust owns waits on Rust, within its lane's patience, and never on Python.
+        let lane = Lane::of(&head, &path);
+        let patience = shared.flights.lanes().read_patience(lane);
+        let task = tokio::task::spawn_blocking(move || {
+            crate::pressure::within(patience, || answer(&context, &ask))
+        });
         let joined = if handlers::WATCHES_ITS_CLIENT.contains(&handler) {
             until_it_leaves(client, task, &gone).await
         } else {
@@ -467,6 +494,27 @@ async fn request(
             }
             return (give(client, answer).await, filed);
         }
+        let class = match replied {
+            Reply::Busy => {
+                // Too busy or slow within the lane's patience: told so, and never forwarded.
+                shared.forwards.busy(lane);
+                if head.expects_continue() {
+                    let _ = client.write_all(CONTINUE).await;
+                }
+                if !head.has_value("Transfer-Encoding") {
+                    discard(client, buffer, &head, still_unread).await;
+                }
+                let answer = answers::busy_reading(flights::RETRY_AFTER_S);
+                return (
+                    give(client, answer).await,
+                    format!("{filed}:busy:rust:{}", lane.name()),
+                );
+            }
+            Reply::Unavailable => Class::Availability,
+            Reply::NotOwned | Reply::Answer { .. } => Class::Compat,
+        };
+        shared.forwards.forwarded(class);
+        let reason = if class == Class::Availability { "record" } else { "case" };
         let (next, how) = send_on_shared(
             client,
             peer,
@@ -478,7 +526,11 @@ async fn request(
             still_unread,
         )
         .await;
-        return (next, format!("{filed}:{how}"));
+        let filed = format!("{filed}:{}:{reason}", class.label());
+        return match how {
+            "forwarded" => (next, filed),
+            how => (next, format!("{filed}:{how}")),
+        };
     }
     let next = send_on(
         client,

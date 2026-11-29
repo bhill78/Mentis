@@ -6,10 +6,14 @@
 //! reader what to do next, and the shape, key order included. Grants, framing and the mirror aren't
 //! here, because nothing in a moved answer depends on who is asking (section 3).
 //!
-//! **Every op's `Busy` and `Record` forwards,** on top of `NotOwned`. Python has its own answer for
-//! each, and `owner_decisions` and `kinds` answer a failed read in-band, so `contracts/ops.md`'s table
-//! gives way to the routes, as its last rule says. `BadRequest` and `NotFound` become Python's in-band
-//! refusals where this file can say them exactly.
+//! **A read under pressure is never forwarded** (owner, 2026-11-29): a full pool, a deadline or a
+//! scope's limit passing is waited out within the agent lane's budget (`crate::pressure`) and then
+//! answered busy ([`Read::Busy`]), because a slow Rust read handed to Python only moves the queue onto
+//! Python's one interpreter. `NotOwned` forwards (compatibility), and so does a record Rust can't read
+//! (`Record`, availability): Python has its own answer for each, and `owner_decisions` and `kinds`
+//! answer a failed read in-band, so `contracts/ops.md`'s table gives way to the routes, as its last rule
+//! says. `BadRequest` and `NotFound` become Python's in-band refusals where this file can say them
+//! exactly.
 
 use std::collections::HashMap;
 use std::time::Instant;
@@ -52,36 +56,62 @@ pub enum Read {
     /// `_send(200, value)`'s body: the exact bytes of `json.dumps(value, default=str)` of what
     /// `_result` returns.
     Body(Vec<u8>),
-    /// Rust does not answer this: the request goes to Python unchanged.
+    /// Rust does not answer this case: the request goes to Python unchanged (compatibility).
     NotOwned,
+    /// Rust could not read the record for it at all (availability): Python, which has its own
+    /// answer for a failed read, is asked.
+    Unavailable,
+    /// Rust owns it and the record was too busy or slow to answer within the lane's budget. Answered
+    /// `503` with `Retry-After`; **never forwarded.**
+    Busy,
 }
 
-/// Python answers this one. Nothing has been said.
-struct Forward;
+/// Why this door doesn't answer: Python answers one, and nothing has been said.
+enum Forward {
+    /// A case or a value this door can't say exactly as Python would.
+    Case,
+    /// The record could not be read for it.
+    Unreadable,
+    /// Too busy or too slow, after the lane's patience.
+    Pressure,
+}
 
 impl From<OpError> for Forward {
-    fn from(_: OpError) -> Forward {
-        Forward
+    fn from(error: OpError) -> Forward {
+        if crate::pressure::under_pressure(&error) {
+            Forward::Pressure
+        } else if matches!(error, OpError::Record(_)) {
+            Forward::Unreadable
+        } else {
+            Forward::Case
+        }
     }
 }
 
 type Answered = Result<Vec<u8>, Forward>;
 
 /// One moved read as the agent door asks it. `args` is `payload["args"]`, or empty. `at` is the time
-/// `kinds` reports. Runs one op from `mentis_ops` with [`ReadClass::Agent`]. Blocking.
+/// `kinds` reports. Runs one op from `mentis_ops` with [`ReadClass::Agent`], patiently: a read under
+/// pressure is tried again within the calling lane's patience (`crate::pressure`). Blocking.
 pub fn read(op: &str, args: &Map<String, Value>, record: &dyn RecordReader, at: f64) -> Read {
-    let answered = match op {
-        "kinds" => kinds(record, at),
-        "capabilities" => capabilities(record),
-        "history" => history(args, record),
-        "owner_decisions" => owner_decisions(args, record),
-        "governed" => governed(args, record),
-        "resolve" => resolve(args, record),
-        _ => Err(Forward),
-    };
+    let answered = crate::pressure::patiently_while(
+        crate::pressure::patience(),
+        || match op {
+            "kinds" => kinds(record, at),
+            "capabilities" => capabilities(record),
+            "history" => history(args, record),
+            "owner_decisions" => owner_decisions(args, record),
+            "governed" => governed(args, record),
+            "resolve" => resolve(args, record),
+            _ => Err(Forward::Case),
+        },
+        |answered| matches!(answered, Err(Forward::Pressure)),
+    );
     match answered {
         Ok(body) => Read::Body(body),
-        Err(Forward) => Read::NotOwned,
+        Err(Forward::Case) => Read::NotOwned,
+        Err(Forward::Unreadable) => Read::Unavailable,
+        Err(Forward::Pressure) => Read::Busy,
     }
 }
 
@@ -93,7 +123,7 @@ fn text<'a>(args: &'a Map<String, Value>, key: &str) -> Result<Option<&'a str>, 
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(text)) if !text.contains('\0') => Ok(Some(text)),
-        Some(_) => Err(Forward),
+        Some(_) => Err(Forward::Case),
     }
 }
 
@@ -105,9 +135,9 @@ fn limit(args: &Map<String, Value>, key: &str, most: u32) -> Result<Option<u32>,
         None | Some(Value::Null) => Ok(None),
         Some(Value::Number(given)) => match given.as_u64() {
             Some(given) if (1..=u64::from(most)).contains(&given) => Ok(Some(given as u32)),
-            _ => Err(Forward),
+            _ => Err(Forward::Case),
         },
-        Some(_) => Err(Forward),
+        Some(_) => Err(Forward::Case),
     }
 }
 
@@ -132,8 +162,8 @@ fn run<O: ReadOp>(
 
 /// The fields of what an op serialises, in its order, each as stored.
 fn fields_of<T: Serialize>(row: &T) -> Result<Object, Forward> {
-    let text = serde_json::to_string(row).map_err(|_| Forward)?;
-    Object::parse(&text).ok_or(Forward)
+    let text = serde_json::to_string(row).map_err(|_| Forward::Case)?;
+    Object::parse(&text).ok_or(Forward::Case)
 }
 
 fn word(text: &str) -> Stored {
@@ -160,19 +190,19 @@ impl Dict {
     /// `key` as `from` holds it. A field an op always serialises, so its absence is a defect here,
     /// and Python answers.
     fn keep(&mut self, from: &Object, key: &str) -> Result<&mut Dict, Forward> {
-        let value = from.get(key).ok_or(Forward)?.clone();
+        let value = from.get(key).ok_or(Forward::Case)?.clone();
         Ok(self.put(key, value))
     }
 
     fn finish(&self) -> Answered {
-        let text = serde_json::to_string(&self.0).map_err(|_| Forward)?;
-        python_text(&text).map(String::into_bytes).ok_or(Forward)
+        let text = serde_json::to_string(&self.0).map_err(|_| Forward::Case)?;
+        python_text(&text).map(String::into_bytes).ok_or(Forward::Case)
     }
 }
 
 /// The one row `rows` holds, whichever op it is.
 fn the_row<R>(mut answer: ReadAnswer<R>) -> Result<R, Forward> {
-    answer.rows.pop().ok_or(Forward)
+    answer.rows.pop().ok_or(Forward::Case)
 }
 
 // -- capabilities ---------------------------------------------------------------------------------
@@ -260,14 +290,14 @@ fn history(args: &Map<String, Value>, record: &dyn RecordReader) -> Answered {
     let view = text(args, "view")?.map(python::strip).unwrap_or("");
     let filled = |filter: &Option<String>| filter.as_deref().is_some_and(|f| !f.is_empty());
     if !view.is_empty() && view != "acts" {
-        return Err(Forward);
+        return Err(Forward::Case);
     }
     if view.is_empty()
         && filled(&filters.conversation)
         && !filled(&filters.turn)
         && !filled(&filters.participant)
     {
-        return Err(Forward);
+        return Err(Forward::Case);
     }
     let request = asked(filters, Some(most.unwrap_or(PAGE)), None);
     let row = the_row(run(&History, record, &request)?)?;
@@ -321,7 +351,7 @@ fn set_changes(
     );
     match run(&SetChanges, record, &request) {
         Ok(mut answer) => {
-            let row = answer.rows.pop().ok_or(Forward)?;
+            let row = answer.rows.pop().ok_or(Forward::Case)?;
             let more = answer.more.is_some();
             let got = fields_of(&row)?;
             let mut out = Dict::new();
@@ -358,7 +388,7 @@ fn set_changes(
                 .say("set", set);
             out.finish()
         }
-        Err(_) => Err(Forward),
+        Err(other) => Err(other.into()),
     }
 }
 
@@ -404,10 +434,10 @@ fn owner_decisions(args: &Map<String, Value>, record: &dyn RecordReader) -> Answ
             out.finish()
         }
         Err(OpError::NotFound { .. }) => {
-            let shown = python::repr(conversation).ok_or(Forward)?;
+            let shown = python::repr(conversation).ok_or(Forward::Case)?;
             refused(&format!("{shown} is not a Conversation in this record"))
         }
-        Err(_) => Err(Forward),
+        Err(other) => Err(other.into()),
     }
 }
 
@@ -443,7 +473,7 @@ fn governed(args: &Map<String, Value>, record: &dyn RecordReader) -> Answered {
                      governance. It is here because correcting it is a supersession and this is \
                      where it is found",
                 );
-            let kinds = Object::parse(got.get("kinds").ok_or(Forward)?.text()).ok_or(Forward)?;
+            let kinds = Object::parse(got.get("kinds").ok_or(Forward::Case)?.text()).ok_or(Forward::Case)?;
             let mut out = Dict::new();
             out.keep(&got, "query")?
                 .keep(&got, "groups")?
@@ -476,11 +506,11 @@ fn governed(args: &Map<String, Value>, record: &dyn RecordReader) -> Answered {
                 out.say("hint", "ask /api/kinds what this record declares");
             } else {
                 // A limit, or a cursor, neither of which this door lets through.
-                return Err(Forward);
+                return Err(Forward::Case);
             }
             out.finish()
         }
-        Err(_) => Err(Forward),
+        Err(other) => Err(other.into()),
     }
 }
 
@@ -520,9 +550,9 @@ fn standing_sentence(row: &Resolved, knowing: &str) -> &'static str {
 fn resolve(args: &Map<String, Value>, record: &dyn RecordReader) -> Answered {
     // `args["ref"]`: absent raises, and what isn't text reaches a read that isn't Rust's to imitate.
     if !matches!(args.get("ref"), Some(Value::String(_))) {
-        return Err(Forward);
+        return Err(Forward::Case);
     }
-    let reference = text(args, "ref")?.ok_or(Forward)?;
+    let reference = text(args, "ref")?.ok_or(Forward::Case)?;
     let request = asked(
         ResolveArgs {
             reference: reference.to_owned(),
@@ -539,7 +569,7 @@ fn resolve(args: &Map<String, Value>, record: &dyn RecordReader) -> Answered {
                 .say("why_not", "this corpus holds no entry with that reference");
             return out.finish();
         }
-        Err(_) => return Err(Forward),
+        Err(other) => return Err(other.into()),
     };
 
     let got = fields_of(&row)?;
@@ -553,7 +583,7 @@ fn resolve(args: &Map<String, Value>, record: &dyn RecordReader) -> Answered {
             "knowing" => {}
             "decision_forms" => {
                 let Shape::Turn { decision_forms, .. } = &row.shape else {
-                    return Err(Forward);
+                    return Err(Forward::Case);
                 };
                 let mut forms = Vec::with_capacity(decision_forms.len());
                 for form in decision_forms {
@@ -952,6 +982,7 @@ mod tests {
         assert!(python_text(&"9".repeat(4300)).is_some());
     }
 
+    /// Every read out of time, at once: a record under pressure.
     struct NoRecord;
 
     impl RecordReader for NoRecord {
@@ -960,6 +991,24 @@ mod tests {
             _class: ReadClass,
         ) -> Result<Box<dyn mentis_record::ReadScope>, mentis_record::RecordError> {
             Err(mentis_record::RecordError::ScopeExpired)
+        }
+
+        fn corpus_id(&self) -> &str {
+            ""
+        }
+    }
+
+    /// A record Rust can't read at all.
+    struct Unreadable;
+
+    impl RecordReader for Unreadable {
+        fn read_scope(
+            &self,
+            _class: ReadClass,
+        ) -> Result<Box<dyn mentis_record::ReadScope>, mentis_record::RecordError> {
+            Err(mentis_record::RecordError::Sqlite {
+                detail: "disk I/O error".into(),
+            })
         }
 
         fn corpus_id(&self) -> &str {
@@ -976,7 +1025,7 @@ mod tests {
     fn what_only_the_door_says_needs_no_record() {
         let body = |op: &str, args: Value| match read(op, &map(args), &NoRecord, 0.0) {
             Read::Body(body) => String::from_utf8(body).unwrap(),
-            Read::NotOwned => panic!("{op}: forwarded"),
+            other => panic!("{op}: {other:?}"),
         };
         assert_eq!(
             body("history", serde_json::json!({"since": "x"})),
@@ -990,19 +1039,32 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_failed_read_and_an_unknown_op_forward() {
-        let empty = Map::new();
-        for op in MOVED {
-            let args = if op == "resolve" {
-                map(serde_json::json!({"ref": "x"}))
-            } else if op == "owner_decisions" {
-                map(serde_json::json!({"conversation": "x"}))
-            } else {
-                empty.clone()
-            };
-            assert_eq!(read(op, &args, &NoRecord, 0.0), Read::NotOwned, "{op}");
+    fn args_for(op: &str) -> Map<String, Value> {
+        if op == "resolve" {
+            map(serde_json::json!({"ref": "x"}))
+        } else if op == "owner_decisions" {
+            map(serde_json::json!({"conversation": "x"}))
+        } else {
+            Map::new()
         }
-        assert_eq!(read("find", &empty, &NoRecord, 0.0), Read::NotOwned);
+    }
+
+    /// The owner's rule (2026-11-29): a read under pressure is answered busy within the lane's
+    /// patience and never forwarded. A record Rust can't read, and an op it doesn't own, still are.
+    #[test]
+    fn a_read_under_pressure_is_busy_an_unreadable_one_and_an_unknown_op_forward() {
+        let patience = std::time::Duration::from_millis(150);
+        for op in MOVED {
+            let began = Instant::now();
+            let got = crate::pressure::within(patience, || read(op, &args_for(op), &NoRecord, 0.0));
+            assert_eq!(got, Read::Busy, "{op}");
+            assert!(began.elapsed() < patience * 3, "{op}: {:?}", began.elapsed());
+            assert_eq!(
+                read(op, &args_for(op), &Unreadable, 0.0),
+                Read::Unavailable,
+                "{op}"
+            );
+        }
+        assert_eq!(read("find", &Map::new(), &NoRecord, 0.0), Read::NotOwned);
     }
 }

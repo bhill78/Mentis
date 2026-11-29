@@ -13,6 +13,7 @@ mod connection;
 mod door;
 pub mod flights;
 pub mod forward;
+pub mod forwards;
 pub mod grants;
 pub mod head;
 pub mod held;
@@ -181,6 +182,8 @@ pub struct Shared {
     secret: String,
     allowed_hosts: AllowedHosts,
     latency: Latency,
+    /// Every forward of a request Rust owns, by class, and every busy answer instead (`forwards.rs`).
+    forwards: forwards::Forwards,
     /// The one activation that may hold a page or an artifact: taken, never waited for.
     activating: Semaphore,
     /// MARS: this front is its parent (M1).
@@ -242,6 +245,11 @@ impl Shared {
     /// MARS: this front is its parent (M1).
     pub fn mars(&self) -> &Arc<crate::mars::Mars> {
         &self.mars
+    }
+
+    /// Forwards of requests Rust owns, by class, and its busy answers by lane.
+    pub fn forwards(&self) -> &forwards::Forwards {
+        &self.forwards
     }
 
     fn begin(&self) -> InFlight<'_> {
@@ -386,6 +394,7 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         secret: config.secret,
         allowed_hosts: AllowedHosts::from_env(),
         latency: Latency::default(),
+        forwards: forwards::Forwards::default(),
         activating: Semaphore::new(1),
         mars,
         stop_requested,

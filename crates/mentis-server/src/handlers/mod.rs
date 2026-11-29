@@ -24,7 +24,7 @@ mod window;
 mod worker;
 mod working;
 
-pub use r41::READ_PATIENCE;
+pub use crate::pressure::READ_PATIENCE;
 
 /// Everything this build can answer.
 #[rustfmt::skip]
@@ -163,9 +163,18 @@ pub enum Reply {
         content_type: &'static str,
         body: Vec<u8>,
     },
-    /// A case of this route Rust doesn't own. The request goes on to Python, unchanged, and the
-    /// handler has answered nothing.
+    /// A case of this route Rust doesn't own (**compatibility**): Rust can't give Python's exact
+    /// answer to it yet. The request goes on to Python, unchanged, and the handler has answered
+    /// nothing.
     NotOwned,
+    /// Rust could not read the record for this at all (**availability**), and Python, which has its
+    /// own answer for a failed read, is asked instead. Forwarded as [`Reply::NotOwned`] is.
+    Unavailable,
+    /// Rust owns this and the record was too busy or too slow to answer it within the asking lane's
+    /// patience (`crate::pressure`). Answered `503` with `Retry-After`, and **never forwarded**: a
+    /// slow Rust read handed to Python only moves the queue onto Python's one interpreter (owner,
+    /// 2026-11-29).
+    Busy,
 }
 
 /// The route with this name, if this build has it.
