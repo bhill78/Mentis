@@ -10,7 +10,9 @@ use mentis_record::{Flow, Param, Row};
 use serde_json::{Map, Value as Json};
 
 use super::perspective;
-use super::perspective_evidence::Closure;
+use super::perspective_evidence::{self, Closure, MAX_BYTES};
+
+const DISCLOSURE: &str = "Selected evidence is recorded. This Magnet's answers are grounded in its own collection: a run carrying one of its exchanges reads that Magnet's recorded collection batches, the posts of its own Conversation and the references the owner selected, and every other Brain record or acquired source is refused at the door (mentis.magnet.scope). A Perspective answer uses retained evidence; an evolving summary also freezes this Magnet's definition, Conversation and Perspective interpretations, with its cutoff and omissions; no authorization widens them. The owner may authorize one conversation exchange to reach a named outside source, and an answer that reached one says so in its provenance.";
 
 pub const INTENT_EVENT: &str = "SELECT seq,turn,detail FROM operational \
     INDEXED BY idx_operational_conversation WHERE conversation=?1 AND act='magnet-perspective-event' \
@@ -24,6 +26,22 @@ pub const INTENT_BINDING: &str = "SELECT detail FROM operational \
 pub const REQUEST_ACT: &str =
     "SELECT act,actor,conversation,turn,detail FROM operational WHERE id=?1";
 pub const REQUEST_TURN: &str = "SELECT body,attributed_to,written_by FROM entry WHERE id=?1";
+pub const QUESTION_EVENT: &str = "SELECT seq,turn,detail FROM operational \
+    INDEXED BY idx_operational_conversation WHERE conversation=?1 AND act='magnet-perspective-event' \
+    AND json_extract(detail,'$.magnet')=?2 AND json_extract(detail,'$.perspective')=?3 \
+    AND json_extract(detail,'$.event')='question' \
+    AND json_extract(detail,'$.snapshot.ref')=?4 ORDER BY seq DESC LIMIT 2";
+pub const TOPIC_THROUGH: &str = "SELECT coalesce(max(seq),0) FROM operational \
+    INDEXED BY idx_operational_conversation WHERE conversation=?1 AND act='magnet-perspective-event' \
+    AND json_extract(detail,'$.magnet')=?2 AND json_extract(detail,'$.perspective')=?3";
+pub const TOPIC_EVENTS: &str = "SELECT seq,turn,detail FROM operational \
+    INDEXED BY idx_operational_conversation WHERE conversation=?1 AND act='magnet-perspective-event' \
+    AND json_extract(detail,'$.magnet')=?2 AND json_extract(detail,'$.perspective')=?3 \
+    AND seq>?4 AND seq<=?5 ORDER BY seq LIMIT 101";
+pub const STANDING: &str = "SELECT json_extract(detail,'$.perspective') FROM operational \
+    INDEXED BY idx_operational_conversation WHERE conversation=?1 AND act='magnet-perspective-event' \
+    AND json_extract(detail,'$.magnet')=?2 AND json_extract(detail,'$.event')='created' \
+    AND json_extract(detail,'$.data.standing') IS 1 ORDER BY seq LIMIT 1";
 
 fn text(row: &dyn Row, at: usize) -> Option<String> {
     row.value(at).ok()?.text().map(str::to_owned)
@@ -54,6 +72,184 @@ fn event_row(row: &dyn Row) -> Option<Json> {
     detail.insert("seq".into(), Json::from(seq));
     detail.insert("post".into(), Json::String(turn));
     Some(Json::Object(detail))
+}
+
+fn package(brain: &str, mid: &str, kind: &str, values: Json) -> Json {
+    let mut out = serde_json::json!({
+        "format": "mentis.magnet-perspective", "version": 1, "kind": kind,
+        "brain": brain, "magnet": mid
+    }).as_object().cloned().unwrap();
+    if let Some(values) = values.as_object() { out.extend(values.clone()); }
+    Json::Object(out)
+}
+
+fn records(
+    tx: &mut Txn<'_>, brain: &str, conversation: &str, mid: &str, topic: &str,
+) -> Result<Json, WriteError> {
+    let mut through = 0;
+    tx.query(TOPIC_THROUGH, &[Param::Text(conversation), Param::Text(mid), Param::Text(topic)], &mut |row| {
+        through = row.value(0)?.integer().unwrap_or(0);
+        Ok(Flow::Stop)
+    })?;
+    let mut after = 0;
+    let mut events = Vec::new();
+    let mut cost = 0;
+    loop {
+        let mut page = Vec::new();
+        tx.query(TOPIC_EVENTS, &[
+            Param::Text(conversation), Param::Text(mid), Param::Text(topic),
+            Param::Integer(after), Param::Integer(through),
+        ], &mut |row| {
+            if let Some(event) = event_row(row) { page.push(event); }
+            Ok(Flow::Continue)
+        })?;
+        if page.is_empty() { break; }
+        for event in page.iter().take(100) {
+            cost += serde_json::to_vec(event).map_or(MAX_BYTES + 1, |raw| raw.len());
+            if cost > MAX_BYTES {
+                return Err(refusal("history-too-large",
+                    "this continuation's durable records exceed 8 MiB; choose a narrower explicit inquiry or start a fresh inquiry",
+                    Json::Null));
+            }
+            events.push(event.clone());
+        }
+        after = page.iter().take(100).filter_map(|event| event.get("seq").and_then(Json::as_i64)).max()
+            .unwrap_or(after);
+        if page.len() <= 100 || after >= through { break; }
+    }
+    Ok(package(brain, mid, "records", serde_json::json!({
+        "perspective": topic, "through": through, "continuation": false,
+        "events": events, "dependencies": []
+    })))
+}
+
+fn prepared_answer(row: &Json, brain: &str, mid: &str, topic: &str) -> Json {
+    let data = row.get("data").and_then(Json::as_object).cloned().unwrap_or_default();
+    let artifacts = data.get("artifacts").and_then(Json::as_array).cloned().unwrap_or_default();
+    let parts = artifacts.iter().map(|artifact| serde_json::json!({
+        "type": "file", "ref": artifact.get("ref").cloned().unwrap_or(Json::Null),
+        "media_type": artifact.get("media_type").cloned().unwrap_or(Json::Null),
+        "alt": "Perspective evidence"
+    })).collect::<Vec<_>>();
+    let intent = row.get("post").and_then(Json::as_str).unwrap_or("");
+    serde_json::json!({
+        "intent": intent, "magnet": mid, "perspective": topic, "brain": brain,
+        "question": data.get("question").cloned().unwrap_or(Json::Null),
+        "manifest": data.get("manifest").cloned().unwrap_or(Json::Null),
+        "records": data.get("records").cloned().unwrap_or(Json::Null),
+        "artifacts": artifacts, "closure": data.get("closure").cloned().unwrap_or(Json::Null),
+        "reach": "work", "request_op": format!("perspective-request:{intent}"),
+        "text": data.get("text").cloned().unwrap_or(Json::Null), "parts": parts,
+        "disclosure": DISCLOSURE
+    })
+}
+
+/// Prepare the ordinary, non-continuation first-use slice.  Prior-answer reuse and the standing
+/// summary carry reconciliation/context semantics and remain unclaimed until their native readers
+/// compose with this same closure.
+pub fn prepare(
+    tx: &mut Txn<'_>, root: &Path, at: f64, actor: &str, conversation: &str,
+    mid: &str, topic: &str, body: &Json,
+) -> Result<Json, WriteError> {
+    let brain = body.get("brain").and_then(Json::as_str).unwrap_or("");
+    perspective::topic(tx, conversation, mid, topic)?;
+    let question_ref = body.get("question").and_then(Json::as_str).unwrap_or("");
+    let mut question_row = None;
+    tx.query(QUESTION_EVENT, &[
+        Param::Text(conversation), Param::Text(mid), Param::Text(topic), Param::Text(question_ref),
+    ], &mut |row| {
+        question_row = event_row(row);
+        Ok(Flow::Stop)
+    })?;
+    let question_row = question_row.ok_or_else(|| refusal("wrong-question",
+        "this is not an immutable question revision of this Perspective", Json::Null))?;
+    let question_expected = question_row.get("snapshot").cloned().ok_or_else(|| refusal(
+        "wrong-question", "this is not an immutable question revision of this Perspective", Json::Null))?;
+    let batches = perspective_evidence::references(body.get("batches"), "batches")?;
+    if batches.is_empty() {
+        return Err(refusal("batch-required", "select at least one retained collection batch", Json::Null));
+    }
+    let mut standing = None;
+    tx.query(STANDING, &[Param::Text(conversation), Param::Text(mid)], &mut |row| {
+        standing = text(row, 0); Ok(Flow::Stop)
+    })?;
+    if standing.as_deref() == Some(topic) {
+        return Err(WriteError::Unsure { detail: "standing Perspective preparation is not native yet".into() });
+    }
+    let mut closure = Closure::new(root, brain, mid, conversation, 1);
+    let mut captured = Vec::new();
+    for reference in &batches {
+        closure.add(tx, reference, None, None)?;
+        captured.push((reference.clone(), closure.object(reference).cloned().unwrap_or(Json::Null)));
+    }
+    closure.add(tx, question_ref, Some(&question_expected), None)?;
+    let question_text = closure.object(question_ref).filter(|question| {
+        question.get("kind").and_then(Json::as_str) == Some("question")
+            && question.get("perspective").and_then(Json::as_str) == Some(topic)
+    }).and_then(|question| question.get("text").cloned())
+        .ok_or_else(|| refusal("wrong-question", "the question belongs to a different Perspective", Json::Null))?;
+    let originals = perspective_evidence::originals(&captured,
+        body.get("selections").unwrap_or(&Json::Null))?;
+
+    let definition_path = root.join("presentation").join("magnets").join(format!("{mid}.json"));
+    let raw_definition = std::fs::read(&definition_path).map_err(|_| refusal("definition-unreadable",
+        "the Magnet's exact current definition could not be frozen", Json::Null))?;
+    if raw_definition.len() > MAX_BYTES.saturating_sub(closure.bytes())
+        || std::str::from_utf8(&raw_definition).ok()
+            .and_then(|raw| serde_json::from_str::<Json>(raw).ok()).is_none()
+    {
+        return Err(refusal("definition-unreadable",
+            "the Magnet's exact current definition could not be frozen", Json::Null));
+    }
+    let definition = perspective::hold_bytes(tx, root, at, actor, &raw_definition,
+        &format!("magnet-definition:{mid}"), "magnet-perspective-definition",
+        &format!("{mid}-definition.json"), "application/json")?;
+    closure.add(tx, definition.get("ref").and_then(Json::as_str).unwrap_or(""), Some(&definition), None)?;
+
+    let records_value = records(tx, brain, conversation, mid, topic)?;
+    let records_desc = perspective::hold(tx, root, at, actor, mid, &records_value, "records")?;
+    closure.add(tx, records_desc.get("ref").and_then(Json::as_str).unwrap_or(""), Some(&records_desc), None)?;
+    let omissions = captured.iter().map(|(reference, batch)| {
+        let page = batch.get("page").cloned().unwrap_or(Json::Null);
+        let sources = page.get("sources").and_then(Json::as_array).into_iter().flatten().map(|source| {
+            serde_json::json!({"key": source.get("key").cloned().unwrap_or(Json::Null),
+                "status": source.get("status").cloned().unwrap_or(Json::Null),
+                "reason": source.get("reason").cloned().unwrap_or(Json::Null),
+                "kept": source.get("kept").cloned().unwrap_or(Json::Null)})
+        }).collect::<Vec<_>>();
+        serde_json::json!({"batch": reference,
+            "page_state": page.get("state").cloned().unwrap_or(Json::Null), "sources": sources})
+    }).collect::<Vec<_>>();
+    let direct = batches.iter().cloned().map(Json::String)
+        .chain([Json::String(question_ref.into()), definition.get("ref").cloned().unwrap_or(Json::Null),
+            records_desc.get("ref").cloned().unwrap_or(Json::Null)]).collect::<Vec<_>>();
+    let support = if originals.is_empty() { "unsupported" } else { "supported" };
+    let manifest = package(brain, mid, "manifest", serde_json::json!({
+        "perspective": topic, "question": question_expected, "definition": definition,
+        "batches": batches.iter().filter_map(|reference| closure.descriptor(reference)).collect::<Vec<_>>(),
+        "records": records_desc, "priors": [], "reuse_receipts": [], "declared_context": [],
+        "originals": originals, "support": support,
+        "omissions": omissions, "edges": closure.edges(), "direct": direct,
+        "dependencies": closure.descriptors()
+    }));
+    let manifest_size = serde_json::to_vec(&manifest).map_or(MAX_BYTES + 1, |raw| raw.len());
+    if closure.bytes() + manifest_size > MAX_BYTES {
+        return Err(refusal("byte-limit",
+            "the complete input package, including its manifest, exceeds 8 MiB (8388608 bytes); narrow sources, types or dates and Collect a smaller batch",
+            serde_json::json!({"size": closure.bytes() + manifest_size, "limit": MAX_BYTES})));
+    }
+    let manifest_desc = perspective::hold(tx, root, at, actor, mid, &manifest, "manifest")?;
+    let mut artifacts = closure.descriptors();
+    artifacts.push(manifest_desc.clone());
+    let data = serde_json::json!({
+        "question": question_expected, "manifest": manifest_desc, "records": records_desc,
+        "artifacts": artifacts, "closure": {"count": artifacts.len(),
+            "bytes": closure.bytes() + manifest_size},
+        "text": question_text
+    });
+    let row = perspective::event(tx, root, at, actor, conversation, mid, brain, Some(topic),
+        "prepared", data, None)?;
+    Ok(prepared_answer(&row, brain, mid, topic))
 }
 
 fn prepared(

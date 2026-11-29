@@ -272,3 +272,37 @@ async fn perspective_intent_binding_stays_in_rust_and_python_reads_it() {
     let python = intent_oracle(&root, mid, topic, intent);
     assert_eq!(python["intent"], read);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ordinary_first_use_perspective_preparation_stays_in_rust() {
+    let root = root().with_file_name(format!("perspective-prepare-{}", std::process::id()));
+    let fixture = seed(&root);
+    let credential = root.parent().unwrap().join(format!("{}.owner-auth.json",
+        root.file_name().unwrap().to_string_lossy()));
+    std::fs::write(credential,
+        r#"{"format":1,"install":"native","mode":"trusted-local","sessions":[]}"#).unwrap();
+    let address = front(&root).await;
+    let mid = fixture["magnet"].as_str().unwrap();
+    let topic = fixture["ordinary"].as_str().unwrap();
+    let path = format!("/fluid/api/magnets/{mid}/perspectives/{topic}/prepare");
+    let body = serde_json::json!({
+        "brain": fixture["brain"], "op": "prepare-native-1",
+        "question": fixture["question"], "batches": [fixture["batch"].clone()],
+        "selections": []
+    });
+    let (status, prepared) = post(address, &path, &body).await;
+    assert_eq!(status, 200, "{prepared}");
+    assert_eq!(prepared["magnet"], mid);
+    assert_eq!(prepared["perspective"], topic);
+    assert_eq!(prepared["reach"], "work");
+    assert_eq!(prepared["closure"]["count"], prepared["artifacts"].as_array().unwrap().len());
+    assert_eq!(prepared["parts"].as_array().unwrap().len(), prepared["artifacts"].as_array().unwrap().len());
+    assert_eq!(prepared["request_op"], format!("perspective-request:{}", prepared["intent"].as_str().unwrap()));
+
+    let (status, replayed) = post(address, &path, &body).await;
+    assert_eq!(status, 200, "{replayed}");
+    assert_eq!(replayed["intent"], prepared["intent"]);
+    assert_eq!(replayed["replayed"], true);
+    let python = intent_oracle(&root, mid, topic, prepared["intent"].as_str().unwrap());
+    assert_eq!(python["intent"]["prepared"], prepared);
+}

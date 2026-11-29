@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Build one deterministic Perspective record for the Rust read-door acceptance."""
 import json
+import os
 import pathlib
 import sys
+
+os.environ.setdefault("MENTIS_TEST_OWNER_TOKEN", "perspective-seed")
 
 from mentis.conversation.owner import _owner
 from mentis.fluid import commands
@@ -11,9 +14,20 @@ from mentis.magnet import perspectives as P
 from mentis.magnet import perspectives_evidence as E
 from mentis.magnet import perspectives_work as W
 from mentis.web import _State, fixture
+from tests.test_magnet_activation import World, artifact_of, ask_commit, define_from
 
 root = pathlib.Path(sys.argv[1])
 fixture.build(str(root))
+credential = root.parent / f"{root.name}.owner-auth.json"
+credential.write_text('{"format":1,"install":"native","mode":"trusted-local","sessions":[]}',
+                      encoding="utf-8")
+activation_world = World(root)
+activation_raw = artifact_of(activation_world, op="perspective-seed-batch")
+define_from(activation_world, activation_raw)
+activated = ask_commit(activation_world, activation_raw)
+assert "artifact" in activated.get("body", {}), activated
+batch = activated["body"]["artifact"]
+activation_world.stop()
 state = _State(str(root))
 mid = "mag-a1c7e2f09b3d4e68"
 artifact = json.loads(pathlib.Path(
@@ -22,7 +36,7 @@ artifact = json.loads(pathlib.Path(
 path = root / "presentation" / "magnets" / f"{mid}.json"
 path.parent.mkdir(parents=True, exist_ok=True)
 definition = json.loads(artifact["definition"]["raw"])
-definition["conversation"] = state.corpus.entries_of_kind("conversation")[0]["id"]
+definition["conversation"] = activated["body"]["conversation"]
 path.write_text(json.dumps(definition), encoding="utf-8")
 brain = brain_key(state.corpus)
 by = _owner(state.cv)
@@ -105,5 +119,6 @@ expected = {
 }
 print(json.dumps({"brain": brain, "magnet": mid,
                   "standing": standing_id, "ordinary": ordinary_id, "intent": intent,
+                  "question": ordinary["question"]["ref"], "batch": batch["ref"],
                   "bind_intent": bind_intent, "bind_request": bind_request,
                   "expected": expected}, sort_keys=True))

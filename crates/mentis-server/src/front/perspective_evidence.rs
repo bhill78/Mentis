@@ -200,6 +200,7 @@ pub struct Closure {
     magnet: String,
     conversation: String,
     reserve_refs: usize,
+    order: Vec<String>,
     nodes: HashMap<String, Descriptor>,
     objects: HashMap<String, Json>,
     raw: HashMap<String, Vec<u8>>,
@@ -223,6 +224,7 @@ impl Closure {
             magnet: magnet.into(),
             conversation: conversation.into(),
             reserve_refs,
+            order: Vec::new(),
             nodes: HashMap::new(),
             objects: HashMap::new(),
             raw: HashMap::new(),
@@ -280,6 +282,7 @@ impl Closure {
         let raw = bytes(&self.root, &held, MAX_BYTES - self.bytes)?;
         self.bytes += raw.len();
         let object: Json = serde_json::from_slice(&raw).unwrap_or(Json::Null);
+        self.order.push(reference.into());
         self.nodes.insert(reference.into(), held.clone());
         self.raw.insert(reference.into(), raw);
         self.active.insert(reference.into());
@@ -397,6 +400,35 @@ impl Closure {
         self.objects.get(reference)
     }
 
+    pub fn descriptors(&self) -> Vec<Json> {
+        self.order.iter().filter_map(|reference| self.nodes.get(reference).map(Descriptor::json)).collect()
+    }
+
+    pub fn edges(&self) -> &[Json] {
+        &self.edges
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+}
+
+pub fn references(value: Option<&Json>, label: &str) -> Result<Vec<String>, WriteError> {
+    let values = value.and_then(Json::as_array).filter(|values| values.len() <= MAX_REFS + 1)
+        .ok_or_else(|| refusal("invalid-references",
+            &format!("{label} is a list of at most 33 immutable Admission references"), Json::Null))?;
+    let mut found = Vec::new();
+    for value in values {
+        let reference = value.as_str().filter(|value| valid_ref(value)).ok_or_else(|| {
+            refusal("invalid-references",
+                &format!("{label} is a list of at most 33 immutable Admission references"), Json::Null)
+        })?;
+        if !found.iter().any(|held| held == reference) {
+            found.push(reference.into());
+        }
+    }
+    Ok(found)
 }
 
 fn invalid_selection(error: &str) -> WriteError {

@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use mentis_record::pyjson::{self, Py};
 use mentis_record::write::{ActRecord, EntryRecord, Txn, WriteError};
-use mentis_record::{Flow, Param};
+use mentis_record::{Flow, Param, ReadClass};
 use serde_json::{Map, Value as Json};
 use sha2::{Digest, Sha256};
 use tokio::net::TcpStream;
@@ -47,13 +47,15 @@ const STANDING: &str = "SELECT json_extract(detail,'$.perspective') FROM operati
 pub(super) const PRIOR_KEY: &str = "SELECT id,detail FROM operational INDEXED BY idx_operational_actor \
     WHERE actor=?1 AND act='operation-keyed' AND json_extract(detail,'$.op')=?2 ORDER BY seq";
 
-pub const STATEMENTS: [&str; 16] = [
+pub const STATEMENTS: [&str; 20] = [
     OWNER, DEFINITION, NODE_KIND, TOPIC_HOME, LAST_EVENT, LAST_TOPIC_EVENT, LAST_MAGNET_EVENT,
     STANDING, PRIOR_KEY, super::perspective_grounded::INTENT_EVENT,
     super::perspective_grounded::INTENT_BINDING,
     super::perspective_grounded::REQUEST_ACT, super::perspective_grounded::REQUEST_TURN,
     super::perspective_evidence::ADMISSION, super::perspective_evidence::PURGED,
     super::perspective_evidence::BATCH_EVENT,
+    super::perspective_grounded::QUESTION_EVENT, super::perspective_grounded::TOPIC_THROUGH,
+    super::perspective_grounded::TOPIC_EVENTS, super::perspective_grounded::STANDING,
 ];
 
 pub enum Ended {
@@ -71,6 +73,7 @@ enum Asked {
     Challenge,
     Retire,
     Resume,
+    Prepare,
     Bind,
 }
 
@@ -105,7 +108,7 @@ fn definition(tx: &mut Txn<'_>, name: &str) -> Result<i64, WriteError> {
     found.ok_or_else(|| WriteError::Unsure { detail: format!("the record defines no {name}") })
 }
 
-fn append_link(
+pub(super) fn append_link(
     tx: &mut Txn<'_>, at: f64, from: &str, to: &str, relation: &str,
     reason: &str, actor: &str,
 ) -> Result<String, WriteError> {
@@ -126,7 +129,7 @@ pub(super) fn artifact_path(root: &Path, digest: &str) -> std::path::PathBuf {
     root.join("artifacts").join("sha256").join(&digest[..2]).join(digest)
 }
 
-fn hold(
+pub(super) fn hold(
     tx: &mut Txn<'_>, root: &Path, at: f64, actor: &str, mid: &str,
     value: &Json, name: &str,
 ) -> Result<Json, WriteError> {
@@ -168,6 +171,47 @@ fn hold(
     append_link(tx, at, &act, &admission, "produced", "bytes crossed into Mentis", actor)?;
     Ok(serde_json::json!({"ref": admission, "digest": digest, "size": data.len(),
         "media_type": "application/json"}))
+}
+
+pub(super) fn hold_bytes(
+    tx: &mut Txn<'_>, root: &Path, at: f64, actor: &str, bytes: &[u8], source: &str,
+    door: &str, claimed_name: &str, media_type: &str,
+) -> Result<Json, WriteError> {
+    let digest: String = Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect();
+    let fresh = crate::artifacts::put(&artifact_path(root, &digest), bytes, &digest).map_err(|stop| match stop {
+        crate::artifacts::Stop::Write(error) => error,
+        crate::artifacts::Stop::Forward(why) => WriteError::Unsure { detail: why.into() },
+    })?;
+    let admission = super::door::new_id("adm");
+    tx.append_entry(&EntryRecord {
+        id: admission.clone(), family: "admission".into(), def_name: Some("admission".into()),
+        def_version: Some(1),
+        body: pyjson::dict([
+            ("source", Py::str(source)), ("locator", Py::str(format!("sha256:{digest}"))),
+            ("observed_at", Py::None), ("admitted_at", Py::Float(at)), ("payload", Py::None),
+            ("payload_type", Py::str(media_type)),
+            ("envelope", pyjson::dict([
+                ("size", Py::int(bytes.len())), ("door", Py::str(door)),
+                ("claimed_name", Py::str(claimed_name)), ("claimed_media_type", Py::str(media_type)),
+            ])),
+            ("content", Py::str("held")), ("batch", Py::None),
+        ]),
+        attributed_to: actor.into(), written_by: Some("unattributed-local-request".into()),
+        recorded_at: at, origin: None, link_from: None, link_to: None,
+        link_relation: None, link_relation_version: None,
+    })?;
+    let act = super::door::new_id("opr");
+    tx.append_act(&ActRecord {
+        id: act.clone(), at, actor: actor.into(), act: "artifact-submitted".into(),
+        about: Some(Py::List(vec![Py::str(&admission)])),
+        detail: Some(pyjson::dict([
+            ("digest", Py::str(&digest)), ("size", Py::int(bytes.len())),
+            ("claimed_name", Py::str(claimed_name)), ("new_blob", Py::Bool(fresh)),
+        ])), ..ActRecord::default()
+    })?;
+    append_link(tx, at, &act, &admission, "produced", "bytes crossed into Mentis", actor)?;
+    Ok(serde_json::json!({"ref": admission, "digest": digest, "size": bytes.len(),
+        "media_type": media_type}))
 }
 
 pub(super) fn event(
@@ -357,6 +401,8 @@ fn operation(
             let topic_id = topic_id.ok_or_else(|| WriteError::Refused { detail: "a Perspective is required".into() })?;
             topic(tx, conversation, mid, topic_id)?;
             match other {
+                Asked::Prepare => super::perspective_grounded::prepare(
+                    tx, root, at, actor, conversation, mid, topic_id, body),
                 Asked::Bind => super::perspective_grounded::bind(
                     tx, root, at, actor, conversation, mid, topic_id, body),
                 Asked::Question => {
@@ -405,6 +451,7 @@ fn parse_path(path: &str) -> Option<(String, Option<String>, Asked)> {
         [mid, "perspectives", topic, "challenge"] => Some(((*mid).into(), Some((*topic).into()), Asked::Challenge)),
         [mid, "perspectives", topic, "retire"] => Some(((*mid).into(), Some((*topic).into()), Asked::Retire)),
         [mid, "perspectives", topic, "resume"] => Some(((*mid).into(), Some((*topic).into()), Asked::Resume)),
+        [mid, "perspectives", topic, "prepare"] => Some(((*mid).into(), Some((*topic).into()), Asked::Prepare)),
         [mid, "perspectives", topic, "bind"] => Some(((*mid).into(), Some((*topic).into()), Asked::Bind)),
         [mid, "perspectives", topic, "branch"] => Some(((*mid).into(), None, Asked::Create { parent: Some((*topic).into()) })),
         _ => None,
@@ -430,6 +477,7 @@ fn validate(asked: &Asked, body: &Json) -> Result<(), Invalid> {
         Asked::Rename => &["brain", "op", "name"],
         Asked::Challenge => &["brain", "op", "text", "reason"],
         Asked::Retire | Asked::Resume => &["brain", "op", "reason"],
+        Asked::Prepare => &["brain", "op", "question", "batches", "selections", "priors", "declared_context", "continuation"],
         Asked::Bind => &["brain", "op", "intent", "request"],
     };
     if object.keys().any(|key| !allowed.contains(&key.as_str())) {
@@ -449,6 +497,22 @@ fn validate(asked: &Asked, body: &Json) -> Result<(), Invalid> {
         Asked::Create { .. } => { checked("name", false)?; checked("question", false)?; }
         Asked::Question | Asked::Challenge => checked("text", false)?,
         Asked::Rename => checked("name", false)?,
+        Asked::Prepare => {
+            checked("question", false)?;
+            for field in ["batches", "selections"] {
+                if !object.get(field).is_some_and(Json::is_array) {
+                    return Err(invalid("invalid-fields", format!("{field} is a list")));
+                }
+            }
+            for field in ["priors", "declared_context"] {
+                if object.contains_key(field) && !object.get(field).is_some_and(Json::is_array) {
+                    return Err(invalid("invalid-fields", format!("{field} is a list")));
+                }
+            }
+            if object.contains_key("continuation") && !object.get("continuation").is_some_and(Json::is_boolean) {
+                return Err(invalid("invalid-continuation", "continuation is true or false"));
+            }
+        }
         _ => {}
     }
     if object.contains_key("reason") && !object.get("reason").is_some_and(|value| value.is_null() || value.as_str().is_some_and(|value| value.len() <= TEXT_MAX)) {
@@ -482,6 +546,12 @@ pub async fn post(
         buffer.drain(..length); *still_unread = false;
         return response(422, serde_json::json!({"refused": true, "code": error.code, "error": error.error}), client_closes);
     }
+    if matches!(asked, Asked::Prepare) {
+        let native_slice = body.get("priors").and_then(Json::as_array).is_none_or(Vec::is_empty)
+            && body.get("declared_context").and_then(Json::as_array).is_none_or(Vec::is_empty)
+            && body.get("continuation").and_then(Json::as_bool).is_none_or(|value| !value);
+        if !native_slice { return Ended::NotOwned; }
+    }
     let brain = body.get("brain").and_then(Json::as_str);
     if shared.brain_key.as_ref().ok().and_then(|value| value.as_deref()) != brain {
         buffer.drain(..length); *still_unread = false;
@@ -495,12 +565,27 @@ pub async fn post(
         buffer.drain(..length); *still_unread = false;
         return response(422, serde_json::json!({"refused": true, "code": "conversation-required", "error": "Open the Magnet's own Conversation before creating a Perspective"}), client_closes);
     };
+    if matches!(asked, Asked::Prepare) {
+        let Ok(mut scope) = shared.context.record.read_scope(ReadClass::Foreground) else {
+            return Ended::NotOwned;
+        };
+        let mut standing = None;
+        if scope.query(super::perspective_grounded::STANDING,
+            &[Param::Text(&conversation), Param::Text(&mid)], &mut |row| {
+                standing = text_col(row, 0); Ok(Flow::Stop)
+            }).is_err()
+        {
+            return Ended::NotOwned;
+        }
+        if standing.as_deref() == topic_id.as_deref() { return Ended::NotOwned; }
+    }
     let Some(writer) = shared.writer() else { return Ended::NotOwned; };
     let request = serde_json::json!({"route": "magnet-perspective", "magnet": mid,
         "perspective": topic_id, "verb": match &asked {
             Asked::Create { parent: None } => "create", Asked::Create { parent: Some(_) } => "branch",
             Asked::Selected => "selected", Asked::Question => "question", Asked::Rename => "rename",
             Asked::Challenge => "challenge", Asked::Retire => "retire", Asked::Resume => "resume",
+            Asked::Prepare => "prepare",
             Asked::Bind => "bind",
         }, "body": body});
     let request_py = match json_py(&request) { Ok(value) => value, Err(error) => return response(422, serde_json::json!({"refused": true, "error": error}), client_closes) };
