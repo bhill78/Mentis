@@ -44,7 +44,7 @@ def _top(world, runs, cid, alias):
 
 def _dispatch(world, out, who):
     import mentis.web as web
-    web.dispatch_soon(world["state"], conversation=out["conversation"], turn=out["turn"],
+    web.dispatch_oracle_soon(world["state"], conversation=out["conversation"], turn=out["turn"],
                       participant=who, work="a part", expectation=out["expectation"])
 
 
@@ -371,7 +371,7 @@ def _line_with_waiter(world, runs):
 
 def _dispatch_request(world, cid, exp, who):
     import mentis.web as web
-    web.dispatch_soon(world["state"], conversation=cid, turn=world["cv"]._act(exp)["turn"],
+    web.dispatch_oracle_soon(world["state"], conversation=cid, turn=world["cv"]._act(exp)["turn"],
                       participant=who, work="carry on", expectation=exp)
 
 

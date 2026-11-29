@@ -6,12 +6,12 @@ pulse's words). Governed by section 3.3 of `adm-56082aa297b0`.
 
 **It is never used for authority or a write decision.**
 
-## Where live state comes from (M1, 2026-11-28)
+## Where live state comes from (M4)
 
-**The front is MARS's parent and holds run state itself** (`mars::runs::Runs`): what MARS reports,
-observed from the ACP the front relays, and what the dispatcher decided, told by Python on the relay
-as one `_mentis/live` notification whenever it changes (`MentisService.live_dispatch`, interim until
-M4). **Nothing asks Python for live state.**
+**The front is MARS's parent and the production dispatcher.** It holds run state itself
+(`mars::runs::Runs`): what MARS reports is observed from ACP, and native starts, endings, active
+executions and drain state are published directly. Python's `_mentis/live` sender is deleted and the
+relay ignores stale notifications. **Nothing asks Python for live state.**
 
 **The poller is removed (done, 2026-11-28).** `--mars` is required of every front, so no launch path
 leaves Python as MARS's parent behind a front. The front's poll loop and its timings, the snapshot
@@ -27,9 +27,8 @@ stable encoding of what it holds (`mentis-live/1`: instances, each run's marks s
 executions), **not Python's `repr`**, since a token is only ever compared with one from the same
 server. A fresh answer has Python's shape exactly: no `live` member is added.
 
-So a reader rereads once per live change and never for Python: Python stalled, suspended or slow
-changes nothing; Python killed takes what its dispatcher said with its relay connection, which is at
-most one change of hash. Tests: `tests/front/test_live_snapshot.py` (row K under M1),
+So a reader rereads once per live change and never for Python: Python stalled, suspended, killed or
+slow changes nothing. Tests: `tests/front/test_live_snapshot.py` (row K under M1),
 `crates/mentis-server/tests/front.rs`, `front::snapshot`'s own.
 
 **Reads never forward for their live half (M0, kept under M1).** The front hands each route that

@@ -50,7 +50,7 @@ from mentis.refusal import (StructuredRefusal as _StructuredRefusal,
                             body as _refusal_body)
 from mentis.conversation import (content_of, rendering_of, standing_state,
                                  text as text_part)
-from mentis.web.dispatch import dispatch_soon
+from mentis.web.dispatch import dispatch_oracle_soon, dispatch_soon
 from mentis.spine.store import beside_writer_refused, reading_beside_writer
 # WRITING A POST IS A DOMAIN OPERATION (`mentis/conversation/posting.py`),
 # shared with Fluid's command door. The names this module and its callers

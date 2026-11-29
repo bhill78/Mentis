@@ -870,6 +870,7 @@ async fn forwards_under_a_slow_python() {
     std::fs::write(dist.join("index.html"), "<index>").unwrap();
     let config = Config {
         brain: brain.clone(),
+        workspace: brain.clone(),
         host: "127.0.0.1".into(),
         port: 0,
         upstream,

@@ -1,10 +1,9 @@
 //! What a read is told of live run state: the pulse's second half and every overlay. Contract:
 //! `docs/rust/contracts/live-snapshot.md`; the pulse token and its states are in [`crate::live`].
 //!
-//! **The front holds MARS (M1), so run state is its own** ([`crate::mars::runs::Runs`]), fed by
-//! the ACP it relays and by the dispatcher's `_mentis/live`. Nothing here polls or asks Python:
-//! the poll of `/private/live` this replaced is gone. Nothing here is used for authority or a
-//! write decision.
+//! **The front holds MARS and native production dispatch, so run state is its own**
+//! ([`crate::mars::runs::Runs`]), fed directly by native starts and the ACP it relays. Nothing here
+//! polls or asks Python. Nothing here is used for authority or a write decision.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

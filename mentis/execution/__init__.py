@@ -349,13 +349,11 @@ class FakeExecution:
         pass
 
 
-# ---- live state, told to the front (M1) ------------------------------------------------------
+# ---- retained Python-oracle live state --------------------------------------------------------
 #
-# THE FRONT HOLDS LIVE RUN STATE (M1): MARS is its child and every ACP message passes through it, so
-# it sees each run's events itself. What only the dispatcher knows -- the runs it opened and their
-# dispatch marks, its instance handles, the live executions -- it is told, whole, whenever that
-# changes (`MentisService.live_dispatch`). INTERIM UNTIL M4, when dispatch itself moves to Rust.
-# A process not behind a front registers no listener, and this costs it a loop over nothing.
+# Native production dispatch owns the front's live state directly. These listeners remain only for
+# Python dispatcher-oracle tests and Python-alone compatibility reads; no production relay registers
+# one and no `_mentis/live` notification is sent.
 
 _LIVE_LISTENERS: list = []
 

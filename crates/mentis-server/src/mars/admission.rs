@@ -1,0 +1,1129 @@
+//! Record-derived admission for a native dispatch hand-off.
+//!
+//! A production caller names only the durable request.  Everything that can affect what runs or
+//! where it runs is read here at one writer position, then the same projection is checked again in
+//! the `execution-started` transaction.  This is deliberately before node/runtime selection.
+
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use mentis_record::pyjson::{self, Py};
+use mentis_record::write::{Txn, WriteError, Writer};
+use mentis_record::{Flow, Param};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+use crate::artifacts::{Act, Rec, Stop, standings};
+use crate::session_work::{assigned_carrier, governed_named};
+use crate::turns::{authority_for_start, owner};
+
+use super::{mode, model, quota};
+
+const ASSIGNED: &str = "expectation-assigned";
+const REASSIGNED: &str = "work-reassigned";
+const RETRIED: &str = "work-retried";
+const RUNTIME_BOUND: &str = "runtime-bound";
+const ROUTED: &str = "agent-request-routed";
+pub const RUNTIME_DEFAULTS_READ: &str = "SELECT id, body, recorded_at FROM entry \
+     WHERE def_name = 'runtime-default' ORDER BY seq";
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RuntimeDefault {
+    pub declaration: String,
+    pub runtime: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreviousReply {
+    pub run: String,
+    pub participant: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Authored {
+    pub expectation: String,
+    pub conversation: String,
+    pub turn: String,
+    pub participant: String,
+    /// The newest unconsumed `work-resumed`, when this hand-off is a continuation.
+    pub resumed_from: Option<String>,
+    pub resume_detail: Option<Py>,
+    pub previous_reply: Option<PreviousReply>,
+    pub by_owner: bool,
+    pub work: String,
+    pub persona: Option<String>,
+    pub review: bool,
+    pub avoid_runtime: Option<String>,
+    pub review_default_yields: bool,
+    pub runtime_default: Option<RuntimeDefault>,
+    pub runtime: Option<String>,
+    pub runtime_source: Option<String>,
+    pub runtime_binding: Option<String>,
+    pub runtime_declaration: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub requires: Vec<String>,
+    pub governed: Vec<String>,
+    pub governing: Vec<Governed>,
+    pub routing: Option<Py>,
+    pub constraints: Option<Py>,
+    pub repository: Option<Py>,
+    pub execution_mode: Option<mode::Selection>,
+    pub managed: Option<Py>,
+    pub need: model::Need,
+    pub exploratory: bool,
+    pub standing: Vec<Value>,
+    pub quota_holds: Vec<quota::Hold>,
+    pub authority: Py,
+    /// Exact non-secret record projection installed on the proposed start and re-read at send 1.
+    pub projection: Py,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Governed {
+    pub id: String,
+    pub kind: String,
+    pub body: Py,
+    pub governs: bool,
+    pub persona: bool,
+}
+
+pub fn read(
+    writer: &Writer,
+    root: impl AsRef<Path>,
+    expectation: impl Into<String>,
+) -> Result<Authored, String> {
+    let root = root.as_ref().to_path_buf();
+    let expectation = expectation.into();
+    if expectation.is_empty() {
+        return Err("a native dispatch hand-off needs its durable request".into());
+    }
+    writer
+        .run(move |tx| read_in(tx, &root, &expectation))
+        .map_err(|error| format!("native dispatch admission could not be read: {error}"))
+}
+
+pub(crate) fn verify(
+    tx: &mut Txn<'_>,
+    root: &Path,
+    expectation: &str,
+    expected: &Py,
+) -> Result<(), WriteError> {
+    let current = read_in(tx, root, expectation)?.projection;
+    if &current != expected {
+        return Err(refused(
+            "the request's authored dispatch facts changed before the native start",
+        ));
+    }
+    Ok(())
+}
+
+fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored, WriteError> {
+    let mut rec = Rec::new(tx, root);
+    let exp = rec
+        .expectation(Some(expectation))
+        .map_err(policy_read)?
+        .ok_or_else(|| refused("the native hand-off does not name a request"))?;
+    let conversation = required(exp.conversation.clone(), "request Conversation")?;
+    let turn = required(exp.turn.clone(), "request Turn")?;
+    let (participant, _) = assigned_carrier(&mut rec, &exp).map_err(policy_read)?;
+    let participant = required(participant, "request's current carrier")?;
+    let owner = owner(&mut rec).map_err(policy_read)?;
+    let by_owner = owner.as_deref() == exp.actor.as_deref();
+    let work = rec
+        .presented_flow_text(&turn)
+        .map_err(policy_read)?
+        .filter(|work| !work.trim().is_empty())
+        .ok_or_else(|| refused("the request's authored Turn is deleted or empty"))?;
+    let children = rec.children(expectation).map_err(policy_read)?;
+    let latest_start = children
+        .iter()
+        .filter(|act| act.is("execution-started"))
+        .map(|act| act.seq)
+        .max()
+        .unwrap_or_default();
+    let resumed_from = children
+        .iter()
+        .filter(|act| act.is("work-resumed") && act.seq > latest_start)
+        .max_by_key(|act| act.seq)
+        .map(|act| act.id.clone());
+    let resume_detail = resumed_from.as_ref().and_then(|id| {
+        children
+            .iter()
+            .find(|act| &act.id == id)
+            .map(|act| act.detail.clone())
+    });
+    let previous_reply = if resumed_from.is_some() {
+        previous_reply(&mut rec, &children, &participant)?
+    } else {
+        None
+    };
+    let governed = governed_named(&mut rec, &exp)
+        .map_err(policy_read)?
+        .into_iter()
+        .map(|value| {
+            value
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| refused("governed material references must be non-empty text"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let scope = picked_scope(&children).unwrap_or(&exp);
+    let constraints = object(
+        scope.detail_get("constraints").map_err(policy_read)?,
+        "constraints",
+    )?;
+    let routing = object(scope.detail_get("routing").map_err(policy_read)?, "routing")?;
+    let repository = scope
+        .detail_get("repository")
+        .map_err(policy_read)?
+        .cloned()
+        .filter(Py::truthy);
+    let persona = latest_persona(&children).or_else(|| {
+        exp.detail_get("persona")
+            .ok()
+            .flatten()
+            .and_then(text)
+            .map(str::to_owned)
+    });
+    let model = optional_field(constraints.as_ref(), "model")?;
+    let effort = optional_field(constraints.as_ref(), "effort")?;
+    let need = model_need(routing.as_ref())?;
+    let exploratory = exploratory(routing.as_ref(), &need);
+    let mut requires = string_list(exp.detail_get("requires").map_err(policy_read)?, "requires")?;
+    requires.extend(string_list(
+        constraints.as_ref().and_then(|value| value.get("requires")),
+        "constraints.requires",
+    )?);
+    for child in &children {
+        if child.is(REASSIGNED) {
+            requires.extend(string_list(
+                child.detail_get("to_requires").map_err(policy_read)?,
+                "to_requires",
+            )?);
+        }
+    }
+    requires.retain(|item| !item.is_empty());
+    let mut unique = Vec::new();
+    for item in requires {
+        if !unique.contains(&item) {
+            unique.push(item);
+        }
+    }
+    let (runtime, mut runtime_source, runtime_binding, runtime_declaration) =
+        runtime_binding(&children, constraints.as_ref(), expectation)?;
+    let (review, avoid_runtime, review_default_yields) =
+        review_signal(&mut rec, persona.as_deref(), repository.as_ref())?;
+    let runtime_default = if runtime.is_none() {
+        runtime_default(&mut rec, &participant)?
+    } else {
+        None
+    };
+    if runtime_default
+        .as_ref()
+        .is_some_and(|declared| declared.runtime.is_none())
+    {
+        runtime_source = Some("declared-auto".into());
+    }
+    let authority = authority_for_start(&mut rec, expectation).map_err(policy_read)?;
+    let managed = managed_context(&mut rec, &turn)?;
+    let execution_mode = execution_mode(&mut rec, expectation, owner.as_deref())?;
+    let governing = governing_components(&mut rec, &conversation, persona.as_deref(), &governed)?;
+    let standing = model::standing(rec.tx)?;
+    let quota_holds = quota::read(rec.tx, now())?;
+    let projection = projection(
+        expectation,
+        &conversation,
+        &turn,
+        &participant,
+        resumed_from.as_deref(),
+        resume_detail.as_ref(),
+        previous_reply.as_ref(),
+        &work,
+        persona.as_deref(),
+        review,
+        avoid_runtime.as_deref(),
+        review_default_yields,
+        runtime_default.as_ref(),
+        runtime.as_deref(),
+        runtime_source.as_deref(),
+        runtime_binding.as_deref(),
+        runtime_declaration.as_deref(),
+        model.as_deref(),
+        effort.as_deref(),
+        &unique,
+        &governed,
+        &governing,
+        routing.as_ref(),
+        constraints.as_ref(),
+        repository.as_ref(),
+        execution_mode.as_ref(),
+        managed.as_ref(),
+        &quota_holds,
+        &authority,
+    );
+    Ok(Authored {
+        expectation: expectation.to_owned(),
+        conversation,
+        turn,
+        participant,
+        resumed_from,
+        resume_detail,
+        previous_reply,
+        by_owner,
+        work,
+        persona,
+        review,
+        avoid_runtime,
+        review_default_yields,
+        runtime_default,
+        runtime,
+        runtime_source,
+        runtime_binding,
+        runtime_declaration,
+        model,
+        effort,
+        requires: unique,
+        governed,
+        governing,
+        routing,
+        constraints,
+        repository,
+        execution_mode,
+        managed,
+        need,
+        exploratory,
+        standing,
+        quota_holds,
+        authority,
+        projection,
+    })
+}
+
+fn picked_scope<'a>(children: &'a [Act]) -> Option<&'a Act> {
+    children.iter().rev().find(|act| {
+        act.is(ASSIGNED)
+            && act
+                .detail_get("picked_up_under")
+                .ok()
+                .flatten()
+                .is_some_and(Py::truthy)
+    })
+}
+
+fn latest_persona(children: &[Act]) -> Option<String> {
+    children
+        .iter()
+        .filter(|act| act.is(ASSIGNED))
+        .max_by(|left, right| left.at.total_cmp(&right.at).then(left.seq.cmp(&right.seq)))
+        .and_then(|act| act.detail_get("persona").ok().flatten())
+        .and_then(text)
+        .map(str::to_owned)
+}
+
+/// Python's `review_signal_of`: review is declared by the established Persona name or by a
+/// `repository.review_of`. The runtime to avoid is the latest non-review run that authored the
+/// reviewed request, preferring its delegated descendants when it coordinated other work.
+fn review_signal(
+    rec: &mut Rec<'_, '_>,
+    persona: Option<&str>,
+    repository: Option<&Py>,
+) -> Result<(bool, Option<String>, bool), WriteError> {
+    let worn = persona_name(rec, persona)?
+        .to_lowercase()
+        .contains("review");
+    let author = repository
+        .filter(|value| matches!(value, Py::Dict(_)))
+        .and_then(|value| value.get("review_of"))
+        .and_then(Py::as_str)
+        .filter(|value| !value.is_empty());
+    if !worn && author.is_none() {
+        return Ok((false, None, false));
+    }
+    let Some(author) = author else {
+        return Ok((true, None, persona.is_none() || worn));
+    };
+    let mut seen = vec![author.to_owned()];
+    let mut frontier = vec![author.to_owned()];
+    let mut descendants = Vec::new();
+    while !frontier.is_empty() {
+        let mut next = Vec::new();
+        for request in frontier {
+            for child in rec.children(&request).map_err(policy_read)? {
+                if child.act == "expectation-recorded" && !seen.contains(&child.id) {
+                    seen.push(child.id.clone());
+                    descendants.push(child.id.clone());
+                    next.push(child.id);
+                }
+            }
+        }
+        frontier = next;
+    }
+    let mut delegated = Vec::new();
+    for request in descendants {
+        delegated.extend(authoring_runs(rec, &request)?);
+    }
+    let runs = if delegated.is_empty() {
+        authoring_runs(rec, author)?
+    } else {
+        delegated
+    };
+    // Python's `max(..., key=at)` keeps the first run when clocks tie.
+    let mut latest: Option<Act> = None;
+    for run in runs {
+        if latest.as_ref().is_none_or(|held| run.at > held.at) {
+            latest = Some(run);
+        }
+    }
+    let runtime = latest.and_then(|run| run.runtime);
+    Ok((true, runtime, persona.is_none() || worn))
+}
+
+fn authoring_runs(rec: &mut Rec<'_, '_>, request: &str) -> Result<Vec<Act>, WriteError> {
+    let mut runs = Vec::new();
+    for act in rec.children(request).map_err(policy_read)? {
+        if !act.is("execution-started") || act.runtime.as_deref().is_none_or(str::is_empty) {
+            continue;
+        }
+        let persona = act
+            .detail_get("persona")
+            .map_err(policy_read)?
+            .and_then(Py::as_str);
+        if persona_name(rec, persona)?
+            .to_lowercase()
+            .contains("review")
+        {
+            continue;
+        }
+        runs.push(act);
+    }
+    Ok(runs)
+}
+
+fn persona_name(rec: &mut Rec<'_, '_>, persona: Option<&str>) -> Result<String, WriteError> {
+    let Some(persona) = persona else {
+        return Ok(String::new());
+    };
+    Ok(rec
+        .entry(persona)
+        .map_err(policy_read)?
+        .and_then(|entry| {
+            entry
+                .body
+                .get("name")
+                .and_then(Py::as_str)
+                .map(str::to_owned)
+        })
+        .unwrap_or_default())
+}
+
+fn runtime_default(
+    rec: &mut Rec<'_, '_>,
+    participant: &str,
+) -> Result<Option<RuntimeDefault>, WriteError> {
+    let mut declarations = Vec::new();
+    let mut malformed = false;
+    rec.tx.query(RUNTIME_DEFAULTS_READ, &[], &mut |row| {
+        let id = row.value(0)?.text().map(str::to_owned);
+        let body = row.value(1)?.text().and_then(pyjson::loads);
+        let at = match row.value(2)? {
+            mentis_record::Value::Real(value) => Some(value),
+            mentis_record::Value::Integer(value) => Some(value as f64),
+            _ => None,
+        };
+        match (id, body, at) {
+            (Some(id), Some(body @ Py::Dict(_)), Some(at)) => {
+                if body.get("participant").and_then(Py::as_str) == Some(participant) {
+                    declarations.push((id, body, at));
+                }
+            }
+            _ => malformed = true,
+        }
+        Ok(Flow::Continue)
+    })?;
+    if malformed {
+        return Err(refused("a runtime-default declaration is unreadable"));
+    }
+    let ids: Vec<String> = declarations.iter().map(|(id, _, _)| id.clone()).collect();
+    let standing = standings(rec, &ids).map_err(policy_read)?;
+    let mut latest: Option<(String, Py, f64)> = None;
+    for (id, body, at) in declarations {
+        if !standing.get(&id).is_some_and(|state| state.0) {
+            continue;
+        }
+        if latest.as_ref().is_none_or(|(_, _, held)| at > *held) {
+            latest = Some((id, body, at));
+        }
+    }
+    let Some((declaration, body, _)) = latest else {
+        return Ok(None);
+    };
+    let runtime = match body.get("runtime") {
+        None | Some(Py::None) => None,
+        Some(Py::Str(value)) if !value.is_empty() => Some(value.clone()),
+        _ => return Err(refused("a runtime-default runtime is not text or null")),
+    };
+    Ok(Some(RuntimeDefault {
+        declaration,
+        runtime,
+    }))
+}
+
+fn runtime_binding(
+    children: &[Act],
+    constraints: Option<&Py>,
+    expectation: &str,
+) -> Result<
+    (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ),
+    WriteError,
+> {
+    let retried = children
+        .iter()
+        .filter(|act| act.is(RETRIED))
+        .map(|act| act.at)
+        .max_by(f64::total_cmp);
+    if let Some(moved) = children
+        .iter()
+        .filter(|act| {
+            act.is(REASSIGNED)
+                && retried.is_none_or(|at| act.at > at)
+                && act
+                    .detail_get("to_runtime")
+                    .ok()
+                    .flatten()
+                    .and_then(text)
+                    .is_some()
+        })
+        .max_by(|left, right| left.at.total_cmp(&right.at).then(left.seq.cmp(&right.seq)))
+    {
+        return Ok((
+            optional_field(Some(&moved.detail), "to_runtime")?,
+            Some("reassigned".into()),
+            Some(moved.id.clone()),
+            None,
+        ));
+    }
+    if let Some(runtime) = optional_field(constraints, "runtime")? {
+        let source = optional_field(constraints, "source")?.unwrap_or_else(|| "named".into());
+        return Ok((
+            Some(runtime),
+            Some(source),
+            Some(expectation.to_owned()),
+            optional_field(constraints, "declaration")?,
+        ));
+    }
+    if let Some(bound) = children
+        .iter()
+        .filter(|act| {
+            act.is(RUNTIME_BOUND)
+                && act.about_has(expectation).unwrap_or(false)
+                && act
+                    .detail_get("runtime")
+                    .ok()
+                    .flatten()
+                    .and_then(text)
+                    .is_some()
+        })
+        .max_by(|left, right| left.at.total_cmp(&right.at).then(left.seq.cmp(&right.seq)))
+    {
+        return Ok((
+            optional_field(Some(&bound.detail), "runtime")?,
+            optional_field(Some(&bound.detail), "source")?,
+            Some(bound.id.clone()),
+            optional_field(Some(&bound.detail), "declaration")?,
+        ));
+    }
+    Ok((None, Some("auto".into()), None, None))
+}
+
+fn governing_components(
+    rec: &mut Rec<'_, '_>,
+    conversation: &str,
+    persona: Option<&str>,
+    named: &[String],
+) -> Result<Vec<Governed>, WriteError> {
+    let mut candidates: Vec<(String, bool, bool)> = Vec::new();
+    let mut push = |id: String, named: bool, persona: bool| {
+        if let Some(held) = candidates.iter_mut().find(|(held, _, _)| held == &id) {
+            held.1 |= named;
+            held.2 |= persona;
+        } else {
+            candidates.push((id, named, persona));
+        }
+    };
+    if let Some(persona) = persona {
+        push(persona.to_owned(), true, true);
+        for id in placed_at(rec, persona)? {
+            push(id, true, false);
+        }
+    }
+    for id in named {
+        push(id.clone(), true, false);
+    }
+    for id in placed_at(rec, conversation)? {
+        push(id, false, false);
+    }
+    for brain in entries_of_kind(rec, "whole-brain")? {
+        for id in placed_at(rec, &brain)? {
+            push(id, false, false);
+        }
+    }
+    let ids: Vec<String> = candidates.iter().map(|(id, _, _)| id.clone()).collect();
+    let standing = standings(rec, &ids).map_err(policy_read)?;
+    let mut out = Vec::new();
+    for (id, named, persona) in candidates {
+        if !standing.get(&id).is_some_and(|state| state.0) {
+            continue;
+        }
+        let Some(entry) = rec.entry(&id).map_err(policy_read)? else {
+            continue;
+        };
+        let kind = entry.def_name.clone().unwrap_or_else(|| "material".into());
+        let definition = crate::turns::definition(rec, &kind).map_err(policy_read)?;
+        let governs = definition
+            .as_ref()
+            .and_then(|(_, body)| body.get("knowing"))
+            .and_then(Py::as_str)
+            == Some("how");
+        if !named && !governs {
+            continue;
+        }
+        out.push(Governed {
+            id,
+            kind,
+            body: entry.body,
+            governs,
+            persona,
+        });
+    }
+    Ok(out)
+}
+
+fn placed_at(rec: &mut Rec<'_, '_>, destination: &str) -> Result<Vec<String>, WriteError> {
+    let links = rec
+        .links_to(destination, "scoped-to")
+        .map_err(policy_read)?;
+    let link_ids: Vec<String> = links.iter().map(|(id, _)| id.clone()).collect();
+    let state = standings(rec, &link_ids).map_err(policy_read)?;
+    Ok(links
+        .into_iter()
+        .filter(|(link, _)| !state.get(link).is_some_and(|held| held.1))
+        .filter_map(|(_, from)| from)
+        .collect())
+}
+
+fn entries_of_kind(rec: &mut Rec<'_, '_>, kind: &str) -> Result<Vec<String>, WriteError> {
+    const IDS: &str = "SELECT id FROM entry WHERE family = 'entry' AND def_name = ?1 ORDER BY seq";
+    let mut ids = Vec::new();
+    rec.tx.query(IDS, &[Param::Text(kind)], &mut |row| {
+        if let Some(id) = row.value(0)?.text() {
+            ids.push(id.to_owned());
+        }
+        Ok(Flow::Continue)
+    })?;
+    Ok(ids)
+}
+
+fn previous_reply(
+    rec: &mut Rec<'_, '_>,
+    children: &[Act],
+    participant: &str,
+) -> Result<Option<PreviousReply>, WriteError> {
+    let mut starts = children
+        .iter()
+        .filter(|act| act.is("execution-started") && act.actor.as_deref() == Some(participant))
+        .cloned()
+        .collect::<Vec<_>>();
+    starts.sort_by(|left, right| right.at.total_cmp(&left.at).then(right.seq.cmp(&left.seq)));
+    for start in starts {
+        let ends = rec.children(&start.id).map_err(policy_read)?;
+        let Some(end) = ends
+            .iter()
+            .filter(|act| act.is("result-returned"))
+            .max_by_key(|act| act.seq)
+        else {
+            continue;
+        };
+        let Some(turn) = end.turn.as_deref() else {
+            continue;
+        };
+        let Some(text) = rec.presented_flow_text(turn).map_err(policy_read)? else {
+            continue;
+        };
+        return Ok(Some(PreviousReply {
+            run: start.id,
+            participant: participant.to_owned(),
+            text,
+        }));
+    }
+    Ok(None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn projection(
+    expectation: &str,
+    conversation: &str,
+    turn: &str,
+    participant: &str,
+    resumed_from: Option<&str>,
+    resume_detail: Option<&Py>,
+    previous_reply: Option<&PreviousReply>,
+    work: &str,
+    persona: Option<&str>,
+    review: bool,
+    avoid_runtime: Option<&str>,
+    review_default_yields: bool,
+    runtime_default: Option<&RuntimeDefault>,
+    runtime: Option<&str>,
+    runtime_source: Option<&str>,
+    runtime_binding: Option<&str>,
+    runtime_declaration: Option<&str>,
+    model: Option<&str>,
+    effort: Option<&str>,
+    requires: &[String],
+    governed: &[String],
+    governing: &[Governed],
+    routing: Option<&Py>,
+    constraints: Option<&Py>,
+    repository: Option<&Py>,
+    execution_mode: Option<&mode::Selection>,
+    managed: Option<&Py>,
+    quota_holds: &[quota::Hold],
+    authority: &Py,
+) -> Py {
+    pyjson::dict([
+        ("expectation", Py::str(expectation)),
+        ("conversation", Py::str(conversation)),
+        ("turn", Py::str(turn)),
+        ("participant", Py::str(participant)),
+        ("resumed_from", Py::opt_str(resumed_from)),
+        ("resume_detail", resume_detail.cloned().unwrap_or(Py::None)),
+        (
+            "previous_reply",
+            previous_reply.map_or(Py::None, |reply| {
+                pyjson::dict([
+                    ("run", Py::str(&reply.run)),
+                    ("participant", Py::str(&reply.participant)),
+                    (
+                        "text_sha256",
+                        Py::str(hex(Sha256::digest(reply.text.as_bytes()).as_slice())),
+                    ),
+                ])
+            }),
+        ),
+        (
+            "work_sha256",
+            Py::str(hex(Sha256::digest(work.as_bytes()).as_slice())),
+        ),
+        ("persona", Py::opt_str(persona)),
+        ("review", Py::Bool(review)),
+        ("avoid_runtime", Py::opt_str(avoid_runtime)),
+        ("review_default_yields", Py::Bool(review_default_yields)),
+        (
+            "runtime_default",
+            runtime_default.map_or(Py::None, |declared| {
+                pyjson::dict([
+                    ("declaration", Py::str(&declared.declaration)),
+                    ("runtime", Py::opt_str(declared.runtime.as_deref())),
+                ])
+            }),
+        ),
+        ("runtime", Py::opt_str(runtime)),
+        ("runtime_source", Py::opt_str(runtime_source)),
+        ("runtime_binding", Py::opt_str(runtime_binding)),
+        ("runtime_declaration", Py::opt_str(runtime_declaration)),
+        ("model", Py::opt_str(model)),
+        ("effort", Py::opt_str(effort)),
+        ("requires", Py::List(requires.iter().map(Py::str).collect())),
+        ("governed", Py::List(governed.iter().map(Py::str).collect())),
+        (
+            "governing_components",
+            Py::List(
+                governing
+                    .iter()
+                    .map(|component| {
+                        pyjson::dict([
+                            ("id", Py::str(&component.id)),
+                            ("kind", Py::str(&component.kind)),
+                            ("governs", Py::Bool(component.governs)),
+                            ("persona", Py::Bool(component.persona)),
+                            (
+                                "body_sha256",
+                                Py::str(hex(
+                                    Sha256::digest(component.body.dumps().as_bytes()).as_slice()
+                                )),
+                            ),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
+        ("routing", routing.cloned().unwrap_or(Py::None)),
+        ("constraints", constraints.cloned().unwrap_or(Py::None)),
+        ("repository", repository.cloned().unwrap_or(Py::None)),
+        (
+            "execution_mode",
+            execution_mode.map_or(Py::None, |selection| {
+                pyjson::dict([
+                    ("mode", Py::str(&selection.mode)),
+                    ("ack", Py::opt_str(selection.ack.as_deref())),
+                    ("selected_by", Py::opt_str(selection.selected_by.as_deref())),
+                    ("request", Py::str(&selection.request)),
+                    ("by_owner", Py::Bool(selection.by_owner)),
+                ])
+            }),
+        ),
+        ("managed_context", managed.cloned().unwrap_or(Py::None)),
+        (
+            "quota_holds",
+            Py::List(
+                quota_holds
+                    .iter()
+                    .map(|hold| {
+                        pyjson::dict([
+                            ("runtime", Py::str(&hold.runtime)),
+                            ("model", Py::opt_str(hold.model.as_deref())),
+                            ("until", Py::Float(hold.until)),
+                            ("since", Py::Float(hold.since)),
+                            ("basis", Py::str(&hold.basis)),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
+        ("authority", authority.clone()),
+    ])
+}
+
+fn now() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |duration| duration.as_secs_f64())
+}
+
+/// Python's `execution.mode.of_request`: a request's own selection, or the selection of the
+/// owner-authored request it continues. Agent-authored work neither inherits nor widens.
+fn execution_mode(
+    rec: &mut Rec<'_, '_>,
+    expectation: &str,
+    owner: Option<&str>,
+) -> Result<Option<mode::Selection>, WriteError> {
+    let mut current = Some(expectation.to_owned());
+    let mut seen = Vec::new();
+    while let Some(id) = current {
+        if seen.contains(&id) {
+            return Ok(None);
+        }
+        seen.push(id.clone());
+        let Some(request) = rec.expectation(Some(&id)).map_err(policy_read)? else {
+            return Ok(None);
+        };
+        let by_owner = owner.is_some() && request.actor.as_deref() == owner;
+        let selected = request
+            .detail_get("execution_mode")
+            .map_err(policy_read)?
+            .filter(|value| matches!(value, Py::Dict(_)));
+        if let Some(selected) = selected
+            && let Some(chosen) = selected.get("mode").and_then(Py::as_str)
+            && [mode::SANDBOXED, mode::UNRESTRICTED_HOST, mode::CONTAINER].contains(&chosen)
+        {
+            if !by_owner && chosen != mode::SANDBOXED {
+                return Ok(None);
+            }
+            return mode::requested(mode::Selection {
+                mode: chosen.to_owned(),
+                ack: selected.get("ack").and_then(Py::as_str).map(str::to_owned),
+                selected_by: selected
+                    .get("selected_by")
+                    .and_then(Py::as_str)
+                    .map(str::to_owned),
+                request: request.id,
+                by_owner,
+            })
+            .map(Some)
+            .map_err(refused);
+        }
+        if !by_owner {
+            return Ok(None);
+        }
+        current = request.caused_by;
+    }
+    Ok(None)
+}
+
+fn managed_context(rec: &mut Rec<'_, '_>, turn: &str) -> Result<Option<Py>, WriteError> {
+    let routes: Vec<Act> = rec
+        .on_turn(turn)
+        .map_err(policy_read)?
+        .into_iter()
+        .filter(|act| act.is(ROUTED))
+        .collect();
+    match routes.as_slice() {
+        [] => Ok(None),
+        [route] => match route.detail_get("managed_context").map_err(policy_read)? {
+            Some(context @ Py::Dict(_)) => Ok(Some(context.clone())),
+            _ => Err(refused(
+                "the routed native request has no managed context snapshot",
+            )),
+        },
+        _ => Err(refused(
+            "the native request Turn has more than one routed managed snapshot",
+        )),
+    }
+}
+
+fn model_need(routing: Option<&Py>) -> Result<model::Need, WriteError> {
+    let routing = routing.filter(|value| matches!(value, Py::Dict(_)));
+    let forced: Vec<String> = ["review", "authority_sensitive"]
+        .into_iter()
+        .filter(|name| {
+            routing
+                .and_then(|value| value.get(name))
+                .is_some_and(Py::truthy)
+        })
+        .map(str::to_owned)
+        .collect();
+    if !forced.is_empty() {
+        return Ok(model::Need {
+            level: "deep".into(),
+            open: true,
+            soft: false,
+            sources: forced,
+        });
+    }
+    if let Some(requirements) = routing
+        .and_then(|value| value.get("requirements"))
+        .filter(|value| matches!(value, Py::Dict(_)))
+    {
+        return structured_need(routing, requirements);
+    }
+    let tier = routing
+        .and_then(|value| value.get("required_tier"))
+        .and_then(Py::as_str)
+        .unwrap_or("coding");
+    let (level, open) = tier_need(tier)
+        .ok_or_else(|| refused(format!("the request's required tier {tier:?} is not known")))?;
+    let mut sources = string_list(
+        routing.and_then(|value| value.get("tier_sources")),
+        "routing.tier_sources",
+    )?;
+    if sources.is_empty() {
+        sources.push("default".into());
+    }
+    Ok(model::Need {
+        level: level.into(),
+        open,
+        soft: sources.iter().any(|source| source == "default"),
+        sources,
+    })
+}
+
+fn structured_need(routing: Option<&Py>, requirements: &Py) -> Result<model::Need, WriteError> {
+    let reasoning = requirements
+        .get("reasoning")
+        .filter(|value| matches!(value, Py::Dict(_)));
+    let solution = requirements
+        .get("solution")
+        .filter(|value| matches!(value, Py::Dict(_)));
+    let stated = reasoning
+        .and_then(|value| value.get("value"))
+        .and_then(Py::as_str)
+        .filter(|level| ["light", "substantial", "deep"].contains(level));
+    let mut level = stated.unwrap_or("substantial").to_owned();
+    let mut open = solution
+        .and_then(|value| value.get("value"))
+        .and_then(Py::as_str)
+        == Some("open");
+    let reasoning_source = reasoning
+        .and_then(|value| value.get("source"))
+        .and_then(Py::as_str);
+    let solution_source = solution
+        .and_then(|value| value.get("source"))
+        .and_then(Py::as_str);
+    let mut sources = Vec::new();
+    if stated.is_some() {
+        sources.push(format!("reasoning:{}", reasoning_source.unwrap_or("none")));
+    }
+    if open {
+        sources.push(format!("solution:{}", solution_source.unwrap_or("none")));
+    }
+    let mut floors = Vec::new();
+    for (source, field) in [
+        ("workflow_default", "workflow_default_tier"),
+        ("advisory", "advisory_tier"),
+    ] {
+        if let Some(tier) = routing
+            .and_then(|value| value.get(field))
+            .and_then(Py::as_str)
+            && let Some((floor, floor_open)) = tier_need(tier)
+        {
+            floors.push((source, floor, floor_open));
+        }
+    }
+    let legacy_only = stated.is_some()
+        && reasoning_source == Some("compat")
+        && matches!(solution_source, None | Some("compat" | "default"));
+    let mut is_stated = stated.is_some();
+    if legacy_only && !floors.is_empty() {
+        is_stated = false;
+        open = false;
+        sources.clear();
+    }
+    if !is_stated && !floors.is_empty() {
+        let strongest = floors
+            .iter()
+            .map(|(_, floor, _)| level_rank(floor))
+            .max()
+            .unwrap_or(1);
+        level = level_name(strongest).into();
+        for (source, floor, floor_open) in floors {
+            if level_rank(floor) == strongest || (floor_open && !open) {
+                sources.push(source.into());
+            }
+            open |= floor_open;
+        }
+        sources.sort();
+        sources.dedup();
+        return Ok(model::Need {
+            level,
+            open,
+            soft: false,
+            sources,
+        });
+    }
+    for (source, floor, floor_open) in floors {
+        let raises_level = level_rank(floor) > level_rank(&level);
+        let raises_open = floor_open && !open;
+        if raises_level {
+            level = floor.into();
+        }
+        if raises_open {
+            open = true;
+        }
+        if raises_level || raises_open {
+            sources.push(source.into());
+        }
+    }
+    let soft = !is_stated && !open;
+    if soft {
+        sources = vec!["default".into()];
+    }
+    sources.dedup();
+    Ok(model::Need {
+        level,
+        open,
+        soft,
+        sources,
+    })
+}
+
+fn exploratory(routing: Option<&Py>, need: &model::Need) -> bool {
+    let requirements = routing.and_then(|value| value.get("requirements"));
+    let exploratory = requirements.and_then(|value| value.get("exploratory"));
+    exploratory
+        .and_then(|value| value.get("value"))
+        .is_some_and(Py::truthy)
+        && exploratory
+            .and_then(|value| value.get("done_when"))
+            .is_some_and(Py::truthy)
+        && !routing.is_some_and(|value| {
+            value.get("review").is_some_and(Py::truthy)
+                || value.get("authority_sensitive").is_some_and(Py::truthy)
+        })
+        && !(need.level == "deep" && need.open)
+}
+
+fn tier_need(tier: &str) -> Option<(&'static str, bool)> {
+    match tier {
+        "economy" => Some(("light", false)),
+        "coding" => Some(("substantial", false)),
+        "frontier" => Some(("deep", true)),
+        _ => None,
+    }
+}
+
+fn level_rank(level: &str) -> usize {
+    ["light", "substantial", "deep"]
+        .iter()
+        .position(|held| *held == level)
+        .unwrap_or(1)
+}
+
+fn level_name(rank: usize) -> &'static str {
+    ["light", "substantial", "deep"][rank.min(2)]
+}
+
+fn object(value: Option<&Py>, name: &str) -> Result<Option<Py>, WriteError> {
+    match value {
+        None | Some(Py::None) => Ok(None),
+        Some(value @ Py::Dict(_)) => Ok(Some(value.clone())),
+        Some(_) => Err(refused(format!("the request's {name} is not an object"))),
+    }
+}
+
+fn optional_field(value: Option<&Py>, name: &str) -> Result<Option<String>, WriteError> {
+    match value.and_then(|value| value.get(name)) {
+        None | Some(Py::None) => Ok(None),
+        Some(Py::Str(value)) if value.is_empty() => Ok(None),
+        Some(Py::Str(value)) => Ok(Some(value.clone())),
+        Some(_) => Err(refused(format!("the request's {name} is not text"))),
+    }
+}
+
+fn string_list(value: Option<&Py>, name: &str) -> Result<Vec<String>, WriteError> {
+    match value {
+        None | Some(Py::None) => Ok(Vec::new()),
+        Some(Py::List(items)) => items
+            .iter()
+            .map(|item| match item {
+                Py::Str(value) if !value.is_empty() => Ok(value.clone()),
+                _ => Err(refused(format!(
+                    "the request's {name} contains a non-text value"
+                ))),
+            })
+            .collect(),
+        Some(_) => Err(refused(format!("the request's {name} is not a list"))),
+    }
+}
+
+fn text(value: &Py) -> Option<&str> {
+    value.as_str().filter(|value| !value.is_empty())
+}
+
+fn required(value: Option<String>, name: &str) -> Result<String, WriteError> {
+    value
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| refused(format!("the native hand-off needs its {name}")))
+}
+
+fn policy_read(stop: Stop) -> WriteError {
+    match stop {
+        Stop::Write(error) => error,
+        Stop::Forward(detail) => refused(format!(
+            "native dispatch admission could not confirm policy: {detail}"
+        )),
+    }
+}
+
+fn refused(detail: impl Into<String>) -> WriteError {
+    WriteError::Refused {
+        detail: detail.into(),
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(DIGITS[(byte >> 4) as usize] as char);
+        out.push(DIGITS[(byte & 15) as usize] as char);
+    }
+    out
+}

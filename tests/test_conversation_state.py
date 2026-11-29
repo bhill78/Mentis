@@ -619,7 +619,7 @@ def test_dispatch_soon_holds_what_it_dispatches_until_its_thread_ends(world, mon
         seen["during"] = dict(getattr(st_, "dispatching", {}))
         gate.wait(10)
     monkeypatch.setattr(D, "dispatch", slow)
-    D.dispatch_soon(st, expectation="opr-x", participant="p", conversation="c")
+    D.dispatch_oracle_soon(st, expectation="opr-x", participant="p", conversation="c")
     for _ in range(100):
         if "during" in seen:
             break
@@ -648,7 +648,7 @@ def test_a_dispatch_thread_that_never_starts_gives_its_reservation_back(world, m
         raise Boom("cannot start a thread")
     monkeypatch.setattr(threading.Thread, "start", broken_start)
     with pytest.raises(Boom):
-        D.dispatch_soon(st, expectation="opr-never", participant="p",
+        D.dispatch_oracle_soon(st, expectation="opr-never", participant="p",
                         conversation="c")
     monkeypatch.undo()
     assert "opr-never" not in D._dispatching_of(st)
@@ -667,7 +667,7 @@ def test_concurrent_first_handoffs_keep_every_reservation(monkeypatch):
 
     def hand(i):
         go.wait()
-        D.dispatch_soon(st, expectation=f"opr-{i}", participant="p",
+        D.dispatch_oracle_soon(st, expectation=f"opr-{i}", participant="p",
                         conversation="c")
     ts = [threading.Thread(target=hand, args=(i,)) for i in range(8)]
     [t.start() for t in ts]

@@ -94,6 +94,7 @@ async fn agents_past_their_places_are_told_nothing_was_done_and_the_person_is_an
     std::fs::write(dir.join("dist/index.html"), "<index>").unwrap();
     let config = Config {
         brain: dir.clone(),
+        workspace: dir.clone(),
         host: "127.0.0.1".into(),
         port: 0,
         upstream,

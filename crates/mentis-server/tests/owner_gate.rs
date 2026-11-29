@@ -157,6 +157,7 @@ fn config(dir: &std::path::Path, upstream: SocketAddr, origin: Option<&str>) -> 
     .unwrap();
     Config {
         brain: dir.join("brain"),
+        workspace: dir.to_path_buf(),
         host: "127.0.0.1".into(),
         port: 0,
         upstream,

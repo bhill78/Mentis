@@ -962,6 +962,19 @@ def test_credentials_are_never_recorded():
     assert P.redact("ls -la; git log --author=x") == "ls -la; git log --author=x"
 
 
+def test_credentials_are_redacted_before_a_permission_form_is_built():
+    op = _Op(1)
+    op.summary = "clone https://bob:s3cret@github.com/x"
+    op.command = "GH_TOKEN=abc123def456 gh pr list"
+    op.to_json = lambda: {"summary": op.summary, "command": op.command,
+                          "category": op.category, "tool": op.tool}
+    safe = P._safe_operation(op, offers=["once", "deny"])
+    assert safe == {"summary": "clone https://bob:***@github.com/x",
+                    "command": "GH_TOKEN=*** gh pr list",
+                    "category": "read", "tool": "t",
+                    "offers": ["once", "deny"], "redacted": True}
+
+
 # ---------------------------------------------------------------------------
 # third review
 

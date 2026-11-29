@@ -1,0 +1,175 @@
+{
+  "format": "mentis-m4-contract/1",
+  "status": "checked migration contract",
+  "authority": {
+    "run_end_is_not_completion": true,
+    "authority_is_read_at_the_writer": true,
+    "projection_never_authorizes": true,
+    "one_writer": "mentis-record",
+    "dispatch_order": ["execution-node", "runtime"],
+    "local_node": "local",
+    "python_runtime_dependency_allowed": false
+  },
+  "durable_run": {
+    "start_act": "execution-started",
+    "end_acts": ["result-returned", "delivery-failed", "result-recovered"],
+    "record_fields": [
+      "actor", "act", "conversation", "turn", "execution", "runtime",
+      "caused_by", "because", "detail"
+    ],
+    "start_detail_fields": {
+      "always": [
+        "instance", "authority", "reused", "continuity", "requested_runtime",
+        "requested_model", "selected_model", "requested_effort", "selected_effort",
+        "effective_model", "provider", "runtime_chosen_by_caller", "runtime_source",
+        "runtime_binding", "model_chosen_by_caller", "selected_runtime",
+        "selection_inputs", "selection_because"
+      ],
+      "when_applicable": [
+        "workspace", "node", "persona", "field_sources", "field_binding", "routing",
+        "requirements", "selection", "requires", "requires_from", "timing",
+        "execution_mode"
+      ]
+    },
+    "returned_detail_fields": {
+      "always": [
+        "requested_model", "requested_effort", "reasoning_items", "tool_calls",
+        "tool_calls_observable", "timing", "observed_model", "observed_model_how",
+        "observed_model_why_not", "observed_effort", "observed_effort_why_not",
+        "session_ref", "observed_provider", "observed_provider_how", "reply_turn",
+        "response_owner", "collected_text"
+      ],
+      "when_applicable": [
+        "outcome_unclaimed", "process_stopped", "incomplete", "returned_incomplete",
+        "final_text", "final_text_why", "rendering", "audit", "runtime_evidence",
+        "runtime_session", "continuity", "cost",
+        "native_workers"
+      ]
+    },
+    "public_dispatch_answer_fields": ["ok", "instance", "reply", "runtime", "terminal"]
+  },
+  "durable_acts": [
+    {"name": "expectation-recorded", "role": "work is owed", "oracle": "mentis/conversation/__init__.py"},
+    {"name": "expectation-assigned", "role": "work has a carrier", "oracle": "mentis/operational/work.py"},
+    {"name": "execution-started", "role": "a run began", "oracle": "mentis/web/dispatch.py"},
+    {"name": "result-returned", "role": "a run returned evidence and an answer boundary", "oracle": "mentis/web/dispatch.py"},
+    {"name": "delivery-failed", "role": "a dispatch or run failed", "oracle": "mentis/web/dispatch.py"},
+    {"name": "result-recovered", "role": "an earlier result was recovered", "oracle": "mentis/conversation/__init__.py"},
+    {"name": "outcome-claimed", "role": "a participant claimed an outcome", "oracle": "mentis/operational/completion.py"},
+    {"name": "expectation-met", "role": "reconciliation recorded work met", "oracle": "mentis/operational/completion.py"},
+    {"name": "review-verdict", "role": "an independent review verdict", "oracle": "mentis/operational/stage.py"},
+    {"name": "work-delegated", "role": "child work was committed before its start", "oracle": "mentis/web/dispatch.py"},
+    {"name": "work-awaited", "role": "this work waits on other recorded work", "oracle": "mentis/conversation/__init__.py"},
+    {"name": "follow-up-attached", "role": "owner follow-up was attached to carried work", "oracle": "mentis/conversation/__init__.py"},
+    {"name": "detached-armed", "role": "a detached report token was armed", "oracle": "mentis/operational/detached.py"},
+    {"name": "detached-reported", "role": "a detached result was reported", "oracle": "mentis/operational/detached.py"},
+    {"name": "work-parked", "role": "the owner stopped this line of work", "oracle": "mentis/operational/stage.py"},
+    {"name": "work-retried", "role": "a newer owner request continued stopped work", "oracle": "mentis/operational/owner_stop.py"},
+    {"name": "dispatch-held", "role": "a drain durably held a start", "oracle": "mentis/web/dispatch.py"},
+    {"name": "dispatch-released", "role": "a release pass claimed a held start", "oracle": "mentis/web/dispatch.py"},
+    {"name": "dispatch-hold-ended", "role": "a held start was resolved without starting", "oracle": "mentis/web/dispatch.py"},
+    {"name": "delegation-recovered", "role": "a recovery pass claimed a delegation", "oracle": "mentis/web/dispatch.py"},
+    {"name": "delegation-not-recovered", "role": "a delegation was resolved without starting", "oracle": "mentis/web/dispatch.py"}
+  ],
+  "worker_operations": [
+    {"name": "orient", "family": "projection-read"},
+    {"name": "work_overview", "family": "projection-read"},
+    {"name": "delegate", "family": "dispatch"},
+    {"name": "summon_participant", "family": "dispatch"},
+    {"name": "await_work", "family": "coordination"},
+    {"name": "attach_follow_up", "family": "coordination"},
+    {"name": "arm_detached", "family": "coordination"},
+    {"name": "deep_dive", "family": "coordination"},
+    {"name": "resume_intake", "family": "coordination"},
+    {"name": "workspace_objects", "family": "coordination-read"},
+    {"name": "record_verdict", "family": "completion"},
+    {"name": "respond", "family": "completion-when-claiming-or-dispatching"},
+    {"name": "record_outcome", "family": "completion-when-reconciling-or-dispatching"},
+    {"name": "request_input", "family": "continuation"},
+    {"name": "answer", "family": "continuation"}
+  ],
+  "projections": [
+    "current-work", "work-overview", "needs-you", "conversation-activity",
+    "open-runs", "recently-ended-runs"
+  ],
+  "bounded_recovery": {
+    "release_held": {"window_seconds": 86400, "starts_per_pass": 50, "attempts": 2},
+    "recover_delegations": {"window_seconds": 86400, "starts_per_pass": 20, "attempts": 2},
+    "startup_order": ["release-held", "recover-delegations"],
+    "timer_or_poll_allowed": false
+  },
+  "oracle_tests": {
+    "live_and_nodes": [
+      "crates/mentis-server/tests/mars_relay.rs",
+      "crates/mentis-server/tests/exec_nodes.rs",
+      "crates/mentis-server/tests/live_seam.rs",
+      "crates/mentis-server/tests/feed_parity.rs",
+      "tests/test_run_activity.py",
+      "tests/test_run_interruption.py",
+      "tests/test_front_restart_recovery.py"
+    ],
+    "dispatch_and_evidence": [
+      "tests/test_headless_dispatch.py",
+      "tests/test_dispatch_reservation.py",
+      "tests/test_dispatch_answer_boundary.py",
+      "tests/test_dispatch_answer_corrections.py",
+      "tests/test_dispatch_answer_ownership.py",
+      "tests/test_dispatched_idempotency.py",
+      "tests/test_delegate_opkey_crash.py"
+    ],
+    "completion": [
+      "tests/test_completion_reconcile.py",
+      "tests/test_completion_review_fixes.py",
+      "tests/test_completion_session_claims.py",
+      "tests/test_outcome_evidence.py",
+      "tests/test_evidence_scoped.py"
+    ],
+    "coordination": [
+      "tests/test_delegate_handoff.py",
+      "tests/test_delegate_coordinate.py",
+      "tests/test_delegate_activity.py",
+      "tests/test_delegate_references.py",
+      "tests/test_work_continuation.py",
+      "tests/test_awaited_continuation.py",
+      "tests/test_continuation_permissions.py",
+      "tests/test_actionable_followups.py",
+      "tests/test_follow_up_attach.py"
+    ],
+    "stop": ["tests/test_owner_stop.py", "tests/test_owner_stop_sessions.py"],
+    "drain_and_recovery": [
+      "tests/test_graceful_drain.py",
+      "tests/test_server_drain.py",
+      "tests/test_release_drain.py",
+      "tests/test_delegation_recovery.py",
+      "tests/test_dispatch_oracle_drain.py"
+    ],
+    "projections": [
+      "tests/test_current_work.py",
+      "tests/test_current_work_incremental.py",
+      "crates/mentis-ops/tests/working.rs",
+      "crates/mentis-ops/tests/working_rows.rs",
+      "crates/mentis-ops/tests/working_scale.rs",
+      "crates/mentis-ops/tests/working_views.rs"
+    ],
+    "m3_seam": [
+      "crates/mentis-server/tests/mcp_bridge.rs",
+      "crates/mentis-server/tests/worker_reads.rs",
+      "crates/mentis-server/tests/turns.rs",
+      "crates/mentis-server/tests/door_query_plans.rs"
+    ]
+  },
+  "retirement": {
+    "retired_live_notification": "_mentis/live (sender deleted; receiver ignores stale notifications)",
+    "python_modules": [
+      "mentis/web/dispatch.py", "mentis/web/drain.py", "mentis/operational/current_work.py",
+      "mentis/operational/completion.py", "mentis/operational/owner_stop.py",
+      "mentis/core/service.py"
+    ],
+    "complete_when": [
+      "all worker operations above are Rust-owned",
+      "live state no longer depends on the interim notification",
+      "dispatch completion stop drain and recovery run without Python",
+      "work projections rebuild at start and advance with the writer"
+    ]
+  }
+}

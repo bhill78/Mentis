@@ -7,11 +7,10 @@
 //!   what it is doing now (`activity`, `activity_at`). These are ported from Python's
 //!   `MarsExecution.running`, `service._event_words` and `core.run_feed.RunFeed`, and are the
 //!   high-volume half: every session update lands here, never in Python's snapshot.
-//! - **What the dispatcher decided**, told by Python over the same relay connection as one
-//!   `_mentis/live` notification whenever it changes (`mentis.execution.live_changed`): the runs it
-//!   opened and their dispatch marks, its instance handles, and the live executions
-//!   (`active_executions`). **Interim until M4**, when dispatch moves here and this half is written
-//!   by Rust's own dispatcher.
+//! - **What native dispatch decided**, written here directly after its durable start: the runs it
+//!   opened and their dispatch marks, instance handles, live executions, and drain state. The old
+//!   Python `_mentis/live` snapshot parser is retained only as a named compatibility-test seam; the
+//!   relay no longer accepts that notification.
 //!
 //! Nothing here is authority or a write decision. It feeds the pulse's live half and the
 //! [`Overlay`](mentis_ops::overlay::Overlay) that Rust's reads join to the record.
@@ -32,6 +31,8 @@ use sha2::{Digest, Sha256};
 const KEPT: usize = 300;
 /// Closed sessions kept for their run's observation after the session ends.
 const CLOSED_KEPT: usize = 64;
+/// Recently ended Rust-dispatched runs kept for the same live/read hand-off as Python's service.
+const NATIVE_ENDED_KEPT: usize = 64;
 /// `RunFeed._now`'s bound on an activity line, in characters.
 const ACTIVITY_MOST: usize = 120;
 
@@ -209,7 +210,8 @@ impl Feed {
 
     fn tool_running(&self) -> Option<&Entry> {
         self.entries.iter().rev().find(|entry| {
-            entry.kind == "tool" && matches!(entry.status.as_deref(), Some("pending" | "in_progress"))
+            entry.kind == "tool"
+                && matches!(entry.status.as_deref(), Some("pending" | "in_progress"))
         })
     }
 
@@ -254,7 +256,15 @@ impl Feed {
             Some(_) => self.tool_running().is_none(),
         };
         if quiet {
-            self.now_doing(if which == "message" { "Writing" } else { "Thinking" }, at, true);
+            self.now_doing(
+                if which == "message" {
+                    "Writing"
+                } else {
+                    "Thinking"
+                },
+                at,
+                true,
+            );
         }
     }
 
@@ -269,7 +279,8 @@ impl Feed {
                     worker: None,
                     worker_done: false,
                 });
-                self.tool_at.insert(tool_id.to_owned(), self.tools.len() - 1);
+                self.tool_at
+                    .insert(tool_id.to_owned(), self.tools.len() - 1);
                 self.tools.len() - 1
             }
         };
@@ -379,8 +390,10 @@ impl Feed {
         let now_status = entry.status.clone();
         self.put(entry);
         // Python's truthiness: an empty title says nothing, and `None == None` is a match.
-        if matches!(now_status.as_deref(), None | Some("pending" | "in_progress"))
-            && let Some(title) = title.as_deref().filter(|title| !title.is_empty())
+        if matches!(
+            now_status.as_deref(),
+            None | Some("pending" | "in_progress")
+        ) && let Some(title) = title.as_deref().filter(|title| !title.is_empty())
         {
             self.now_doing(title, at, true);
         } else if self.activity == title
@@ -514,11 +527,21 @@ struct DispatchRun {
     permissions: Vec<Stored>,
 }
 
+/// The durable identity of a run started by Rust's dispatcher. This is written into the live
+/// projection only after the `execution-started` act commits; it is observation, never authority.
+#[derive(Clone, Debug)]
+pub struct NativeRun {
+    pub run: String,
+    pub instance: String,
+    pub opened_at: f64,
+    pub active: ActiveExecution,
+}
+
 fn present<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<Stored>, D::Error> {
     Stored::deserialize(from).map(Some)
 }
 
-/// What `_mentis/live` carries, in the text of one `json.dumps`.
+/// Historical `_mentis/live` payload, retained only for compatibility-test projections.
 #[derive(Clone, Debug, Default, Deserialize)]
 struct Dispatch {
     /// `MentisService.live_now`: (instance, liveness).
@@ -539,8 +562,15 @@ struct Dispatch {
 
 #[derive(Debug, Default)]
 struct Inner {
-    /// The dispatcher's latest word, and which relay client said it.
+    /// A compatibility-test dispatch snapshot and its synthetic client.
     dispatch: Option<(u64, Dispatch)>,
+    /// Runs whose durable start was written by Rust. Kept apart from Python's interim snapshot so
+    /// losing the relay client cannot erase native state.
+    native_runs: Vec<DispatchRun>,
+    native_active: Vec<(String, ActiveExecution)>,
+    /// The front-owned drain once native dispatch is selected. It takes precedence over the
+    /// interim Python snapshot and is present from boot, including when no drain stands.
+    native_drain: Option<(Stored, u64)>,
     sessions: HashMap<Key, Session>,
     /// Instances with a session asked for or open: what `MarsExecution.running` answers.
     running: HashMap<String, u32>,
@@ -551,13 +581,12 @@ struct Inner {
 
 impl Inner {
     fn bind(&mut self) {
-        let Some((_, dispatch)) = &self.dispatch else {
-            return;
-        };
         for session in self.sessions.values_mut().filter(|s| s.run.is_none()) {
-            session.run = dispatch
-                .runs
+            session.run = self
+                .dispatch
                 .iter()
+                .flat_map(|(_, dispatch)| dispatch.runs.iter())
+                .chain(self.native_runs.iter())
                 .filter(|run| run.instance == session.instance && run.ended_at.is_none())
                 .max_by(|a, b| a.opened_at.total_cmp(&b.opened_at))
                 .map(|run| run.run.clone());
@@ -588,7 +617,10 @@ impl Inner {
         let wanted: Vec<String> = match &self.dispatch {
             Some((_, dispatch)) => dispatch.runs.iter().map(|run| run.run.clone()).collect(),
             None => Vec::new(),
-        };
+        }
+        .into_iter()
+        .chain(self.native_runs.iter().map(|run| run.run.clone()))
+        .collect();
         let mut closed: Vec<(u64, Key)> = self
             .sessions
             .iter()
@@ -602,6 +634,27 @@ impl Inner {
                 self.sessions.remove(id);
             }
         }
+    }
+
+    fn prune_native(&mut self) {
+        let excess = self
+            .native_runs
+            .iter()
+            .filter(|run| run.ended_at.is_some())
+            .count()
+            .saturating_sub(NATIVE_ENDED_KEPT);
+        if excess == 0 {
+            return;
+        }
+        let mut left = excess;
+        self.native_runs.retain(|run| {
+            if left > 0 && run.ended_at.is_some() {
+                left -= 1;
+                false
+            } else {
+                true
+            }
+        });
     }
 
     fn event(&mut self, session: &Key, kind: &str, what: String, at: f64) {
@@ -669,8 +722,8 @@ impl Runs {
         self.inner.lock().expect("no panic is held across this")
     }
 
-    /// `_mentis/live` from relay client `client`: the dispatcher's whole state, replacing what it
-    /// said before.
+    /// Install a historical dispatcher snapshot for compatibility projection tests. There is no
+    /// production caller: the retired relay notification is ignored.
     pub fn dispatch(&self, client: u64, text: &str) -> Result<(), String> {
         let dispatch: Dispatch =
             serde_json::from_str(text).map_err(|error| format!("not a dispatch state: {error}"))?;
@@ -682,10 +735,92 @@ impl Runs {
         Ok(())
     }
 
+    /// Publish the front-owned native drain state directly, without the M1 `_mentis/live` seam.
+    pub fn native_drain(&self, draining: Option<&serde_json::Value>, held: u64) {
+        let mut inner = self.lock();
+        inner.native_drain = Some((draining.map_or_else(Stored::null, Stored::of), held));
+        inner.version += 1;
+    }
+
+    /// Publish a Rust-started run after its durable `execution-started` act commits. The session
+    /// may already be open: binding is repeated here so the prompt's live events have this run.
+    pub fn native_started(&self, run: NativeRun) -> Result<(), String> {
+        if run.run.is_empty() || run.instance.is_empty() || run.active.reference.is_empty() {
+            return Err("a native run needs its run, instance and active reference".into());
+        }
+        let mut inner = self.lock();
+        let interim_has = inner
+            .dispatch
+            .as_ref()
+            .is_some_and(|(_, dispatch)| dispatch.runs.iter().any(|held| held.run == run.run));
+        if interim_has || inner.native_runs.iter().any(|held| held.run == run.run) {
+            return Err(format!("run {} is already live", run.run));
+        }
+        inner.native_active.push((run.run.clone(), run.active));
+        inner.native_runs.push(DispatchRun {
+            run: run.run,
+            instance: run.instance,
+            opened_at: run.opened_at,
+            performing_since: None,
+            ended_at: None,
+            stop: Stored::null(),
+            outcome: Stored::null(),
+            consent_applied: None,
+            tooling: None,
+            permissions: Vec::new(),
+        });
+        inner.bind();
+        inner.version += 1;
+        Ok(())
+    }
+
+    /// The durable gate has committed and the prompt has crossed to MARS.
+    pub fn native_performing(&self, run: &str, at: f64) -> Result<(), String> {
+        let mut inner = self.lock();
+        let held = inner
+            .native_runs
+            .iter_mut()
+            .find(|held| held.run == run)
+            .ok_or_else(|| format!("native run {run} is not live"))?;
+        if held.ended_at.is_some() {
+            return Err(format!("native run {run} already ended"));
+        }
+        held.performing_since.get_or_insert(at);
+        inner.version += 1;
+        Ok(())
+    }
+
+    /// Publish a Rust-written run end. The recently ended row remains observable, while its active
+    /// execution is removed exactly once. Durable completion is decided elsewhere from the record.
+    pub fn native_ended(&self, run: &str, at: f64, outcome: Option<Stored>) -> Result<(), String> {
+        let mut inner = self.lock();
+        let held = inner
+            .native_runs
+            .iter_mut()
+            .find(|held| held.run == run)
+            .ok_or_else(|| format!("native run {run} is not live"))?;
+        if held.ended_at.is_some() {
+            return Err(format!("native run {run} already ended"));
+        }
+        held.ended_at = Some(at);
+        if let Some(outcome) = outcome {
+            held.outcome = outcome;
+        }
+        inner.native_active.retain(|(held, _)| held != run);
+        inner.prune_native();
+        inner.prune();
+        inner.version += 1;
+        Ok(())
+    }
+
     /// A relay client has gone: what it said of dispatch goes with it.
     pub fn client_gone(&self, client: u64) {
         let mut inner = self.lock();
-        if inner.dispatch.as_ref().is_some_and(|(said, _)| *said == client) {
+        if inner
+            .dispatch
+            .as_ref()
+            .is_some_and(|(said, _)| *said == client)
+        {
             inner.dispatch = None;
             inner.version += 1;
         }
@@ -824,9 +959,16 @@ impl Runs {
             .and_then(|meta| meta.get("mars/usage"))
             .and_then(Value::as_object);
         let kept = usage.is_some_and(|usage| {
-            ["tokens", "tokens_cover", "by_model", "cost", "context", "how"]
-                .iter()
-                .any(|key| usage.get(*key).is_some_and(|value| !value.is_null()))
+            [
+                "tokens",
+                "tokens_cover",
+                "by_model",
+                "cost",
+                "context",
+                "how",
+            ]
+            .iter()
+            .any(|key| usage.get(*key).is_some_and(|value| !value.is_null()))
         });
         if !kept {
             return;
@@ -923,12 +1065,19 @@ impl Runs {
     }
 
     /// `/api/working`'s `draining` and `dispatches_held`, as the dispatcher last told them
-    /// (interim until M4, when the drain is the front's own). None when no dispatcher has said, or
+    /// (the native drain takes precedence). None when no compatibility snapshot has said, or
     /// it could not read them: a reader then forwards rather than say "not draining".
     pub fn drain(&self) -> Option<(Stored, u64)> {
         let inner = self.lock();
+        if let Some(native) = &inner.native_drain {
+            return Some(native.clone());
+        }
         let (_, dispatch) = inner.dispatch.as_ref()?;
         Some((dispatch.draining.clone()?, dispatch.dispatches_held?))
+    }
+
+    pub fn native_drain_state(&self) -> Option<(Stored, u64)> {
+        self.lock().native_drain.clone()
     }
 
     /// Moves whenever anything here a reader could see does.
@@ -941,12 +1090,11 @@ impl Runs {
     pub fn observed(&self) -> (Arc<Vec<ActiveExecution>>, Arc<RunObservations>) {
         let mut inner = self.lock();
         inner.bind();
-        let Some((_, dispatch)) = &inner.dispatch else {
-            return (Arc::default(), Arc::default());
-        };
-        let rows = dispatch
-            .runs
+        let rows = inner
+            .dispatch
             .iter()
+            .flat_map(|(_, dispatch)| dispatch.runs.iter())
+            .chain(inner.native_runs.iter())
             .map(|run| {
                 let session = inner.latest_session_of(&run.run);
                 let last_event = session
@@ -970,7 +1118,11 @@ impl Runs {
                     outcome: run.outcome.clone(),
                     consent_applied: run.consent_applied.clone(),
                     tooling: run.tooling.clone(),
-                    permission: run.permissions.first().cloned().unwrap_or_else(Stored::null),
+                    permission: run
+                        .permissions
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(Stored::null),
                     permissions: run.permissions.clone(),
                     activity: session.and_then(|session| session.feed.activity.clone()),
                     activity_at: session.and_then(|session| session.feed.activity_at),
@@ -985,10 +1137,13 @@ impl Runs {
                 }
             })
             .collect();
-        (
-            Arc::new(dispatch.active.clone()),
-            Arc::new(RunObservations(rows)),
-        )
+        let active = inner
+            .dispatch
+            .iter()
+            .flat_map(|(_, dispatch)| dispatch.active.iter().cloned())
+            .chain(inner.native_active.iter().map(|(_, active)| active.clone()))
+            .collect();
+        (Arc::new(active), Arc::new(RunObservations(rows)))
     }
 
     /// The stable encoding the live hash is taken of: the instances, each run's marks (as
@@ -997,12 +1152,19 @@ impl Runs {
     pub fn encoded(&self) -> String {
         let (active, runs) = self.observed();
         let inner = self.lock();
-        let instances: &[(String, String)] = match &inner.dispatch {
-            Some((_, dispatch)) => &dispatch.instances,
-            None => &[],
-        };
-        let mut instances = instances.to_vec();
+        let mut instances = inner
+            .dispatch
+            .as_ref()
+            .map_or_else(Vec::new, |(_, dispatch)| dispatch.instances.clone());
+        instances.extend(
+            inner
+                .native_runs
+                .iter()
+                .filter(|run| run.ended_at.is_none())
+                .map(|run| (run.instance.clone(), "busy".into())),
+        );
         instances.sort();
+        instances.dedup();
         let mut marks: Vec<Value> = runs
             .0
             .iter()
@@ -1060,7 +1222,8 @@ mod tests {
     #[test]
     fn a_session_is_bound_to_the_dispatcher_s_open_run_on_its_instance() {
         let runs = Runs::new();
-        runs.dispatch(1, &dispatch("opr-1", "inst-1", None)).unwrap();
+        runs.dispatch(1, &dispatch("opr-1", "inst-1", None))
+            .unwrap();
         runs.session_asked("inst-1");
         runs.session_opened("inst-1", "s-1");
         runs.update(
@@ -1076,7 +1239,113 @@ mod tests {
         let event: Value = serde_json::from_str(row.last_event.text()).unwrap();
         assert_eq!(event["what"], "tool_call: Run npm test (pending)");
         assert_eq!(event["kind"], "tool_call");
-        assert!(row.last_event.text().contains("\"kind\": \"tool_call\""), "Python's spacing");
+        assert!(
+            row.last_event.text().contains("\"kind\": \"tool_call\""),
+            "Python's spacing"
+        );
+    }
+
+    #[test]
+    fn native_runs_coexist_with_and_outlive_the_interim_python_snapshot() {
+        let runs = Runs::new();
+        runs.dispatch(7, &dispatch("opr-python", "inst-python", None))
+            .unwrap();
+
+        // Native MARS opens before the durable send gate commits its execution-started act.
+        runs.session_asked("inst-native");
+        runs.session_opened_on("node-a", "inst-native", "session-native");
+        runs.native_started(NativeRun {
+            run: "opr-native".into(),
+            instance: "inst-native".into(),
+            opened_at: 20.0,
+            active: ActiveExecution {
+                reference: "exe-native".into(),
+                participant: "ent-agent".into(),
+                conversation: Some("ent-conversation".into()),
+                runtime: Some("codex".into()),
+                persona: None,
+                for_expectation: Some("opr-expectation".into()),
+            },
+        })
+        .unwrap();
+        runs.native_performing("opr-native", 21.0).unwrap();
+        runs.update_on(
+            "node-a",
+            "session-native",
+            &json!({"sessionUpdate": "agent_message_chunk", "content": {"text": "hi"}}),
+            22.0,
+        );
+
+        let (active, observed) = runs.observed();
+        assert_eq!(active.len(), 2, "interim and native executions coexist");
+        let native = observed.get("opr-native").unwrap();
+        assert_eq!(native.performing_since, Some(21.0));
+        assert_eq!(native.activity.as_deref(), Some("Writing"));
+        assert!(native.running);
+
+        runs.client_gone(7);
+        let (active, observed) = runs.observed();
+        assert_eq!(
+            active.as_slice(),
+            [ActiveExecution {
+                reference: "exe-native".into(),
+                participant: "ent-agent".into(),
+                conversation: Some("ent-conversation".into()),
+                runtime: Some("codex".into()),
+                persona: None,
+                for_expectation: Some("opr-expectation".into()),
+            }]
+        );
+        assert!(observed.get("opr-python").is_none());
+        assert!(observed.get("opr-native").is_some());
+
+        runs.native_ended(
+            "opr-native",
+            23.0,
+            Some(Stored::parse(r#"{"terminal": "reported_done"}"#).unwrap()),
+        )
+        .unwrap();
+        runs.session_closed_on("node-a", "session-native");
+        let (active, observed) = runs.observed();
+        assert!(active.is_empty());
+        let native = observed.get("opr-native").unwrap();
+        assert_eq!(native.ended_at, Some(23.0));
+        assert!(!native.running);
+        assert!(native.outcome.text().contains("reported_done"));
+        assert!(runs.native_ended("opr-native", 24.0, None).is_err());
+        assert_eq!(
+            runs.observed().1.get("opr-native").unwrap().ended_at,
+            Some(23.0),
+            "a duplicate end cannot rewrite the first observation"
+        );
+    }
+
+    #[test]
+    fn native_recently_ended_runs_are_bounded() {
+        let runs = Runs::new();
+        for n in 0..(NATIVE_ENDED_KEPT + 6) {
+            let run = format!("opr-native-{n}");
+            runs.native_started(NativeRun {
+                run: run.clone(),
+                instance: format!("inst-{n}"),
+                opened_at: n as f64,
+                active: ActiveExecution {
+                    reference: format!("exe-{n}"),
+                    participant: "ent-agent".into(),
+                    conversation: None,
+                    runtime: Some("codex".into()),
+                    persona: None,
+                    for_expectation: None,
+                },
+            })
+            .unwrap();
+            runs.native_ended(&run, n as f64 + 0.5, None).unwrap();
+        }
+        let (active, observed) = runs.observed();
+        assert!(active.is_empty());
+        assert_eq!(observed.0.len(), NATIVE_ENDED_KEPT);
+        assert!(observed.get("opr-native-5").is_none());
+        assert!(observed.get("opr-native-6").is_some());
     }
 
     #[test]
@@ -1088,9 +1357,13 @@ mod tests {
             "s-1",
             &json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hi"}}),
         );
-        runs.dispatch(1, &dispatch("opr-1", "inst-1", None)).unwrap();
+        runs.dispatch(1, &dispatch("opr-1", "inst-1", None))
+            .unwrap();
         let (_, observed) = runs.observed();
-        assert_eq!(observed.get("opr-1").unwrap().activity.as_deref(), Some("Writing"));
+        assert_eq!(
+            observed.get("opr-1").unwrap().activity.as_deref(),
+            Some("Writing")
+        );
     }
 
     #[test]
@@ -1098,12 +1371,18 @@ mod tests {
         let mut feed = Feed::default();
         feed.text("message", 1.0);
         assert_eq!(feed.activity.as_deref(), Some("Writing"));
-        feed.tool(&json!({"toolCallId": "a", "title": "Read  AGENTS.md", "status": "in_progress"}), 2.0);
+        feed.tool(
+            &json!({"toolCallId": "a", "title": "Read  AGENTS.md", "status": "in_progress"}),
+            2.0,
+        );
         assert_eq!(feed.activity.as_deref(), Some("Read AGENTS.md"));
         // Text while a tool runs leaves the tool's words.
         feed.text("message", 3.0);
         assert_eq!(feed.activity.as_deref(), Some("Read AGENTS.md"));
-        feed.tool(&json!({"toolCallId": "b", "title": "Edit x", "status": "pending"}), 4.0);
+        feed.tool(
+            &json!({"toolCallId": "b", "title": "Edit x", "status": "pending"}),
+            4.0,
+        );
         feed.tool(&json!({"toolCallId": "b", "status": "completed"}), 5.0);
         // The finished call was the activity: the one still running is now.
         assert_eq!(feed.activity.as_deref(), Some("Read AGENTS.md"));
@@ -1111,7 +1390,11 @@ mod tests {
             &json!({"entries": [{"content": "step two", "status": "in_progress"}]}),
             6.0,
         );
-        assert_eq!(feed.activity.as_deref(), Some("Read AGENTS.md"), "a plan never covers a tool");
+        assert_eq!(
+            feed.activity.as_deref(),
+            Some("Read AGENTS.md"),
+            "a plan never covers a tool"
+        );
         feed.tool(&json!({"toolCallId": "a", "status": "completed"}), 7.0);
         feed.plan(
             &json!({"entries": [{"content": "step two", "status": "in_progress"}]}),
@@ -1119,7 +1402,10 @@ mod tests {
         );
         assert_eq!(feed.activity.as_deref(), Some("step two"));
         let long = "x".repeat(200);
-        feed.tool(&json!({"toolCallId": "c", "title": long, "status": "pending"}), 9.0);
+        feed.tool(
+            &json!({"toolCallId": "c", "title": long, "status": "pending"}),
+            9.0,
+        );
         let said = feed.activity.clone().unwrap();
         assert_eq!(said.chars().count(), 120);
         assert!(said.ends_with('…'));
@@ -1128,7 +1414,8 @@ mod tests {
     #[test]
     fn a_native_worker_s_start_reads_in_progress_until_its_end_is_reported() {
         let runs = Runs::new();
-        runs.dispatch(1, &dispatch("opr-1", "inst-1", None)).unwrap();
+        runs.dispatch(1, &dispatch("opr-1", "inst-1", None))
+            .unwrap();
         runs.session_asked("inst-1");
         runs.session_opened("inst-1", "s-1");
         runs.update(
@@ -1146,7 +1433,8 @@ mod tests {
     #[test]
     fn permissions_and_the_run_s_end_come_from_the_dispatcher_and_running_from_mars() {
         let runs = Runs::new();
-        runs.dispatch(1, &dispatch("opr-1", "inst-1", None)).unwrap();
+        runs.dispatch(1, &dispatch("opr-1", "inst-1", None))
+            .unwrap();
         runs.session_asked("inst-1");
         runs.session_opened("inst-1", "s-1");
         let before = runs.hash();
@@ -1157,11 +1445,17 @@ mod tests {
         let row = observed.get("opr-1").unwrap();
         assert!(!row.running);
         assert_eq!(row.ended_at, None, "ended is the dispatcher's word");
-        runs.dispatch(1, &dispatch("opr-1", "inst-1", Some(20.0))).unwrap();
+        runs.dispatch(1, &dispatch("opr-1", "inst-1", Some(20.0)))
+            .unwrap();
         let (_, observed) = runs.observed();
         assert_eq!(observed.get("opr-1").unwrap().ended_at, Some(20.0));
         assert!(
-            observed.get("opr-1").unwrap().last_event.text().contains("permission"),
+            observed
+                .get("opr-1")
+                .unwrap()
+                .last_event
+                .text()
+                .contains("permission"),
             "the closed session's last event stays with its run"
         );
     }
@@ -1169,13 +1463,18 @@ mod tests {
     #[test]
     fn a_client_that_goes_takes_its_dispatch_state_and_mars_going_ends_every_session() {
         let runs = Runs::new();
-        runs.dispatch(7, &dispatch("opr-1", "inst-1", None)).unwrap();
+        runs.dispatch(7, &dispatch("opr-1", "inst-1", None))
+            .unwrap();
         runs.session_asked("inst-1");
         runs.session_opened("inst-1", "s-1");
         runs.mars_gone();
         assert!(runs.running().is_empty());
         runs.client_gone(8);
-        assert_eq!(runs.observed().1.0.len(), 1, "another client's going changes nothing");
+        assert_eq!(
+            runs.observed().1.0.len(),
+            1,
+            "another client's going changes nothing"
+        );
         runs.client_gone(7);
         assert!(runs.observed().1.0.is_empty());
         assert!(runs.observed().0.is_empty());
@@ -1188,7 +1487,12 @@ mod tests {
         runs.session_opened("inst-local", "s-1");
         runs.session_asked("inst-remote");
         runs.session_opened_on("node-a", "inst-remote", "s-1");
-        runs.update_on("node-a", "s-1", &json!({"sessionUpdate": "agent_message_chunk"}), 1.0);
+        runs.update_on(
+            "node-a",
+            "s-1",
+            &json!({"sessionUpdate": "agent_message_chunk"}),
+            1.0,
+        );
         assert_eq!(runs.running(), ["inst-local", "inst-remote"]);
         assert_eq!(runs.node_gone("node-a"), ["s-1"]);
         assert_eq!(runs.running(), ["inst-local"], "the local run goes on");
@@ -1200,7 +1504,10 @@ mod tests {
         assert_eq!(runs.cut_off("s-1").as_deref(), Some("node-a"));
         runs.mars_gone();
         assert!(runs.running().is_empty());
-        assert!(!runs.sessions_on(LOCAL)[0].interrupted, "the front's own MARS: as before nodes");
+        assert!(
+            !runs.sessions_on(LOCAL)[0].interrupted,
+            "the front's own MARS: as before nodes"
+        );
     }
 
     #[test]
@@ -1222,7 +1529,8 @@ mod tests {
     fn the_drain_is_what_the_dispatcher_last_said_and_unknown_when_it_said_nothing() {
         let runs = Runs::new();
         assert!(runs.drain().is_none(), "no dispatcher");
-        runs.dispatch(1, &dispatch("opr-1", "inst-1", None)).unwrap();
+        runs.dispatch(1, &dispatch("opr-1", "inst-1", None))
+            .unwrap();
         assert!(runs.drain().is_none(), "a dispatcher that did not say");
         runs.dispatch(1, r#"{"draining": null, "dispatches_held": 2}"#)
             .unwrap();
@@ -1234,7 +1542,10 @@ mod tests {
         )
         .unwrap();
         let (flag, held) = runs.drain().unwrap();
-        assert_eq!((flag.text(), held), (r#"{"phase": "draining", "since": 1.5}"#, 0));
+        assert_eq!(
+            (flag.text(), held),
+            (r#"{"phase": "draining", "since": 1.5}"#, 0)
+        );
         runs.client_gone(1);
         assert!(runs.drain().is_none(), "its client went");
     }
@@ -1247,13 +1558,25 @@ mod tests {
         let (_, observed) = runs.observed();
         let row = observed.get("opr-1").unwrap();
         assert_eq!(row.stop.text(), r#"{"by": "ent-o", "at": 2.5}"#);
-        assert_eq!(row.tooling.as_ref().unwrap().text(), r#"{"z": 1, "a": [1.10]}"#);
+        assert_eq!(
+            row.tooling.as_ref().unwrap().text(),
+            r#"{"z": 1, "a": [1.10]}"#
+        );
         assert_eq!(row.permission.text(), r#"{"form": "f", "asked_at": 3.25}"#);
         assert!(row.consent_applied.is_none());
         let text = r#"{"runs": [{"run": "opr-2", "instance": "i", "opened_at": 1.0, "performing_since": null, "ended_at": null, "stop": null, "outcome": null, "consent_applied": null}]}"#;
         runs.dispatch(1, text).unwrap();
         let (_, observed) = runs.observed();
-        assert_eq!(observed.get("opr-2").unwrap().consent_applied.as_ref().unwrap().text(), "null");
+        assert_eq!(
+            observed
+                .get("opr-2")
+                .unwrap()
+                .consent_applied
+                .as_ref()
+                .unwrap()
+                .text(),
+            "null"
+        );
         assert!(row.last_event.is_null());
     }
 }

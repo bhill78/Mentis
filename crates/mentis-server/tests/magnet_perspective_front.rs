@@ -52,6 +52,7 @@ async fn front(root: &Path) -> SocketAddr {
         upstream: upstream.local_addr().unwrap(), dist: root.join("dist"), route_table: None,
         secret: "perspective-front-test".into(), drain_limit: Duration::from_secs(2),
         mars: vec!["no-mars-here".into()], lanes: None, public_origin: None,
+        workspace: root.to_path_buf(),
     };
     let reader = Brain::open(root).unwrap();
     let running = front::start_with(config, Arc::new(reader)).await.unwrap();
