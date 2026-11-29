@@ -45,6 +45,12 @@ FILE_DOORS = {
     "mentis-server/src/route_table.rs": (2, "`--route-table`'s file"),
     "mentis-server/src/front/mod.rs": (1, "the digest of `--route-table`'s file"),
     "mentis-server/src/handlers/magnet.rs": (1, "`presentation/magnets/<id>.json` under the Brain, `<id>` checked against `mag-[A-Za-z0-9_-]`, read-only"),
+    "mentis-server/src/front/activate.rs": (
+        5, "`presentation/magnets/<id>.json` under the Brain: a validated Magnet definition's "
+           "reads, and its correction through a new temporary, replacement and failure cleanup"),
+    "mentis-server/src/handlers/magnet_collection.rs": (
+        2, "a validated `presentation/magnets/<id>.json` definition and an admitted held artifact "
+           "at `artifacts/sha256/<2>/<digest>`, both under the Brain and read-only"),
     "mentis-server/src/handlers/static_files.rs": (1, "under `--dist`, from the route's own check"),
     "mentis-server/src/bin/mentis-launch.rs": (
         19, "`launch.json`, its temporary, `launch.starting.json` and the logs, all in `--run-dir`; "

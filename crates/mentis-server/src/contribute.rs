@@ -1,16 +1,18 @@
-//! `contribute` on the Turn-writing core's job (M3): `operational.contribution.contribute` for an
-//! `observation` or `proposed-work`, by a hand-started session (the only scope `permitted` gives
+//! `contribute` on the Turn-writing core's job (M3/M5): `operational.contribution.contribute` for
+//! all four contribution kinds, by a hand-started session (the only scope `permitted` gives
 //! it; its acts carry `_session_annotations`, [`crate::turns`]). The Turn in the Brain's Contributions
 //! Conversation (the session joined to it first when it isn't yet), a `proposed-work`
-//! expectation addressed to the owner and owed by nobody, and the `contribution-recorded` act.
-//! It stands for nothing and dispatches nobody.
+//! expectation addressed to the owner and owed by nobody, or a `finding`/`problem` ladder entry
+//! resting on the Turn and every held evidence reference, and the `contribution-recorded` act. It
+//! stands for nothing and dispatches nobody.
 //!
-//! **Forwarded before anything is written:** a `finding` or `problem` (governed material,
-//! `ladder_writes.record`: M5), `regarding` (`link_regarding`), a session's `under`
+//! **Forwarded before anything is written:** `regarding` (`link_regarding`), artifact byte-range
+//! citations (their held-file checks remain Python's), a session's `under`
 //! (`_session_carries`), and a Brain whose Contributions Conversation isn't opened yet (opening it
 //! is once per Brain). Every refusal is said in Python's words.
 
 use mentis_record::pyjson::{self, Py};
+use mentis_record::write::EntryRecord;
 use mentis_record::write::opkeys;
 
 use crate::artifacts::{Grant, R, Rec, fwd, text_arg, under_refused};
@@ -23,6 +25,9 @@ const MAX_REGARDING: usize = 20;
 const ONCE: &str = "contributions-conversation";
 const OWNER_KEY: &str = "brain";
 const PARTICIPATES_IN: &str = "participates-in";
+const EXTRACTED_FROM: &str = "extracted-from";
+const DERIVED_FROM: &str = "derived-from";
+const PRODUCED: &str = "produced";
 const RECOVERY: &str = "contribute(kind=finding | problem | observation | proposed-work, text, \
      evidence=[...], regarding=[...], authorized_by)";
 /// `_session_annotations`' recovery.
@@ -178,6 +183,147 @@ fn refused(why: String) -> Answer {
     structured("contribute", "validation", why, vec![RECOVERY.into()], None)
 }
 
+/// A ladder link. Unlike a Conversation link, its body carries the citation (`null` for a plain
+/// held reference), exactly as `ladder_writes.write_grounds` records it.
+pub(crate) fn ladder_link(
+    rec: &mut Rec<'_, '_>,
+    world: &mut World<'_>,
+    from: &str,
+    to: &str,
+    relation: &str,
+    body: Py,
+    actor: &str,
+    written_by: &Option<String>,
+) -> R<String> {
+    let Some(version) = rec.relation_version(relation)? else {
+        return fwd("a ladder relation the record doesn't define");
+    };
+    let id = (world.new_id)("ent");
+    rec.tx.append_entry(&EntryRecord {
+        id: id.clone(),
+        family: "entry".into(),
+        def_name: Some(relation.into()),
+        def_version: Some(version),
+        body,
+        attributed_to: actor.into(),
+        written_by: written_by.clone(),
+        recorded_at: world.now,
+        origin: None,
+        link_from: Some(from.into()),
+        link_to: Some(to.into()),
+        link_relation: Some(relation.into()),
+        link_relation_version: Some(version),
+    })?;
+    Ok(id)
+}
+
+/// `ladder_writes.record` for contribution material. The fixed finding/problem bodies exercise
+/// only the generic ladder path: one entry, its checked basis, the material act and `produced`.
+fn material(
+    rec: &mut Rec<'_, '_>,
+    grant: &Grant,
+    world: &mut World<'_>,
+    kind: &str,
+    text: &str,
+    turn: &str,
+    evidence: &[String],
+    actor: &str,
+    written_by: &Option<String>,
+    conversation: &str,
+) -> R<(String, Vec<String>, String, bool)> {
+    let Some((version, declared)) = crate::turns::definition(rec, kind)? else {
+        return fwd("a material Kind the record doesn't define");
+    };
+    if !matches!(
+        declared.get("knowing").and_then(Py::as_str),
+        Some("that" | "how")
+    ) {
+        return fwd("a material Kind whose ladder declaration differs");
+    }
+    let entry = (world.new_id)("ent");
+    rec.tx.append_entry(&EntryRecord {
+        id: entry.clone(),
+        family: "entry".into(),
+        def_name: Some(kind.into()),
+        def_version: Some(version),
+        body: pyjson::dict([("text", Py::str(text))]),
+        attributed_to: actor.into(),
+        written_by: written_by.clone(),
+        recorded_at: world.now,
+        origin: None,
+        link_from: None,
+        link_to: None,
+        link_relation: None,
+        link_relation_version: None,
+    })?;
+
+    let mut basis = vec![turn.to_owned()];
+    for reference in evidence {
+        // A valid byte-range citation needs the held-file digest and range checks. Forward before
+        // the job if one is present; plain Admissions and entries are enough for this family.
+        if reference.contains('@') && reference.starts_with("adm-") {
+            return fwd("an artifact byte-range basis citation");
+        }
+        if rec.entry(reference)?.is_some() && !basis.contains(reference) {
+            basis.push(reference.clone());
+        }
+    }
+    let mut links = Vec::new();
+    for reference in basis {
+        let target = rec.entry(&reference)?;
+        let extracted = reference.starts_with("adm-")
+            || target.as_ref().and_then(|entry| entry.def_name.as_deref()) == Some("contribution");
+        links.push(ladder_link(
+            rec,
+            world,
+            &entry,
+            &reference,
+            if extracted {
+                EXTRACTED_FROM
+            } else {
+                DERIVED_FROM
+            },
+            pyjson::dict([("cite", Py::None)]),
+            actor,
+            written_by,
+        )?);
+    }
+    let recorded = act(
+        rec,
+        world,
+        actor,
+        "material-recorded",
+        Some(conversation),
+        Some(turn),
+        Some((&grant.execution, &grant.runtime)),
+        Py::None,
+        grant.expectation.as_deref(),
+        vec![Py::str(&entry)],
+        pyjson::dict([
+            ("kind", Py::str(kind)),
+            ("links", Py::List(links.iter().map(Py::str).collect())),
+            ("persona", Py::None),
+        ]),
+    )?;
+    let produced = match rec.relation_version(PRODUCED)? {
+        Some(_) => {
+            ladder_link(
+                rec,
+                world,
+                &recorded,
+                &entry,
+                PRODUCED,
+                Py::Dict(Vec::new()),
+                actor,
+                written_by,
+            )?;
+            true
+        }
+        None => false,
+    };
+    Ok((entry, links, recorded, produced))
+}
+
 /// The `contribute` branch.
 pub(crate) fn contribute(
     rec: &mut Rec<'_, '_>,
@@ -221,14 +367,12 @@ pub(crate) fn contribute(
     if !regarding.is_empty() {
         return fwd("`regarding` (held references and link_regarding)");
     }
-    if matches!(kind.as_str(), "finding" | "problem") {
-        return fwd("a finding or problem (governed material, ladder_writes)");
-    }
     let alias = alias(rec, &w.actor)?;
-    let word = if kind == "proposed-work" {
-        "Proposed work"
-    } else {
-        "Observation"
+    let word = match kind.as_str() {
+        "finding" => "Finding",
+        "problem" => "Problem",
+        "proposed-work" => "Proposed work",
+        _ => "Observation",
     };
     let mut lines = vec![
         format!("**{word}** \u{2014} contributed by {alias}"),
@@ -289,6 +433,13 @@ pub(crate) fn contribute(
     ])];
     let turn = say(rec, world, &cid, &w.actor, parts, None, &w.wrote, addressed)?;
     let evidence_py = Py::List(evidence.iter().map(Py::str).collect());
+    let material = if matches!(kind.as_str(), "finding" | "problem") {
+        Some(material(
+            rec, grant, world, &kind, &text, &turn, &evidence, &w.actor, &w.wrote, &cid,
+        )?)
+    } else {
+        None
+    };
     let mut proposed = None;
     if proposing {
         let mut detail = pyjson::dict([
@@ -316,6 +467,9 @@ pub(crate) fn contribute(
         )?);
     }
     let mut about = vec![Py::str(&turn)];
+    if let Some((entry, _, _, _)) = &material {
+        about.push(Py::str(entry));
+    }
     if let Some(p) = &proposed {
         about.push(Py::str(p));
     }
@@ -324,7 +478,12 @@ pub(crate) fn contribute(
         ("evidence", evidence_py),
         ("regarding", Py::List(Vec::new())),
         ("stands", Py::Bool(false)),
-        ("material", Py::None),
+        (
+            "material",
+            material
+                .as_ref()
+                .map_or(Py::None, |(entry, _, _, _)| Py::str(entry)),
+        ),
         ("proposed", Py::opt_str(proposed.as_deref())),
         (
             "addressed_to",
@@ -359,7 +518,12 @@ pub(crate) fn contribute(
         ("recorded", Py::str(&recorded)),
         ("stands", Py::Bool(false)),
         ("dispatched", Py::Bool(false)),
-        ("material", Py::None),
+        (
+            "material",
+            material
+                .as_ref()
+                .map_or(Py::None, |(entry, _, _, _)| Py::str(entry)),
+        ),
         ("regarding", Py::List(Vec::new())),
         ("regards_links", Py::List(Vec::new())),
         ("note", Py::str(NOTE)),

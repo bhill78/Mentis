@@ -36,13 +36,13 @@ The plan says a failed revoke push "marks the mirror invalid until it re-pulls".
 Python's table stays the only authority (`authority.py:25`). The mirror holds, per grant:
 
 ```json
-{"<sha256 hex of the token>": {"corpus": "C:\\b", "scope": "worker", "operations": ["respond"]}}
+{"<sha256 hex of the token>": {"corpus": "C:\\b", "scope": "worker", "operations": ["respond"], "identity": {"instance": "E-1", "participant": "ent-agent", "runtime": "claude", "expectation": "opr-work", "conversation": "ent-chat", "run": "opr-run", "persona": "ent-persona", "host": null}, "delivered": []}}
 ```
 
 | Choice | Why |
 |---|---|
 | **Keyed by the token's SHA-256, not the token** | The plan accepted a route that "hands out grants". This way the pull and the front's memory hold nothing that can be presented, and the lookup needs no constant-time compare. It goes beyond the plan and is reversible |
-| **Only `corpus`, `scope`, `operations`** | The door needs only these. No moved read uses anything else from the grant: `_result` passes them only `args` (`worker.py:4115-4142`), and `Surface.permits`, set by the door, is read only by `orient` (`:839`), which isn't moved. `delivered`, `participant` and the rest stay in Python. A later release adds a field if it needs one |
+| **Identity and delivered provenance, never authority** | Moved writes need the execution, participant, runtime, expectation, Conversation, run, Persona and a session's claimed host; artifact reach needs the delivered source ids. These route and attribute the write. Permission and later narrowing are still read from the record inside the writer transaction. Every identity field is text or null; `persona` is additive and absent pushes deserialize as null |
 | **`TRANSIENT_SCOPE` isn't mirrored at all** | Its token is unknown to Rust, so it forwards and `note_deleted_reads` keeps working. The door also forwards that scope if it ever sees it. Nothing in `mentis/` mints this scope at `d9281dc` (only tests do), and the rule stands regardless |
 | **`scope` not a string (null included)** | Not mirrored, so it forwards. Rust matches scopes by name and has no answer of its own for any other shape. A minted grant whose `scope` becomes one is a `drop` |
 | **`operations` not null or a list of strings** | Not mirrored, so it forwards. `permitted` uses `in`, which would mean something else on a string. A minted grant whose `operations` becomes one is a `drop` |

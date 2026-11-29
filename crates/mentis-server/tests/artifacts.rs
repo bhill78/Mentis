@@ -261,6 +261,7 @@ fn grant_of(v: &Value) -> Grant {
             .map(|d| d.iter().map(|x| x.as_str().unwrap().to_owned()).collect()),
         operations: None,
         run: None,
+        persona: t("persona"),
         host: None,
     }
 }
@@ -290,8 +291,9 @@ fn rows(root: &Path) -> BTreeMap<String, Vec<String>> {
         .arg("-c")
         .arg(
             "import sqlite3, sys, json\nc = sqlite3.connect(sys.argv[1])\nout = {}\n\
+             def enc(x): return {'$bytes': x.hex()} if isinstance(x, bytes) else str(x)\n\
              for (t,) in c.execute(\"SELECT name FROM sqlite_master WHERE type='table'\"):\n\
-             \x20   out[t] = sorted(json.dumps(list(r)) for r in c.execute(f'SELECT * FROM \"{t}\"'))\n\
+             \x20   out[t] = sorted(json.dumps(list(r), default=enc) for r in c.execute(f'SELECT * FROM \"{t}\"'))\n\
              print(json.dumps(out))",
         )
         .arg(root.join("corpus.db"))

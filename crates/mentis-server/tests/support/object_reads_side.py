@@ -5,6 +5,7 @@
     object_reads_side.py wire <brain>      print every case as JSON, each with Python's answer
     object_reads_side.py declare <brain>   declare a source, so a `find` is the source scan's
     object_reads_side.py grow <brain> <n>  a Conversation of n posts, for the search's cost
+    object_reads_side.py grow-unrelated <brain> <n>  n unrelated Conversations and Turns
     object_reads_side.py sample <brain>    a sample of what a copy of a real Brain answers, timed
     object_reads_side.py search-cost <brain> <home> <needle>   Python's own time for one search
     object_reads_side.py letters           `re`'s own relation, for every ASCII character
@@ -169,6 +170,24 @@ def grow(brain, count):
         cv.say(home, owner, _text(f"post {at} of a long Conversation, with ordinary words in it"))
     corpus.close()
     print(json.dumps({"home": home}))
+
+
+def grow_unrelated(brain, count):
+    """Add broad-history noise that has no match and no link to the fixture Conversations."""
+    corpus, cv = python_side._open(brain)
+    owner = cv.resolve_participant("@r1-owner")
+    count = int(count)
+    conversations = max(1, count // 20)
+    turns = 0
+    for at in range(conversations):
+        home = cv.open_conversation(f"Unrelated archive {at}")
+        for number in range(20):
+            if turns >= count:
+                break
+            cv.say(home, owner, _text(f"archived background material {at} {number}"))
+            turns += 1
+    corpus.close()
+    print(json.dumps({"conversations": conversations, "turns": turns}))
 
 
 def search_cost(brain, home, needle):
@@ -475,4 +494,5 @@ if __name__ == "__main__":
         letters()
     else:
         {"change": change, "wire": wire, "declare": declare, "grow": grow,
+         "grow-unrelated": grow_unrelated,
          "sample": sample, "search-cost": search_cost}[what](*rest)

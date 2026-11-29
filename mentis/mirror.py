@@ -90,7 +90,7 @@ def mirrored(grant: dict[str, Any]) -> dict[str, Any] | None:
 
 #: What the front is told of a grant's identity: `authority._shape` and the minted grant.
 IDENTITY = ("instance", "participant", "runtime", "expectation", "conversation", "run",
-            "host")
+            "persona", "host")
 
 
 class Mirror:
