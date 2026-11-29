@@ -3,13 +3,15 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
+use std::time::Duration;
 
 use mentis_record::Flow;
 use mentis_record::pyjson::Py;
 use mentis_record::write::{ActRecord, Writer, WriterConfig};
 use mentis_server::mars::permissions::{
-    NativeAudit, OperationEvidence, OwnerOption, OwnerQuestion, RunIdentity, open_owner_question,
-    retire_unconsumable,
+    NativeAudit, OperationEvidence, OwnerOption, OwnerQuestion, OwnerQuestionState, RunIdentity,
+    open_owner_question, retire_owner_question, retire_unconsumable, wait_for_owner_answer,
 };
 
 fn repo_root() -> PathBuf {
@@ -383,6 +385,86 @@ fn owner_question_commits_one_complete_needs_you_form_for_the_exact_run() {
     assert_eq!(
         rows[1].3.as_ref().unwrap().as_list().unwrap()[0].as_str(),
         Some("ent-owner")
+    );
+
+    let waiting_writer = writer.clone();
+    let waiting_question = opened.clone();
+    let waiting = thread::spawn(move || {
+        wait_for_owner_answer(&waiting_writer, &waiting_question, Duration::from_secs(5))
+    });
+    writer
+        .append_act(ActRecord {
+            id: "opr-unrelated".into(),
+            at: run.at + 1.5,
+            actor: "mentis".into(),
+            act: "probe".into(),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    thread::sleep(Duration::from_millis(50));
+    assert!(
+        !waiting.is_finished(),
+        "an unrelated commit is only a wake hint"
+    );
+    writer
+        .append_act(ActRecord {
+            id: "opr-owner-answer".into(),
+            at: run.at + 2.0,
+            actor: "ent-owner".into(),
+            act: "decision-answered".into(),
+            conversation: Some(run.conversation.clone()),
+            turn: Some("ent-owner-reply".into()),
+            caused_by: Some(opened.expectation.clone()),
+            detail: Some(mentis_record::pyjson::dict([
+                ("reply", Py::str("ent-owner-reply")),
+                ("option", Py::int(0)),
+                ("label", Py::str("Allow once")),
+            ])),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    assert_eq!(
+        waiting.join().unwrap().unwrap(),
+        OwnerQuestionState::Answered {
+            label: "Allow once".into()
+        }
+    );
+    assert_eq!(
+        retire_owner_question(&writer, &opened, &run, run.at + 3.0, "timed-out").unwrap(),
+        OwnerQuestionState::Answered {
+            label: "Allow once".into()
+        },
+        "the owner's committed answer wins the retirement race"
+    );
+
+    let abandoned = open_owner_question(
+        &writer,
+        &root,
+        run.at + 4.0,
+        &run,
+        &operation(),
+        &OwnerQuestion {
+            alias: "the agent".into(),
+            question: "The agent asks again?".into(),
+            options: vec![OwnerOption {
+                label: "Deny".into(),
+                consequence: "This request is refused.".into(),
+            }],
+            offers: vec!["deny".into()],
+        },
+    )
+    .unwrap();
+    let lapsed = OwnerQuestionState::Lapsed {
+        reason: Some("timed-out".into()),
+    };
+    assert_eq!(
+        retire_owner_question(&writer, &abandoned, &run, run.at + 5.0, "timed-out").unwrap(),
+        lapsed
+    );
+    assert_eq!(
+        retire_owner_question(&writer, &abandoned, &run, run.at + 6.0, "timed-out").unwrap(),
+        lapsed,
+        "retirement is append-once"
     );
 
     drop(writer);

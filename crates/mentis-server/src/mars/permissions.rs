@@ -8,6 +8,7 @@
 //! runtime paths cannot prove the real-path/protected-path checks made by Mentis.
 
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use crate::artifacts::{Rec, Stop};
 use mentis_record::pyjson::{self, Py};
@@ -143,6 +144,20 @@ pub struct OpenedQuestion {
     pub form: String,
     pub expectation: String,
     pub requested: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OwnerQuestionState {
+    Open,
+    Answered {
+        label: String,
+    },
+    Withdrawn,
+    Lapsed {
+        reason: Option<String>,
+    },
+    /// An `expectation-met` closed it in a shape this permission owner cannot consume.
+    Closed,
 }
 
 /// At server start, close permission questions whose asking callback died with the previous
@@ -435,6 +450,214 @@ pub fn open_owner_question(
             })
         })
         .map_err(|error| format!("owner permission question was not committed: {error}"))
+}
+
+/// Read what became of the exact permission question. A similarly shaped decision form cannot be
+/// substituted: all three acts written by [`open_owner_question`] must still name one form and
+/// carried request.
+pub fn owner_question_state(
+    writer: &Writer,
+    opened: &OpenedQuestion,
+) -> Result<OwnerQuestionState, String> {
+    let opened = opened.clone();
+    writer
+        .run(move |tx| owner_question_state_in(tx, &opened))
+        .map_err(|error| format!("owner permission answer could not be read: {error}"))
+}
+
+/// Wait on actual writer commits and re-read the question after each. The commit condition is only
+/// an event source, so unrelated writes may wake this; authority remains [`owner_question_state`].
+/// `Open` at the deadline means the caller must atomically retire the form before refusing MARS.
+pub fn wait_for_owner_answer(
+    writer: &Writer,
+    opened: &OpenedQuestion,
+    limit: Duration,
+) -> Result<OwnerQuestionState, String> {
+    let deadline = Instant::now() + limit;
+    loop {
+        // Capture before reading: a commit between this and the read is either visible to the read,
+        // or advances the position and makes the following wait return immediately.
+        let position = writer.commit_position();
+        let state = owner_question_state(writer, opened)?;
+        if state != OwnerQuestionState::Open {
+            return Ok(state);
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || writer.wait_for_commit_after(position, left).is_none() {
+            return Ok(OwnerQuestionState::Open);
+        }
+    }
+}
+
+/// Close a question whose callback can no longer consume an answer. The state check and lapse
+/// append are one transaction: if the owner's answer committed first it is returned unchanged.
+pub fn retire_owner_question(
+    writer: &Writer,
+    opened: &OpenedQuestion,
+    run: &RunIdentity,
+    at: f64,
+    reason: &str,
+) -> Result<OwnerQuestionState, String> {
+    if !at.is_finite()
+        || !matches!(
+            reason,
+            "timed-out" | "run-stopped" | "run-ended" | "wait-failed" | "consent-changed"
+        )
+    {
+        return Err("a live permission lapse needs its finite clock and known reason".into());
+    }
+    let opened = opened.clone();
+    let run = run.clone();
+    let reason = reason.to_owned();
+    writer
+        .run(move |tx| {
+            let state = owner_question_state_in(tx, &opened)?;
+            if state != OwnerQuestionState::Open {
+                return Ok(state);
+            }
+            let mut exact = false;
+            tx.query(
+                "SELECT 1 FROM operational WHERE id = ?1 AND act = 'decision-form' \
+                 AND conversation = ?2 AND turn = ?3 AND execution = ?4 \
+                 AND json_extract(detail, '$.run') = ?5 LIMIT 1",
+                &[
+                    Param::Text(&opened.form),
+                    Param::Text(&run.conversation),
+                    Param::Text(&run.turn),
+                    Param::Text(&run.execution),
+                    Param::Text(&run.run),
+                ],
+                &mut |_| {
+                    exact = true;
+                    Ok(Flow::Stop)
+                },
+            )?;
+            if !exact {
+                return Err(WriteError::Refused {
+                    detail: "the permission lapse does not name the exact form and run".into(),
+                });
+            }
+            let words = match reason.as_str() {
+                "timed-out" => {
+                    "it waited for an answer as long as a run may, and was refused for want of one"
+                }
+                "run-stopped" => "its run was stopped while it waited",
+                "run-ended" => "its run ended while it waited",
+                "wait-failed" => "the wait for its answer failed, and its run was refused",
+                "consent-changed" => {
+                    "the owner changed the run's Permission Mode while it waited, and its request \
+                     was answered under the mode now in force"
+                }
+                _ => unreachable!(),
+            };
+            tx.append_act(&ActRecord {
+                id: permission_id()?,
+                at,
+                actor: "mentis".into(),
+                act: "expectation-met".into(),
+                conversation: Some(run.conversation.clone()),
+                turn: Some(run.turn.clone()),
+                execution: Some(run.execution.clone()),
+                caused_by: Some(opened.expectation),
+                because: Some(format!(
+                    "no longer asked: {words}; nothing was allowed by this question"
+                )),
+                detail: Some(pyjson::dict([(
+                    "lapsed",
+                    pyjson::dict([
+                        ("reason", Py::str(&reason)),
+                        ("run", Py::str(&run.run)),
+                        ("form", Py::str(&opened.form)),
+                    ]),
+                )])),
+                ..ActRecord::default()
+            })?;
+            Ok(OwnerQuestionState::Lapsed {
+                reason: Some(reason),
+            })
+        })
+        .map_err(|error| format!("owner permission question was not retired: {error}"))
+}
+
+fn owner_question_state_in(
+    tx: &mut mentis_record::write::Txn<'_>,
+    opened: &OpenedQuestion,
+) -> Result<OwnerQuestionState, WriteError> {
+    let mut asked_of = None;
+    tx.query(
+        "SELECT e.about FROM operational e \
+         JOIN operational f ON f.id = json_extract(e.detail, '$.form') \
+         JOIN operational d ON d.id = ?3 AND d.act = 'decision-requested' \
+         WHERE e.id = ?1 AND e.act = 'expectation-recorded' \
+           AND f.id = ?2 AND f.act = 'decision-form' \
+           AND json_extract(f.detail, '$.permission') = 1 \
+           AND json_extract(d.detail, '$.form') = f.id \
+           AND e.caused_by = f.caused_by AND d.caused_by = f.caused_by LIMIT 1",
+        &[
+            Param::Text(&opened.expectation),
+            Param::Text(&opened.form),
+            Param::Text(&opened.requested),
+        ],
+        &mut |row| {
+            asked_of = row.value(0)?.text().and_then(pyjson::loads);
+            Ok(Flow::Stop)
+        },
+    )?;
+    let Some(asked_of) = asked_of
+        .as_ref()
+        .and_then(Py::as_list)
+        .and_then(|items| items.first())
+        .and_then(Py::as_str)
+        .map(str::to_owned)
+    else {
+        return Err(WriteError::Refused {
+            detail: "the permission question's exact form identity is not readable".into(),
+        });
+    };
+    let mut state = OwnerQuestionState::Open;
+    tx.query(
+        "SELECT actor, act, detail FROM operational WHERE caused_by = ?1 ORDER BY seq",
+        &[Param::Text(&opened.expectation)],
+        &mut |row| {
+            if state != OwnerQuestionState::Open {
+                return Ok(Flow::Stop);
+            }
+            let actor = row.value(0)?.text();
+            let act = row.value(1)?.text();
+            let detail = row.value(2)?.text().and_then(pyjson::loads);
+            if act == Some("decision-answered") && actor == Some(asked_of.as_str()) {
+                if let Some(label) = detail
+                    .as_ref()
+                    .and_then(|detail| detail.get("label"))
+                    .and_then(Py::as_str)
+                {
+                    state = OwnerQuestionState::Answered {
+                        label: label.to_owned(),
+                    };
+                } else {
+                    state = OwnerQuestionState::Closed;
+                }
+            } else if act == Some("expectation-met") {
+                let withdrawn = actor == Some(asked_of.as_str())
+                    && detail
+                        .as_ref()
+                        .and_then(|detail| detail.get("withdrawn"))
+                        .is_some_and(Py::truthy);
+                if withdrawn {
+                    state = OwnerQuestionState::Withdrawn;
+                } else if let Some(lapsed) = detail.as_ref().and_then(|detail| detail.get("lapsed"))
+                {
+                    state = OwnerQuestionState::Lapsed {
+                        reason: lapsed.get("reason").and_then(Py::as_str).map(str::to_owned),
+                    };
+                } else {
+                    state = OwnerQuestionState::Closed;
+                }
+            }
+            Ok(Flow::Continue)
+        },
+    )?;
+    Ok(state)
 }
 
 impl NativeAudit {
