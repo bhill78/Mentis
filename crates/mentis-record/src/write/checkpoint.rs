@@ -18,8 +18,9 @@
 //! - **The log restarts by itself.** Once a PASSIVE has copied everything and no reader holds an
 //!   older snapshot, the writer's next commit starts the log from the beginning; that needs no
 //!   exclusion. After a long reader the catch-up is the same: PASSIVE copies while writes go on.
-//! - **TRUNCATE is only for the file's size.** It needs a moment with no writer and no reader, so
-//!   it is tried only when everything is copied and the file has grown past [`TRUNCATE_BYTES`],
+//! - **TRUNCATE is only for the file's size.** It needs a moment with no writer and no reader, and
+//!   holds the writer while it runs, so it is tried only when commits have gone quiet, everything
+//!   is copied, and the file has grown past [`TRUNCATE_BYTES`],
 //!   with a busy wait of [`TRUNCATE_WAIT`], backing off 1 s, then doubling to 30 s, when it can't.
 //! - **Unchanged:** the writer's close runs a final TRUNCATE on the writer connection. Every
 //!   checkpoint is SQLite's own, so a process killed in the middle of one leaves a database SQLite
@@ -115,6 +116,9 @@ struct Shared {
     wake: Condvar,
     /// Frames the checkpoint thread's last PASSIVE copied back, for the writer to finish the rest.
     backfilled: std::sync::atomic::AtomicI64,
+    /// Whether the thread's last PASSIVE got no further: a reader holds the log, so nothing more
+    /// can be copied back until it lets go, by the thread or the writer.
+    pinned: std::sync::atomic::AtomicBool,
     /// Held by whichever connection is checkpointing, so the writer's finishing PASSIVE waits for
     /// the thread's current one instead of being refused by it.
     running: Mutex<()>,
@@ -217,6 +221,8 @@ impl Worker {
         if log < 0 || done < 0 {
             return;
         }
+        let pinned = done < log && done <= self.backfilled;
+        self.shared.pinned.store(pinned, Ordering::Relaxed);
         self.backfilled = done;
         self.shared.backfilled.store(done, Ordering::Relaxed);
         if done < log {
@@ -319,7 +325,6 @@ impl Worker {
             dirty = true;
             if log - self.backfilled >= self.bounds.busy_frames {
                 self.passive();
-                self.maybe_truncate();
             }
         }
     }
@@ -424,7 +429,9 @@ impl Checkpointer {
         // the writer wait and help: back-pressure, so the log can't grow without end.
         let began = Instant::now();
         let backlog = log - copied;
-        if backlog >= bounds.hard_frames * BACKPRESSURE {
+        if backlog >= bounds.hard_frames * BACKPRESSURE
+            && !self.shared.pinned.load(Ordering::Relaxed)
+        {
             counts.backpressure.fetch_add(1, Ordering::Relaxed);
             finish(
                 self.shared
