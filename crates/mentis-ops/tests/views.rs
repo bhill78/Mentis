@@ -210,6 +210,27 @@ fn r42_fixture_views_match_python() {
         },
         "thread",
     );
+    run(
+        &|| {
+            value(
+                mentis_ops::run(
+                    &ThreadView,
+                    &reader,
+                    ReadClass::Foreground,
+                    &request(ThreadViewArgs {
+                        conversation: cid.clone(),
+                        root: answer["plain_thread_root"].as_str().unwrap().to_owned(),
+                        overlay: live.clone(),
+                    }),
+                )
+                .unwrap()
+                .rows
+                .pop()
+                .unwrap(),
+            )
+        },
+        "plain_thread",
+    );
     let mut decisions = value(
         mentis_ops::run(
             &DecisionsView,

@@ -31,6 +31,16 @@ w["cv"].record_act(actor=w["who"]["@Nadia"], act="assignment-unresolved",
 intake_without_live = _routes(st, "/api/intake", {}, {}, "GET")
 w["cv"].begin_execution(participant=w["who"]["@Nadia"], conversation=cid,
                          for_expectation=intake_expectation, runtime="codex")
+# A bounded plain thread: no decisions, filings, anchors or edited lines.  It exercises the thread
+# projection itself, including a nested reply's descendant counts and the newest-three repliers.
+people = list(w["who"].values())
+plain_root = w["cv"].say(cid, people[0], [{"type": "text", "text": "Thread root."}])
+plain_reply = w["cv"].say(cid, people[1], [{"type": "text", "text": "First reply."}],
+                           replies_to=plain_root)
+plain_nested = w["cv"].say(cid, people[2], [{"type": "text", "text": "Nested reply."}],
+                            replies_to=plain_reply)
+plain_last = w["cv"].say(cid, people[0], [{"type": "text", "text": "Last reply."}],
+                          replies_to=plain_root)
 # What Python's writers don't make, and its readers answer: a blank alias shows the reference, and a
 # blank runtime is `auto`. These come from R4.1's rules in `lists`, which the views share.
 blank = w["corpus"].write(kind="participant", body={"alias": ""}, attributed_to=w["who"]["@Nadia"])
@@ -56,6 +66,8 @@ answers = {
     "turn_view": _routes(st, f"/api/turns/{turn}", {}, {}, "GET"),
     "turns": _routes(st, "/api/turns", {"ids": [turn]}, {}, "GET"),
     "thread": _routes(st, f"/api/conversations/{cid}/thread/{turn}", {}, {}, "GET"),
+    "plain_thread_root": plain_root,
+    "plain_thread": _routes(st, f"/api/conversations/{cid}/thread/{plain_root}", {}, {}, "GET"),
     "decisions": __import__("mentis.fluid", fromlist=["route"]).route(
         st, "/fluid/api/decisions", {"ids": [expectation]}),
     "form_expectation": form_expectation,
