@@ -472,7 +472,10 @@ fn optional_git_survey_uses_the_instance_binding_and_records_git_provenance() {
         "a confirmed Bulk Source sweep",
     )
     .unwrap();
-    assert_eq!(swept["admitted_by_action"]["new"], serde_json::json!(["note.txt"]));
+    assert_eq!(
+        swept["admitted_by_action"]["new"],
+        serde_json::json!(["note.txt"])
+    );
     let mut scope = reader.read_scope(ReadClass::Connector).unwrap();
     let latest = source_sweep::latest(&mut *scope, &format!("git:{collection}")).unwrap();
     assert_eq!(latest["note.txt"].observation["connector"], "git");

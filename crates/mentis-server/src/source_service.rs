@@ -734,7 +734,11 @@ pub fn plan_existing_local(
     answer.insert("collection".into(), Json::String(collection.into()));
     answer.insert(
         "name".into(),
-        declaration.detail.get("name").cloned().unwrap_or(Json::Null),
+        declaration
+            .detail
+            .get("name")
+            .cloned()
+            .unwrap_or(Json::Null),
     );
     answer.insert(
         "scope".into(),
@@ -853,7 +857,10 @@ pub fn sweep_existing_local_because(
         .and_then(Json::as_bool)
         == Some(false)
     {
-        return Err("column decisions and partial acquisition confirmation are required before acquisition".into());
+        return Err(
+            "column decisions and partial acquisition confirmation are required before acquisition"
+                .into(),
+        );
     }
     let binding_changed = if swept {
         last_binding.as_deref() != Some(binding.as_str())
@@ -926,13 +933,14 @@ pub fn sweep_existing_local_because(
     let binding_for_job = binding.clone();
     let applied = writer
         .run(move |tx| {
-            let current_binding = source_bindings::binding(
-                &root,
-                &corpus_owned,
-                &collection_owned,
-            )
-            .map_err(|detail| WriteError::Refused { detail })?
-            .and_then(|value| value.get("binding").and_then(Json::as_str).map(str::to_owned));
+            let current_binding = source_bindings::binding(&root, &corpus_owned, &collection_owned)
+                .map_err(|detail| WriteError::Refused { detail })?
+                .and_then(|value| {
+                    value
+                        .get("binding")
+                        .and_then(Json::as_str)
+                        .map(str::to_owned)
+                });
             if current_binding.as_deref() != Some(binding_for_job.as_str()) {
                 return Err(WriteError::Refused {
                     detail: "the collection binding changed during the sweep; Plan again.".into(),

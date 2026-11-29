@@ -9,9 +9,9 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use serde_json::{Map, Value as Json};
-use blake2::digest::{Update, VariableOutput};
 use blake2::Blake2bVar;
+use blake2::digest::{Update, VariableOutput};
+use serde_json::{Map, Value as Json};
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
@@ -179,7 +179,11 @@ impl Survey {
                 hash.update(object.as_bytes());
                 let mut out = [0u8; 12];
                 hash.finalize_variable(&mut out).expect("fixed output fits");
-                !keys.contains(&out.iter().map(|byte| format!("{byte:02x}")).collect::<String>())
+                !keys.contains(
+                    &out.iter()
+                        .map(|byte| format!("{byte:02x}"))
+                        .collect::<String>(),
+                )
             }
         }
     }
