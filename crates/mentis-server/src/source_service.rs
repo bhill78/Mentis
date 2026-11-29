@@ -3,19 +3,244 @@
 //! This layer composes only indexed record reads, the per-instance binding, the bounded survey and
 //! the private plan registry. It writes neither held bytes nor the Brain while planning.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use mentis_record::write::{WriteError, Writer};
 use mentis_record::{ReadClass, RecordReader};
 use serde_json::{Map, Value as Json};
+use sha2::{Digest, Sha256};
 
 use crate::source_acquisition::{Basis, Plans};
 use crate::{source_bindings, source_filesystem, source_records, source_sweep};
 
 pub const DISCOVERED_MOST: usize = 100_000;
-pub const STAGED_BYTES_MOST: usize = 64 * 1024 * 1024;
+pub const STAGE_DISK_HEADROOM: u64 = 1024 * 1024 * 1024;
+
+fn source_cache(brain: &Path) -> PathBuf {
+    std::env::var_os("MENTIS_SOURCE_CACHE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(format!("{}.source-cache", brain.to_string_lossy())))
+}
+
+#[cfg(unix)]
+fn free_space(path: &Path) -> Result<u64, String> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| "the Source cache path contains a zero byte".to_string())?;
+    let mut value = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    if unsafe { libc::statvfs(path.as_ptr(), value.as_mut_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    let value = unsafe { value.assume_init() };
+    Ok((value.f_bavail as u64).saturating_mul(value.f_frsize as u64))
+}
+
+#[cfg(windows)]
+fn free_space(path: &Path) -> Result<u64, String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let wide = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect::<Vec<_>>();
+    let mut available = 0u64;
+    if unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut available,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    Ok(available)
+}
+
+#[cfg(unix)]
+fn same_volume(left: &Path, right: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(left)
+        .and_then(|left| std::fs::metadata(right).map(|right| left.dev() == right.dev()))
+        .unwrap_or(true)
+}
+
+#[cfg(windows)]
+fn same_volume(left: &Path, right: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetVolumePathNameW;
+    let volume = |path: &Path| -> Option<Vec<u16>> {
+        let path = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect::<Vec<_>>();
+        let mut volume = vec![0u16; 32_768];
+        if unsafe { GetVolumePathNameW(path.as_ptr(), volume.as_mut_ptr(), volume.len() as u32) }
+            == 0
+        {
+            return None;
+        }
+        volume.truncate(
+            volume
+                .iter()
+                .position(|unit| *unit == 0)
+                .unwrap_or(volume.len()),
+        );
+        Some(volume)
+    };
+    volume(left)
+        .zip(volume(right))
+        .is_none_or(|(left, right)| left == right)
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn process_start(pid: u32) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = std::fs::metadata(format!("/proc/{pid}")).ok()?;
+    Some(
+        (metadata.ctime() as u64)
+            .saturating_mul(1_000_000_000)
+            .saturating_add(metadata.ctime_nsec() as u64),
+    )
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+fn process_start(_pid: u32) -> Option<u64> {
+    None
+}
+
+#[cfg(unix)]
+fn process_alive(pid: u32, expected: Option<u64>) -> bool {
+    let alive = unsafe { libc::kill(pid as libc::pid_t, 0) } == 0
+        || std::io::Error::last_os_error().kind() == std::io::ErrorKind::PermissionDenied;
+    alive && expected.is_none_or(|expected| process_start(pid) == Some(expected))
+}
+
+#[cfg(windows)]
+fn process_start(pid: u32) -> Option<u64> {
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows_sys::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
+        return None;
+    }
+    let mut created = FILETIME::default();
+    let mut exited = FILETIME::default();
+    let mut kernel = FILETIME::default();
+    let mut user = FILETIME::default();
+    let ok =
+        unsafe { GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user) } != 0;
+    unsafe { CloseHandle(process) };
+    ok.then_some(((created.dwHighDateTime as u64) << 32) | created.dwLowDateTime as u64)
+}
+
+#[cfg(windows)]
+fn process_alive(pid: u32, expected: Option<u64>) -> bool {
+    process_start(pid).is_some_and(|actual| expected.is_none_or(|expected| actual == expected))
+}
+
+fn cleanup_stages(base: &Path, active: &BTreeSet<PathBuf>) -> Result<(), String> {
+    for corpus in std::fs::read_dir(base).map_err(|error| error.to_string())? {
+        let corpus = corpus.map_err(|error| error.to_string())?;
+        if !corpus
+            .file_type()
+            .map_err(|error| error.to_string())?
+            .is_dir()
+        {
+            continue;
+        }
+        for stage in std::fs::read_dir(corpus.path()).map_err(|error| error.to_string())? {
+            let stage = stage.map_err(|error| error.to_string())?;
+            let path = stage.path();
+            let name = stage.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if name.len() != 64
+                || !name.bytes().all(|byte| byte.is_ascii_hexdigit())
+                || !stage
+                    .file_type()
+                    .map_err(|error| error.to_string())?
+                    .is_dir()
+                || active.contains(&path)
+            {
+                continue;
+            }
+            let owner = std::fs::read(path.join(".owner"))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Json>(&bytes).ok());
+            let pid = owner
+                .as_ref()
+                .and_then(|owner| owner.get("pid"))
+                .and_then(Json::as_u64)
+                .and_then(|pid| u32::try_from(pid).ok());
+            let start = owner
+                .as_ref()
+                .and_then(|owner| owner.get("start_time"))
+                .and_then(Json::as_u64);
+            let ours = pid == Some(std::process::id());
+            let alive = pid.is_some_and(|pid| process_alive(pid, start));
+            let stale_ownerless = owner.is_none()
+                && stage
+                    .metadata()
+                    .ok()
+                    .and_then(|metadata| metadata.modified().ok())
+                    .and_then(|modified| modified.elapsed().ok())
+                    .is_some_and(|age| age.as_secs_f64() > crate::source_acquisition::PLAN_TTL_S);
+            if ours || !alive && (owner.is_some() || stale_ownerless) {
+                crate::source_acquisition::remove_stage_dir(&path)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn stage_directory(
+    brain: &Path,
+    corpus: &str,
+    active: &BTreeSet<PathBuf>,
+) -> Result<(PathBuf, usize), String> {
+    let brain = std::fs::canonicalize(brain).map_err(|error| error.to_string())?;
+    let base = source_cache(&brain).join("filesystem-stages");
+    std::fs::create_dir_all(&base).map_err(|error| error.to_string())?;
+    let base = std::fs::canonicalize(&base).map_err(|error| error.to_string())?;
+    if base.starts_with(&brain) || brain.starts_with(&base) {
+        return Err("local staging cache must be outside the corpus".into());
+    }
+    cleanup_stages(&base, active)?;
+    let free = free_space(&base)?;
+    let same_volume = same_volume(&base, &brain);
+    let corpus = Sha256::digest(corpus.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let parent = base.join(corpus);
+    std::fs::create_dir_all(&parent).map_err(|error| error.to_string())?;
+    let parent = std::fs::canonicalize(parent).map_err(|error| error.to_string())?;
+    if parent.parent() != Some(base.as_path()) {
+        return Err("private staging corpus directory must not redirect outside the cache".into());
+    }
+    let directory = parent.join(crate::mars::links::random_hex(32)?);
+    std::fs::create_dir(&directory).map_err(|error| error.to_string())?;
+    if let Err(error) = std::fs::write(
+        directory.join(".owner"),
+        serde_json::to_vec(&serde_json::json!({
+            "pid": std::process::id(),
+            "start_time": process_start(std::process::id())
+        }))
+        .expect("JSON encodes"),
+    ) {
+        let _ = crate::source_acquisition::remove_stage_dir(&directory);
+        return Err(error.to_string());
+    }
+    let room = free.saturating_sub(STAGE_DISK_HEADROOM) / if same_volume { 2 } else { 1 };
+    Ok((directory, usize::try_from(room).unwrap_or(usize::MAX)))
+}
 
 fn binding(brain: &Path, corpus: &str, collection: &str) -> Result<(String, PathBuf), String> {
     let binding = source_bindings::binding(brain, corpus, collection)?
@@ -108,7 +333,12 @@ pub fn plan_existing_with_scope(
         });
 
     let (binding, root) = binding(brain, corpus, collection)?;
-    let survey = source_filesystem::survey_with_progress(
+    let mut plans = plans
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let memory_bytes = plans.memory_available(now);
+    let (stage_dir, staged_bytes) = stage_directory(brain, corpus, &plans.stage_directories())?;
+    let survey = match source_filesystem::survey_with_spill(
         &root,
         &under,
         &prior,
@@ -116,10 +346,21 @@ pub fn plan_existing_with_scope(
         &categories,
         source_filesystem::Bounds {
             files: DISCOVERED_MOST,
-            staged_bytes: STAGED_BYTES_MOST,
+            staged_bytes,
         },
         progress.unwrap_or(&source_filesystem::NoProgress),
-    )?;
+        source_filesystem::Spill {
+            brain,
+            directory: &stage_dir,
+            memory_bytes,
+        },
+    ) {
+        Ok(survey) => survey,
+        Err(error) => {
+            let _ = std::fs::remove_dir_all(&stage_dir);
+            return Err(error);
+        }
+    };
     let final_scope = survey
         .scope()
         .cloned()
@@ -151,10 +392,7 @@ pub fn plan_existing_with_scope(
     } else {
         !prior.is_empty()
     };
-    let plan = plans
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .remember(now, basis, consent, survey, &prior)?;
+    let plan = plans.remember(now, basis, consent, survey, &prior)?;
     let mut answer = plan
         .preview(binding_changed)
         .as_object()
@@ -247,7 +485,7 @@ fn repository_at(root: &Path) -> Json {
     }
 }
 
-/// Preview a new filesystem collection. This reads and retains only private process memory; it
+/// Preview a new filesystem collection. This retains only private machine-local staging; it
 /// creates neither a declaration nor a machine binding.
 #[allow(clippy::too_many_arguments)]
 pub fn plan_new(
@@ -268,7 +506,12 @@ pub fn plan_new(
     }
     let corpus = record.corpus_id();
     let root = source_bindings::checked_folder(brain, root)?;
-    let survey = source_filesystem::survey_with_progress(
+    let mut plans = plans
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let memory_bytes = plans.memory_available(now);
+    let (stage_dir, staged_bytes) = stage_directory(brain, corpus, &plans.stage_directories())?;
+    let survey = match source_filesystem::survey_with_spill(
         &root,
         &scope,
         &BTreeMap::new(),
@@ -276,10 +519,21 @@ pub fn plan_new(
         &categories,
         source_filesystem::Bounds {
             files: DISCOVERED_MOST,
-            staged_bytes: STAGED_BYTES_MOST,
+            staged_bytes,
         },
         progress.unwrap_or(&source_filesystem::NoProgress),
-    )?;
+        source_filesystem::Spill {
+            brain,
+            directory: &stage_dir,
+            memory_bytes,
+        },
+    ) {
+        Ok(survey) => survey,
+        Err(error) => {
+            let _ = std::fs::remove_dir_all(&stage_dir);
+            return Err(error);
+        }
+    };
     let final_scope = survey
         .scope()
         .cloned()
@@ -310,9 +564,6 @@ pub fn plan_new(
         "sensitive_decisions": sensitive, "category_decisions": categories
     });
     let plan = {
-        let mut plans = plans
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         plans.forget_draft_root(corpus, &root_text);
         plans.remember(now, basis, consent, survey, &BTreeMap::new())?
     };

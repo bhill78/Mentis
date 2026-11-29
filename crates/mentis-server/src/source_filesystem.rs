@@ -48,6 +48,8 @@ impl SurveyProgress for NoProgress {
 pub struct Survey {
     pub observations: Vec<Map<String, Json>>,
     pub bytes: BTreeMap<String, Vec<u8>>,
+    pub(crate) spilled: BTreeMap<String, (PathBuf, usize)>,
+    pub(crate) stage_dir: Option<PathBuf>,
     pub withheld: BTreeMap<String, String>,
     pub visible: Vec<String>,
     pub refused: Vec<Json>,
@@ -89,6 +91,21 @@ impl Survey {
                 && category.get("decision").is_none_or(Json::is_null)
         })
     }
+
+    pub(crate) fn staged_bytes(&self) -> usize {
+        self.bytes.values().map(Vec::len).sum::<usize>()
+            + self.spilled.values().map(|(_, size)| *size).sum::<usize>()
+    }
+
+    pub(crate) fn memory_bytes(&self) -> usize {
+        self.bytes.values().map(Vec::len).sum()
+    }
+}
+
+pub struct Spill<'a> {
+    pub brain: &'a Path,
+    pub directory: &'a Path,
+    pub memory_bytes: usize,
 }
 
 fn wildcard(pattern: &str, value: &str) -> bool {
@@ -737,6 +754,52 @@ pub fn survey_with_progress(
     bounds: Bounds,
     progress: &dyn SurveyProgress,
 ) -> Result<Survey, String> {
+    survey_inner(
+        root,
+        scope,
+        prior,
+        sensitive,
+        category_decisions,
+        bounds,
+        progress,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn survey_with_spill(
+    root: &Path,
+    scope: &Scope,
+    prior: &BTreeMap<String, Prior>,
+    sensitive: &BTreeMap<String, String>,
+    category_decisions: &BTreeMap<String, String>,
+    bounds: Bounds,
+    progress: &dyn SurveyProgress,
+    spill: Spill<'_>,
+) -> Result<Survey, String> {
+    survey_inner(
+        root,
+        scope,
+        prior,
+        sensitive,
+        category_decisions,
+        bounds,
+        progress,
+        Some(spill),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn survey_inner(
+    root: &Path,
+    scope: &Scope,
+    prior: &BTreeMap<String, Prior>,
+    sensitive: &BTreeMap<String, String>,
+    category_decisions: &BTreeMap<String, String>,
+    bounds: Bounds,
+    progress: &dyn SurveyProgress,
+    spill: Option<Spill<'_>>,
+) -> Result<Survey, String> {
     if category_decisions.iter().any(|(category, choice)| {
         !matches!(category.as_str(), "logs" | "build")
             || !matches!(choice.as_str(), "include" | "exclude")
@@ -762,6 +825,7 @@ pub fn survey_with_progress(
         scope: Some(scope.clone()),
         sensitive_decisions: sensitive.clone(),
         category_decisions: category_decisions.clone(),
+        stage_dir: spill.as_ref().map(|spill| spill.directory.to_path_buf()),
         ..Survey::default()
     };
     let mut stack = vec![(String::new(), root.clone())];
@@ -990,14 +1054,6 @@ pub fn survey_with_progress(
                 continue;
             }
         };
-        progress.read(data.len());
-        staged = staged.saturating_add(data.len());
-        if staged > bounds.staged_bytes {
-            return Err(format!(
-                "a folder preview is bounded to {} staged bytes",
-                bounds.staged_bytes
-            ));
-        }
         let digest: String = Sha256::digest(&data)
             .iter()
             .map(|byte| format!("{byte:02x}"))
@@ -1033,7 +1089,43 @@ pub fn survey_with_progress(
             })
             .as_object().unwrap().clone(),
         );
-        out.bytes.entry(digest).or_insert(data);
+        progress.read(data.len());
+        let already_held = spill.as_ref().is_some_and(|spill| {
+            prior.get(&identity).is_some_and(|prior| {
+                prior.observation.get("digest").and_then(Json::as_str) == Some(&digest)
+                    && crate::source_sweep::blob(spill.brain, &digest)
+                        .is_some_and(|path| path.is_file())
+            })
+        });
+        if !already_held && !out.bytes.contains_key(&digest) && !out.spilled.contains_key(&digest) {
+            staged = staged.saturating_add(data.len());
+            if staged > bounds.staged_bytes {
+                return Err(format!(
+                    "a folder preview is bounded to {} staged bytes",
+                    bounds.staged_bytes
+                ));
+            }
+            if let Some(spill) = &spill
+                && out.memory_bytes().saturating_add(data.len()) > spill.memory_bytes
+            {
+                let target = spill.directory.join(&digest);
+                let mut options = std::fs::OpenOptions::new();
+                options.write(true).create_new(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    options.mode(0o600);
+                }
+                use std::io::Write;
+                let mut file = options.open(&target).map_err(|error| error.to_string())?;
+                file.write_all(&data).map_err(|error| error.to_string())?;
+                file.flush().map_err(|error| error.to_string())?;
+                file.sync_all().map_err(|error| error.to_string())?;
+                out.spilled.insert(digest, (target, data.len()));
+            } else {
+                out.bytes.insert(digest, data);
+            }
+        }
     }
     for (identity, entry) in prior {
         if sensitive_rule(identity).is_some()

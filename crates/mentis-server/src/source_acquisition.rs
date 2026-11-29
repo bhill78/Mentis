@@ -150,8 +150,16 @@ impl Plan {
             },
             "largest": largest,
             "bytes_to_retain": admit.iter().filter_map(|row| row["size"].as_u64()).sum::<u64>(),
-            "bytes_new_to_store": self.survey.bytes.values().map(Vec::len).sum::<usize>()
+            "bytes_new_to_store": self.survey.staged_bytes()
         })
+    }
+}
+
+impl Drop for Plan {
+    fn drop(&mut self) {
+        if let Some(directory) = &self.survey.stage_dir {
+            let _ = remove_stage_dir(directory);
+        }
     }
 }
 
@@ -237,6 +245,18 @@ impl Plans {
         self.held.values().map(|plan| plan.bytes).sum()
     }
 
+    pub fn memory_available(&mut self, now: f64) -> usize {
+        self.expire(now);
+        self.limits.bytes.saturating_sub(self.used())
+    }
+
+    pub fn stage_directories(&self) -> BTreeSet<std::path::PathBuf> {
+        self.held
+            .values()
+            .filter_map(|plan| plan.survey.stage_dir.clone())
+            .collect()
+    }
+
     /// A newer new-folder preview supersedes an older preview of the same canonical folder.
     pub fn forget_draft_root(&mut self, corpus: &str, root: &str) {
         self.held.retain(|_, plan| {
@@ -256,6 +276,7 @@ impl Plans {
         prior: &BTreeMap<String, source_sweep::Prior>,
     ) -> Result<Arc<Plan>, String> {
         if !now.is_finite() {
+            abandon_survey(&survey);
             return Err("the preview time is not finite".into());
         }
         self.expire(now);
@@ -273,20 +294,27 @@ impl Plans {
             };
             self.held.remove(&key);
         }
-        let bytes = survey.bytes.values().map(Vec::len).sum::<usize>();
+        let bytes = survey.memory_bytes();
         if bytes > self.limits.bytes || self.used().saturating_add(bytes) > self.limits.bytes {
+            abandon_survey(&survey);
             return Err(format!(
                 "private Source previews are bounded to {} staged bytes in this process",
                 self.limits.bytes
             ));
         }
         let withheld = survey.withheld.keys().cloned().collect::<BTreeSet<_>>();
-        let diff = source_sweep::compare_plain(
+        let diff = match source_sweep::compare_plain(
             prior,
             &survey.observations,
             |object| survey.examined(object),
             &withheld,
-        )?;
+        ) {
+            Ok(diff) => diff,
+            Err(error) => {
+                abandon_survey(&survey);
+                return Err(error);
+            }
+        };
         let fingerprint = prior_fingerprint(prior);
         let id = plan_id(&basis, &consent, &survey, &diff, &fingerprint);
         self.serial = self.serial.wrapping_add(1);
@@ -392,27 +420,103 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+pub(crate) fn remove_stage_dir(directory: &Path) -> Result<(), String> {
+    let name = directory
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| "private Source stage has no name".to_string())?;
+    if name.len() != 64 || !name.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("refusing cleanup outside the private Source staging cache".into());
+    }
+    let parent = directory
+        .parent()
+        .ok_or_else(|| "private Source stage has no corpus directory".to_string())?;
+    if parent
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        != Some("filesystem-stages")
+    {
+        return Err("refusing cleanup outside the private Source staging cache".into());
+    }
+    if !directory.exists() {
+        return Ok(());
+    }
+    let metadata = std::fs::symlink_metadata(directory).map_err(|error| error.to_string())?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err("refusing cleanup of a redirected private Source stage".into());
+    }
+    let canonical = std::fs::canonicalize(directory).map_err(|error| error.to_string())?;
+    let canonical_parent = std::fs::canonicalize(parent).map_err(|error| error.to_string())?;
+    if canonical.parent() != Some(canonical_parent.as_path()) {
+        return Err("refusing cleanup outside the private Source staging cache".into());
+    }
+    std::fs::remove_dir_all(canonical).map_err(|error| error.to_string())
+}
+
+pub(crate) fn abandon_survey(survey: &Survey) {
+    if let Some(directory) = &survey.stage_dir {
+        let _ = remove_stage_dir(directory);
+    }
+}
+
 /// Publish every privately staged digest into the Brain's held store. A digest is recomputed before
 /// any write; the content-addressed store then verifies an already-existing destination too.
 pub fn retain(root: &Path, survey: &Survey) -> Result<BTreeSet<String>, String> {
     let mut retained = BTreeSet::new();
     for (digest, data) in &survey.bytes {
-        if hex(Sha256::digest(data).as_slice()) != *digest {
+        retain_one(root, digest, data, &mut retained)?;
+    }
+    for (digest, (path, size)) in &survey.spilled {
+        if survey
+            .stage_dir
+            .as_ref()
+            .map(|dir| dir.join(digest))
+            .as_ref()
+            != Some(path)
+        {
+            return Err("a staged Source blob is outside its private preview directory".into());
+        }
+        let metadata = std::fs::symlink_metadata(path).map_err(|_| {
+            format!("staged bytes for {digest} are missing from local staging; preview again")
+        })?;
+        if metadata.file_type().is_symlink()
+            || !metadata.is_file()
+            || metadata.len() != *size as u64
+        {
             return Err(format!(
                 "staged bytes for {digest} failed integrity verification; preview again"
             ));
         }
-        let target = source_sweep::blob(root, digest)
-            .ok_or_else(|| format!("{digest:?} is not a source digest"))?;
-        match artifacts::put(&target, data, digest) {
-            Ok(_) => {
-                retained.insert(digest.clone());
-            }
-            Err(Stop::Forward(why)) => return Err(why.into()),
-            Err(Stop::Write(error)) => return Err(error.to_string()),
-        }
+        let data = std::fs::read(path).map_err(|_| {
+            format!("staged bytes for {digest} are missing from local staging; preview again")
+        })?;
+        retain_one(root, digest, &data, &mut retained)?;
     }
     Ok(retained)
+}
+
+fn retain_one(
+    root: &Path,
+    digest: &str,
+    data: &[u8],
+    retained: &mut BTreeSet<String>,
+) -> Result<(), String> {
+    if hex(Sha256::digest(data).as_slice()) != digest {
+        return Err(format!(
+            "staged bytes for {digest} failed integrity verification; preview again"
+        ));
+    }
+    let target = source_sweep::blob(root, digest)
+        .ok_or_else(|| format!("{digest:?} is not a source digest"))?;
+    match artifacts::put(&target, data, digest) {
+        Ok(_) => {
+            retained.insert(digest.to_owned());
+        }
+        Err(Stop::Forward(why)) => return Err(why.into()),
+        Err(Stop::Write(error)) => return Err(error.to_string()),
+    }
+    Ok(())
 }
 
 /// Record exactly one previously retained folder survey. The generic sweep replays the Source
@@ -752,5 +856,74 @@ mod tests {
                 .contains("3 staged bytes")
         );
         assert!(plans.is_empty());
+    }
+
+    #[test]
+    fn overflow_spills_privately_then_is_verified_retained_and_removed() {
+        let brain = root("spill-brain");
+        let folder = root("spill-source");
+        std::fs::write(folder.join("a.txt"), b"aaaa").unwrap();
+        std::fs::write(folder.join("b.txt"), b"bbbb").unwrap();
+        let stage = root("spill-cache")
+            .join("filesystem-stages")
+            .join("corpus-hash")
+            .join("0".repeat(64));
+        std::fs::create_dir_all(&stage).unwrap();
+        let survey = crate::source_filesystem::survey_with_spill(
+            &folder,
+            &crate::source_filesystem::Scope {
+                include: vec!["*".into()],
+                exclude: vec![],
+            },
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            crate::source_filesystem::Bounds {
+                files: 10,
+                staged_bytes: 8,
+            },
+            &crate::source_filesystem::NoProgress,
+            crate::source_filesystem::Spill {
+                brain: &brain,
+                directory: &stage,
+                memory_bytes: 4,
+            },
+        )
+        .unwrap();
+        assert_eq!(survey.memory_bytes(), 4);
+        assert_eq!(survey.staged_bytes(), 8);
+        assert_eq!(survey.spilled.len(), 1);
+        assert!(stage.join(survey.spilled.keys().next().unwrap()).is_file());
+
+        let mut plans = Plans::new(Limits {
+            ttl_s: 10.0,
+            plans: 2,
+            bytes: 4,
+        })
+        .unwrap();
+        let plan = plans
+            .remember(
+                1.0,
+                basis("col-spill"),
+                Json::Null,
+                survey,
+                &BTreeMap::new(),
+            )
+            .unwrap();
+        assert_eq!(retain(&brain, &plan.survey).unwrap().len(), 2);
+        let spilled = plan.survey.spilled.values().next().unwrap().0.clone();
+        std::fs::write(&spilled, b"xxxx").unwrap();
+        assert!(
+            retain(&brain, &plan.survey)
+                .unwrap_err()
+                .contains("integrity")
+        );
+        plans.finish("corpus-1", &plan.id);
+        assert!(
+            stage.exists(),
+            "the caller's Arc still pins the private stage"
+        );
+        drop(plan);
+        assert!(!stage.exists());
     }
 }
