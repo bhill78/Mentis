@@ -10,9 +10,9 @@ use mentis_record::Flow;
 use mentis_record::pyjson::Py;
 use mentis_record::write::{ActRecord, Writer, WriterConfig};
 use mentis_server::mars::permissions::{
-    LivePolicy, NativeAudit, OperationEvidence, OwnerOption, OwnerQuestion, OwnerQuestionState,
-    RunIdentity, open_owner_question, retire_owner_question, retire_unconsumable,
-    wait_for_owner_answer,
+    Consent, LivePolicy, NativeAudit, OperationEvidence, OwnerOption, OwnerQuestion,
+    OwnerQuestionState, RunIdentity, describe_request, open_owner_question, retire_owner_question,
+    retire_unconsumable, wait_for_owner_answer,
 };
 use serde_json::{Value, json};
 
@@ -102,6 +102,76 @@ fn research_request() -> Value {
             {"optionId": "reject-research", "kind": "reject_once"}
         ]
     })
+}
+
+#[test]
+fn clear_shell_decisions_match_the_python_operation_oracle() {
+    let workspace =
+        std::env::temp_dir().join(format!("native-shell-oracle-{}", std::process::id()));
+    let brain = workspace.with_file_name("native-shell-oracle-brain");
+    let commands = [
+        "git status",
+        "cargo test",
+        "cat .env",
+        "git status && unknown-program",
+    ];
+    let script = r#"import json,sys
+from mentis.operations import DEFAULT_CATEGORIES, describe
+workspace,brain,commands=sys.argv[1],sys.argv[2],json.loads(sys.argv[3])
+out=[]
+for command in commands:
+    request={"shell_cwd":workspace,"shell":"bash","tool_call":{"kind":"execute","title":command,"raw_input":{"command":command},"_meta":{"mars/tool":{"name":"Bash","shell":"bash"}}}}
+    op=describe(request,cwd=workspace,workspaces=[workspace],categories=DEFAULT_CATEGORIES,protected=[brain],run_workspace=workspace,shell="bash")
+    out.append({"category":op.category,"within":op.within})
+print(json.dumps(out,separators=(",",":")))"#;
+    let oracle = Command::new(
+        std::env::var_os("MENTIS_PARITY_PYTHON")
+            .expect("MENTIS_PARITY_PYTHON names the operation oracle"),
+    )
+    .current_dir(repo_root())
+    .env("PYTHONPATH", repo_root())
+    .env("PYTHONDONTWRITEBYTECODE", "1")
+    .arg("-c")
+    .arg(script)
+    .arg(&workspace)
+    .arg(&brain)
+    .arg(serde_json::to_string(&commands).unwrap())
+    .output()
+    .unwrap();
+    assert!(
+        oracle.status.success(),
+        "{}",
+        String::from_utf8_lossy(&oracle.stderr)
+    );
+    let oracle: Vec<Value> = serde_json::from_slice(&oracle.stdout).unwrap();
+    let consent = Consent::ask();
+    for (command, expected) in commands.into_iter().zip(oracle) {
+        let request = json!({
+            "shell_cwd": workspace,
+            "shell": "bash",
+            "tool_call": {
+                "kind": "execute",
+                "title": command,
+                "raw_input": {"command": command},
+                "_meta": {"mars/tool": {"name": "Bash", "shell": "bash"}}
+            },
+            "options": [
+                {"optionId": "yes", "kind": "allow_once"},
+                {"optionId": "no", "kind": "reject_once"}
+            ]
+        });
+        let got = describe_request(&request, Some(&workspace), &brain, &consent);
+        assert_eq!(
+            got.category,
+            expected["category"].as_str().unwrap(),
+            "{command}"
+        );
+        assert_eq!(
+            got.within,
+            expected["within"].as_bool().unwrap(),
+            "{command}"
+        );
+    }
 }
 
 fn establish_owner(root: &Path) -> String {

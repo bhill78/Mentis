@@ -1450,6 +1450,9 @@ fn classify(
         .and_then(Value::as_str)
         .map(str::to_owned)
         .or_else(|| workspace.map(|path| path.to_string_lossy().into_owned()));
+    if kind == "execute" {
+        return classify_command(request, raw, cwd, workspace, brain, consent);
+    }
     let mut paths = tool
         .and_then(|tool| tool.get("locations"))
         .and_then(Value::as_array)
@@ -1568,6 +1571,291 @@ fn classify(
         command,
         cwd,
     }
+}
+
+/// The native operation description boundary, exposed for replay against Python's classifier.
+pub fn describe_request(
+    request: &Value,
+    workspace: Option<&Path>,
+    brain: &Path,
+    consent: &Consent,
+) -> OperationEvidence {
+    classify(request, workspace, brain, consent)
+}
+
+fn classify_command(
+    request: &Value,
+    raw: Option<&Value>,
+    cwd: Option<String>,
+    workspace: Option<&Path>,
+    brain: &Path,
+    consent: &Consent,
+) -> OperationEvidence {
+    let command = raw
+        .and_then(|raw| raw.get("command"))
+        .and_then(Value::as_str)
+        .or_else(|| request.pointer("/tool_call/title").and_then(Value::as_str))
+        .unwrap_or_default()
+        .to_owned();
+    let shell = request
+        .pointer("/tool_call/_meta/mars~1tool/shell")
+        .and_then(Value::as_str)
+        .filter(|shell| matches!(*shell, "bash" | "powershell"))
+        .unwrap_or("shell");
+    let Some(words) = simple_command_words(&command) else {
+        return unknown_command(command, cwd, shell);
+    };
+    let Some(program) = words.first().map(|word| {
+        Path::new(word.trim_matches(['\'', '"']))
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(word)
+            .to_ascii_lowercase()
+    }) else {
+        return unknown_command(command, cwd, shell);
+    };
+    let subcommand = words
+        .iter()
+        .skip(1)
+        .find(|word| !word.starts_with('-'))
+        .map(|word| word.trim_matches(['\'', '"']).to_ascii_lowercase());
+    const READERS: &[&str] = &[
+        "cat",
+        "head",
+        "tail",
+        "less",
+        "more",
+        "wc",
+        "grep",
+        "rg",
+        "find",
+        "fd",
+        "tree",
+        "stat",
+        "file",
+        "du",
+        "df",
+        "diff",
+        "cmp",
+        "jq",
+        "yq",
+        "pwd",
+        "echo",
+        "printf",
+        "true",
+        "false",
+        "which",
+        "where",
+        "date",
+        "env",
+        "printenv",
+        "whoami",
+        "hostname",
+        "uname",
+        "get-content",
+        "get-childitem",
+        "select-string",
+        "test-path",
+        "get-location",
+        "get-filehash",
+    ];
+    const TESTERS: &[&str] = &[
+        "pytest", "py.test", "tox", "nox", "ruff", "mypy", "pyright", "vitest", "jest", "mocha",
+        "eslint", "prettier", "tsc", "ctest",
+    ];
+    const BUILDERS: &[&str] = &[
+        "make", "cmake", "ninja", "msbuild", "vite", "esbuild", "webpack", "rollup", "gradle",
+        "mvn",
+    ];
+    const GIT_READ: &[&str] = &[
+        "status",
+        "log",
+        "diff",
+        "show",
+        "rev-parse",
+        "merge-base",
+        "ls-files",
+        "ls-tree",
+        "blame",
+        "describe",
+        "shortlog",
+        "cat-file",
+        "grep",
+        "reflog",
+        "rev-list",
+        "for-each-ref",
+        "show-ref",
+    ];
+    const GIT_LOCAL: &[&str] = &[
+        "add",
+        "commit",
+        "checkout",
+        "switch",
+        "restore",
+        "merge",
+        "rebase",
+        "stash",
+        "cherry-pick",
+        "revert",
+        "mv",
+        "rm",
+        "apply",
+        "branch",
+        "tag",
+        "reset",
+        "clean",
+        "worktree",
+    ];
+    let category = if READERS.contains(&program.as_str()) {
+        "read"
+    } else if TESTERS.contains(&program.as_str())
+        || program == "cargo" && subcommand.as_deref() == Some("test")
+    {
+        "test"
+    } else if BUILDERS.contains(&program.as_str())
+        || program == "cargo" && subcommand.as_deref() == Some("build")
+    {
+        "build"
+    } else if program == "cargo" && subcommand.as_deref() == Some("run") {
+        "run"
+    } else if program == "git"
+        && subcommand
+            .as_deref()
+            .is_some_and(|sub| GIT_READ.contains(&sub))
+    {
+        "read"
+    } else if program == "git"
+        && subcommand
+            .as_deref()
+            .is_some_and(|sub| GIT_LOCAL.contains(&sub))
+    {
+        "git"
+    } else {
+        return unknown_command(command, cwd, shell);
+    };
+    let mut resources = Vec::new();
+    if category == "read" && program != "git" {
+        for word in words.iter().skip(1).filter(|word| !word.starts_with('-')) {
+            let word = word.trim_matches(['\'', '"']);
+            if word.is_empty() || word.contains('$') || word.contains('%') {
+                continue;
+            }
+            if let Some(path) = cwd.as_deref().map(|cwd| absolute(word, Some(cwd))) {
+                resources.push(path.to_string_lossy().into_owned());
+            }
+        }
+    }
+    let roots = workspace
+        .into_iter()
+        .map(Path::to_path_buf)
+        .chain(consent.workspaces.iter().map(PathBuf::from))
+        .collect::<Vec<_>>();
+    let mut outside = Vec::new();
+    if let Some(protected) = resources
+        .iter()
+        .map(Path::new)
+        .find(|path| protected_path(path, brain))
+    {
+        outside.push(format!(
+            "it touches a protected location ({}): credentials are never part of a task",
+            protected.display()
+        ));
+    }
+    if category != "read" {
+        match cwd.as_deref().map(Path::new) {
+            Some(here) if roots.iter().any(|root| path_within(here, root)) => {}
+            Some(here) => outside.push(format!(
+                "it works outside the approved workspaces ({})",
+                here.display()
+            )),
+            None => outside.push(
+                "where it runs is not reported (start the command by setting an absolute directory)"
+                    .into(),
+            ),
+        }
+        if !consent.categories.iter().any(|allowed| allowed == category) {
+            outside.push(format!(
+                "its kind of operation ({category}) is not permitted for this task"
+            ));
+        }
+    }
+    let where_words = cwd.as_deref().map_or_else(
+        || " in its shell's current directory (not reported)".to_owned(),
+        |cwd| format!(" in {cwd}"),
+    );
+    let summary = match category {
+        "read" if resources.is_empty() => format!("Look at files{where_words} ({program})"),
+        "read" => format!("Read {} ({program})", resources.join(", ")),
+        "test" => format!("Run tests or checks with {program}{where_words}"),
+        "build" => format!("Build with {program}{where_words}"),
+        "run" => format!("Run {program}{where_words}"),
+        "git" => format!("Change the Git repository{where_words} ({program})"),
+        _ => format!("Run {program}{where_words}"),
+    };
+    OperationEvidence {
+        summary,
+        kind: "execute".into(),
+        category: category.into(),
+        tool: format!("{shell}:{program}"),
+        tool_label: program,
+        within: outside.is_empty(),
+        outside,
+        resources,
+        command: Some(command),
+        cwd,
+    }
+}
+
+fn unknown_command(command: String, cwd: Option<String>, shell: &str) -> OperationEvidence {
+    OperationEvidence {
+        summary: format!("Run a {shell} command Mentis cannot read safely"),
+        kind: "execute".into(),
+        category: "other".into(),
+        tool: shell.into(),
+        tool_label: shell.into(),
+        within: false,
+        outside: vec![
+            "it uses shell syntax whose meaning is not reported or cannot be read safely".into(),
+        ],
+        resources: Vec::new(),
+        command: Some(command),
+        cwd,
+    }
+}
+
+fn simple_command_words(command: &str) -> Option<Vec<String>> {
+    if command.is_empty()
+        || [
+            "$(", "`", "<<", "<(", ">(", ";", "&&", "||", "|", "\n", ">", "<",
+        ]
+        .iter()
+        .any(|syntax| command.contains(syntax))
+    {
+        return None;
+    }
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut quote = None;
+    for character in command.chars() {
+        match (quote, character) {
+            (Some(held), current) if current == held => quote = None,
+            (Some(_), current) => word.push(current),
+            (None, '\'' | '"') => quote = Some(character),
+            (None, current) if current.is_whitespace() => {
+                if !word.is_empty() {
+                    words.push(std::mem::take(&mut word));
+                }
+            }
+            (None, current) => word.push(current),
+        }
+    }
+    if quote.is_some() {
+        return None;
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    Some(words)
 }
 
 fn live_verdict(request: &Value, operation: &OperationEvidence, consent: &Consent) -> Verdict {
@@ -2235,6 +2523,71 @@ mod tests {
             answer(&ask, &request("mcp__mentis__recall")).result["outcome"]["optionId"],
             "yes"
         );
+    }
+
+    #[test]
+    fn clear_shell_commands_are_classified_and_unclear_compounds_fail_closed() {
+        let workspace = Path::new(if cfg!(windows) {
+            r"C:\work\repo"
+        } else {
+            "/work/repo"
+        });
+        let brain = Path::new(if cfg!(windows) { r"C:\brain" } else { "/brain" });
+        let shell = |command: &str| {
+            json!({
+                "shell_cwd": workspace,
+                "tool_call": {
+                    "kind": "execute",
+                    "title": command,
+                    "raw_input": {"command": command},
+                    "_meta": {"mars/tool": {"name": "Bash", "shell": "bash"}}
+                },
+                "options": [
+                    {"optionId": "yes", "kind": "allow_once"},
+                    {"optionId": "no", "kind": "reject_once"}
+                ]
+            })
+        };
+        let ask = Consent::ask();
+        let git = classify(&shell("git status"), Some(workspace), brain, &ask);
+        assert_eq!(git.category, "read");
+        assert_eq!(
+            live_verdict(&shell("git status"), &git, &ask),
+            Verdict::Allow
+        );
+
+        let test = classify(&shell("cargo test"), Some(workspace), brain, &ask);
+        assert_eq!(test.category, "test");
+        assert_eq!(
+            live_verdict(&shell("cargo test"), &test, &ask),
+            Verdict::Ask
+        );
+        let mut task = ask.clone();
+        task.mode = TASK.into();
+        assert_eq!(
+            live_verdict(&shell("cargo test"), &test, &task),
+            Verdict::Allow
+        );
+
+        let protected = classify(&shell("cat .env"), Some(workspace), brain, &ask);
+        assert!(
+            protected
+                .outside
+                .iter()
+                .any(|why| why.contains("protected"))
+        );
+        assert_eq!(
+            live_verdict(&shell("cat .env"), &protected, &ask),
+            Verdict::Ask
+        );
+        let compound = classify(
+            &shell("git status && unknown-program"),
+            Some(workspace),
+            brain,
+            &ask,
+        );
+        assert_eq!(compound.category, "other");
+        assert!(!compound.within);
     }
 
     #[test]
