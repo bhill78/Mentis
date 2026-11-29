@@ -5,7 +5,10 @@
 //! Admission history through `idx_entry_admission_source`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
+use mentis_ops::pyjson::Py;
+use mentis_record::write::{ActRecord, EntryRecord, Txn, WriteError};
 use mentis_record::{Flow, Param, ReadScope, RecordError, Row, Value};
 use serde_json::{Map, Value as Json};
 use sha2::{Digest, Sha256};
@@ -14,7 +17,10 @@ pub const LATEST: &str = "SELECT id, body FROM entry INDEXED BY idx_entry_admiss
     WHERE family = 'admission' AND def_name = 'admission' \
     AND json_extract(body, '$.source') = ?1 ORDER BY seq";
 
-pub const STATEMENTS: [&str; 1] = [LATEST];
+const DEFINITION_VERSION: &str = "SELECT def_version FROM entry WHERE family = 'definition' \
+    AND def_name = ?1 ORDER BY def_version DESC, seq LIMIT 1";
+
+pub const STATEMENTS: [&str; 2] = [LATEST, DEFINITION_VERSION];
 
 const STABLE: [&str; 7] = [
     "state",
@@ -49,6 +55,14 @@ pub struct Diff {
     pub kept: Vec<String>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Applied {
+    pub act: String,
+    pub batch: String,
+    pub admitted: Vec<String>,
+    pub diff: Diff,
+}
+
 fn text(row: &dyn Row, at: usize) -> Result<Option<String>, RecordError> {
     Ok(match row.value(at)? {
         Value::Text(bytes) => std::str::from_utf8(bytes).ok().map(str::to_owned),
@@ -73,8 +87,39 @@ pub fn latest(
         let Some(admission) = text(row, 0)? else {
             return Ok(Flow::Continue);
         };
-        let Some(body) = text(row, 1)?
-            .and_then(|value| serde_json::from_str::<Json>(&value).ok())
+        let Some(body) = text(row, 1)?.and_then(|value| serde_json::from_str::<Json>(&value).ok())
+        else {
+            return Ok(Flow::Continue);
+        };
+        let Some(observation) = observation(&body) else {
+            return Ok(Flow::Continue);
+        };
+        let Some(object) = observation
+            .get("object")
+            .and_then(Json::as_str)
+            .map(str::to_owned)
+        else {
+            return Ok(Flow::Continue);
+        };
+        out.insert(
+            object,
+            Prior {
+                admission,
+                observation,
+            },
+        );
+        Ok(Flow::Continue)
+    })?;
+    Ok(out)
+}
+
+fn latest_in_txn(tx: &mut Txn<'_>, source: &str) -> Result<BTreeMap<String, Prior>, WriteError> {
+    let mut out = BTreeMap::new();
+    tx.query(LATEST, &[Param::Text(source)], &mut |row| {
+        let Some(admission) = text(row, 0)? else {
+            return Ok(Flow::Continue);
+        };
+        let Some(body) = text(row, 1)?.and_then(|value| serde_json::from_str::<Json>(&value).ok())
         else {
             return Ok(Flow::Continue);
         };
@@ -107,9 +152,7 @@ fn hex(bytes: &[u8]) -> String {
 fn python_list(values: &[&str]) -> String {
     let shown = values
         .iter()
-        .map(|value| {
-            mentis_record::pyjson::repr(value).unwrap_or_else(|| format!("{value:?}"))
-        })
+        .map(|value| mentis_record::pyjson::repr(value).unwrap_or_else(|| format!("{value:?}")))
         .collect::<Vec<_>>()
         .join(", ");
     format!("[{shown}]")
@@ -242,6 +285,288 @@ where
     compare(prior, observations, examined, withheld, |_, _| None)
 }
 
+fn py(value: &Json) -> Result<Py, WriteError> {
+    mentis_ops::pyjson::loads(&value.to_string()).ok_or_else(|| WriteError::Unsure {
+        detail: "a Source value is deeper than the record writer accepts".into(),
+    })
+}
+
+fn next(prefix: &str) -> Result<String, WriteError> {
+    Ok(format!(
+        "{prefix}-{}",
+        crate::mars::links::random_hex(6).map_err(|detail| WriteError::Unsure { detail })?
+    ))
+}
+
+fn version(tx: &mut Txn<'_>, name: &str) -> Result<i64, WriteError> {
+    let mut version = None;
+    tx.query(DEFINITION_VERSION, &[Param::Text(name)], &mut |row| {
+        version = row.value(0)?.integer();
+        Ok(Flow::Stop)
+    })?;
+    version.ok_or_else(|| WriteError::Refused {
+        detail: format!("no definition for {name:?}"),
+    })
+}
+
+fn blob(root: &Path, digest: &str) -> Option<std::path::PathBuf> {
+    (digest.len() == 64
+        && digest
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))
+    .then(|| {
+        root.join("artifacts")
+            .join("sha256")
+            .join(&digest[..2])
+            .join(digest)
+    })
+}
+
+fn present_admission(
+    source: &str,
+    collection: &str,
+    connector: &str,
+    admitted: &Admitted,
+    batch: &str,
+    scope: &Json,
+    observed_at: f64,
+) -> Result<Py, WriteError> {
+    let observation = &admitted.observation;
+    let object = observation["object"].as_str().unwrap_or_default();
+    let mut stable = Vec::new();
+    for key in STABLE {
+        stable.push((
+            key.to_owned(),
+            py(observation.get(key).unwrap_or(&Json::Null))?,
+        ));
+    }
+    stable.extend([
+        ("object".into(), Py::str(object)),
+        ("collection".into(), Py::str(collection)),
+        ("connector".into(), Py::str(connector)),
+        ("token".into(), Py::str(&admitted.token)),
+        ("action".into(), Py::str(admitted.action)),
+        ("batch".into(), Py::str(batch)),
+        ("scope".into(), py(scope)?),
+        (
+            "native".into(),
+            py(observation
+                .get("native")
+                .unwrap_or(&Json::Object(Map::new())))?,
+        ),
+    ]);
+    let digest = observation["digest"].as_str().unwrap_or_default();
+    let name = object.rsplit('/').next().unwrap_or(object);
+    let payload_type = observation
+        .get("payload_type")
+        .and_then(Json::as_str)
+        .unwrap_or("application/octet-stream");
+    Ok(mentis_ops::pyjson::dict([
+        ("source", Py::str(source)),
+        ("locator", Py::str(format!("sha256:{digest}"))),
+        ("observed_at", Py::Float(observed_at)),
+        ("admitted_at", Py::Float(observed_at)),
+        ("payload", Py::None),
+        ("payload_type", Py::str(payload_type)),
+        (
+            "envelope",
+            mentis_ops::pyjson::dict([
+                ("bulk_source", Py::Dict(stable)),
+                ("door", Py::str("bulk-source")),
+                ("claimed_name", Py::str(name)),
+                ("claimed_media_type", Py::str(payload_type)),
+                ("size", py(observation.get("size").unwrap_or(&Json::Null))?),
+            ]),
+        ),
+        ("content", Py::str("held")),
+        ("batch", Py::str(batch)),
+    ]))
+}
+
+fn absent_admission(
+    source: &str,
+    collection: &str,
+    connector: &str,
+    object: &str,
+    batch: &str,
+    scope: &Json,
+    observed_at: f64,
+) -> Result<Py, WriteError> {
+    let observation = serde_json::json!({
+        "object": object, "state": "absent", "retention": null,
+        "digest": null, "size": null, "payload_type": null,
+        "encoding": null, "relations": []
+    });
+    let mut map = observation.as_object().unwrap().clone();
+    let token = token(&map);
+    let admitted = Admitted {
+        observation: map,
+        action: "absent",
+        token,
+    };
+    let mut body = present_admission(
+        source,
+        collection,
+        connector,
+        &admitted,
+        batch,
+        scope,
+        observed_at,
+    )?;
+    body.set("locator", Py::str(format!("{source}/{object}")));
+    body.set("payload_type", Py::str("application/octet-stream"));
+    body.set("content", Py::str("absent"));
+    Ok(body)
+}
+
+fn count(diff: &Diff, action: &str) -> usize {
+    diff.admit
+        .iter()
+        .filter(|item| item.action == action)
+        .count()
+}
+
+/// Append one plain-comparison sweep atomically: Admissions, sweep act, and `produced` links.
+/// Held bytes must already exist, so possession still precedes the record that claims it.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_plain<E>(
+    tx: &mut Txn<'_>,
+    root: &Path,
+    now: f64,
+    source: &str,
+    collection: &str,
+    connector: &str,
+    observations: &[Map<String, Json>],
+    examined: E,
+    withheld: &BTreeSet<String>,
+    scope: &Json,
+    mut act_detail: Map<String, Json>,
+    actor: &str,
+    written_by: Option<&str>,
+) -> Result<Applied, WriteError>
+where
+    E: Fn(&str) -> bool,
+{
+    let prior = latest_in_txn(tx, source)?;
+    let diff = compare_plain(&prior, observations, examined, withheld)
+        .map_err(|detail| WriteError::Refused { detail })?;
+    for item in &diff.admit {
+        if item.observation.get("state").and_then(Json::as_str) == Some("present") {
+            let digest = item
+                .observation
+                .get("digest")
+                .and_then(Json::as_str)
+                .unwrap_or_default();
+            if !blob(root, digest).is_some_and(|path| path.is_file()) {
+                return Err(WriteError::Refused {
+                    detail: format!(
+                        "no bytes are held for {digest}; possession must come before the record of it"
+                    ),
+                });
+            }
+        }
+    }
+    let admission_version = version(tx, "admission")?;
+    let produced_version = version(tx, "produced")?;
+    let batch = next("batch")?;
+    let mut admissions = Vec::new();
+    for item in &diff.admit {
+        admissions.push((
+            next("adm")?,
+            present_admission(source, collection, connector, item, &batch, scope, now)?,
+        ));
+    }
+    for object in &diff.absent {
+        admissions.push((
+            next("adm")?,
+            absent_admission(source, collection, connector, object, &batch, scope, now)?,
+        ));
+    }
+    let records = admissions
+        .iter()
+        .map(|(id, body)| EntryRecord {
+            id: id.clone(),
+            family: "admission".into(),
+            def_name: Some("admission".into()),
+            def_version: Some(admission_version),
+            body: body.clone(),
+            attributed_to: actor.into(),
+            written_by: written_by.map(str::to_owned),
+            recorded_at: now,
+            origin: None,
+            link_from: None,
+            link_to: None,
+            link_relation: None,
+            link_relation_version: None,
+        })
+        .collect::<Vec<_>>();
+    tx.append_entries(&records)?;
+    let admitted: Vec<String> = admissions.iter().map(|(id, _)| id.clone()).collect();
+
+    act_detail.insert(
+        "written_by".into(),
+        written_by.map_or(Json::Null, |value| Json::String(value.into())),
+    );
+    act_detail.insert("collection".into(), Json::String(collection.into()));
+    act_detail.insert("connector".into(), Json::String(connector.into()));
+    act_detail.insert("batch".into(), Json::String(batch.clone()));
+    act_detail.insert("scope".into(), scope.clone());
+    act_detail.insert(
+        "counts".into(),
+        serde_json::json!({
+            "new": count(&diff, "new"), "changed": count(&diff, "changed"),
+            "reappeared": count(&diff, "reappeared"), "kept": diff.kept.len(),
+            "widened": count(&diff, "widened"), "absent": diff.absent.len(),
+            "unchanged": diff.unchanged.len(), "withheld": diff.withheld.len(),
+            "not_examined": diff.not_examined.len()
+        }),
+    );
+    let act = next("opr")?;
+    tx.append_act(&ActRecord {
+        id: act.clone(),
+        at: now,
+        actor: actor.into(),
+        act: "source-swept".into(),
+        because: Some("a confirmed Bulk Source sweep".into()),
+        about: Some(Py::List(
+            std::iter::once(collection)
+                .chain(admitted.iter().map(String::as_str))
+                .map(Py::str)
+                .collect(),
+        )),
+        detail: Some(py(&Json::Object(act_detail))?),
+        ..ActRecord::default()
+    })?;
+    let mut links = Vec::with_capacity(admitted.len());
+    for admission in &admitted {
+        links.push(EntryRecord {
+            id: next("ent")?,
+            family: "entry".into(),
+            def_name: Some("produced".into()),
+            def_version: Some(produced_version),
+            body: mentis_ops::pyjson::dict([(
+                "reason",
+                Py::str("observed in a Bulk Source sweep"),
+            )]),
+            attributed_to: actor.into(),
+            written_by: written_by.map(str::to_owned),
+            recorded_at: now,
+            origin: None,
+            link_from: Some(act.clone()),
+            link_to: Some(admission.clone()),
+            link_relation: Some("produced".into()),
+            link_relation_version: Some(produced_version),
+        });
+    }
+    tx.append_entries(&links)?;
+    Ok(Applied {
+        act,
+        batch,
+        admitted,
+        diff,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -318,7 +643,10 @@ mod tests {
 
     #[test]
     fn duplicate_and_withheld_identity_clashes_refuse_the_batch() {
-        let duplicate = [obs("a", "present", Some("aa")), obs("a", "present", Some("aa"))];
+        let duplicate = [
+            obs("a", "present", Some("aa")),
+            obs("a", "present", Some("aa")),
+        ];
         assert!(
             compare_plain(&BTreeMap::new(), &duplicate, |_| true, &BTreeSet::new())
                 .unwrap_err()
