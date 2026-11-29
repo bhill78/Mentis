@@ -115,6 +115,7 @@ fn package(brain: &str, mid: &str, kind: &str, values: Json) -> Json {
 
 fn records(
     tx: &mut Txn<'_>, brain: &str, conversation: &str, mid: &str, topic: &str,
+    continuation: bool,
 ) -> Result<Json, WriteError> {
     let mut through = 0;
     tx.query(TOPIC_THROUGH, &[Param::Text(conversation), Param::Text(mid), Param::Text(topic)], &mut |row| {
@@ -123,6 +124,8 @@ fn records(
     })?;
     let mut after = 0;
     let mut events = Vec::new();
+    let mut dependencies = Vec::new();
+    let mut dependency_refs = HashSet::new();
     let mut cost = 0;
     loop {
         let mut page = Vec::new();
@@ -141,6 +144,18 @@ fn records(
                     "this continuation's durable records exceed 8 MiB; choose a narrower explicit inquiry or start a fresh inquiry",
                     Json::Null));
             }
+            if continuation {
+                let candidates = event.get("snapshot").into_iter().chain(
+                    ["manifest", "answer"].into_iter().filter_map(|key|
+                        event.get("data").and_then(|data| data.get(key))));
+                for descriptor in candidates {
+                    if let Some(reference) = descriptor.get("ref").and_then(Json::as_str)
+                        && dependency_refs.insert(reference.to_owned())
+                    {
+                        dependencies.push(descriptor.clone());
+                    }
+                }
+            }
             events.push(event.clone());
         }
         after = page.iter().take(100).filter_map(|event| event.get("seq").and_then(Json::as_i64)).max()
@@ -148,8 +163,8 @@ fn records(
         if page.len() <= 100 || after >= through { break; }
     }
     Ok(package(brain, mid, "records", serde_json::json!({
-        "perspective": topic, "through": through, "continuation": false,
-        "events": events, "dependencies": []
+        "perspective": topic, "through": through, "continuation": continuation,
+        "events": events, "dependencies": dependencies
     })))
 }
 
@@ -174,9 +189,9 @@ fn prepared_answer(row: &Json, brain: &str, mid: &str, topic: &str) -> Json {
     })
 }
 
-/// Prepare the ordinary, non-continuation first-use slice.  Prior-answer reuse and the standing
-/// summary carry reconciliation/context semantics and remain unclaimed until their native readers
-/// compose with this same closure.
+/// Prepare an ordinary Perspective, including explicitly declared inputs and durable continuation
+/// history. Prior-answer reuse and the standing summary carry additional reconciliation/context
+/// semantics and remain unclaimed until their native readers compose with this same closure.
 pub fn prepare(
     tx: &mut Txn<'_>, root: &Path, at: f64, actor: &str, conversation: &str,
     mid: &str, topic: &str, body: &Json,
@@ -220,6 +235,9 @@ pub fn prepare(
         .ok_or_else(|| refusal("wrong-question", "the question belongs to a different Perspective", Json::Null))?;
     let originals = perspective_evidence::originals(&captured,
         body.get("selections").unwrap_or(&Json::Null))?;
+    let declared = perspective_evidence::references(body.get("declared_context"), "declared_context")?;
+    for reference in &declared { closure.add(tx, reference, None, None)?; }
+    let continuation = body.get("continuation").and_then(Json::as_bool).unwrap_or(false);
 
     let definition_path = root.join("presentation").join("magnets").join(format!("{mid}.json"));
     let raw_definition = std::fs::read(&definition_path).map_err(|_| refusal("definition-unreadable",
@@ -236,7 +254,7 @@ pub fn prepare(
         &format!("{mid}-definition.json"), "application/json")?;
     closure.add(tx, definition.get("ref").and_then(Json::as_str).unwrap_or(""), Some(&definition), None)?;
 
-    let records_value = records(tx, brain, conversation, mid, topic)?;
+    let records_value = records(tx, brain, conversation, mid, topic, continuation)?;
     let records_desc = perspective::hold(tx, root, at, actor, mid, &records_value, "records")?;
     closure.add(tx, records_desc.get("ref").and_then(Json::as_str).unwrap_or(""), Some(&records_desc), None)?;
     let omissions = captured.iter().map(|(reference, batch)| {
@@ -252,12 +270,14 @@ pub fn prepare(
     }).collect::<Vec<_>>();
     let direct = batches.iter().cloned().map(Json::String)
         .chain([Json::String(question_ref.into()), definition.get("ref").cloned().unwrap_or(Json::Null),
-            records_desc.get("ref").cloned().unwrap_or(Json::Null)]).collect::<Vec<_>>();
+            records_desc.get("ref").cloned().unwrap_or(Json::Null)])
+        .chain(declared.iter().cloned().map(Json::String)).collect::<Vec<_>>();
     let support = if originals.is_empty() { "unsupported" } else { "supported" };
     let manifest = package(brain, mid, "manifest", serde_json::json!({
         "perspective": topic, "question": question_expected, "definition": definition,
         "batches": batches.iter().filter_map(|reference| closure.descriptor(reference)).collect::<Vec<_>>(),
-        "records": records_desc, "priors": [], "reuse_receipts": [], "declared_context": [],
+        "records": records_desc, "priors": [], "reuse_receipts": [],
+        "declared_context": declared.iter().filter_map(|reference| closure.descriptor(reference)).collect::<Vec<_>>(),
         "originals": originals, "support": support,
         "omissions": omissions, "edges": closure.edges(), "direct": direct,
         "dependencies": closure.descriptors()

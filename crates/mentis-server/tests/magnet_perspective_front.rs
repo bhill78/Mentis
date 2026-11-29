@@ -328,6 +328,34 @@ async fn ordinary_first_use_perspective_preparation_stays_in_rust() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn ordinary_continuation_preparation_freezes_declared_and_durable_history() {
+    let root = root().with_file_name(format!("perspective-prepare-continuation-{}",
+        std::process::id()));
+    let fixture = seed_mode(&root, Some("started"));
+    let address = front(&root).await;
+    let mid = fixture["magnet"].as_str().unwrap();
+    let topic = fixture["ordinary"].as_str().unwrap();
+    let path = format!("/fluid/api/magnets/{mid}/perspectives/{topic}/prepare");
+    let body = serde_json::json!({
+        "brain": fixture["brain"], "op": "prepare-continuation-native-1",
+        "question": fixture["question"], "batches": [fixture["batch"].clone()],
+        "selections": [], "declared_context": [fixture["declared"]["ref"].clone()],
+        "continuation": true
+    });
+    let (status, prepared) = post(address, &path, &body).await;
+    assert_eq!(status, 200, "{prepared}");
+    let references = prepared["artifacts"].as_array().unwrap().iter()
+        .filter_map(|artifact| artifact["ref"].as_str()).collect::<Vec<_>>();
+    assert!(references.contains(&fixture["declared"]["ref"].as_str().unwrap()));
+    assert!(references.contains(&fixture["expected"]["intent"]["answers"][0]["ref"]
+        .as_str().unwrap()));
+    assert!(prepared["closure"]["count"].as_u64().unwrap() > 5, "{prepared}");
+
+    let python = intent_oracle(&root, mid, topic, prepared["intent"].as_str().unwrap());
+    assert_eq!(python["intent"]["prepared"], prepared);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn started_perspective_reconciliation_uses_recorded_delivery_and_reuses_its_receipt() {
     let root = root().with_file_name(format!("perspective-reconcile-{}", std::process::id()));
     let fixture = seed_mode(&root, Some("started"));

@@ -587,9 +587,7 @@ pub async fn post(
         return response(422, serde_json::json!({"refused": true, "code": error.code, "error": error.error}), client_closes);
     }
     if matches!(asked, Asked::Prepare) {
-        let native_slice = body.get("priors").and_then(Json::as_array).is_none_or(Vec::is_empty)
-            && body.get("declared_context").and_then(Json::as_array).is_none_or(Vec::is_empty)
-            && body.get("continuation").and_then(Json::as_bool).is_none_or(|value| !value);
+        let native_slice = body.get("priors").and_then(Json::as_array).is_none_or(Vec::is_empty);
         if !native_slice { return Ended::NotOwned; }
     }
     let brain = body.get("brain").and_then(Json::as_str);
