@@ -358,6 +358,32 @@ fn identity_of(magnet: &str) -> Py {
     ])
 }
 
+/// `anchors.digest` for the Magnet Conversation route's deliberately shared operation key. Python
+/// sorts object keys before hashing, so `magnet` precedes `route` in these bytes. Only the route row
+/// for the id carried by the key is beside an activation; every other digest is still a collision.
+fn magnet_conversation_digest(op: &str) -> Option<String> {
+    let magnet = op.strip_prefix("magnet-conversation:")?;
+    let request = dict([
+        ("magnet", Py::str(magnet)),
+        ("route", Py::str("fluid-magnet-conversation")),
+    ]);
+    Some(sha256_hex(request.dumps().as_bytes()))
+}
+
+fn keyed_digest(detail: &str) -> Option<String> {
+    pyjson::loads(detail)?
+        .get("digest")?
+        .as_str()
+        .map(str::to_owned)
+}
+
+fn is_magnet_conversation_beside(op: &str, detail: &str) -> bool {
+    let Some(beside) = magnet_conversation_digest(op) else {
+        return false;
+    };
+    keyed_digest(detail).as_deref() == Some(beside.as_str())
+}
+
 fn text_col(row: &dyn mentis_record::Row, at: usize) -> Option<String> {
     match row.value(at).ok()? {
         Value::Text(bytes) => std::str::from_utf8(bytes).ok().map(str::to_owned),
@@ -650,17 +676,21 @@ fn native_ready(
                 .as_deref()
                 == Some(op.as_str());
             if same {
-                prior = text_col(row, 0).zip(detail);
+                let is_beside = detail
+                    .as_deref()
+                    .is_some_and(|detail| is_magnet_conversation_beside(&op, detail));
+                if !is_beside {
+                    prior = text_col(row, 0).zip(detail);
+                }
             }
-            Ok(if same { Flow::Stop } else { Flow::Continue })
+            Ok(if prior.is_some() {
+                Flow::Stop
+            } else {
+                Flow::Continue
+            })
         })
         .ok()?;
-    // This prefix is shared with the Magnet-Conversation route. Python deliberately ignores that
-    // route's different request digest; keep the whole special case there until Rust owns both.
     if let Some((first, detail)) = prior {
-        if op.starts_with("magnet-conversation:") {
-            return None;
-        }
         return native_prior(asked, &op, &first, &detail, scope.position()).map(Err);
     }
     let path = context
@@ -1420,6 +1450,34 @@ mod tests {
             collision.1.dumps(),
             "{\"error\": \"this operation key was already used for a different request; nothing was written. A new occurrence uses a new key\", \"op\": \"activate-0001\", \"first\": \"ent-first\", \"refused\": true}"
         );
+    }
+
+    #[test]
+    fn the_magnet_conversation_key_skips_only_its_route_request_digest() {
+        let op = "magnet-conversation:mag-shared";
+        let expected =
+            sha256_hex(br#"{"magnet": "mag-shared", "route": "fluid-magnet-conversation"}"#);
+        assert_eq!(
+            magnet_conversation_digest(op).as_deref(),
+            Some(expected.as_str())
+        );
+        assert_ne!(
+            magnet_conversation_digest("magnet-conversation:mag-other"),
+            Some(expected)
+        );
+        assert_eq!(magnet_conversation_digest("ordinary-activation"), None);
+        let detail = dict([
+            ("op", Py::str(op)),
+            ("digest", Py::str(magnet_conversation_digest(op).unwrap())),
+            ("result", Py::Dict(Vec::new())),
+        ])
+        .dumps();
+        assert!(is_magnet_conversation_beside(op, &detail));
+        assert!(!is_magnet_conversation_beside(
+            "ordinary-activation",
+            &detail
+        ));
+        assert!(!is_magnet_conversation_beside(op, "{}"));
     }
 
     struct NativeRow(Vec<String>);
