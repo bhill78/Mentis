@@ -6,6 +6,7 @@ import sys
 from mentis.fluid.inspect import brain_key
 from mentis.magnet import perspectives as P
 from mentis.magnet import perspectives_work as W
+from mentis.magnet import perspectives_evidence as E
 from mentis.web import _State
 
 state = _State(sys.argv[1])
@@ -21,4 +22,9 @@ answer = {
 }
 if len(sys.argv) > 4:
     answer["intent"] = W.intent_read(state, mid, topic, sys.argv[4])
+    prepared = answer["intent"]["prepared"]
+    if prepared.get("summary_context"):
+        graph = E.Closure(state, mid)
+        graph.add(prepared["manifest"]["ref"], prepared["manifest"])
+        answer["summary_context"] = graph.objects[prepared["summary_context"]["ref"]]
 print(json.dumps(answer, sort_keys=True))

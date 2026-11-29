@@ -417,6 +417,11 @@ async fn standing_summary_preparation_freezes_its_scoped_context_in_rust() {
     assert!(references.contains(&prepared["summary_context"]["ref"].as_str().unwrap()));
     let python = intent_oracle(&root, mid, topic, prepared["intent"].as_str().unwrap());
     assert_eq!(python["intent"]["prepared"], prepared);
+    assert_eq!(python["summary_context"]["basis"], prepared["summary_basis"]);
+    assert_eq!(python["summary_context"]["dependencies"], serde_json::json!([]));
+    assert_eq!(python["summary_context"]["interpretations"][0]["text"], "It changed.");
+    assert_eq!(python["summary_context"]["interpretations"][0]["role"],
+        "prior interpretation; not independent original support");
 }
 
 #[tokio::test(flavor = "multi_thread")]
