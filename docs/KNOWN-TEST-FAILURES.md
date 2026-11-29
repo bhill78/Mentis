@@ -69,3 +69,7 @@ Client unit tests failing on the same baseline: `fluid_css_unit`, `fluid_magnet_
   the interpreter it started. A full tier run left 100 behind (2026-11-28). Teardown must stop the
   process tree.
 - One failure in that tier on 978c6224 is unidentified (the run was stopped before its summary).
+- `tests/front/test_wrote_nothing.py::test_corpus_db_is_opened_read_only_and_only_through_sqlite`
+  (and the Rust test `corpus_db_is_opened_only_through_sqlite` that runs it) fails: 11 file-open
+  sites added by other work (first: `mentis-ops/src/magnet/held_file.rs`) are not registered in
+  `FILE_DOORS`. Present before the M2 writer merge (checked on release 0f58627).
