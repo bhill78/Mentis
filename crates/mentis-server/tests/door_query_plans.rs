@@ -21,19 +21,17 @@ use serde_json::{Map, Value, json};
 const CHAINED: [&str; 3] = ["entry", "operational", "delivery"];
 
 /// Statements known to scan, each with why, and the increment that removes it.
-const ALLOWED: &[(&str, &str)] = &[
-    (
-        // `history` with no Conversation, Turn or participant: Python's answer counts every act
-        // (`total`), so reading them all is its definition, not an accident. Removal: when
-        // `history` gets the working-view cursor (M4/M5), or drops the unfiltered form.
-        concat!(
-            "SELECT id, act, at, actor, conversation, turn, execution, runtime, because, ",
-            "caused_by, about, detail, json_valid(about) AND json_valid(detail) FROM operational ",
-            "ORDER BY seq DESC"
-        ),
-        "history, unfiltered",
+const ALLOWED: &[(&str, &str)] = &[(
+    // `history` with no Conversation, Turn or participant: Python's answer counts every act
+    // (`total`), so reading them all is its definition, not an accident. Removal: when
+    // `history` gets the working-view cursor (M4/M5), or drops the unfiltered form.
+    concat!(
+        "SELECT id, act, at, actor, conversation, turn, execution, runtime, because, ",
+        "caused_by, about, detail, json_valid(about) AND json_valid(detail) FROM operational ",
+        "ORDER BY seq DESC"
     ),
-];
+    "history, unfiltered",
+)];
 
 fn brain() -> PathBuf {
     let from = std::env::var_os("MENTIS_PLAN_BRAIN")
@@ -50,7 +48,8 @@ fn brain() -> PathBuf {
     std::fs::create_dir_all(&to).unwrap();
     // The record is copied through SQLite, as every Brain copy is (AGENTS.md): the backup API
     // from a read-only connection. The corpus file beside it is not the database.
-    let exe = std::env::var_os("MENTIS_PARITY_PYTHON").expect("MENTIS_PARITY_PYTHON names the oracle");
+    let exe =
+        std::env::var_os("MENTIS_PARITY_PYTHON").expect("MENTIS_PARITY_PYTHON names the oracle");
     let done = std::process::Command::new(&exe)
         .arg("-c")
         .arg(
@@ -64,11 +63,17 @@ fn brain() -> PathBuf {
         .arg(to.join(mentis_record::CORPUS_DB))
         .output()
         .unwrap();
-    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
     let corpus = from.join("mentis-corpus.json");
     if corpus.is_file() {
         std::fs::copy(&corpus, to.join("mentis-corpus.json")).unwrap();
-        let mut perms = std::fs::metadata(to.join("mentis-corpus.json")).unwrap().permissions();
+        let mut perms = std::fs::metadata(to.join("mentis-corpus.json"))
+            .unwrap()
+            .permissions();
         #[allow(clippy::permissions_set_readonly_false)]
         perms.set_readonly(false);
         std::fs::set_permissions(to.join("mentis-corpus.json"), perms).unwrap();
@@ -91,7 +96,11 @@ fn brain() -> PathBuf {
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .output()
         .unwrap();
-    assert!(done.status.success(), "migrating the copy: {}", String::from_utf8_lossy(&done.stderr));
+    assert!(
+        done.status.success(),
+        "migrating the copy: {}",
+        String::from_utf8_lossy(&done.stderr)
+    );
     to
 }
 
@@ -156,7 +165,8 @@ fn highest_numbered(sql: &str) -> usize {
 /// The Conversation with the most Turns, asked of the copy by the oracle's `sqlite3`, so the
 /// question is not in the trace.
 fn largest_conversation(root: &Path) -> String {
-    let exe = std::env::var_os("MENTIS_PARITY_PYTHON").expect("MENTIS_PARITY_PYTHON names the oracle");
+    let exe =
+        std::env::var_os("MENTIS_PARITY_PYTHON").expect("MENTIS_PARITY_PYTHON names the oracle");
     let done = std::process::Command::new(exe)
         .arg("-c")
         .arg(
@@ -168,7 +178,11 @@ fn largest_conversation(root: &Path) -> String {
         .arg(root.join(mentis_record::CORPUS_DB))
         .output()
         .unwrap();
-    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
     String::from_utf8(done.stdout).unwrap().trim().to_owned()
 }
 
@@ -213,7 +227,9 @@ fn window_on(reader: &dyn RecordReader, root: &Path, conversation: &str) {
                 json
             }
             Err(e) => {
-                println!("window {mode:?} on {conversation}: forwarded ({e}), {statements} statements, {elapsed:?}");
+                println!(
+                    "window {mode:?} on {conversation}: forwarded ({e}), {statements} statements, {elapsed:?}"
+                );
                 Value::Null
             }
         }
@@ -390,9 +406,22 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
         let e = answered.entry(op).or_default();
         match got {
             worker_reads::Read::Body(_) => e.0 += 1,
-            worker_reads::Read::NotOwned | worker_reads::Read::Unavailable | worker_reads::Read::Busy => e.1 += 1,
+            worker_reads::Read::NotOwned
+            | worker_reads::Read::Unavailable
+            | worker_reads::Read::Busy => e.1 += 1,
         }
     }
+    // A declared source makes the public `find` forward before its record half. Plan that half
+    // directly as well: R5.2 owns acquired material, while this migration owns indexed entries.
+    let _ = mentis_ops::find::record_hits(
+        &reader,
+        ReadClass::Agent,
+        &mentis_ops::find::FindAsk {
+            q: "release".to_owned(),
+            limit: 40,
+            here: None,
+        },
+    );
 
     // M5's Conversation window, each of its forms, on the copy's largest Conversation: its
     // statements are in the trace, and what it costs there is printed for the record.
@@ -461,6 +490,7 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
         .or_default();
 
     let mut scans = Vec::new();
+    let mut fts_plans = 0;
     let mut checked = 0;
     for sql in statements.keys() {
         if sql.ends_with(" <cut>") {
@@ -480,6 +510,17 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
                     .join("\n    ")
             ));
         }
+        if sql.contains("entry_fts") && sql.contains(" MATCH ") {
+            assert!(
+                lines.iter().any(|line| {
+                    line.contains("VIRTUAL TABLE INDEX")
+                        && (line.contains("entry_fts") || line.contains("SCAN f"))
+                }),
+                "find's broad retrieval did not select an FTS virtual index:\n{sql}\n    {}",
+                lines.join("\n    ")
+            );
+            fts_plans += 1;
+        }
     }
     println!("ops answered/forwarded: {answered:?}");
     println!(
@@ -491,4 +532,5 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
         "whole-table reads at the door:\n{}",
         scans.join("\n")
     );
+    assert!(fts_plans > 0, "find's FTS statement was traced and planned");
 }

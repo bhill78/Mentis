@@ -20,11 +20,13 @@ def _entry(ref: str, words: str) -> dict:
     }
 
 
-def _matches(root, query: str) -> list[tuple]:
+def _matches(root, query: str, table: str = "entry_fts") -> list[tuple]:
+    assert table in {"entry_fts", "entry_fts_trigram"}
     db = sqlite3.connect(f"file:{root / 'corpus.db'}?mode=ro", uri=True)
     try:
         return db.execute(
-            "SELECT ref, conversation FROM entry_fts WHERE entry_fts MATCH ? ORDER BY rowid",
+            f"SELECT ref, conversation FROM {table} "
+            f"WHERE {table} MATCH ? ORDER BY rowid",
             (query,),
         ).fetchall()
     finally:
@@ -68,6 +70,11 @@ def test_backfill_and_later_appends_are_in_the_same_index(tmp_path):
     assert _matches(root, '"after migration"') == [
         ("ent-000000000002", "ent-000000000004")
     ]
+    # Python's find is a substring search, including the middle of a token.
+    # The companion trigram index preserves that answer without a scan.
+    assert _matches(root, '"fter migr"', "entry_fts_trigram") == [
+        ("ent-000000000002", "ent-000000000004")
+    ]
 
 
 def test_json_member_names_are_not_searchable_content(tmp_path):
@@ -78,6 +85,7 @@ def test_json_member_names_are_not_searchable_content(tmp_path):
     store.close()
     assert _matches(root, "ordinary")
     assert _matches(root, "parts") == []
+    assert _matches(root, "parts", "entry_fts_trigram") == []
 
 
 def test_missing_fts_or_maintenance_trigger_is_not_open(tmp_path):

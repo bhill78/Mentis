@@ -36,7 +36,7 @@ pub const LEDGER: &[(&str, &str)] = &[
     // Additive, min_reader 2: older readers ignore it and their appends still fire its triggers.
     (
         "0004-entry-fts",
-        "ad81809fdd802989a38d627c17b54005c4383a3bbf595c8eea99e1aeef5d18c9",
+        "ebd80e808d5e028026162bc489e5c20d9bebaed864d5a4269ba5e67219e9ca85",
     ),
 ];
 
