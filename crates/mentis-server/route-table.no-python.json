@@ -47,7 +47,10 @@
     {"id": "source-revise-sweep", "method": "POST", "path": "/api/sources/revise-scope", "owner": "rust"},
     {"id": "source-run", "method": "GET", "path": "/api/sources/{}/run", "owner": "rust"},
     {"id": "source-run-cancel", "method": "POST", "path": "/api/sources/{}/run/cancel", "owner": "rust"},
+    {"id": "source-bind", "method": "POST", "path": "/api/sources/bind", "owner": "rust"},
+    {"id": "source-unbind", "method": "POST", "path": "/api/sources/unbind", "owner": "rust"},
     {"id": "worker", "method": "POST", "path": "/api/worker", "owner": "rust"},
+    {"id": "record-only-post", "method": "POST", "path": "/fluid/api/posts", "owner": "unavailable"},
     {"id": "python-capability-host-api", "method": "*", "path": "/api/*", "owner": "unavailable"},
     {"id": "python-capability-host-fluid", "method": "*", "path": "/fluid/api/*", "owner": "unavailable"},
     {"id": "static", "method": "GET", "path": "*", "owner": "rust"}

@@ -86,7 +86,7 @@ try {
         if ([int]$response.StatusCode -ne 503) { throw }
         $reader = [IO.StreamReader]::new($response.GetResponseStream())
         $body = $reader.ReadToEnd() | ConvertFrom-Json
-        if ($body.kind -ne 'CapabilityUnavailable' -or $body.capability -ne 'python-capability-host-fluid') {
+        if ($body.kind -ne 'CapabilityUnavailable' -or $body.capability -ne 'record-only-post') {
             throw "unexpected unavailable response: $($body | ConvertTo-Json -Compress)"
         }
     }

@@ -462,15 +462,16 @@ mod tests {
         assert_eq!(
             t.decide("POST", "/fluid/api/posts"),
             Decision::Unavailable {
-                capability: "python-capability-host-fluid"
+                capability: "record-only-post"
             }
         );
-        assert_eq!(
-            t.decide("POST", "/api/sources/plan"),
-            Decision::Rust {
-                handler: "source-plan"
-            }
-        );
+        for (path, handler) in [
+            ("/api/sources/plan", "source-plan"),
+            ("/api/sources/bind", "source-bind"),
+            ("/api/sources/unbind", "source-unbind"),
+        ] {
+            assert_eq!(t.decide("POST", path), Decision::Rust { handler }, "{path}");
+        }
         assert_eq!(t.decide("GET", "/"), Decision::Rust { handler: "static" });
     }
 

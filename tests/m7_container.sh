@@ -94,7 +94,7 @@ while [ "$i" -lt 60 ]; do
                 exit 1
             }
             grep -q '"kind": "CapabilityUnavailable"' "$work/post.json"
-            grep -q '"capability": "python-capability-host-fluid"' "$work/post.json"
+            grep -q '"capability": "record-only-post"' "$work/post.json"
             if grep -q 'Python is not answering' "$work/post.json"; then
                 echo "optional capability was reported as a crashed Python core" >&2
                 exit 1
