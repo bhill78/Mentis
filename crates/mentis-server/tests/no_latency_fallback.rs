@@ -160,6 +160,13 @@ fn scratch(name: &str) -> PathBuf {
 
 async fn front(name: &str, upstream: SocketAddr, reader: Reader, lanes: &str) -> Running {
     let scratch = scratch(name);
+    let magnets = scratch.join("presentation/magnets");
+    std::fs::create_dir_all(&magnets).unwrap();
+    std::fs::write(
+        magnets.join("mag-a.json"),
+        r#"{"id":"mag-a","schema_version":1,"selection":{},"sources":[{"kind":"conversation","conversation":"ent-1"}]}"#,
+    )
+    .unwrap();
     let config = Config {
         brain: scratch.clone(),
         host: "127.0.0.1".into(),
@@ -230,7 +237,16 @@ async fn ask(front: SocketAddr, target: &str, lane: Option<&str>) -> (u16, bool,
     (status, busy, began.elapsed())
 }
 
-const ROUTES: [&str; 5] = [
+const ROUTES: [&str; 14] = [
+    "/api/pulse",
+    "/fluid/api/names?ids=ent-1",
+    "/fluid/api/topics",
+    "/fluid/api/posts?ids=ent-1",
+    "/fluid/api/collections/conversation?id=ent-1",
+    "/fluid/api/collections/thread?root=ent-1",
+    "/fluid/api/objects?posts=ent-1",
+    "/fluid/api/objects/ent-1",
+    "/fluid/api/magnets/mag-a/read?mode=summary",
     "/api/personas",
     "/api/turns/ent-1",
     "/api/intake",
@@ -239,7 +255,9 @@ const ROUTES: [&str; 5] = [
 ];
 
 /// Every read Rust owns runs out of its scope's time, on every attempt, with every core spinning,
-/// from three lanes at once. Python is sent nothing; every answer is busy, inside its lane's patience.
+/// from three lanes at once. This includes pulse, names, topics, every post-window shape and a
+/// Magnet read. Python is sent nothing; every answer is busy, with the front's retry contract,
+/// inside its lane's patience.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn reads_that_always_run_out_of_time_are_busy_within_the_lane_s_patience_and_never_forwarded()
 {

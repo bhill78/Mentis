@@ -115,7 +115,7 @@ Code: `src/pressure.rs`, `front/forwards.rs`, `front/lanes.rs` (read patience). 
 | L6 | agent door writes (leases, artifacts, Turns) | before commit, the writer's queue full, its lock held or the wait out: forwarded | resource | **removed:** busy, "nothing was done" | -- |
 | L7 | session door | the same, for a session grant | resource | **removed:** busy | -- |
 
-10 compatibility, 5 availability, 7 latency or resource (all removed). Not forwards, and unchanged: a stale overlay forwards nothing since M0 and M1 (tolerant, and marked); a lane with no place in Python's hands is busy (M1); the pulse, names, topics, the post window, magnet reads and the Fluid object reads answer a busy record `503` at once through `query::from_error` (no patience yet, never forwarded). Routes the table gives to Python (`api`, `fluid-api` and the rest) aren't fallbacks: they go when their family moves.
+10 compatibility, 5 availability, 7 latency or resource (all removed). Not forwards, and unchanged: a stale overlay forwards nothing since M0 and M1 (tolerant, and marked); a lane with no place in Python's hands is busy (M1). The pulse, names, topics, post window and Magnet reads now spend the asking lane's bounded read patience too, retrying each whole read on a fresh scope, then use the front's `503` with `Retry-After` and `kind: Busy`; they never forward. Fluid object reads outside the post window still answer a busy record `503` at once through `query::from_error` (no patience yet, never forwarded). Routes the table gives to Python (`api`, `fluid-api` and the rest) aren't fallbacks: they go when their family moves.
 
 ## Warning for P1.2: framing is Python's answer, not the library's
 

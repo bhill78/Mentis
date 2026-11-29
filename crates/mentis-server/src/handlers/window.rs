@@ -3,8 +3,6 @@
 //! request onto an op in `mentis_ops::window`, in the order Python asks its questions, so the first
 //! thing wrong with a request is the thing it's told.
 
-use std::time::Instant;
-
 use mentis_ops::pyjson::Py;
 use mentis_ops::python;
 use mentis_ops::window::collections::{
@@ -14,11 +12,12 @@ use mentis_ops::window::objects::{Objects, ObjectsArgs, ObjectsAsk};
 use mentis_ops::window::posts::{Posts, PostsArgs};
 use mentis_ops::window::reads::{BATCH, PAGE, PAGE_MAX, change_cursor};
 use mentis_ops::window::{Finished, Prepared};
-use mentis_ops::{OpError, ReadAnswer, ReadClass, ReadRequest};
-use mentis_record::READ_SCOPE_LIMIT;
+use mentis_ops::{OpError, ReadAnswer};
 
-use super::query::{Query, bad_request, from_error, limit};
+use super::query::{Query, bad_request, from_read_error, limit};
+use super::r41::{read, read_fresh};
 use super::{Ask, Context, Door, Reply, Route};
+use crate::pressure;
 
 pub const POSTS: Route = Route {
     name: "posts",
@@ -48,15 +47,6 @@ pub const OBJECT: Route = Route {
 
 const JSON: &str = "application/json";
 
-fn request<A>(args: A, limit: Option<u32>) -> ReadRequest<A> {
-    ReadRequest {
-        args,
-        cursor: None,
-        limit,
-        deadline: Instant::now() + READ_SCOPE_LIMIT,
-    }
-}
-
 fn sent(status: u16, value: &Py) -> Reply {
     Reply::Answer {
         status,
@@ -69,7 +59,7 @@ fn finished(done: Result<Finished, OpError>) -> Reply {
     match done {
         Ok(Finished::Answer(value)) => sent(200, &value),
         Ok(Finished::Unresolved(unresolved)) => sent(404, &unresolved.0),
-        Err(error) => from_error(error),
+        Err(error) => from_read_error(error),
     }
 }
 
@@ -109,17 +99,24 @@ fn posts(context: &Context, ask: &Ask) -> Reply {
     };
     let window = &*context.window;
     let thread = if query.first("thread") == Some("1") {
-        match window.bundle() {
+        match pressure::patiently(pressure::patience(), || window.bundle()) {
             Ok(bundle) => Some(bundle),
-            Err(error) => return from_error(error),
+            Err(error) => return from_read_error(error),
         }
     } else {
         None
     };
-    let asked = request(PostsArgs { ids, thread }, None);
     let op = Posts { window };
-    match mentis_ops::run(&op, &*context.record, ReadClass::Foreground, &asked) {
-        Err(error) => from_error(error),
+    match read_fresh(
+        context,
+        &op,
+        || PostsArgs {
+            ids: ids.clone(),
+            thread: thread.clone(),
+        },
+        None,
+    ) {
+        Err(error) => from_read_error(error),
         Ok(mut read) => {
             let Prepared(plan) = read.rows.pop().expect("posts answers one plan");
             // The scope has gone, so nothing is pinned while the engines run.
@@ -155,14 +152,8 @@ fn conversation(context: &Context, ask: &Ask) -> Reply {
         shape: owned("shape"),
         topic: owned("topic"),
     };
-    let asked = request(args, Some(limit));
-    match mentis_ops::run(
-        &ConversationCollection,
-        &*context.record,
-        ReadClass::Foreground,
-        &asked,
-    ) {
-        Err(error) => from_error(error),
+    match read(context, &ConversationCollection, &args, Some(limit)) {
+        Err(error) => from_read_error(error),
         Ok(read) => with_cursor(read),
     }
 }
@@ -185,28 +176,29 @@ fn thread(context: &Context, ask: &Ask) -> Reply {
         after: owned("after"),
         start: owned("from"),
     };
-    let asked = request(args, Some(limit));
-    match mentis_ops::run(
-        &ThreadCollection,
-        &*context.record,
-        ReadClass::Foreground,
-        &asked,
-    ) {
-        Err(error) => from_error(error),
+    match read(context, &ThreadCollection, &args, Some(limit)) {
+        Err(error) => from_read_error(error),
         Ok(read) => with_cursor(read),
     }
 }
 
 fn run_objects(context: &Context, ask: ObjectsAsk) -> Reply {
     let window = &*context.window;
-    let bundle = match window.bundle() {
+    let bundle = match pressure::patiently(pressure::patience(), || window.bundle()) {
         Ok(bundle) => bundle,
-        Err(error) => return from_error(error),
+        Err(error) => return from_read_error(error),
     };
-    let asked = request(ObjectsArgs { bundle, ask }, None);
     let op = Objects { window };
-    match mentis_ops::run(&op, &*context.record, ReadClass::Foreground, &asked) {
-        Err(error) => from_error(error),
+    match read_fresh(
+        context,
+        &op,
+        || ObjectsArgs {
+            bundle: bundle.clone(),
+            ask: ask.clone(),
+        },
+        None,
+    ) {
+        Err(error) => from_read_error(error),
         Ok(mut read) => {
             let Prepared(plan) = read.rows.pop().expect("objects answers one plan");
             finished(plan.finish(window))

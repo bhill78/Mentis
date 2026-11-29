@@ -1,15 +1,13 @@
 //! `GET /fluid/api/names?ids=` (`fluid/__init__.py:157`, `fluid/read.py:598`): what a notification
 //! says of somewhere else.
 
-use std::collections::HashMap;
-use std::time::Instant;
-
+use mentis_ops::Id;
 use mentis_ops::names::{NameRow, Names, NamesArgs};
 use mentis_ops::python;
-use mentis_ops::{Id, ReadClass, ReadRequest};
-use mentis_record::READ_SCOPE_LIMIT;
+use std::collections::HashMap;
 
-use super::query::{Query, bad_request, from_error};
+use super::query::{Query, bad_request, from_read_error};
+use super::r41::read;
 use super::{Ask, Context, Door, Reply, Route};
 use crate::front::answers::json_string;
 
@@ -55,16 +53,11 @@ fn answer(context: &Context, ask: &Ask) -> Reply {
         Ok(ids) => ids,
         Err(reply) => return reply,
     };
-    let request = ReadRequest {
-        args: NamesArgs {
-            ids: ids.iter().cloned().map(Id).collect(),
-        },
-        cursor: None,
-        limit: None,
-        deadline: Instant::now() + READ_SCOPE_LIMIT,
+    let args = NamesArgs {
+        ids: ids.iter().cloned().map(Id).collect(),
     };
-    match mentis_ops::run(&Names, &*context.record, ReadClass::Foreground, &request) {
-        Err(error) => from_error(error),
+    match read(context, &Names, &args, None) {
+        Err(error) => from_read_error(error),
         Ok(read) => Reply::Answer {
             status: 200,
             content_type: "application/json",

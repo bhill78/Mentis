@@ -4,14 +4,11 @@
 //! The one listed difference from Python's answer is `live`, on an answer that isn't fresh
 //! (`contracts/live-snapshot.md`).
 
-use std::time::Instant;
-
 use mentis_ops::moved::Moved;
 use mentis_ops::pulse::{Pulse, PulseArgs};
-use mentis_ops::{ReadClass, ReadRequest};
-use mentis_record::READ_SCOPE_LIMIT;
 
-use super::query::{Query, from_error};
+use super::query::{Query, from_read_error};
+use super::r41::read;
 use super::{Ask, Context, Door, Reply, Route};
 use crate::front::answers::json_string;
 use crate::front::snapshot::Seen;
@@ -27,18 +24,13 @@ fn answer(context: &Context, ask: &Ask) -> Reply {
     let Some(query) = Query::parse(&ask.query) else {
         return Reply::NotOwned;
     };
-    let request = ReadRequest {
-        args: PulseArgs {
-            since: query.first("since").map(str::to_owned),
-        },
-        cursor: None,
-        limit: None,
-        deadline: Instant::now() + READ_SCOPE_LIMIT,
+    let args = PulseArgs {
+        since: query.first("since").map(str::to_owned),
     };
     // Asked before the read: the live half is the front's own, and always fresh.
     let seen = context.snapshots.asked();
-    match mentis_ops::run(&Pulse, &*context.record, ReadClass::Foreground, &request) {
-        Err(error) => from_error(error),
+    match read(context, &Pulse, &args, None) {
+        Err(error) => from_read_error(error),
         Ok(mut read) => {
             let row = read.rows.pop().expect("a pulse answers one row");
             Reply::Answer {

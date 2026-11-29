@@ -85,12 +85,27 @@ where
     O: mentis_ops::ReadOp,
     O::Args: Clone,
 {
+    read_fresh(context, op, || args.clone(), limit)
+}
+
+/// [`read`] with freshly built arguments too, for operations whose prepared assets are cloneable
+/// but whose argument wrapper deliberately is not. The operation still gets one whole new scope
+/// and deadline per attempt.
+pub(super) fn read_fresh<O>(
+    context: &Context,
+    op: &O,
+    mut args: impl FnMut() -> O::Args,
+    limit: Option<u32>,
+) -> Result<ReadAnswer<O::Row>, OpError>
+where
+    O: mentis_ops::ReadOp,
+{
     pressure::patiently(pressure::patience(), || {
         mentis_ops::run(
             op,
             &*context.record,
             ReadClass::Foreground,
-            &request(args.clone(), limit),
+            &request(args(), limit),
         )
     })
 }
