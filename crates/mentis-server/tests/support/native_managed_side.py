@@ -240,7 +240,12 @@ def seed(root: str) -> None:
     fixture_envelope = json.loads(fixture.read_bytes())
     definition_file = Path(root) / "presentation" / "magnets" / f"{magnet}.json"
     definition_file.parent.mkdir(parents=True, exist_ok=True)
-    definition_file.write_text(fixture_envelope["definition"]["raw"], encoding="utf-8")
+    definition_raw = fixture_envelope["definition"]["raw"]
+    if mode in {"perspective", "retired-perspective"}:
+        definition_value = json.loads(definition_raw)
+        definition_value["conversation"] = conversation
+        definition_raw = json.dumps(definition_value, ensure_ascii=False, indent=2)
+    definition_file.write_text(definition_raw, encoding="utf-8")
     from mentis.magnet import snapshot as S
 
     definition = S.take(corpus.root, magnet)
