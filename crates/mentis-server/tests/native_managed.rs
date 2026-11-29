@@ -323,6 +323,25 @@ fn production_handoff_composes_selection_and_start_only_from_the_request() {
 }
 
 #[test]
+fn native_prompt_delivers_named_standing_governance_and_fences_its_reference() {
+    let (root, seeded) = seed_brain(Some("governed"));
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let authored = admission::read(&writer, &root, text(&seeded, "request")).unwrap();
+    assert_eq!(authored.governed, vec![text(&seeded, "governed")]);
+    let prompt = mentis_server::mars::prompt::compose(&writer, &root, &authored).unwrap();
+    assert_eq!(prompt.delivered, vec![text(&seeded, "governed")]);
+    assert!(
+        prompt
+            .full
+            .contains("Name the exact evidence before claiming completion.")
+    );
+    assert!(prompt.full.contains(&text(&seeded, "governed")));
+    drop(writer);
+    task.join();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn production_completion_posts_one_fallback_answer_and_owns_the_end() {
     let (root, seeded) = seed_brain(None);
     let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();

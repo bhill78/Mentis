@@ -12,7 +12,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::artifacts::{Act, Rec, Stop};
-use crate::session_work::assigned_carrier;
+use crate::session_work::{assigned_carrier, governed_named};
 use crate::turns::{authority_for_start, owner};
 
 use super::{mode, model};
@@ -38,6 +38,7 @@ pub struct Authored {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub requires: Vec<String>,
+    pub governed: Vec<String>,
     pub routing: Option<Py>,
     pub constraints: Option<Py>,
     pub repository: Option<Py>,
@@ -99,6 +100,17 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         .filter(|work| !work.trim().is_empty())
         .ok_or_else(|| refused("the request's authored Turn is deleted or empty"))?;
     let children = rec.children(expectation).map_err(policy_read)?;
+    let governed = governed_named(&mut rec, &exp)
+        .map_err(policy_read)?
+        .into_iter()
+        .map(|value| {
+            value
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| refused("governed material references must be non-empty text"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let scope = picked_scope(&children).unwrap_or(&exp);
     let constraints = object(
         scope.detail_get("constraints").map_err(policy_read)?,
@@ -160,6 +172,7 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         model.as_deref(),
         effort.as_deref(),
         &unique,
+        &governed,
         routing.as_ref(),
         constraints.as_ref(),
         repository.as_ref(),
@@ -181,6 +194,7 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         model,
         effort,
         requires: unique,
+        governed,
         routing,
         constraints,
         repository,
@@ -286,6 +300,7 @@ fn projection(
     model: Option<&str>,
     effort: Option<&str>,
     requires: &[String],
+    governed: &[String],
     routing: Option<&Py>,
     constraints: Option<&Py>,
     repository: Option<&Py>,
@@ -309,6 +324,7 @@ fn projection(
         ("model", Py::opt_str(model)),
         ("effort", Py::opt_str(effort)),
         ("requires", Py::List(requires.iter().map(Py::str).collect())),
+        ("governed", Py::List(governed.iter().map(Py::str).collect())),
         ("routing", routing.cloned().unwrap_or(Py::None)),
         ("constraints", constraints.cloned().unwrap_or(Py::None)),
         ("repository", repository.cloned().unwrap_or(Py::None)),
@@ -318,10 +334,7 @@ fn projection(
                 pyjson::dict([
                     ("mode", Py::str(&selection.mode)),
                     ("ack", Py::opt_str(selection.ack.as_deref())),
-                    (
-                        "selected_by",
-                        Py::opt_str(selection.selected_by.as_deref()),
-                    ),
+                    ("selected_by", Py::opt_str(selection.selected_by.as_deref())),
                     ("request", Py::str(&selection.request)),
                     ("by_owner", Py::Bool(selection.by_owner)),
                 ])
@@ -363,10 +376,7 @@ fn execution_mode(
             }
             return mode::requested(mode::Selection {
                 mode: chosen.to_owned(),
-                ack: selected
-                    .get("ack")
-                    .and_then(Py::as_str)
-                    .map(str::to_owned),
+                ack: selected.get("ack").and_then(Py::as_str).map(str::to_owned),
                 selected_by: selected
                     .get("selected_by")
                     .and_then(Py::as_str)

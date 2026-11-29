@@ -25,22 +25,28 @@ def seed(root: str) -> None:
     words = "Use this exact managed request."
     parts = [text(words)]
     turn = cv.say(conversation, owner, parts, addressed_to=[agent], written_by=owner)
+    governed = None
+    if mode == "governed":
+        governed = corpus.create_and_establish(
+            kind="rule",
+            body={"text": "Name the exact evidence before claiming completion."},
+            attributed_to=owner,
+        )
+    request_detail = {}
+    if governed:
+        request_detail["governed"] = [governed]
+    if mode == "execution-mode":
+        request_detail["execution_mode"] = {
+            "mode": "unrestricted-host",
+            "ack": "unrestricted-host/v1",
+            "selected_by": owner,
+        }
     request = cv.expect(
         turn,
         of=agent,
         kind="result",
         by=owner,
-        detail=(
-            {
-                "execution_mode": {
-                    "mode": "unrestricted-host",
-                    "ack": "unrestricted-host/v1",
-                    "selected_by": owner,
-                }
-            }
-            if mode == "execution-mode"
-            else None
-        ),
+        detail=request_detail or None,
     )
     magnet = "mag-a1c7e2f09b3d4e68"
     fixture = Path(__file__).parents[4] / "tests" / "fixtures" / "magnet-conformance" / "activation" / "artifacts" / "complete.bin"
@@ -245,6 +251,7 @@ def seed(root: str) -> None:
                 "turn": turn,
                 "request": request,
                 "route": route,
+                "governed": governed,
                 "context": context,
             },
             ensure_ascii=False,
