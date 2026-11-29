@@ -43,7 +43,7 @@ fn every_shape_permits_what_python_permits_in_python_s_order() {
     let matrix = matrix();
     let results = matrix["results"].as_array().unwrap();
     let shapes = matrix["shapes"].as_array().unwrap();
-    assert_eq!(shapes.len(), 10 * (1 + 128 + 4));
+    assert_eq!(shapes.len(), 13 * (1 + 128 + 4));
     for shape in shapes {
         let scope = shape["scope"].as_str();
         let operations = operations_of(shape);
@@ -161,6 +161,10 @@ fn every_scope_holds_every_moved_read() {
     let matrix = matrix();
     for shape in matrix["shapes"].as_array().unwrap() {
         let scope = shape["scope"].as_str();
+        // Never mirrored (`mentis.mirror.mirrored`): a Magnet's confinement is judged per target.
+        if scope.is_some_and(|s| mentis_rules::permitted::magnet_kind(s).is_some()) {
+            continue;
+        }
         let operations = operations_of(shape);
         let allowed = permitted(scope, operations.as_deref());
         for moved in [

@@ -21,6 +21,8 @@ Plan: `PLAN-r3.md` (`adm-6e15a0d880ba`), as corrected by the owner in Turn #1025
 | What a Rust write needs first. Not R1 work | [`write-prerequisites.md`](write-prerequisites.md) |
 | The Brain writer (M2): one writer task, byte parity with `Store` | [`contracts/writer.md`](contracts/writer.md), `crates/mentis-record/src/write/` |
 | The one write door (M2, until M7): Python's `Store` writing through the front's writer | [`contracts/write-door.md`](contracts/write-door.md), `crates/mentis-server/src/front/write_door.rs`, `mentis/spine/writedoor.py` |
+| The agents' MCP bridge (M3): `mentis-mcp`, byte parity with `worker.serve` | [`contracts/mcp-bridge.md`](contracts/mcp-bridge.md), `crates/mentis-mcp` |
+| M3: what the agent door serves in Rust, what forwards and until when | [`M3-status.md`](M3-status.md) |
 | Route table: format, re-reading | [`contracts/route-table.md`](contracts/route-table.md), `crates/mentis-server/src/route_table.rs` |
 | Record: read traits, read scope | [`contracts/record.md`](contracts/record.md), `crates/mentis-record/src/lib.rs` |
 | Ops: the read signature for R2 and R3 | [`contracts/ops.md`](contracts/ops.md), `crates/mentis-ops/src/lib.rs`, `crates/mentis-rules/src/lib.rs` |
@@ -28,7 +30,7 @@ Plan: `PLAN-r3.md` (`adm-6e15a0d880ba`), as corrected by the owner in Turn #1025
 | Launcher | [`contracts/launcher.md`](contracts/launcher.md), `crates/mentis-server/src/launch.rs` |
 | Bench command | [`contracts/bench.md`](contracts/bench.md) |
 
-Dependencies run one way: `mentis-server` → `mentis-ops` → `mentis-rules` → `mentis-record`. Only `mentis-record` may depend on `rusqlite`.
+Dependencies run one way: `mentis-server` → `mentis-ops` → `mentis-rules` → `mentis-record`, and `mentis-server` → `mentis-mcp`, which depends on none of them. Only `mentis-record` may depend on `rusqlite`.
 
 ## Who builds what
 

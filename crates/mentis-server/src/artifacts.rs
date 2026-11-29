@@ -1,0 +1,2207 @@
+//! `read_artifact` and `return_artifact` as the agent door answers them: `worker._operate`'s two
+//! branches, `worker._artifact_bytes`, `mentis.artifacts` (`hold`, `describe`, `treatment`,
+//! `reachable`, `available` and the reach rules under them) and `mentis.spine.held`'s `put`, byte
+//! for byte, on the M2 writer (M3).
+//!
+//! **Reach is read from the record inside the writer's transaction,** never from a view: what a run
+//! may read is decided where the supply act is written. Every read is a point read by an indexed
+//! column (`operational.id`, `caused_by`, `turn`, `execution`; `entry.id`, `link_to`), scoped to the
+//! request's own line, its Turns and the artifact asked for (`STATEMENTS`, planned by
+//! `tests/door_query_plans.rs`).
+//!
+//! **What this can't be sure Python would say, it forwards before writing anything,** and before a
+//! byte is put in `artifacts/`:
+//! - a Magnet, session or Quick Ask grant at the door (the mirror holds none of their reach), though
+//!   the Quick Ask reach is here for when it does ([`quick_reach`]);
+//! - an acquired (Bulk Source) admission, which `read_source`'s rules reach;
+//! - an asking Turn carrying an object reference (`objectref.for_request`), a request that declared
+//!   it waits on other work (`awaited_returns`, whose continuation line reads authority), a
+//!   `draws-on` link that could offer the artifact (the grant's `delivered` is not mirrored);
+//! - a person's attachment no longer on the Turn it came in on (Python then reads every Turn of the
+//!   Conversation for another);
+//! - a question of a decision form, base64 Python's decoder reads its own way, a held blob that
+//!   doesn't hash to its name, a value of a type Python would spell with `str()`.
+
+use std::collections::{HashMap, HashSet};
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
+use mentis_ops::rules;
+use mentis_ops::rules::permitted::TRANSIENT_SCOPE;
+use mentis_record::pyjson::{self, Py};
+use mentis_record::write::opkeys::{self, Call, Keyed};
+use mentis_record::write::{ActRecord, EntryRecord, Txn, WriteError};
+use mentis_record::{Flow, Id, Param, Position, ReadScope, RecordError, Row, Value};
+use sha2::{Digest, Sha256};
+
+use crate::leases::{Answer, Forward, is_py_space, plain_refusal, structured};
+
+/// The ops this answers.
+pub const MOVED: [&str; 2] = ["read_artifact", "return_artifact"];
+
+const RETURNED: &str = "artifact-returned";
+const SUBMITTED: &str = "artifact-submitted";
+const SUPPLIED: &str = "artifact-supplied";
+const RESTRICTED: &str = "work-restricted";
+const EXPECTATION: &str = "expectation-recorded";
+const PRODUCED: &str = "produced";
+const PURGED: &str = "purged";
+const LOCATOR: &str = "sha256:";
+/// `held.MAX_BYTES`.
+pub const MAX_BYTES: usize = 25 * 1024 * 1024;
+/// `artifacts.READ_IMAGE_MAX`.
+pub const READ_IMAGE_MAX: usize = 5 * 1024 * 1024;
+const EXECUTION_REQUEST_ACTS: [&str; 3] =
+    ["work-delegated", "work-discovered", "decision-requested"];
+const OBJECT_PART: &str = "object";
+const BULK_ENVELOPE: &str = "bulk_source";
+const REACH_CONVERSATION: &str = "conversation";
+const REACH_WORK: &str = "work";
+
+const SUPPLY_BECAUSE: &str =
+    "bytes sent to the execution's tool process on request; whether they were used is not observed";
+const NAME_NOTE: &str =
+    "the name is metadata supplied by whoever sent it; the digest is the identity";
+const RETURN_NOTE: &str = "Mentis now holds these bytes. Refer to the artifact by `ref`, not by \
+     its path; the path is gone with your workspace.";
+
+// -- the statements, each by an index ------------------------------------------------------------
+
+macro_rules! act_cols {
+    () => {
+        "id, act, at, actor, conversation, turn, execution, runtime, because, caused_by, about, detail, seq"
+    };
+}
+
+const ACT_BY_ID: &str = concat!("SELECT ", act_cols!(), " FROM operational WHERE id = ?1");
+const ACTS_CAUSED_BY: &str = concat!(
+    "SELECT ",
+    act_cols!(),
+    " FROM operational WHERE caused_by = ?1 ORDER BY seq"
+);
+const ACTS_ON_TURN: &str = concat!(
+    "SELECT ",
+    act_cols!(),
+    " FROM operational WHERE turn = ?1 ORDER BY seq"
+);
+const ACTS_OF_EXECUTION: &str = concat!(
+    "SELECT ",
+    act_cols!(),
+    " FROM operational WHERE execution = ?1 ORDER BY seq"
+);
+const ENTRY_BY_ID: &str =
+    "SELECT id, family, def_name, body, attributed_to, written_by FROM entry WHERE id = ?1";
+const LINKS_TO: &str =
+    "SELECT id, link_from FROM entry WHERE link_to = ?1 AND link_relation = ?2 ORDER BY seq";
+/// `current_definition(name)`: the highest version, the first written of equals.
+const RELATION_VERSION: &str = "SELECT def_version FROM entry WHERE family = 'definition' \
+     AND def_name = ?1 ORDER BY def_version DESC, seq LIMIT 1";
+/// `corpus.links(relation=relation, frm=from)`: (link id, to, body), in append order.
+const LINKS_FROM: &str =
+    "SELECT id, link_to, body FROM entry WHERE link_from = ?1 AND link_relation = ?2 ORDER BY seq";
+/// `knowing_of(corpus, kind)`: the Kind's current definition's body.
+const KNOWING: &str = "SELECT body FROM entry WHERE family = 'definition' AND def_name = ?1 \
+     ORDER BY def_version DESC, seq LIMIT 1";
+/// Whether the record holds any `draws-on` link: a link's definition is its Relation.
+const ANY_DRAWS_ON: &str =
+    "SELECT 1 FROM entry WHERE def_name = 'draws-on' AND link_relation = 'draws-on' LIMIT 1";
+
+/// Every statement this module runs itself (the presented-version reads are `mentis-rules`').
+pub const STATEMENTS: [&str; 10] = [
+    LINKS_FROM,
+    KNOWING,
+    ACT_BY_ID,
+    ACTS_CAUSED_BY,
+    ACTS_ON_TURN,
+    ACTS_OF_EXECUTION,
+    ENTRY_BY_ID,
+    LINKS_TO,
+    RELATION_VERSION,
+    ANY_DRAWS_ON,
+];
+
+// -- the job's world -------------------------------------------------------------------------------
+
+/// Who the grant acts as, and for what: the mirror's identity. Routing only; reach is the record's.
+#[derive(Clone, Debug, Default)]
+pub struct Grant {
+    pub scope: String,
+    pub participant: Option<String>,
+    pub execution: Option<String>,
+    pub runtime: Option<String>,
+    pub expectation: Option<String>,
+    pub conversation: Option<String>,
+    /// What the run was told, by source id (`authority._shape`'s `delivered`). `None` where the
+    /// mirror doesn't carry it.
+    pub delivered: Option<Vec<String>>,
+    /// The operations the grant was minted with (the mirror's), which the owner's later word may
+    /// change: what the record says now is read in the job (`turns::admitted`).
+    pub operations: Option<Vec<String>>,
+    /// The run's `execution-started` act (`grant["run"]`).
+    pub run: Option<String>,
+    /// Where a hand-started session says it runs (`grant["host"]`, a claim): written on its acts
+    /// as `detail.host_claimed`.
+    pub host: Option<String>,
+}
+
+/// What the job needs from outside the record: the clock, the Brain's directory (for its held
+/// bytes), and fresh ids (`_new_id(prefix)`).
+pub struct World<'a> {
+    pub now: f64,
+    pub root: &'a Path,
+    pub new_id: &'a mut dyn FnMut(&str) -> String,
+}
+
+pub(crate) enum Stop {
+    Forward(&'static str),
+    Write(WriteError),
+}
+
+impl From<WriteError> for Stop {
+    fn from(e: WriteError) -> Stop {
+        Stop::Write(e)
+    }
+}
+
+pub(crate) type R<T> = Result<T, Stop>;
+
+pub(crate) fn fwd<T>(why: &'static str) -> R<T> {
+    Err(Stop::Forward(why))
+}
+
+/// An act as `_act_of` gives it.
+#[derive(Clone, Debug)]
+pub(crate) struct Act {
+    pub(crate) id: String,
+    pub(crate) act: String,
+    pub(crate) actor: Option<String>,
+    pub(crate) conversation: Option<String>,
+    pub(crate) turn: Option<String>,
+    pub(crate) execution: Option<String>,
+    pub(crate) caused_by: Option<String>,
+    pub(crate) because: Option<String>,
+    /// `at`, as stored (a real; an integer read as one).
+    pub(crate) at: f64,
+    pub(crate) about: Py,
+    pub(crate) detail: Py,
+    /// Its place in the record's append order (`_write_order`).
+    pub(crate) seq: i64,
+}
+
+impl Act {
+    pub(crate) fn is(&self, act: &str) -> bool {
+        self.act == act
+    }
+
+    /// `x in (a["about"] or ())`, for a list. Anything else forwards.
+    pub(crate) fn about_has(&self, id: &str) -> R<bool> {
+        match &self.about {
+            Py::None => Ok(false),
+            Py::List(items) => Ok(items.iter().any(|i| i.as_str() == Some(id))),
+            _ => fwd("an act whose `about` isn't a list"),
+        }
+    }
+
+    pub(crate) fn about_first(&self) -> R<Option<&Py>> {
+        match &self.about {
+            Py::None => Ok(None),
+            Py::List(items) => Ok(items.first()),
+            _ => fwd("an act whose `about` isn't a list"),
+        }
+    }
+
+    /// `(a["detail"] or {}).get(key)`.
+    pub(crate) fn detail_get(&self, key: &str) -> R<Option<&Py>> {
+        match &self.detail {
+            Py::Dict(_) => Ok(self.detail.get(key)),
+            d if !d.truthy() => Ok(None),
+            _ => fwd("an act whose `detail` isn't an object"),
+        }
+    }
+
+    /// The detail's text value at `key`, `None` when absent or falsy. A truthy non-text forwards.
+    pub(crate) fn detail_text(&self, key: &str) -> R<Option<String>> {
+        match self.detail_get(key)? {
+            None => Ok(None),
+            Some(v) if !v.truthy() => Ok(None),
+            Some(Py::Str(s)) => Ok(Some(s.clone())),
+            Some(_) => fwd("a detail value that isn't text"),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Entry {
+    pub(crate) family: Option<String>,
+    pub(crate) def_name: Option<String>,
+    pub(crate) body: Py,
+    pub(crate) attributed_to: Option<String>,
+    pub(crate) written_by: Option<String>,
+}
+
+/// What `describe(ref, verify=False)` says of a ref, short of whether the file is there.
+#[derive(Clone, Debug)]
+enum Possession {
+    Unknown,
+    NotAnArtifact,
+    NotHeld,
+    Purged,
+    Held(Box<HeldBody>),
+}
+
+#[derive(Clone, Debug)]
+struct HeldBody {
+    digest: String,
+    size: Py,
+    payload_type: Py,
+    name: Py,
+    door: Py,
+    bulk: bool,
+}
+
+impl Possession {
+    fn state(&self) -> &'static str {
+        match self {
+            Possession::Unknown => "unknown",
+            Possession::NotAnArtifact => "not-an-artifact",
+            Possession::NotHeld => "not-held",
+            Possession::Purged => "purged",
+            Possession::Held(_) => "held",
+        }
+    }
+
+    fn is_held(&self) -> bool {
+        matches!(self, Possession::Held(_))
+    }
+}
+
+/// A `ReadScope` over the job's own transaction, for `mentis-rules`' presented-version reads.
+pub(crate) struct InTxn<'a, 'b> {
+    pub(crate) tx: &'a mut Txn<'b>,
+    pub(crate) n: u32,
+}
+
+impl ReadScope for InTxn<'_, '_> {
+    fn position(&self) -> Position {
+        Position::default()
+    }
+
+    fn query(
+        &mut self,
+        sql: &'static str,
+        params: &[Param<'_>],
+        each: &mut dyn FnMut(&dyn Row) -> Result<Flow, RecordError>,
+    ) -> Result<(), RecordError> {
+        self.n += 1;
+        self.tx
+            .query(sql, params, each)
+            .map_err(|e| RecordError::Sqlite {
+                detail: e.to_string(),
+            })
+    }
+
+    fn statements(&self) -> u32 {
+        self.n
+    }
+}
+
+/// How a Turn now reads, as far as reach asks.
+#[derive(Clone, Debug)]
+struct Now {
+    body: Py,
+    deleted: bool,
+    /// `Some(edited_by)` when there is more than one version.
+    edited_by: Option<Option<String>>,
+}
+
+/// The record, read through the transaction, each question asked once per job.
+pub(crate) struct Rec<'t, 's> {
+    pub(crate) tx: &'t mut Txn<'s>,
+    root: PathBuf,
+    acts: HashMap<String, Option<Act>>,
+    children: HashMap<String, Vec<Act>>,
+    entries: HashMap<String, Option<Entry>>,
+    held: HashMap<String, Possession>,
+    now: HashMap<String, Option<Now>>,
+    /// What every act of this call by its actor also says (`act_annotations`), set by the Turn
+    /// writers' job for a hand-started session.
+    pub(crate) annotation: Option<crate::turns::Annotation>,
+    /// What an op answers after its key is recorded (`record_outcome`'s learning and rendering:
+    /// its request and its Turn's text), left here for the job.
+    pub(crate) after: Option<(String, String)>,
+}
+
+pub(crate) fn text_col(row: &dyn Row, i: usize) -> Result<Option<String>, RecordError> {
+    Ok(match row.value(i)? {
+        Value::Null => None,
+        v => v.text().map(str::to_owned),
+    })
+}
+
+pub(crate) fn json_col(row: &dyn Row, i: usize) -> Result<Option<Py>, RecordError> {
+    Ok(match row.value(i)? {
+        Value::Null => Some(Py::None),
+        v => v.text().and_then(pyjson::loads),
+    })
+}
+
+impl<'t, 's> Rec<'t, 's> {
+    pub(crate) fn new(tx: &'t mut Txn<'s>, root: &Path) -> Self {
+        Rec {
+            tx,
+            root: root.to_path_buf(),
+            acts: HashMap::new(),
+            children: HashMap::new(),
+            entries: HashMap::new(),
+            held: HashMap::new(),
+            now: HashMap::new(),
+            annotation: None,
+            after: None,
+        }
+    }
+
+    /// Forget what was read, after the job has written: a level's children (and an id looked up
+    /// before it was written) read again from the transaction.
+    pub(crate) fn forget(&mut self) {
+        self.acts.clear();
+        self.children.clear();
+        self.entries.clear();
+        self.now.clear();
+    }
+
+    /// `versions.presented(corpus, read([id])[0])["body"]`, or `None` for no entry.
+    pub(crate) fn presented_body(&mut self, id: &str) -> R<Option<Py>> {
+        Ok(self.presented(id)?.map(|n| n.body))
+    }
+
+    fn acts_by(&mut self, sql: &'static str, key: &str) -> R<Vec<Act>> {
+        let mut out = Vec::new();
+        let mut odd = false;
+        self.tx.query(sql, &[Param::Text(key)], &mut |row| {
+            let (Some(id), Some(act)) = (text_col(row, 0)?, text_col(row, 1)?) else {
+                odd = true;
+                return Ok(Flow::Stop);
+            };
+            let (Some(about), Some(detail)) = (json_col(row, 10)?, json_col(row, 11)?) else {
+                odd = true;
+                return Ok(Flow::Stop);
+            };
+            out.push(Act {
+                id,
+                act,
+                actor: text_col(row, 3)?,
+                conversation: text_col(row, 4)?,
+                turn: text_col(row, 5)?,
+                execution: text_col(row, 6)?,
+                caused_by: text_col(row, 9)?,
+                because: text_col(row, 8)?,
+                at: match row.value(2)? {
+                    Value::Real(x) => x,
+                    Value::Integer(n) => n as f64,
+                    _ => f64::NAN,
+                },
+                about,
+                detail,
+                seq: row.value(12)?.integer().unwrap_or(-1),
+            });
+            Ok(Flow::Continue)
+        })?;
+        if odd {
+            return fwd("an act this can't read");
+        }
+        Ok(out)
+    }
+
+    /// `cv._act(id)`.
+    pub(crate) fn act(&mut self, id: Option<&str>) -> R<Option<Act>> {
+        let Some(id) = id.filter(|i| !i.is_empty()) else {
+            return Ok(None);
+        };
+        if let Some(got) = self.acts.get(id) {
+            return Ok(got.clone());
+        }
+        let got = self.acts_by(ACT_BY_ID, id)?.into_iter().next();
+        self.acts.insert(id.to_owned(), got.clone());
+        Ok(got)
+    }
+
+    /// `_expectation_act`.
+    pub(crate) fn expectation(&mut self, id: Option<&str>) -> R<Option<Act>> {
+        Ok(self.act(id)?.filter(|a| a.is(EXPECTATION)))
+    }
+
+    /// `cv._children(id)`: `operational(caused_by=id)`.
+    pub(crate) fn children(&mut self, id: &str) -> R<Vec<Act>> {
+        if let Some(got) = self.children.get(id) {
+            return Ok(got.clone());
+        }
+        let got = self.acts_by(ACTS_CAUSED_BY, id)?;
+        self.children.insert(id.to_owned(), got.clone());
+        Ok(got)
+    }
+
+    pub(crate) fn on_turn(&mut self, turn: &str) -> R<Vec<Act>> {
+        self.acts_by(ACTS_ON_TURN, turn)
+    }
+
+    pub(crate) fn of_execution(&mut self, execution: &str) -> R<Vec<Act>> {
+        self.acts_by(ACTS_OF_EXECUTION, execution)
+    }
+
+    /// `corpus.read([id])[0]`.
+    pub(crate) fn entry(&mut self, id: &str) -> R<Option<Entry>> {
+        if id.is_empty() {
+            return Ok(None);
+        }
+        if let Some(got) = self.entries.get(id) {
+            return Ok(got.clone());
+        }
+        let mut got = None;
+        let mut odd = false;
+        self.tx.query(ENTRY_BY_ID, &[Param::Text(id)], &mut |row| {
+            let Some(body) = json_col(row, 3)? else {
+                odd = true;
+                return Ok(Flow::Stop);
+            };
+            got = Some(Entry {
+                family: text_col(row, 1)?,
+                def_name: text_col(row, 2)?,
+                body,
+                attributed_to: text_col(row, 4)?,
+                written_by: text_col(row, 5)?,
+            });
+            Ok(Flow::Stop)
+        })?;
+        if odd {
+            return fwd("an entry body this can't read");
+        }
+        self.entries.insert(id.to_owned(), got.clone());
+        Ok(got)
+    }
+
+    /// `corpus.links(relation=relation, to=to)`: (link id, from), in append order.
+    pub(crate) fn links_to(&mut self, to: &str, relation: &str) -> R<Vec<(String, Option<String>)>> {
+        let mut out = Vec::new();
+        self.tx.query(
+            LINKS_TO,
+            &[Param::Text(to), Param::Text(relation)],
+            &mut |row| {
+                out.push((text_col(row, 0)?.unwrap_or_default(), text_col(row, 1)?));
+                Ok(Flow::Continue)
+            },
+        )?;
+        Ok(out)
+    }
+
+    fn exists(&mut self, sql: &'static str, params: &[Param<'_>]) -> R<bool> {
+        let mut any = false;
+        self.tx.query(sql, params, &mut |_| {
+            any = true;
+            Ok(Flow::Stop)
+        })?;
+        Ok(any)
+    }
+
+    pub(crate) fn relation_version(&mut self, name: &str) -> R<Option<i64>> {
+        let mut got = None;
+        self.tx
+            .query(RELATION_VERSION, &[Param::Text(name)], &mut |row| {
+                got = row.value(0)?.integer();
+                Ok(Flow::Stop)
+            })?;
+        Ok(got)
+    }
+
+    /// `versions.presented(corpus, read([id])[0])`, as far as reach reads it.
+    fn presented(&mut self, id: &str) -> R<Option<Now>> {
+        if let Some(got) = self.now.get(id) {
+            return Ok(got.clone());
+        }
+        let ids = [Id(id.to_owned())];
+        let mut scope = InTxn {
+            tx: &mut *self.tx,
+            n: 0,
+        };
+        let read = rules::now_reads(&mut scope, &ids).map_err(|e| {
+            Stop::Write(WriteError::Refused {
+                detail: e.to_string(),
+            })
+        })?;
+        let got = match read.get(&ids[0]) {
+            None => None,
+            Some(r) if r.python_says => return fwd("an entry `presented` reads its own way"),
+            Some(r) => {
+                let Some(body) = pyjson::loads(&r.body_json) else {
+                    return fwd("a presented body this can't read");
+                };
+                Some(Now {
+                    body,
+                    deleted: r.deleted.is_some(),
+                    edited_by: r
+                        .revision
+                        .as_ref()
+                        .map(|v| v.edited_by.as_ref().map(|i| i.0.clone())),
+                })
+            }
+        };
+        self.now.insert(id.to_owned(), got.clone());
+        Ok(got)
+    }
+
+    /// `_parts_of(corpus, turn)`: the Turn's parts as it now reads.
+    fn parts_of(&mut self, turn: &str) -> R<Vec<Py>> {
+        let Some(now) = self.presented(turn)? else {
+            return Ok(Vec::new());
+        };
+        match &now.body {
+            Py::Dict(_) => match now.body.get("parts") {
+                None => Ok(Vec::new()),
+                Some(p) if !p.truthy() => Ok(Vec::new()),
+                Some(Py::List(items)) => Ok(items.clone()),
+                Some(_) => fwd("parts that aren't a list"),
+            },
+            _ => fwd("a Turn body that isn't an object"),
+        }
+    }
+
+    /// `describe(corpus, ref, verify=False)`, short of the file.
+    fn held(&mut self, r: &str) -> R<Possession> {
+        if let Some(h) = self.held.get(r) {
+            return Ok(h.clone());
+        }
+        let got = match self.entry(r)? {
+            None => Possession::Unknown,
+            Some(e) if e.family.as_deref() != Some("admission") => Possession::NotAnArtifact,
+            Some(e) => {
+                let Py::Dict(_) = &e.body else {
+                    return fwd("an admission body that isn't an object");
+                };
+                if e.body.get("content").and_then(Py::as_str) != Some("held") {
+                    self.held.insert(r.to_owned(), Possession::NotHeld);
+                    return Ok(Possession::NotHeld);
+                }
+                let env = match e.body.get("envelope") {
+                    None => Py::Dict(Vec::new()),
+                    Some(v) if !v.truthy() => Py::Dict(Vec::new()),
+                    Some(v @ Py::Dict(_)) => v.clone(),
+                    Some(_) => return fwd("an envelope that isn't an object"),
+                };
+                let bulk = env.get(BULK_ENVELOPE).is_some_and(Py::truthy);
+                if !self.links_to(r, PURGED)?.is_empty() {
+                    Possession::Purged
+                } else {
+                    let digest = match e.body.get("locator").and_then(Py::as_str) {
+                        Some(l) => l.strip_prefix(LOCATOR).filter(|d| is_digest(d)),
+                        None => None,
+                    };
+                    let Some(digest) = digest else {
+                        return fwd("a held admission naming no digest");
+                    };
+                    let get = |k: &str| env.get(k).cloned().unwrap_or(Py::None);
+                    Possession::Held(Box::new(HeldBody {
+                        digest: digest.to_owned(),
+                        size: get("size"),
+                        payload_type: e.body.get("payload_type").cloned().unwrap_or(Py::None),
+                        name: get("claimed_name"),
+                        door: get("door"),
+                        bulk,
+                    }))
+                }
+            }
+        };
+        if let Possession::Held(b) = &got
+            && b.bulk
+        {
+            // `acquired_reach`: the Sources rules, which are Python's.
+            return fwd("an acquired admission");
+        }
+        self.held.insert(r.to_owned(), got.clone());
+        Ok(got)
+    }
+
+    /// Whether this admission is a Bulk Source acquisition, which forwards wherever it is asked.
+    fn is_bulk(&mut self, r: &str) -> R<bool> {
+        match self.entry(r)? {
+            Some(e) if e.family.as_deref() == Some("admission") => match e.body.get("envelope") {
+                None => Ok(false),
+                Some(v) if !v.truthy() => Ok(false),
+                Some(v @ Py::Dict(_)) => Ok(v.get(BULK_ENVELOPE).is_some_and(Py::truthy)),
+                Some(_) => fwd("an envelope that isn't an object"),
+            },
+            _ => Ok(false),
+        }
+    }
+
+    /// `held_refs(corpus, parts)`.
+    fn held_refs(&mut self, parts: &[Py]) -> R<Vec<String>> {
+        let mut out: Vec<String> = Vec::new();
+        for p in parts {
+            let Py::Dict(_) = p else { continue };
+            let r = match p.get("ref") {
+                Some(Py::Str(s)) if !s.is_empty() => s.clone(),
+                _ => continue,
+            };
+            if self.held(&r)?.is_held() && !out.contains(&r) {
+                out.push(r);
+            }
+        }
+        Ok(out)
+    }
+
+    fn blob_path(&self, digest: &str) -> PathBuf {
+        self.root
+            .join("artifacts")
+            .join("sha256")
+            .join(&digest[..2])
+            .join(digest)
+    }
+}
+
+fn is_digest(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    hex(Sha256::digest(data).as_slice())
+}
+
+fn opt(v: &Option<String>) -> Py {
+    v.clone().map_or(Py::None, Py::str)
+}
+
+pub(crate) fn repr(text: &str) -> R<String> {
+    match pyjson::repr(text) {
+        Some(r) => Ok(r),
+        None => fwd("a repr this can't spell"),
+    }
+}
+
+// -- the reach rules ------------------------------------------------------------------------------
+
+/// `_asking_turns(cv, expectation)`.
+fn asking_turns(rec: &mut Rec<'_, '_>, exp: &str) -> R<Vec<String>> {
+    let Some(e) = rec.expectation(Some(exp))? else {
+        return Ok(Vec::new());
+    };
+    if !matches!(e.detail, Py::Dict(_)) {
+        return fwd("an expectation whose detail isn't an object");
+    }
+    if e.detail_get("form")?.is_some_and(Py::truthy) {
+        return fwd("a question of a decision form");
+    }
+    let mut turns: Vec<Option<String>> = vec![e.turn.clone()];
+    for asg in rec.children(exp)? {
+        if !asg.is("expectation-assigned") {
+            continue;
+        }
+        let Some(under) = asg.detail_text("picked_up_under")? else {
+            continue;
+        };
+        for a in rec.children(&under)? {
+            if a.is("work-delegated") && a.about_has(exp)? {
+                turns.push(a.turn.clone());
+            }
+        }
+    }
+    let mut out: Vec<String> = Vec::new();
+    for t in turns.into_iter().flatten() {
+        if !t.is_empty() && !out.contains(&t) {
+            out.push(t);
+        }
+    }
+    Ok(out)
+}
+
+fn asked_with(rec: &mut Rec<'_, '_>, exp: &str) -> R<Vec<Py>> {
+    let mut refs: Vec<String> = Vec::new();
+    for t in asking_turns(rec, exp)? {
+        let parts = rec.parts_of(&t)?;
+        for r in rec.held_refs(&parts)? {
+            if !refs.contains(&r) {
+                refs.push(r);
+            }
+        }
+    }
+    Ok(refs
+        .into_iter()
+        .map(|r| pyjson::dict([("ref", Py::str(r)), ("because", Py::str("asked-with"))]))
+        .collect())
+}
+
+fn delegated_on_its_turn(rec: &mut Rec<'_, '_>, exp: &Act) -> R<bool> {
+    let Some(turn) = exp.turn.clone().filter(|t| !t.is_empty()) else {
+        return Ok(false);
+    };
+    for a in rec.on_turn(&turn)? {
+        if a.is("work-delegated") && a.about_has(&exp.id)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn pick_ups(rec: &mut Rec<'_, '_>, exp: &Act) -> R<Vec<Act>> {
+    let mut out = Vec::new();
+    for a in rec.children(&exp.id)? {
+        if a.is("expectation-assigned") && a.detail_get("picked_up_under")?.is_some_and(Py::truthy)
+        {
+            out.push(a);
+        }
+    }
+    Ok(out)
+}
+
+/// `_delegation`: `Some(reach)` when another execution handed this work out.
+fn delegation(rec: &mut Rec<'_, '_>, exp: &Act) -> R<Option<Option<Py>>> {
+    if delegated_on_its_turn(rec, exp)? {
+        return Ok(Some(exp.detail_get("reach")?.cloned()));
+    }
+    let picked = pick_ups(rec, exp)?;
+    if let Some(last) = picked.last() {
+        return Ok(Some(last.detail_get("reach")?.cloned()));
+    }
+    Ok(None)
+}
+
+fn raised_by_execution(rec: &mut Rec<'_, '_>, exp: &Act) -> R<bool> {
+    if delegation(rec, exp)?.is_some() {
+        return Ok(true);
+    }
+    let acts = if let Some(turn) = exp.turn.clone().filter(|t| !t.is_empty()) {
+        rec.on_turn(&turn)?
+    } else if let Some(c) = exp.caused_by.clone().filter(|c| !c.is_empty()) {
+        rec.children(&c)?
+    } else {
+        Vec::new()
+    };
+    for a in &acts {
+        if EXECUTION_REQUEST_ACTS.contains(&a.act.as_str()) && a.about_has(&exp.id)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// `ADMISSION_TOKEN.findall(text)`: `adm-` and 12 lowercase hex, standing alone.
+fn admission_tokens(text: &str) -> Vec<String> {
+    let b = text.as_bytes();
+    let before_ok = |c: u8| !(c.is_ascii_alphanumeric() || c == b'_' || c == b'-');
+    let after_ok = |c: u8| !(c.is_ascii_alphanumeric() || c == b'_');
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 16 <= b.len() {
+        if &b[i..i + 4] == b"adm-"
+            && (i == 0 || before_ok(b[i - 1]))
+            && b[i + 4..i + 16]
+                .iter()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c))
+            && (i + 16 == b.len() || after_ok(b[i + 16]))
+        {
+            out.push(text[i..i + 16].to_owned());
+            i += 16;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+fn named_by_owner(rec: &mut Rec<'_, '_>, exp_id: &str) -> R<Vec<Py>> {
+    let Some(exp) = rec.expectation(Some(exp_id))? else {
+        return Ok(Vec::new());
+    };
+    let Some(turn) = exp.turn.clone().filter(|t| !t.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    if raised_by_execution(rec, &exp)? {
+        return Ok(Vec::new());
+    }
+    let Some(entry) = rec.entry(&turn)? else {
+        return Ok(Vec::new());
+    };
+    if entry.attributed_to != exp.actor
+        || entry
+            .written_by
+            .as_deref()
+            .is_some_and(|w| !w.is_empty() && w != "unattributed-local-request")
+    {
+        return Ok(Vec::new());
+    }
+    let Some(now) = rec.presented(&turn)? else {
+        return Ok(Vec::new());
+    };
+    if now.deleted {
+        return Ok(Vec::new());
+    }
+    if let Some(by) = &now.edited_by
+        && *by != exp.actor
+    {
+        return Ok(Vec::new());
+    }
+    let parts = rec.parts_of(&turn)?;
+    let mut named: Vec<String> = Vec::new();
+    for p in &parts {
+        if p.get("type").and_then(Py::as_str) == Some("text")
+            && let Some(Py::Str(t)) = p.get("text")
+        {
+            for tok in admission_tokens(t) {
+                if !named.contains(&tok) {
+                    named.push(tok);
+                }
+            }
+        }
+    }
+    let as_parts: Vec<Py> = named
+        .into_iter()
+        .map(|r| pyjson::dict([("ref", Py::str(r))]))
+        .collect();
+    Ok(rec
+        .held_refs(&as_parts)?
+        .into_iter()
+        .map(|r| {
+            pyjson::dict([
+                ("ref", Py::str(r)),
+                ("because", Py::str("named-by-owner")),
+                ("turn", Py::str(&turn)),
+            ])
+        })
+        .collect())
+}
+
+fn referenced_by_request(rec: &mut Rec<'_, '_>, exp: &str) -> R<Vec<Py>> {
+    let mut out = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for t in asking_turns(rec, exp)? {
+        for p in rec.parts_of(&t)? {
+            if p.get("type").and_then(Py::as_str) != Some("turn") {
+                continue;
+            }
+            let target = match p.get("ref") {
+                None | Some(Py::None) => continue,
+                Some(Py::Str(s)) if s.is_empty() => continue,
+                Some(Py::Str(s)) => s.clone(),
+                Some(_) => return fwd("a Turn reference that isn't text"),
+            };
+            let Some(e) = rec.entry(&target)? else {
+                continue;
+            };
+            if e.def_name.as_deref() != Some("contribution") {
+                continue;
+            }
+            let parts = rec.parts_of(&target)?;
+            for r in rec.held_refs(&parts)? {
+                if seen.insert(r.clone()) {
+                    out.push(pyjson::dict([
+                        ("ref", Py::str(r)),
+                        ("because", Py::str("referenced")),
+                        ("referenced_turn", Py::str(&target)),
+                        ("referenced_by", Py::str(&t)),
+                    ]));
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// `object_referenced_by_request`: forwards where an asking Turn carries an object reference.
+fn object_referenced_by_request(rec: &mut Rec<'_, '_>, exp: &str) -> R<Vec<Py>> {
+    for t in asking_turns(rec, exp)? {
+        for p in rec.parts_of(&t)? {
+            if p.get("type").and_then(Py::as_str) == Some(OBJECT_PART) {
+                return fwd("an object reference on an asking Turn");
+            }
+        }
+    }
+    Ok(Vec::new())
+}
+
+pub(crate) fn is_finding(rec: &mut Rec<'_, '_>, exp: &Act) -> R<bool> {
+    let Some(turn) = exp.turn.clone().filter(|t| !t.is_empty()) else {
+        return Ok(false);
+    };
+    for a in rec.on_turn(&turn)? {
+        if a.is("work-discovered") && a.about_has(&exp.id)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// `_handed_down_from`.
+fn handed_down_from(rec: &mut Rec<'_, '_>, exp: &Act) -> R<Option<Act>> {
+    let picked = pick_ups(rec, exp)?;
+    if let Some(last) = picked.last() {
+        let under = last.detail_text("picked_up_under")?;
+        return rec.expectation(under.as_deref());
+    }
+    if is_finding(rec, exp)? {
+        return Ok(None);
+    }
+    rec.expectation(exp.caused_by.as_deref())
+}
+
+/// What `available` gathers, in order, stopping once `target` is among it.
+struct Gather {
+    why: Vec<Py>,
+    target: Option<String>,
+}
+
+impl Gather {
+    fn add(&mut self, w: Vec<Py>) -> bool {
+        self.why.extend(w);
+        self.found()
+    }
+
+    fn found(&self) -> bool {
+        self.target.as_deref().is_some_and(|t| {
+            self.why
+                .iter()
+                .any(|w| w.get("ref").and_then(Py::as_str) == Some(t))
+        })
+    }
+}
+
+fn inherited_from_lineage(rec: &mut Rec<'_, '_>, exp_id: &str, g: &mut Gather) -> R<bool> {
+    let Some(exp) = rec.expectation(Some(exp_id))? else {
+        return Ok(false);
+    };
+    let mut seen: HashSet<String> = HashSet::from([exp_id.to_owned()]);
+    let mut cur = handed_down_from(rec, &exp)?;
+    while let Some(c) = cur {
+        if !seen.insert(c.id.clone()) {
+            break;
+        }
+        let up = c.id.clone();
+        let wrap = |w: Py| {
+            let mut out = pyjson::dict([
+                ("ref", w.get("ref").cloned().unwrap_or(Py::None)),
+                ("because", Py::str("inherited-from-request")),
+                ("request", Py::str(&up)),
+                ("source", w.get("because").cloned().unwrap_or(Py::None)),
+            ]);
+            if let Some(t) = w.get("turn").filter(|t| t.truthy()) {
+                out.set("turn", t.clone());
+            }
+            if let Some(t) = w.get("referenced_turn").filter(|t| t.truthy()) {
+                out.set("referenced_turn", t.clone());
+            }
+            out
+        };
+        let a = asked_with(rec, &up)?;
+        if g.add(a.into_iter().map(wrap).collect()) {
+            return Ok(true);
+        }
+        let n = named_by_owner(rec, &up)?;
+        if g.add(n.into_iter().map(wrap).collect()) {
+            return Ok(true);
+        }
+        let r = referenced_by_request(rec, &up)?;
+        if g.add(r.into_iter().map(wrap).collect()) {
+            return Ok(true);
+        }
+        object_referenced_by_request(rec, &up)?;
+        cur = handed_down_from(rec, &c)?;
+    }
+    Ok(false)
+}
+
+/// `available(corpus, cv, grant)`, in its order, as far as `target` (all of it with none). The
+/// steps this can't take forward.
+fn available(rec: &mut Rec<'_, '_>, grant: &Grant, target: Option<&str>) -> R<Vec<Py>> {
+    let mut g = Gather {
+        why: Vec::new(),
+        target: target.map(str::to_owned),
+    };
+    let Some(exp) = grant.expectation.clone().filter(|e| !e.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    'gather: {
+        let a = asked_with(rec, &exp)?;
+        if g.add(a) {
+            break 'gather;
+        }
+        let n = named_by_owner(rec, &exp)?;
+        if g.add(n) {
+            break 'gather;
+        }
+        let r = referenced_by_request(rec, &exp)?;
+        if g.add(r) {
+            break 'gather;
+        }
+        object_referenced_by_request(rec, &exp)?;
+        if inherited_from_lineage(rec, &exp, &mut g)? {
+            break 'gather;
+        }
+        let mut returned = Vec::new();
+        for a in rec.children(&exp)? {
+            if a.is(RETURNED)
+                && let Some(r) = a.about_first()?
+            {
+                returned.push(pyjson::dict([
+                    ("ref", r.clone()),
+                    ("because", Py::str("returned-under")),
+                ]));
+            }
+        }
+        if g.add(returned) {
+            break 'gather;
+        }
+        // `waiting_on(exp)["required"]`: the children delegated with `returns_to`.
+        let mut by_child = Vec::new();
+        for a in rec.children(&exp)? {
+            if !a.is(EXPECTATION) {
+                continue;
+            }
+            if !matches!(a.detail, Py::Dict(_)) {
+                return fwd("an expectation whose detail isn't an object");
+            }
+            let expects = a.detail.get("expects").and_then(Py::as_str);
+            if expects == Some("input") || expects == Some("decision") {
+                continue;
+            }
+            if !a.detail.get("returns_to").is_some_and(Py::truthy) {
+                continue;
+            }
+            for c in rec.children(&a.id)? {
+                if c.is(RETURNED)
+                    && let Some(r) = c.about_first()?
+                {
+                    by_child.push(pyjson::dict([
+                        ("ref", r.clone()),
+                        ("because", Py::str("returned-by-child")),
+                        ("child", Py::str(&a.id)),
+                    ]));
+                }
+            }
+        }
+        if g.add(by_child) {
+            break 'gather;
+        }
+        // `awaited_returns`: the awaited work's continuation line reads authority, Python's.
+        if let Some(e) = rec.expectation(Some(&exp))?
+            && e.conversation.as_deref().is_some_and(|c| !c.is_empty())
+        {
+            for a in rec.children(&exp)? {
+                if a.is("work-awaited") && a.about_first()?.is_some() {
+                    return fwd("a request that waits on other work");
+                }
+            }
+        }
+        // `drawn_on_by_governed`, from the grant's `delivered`. A mirror that doesn't carry it
+        // (an older Python's push) can't say, and forwards wherever a `draws-on` link could.
+        if let Some(delivered) = &grant.delivered {
+            let w = drawn_on_by_governed(rec, delivered)?;
+            g.add(w);
+            break 'gather;
+        }
+        let drawn = match &g.target {
+            Some(t) => {
+                let t = t.clone();
+                rec.exists(LINKS_TO, &[Param::Text(&t), Param::Text("draws-on")])?
+            }
+            None => rec.exists(ANY_DRAWS_ON, &[])?,
+        };
+        if drawn {
+            return fwd("governing material that draws on held artifacts");
+        }
+    }
+    let mut out: Vec<Py> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for w in g.why {
+        let Some(r) = w.get("ref").and_then(Py::as_str).map(str::to_owned) else {
+            return fwd("an offered ref that isn't text");
+        };
+        if seen.insert(r.clone()) {
+            if rec.is_bulk(&r)? {
+                return fwd("an acquired admission among what is offered");
+            }
+            out.push(w);
+        }
+    }
+    Ok(out)
+}
+
+/// `Corpus.stands(id)["stands"]` and `["superseded_by"]`, for these ids, read in the job.
+pub(crate) fn standings(rec: &mut Rec<'_, '_>, ids: &[String]) -> R<HashMap<String, (bool, bool)>> {
+    let ids: Vec<Id> = ids.iter().map(|i| Id(i.clone())).collect();
+    let mut scope = InTxn {
+        tx: &mut *rec.tx,
+        n: 0,
+    };
+    let got = rules::standing_many(&mut scope, &ids, None).map_err(|e| {
+        Stop::Write(WriteError::Refused {
+            detail: e.to_string(),
+        })
+    })?;
+    Ok(got
+        .into_iter()
+        .map(|(id, s)| (id.0, (s.stands, !s.superseded_by.is_empty())))
+        .collect())
+}
+
+/// `drawn_on_by_governed(corpus, cv, delivered)`: what standing governing material this run was
+/// told draws on (`Conversations.drawn_on`), where that is a held artifact.
+fn drawn_on_by_governed(rec: &mut Rec<'_, '_>, delivered: &[String]) -> R<Vec<Py>> {
+    let mut eids: Vec<String> = Vec::new();
+    for d in delivered {
+        if d.starts_with("ent-") && !eids.contains(d) {
+            eids.push(d.clone());
+        }
+    }
+    let mut out = Vec::new();
+    if eids.is_empty() {
+        return Ok(out);
+    }
+    let standing = standings(rec, &eids)?;
+    for eid in &eids {
+        if !standing.get(eid).is_some_and(|s| s.0) {
+            continue;
+        }
+        let Some(kind) = rec.entry(eid)?.and_then(|e| e.def_name) else {
+            continue;
+        };
+        let mut knowing = None;
+        let mut odd = false;
+        rec.tx.query(KNOWING, &[Param::Text(&kind)], &mut |row| {
+            match json_col(row, 0)? {
+                Some(body @ Py::Dict(_)) => knowing = body.get("knowing").cloned(),
+                Some(b) if !b.truthy() => {}
+                _ => odd = true,
+            }
+            Ok(Flow::Stop)
+        })?;
+        if odd {
+            return fwd("a Kind definition this can't read");
+        }
+        if knowing.as_ref().and_then(Py::as_str) != Some("how") {
+            continue;
+        }
+        let mut links: Vec<(String, Option<String>, Py)> = Vec::new();
+        let mut bad = false;
+        rec.tx.query(
+            LINKS_FROM,
+            &[Param::Text(eid), Param::Text("draws-on")],
+            &mut |row| {
+                let Some(body) = json_col(row, 2)? else {
+                    bad = true;
+                    return Ok(Flow::Stop);
+                };
+                links.push((
+                    text_col(row, 0)?.unwrap_or_default(),
+                    text_col(row, 1)?,
+                    body,
+                ));
+                Ok(Flow::Continue)
+            },
+        )?;
+        if bad {
+            return fwd("a link body this can't read");
+        }
+        let ids: Vec<String> = links.iter().map(|l| l.0.clone()).collect();
+        let ended = standings(rec, &ids)?;
+        for (id, to, body) in links {
+            if ended.get(&id).is_some_and(|s| s.1) {
+                continue;
+            }
+            let Some(to) = to.filter(|t| !t.is_empty()) else {
+                continue;
+            };
+            // Only an Admission is a held artifact, and `inert_refusal` refuses none: it is no
+            // node, no deletion and no link. Any other target lists nothing here.
+            let Some(e) = rec.entry(&to)? else { continue };
+            if e.family.as_deref() != Some("admission") {
+                continue;
+            }
+            if !rec.held(&to)?.is_held() {
+                continue;
+            }
+            let body = match body {
+                b @ Py::Dict(_) => b,
+                b if !b.truthy() => Py::Dict(Vec::new()),
+                _ => return fwd("a draws-on body that isn't an object"),
+            };
+            let label = match body.get("label") {
+                Some(l) if l.truthy() => l.clone(),
+                _ => Py::str(""),
+            };
+            out.push(pyjson::dict([
+                ("ref", Py::str(&to)),
+                ("because", Py::str("drawn-on-by-governed")),
+                ("governing", Py::str(eid)),
+                ("role", body.get("role").cloned().unwrap_or(Py::None)),
+                ("label", label),
+            ]));
+        }
+    }
+    Ok(out)
+}
+
+fn restriction_of(rec: &mut Rec<'_, '_>, exp: Option<&str>) -> R<Option<String>> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut cur = rec.expectation(exp)?;
+    while let Some(c) = cur {
+        if !seen.insert(c.id.clone()) {
+            break;
+        }
+        if rec.children(&c.id)?.iter().any(|a| a.is(RESTRICTED)) {
+            return Ok(Some(c.id));
+        }
+        cur = rec.expectation(c.caused_by.as_deref())?;
+    }
+    Ok(None)
+}
+
+fn lineage(rec: &mut Rec<'_, '_>, exp: Option<&str>) -> R<HashSet<String>> {
+    let mut out = HashSet::new();
+    let mut cur = rec.expectation(exp)?;
+    while let Some(c) = cur {
+        if !out.insert(c.id.clone()) {
+            break;
+        }
+        cur = rec.expectation(c.caused_by.as_deref())?;
+    }
+    Ok(out)
+}
+
+fn producing_act(rec: &mut Rec<'_, '_>, r: &str) -> R<Option<Act>> {
+    for (_, from) in rec.links_to(r, PRODUCED)? {
+        if let Some(a) = rec.act(from.as_deref())? {
+            return Ok(Some(a));
+        }
+    }
+    Ok(None)
+}
+
+fn live(rec: &mut Rec<'_, '_>, turn: &str) -> R<bool> {
+    Ok(rec.presented(turn)?.is_some_and(|n| !n.deleted))
+}
+
+fn result_turns(rec: &mut Rec<'_, '_>, made: &Act) -> R<Vec<String>> {
+    let Some(execution) = made.execution.clone().filter(|e| !e.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for a in rec.of_execution(&execution)? {
+        let Some(turn) = a.turn.clone().filter(|t| !t.is_empty()) else {
+            continue;
+        };
+        if !a.is("result-returned") {
+            continue;
+        }
+        if let Some(start) = rec.act(a.caused_by.as_deref())?
+            && start.caused_by == made.caused_by
+        {
+            out.push(turn);
+        }
+    }
+    Ok(out)
+}
+
+fn producer(made: &Act, full: bool) -> Py {
+    if full {
+        pyjson::dict([
+            ("act", Py::str(&made.id)),
+            ("kind", Py::str(&made.act)),
+            ("actor", opt(&made.actor)),
+            ("execution", opt(&made.execution)),
+            ("expectation", opt(&made.caused_by)),
+        ])
+    } else {
+        pyjson::dict([("act", Py::str(&made.id)), ("kind", Py::str(&made.act))])
+    }
+}
+
+/// `in_conversation(corpus, cv, conversation, ref, reader=reader)`.
+fn in_conversation(
+    rec: &mut Rec<'_, '_>,
+    conversation: Option<&str>,
+    r: &str,
+    reader: Option<&str>,
+) -> R<Result<Py, String>> {
+    let st = rec.held(r)?;
+    if !st.is_held() {
+        return Ok(Err(format!("it is {}", st.state())));
+    }
+    let made = producing_act(rec, r)?;
+    let Some(made) = made.filter(|m| m.conversation.as_deref() == conversation) else {
+        return Ok(Err("it is not held in this Conversation".into()));
+    };
+    let conv = conversation.map_or(Py::None, Py::str);
+    if made.is(RETURNED) {
+        let barred = match made.caused_by.as_deref().filter(|c| !c.is_empty()) {
+            Some(c) => restriction_of(rec, Some(c))?,
+            None => None,
+        };
+        if let Some(barred) = barred {
+            let ok = lineage(rec, reader)?.contains(&barred)
+                || match reader.filter(|r| !r.is_empty()) {
+                    Some(rd) => lineage(rec, made.caused_by.as_deref())?.contains(rd),
+                    None => false,
+                };
+            if !ok {
+                return Ok(Err(format!(
+                    "it was returned under restricted work ({barred})"
+                )));
+            }
+        }
+        let mut carriers: Vec<String> = Vec::new();
+        for t in made
+            .turn
+            .clone()
+            .into_iter()
+            .chain(result_turns(rec, &made)?)
+        {
+            if !t.is_empty() && !carriers.contains(&t) {
+                carriers.push(t);
+            }
+        }
+        if !carriers.is_empty() {
+            let mut any = false;
+            for t in &carriers {
+                if live(rec, t)? {
+                    any = true;
+                    break;
+                }
+            }
+            if !any {
+                return Ok(Err(
+                    "every Turn that carried the work that returned it has been deleted".into(),
+                ));
+            }
+        }
+        return Ok(Ok(pyjson::dict([
+            ("ref", Py::str(r)),
+            ("because", Py::str("returned-in-conversation")),
+            ("conversation", conv),
+            ("producer", producer(&made, true)),
+        ])));
+    }
+    if let Some(first) = made.turn.clone().filter(|t| !t.is_empty()) {
+        let parts = rec.parts_of(&first)?;
+        if rec.held_refs(&parts)?.iter().any(|x| x == r) {
+            return Ok(Ok(pyjson::dict([
+                ("ref", Py::str(r)),
+                ("because", Py::str("posted-in-conversation")),
+                ("conversation", conv),
+                ("turn", Py::str(first)),
+                ("producer", producer(&made, true)),
+            ])));
+        }
+    }
+    fwd("an attachment no longer on the Turn it came in on")
+}
+
+/// `reach_of(cv, expectation)`: (reach, Conversation, because).
+fn reach_of(
+    rec: &mut Rec<'_, '_>,
+    exp: Option<&str>,
+) -> R<(Option<&'static str>, Option<String>, String)> {
+    let Some(e) = rec.expectation(exp)? else {
+        return Ok((None, None, "this execution carries no request".into()));
+    };
+    if let Some(reach) = delegation(rec, &e)? {
+        if reach.as_ref().and_then(Py::as_str) == Some(REACH_CONVERSATION) {
+            return Ok((
+                Some(REACH_CONVERSATION),
+                e.conversation.clone(),
+                "delegated work whose delegation widened it to the Conversation".into(),
+            ));
+        }
+        return Ok((
+            Some(REACH_WORK),
+            e.conversation.clone(),
+            "delegated work is bounded to what its delegation handed it and its own lineage".into(),
+        ));
+    }
+    if e.detail_get("reach")?.and_then(Py::as_str) == Some(REACH_WORK) {
+        return Ok((
+            Some(REACH_WORK),
+            e.conversation.clone(),
+            "the request was bounded to what it was made with".into(),
+        ));
+    }
+    Ok((
+        Some(REACH_CONVERSATION),
+        e.conversation.clone(),
+        "work asked for directly in this Conversation, not delegated by another execution".into(),
+    ))
+}
+
+/// `artifacts.reachable` for a worker or organising grant: `Ok(why)` or `Err(why_not)`.
+fn reachable(rec: &mut Rec<'_, '_>, grant: &Grant, r: &str) -> R<Result<Py, String>> {
+    if rec.is_bulk(r)? {
+        return fwd("an acquired admission");
+    }
+    for w in available(rec, grant, Some(r))? {
+        if w.get("ref").and_then(Py::as_str) == Some(r) {
+            return Ok(Ok(w));
+        }
+    }
+    let exp = grant.expectation.clone().filter(|e| !e.is_empty());
+    let (reach, here, because) = reach_of(rec, exp.as_deref())?;
+    if reach != Some(REACH_CONVERSATION) {
+        return Ok(Err(format!(
+            "it was not offered to this execution, and {because}"
+        )));
+    }
+    if let Some(c) = grant.conversation.as_deref().filter(|c| !c.is_empty())
+        && Some(c) != here.as_deref()
+    {
+        return Ok(Err(
+            "the grant and its request name different Conversations".into(),
+        ));
+    }
+    match in_conversation(rec, here.as_deref(), r, exp.as_deref())? {
+        Ok(mut got) => {
+            got.set("reach", Py::str(because));
+            Ok(Ok(got))
+        }
+        Err(why_not) => Ok(Err(format!(
+            "it was not offered to this execution, and {why_not}"
+        ))),
+    }
+}
+
+/// `quick_ask_reach`, and whether `deleted_from` would mark it (which the banner's in-memory note
+/// needs, so a marked one forwards).
+fn quick_reach(rec: &mut Rec<'_, '_>, r: &str) -> R<Result<Py, String>> {
+    if rec.is_bulk(r)? {
+        return fwd("an acquired admission");
+    }
+    let st = rec.held(r)?;
+    if !st.is_held() {
+        return Ok(Err(format!("it is {}", st.state())));
+    }
+    let made = producing_act(rec, r)?;
+    let Some(made) = made.filter(|m| m.is(RETURNED) || m.is(SUBMITTED)) else {
+        return Ok(Err(
+            "it is not an artifact returned by a run or attached by a person".into(),
+        ));
+    };
+    if made.is(RETURNED)
+        && let Some(c) = made.caused_by.clone().filter(|c| !c.is_empty())
+        && let Some(barred) = restriction_of(rec, Some(&c))?
+    {
+        return Ok(Err(format!(
+            "it was returned under restricted work ({barred})"
+        )));
+    }
+    // `deleted_from`: a marked answer is noted for the banner, in Python's memory.
+    if let Some(c) = made.conversation.clone().filter(|c| !c.is_empty())
+        && rec.presented(&c)?.is_some_and(|n| n.deleted)
+    {
+        return fwd("deleted material, which a Quick Ask's banner notes");
+    }
+    let mut carriers: Vec<String> = made.turn.clone().into_iter().collect();
+    if made.is(RETURNED) {
+        carriers.extend(result_turns(rec, &made)?);
+    }
+    let mut seen: HashSet<String> = HashSet::new();
+    carriers.retain(|t| !t.is_empty() && seen.insert(t.clone()));
+    if !carriers.is_empty() {
+        let mut any = false;
+        for t in &carriers {
+            if live(rec, t)? {
+                any = true;
+                break;
+            }
+        }
+        if !any {
+            return fwd("deleted material, which a Quick Ask's banner notes");
+        }
+    }
+    Ok(Ok(pyjson::dict([
+        ("ref", Py::str(r)),
+        ("because", Py::str("held-unrestricted")),
+        ("producer", producer(&made, false)),
+    ])))
+}
+
+// -- what is served ----------------------------------------------------------------------------------
+
+const SIGNATURES: [(&[u8], &str); 5] = [
+    (b"\x89PNG\r\n\x1a\n", "image/png"),
+    (b"\xff\xd8\xff", "image/jpeg"),
+    (b"GIF87a", "image/gif"),
+    (b"GIF89a", "image/gif"),
+    (b"%PDF-", "application/pdf"),
+];
+
+fn signature(data: &[u8]) -> Option<&'static str> {
+    for (sig, ctype) in SIGNATURES {
+        if data.starts_with(sig) {
+            return Some(ctype);
+        }
+    }
+    if data.len() >= 12 && &data[..4] == b"RIFF" && &data[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    None
+}
+
+/// `treatment(data, claimed)`: (content type, view, ext).
+fn treatment(data: &[u8], claimed: &Py) -> R<(&'static str, &'static str, &'static str)> {
+    // `(claimed or "").split(";")` comes first: a claim that isn't text raises, image or not.
+    if claimed.truthy() && claimed.as_str().is_none() {
+        return fwd("a claimed media type that isn't text");
+    }
+    if let Some(ctype) = signature(data) {
+        let ext = match ctype {
+            "image/png" => ".png",
+            "image/jpeg" => ".jpg",
+            "image/gif" => ".gif",
+            "image/webp" => ".webp",
+            _ => ".pdf",
+        };
+        let view = if ctype == "application/pdf" {
+            "pdf"
+        } else {
+            "image"
+        };
+        return Ok((ctype, view, ext));
+    }
+    if !data.contains(&0) && std::str::from_utf8(data).is_ok() {
+        let claim = match claimed {
+            v if !v.truthy() => String::new(),
+            Py::Str(s) if s.is_ascii() => s
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim_matches(is_py_space)
+                .to_ascii_lowercase(),
+            _ => return fwd("a claimed media type this can't read as Python does"),
+        };
+        let view = match claim.as_str() {
+            "text/html" | "application/xhtml+xml" => "html",
+            "text/markdown" | "text/x-markdown" => "markdown",
+            _ => "text",
+        };
+        let ext = match view {
+            "html" => ".html.txt",
+            "markdown" => ".md",
+            _ => ".txt",
+        };
+        return Ok(("text/plain; charset=utf-8", view, ext));
+    }
+    Ok(("application/octet-stream", "download", ".bin"))
+}
+
+/// `_artifact_bytes(surface, ref, why)` for a ref found reachable: the answer, and the size the
+/// supply act records (`d["size"]`), or the refusal.
+fn artifact_bytes(rec: &mut Rec<'_, '_>, r: &str) -> R<Result<(Py, String, Py), Answer>> {
+    let held = rec.held(r)?;
+    let body = match held {
+        Possession::Held(b) => b,
+        other => {
+            return Ok(Err(plain_refusal(format!(
+                "{} is {}; there are no bytes to supply",
+                repr(r)?,
+                other.state()
+            ))));
+        }
+    };
+    let path = rec.blob_path(&body.digest);
+    let state_data = match std::fs::metadata(&path) {
+        Ok(m) if m.is_file() => match std::fs::read(&path) {
+            Ok(data) if sha256_hex(&data) == body.digest => Ok(data),
+            Ok(_) => Err("held-but-corrupt"),
+            Err(_) => return fwd("a held blob this can't read"),
+        },
+        Ok(_) => Err("held-but-missing"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err("held-but-missing"),
+        Err(_) => return fwd("a held blob this can't stat"),
+    };
+    let data = match state_data {
+        Ok(d) => d,
+        Err(state) => {
+            return Ok(Err(plain_refusal(format!(
+                "{} is {state}; there are no bytes to supply",
+                repr(r)?
+            ))));
+        }
+    };
+    let (ctype, view, ext) = treatment(&data, &body.payload_type)?;
+    if view == "image" && data.len() > READ_IMAGE_MAX {
+        return Ok(Err(plain_refusal(format!(
+            "{} is an image of {} bytes; read_artifact sends images of at most {READ_IMAGE_MAX} \
+             bytes, and sends nothing rather than part of one",
+            repr(r)?,
+            data.len()
+        ))));
+    }
+    let size = match &body.size {
+        Py::None => Py::int(data.len()),
+        s => s.clone(),
+    };
+    let answer = pyjson::dict([
+        ("ref", Py::str(r)),
+        ("digest", Py::str(&body.digest)),
+        ("size", size),
+        ("view", Py::str(view)),
+        ("served_as", Py::str(ctype)),
+        ("ext", Py::str(ext)),
+        ("door", body.door.clone()),
+        ("name_metadata", body.name.clone()),
+        ("note", Py::str(NAME_NOTE)),
+        ("bytes_b64", Py::str(mentis_mcp::files::b64encode(&data))),
+    ]);
+    Ok(Ok((answer, body.digest.clone(), body.size.clone())))
+}
+
+/// `str(args.get(name) or "").strip()`, for a text or nothing. Anything else forwards.
+pub(crate) fn text_arg(args: &Py, name: &str) -> R<String> {
+    match args.get(name) {
+        None => Ok(String::new()),
+        Some(v) if !v.truthy() => Ok(String::new()),
+        Some(Py::Str(s)) => Ok(s.trim_matches(is_py_space).to_owned()),
+        Some(_) => fwd("an argument `str()` would spell"),
+    }
+}
+
+/// `repr(value)` of a value `json.loads` gives: `None`, `True`, digits, a float's repr, a quoted
+/// string (`repr` of text it can spell, else a forward), a list's and a dict's items in order.
+pub(crate) fn py_repr(v: &Py) -> R<String> {
+    Ok(match v {
+        Py::None => "None".to_owned(),
+        Py::Bool(true) => "True".to_owned(),
+        Py::Bool(false) => "False".to_owned(),
+        Py::Int(digits) => digits.clone(),
+        Py::Float(f) if f.is_nan() => "nan".to_owned(),
+        Py::Float(f) if f.is_infinite() => if *f > 0.0 { "inf" } else { "-inf" }.to_owned(),
+        Py::Float(f) => pyjson::float_repr(*f),
+        Py::Str(s) => repr(s)?,
+        Py::List(items) => {
+            let said: Vec<String> = items.iter().map(py_repr).collect::<R<_>>()?;
+            format!("[{}]", said.join(", "))
+        }
+        Py::Dict(items) => {
+            let mut said = Vec::with_capacity(items.len());
+            for (k, item) in items {
+                said.push(format!("{}: {}", repr(k)?, py_repr(item)?));
+            }
+            format!("{{{}}}", said.join(", "))
+        }
+    })
+}
+
+/// `str(value)`.
+pub(crate) fn py_str(v: &Py) -> R<String> {
+    match v {
+        Py::Str(s) => Ok(s.clone()),
+        other => py_repr(other),
+    }
+}
+
+/// `str(args.get(name) or "").strip()`, a value that isn't text spelled as Python spells it.
+pub(crate) fn spelled_arg(args: &Py, name: &str) -> R<String> {
+    match args.get(name) {
+        None => Ok(String::new()),
+        Some(v) if !v.truthy() => Ok(String::new()),
+        Some(v) => Ok(py_str(v)?.trim_matches(is_py_space).to_owned()),
+    }
+}
+
+/// `_operate`'s checks before any op branch, for a grant this answers: `under` is a session's only.
+pub(crate) fn under_refused(args: &Py, op: &str) -> R<Option<Answer>> {
+    if text_arg(args, "under")?.is_empty() {
+        return Ok(None);
+    }
+    let _ = op;
+    Ok(Some(structured(
+        op,
+        "lineage",
+        "`under` names carried work only for a hand-started session".into(),
+        vec![
+            "call it without `under`: a dispatched run's carried work is the one it was \
+             dispatched with"
+                .into(),
+        ],
+        None,
+    )))
+}
+
+/// The `read_artifact` branch, and Quick Ask's before it.
+fn read_artifact(
+    rec: &mut Rec<'_, '_>,
+    grant: &Grant,
+    args: &Py,
+    world: &mut World<'_>,
+) -> R<Answer> {
+    if grant.scope == TRANSIENT_SCOPE {
+        let r = text_arg(args, "ref")?;
+        return match quick_reach(rec, &r)? {
+            Err(why_not) => Ok(plain_refusal(format!(
+                "{} is not reachable by this Quick Ask: {why_not}",
+                repr(&r)?
+            ))),
+            Ok(_) => Ok(match artifact_bytes(rec, &r)? {
+                Ok((answer, _, _)) => Answer {
+                    status: 200,
+                    body: answer,
+                },
+                Err(refused) => refused,
+            }),
+        };
+    }
+    let Some(actor) = grant.participant.clone().filter(|p| !p.is_empty()) else {
+        return fwd("a grant naming no participant");
+    };
+    if let Some(refused) = under_refused(args, "read_artifact")? {
+        return Ok(refused);
+    }
+    let r = text_arg(args, "ref")?;
+    let why = match reachable(rec, grant, &r)? {
+        Ok(why) => why,
+        Err(why_not) => {
+            let offered = available(rec, grant, None)?;
+            let mut names = Vec::new();
+            for w in &offered {
+                names.push(repr(w.get("ref").and_then(Py::as_str).unwrap_or(""))?);
+            }
+            let offered = if names.is_empty() {
+                "none".to_owned()
+            } else {
+                format!("[{}]", names.join(", "))
+            };
+            return Ok(plain_refusal(format!(
+                "{} is not reachable by this execution: {why_not}. Offered to it: {offered}",
+                repr(&r)?
+            )));
+        }
+    };
+    let (answer, digest, size) = match artifact_bytes(rec, &r)? {
+        Ok(got) => got,
+        Err(refused) => return Ok(refused),
+    };
+    let id = (world.new_id)("opr");
+    rec.tx.append_act(&ActRecord {
+        id,
+        at: world.now,
+        actor,
+        act: SUPPLIED.into(),
+        conversation: grant.conversation.clone(),
+        execution: grant.execution.clone(),
+        runtime: grant.runtime.clone(),
+        because: Some(SUPPLY_BECAUSE.into()),
+        caused_by: grant.expectation.clone(),
+        about: Some(Py::List(vec![Py::str(&r)])),
+        detail: Some(pyjson::dict([
+            ("digest", Py::str(digest)),
+            ("size", size),
+            ("reachable", why),
+        ])),
+        ..ActRecord::default()
+    })?;
+    Ok(Answer {
+        status: 200,
+        body: answer,
+    })
+}
+
+/// `base64.b64decode(text, validate=True)`, where this is sure what Python reads.
+fn b64_strict(text: &str) -> Option<Vec<u8>> {
+    let b = text.as_bytes();
+    if !b.len().is_multiple_of(4) {
+        return None;
+    }
+    let body_len = b.iter().position(|c| *c == b'=').unwrap_or(b.len());
+    let pads = b.len() - body_len;
+    if pads > 2 || b[body_len..].iter().any(|c| *c != b'=') {
+        return None;
+    }
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = Vec::with_capacity(body_len * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for c in &b[..body_len] {
+        let v = ALPHABET.iter().position(|a| a == c)? as u32;
+        acc = (acc << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
+/// A random suffix for a write in progress (`tempfile.mkstemp`'s role; the name never persists).
+fn incoming_name() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = RandomState::new().build_hasher();
+    h.write_u128(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos()),
+    );
+    format!(".incoming-{:016x}", h.finish())
+}
+
+/// `held.put(root, data)`: the digest's blob, written once and never over one already there.
+/// `Ok(newly_written)`.
+fn put(target: &Path, data: &[u8], digest: &str) -> R<bool> {
+    let same = |p: &Path| std::fs::read(p).is_ok_and(|got| sha256_hex(&got) == digest);
+    if target.exists() {
+        return if same(target) {
+            Ok(false)
+        } else {
+            fwd("a held blob that doesn't hash to its name")
+        };
+    }
+    let Some(dir) = target.parent() else {
+        return fwd("a blob path with no folder");
+    };
+    if std::fs::create_dir_all(dir).is_err() {
+        return fwd("a blob folder this can't make");
+    }
+    let tmp = dir.join(incoming_name());
+    let wrote = (|| -> std::io::Result<()> {
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            o.mode(0o600);
+        }
+        let mut f = o.open(&tmp)?;
+        f.write_all(data)?;
+        f.flush()?;
+        f.sync_all()
+    })();
+    if wrote.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return fwd("a blob this can't write");
+    }
+    let settled = std::fs::hard_link(&tmp, target);
+    let _ = std::fs::remove_file(&tmp);
+    match settled {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && same(target) => Ok(false),
+        Err(_) => fwd("a blob this can't put in place"),
+    }
+}
+
+/// The `return_artifact` branch, `artifacts.hold` under it.
+fn return_artifact(
+    rec: &mut Rec<'_, '_>,
+    grant: &Grant,
+    args: &Py,
+    world: &mut World<'_>,
+) -> R<Answer> {
+    let Some(actor) = grant.participant.clone().filter(|p| !p.is_empty()) else {
+        return fwd("a grant naming no participant");
+    };
+    if let Some(refused) = under_refused(args, "return_artifact")? {
+        return Ok(refused);
+    }
+    let Some(sent) = args.get("bytes_b64") else {
+        return Ok(plain_refusal(
+            "return_artifact carries bytes read on the worker's side; a path alone is not a \
+             return and is never followed here"
+                .into(),
+        ));
+    };
+    let Some(parent) = grant.expectation.clone().filter(|p| !p.is_empty()) else {
+        return Ok(structured(
+            "return_artifact",
+            "lineage",
+            "this execution carries no request, so a returned file would belong to no work".into(),
+            vec!["leave the file where it is and name its path in your answer".into()],
+            None,
+        ));
+    };
+    let Some(data) = sent.as_str().and_then(b64_strict) else {
+        return fwd("base64 Python's decoder reads its own way");
+    };
+    if data.len() > MAX_BYTES {
+        return Ok(plain_refusal(format!(
+            "{} bytes; the cap is {MAX_BYTES}",
+            data.len()
+        )));
+    }
+    let claim = |name: &str| -> R<Py> {
+        match args.get(name) {
+            None | Some(Py::None) => Ok(Py::None),
+            Some(v @ Py::Str(_)) => Ok(v.clone()),
+            Some(_) => fwd("a claim that isn't text"),
+        }
+    };
+    let (name, media, path, sha) = (
+        claim("claimed_name")?,
+        claim("media_type")?,
+        claim("claimed_path")?,
+        claim("sha256")?,
+    );
+    let because = match args.get("because") {
+        Some(Py::Str(s)) if !s.is_empty() => s.clone(),
+        Some(v) if v.truthy() => return fwd("a because that isn't text"),
+        _ => "returned deliberately by the execution".to_owned(),
+    };
+    // `cv.expectation_state(parent)["turn"]`, which raises on anything but a request.
+    let Some(exp) = rec.expectation(Some(&parent))? else {
+        return fwd("a grant whose request isn't an expectation");
+    };
+    if !matches!(exp.detail, Py::Dict(_)) || exp.detail_get("form")?.is_some_and(Py::truthy) {
+        return fwd("a request expectation_state reads its own way");
+    }
+    let Some(produced) = rec.relation_version(PRODUCED)? else {
+        return fwd("no `produced` relation");
+    };
+    let digest = sha256_hex(&data);
+    if sha.truthy() && sha.as_str() != Some(digest.as_str()) {
+        return fwd("bytes that arrived as other than they were sent");
+    }
+    // Possession first: nothing below can forward.
+    let fresh = put(&rec.blob_path(&digest), &data, &digest)?;
+    let wrote = grant.runtime.as_ref().filter(|r| !r.is_empty()).map(|r| {
+        let exe: String = grant
+            .execution
+            .as_deref()
+            .unwrap_or("")
+            .chars()
+            .take(8)
+            .collect();
+        format!("{r}/{exe}")
+    });
+    let size = Py::int(data.len());
+    let mut envelope = pyjson::dict([
+        ("size", size.clone()),
+        ("door", Py::str("worker-return")),
+        ("claimed_name", name.clone()),
+        ("claimed_media_type", media.clone()),
+    ]);
+    if path != Py::None {
+        envelope.set("claimed_path", path);
+    }
+    let payload_type = if media.truthy() {
+        media.clone()
+    } else {
+        Py::str("application/octet-stream")
+    };
+    let adm = (world.new_id)("adm");
+    rec.tx.append_entry(&EntryRecord {
+        id: adm.clone(),
+        family: "admission".into(),
+        def_name: Some("admission".into()),
+        def_version: Some(1),
+        body: pyjson::dict([
+            (
+                "source",
+                Py::str(format!(
+                    "execution:{}",
+                    grant.execution.as_deref().unwrap_or("None")
+                )),
+            ),
+            ("locator", Py::str(format!("{LOCATOR}{digest}"))),
+            ("observed_at", Py::None),
+            ("admitted_at", Py::Float(world.now)),
+            ("payload", Py::None),
+            ("payload_type", payload_type),
+            ("envelope", envelope),
+            ("content", Py::str("held")),
+            ("batch", Py::None),
+        ]),
+        attributed_to: actor.clone(),
+        written_by: wrote.clone(),
+        recorded_at: world.now,
+        origin: None,
+        link_from: None,
+        link_to: None,
+        link_relation: None,
+        link_relation_version: None,
+    })?;
+    let act = (world.new_id)("opr");
+    rec.tx.append_act(&ActRecord {
+        id: act.clone(),
+        at: world.now,
+        actor: actor.clone(),
+        act: RETURNED.into(),
+        conversation: grant.conversation.clone(),
+        turn: exp.turn.clone(),
+        execution: grant.execution.clone(),
+        runtime: grant.runtime.clone(),
+        because: Some(because),
+        caused_by: Some(parent),
+        about: Some(Py::List(vec![Py::str(&adm)])),
+        detail: Some(pyjson::dict([
+            ("digest", Py::str(&digest)),
+            ("size", size.clone()),
+            ("claimed_name", name),
+            ("new_blob", Py::Bool(fresh)),
+        ])),
+    })?;
+    let link = (world.new_id)("ent");
+    rec.tx.append_entry(&EntryRecord {
+        id: link,
+        family: "entry".into(),
+        def_name: Some(PRODUCED.into()),
+        def_version: Some(produced),
+        body: pyjson::dict([("reason", Py::str("bytes crossed into Mentis"))]),
+        attributed_to: actor,
+        written_by: wrote,
+        recorded_at: world.now,
+        origin: None,
+        link_from: Some(act.clone()),
+        link_to: Some(adm.clone()),
+        link_relation: Some(PRODUCED.into()),
+        link_relation_version: Some(produced),
+    })?;
+    Ok(Answer {
+        status: 200,
+        body: pyjson::dict([
+            ("ok", Py::Bool(true)),
+            ("ref", Py::str(adm)),
+            ("digest", Py::str(digest)),
+            ("size", size),
+            ("act", Py::str(act)),
+            ("note", Py::str(RETURN_NOTE)),
+        ]),
+    })
+}
+
+fn run(
+    rec: &mut Rec<'_, '_>,
+    op: &str,
+    grant: &Grant,
+    args: &Py,
+    world: &mut World<'_>,
+) -> R<Answer> {
+    if op == "read_artifact" {
+        read_artifact(rec, grant, args, world)
+    } else {
+        return_artifact(rec, grant, args, world)
+    }
+}
+
+/// One artifact op as the door answers it, inside one writer job. `return_artifact` is keyed
+/// (`opkeys::keyed`: the key's look, the op and the key's act are one transaction);
+/// `read_artifact` is not a keyed write in Python (`opkeys.is_write`), so it runs on its own, its
+/// key checked and dropped. A forward leaves nothing written: every reason to forward is found
+/// before the first write, and before any byte is put in `artifacts/`.
+fn decide(
+    tx: &mut Txn<'_>,
+    op: &str,
+    grant: &Grant,
+    args: &Py,
+    world: &mut World<'_>,
+) -> Result<Result<Answer, Forward>, WriteError> {
+    if !args.is_dict() || !MOVED.contains(&op) {
+        return Ok(Err(Forward("not an artifact op this answers")));
+    }
+    if !matches!(
+        grant.scope.as_str(),
+        "worker" | "organising" | TRANSIENT_SCOPE
+    ) {
+        return Ok(Err(Forward("a scope whose reach is Python's")));
+    }
+    let now = world.now;
+    let root = world.root;
+    let ids = std::cell::RefCell::new(&mut *world.new_id);
+    let mut forwarded: Option<Forward> = None;
+    let mut status = 200;
+    let owner = grant
+        .participant
+        .clone()
+        .or_else(|| grant.execution.clone())
+        .unwrap_or_default();
+    if op == "read_artifact" {
+        if let Err(r) = opkeys::key_of(args) {
+            return Ok(Ok(structured(
+                r.op.as_deref().unwrap_or(op),
+                "validation",
+                r.why,
+                r.recovery,
+                None,
+            )));
+        }
+        let plain = match args {
+            Py::Dict(items) => Py::Dict(
+                items
+                    .iter()
+                    .filter(|(k, _)| k != "op_key")
+                    .cloned()
+                    .collect(),
+            ),
+            other => other.clone(),
+        };
+        let mut next = |p: &str| (ids.borrow_mut())(p);
+        let mut inner = World {
+            now,
+            root,
+            new_id: &mut next,
+        };
+        let mut rec = Rec::new(tx, root);
+        return match run(&mut rec, op, grant, &plain, &mut inner) {
+            Ok(a) => Ok(Ok(a)),
+            Err(Stop::Forward(why)) => Ok(Err(Forward(why))),
+            Err(Stop::Write(e)) => Err(e),
+        };
+    }
+    let call = Call {
+        owner: &owner,
+        op,
+        args,
+        execution: grant.execution.as_deref(),
+        runtime: grant.runtime.as_deref(),
+        at: now,
+        extra: None,
+    };
+    let got = opkeys::keyed(tx, &call, &mut || (ids.borrow_mut())("opr"), |tx, plain| {
+        let mut next = |p: &str| (ids.borrow_mut())(p);
+        let mut inner = World {
+            now,
+            root,
+            new_id: &mut next,
+        };
+        let mut rec = Rec::new(tx, root);
+        match run(&mut rec, op, grant, plain, &mut inner) {
+            Err(Stop::Forward(f)) => {
+                forwarded = Some(Forward(f));
+                // Rolls the job back: nothing of it is written.
+                Err(WriteError::Refused {
+                    detail: "forwarded to Python".into(),
+                })
+            }
+            Err(Stop::Write(e)) => Err(e),
+            Ok(a) if a.status == 200 => Ok(Ok(a.body)),
+            Ok(a) => {
+                status = a.status;
+                Ok(Err(a.body))
+            }
+        }
+    });
+    if let Some(f) = forwarded {
+        return Ok(Err(f));
+    }
+    match got? {
+        Keyed::Ran(body) | Keyed::Replayed(body) => Ok(Ok(Answer { status: 200, body })),
+        Keyed::OpRefused(body) => Ok(Ok(Answer { status, body })),
+        Keyed::Refused(r) => Ok(Ok(structured(
+            r.op.as_deref().unwrap_or(op),
+            "validation",
+            r.why,
+            r.recovery,
+            None,
+        ))),
+    }
+}
+
+/// One artifact op as the door answers it: the writer job (see [`decide`]). A forward is the job's
+/// error (`leases::rolled_back`), so nothing of it is committed, wherever it was found.
+pub fn answer(
+    tx: &mut Txn<'_>,
+    op: &str,
+    grant: &Grant,
+    args: &Py,
+    world: &mut World<'_>,
+) -> Result<Answer, WriteError> {
+    crate::leases::rolled_back(decide(tx, op, grant, args, world))
+}

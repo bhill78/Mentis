@@ -155,6 +155,12 @@ impl Window {
             .map_err(|error| python_says(&format!("the bundle can't be read: {error}")))
     }
 
+    /// The engines the window's readers run, for a writer that checks with the same bundle
+    /// (`request_input`'s fill check of a block it opens a set for).
+    pub fn engines(&self) -> &mentis_extract::Engines {
+        &self.engines
+    }
+
     /// The Brain's root, for a route that reads a file beside the record.
     pub fn root(&self) -> &Path {
         &self.root

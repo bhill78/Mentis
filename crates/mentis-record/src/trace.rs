@@ -39,12 +39,19 @@ fn write(log: &Mutex<File>, sql: &str) {
         .as_secs_f64();
     let thread = std::thread::current();
     let thread = thread.name().unwrap_or("unnamed");
+    // `WORKLOAD_TRACE_WHOLE` keeps each statement whole, for a test that plans every one
+    // (`mentis-server/tests/door_query_plans.rs`); the bench keeps Python's 400.
+    let kept = if std::env::var_os("WORKLOAD_TRACE_WHOLE").is_some() {
+        usize::MAX
+    } else {
+        KEPT
+    };
     let sql: String = sql
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
         .chars()
-        .take(KEPT)
+        .take(kept)
         .collect();
     let line = format!("{at:.4}\trust:{thread}\t{sql}\n");
     let mut file = log.lock().unwrap_or_else(PoisonError::into_inner);

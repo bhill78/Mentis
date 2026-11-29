@@ -95,15 +95,26 @@ fn said_of(value: Option<&Py>) -> &str {
 
 /// `said(report, posted=False)` of a well-formed checked report.
 fn said(report: &Py) -> Option<String> {
+    said_as(report, false)
+}
+
+/// `said(report, posted=...)` of a well-formed checked report.
+fn said_as(report: &Py, posted: bool) -> Option<String> {
     let problems = report.get("problems").and_then(Py::as_list)?;
     if problems.is_empty() {
         return None;
     }
     let mut lines = vec![format!(
-        "{} error(s) and {} warning(s) in its Markdown blocks: a block with an error is shown as \
-         readable source instead of being drawn. Fix them before posting.",
+        "{}{} error(s) and {} warning(s) in its Markdown blocks: a block with an error is shown as \
+         readable source instead of being drawn. {}",
+        if posted { "Posted as written. " } else { "" },
         digits(report.get("errors")),
-        digits(report.get("warnings"))
+        digits(report.get("warnings")),
+        if posted {
+            "Fix them in your next post, or check a draft first with check_rendering."
+        } else {
+            "Fix them before posting."
+        }
     )];
     for problem in problems {
         let place = match problem.get("part") {
@@ -196,7 +207,7 @@ impl ReadOp for KindsOf {
 
 /// `about_unresolved`: the report, with a warning for each `about=` id the record doesn't hold as a Topic,
 /// Conversation or post. Its problems and warnings stay where they were.
-fn with_about(mut report: Py, record: &dyn RecordReader, class: ReadClass) -> Result<Py, OpError> {
+fn with_about(report: Py, record: &dyn RecordReader, class: ReadClass) -> Result<Py, OpError> {
     let ids: Vec<String> = about_ids(&report)?.into_iter().map(str::to_owned).collect();
     if ids.is_empty() {
         return Ok(report);
@@ -209,6 +220,26 @@ fn with_about(mut report: Py, record: &dyn RecordReader, class: ReadClass) -> Re
     };
     let mut read = crate::run(&KindsOf, record, class, &request)?;
     let Prepared(kinds) = read.rows.pop().ok_or_else(|| python_says("no kinds"))?;
+    about_warned(report, &kinds)
+}
+
+/// `about_unresolved` over a scope the caller holds: a writer's own transaction, which sees what it
+/// has written (the posted Turn included), as Python's keyed transaction does.
+fn with_about_in(report: Py, scope: &mut dyn ReadScope) -> Result<Py, OpError> {
+    let ids: Vec<&str> = about_ids(&report)?;
+    if ids.is_empty() {
+        return Ok(report);
+    }
+    let kinds: HashMap<String, Option<String>> = heads(scope, &ids)
+        .map_err(|e| python_says(&format!("the about reads: {e}")))?
+        .into_iter()
+        .map(|(id, head)| (id, head.kind))
+        .collect();
+    about_warned(report, &kinds)
+}
+
+/// The warnings `about_unresolved` adds, for what the record holds of each `about=` id.
+fn about_warned(mut report: Py, kinds: &HashMap<String, Option<String>>) -> Result<Py, OpError> {
     let mut extra: Vec<Py> = Vec::new();
     let empty: Vec<Py> = Vec::new();
     let rows = report.get("about").and_then(Py::as_list).unwrap_or(&empty);
@@ -347,6 +378,55 @@ fn check_text(
     let got = with_about(got, record, class)?;
     let words = said(&got).unwrap_or_else(|| CLEAN.to_owned());
     Ok(dry_run(got, &words))
+}
+
+/// `render_check.of_turn` of a written Turn whose one text part is `text`: `check`, then
+/// `about_unresolved` read through `scope` (the writer's own transaction, which holds the Turn),
+/// and `said(posted=True)` as its `note`. `bundle` is read by the caller before the job starts.
+/// What only Python's engine can word (an engine failure, a malformed report, a NUL) is an
+/// `OpError`, and the caller forwards with nothing written.
+pub fn of_posted_text(
+    text: &str,
+    window: &Window,
+    bundle: &mentis_extract::Bundle,
+    scope: &mut dyn ReadScope,
+) -> Result<Py, OpError> {
+    if text.contains('\0') {
+        return Err(python_says(
+            "a NUL, which only Python's engine can say what it does with",
+        ));
+    }
+    let length = text.chars().count();
+    if length > MAX_CHARS {
+        let why = format!("the text is {length} characters; the check reads at most {MAX_CHARS}");
+        let words = format!("Posted as written. Its Markdown was NOT checked for rendering: {why}");
+        return Ok(dict([
+            ("checked", Py::Bool(false)),
+            ("why_not", Py::Str(why)),
+            ("note", Py::Str(words)),
+        ]));
+    }
+    let answer = window
+        .engines
+        .check(bundle, text)
+        .map_err(|why| python_says(&why.to_string()))?;
+    let report = pyjson::loads(&answer)
+        .filter(well_formed)
+        .ok_or_else(|| python_says("a report this can't read"))?;
+    let mut got = dict([("checked", Py::Bool(true))]);
+    if let Py::Dict(fields) = report {
+        for (name, value) in fields {
+            if name != "types" {
+                got.set(&name, value);
+            }
+        }
+    }
+    got.set("renderer", renderer(window, bundle)?);
+    let mut got = with_about_in(got, scope)?;
+    if let Some(words) = said_as(&got, true) {
+        got.set("note", Py::Str(words));
+    }
+    Ok(got)
 }
 
 /// `_result`'s `check_rendering` branch, and the door's `with_choices` of it, where neither can say

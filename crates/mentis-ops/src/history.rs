@@ -29,6 +29,9 @@ macro_rules! act_rows {
 }
 
 const ALL: &str = act_rows!("");
+/// A participant's acts, by `idx_operational_actor`: `Store.operational(actor=...)`, so neither side
+/// walks every act to keep one actor's.
+const BY_ACTOR: &str = act_rows!("WHERE actor = ?1 ");
 const IN_CONVERSATION: &str = act_rows!("WHERE conversation = ?1 ");
 const ON_TURN: &str = act_rows!("WHERE turn = ?1 ");
 const IN_CONVERSATION_ON_TURN: &str = act_rows!("WHERE conversation = ?1 AND turn = ?2 ");
@@ -145,7 +148,10 @@ impl ReadOp for History {
         let participant = given(&args.participant);
         let (statement, params): (&'static str, Vec<Param<'_>>) =
             match (given(&args.conversation), given(&args.turn)) {
-                (None, None) => (ALL, Vec::new()),
+                (None, None) => match participant {
+                    Some(actor) => (BY_ACTOR, vec![Param::Text(actor)]),
+                    None => (ALL, Vec::new()),
+                },
                 (Some(conversation), None) => (IN_CONVERSATION, vec![Param::Text(conversation)]),
                 (None, Some(turn)) => (ON_TURN, vec![Param::Text(turn)]),
                 (Some(conversation), Some(turn)) => (
@@ -158,12 +164,14 @@ impl ReadOp for History {
         let mut matched = 0u64;
         let mut unreadable = false;
         scope.query(statement, &params, &mut |row| {
-            unreadable |= !matches!(row.value(COLUMNS)?, Value::Integer(1));
+            // Python reads the actor's acts only (`actor=` in its statement), so an act of anybody
+            // else is never handed to `json.loads`, and can't make the answer Python's to say.
             if let Some(wanted) = participant
                 && text(row, 3)?.as_deref() != Some(wanted)
             {
                 return Ok(Flow::Continue);
             }
+            unreadable |= !matches!(row.value(COLUMNS)?, Value::Integer(1));
             matched += 1;
             if acts.len() < limit {
                 acts.push(Act::read(row, 0)?);

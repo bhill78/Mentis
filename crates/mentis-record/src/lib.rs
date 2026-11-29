@@ -13,6 +13,7 @@ mod open;
 #[cfg(feature = "row-h-probe")]
 mod probe;
 pub mod pyjson;
+pub mod pyunicode;
 mod scope;
 #[cfg(feature = "sql-trace")]
 mod trace;

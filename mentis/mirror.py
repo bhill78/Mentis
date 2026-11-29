@@ -41,9 +41,15 @@ def key_of(token: str) -> str:
 
 def mirrored(grant: dict[str, Any]) -> dict[str, Any] | None:
     """What a front holds of this grant, or None if it holds nothing and so
-    forwards: Quick Ask's scope, a scope that isn't a string (Rust matches scopes
-    by name) and `operations` that aren't null or a list of strings (`permitted`
-    uses `in`, which would mean something else on a string).
+    forwards: a scope that isn't a string (Rust matches scopes by name),
+    `operations` that aren't null or a list of strings (`permitted` uses `in`,
+    which would mean something else on a string), and `delivered` that isn't a
+    list of strings.
+
+    QUICK ASK'S GRANT IS HELD (M3), for its `read_artifact` alone: the front
+    forwards every other operation of the transient scope, because
+    `note_deleted_reads` is Python's, and a read_artifact answer that would be
+    marked as deleted material forwards too.
 
     AND A MAGNET-SCOPED GRANT (`mentis.magnet.scope`), because what it may read
     is decided per target against one Magnet's collection scope, in Python, at
@@ -55,9 +61,8 @@ def mirrored(grant: dict[str, Any]) -> dict[str, Any] | None:
     Python write.
     """
     from mentis.magnet.scope import parsed as magnet_scoped
-    from mentis.worker import TRANSIENT_SCOPE
     scope, operations = grant.get("scope"), grant.get("operations")
-    if not isinstance(scope, str) or scope == TRANSIENT_SCOPE:
+    if not isinstance(scope, str):
         return None
     if magnet_scoped(scope) is not None:
         return None
@@ -65,8 +70,27 @@ def mirrored(grant: dict[str, Any]) -> dict[str, Any] | None:
             isinstance(operations, list)
             and all(isinstance(name, str) for name in operations)):
         return None
+    # WHO THE GRANT ACTS AS (M3), so the front can route a write it owns. It ROUTES
+    # only: what a write may do is checked against the record inside the writer's
+    # transaction (the owner's later narrowing included, `web._authority_now`),
+    # never from this copy. A field that isn't text or null isn't mirrored at all.
+    identity = {k: grant.get(k) for k in IDENTITY}
+    if not all(v is None or isinstance(v, str) for v in identity.values()):
+        return None
+    # WHAT THE RUN WAS TOLD (M3), by source id: the governing material whose
+    # `draws-on` artifacts it reaches (`artifacts.drawn_on_by_governed`).
+    delivered = grant.get("delivered") or []
+    if not (isinstance(delivered, list)
+            and all(isinstance(d, str) for d in delivered)):
+        return None
     return {"corpus": grant["corpus"], "scope": scope,
-            "operations": list(operations) if operations is not None else None}
+            "operations": list(operations) if operations is not None else None,
+            "identity": identity, "delivered": list(delivered)}
+
+
+#: What the front is told of a grant's identity: `authority._shape` and the minted grant.
+IDENTITY = ("instance", "participant", "runtime", "expectation", "conversation", "run",
+            "host")
 
 
 class Mirror:

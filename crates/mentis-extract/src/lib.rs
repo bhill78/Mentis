@@ -51,7 +51,17 @@ function mentisObjects(post) {",
     " return JSON.stringify(MentisRenderCheck.extractPost(JSON.parse(post))) }",
     "
 function mentisCheck(text) {",
-    " return JSON.stringify(MentisRenderCheck.checkRendering(text)) }"
+    " return JSON.stringify(MentisRenderCheck.checkRendering(text)) }",
+    "
+function mentisAnswers(args) {",
+    " if (typeof MentisRenderCheck.checkAnswers !== 'function')",
+    "   throw new Error('this bundle has no checkAnswers: rebuild the UI');",
+    " var a = JSON.parse(args);",
+    " if (a.block) {",
+    "   if (typeof MentisRenderCheck.fillOf !== 'function')",
+    "     throw new Error('this bundle has no fillOf: rebuild the UI');",
+    "   return JSON.stringify(MentisRenderCheck.fillOf(a.block)) }",
+    " return JSON.stringify(MentisRenderCheck.checkAnswers(a.text, a.name, a.values)) }"
 );
 
 /// One version of the bundle: what was read from one path at one moment.
@@ -183,11 +193,12 @@ impl Engine {
     }
 }
 
-/// Which of the bundle's two functions a call is for.
+/// Which of the bundle's functions a call is for.
 #[derive(Clone, Copy)]
 enum Asked {
     Extract,
     Check,
+    Answers,
 }
 
 impl Asked {
@@ -195,6 +206,7 @@ impl Asked {
         match self {
             Asked::Extract => "mentisObjects",
             Asked::Check => "mentisCheck",
+            Asked::Answers => "mentisAnswers",
         }
     }
 }
@@ -307,6 +319,13 @@ impl Engines {
     /// a draft. Blocks as [`Engines::extract`] does.
     pub fn check(&self, bundle: &Bundle, text: &str) -> Result<String, Failed> {
         self.run(Asked::Check, bundle, text).map(|(text, _)| text)
+    }
+
+    /// The JSON text `render_check.answers`' `mentisAnswers(args)` stringifies to: the UI's fill rules
+    /// (`checkAnswers(text, name, values)`) for one block of one Turn part, as the form runs them.
+    /// `args` is `json.dumps({"text", "name", "values"})`. Blocks as [`Engines::extract`] does.
+    pub fn answers(&self, bundle: &Bundle, args: &str) -> Result<String, Failed> {
+        self.run(Asked::Answers, bundle, args).map(|(text, _)| text)
     }
 
     fn run(&self, asked: Asked, bundle: &Bundle, input: &str) -> Result<(String, Spent), Failed> {

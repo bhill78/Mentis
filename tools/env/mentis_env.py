@@ -582,9 +582,20 @@ STAGES = ("committed", "integrated into main", "main pushed and confirmed on the
 BINARIES = {
     "mars": {"source": "mars", "dir": "rust", "package": "mars", "files": {"mars": "mars.exe"}},
     "front": {"source": "mentis", "dir": ".", "package": "mentis-server",
-              "files": {"front": "mentis-server.exe", "launcher": "mentis-launch.exe"}},
+              "files": {"front": "mentis-server.exe", "launcher": "mentis-launch.exe",
+                        # M3: the dispatched run's MCP bridge, a bin of the same package
+                        "mcp": "mentis-mcp.exe"}},
 }
 COMPONENT_SOURCE = {"front": "mentis", "launcher": "mentis", "mars": "mars"}
+#: Built with the front but optional in a release: a release without it gives runs the
+#: Python bridge (`core.service.rust_bridge`), as every release before M3 did.
+OPTIONAL_BINARIES = {"mcp": "mentis-mcp.exe"}
+
+
+def components_of(comps: dict) -> dict:
+    """{component: source} for what a release holds: the required ones, and each optional
+    one it carries, which is then held to the same provenance rules."""
+    return {**COMPONENT_SOURCE, **{c: "mentis" for c in OPTIONAL_BINARIES if c in comps}}
 
 _REMOTE_SEEN: dict = {}
 
@@ -733,7 +744,7 @@ def contract_findings(cfg: "Config", rid: str) -> list[dict]:
     out += [{"kind": "artifact", "text": t} for t in code_matches_commit(cfg, rid)]
     out += [{"kind": "artifact", "text": t} for t in frontend_matches_commit(cfg, rid)]
     known = binaries(cfg)
-    for comp, name in COMPONENT_SOURCE.items():
+    for comp, name in components_of(comps).items():
         sha = (comps.get(comp) or {}).get("sha256")
         entry = known.get(str(sha).lower()) if sha else None
         if not entry or entry.get("component") != comp:
@@ -790,7 +801,7 @@ def lifecycle(cfg: "Config", rid: str, seen: dict | None = None) -> dict:
     local = []
     for label, name, c in [("the release's source", "mentis", commit)] + [
             (comp, n, (binaries(cfg).get(str((rel["components"].get(comp) or {}).get("sha256")).lower()) or {}).get("commit"))
-            for comp, n in COMPONENT_SOURCE.items()]:
+            for comp, n in components_of(rel["components"]).items()]:
         src = cfg.sources.get(name)
         ok = bool(src and c) and (
             _gitr(src["repo"], "merge-base", "--is-ancestor", str(c), f"refs/heads/{src['branch']}").returncode == 0
@@ -934,7 +945,7 @@ def cmd_production(cfg: "Config", a) -> int:
         rel = cfg.release(rid)
         known = binaries(cfg)
         wanted = [("mentis", rel["source"]["commit"])]
-        for comp, name in COMPONENT_SOURCE.items():
+        for comp, name in components_of(rel["components"]).items():
             entry = known.get(str((rel["components"].get(comp) or {}).get("sha256")).lower())
             if entry and entry.get("commit") and (name, entry["commit"]) not in wanted:
                 wanted.append((name, entry["commit"]))
@@ -1177,6 +1188,10 @@ def cmd_build(cfg: Config, a) -> int:
         bindir.mkdir()
         for name in ("mentis-launch.exe", "mentis-server.exe"):
             shutil.copy2(front_from / name, bindir / name)
+        optional = {comp: name for comp, name in OPTIONAL_BINARIES.items()
+                    if (front_from / name).is_file()}
+        for name in optional.values():
+            shutil.copy2(front_from / name, bindir / name)
         shutil.copy2(mars_from, bindir / "mars.exe")
         front_prov = (read_json(front_from / "PROVENANCE.json")
                       or read_json(front_from / "FRONT-PROVENANCE.json") or {})
@@ -1190,7 +1205,8 @@ def cmd_build(cfg: Config, a) -> int:
         # the front is built from crates/: it is THIS commit's front only if crates/ is the same tree
         known = binaries(cfg)
         named = {}
-        for comp, name in (("front", "mentis-server.exe"), ("launcher", "mentis-launch.exe"), ("mars", "mars.exe")):
+        for comp, name in (("front", "mentis-server.exe"), ("launcher", "mentis-launch.exe"),
+                           ("mars", "mars.exe"), *optional.items()):
             entry = known.get(sha_file(bindir / name))
             if not entry or entry.get("component") != comp:
                 raise Refused(
@@ -1229,6 +1245,9 @@ def cmd_build(cfg: Config, a) -> int:
                      "version": mars_prov.get("version"), "how": named["mars"]["how"]},
             "route_table": {"sha256": sha_file(stage / "route-table.json")},
         }
+        for comp, name in optional.items():
+            components[comp] = {"sha256": sha_file(bindir / name),
+                                "source_commit": named[comp]["commit"], "how": named[comp]["how"]}
         key = "|".join(str(components[c].get("digest") or components[c].get("sha256"))
                        for c in sorted(components))
         rid = (f"{time.strftime('%Y%m%d', time.localtime(int(commit_time)))}-{commit[:7]}-"

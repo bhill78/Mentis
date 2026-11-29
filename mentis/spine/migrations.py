@@ -571,8 +571,28 @@ ERASURE = Migration(
                "(mentis.spine.erasure.ref_rows_all)"),
     apply=_erasure, replaces_triggers=_E_REPLACED)
 
+# 0003-operational-act-index. "Acts of kind X" was a whole-table scan: no index
+# named `act` (the leases' projection, `find`'s "any source declared", every
+# `operational(act=...)` without another key). Additive and min_reader 2, so a
+# release that knows only 0002 still opens and writes a Brain that has it: an
+# index changes no row and no rule.
+_ACT_INDEX = ("CREATE INDEX IF NOT EXISTS idx_operational_act "
+              "ON operational(act, seq)",)
+
+
+def _act_index(ctx: "MigrationContext") -> None:
+    for stmt in _ACT_INDEX:
+        ctx.execute(stmt)
+
+
+ACT_INDEX = Migration(
+    id="0003-operational-act-index", from_version=2, to_version=3,
+    kind="additive", min_reader=2, statements=_ACT_INDEX,
+    procedure="create idx_operational_act on operational(act, seq)",
+    apply=_act_index)
+
 #: THE ordered list. One per version, contiguous from 0. There is no other.
-MIGRATIONS: tuple[Migration, ...] = (ADOPT, ERASURE)
+MIGRATIONS: tuple[Migration, ...] = (ADOPT, ERASURE, ACT_INDEX)
 
 
 def migrations() -> tuple[Migration, ...]:

@@ -21,7 +21,10 @@ use super::held::{BrainFile, ProcessWatch};
 use super::probe;
 use super::tail::{self, OnFiles, Refused, SEND_BOUND, Tailed};
 use super::{Shared, say};
+use crate::artifacts;
+use crate::leases;
 use crate::object_worker_reads;
+use crate::turns;
 use crate::worker_reads::{self, MOVED, Read};
 
 /// What was decided about one request.
@@ -102,7 +105,10 @@ fn asked(head: &Head, shared: &Shared, body: &[u8]) -> Result<Asked, &'static st
     let op = match payload.get("op") {
         Some(Value::String(op))
             if MOVED.contains(&op.as_str())
-                || object_worker_reads::MOVED.contains(&op.as_str()) =>
+                || object_worker_reads::MOVED.contains(&op.as_str())
+                || (leases::MOVED.contains(&op.as_str()) && shared.writes("leases"))
+                || (artifacts::MOVED.contains(&op.as_str()) && shared.writes("artifacts"))
+                || turn_writes(shared, op) =>
         {
             op.clone()
         }
@@ -164,8 +170,35 @@ pub(super) async fn answer(
     if corpus.is_some_and(|corpus| corpus != granted.corpus) {
         return Door::Forward("corpus");
     }
-    if granted.grant.scope == rules::TRANSIENT_SCOPE {
+    // Quick Ask's grant is mirrored for its `read_artifact` only: its other reads note deleted
+    // material for the banner, in Python's memory.
+    if granted.grant.scope == rules::TRANSIENT_SCOPE
+        && !(op == "read_artifact" && shared.writes("artifacts"))
+    {
         return Door::Forward("transient scope");
+    }
+    // A WRITE IS NEVER FORWARDED AFTER RUST COMMITS IT: Python would write it again (a second
+    // supply act, a second lease). So the tail's checks are asked first, and a refusal forwards
+    // with nothing written; once the job has run, the tail sends what it committed whatever its
+    // checks then say (`tail::answer_committed`).
+    let writes = (artifacts::MOVED.contains(&op.as_str()) && shared.writes("artifacts"))
+        || (leases::MOVED.contains(&op.as_str()) && op != "resources" && shared.writes("leases"))
+        || turn_writes(shared, &op);
+    if writes && granted.grant.corpus == granted.corpus {
+        let barrier = OnFiles {
+            brain: shared.mirror.brain(),
+            boot: &granted.boot,
+            owner: &granted.owner,
+            watch: &*granted.watch,
+        };
+        match tail::Barrier::check(&barrier) {
+            Ok(hold) => drop(hold),
+            Err(Refused::Discard(why)) => {
+                shared.mirror.discard_boot(&granted.boot);
+                return Door::Forward(why);
+            }
+            Err(Refused::Forward(why)) => return Door::Forward(why),
+        }
     }
     if !rules::repr_is_simple(&granted.grant.scope) || !rules::repr_is_simple(&op) {
         return Door::Forward("repr");
@@ -177,7 +210,24 @@ pub(super) async fn answer(
             Some(&granted.grant.scope),
             granted.grant.operations.as_deref(),
         );
-        if allowed.contains(&op.as_str()) && object_worker_reads::MOVED.contains(&op.as_str()) {
+        if allowed.contains(&op.as_str()) && artifacts::MOVED.contains(&op.as_str()) {
+            match artifact_answer(&op, &args, &granted, shared).await {
+                Ok(answered) => answered,
+                Err(why) => return Door::Forward(why),
+            }
+        } else if turns::MOVED.contains(&op.as_str())
+            && (allowed.contains(&op.as_str()) || turns::admits_in_job(&op))
+        {
+            match turn_answer(&op, &args, &granted, shared).await {
+                Ok(answered) => answered,
+                Err(why) => return Door::Forward(why),
+            }
+        } else if allowed.contains(&op.as_str()) && leases::MOVED.contains(&op.as_str()) {
+            match lease_answer(&op, &args, &granted, shared).await {
+                Ok(answered) => answered,
+                Err(why) => return Door::Forward(why),
+            }
+        } else if allowed.contains(&op.as_str()) && object_worker_reads::MOVED.contains(&op.as_str()) {
             let record = shared.context.record.clone();
             let window = shared.context.window.clone();
             let read = tokio::task::spawn_blocking(move || {
@@ -222,10 +272,209 @@ pub(super) async fn answer(
         shared,
         &granted,
         answered,
+        writes,
     )
     .await
 }
 
+/// A lease op through the M2 writer: one job holds the op key's look, the op and the key's act.
+/// Every reason not to answer is a forward with nothing written. A write must carry an `op_key`
+/// (the bridge keys every write). Nothing forwards after the job commits: see `answer`.
+async fn lease_answer(
+    op: &str,
+    args: &Map<String, Value>,
+    granted: &Granted<ProcessWatch, BrainFile>,
+    shared: &Shared,
+) -> Result<(u16, String), &'static str> {
+    let identity = granted.grant.identity.clone().ok_or("no identity mirrored")?;
+    if granted.grant.scope == "manual-session" {
+        return Err("a session's grant");
+    }
+    let participant = identity.participant.filter(|p| !p.is_empty()).ok_or("no participant")?;
+    if op != "resources"
+        && !matches!(args.get("op_key"), Some(Value::String(k)) if !k.trim().is_empty())
+    {
+        return Err("a write with no op_key");
+    }
+    let Some(parsed) = mentis_ops::pyjson::loads(&Value::Object(args.clone()).to_string()) else {
+        return Err("arguments pyjson can't hold");
+    };
+    let writer = shared.writer().ok_or("no writer")?;
+    let who = leases::Holder {
+        participant,
+        execution: identity.instance,
+        runtime: identity.runtime,
+    };
+    let op = op.to_owned();
+    let ran = tokio::task::spawn_blocking(move || {
+        writer.run(move |tx| {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0.0, |since| since.as_secs_f64());
+            let mut next = || new_id("opr");
+            let mut world = leases::World { now, new_id: &mut next };
+            leases::answer(tx, &op, &who, &parsed, &mut world)
+        })
+    })
+    .await;
+    job_answered(ran, "lease")
+}
+
+/// An artifact op through the M2 writer, as [`lease_answer`] does a lease op. The grant's identity
+/// routes it; what it may reach is read from the record inside the job. `return_artifact` must
+/// carry an `op_key`, as every keyed write must. `read_artifact` isn't keyed in Python either.
+async fn artifact_answer(
+    op: &str,
+    args: &Map<String, Value>,
+    granted: &Granted<ProcessWatch, BrainFile>,
+    shared: &Shared,
+) -> Result<(u16, String), &'static str> {
+    let identity = granted.grant.identity.clone().ok_or("no identity mirrored")?;
+    let quick = granted.grant.scope == rules::TRANSIENT_SCOPE;
+    if !(quick || matches!(granted.grant.scope.as_str(), "worker" | "organising")) {
+        return Err("a scope whose reach is Python's");
+    }
+    if !quick && identity.participant.as_deref().is_none_or(str::is_empty) {
+        return Err("no participant");
+    }
+    if op == "return_artifact"
+        && !matches!(args.get("op_key"), Some(Value::String(k)) if !k.trim().is_empty())
+    {
+        return Err("a write with no op_key");
+    }
+    let Some(parsed) = mentis_ops::pyjson::loads(&Value::Object(args.clone()).to_string()) else {
+        return Err("arguments pyjson can't hold");
+    };
+    let writer = shared.writer().ok_or("no writer")?;
+    let grant = artifacts::Grant {
+        scope: granted.grant.scope.clone(),
+        participant: identity.participant,
+        execution: identity.instance,
+        runtime: identity.runtime,
+        expectation: identity.expectation,
+        conversation: identity.conversation,
+        delivered: granted.grant.delivered.clone(),
+        operations: granted.grant.operations.clone(),
+        run: identity.run.clone(),
+        host: identity.host.clone(),
+    };
+    let root = shared.mirror.brain().to_path_buf();
+    let op = op.to_owned();
+    let ran = tokio::task::spawn_blocking(move || {
+        writer.run(move |tx| {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0.0, |since| since.as_secs_f64());
+            let mut next = new_id;
+            let mut world = artifacts::World { now, root: &root, new_id: &mut next };
+            artifacts::answer(tx, &op, &grant, &parsed, &mut world)
+        })
+    })
+    .await;
+    job_answered(ran, "artifact")
+}
+
+/// A door write job's end, for the door: its answer, or a forward. A job that forwarded was rolled
+/// back (`leases::rolled_back`), so nothing of it is written and Python answers it whole.
+fn job_answered(
+    ran: Result<Result<leases::Answer, mentis_record::write::WriteError>, tokio::task::JoinError>,
+    what: &str,
+) -> Result<(u16, String), &'static str> {
+    match ran {
+        Ok(Ok(leases::Answer { status, body })) => Ok((status, body.dumps())),
+        Ok(Err(e)) => match leases::forwarded(&e) {
+            Some(why) => {
+                say(&format!("a {what} op forwards: {why}"));
+                Err("the write job forwarded")
+            }
+            None => Err("the writer did not take it"),
+        },
+        Err(_) => {
+            say(&format!("the {what} job panicked"));
+            Err("the write job panicked")
+        }
+    }
+}
+
+/// Whether `op` is a Turn op whose family `MENTIS_RUST_WRITES` names.
+fn turn_writes(shared: &Shared, op: &str) -> bool {
+    turns::family(op).is_some_and(|f| shared.writes(f))
+}
+
+/// A Turn op through the M2 writer, as [`artifact_answer`] does an artifact op: the grant's
+/// identity routes it, the render bundle is read before the job, and the job writes the Turn,
+/// reads authority from the record and checks the Turn's rendering in one transaction. A dispatched
+/// run's bridge keys every such write, so one without an `op_key` forwards.
+async fn turn_answer(
+    op: &str,
+    args: &Map<String, Value>,
+    granted: &Granted<ProcessWatch, BrainFile>,
+    shared: &Shared,
+) -> Result<(u16, String), &'static str> {
+    let identity = granted.grant.identity.clone().ok_or("no identity mirrored")?;
+    if !matches!(granted.grant.scope.as_str(), "worker" | "organising")
+        && !(granted.grant.scope == "manual-session" && turns::SESSION_SERVED.contains(&op))
+    {
+        return Err("a scope whose reach is Python's");
+    }
+    if identity.participant.as_deref().is_none_or(str::is_empty) {
+        return Err("no participant");
+    }
+    if !matches!(args.get("op_key"), Some(Value::String(k)) if !k.trim().is_empty()) {
+        return Err("a write with no op_key");
+    }
+    let Some(parsed) = mentis_ops::pyjson::loads(&Value::Object(args.clone()).to_string()) else {
+        return Err("arguments pyjson can't hold");
+    };
+    let window = shared.context.window.clone();
+    let bundle = window.bundle().map_err(|_| "a render bundle Python words")?;
+    let writer = shared.writer().ok_or("no writer")?;
+    let grant = artifacts::Grant {
+        scope: granted.grant.scope.clone(),
+        participant: identity.participant,
+        execution: identity.instance,
+        runtime: identity.runtime,
+        expectation: identity.expectation,
+        conversation: identity.conversation,
+        delivered: granted.grant.delivered.clone(),
+        operations: granted.grant.operations.clone(),
+        run: identity.run.clone(),
+        host: identity.host.clone(),
+    };
+    let op = op.to_owned();
+    let ran = tokio::task::spawn_blocking(move || {
+        writer.run(move |tx| {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0.0, |since| since.as_secs_f64());
+            let mut next = new_id;
+            let mut world = turns::World {
+                now,
+                new_id: &mut next,
+                window: &window,
+                bundle: &bundle,
+            };
+            turns::job(tx, &op, &grant, &parsed, &mut world)
+        })
+    })
+    .await;
+    job_answered(ran, "Turn")
+}
+
+/// `_new_id(prefix)`: the prefix, `-` and 12 hex digits, from the process's OS-seeded hasher keys.
+fn new_id(prefix: &str) -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = RandomState::new().build_hasher();
+    h.write_u128(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos()),
+    );
+    format!("{prefix}-{:012x}", h.finish() & 0xffff_ffff_ffff)
+}
+
+#[allow(clippy::too_many_arguments, reason = "the door's state, passed as it is held")]
 async fn through_the_tail(
     client: &mut TcpStream,
     buffer: &mut Vec<u8>,
@@ -234,6 +483,7 @@ async fn through_the_tail(
     shared: &Shared,
     granted: &Granted<ProcessWatch, BrainFile>,
     answered: Written,
+    committed: bool,
 ) -> Door {
     let barrier = OnFiles {
         brain: shared.mirror.brain(),
@@ -241,13 +491,28 @@ async fn through_the_tail(
         owner: &granted.owner,
         watch: &*granted.watch,
     };
-    let ended = tail::answer(
-        &mut *client,
-        &answered.bytes,
-        &barrier,
-        probe::send_bound(SEND_BOUND),
-    )
-    .await;
+    let ended = if committed {
+        let (ended, refused) = tail::answer_committed(
+            &mut *client,
+            &answered.bytes,
+            &barrier,
+            probe::send_bound(SEND_BOUND),
+        )
+        .await;
+        if let Some(Refused::Discard(why)) = refused {
+            say(&format!("a committed write was answered past a refused check: {why}"));
+            shared.mirror.discard_boot(&granted.boot);
+        }
+        ended
+    } else {
+        tail::answer(
+            &mut *client,
+            &answered.bytes,
+            &barrier,
+            probe::send_bound(SEND_BOUND),
+        )
+        .await
+    };
     match ended {
         // Past the first accepted byte nothing forwards, so only these leave the buffer as it was.
         Tailed::Forward(Refused::Discard(why)) => {

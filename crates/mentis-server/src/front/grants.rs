@@ -57,6 +57,30 @@ pub struct Grant {
     pub corpus: String,
     pub scope: String,
     pub operations: Option<Vec<String>>,
+    /// Who the grant acts as (`mentis.mirror.IDENTITY`, M3). It ROUTES a write the front owns;
+    /// what the write may do is checked against the record inside the writer's transaction.
+    /// Absent from an older Python's push.
+    #[serde(default)]
+    pub identity: Option<Identity>,
+    /// What the run was told, by source id (`authority._shape`'s `delivered`, M3): which governing
+    /// material's `draws-on` artifacts `read_artifact` reaches. Absent from an older Python's push.
+    #[serde(default)]
+    pub delivered: Option<Vec<String>>,
+}
+
+/// `mentis.mirror.IDENTITY`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Identity {
+    pub instance: Option<String>,
+    pub participant: Option<String>,
+    pub runtime: Option<String>,
+    pub expectation: Option<String>,
+    pub conversation: Option<String>,
+    pub run: Option<String>,
+    /// A hand-started session's claimed host (`grant["host"]`). Absent from an older Python's push.
+    #[serde(default)]
+    pub host: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -202,6 +226,7 @@ enum Phase<W, O> {
 }
 
 /// What the door may do with a read.
+#[allow(clippy::large_enum_variant, reason = "one per request, moved once, never stored")]
 pub enum Serve<W, O> {
     /// The mirror says nothing about this: forward. Names why, for the count of forwards per reason.
     Forward(&'static str),
@@ -802,6 +827,8 @@ mod tests {
             corpus: "C:\\b".into(),
             scope: "worker".into(),
             operations: None,
+            identity: None,
+            delivered: None,
         }
     }
 
@@ -1159,6 +1186,34 @@ mod tests {
         }
         let long = format!(" {}", " ".repeat(BODY_LOOK as usize));
         assert!(parse_push(long.as_bytes()).is_none());
+    }
+
+    #[test]
+    fn a_push_carries_who_the_grant_acts_as_and_refuses_what_it_does_not_name() {
+        let key = "a".repeat(64);
+        let with = format!(
+            r#"{{"schema":1,"boot_id":"b","generation":1,"key":"{key}","grant":{{"corpus":"c","scope":"worker","operations":null,"identity":{{"instance":"i","participant":"@P","runtime":"claude","expectation":null,"conversation":"ent-c","run":"opr-r"}}}}}}"#
+        );
+        let got = parse_push(with.as_bytes()).unwrap().grant.unwrap();
+        let identity = got.identity.unwrap();
+        assert_eq!(identity.participant.as_deref(), Some("@P"));
+        assert_eq!(identity.run.as_deref(), Some("opr-r"));
+        assert!(identity.expectation.is_none());
+        assert!(identity.host.is_none(), "an older push carries no `host`");
+        let hosted = with.replace(r#""run":"opr-r""#, r#""run":"opr-r","host":"h""#);
+        let got_host = parse_push(hosted.as_bytes()).unwrap().grant.unwrap();
+        assert_eq!(got_host.identity.unwrap().host.as_deref(), Some("h"));
+        let odd = with.replace(r#""run":"opr-r""#, r#""run":"opr-r","shell":"h""#);
+        assert!(parse_push(odd.as_bytes()).is_none(), "an unknown field is a malformed push");
+        assert!(got.delivered.is_none(), "an older push carries no `delivered`");
+        let told = with.replace(
+            r#""operations":null,"#,
+            r#""operations":null,"delivered":["ent-d1","ent-d2"],"#,
+        );
+        let got = parse_push(told.as_bytes()).unwrap().grant.unwrap();
+        assert_eq!(got.delivered.unwrap(), ["ent-d1", "ent-d2"]);
+        let odd = told.replace(r#"["ent-d1","ent-d2"]"#, r#"["ent-d1",7]"#);
+        assert!(parse_push(odd.as_bytes()).is_none(), "a source id that isn't text is malformed");
     }
 
     #[test]

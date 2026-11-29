@@ -105,8 +105,44 @@ const SESSION_CARRIED: [&str; 12] = [
     "workspace_objects",
 ];
 
-/// `worker.TRANSIENT_SCOPE`: a Quick Ask's. The mirror doesn't hold it and the door forwards it,
-/// because `note_deleted_reads` is Python's.
+/// `magnet.scope.MAY_CALL`: what a Magnet-scoped execution may call, whichever kind it is.
+const MAGNET_MAY_CALL: [&str; 18] = [
+    "orient",
+    "resolve",
+    "history",
+    "kinds",
+    "capabilities",
+    "check_rendering",
+    "read_artifact",
+    "respond",
+    "request_decision",
+    "request_input",
+    "answer",
+    "react",
+    "anchor",
+    "record_discovered_work",
+    "return_artifact",
+    "claim_resource",
+    "release_resource",
+    "resources",
+];
+
+/// `magnet.scope.PREFIX`: a scope naming a Magnet, and whether its kind is the conversation one,
+/// which alone also holds `OUTSIDE_READS` (the source reads).
+const MAGNET_PREFIXES: [(&str, bool); 2] = [("magnet:", true), ("magnet-synthesis:", false)];
+
+/// `magnet.scope.parsed(scope)`'s kind: `Some(true)` for a conversation exchange, `Some(false)` for
+/// a synthesis, `None` for a scope that is not Magnet-scoped. Whether the id is readable doesn't
+/// change what is permitted (a malformed one is still narrowed, and refused per target).
+pub fn magnet_kind(scope: &str) -> Option<bool> {
+    MAGNET_PREFIXES
+        .iter()
+        .find(|(prefix, _)| scope.starts_with(prefix))
+        .map(|(_, conversation)| *conversation)
+}
+
+/// `worker.TRANSIENT_SCOPE`: a Quick Ask's. The mirror holds it (M3), and the door forwards every
+/// op of it but `read_artifact`, because `note_deleted_reads` is Python's.
 pub const TRANSIENT_SCOPE: &str = "transient-read";
 
 /// `web/__init__.py:3046`: a token held for another corpus.
@@ -166,6 +202,17 @@ pub fn permitted(scope: Option<&str>, operations: Option<&[String]>) -> Vec<&'st
                 .into_iter()
                 .filter(|name| !SESSION_CARRIED.contains(name))
                 .chain(SESSION_ACTS)
+                .collect()
+        }
+        // `magnet.scope.narrowed(confined, permitted("organising", operations))`: an
+        // intersection, in the request's order, so it widens nothing.
+        Some(scope) if magnet_kind(scope).is_some() => {
+            let conversation = magnet_kind(scope) == Some(true);
+            organising(names)
+                .into_iter()
+                .filter(|name| {
+                    MAGNET_MAY_CALL.contains(name) || (conversation && SOURCE_READS.contains(name))
+                })
                 .collect()
         }
         Some("intake" | "organising") => organising(names),

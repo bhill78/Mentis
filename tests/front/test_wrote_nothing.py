@@ -48,8 +48,23 @@ FILE_DOORS = {
             "`/dev/urandom` and `/proc/<pid>/stat`; and the `extern` block of Win32 process calls"),
     "mentis-extract/src/lib.rs": (1, "`Bundle::read`: `render-check.js` under `--dist`, joined in `window/mod.rs`, read-only"),
     "mentis-ops/src/window/objects.rs": (1, "`artifacts/sha256/<2>/<digest>` under the Brain, the name checked by `is_digest`, read-only"),
+    "mentis-ops/src/magnet/held_file.rs": (1, "a held file, `artifacts/sha256/<2>/<digest>` by `Window::held_path`, read-only"),
+    "mentis-ops/src/object_reads.rs": (1, "a held file, `artifacts/sha256/<2>/<digest>` by `Window::held_path`, read-only"),
+    "mentis-ops/src/render_report.rs": (1, "the bundle's build identity beside `render-check.js` (`Window::beside_bundle`), read-only"),
+    "mentis-server/src/artifacts.rs": (
+        6, "held files under the Brain's `artifacts/sha256/` (`Rec::blob_path`): read and digest-checked, "
+           "and a returned artifact's bytes written to a temporary there, hard-linked to its digest's name, "
+           "the temporary removed"),
+    "mentis-server/src/logs.rs": (6, "`front.log`/`python.log` in the run directory: appended to, rotated to numbered copies"),
+    "mentis-mcp/src/files.rs": (2, "the agent's workspace: a file it names for `return_artifact` (resolved and confined "
+                                   "to its workroot), and an artifact's bytes saved there for `read_artifact`"),
+    "mentis-mcp/src/lib.rs": (1, "`/etc/hostname`, read-only, for the session's claimed host"),
+    "mentis-mcp/src/outbox.rs": (10, "a hand-started session's outbox file and its lock in the outbox directory: "
+                                     "created, read, rewritten by a temporary and a rename, removed"),
     # Not in what ships: an example, for R2's JS gate, and only its command line names these.
     "mentis-extract/examples/gate.rs": (2, "its own `<inputs.jsonl>` and `<outputs.jsonl>`, from its arguments"),
+    "mentis-record/examples/write_sequence.rs": (1, "its ops file, from its arguments"),
+    "mentis-record/benches/writer_stress.rs": (1, "`M2_STRESS_OUT`'s summary file, appended to"),
 }
 
 #: Every way to get a connection on a database.

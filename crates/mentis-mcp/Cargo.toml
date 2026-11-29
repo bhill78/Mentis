@@ -1,0 +1,10 @@
+[package]
+name = "mentis-mcp"
+version = "0.1.0"
+description = "A dispatched run's MCP bridge: the tools agents see, over the server's one door (M3)"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+sha2 = { workspace = true }

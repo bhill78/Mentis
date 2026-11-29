@@ -17,6 +17,10 @@ path = "src/main.rs"
 name = "mentis-launch"
 path = "src/bin/mentis-launch.rs"
 
+[[bin]]
+name = "mentis-mcp"
+path = "src/bin/mentis-mcp.rs"
+
 [features]
 # The barrier's test build, absent from every release (`docs/rust/R3-mirror.md`, section 8): a stop at
 # a named line of the tail, a trace, and a scripted limit on a first write.
@@ -29,12 +33,19 @@ mutant-no-serve-check = ["tail-probe"]
 write-door-probe = []
 
 [dependencies]
+mentis-extract = { workspace = true }
+mentis-mcp = { workspace = true }
 mentis-ops = { workspace = true }
 mentis-record = { workspace = true }
 serde = { workspace = true, features = ["rc"] }
 serde_json = { workspace = true, features = ["raw_value"] }
 sha2 = { workspace = true }
 tokio = { workspace = true }
+
+[dev-dependencies]
+# tests/door_query_plans.rs reads the door's statements from the trace. It traces only when
+# WORKLOAD_TRACE_DIR is set, and no release is built with it.
+mentis-record = { workspace = true, features = ["sql-trace"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_IO", "Win32_System_Performance", "Win32_System_Threading"] }

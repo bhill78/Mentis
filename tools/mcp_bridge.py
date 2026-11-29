@@ -124,6 +124,19 @@ def accepted(serve, wanted: dict) -> dict:
     return got
 
 
+def rust_bridge_of(release: str) -> str | None:
+    """`bin/mentis-mcp[.exe]` beside the release's code, or what `MENTIS_MCP_BRIDGE` names
+    (`python`: none). None means the Python bridge, as before M3."""
+    named = os.environ.get("MENTIS_MCP_BRIDGE", "").strip()
+    if named.lower() == "python":
+        return None
+    if named:
+        return named if os.path.isfile(named) else None
+    exe = "mentis-mcp.exe" if os.name == "nt" else "mentis-mcp"
+    found = os.path.join(os.path.dirname(os.path.abspath(release)), "bin", exe)
+    return found if os.path.isfile(found) else None
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--session", required=True,
@@ -152,12 +165,29 @@ def main(argv: list[str] | None = None) -> int:
         return fail(str(exc))
     print(f"mentis mcp bridge: {os.path.basename(release)} for session {args.session!r}",
           file=sys.stderr, flush=True)
+    import socket
+    host = args.host or socket.gethostname()
+    # THE RELEASE'S OWN RUST BRIDGE (M3, `mentis-mcp`) when it ships one: the same session
+    # grant, file outbox and words as `mentis.worker.serve` (held byte for byte by
+    # `crates/mentis-server/tests/mcp_bridge.rs`), with no Python behind the session.
+    # `MENTIS_MCP_BRIDGE=python` keeps the Python bridge; a path names another binary.
+    rust = rust_bridge_of(release)
+    if rust:
+        command = [rust, "--record", corpus, "--via", args.server, "--session", args.session,
+                   "--host", host]
+        if args.participant:
+            command += ["--participant", args.participant]
+        if args.outbox:
+            command += ["--outbox", args.outbox]
+        if os.name != "nt":
+            os.execv(rust, command)          # this process becomes the bridge
+        import subprocess
+        return subprocess.call(command)      # stdin and stdout are the session's, inherited
     sys.path.insert(0, release)
     from mentis.worker import serve  # the release's own code, the server's commit
 
-    import socket
     wanted = {"participant": args.participant,
-              "host": args.host or socket.gethostname(),
+              "host": host,
               "outbox": args.outbox}
     serve(corpus, via=args.server, capability=None, permits=None, scratch=None,
           project=None, session=args.session, **accepted(serve, wanted))

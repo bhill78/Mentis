@@ -1,0 +1,1234 @@
+//! The Turn-writing core through the Rust door's job (`mentis_server::turns::answer` on the M2
+//! writer) against Python's door (`opkeys.keyed` around `worker._operate`, `refusal.body`): one
+//! script on two copies of one seeded Brain, the same status and body for every step (the render
+//! check of the written Turn included), and every row of every table the same, chain hashes
+//! included. Then: a resend Python answers of what Rust wrote, concurrent sends of one key, and
+//! what Rust forwards, with nothing written.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+
+use mentis_ops::window::Window;
+use mentis_record::pyjson;
+use mentis_record::write::{Writer, WriterConfig};
+use mentis_server::artifacts::Grant;
+use mentis_server::leases::Answer;
+use mentis_server::turns::{self, World};
+use serde_json::{Value, json};
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
+}
+
+/// The UI build both sides check rendering with.
+fn dist() -> PathBuf {
+    PathBuf::from(std::env::var_os("MENTIS_R1_FIXTURES").expect("MENTIS_R1_FIXTURES"))
+        .join("py-b8e324c")
+        .join("apps")
+        .join("fluid-web")
+        .join("dist")
+}
+
+fn python() -> Command {
+    let exe =
+        std::env::var_os("MENTIS_PARITY_PYTHON").expect("MENTIS_PARITY_PYTHON names the oracle");
+    let mut c = Command::new(exe);
+    c.current_dir(repo_root())
+        .env("PYTHONPATH", repo_root())
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .env("PYTHONIOENCODING", "utf-8")
+        .env("MENTIS_FLUID_DIST", dist());
+    c
+}
+
+fn side(args: &[&str]) -> String {
+    let script = repo_root().join("crates/mentis-server/tests/support/turns_side.py");
+    let done = python().arg(script).args(args).output().unwrap();
+    assert!(
+        done.status.success(),
+        "Python: {}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    String::from_utf8(done.stdout).unwrap()
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let d = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("turns-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn seeded(name: &str) -> (PathBuf, Value) {
+    seeded_with(name, &[])
+}
+
+/// A seeded Brain, the seed told `extra` (`disputed`: an open challenge to the Persona).
+fn seeded_with(name: &str, extra: &[&str]) -> (PathBuf, Value) {
+    let root = scratch(name).join("base");
+    let made = python()
+        .arg("-c")
+        .arg("import sys\nfrom mentis.api import create_corpus\ncreate_corpus(sys.argv[1]).close()")
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let mut asked = vec!["seed", root.to_str().unwrap()];
+    asked.extend_from_slice(extra);
+    let ids = serde_json::from_str(&side(&asked)).unwrap();
+    (root, ids)
+}
+
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let t = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy(&e.path(), &t);
+        } else {
+            std::fs::copy(e.path(), t).unwrap();
+        }
+    }
+}
+
+const T0: f64 = 1_795_000_100.5;
+
+fn grant(who: &str, exe: &str, exp: Option<&str>, conv: &str) -> Value {
+    json!({"participant": who, "instance": exe, "runtime": "claude", "scope": "worker",
+           "expectation": exp, "conversation": conv, "delivered": []})
+}
+
+fn rdw(work: &str, key: &str) -> Value {
+    json!({"work": work, "op_key": key})
+}
+
+/// Each step: the grant, the op and its arguments, and the ids its writes take in order.
+fn steps(ids: &Value) -> Vec<Value> {
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let c1 = s("c1");
+    let plain = grant(&s("coach"), "E-plain", Some(&s("plain")), &c1);
+    let deep = grant(&s("coach"), "E-deep", Some(&s("deep")), &c1);
+    let found = grant(&s("builder"), "E-found", Some(&s("finding")), &c1);
+    let free = grant(&s("coach"), "E-free", Some(&s("free")), &c1);
+    let widened = grant(&s("coach"), "E-wide", Some(&s("widened")), &c1);
+    let narrowed = grant(&s("coach"), "E-narrow", Some(&s("narrowed")), &c1);
+    let selfish = grant(&s("coach"), "E-self", Some(&s("selfish")), &c1);
+    let none = grant(&s("coach"), "E-none", None, &c1);
+    let mut organising = plain.clone();
+    organising["scope"] = json!("organising");
+    let mut out = Vec::new();
+    let mut n = 0;
+    let mut step = |g: &Value, op: &str, args: Value| {
+        n += 1;
+        out.push(json!({"grant": g, "op": op, "args": args, "at": T0 + n as f64,
+                        "ids": (0..20).map(|i| format!("id-{n:04}-{i}")).collect::<Vec<_>>()}));
+    };
+    let op = "record_discovered_work";
+    // Filed under the request's Topics now (not the one ended), kept for the owner to decide.
+    step(&plain, op, rdw("the cache is stale", "k1"));
+    // A resend, and the key used for another call.
+    step(&plain, op, rdw("the cache is stale", "k1"));
+    step(&plain, op, rdw("something else", "k1"));
+    // Its own because; the organising scope writes the same.
+    step(
+        &organising,
+        op,
+        json!({"work": "  the index is cold\n", "because": "seen in the trace", "op_key": "k2"}),
+    );
+    // Permission one generation deep: a finding under the request is pursuable, one under a
+    // finding is two deep and is not.
+    step(&deep, op, rdw("the build is slow on CI", "k3"));
+    step(&found, op, rdw("and the cache key is wrong", "k4"));
+    step(&free, op, rdw("free to follow", "k5"));
+    // The owner's continuation widened one line; an attached follow-up narrowed another.
+    step(&widened, op, rdw("widened, so pursuable", "k6"));
+    step(&narrowed, op, rdw("narrowed, so asked", "k7"));
+    // An agent's own words on its request widen nothing.
+    step(&selfish, op, rdw("still asks", "k8"));
+    // What the render check says of the written Turn.
+    step(&plain, op, rdw("```mermaid\nthis is not a diagram\n```", "k9"));
+    step(&plain, op, rdw("```json\n{\"unclosed\": \n```", "k10"));
+    step(&plain, op, rdw("```timer\nabout=ent-ffffffffffff\n```", "k11"));
+    step(
+        &plain,
+        op,
+        rdw(&format!("```timer\nabout={}\n```", s("c1")), "k12"),
+    );
+    step(&plain, op, rdw("plain words, **bold**, and `code`", "k13"));
+    // What the door refuses before writing.
+    step(&plain, op, rdw("   ", "k14"));
+    step(&plain, op, json!({"op_key": "k15"}));
+    step(&none, op, rdw("found with no request", "k16"));
+    step(
+        &plain,
+        op,
+        json!({"work": "under", "under": "opr-x", "op_key": "k17"}),
+    );
+    step(&plain, op, rdw("a key too long", &"k".repeat(161)));
+    // No key: run unkeyed, as Python runs it.
+    step(&plain, op, json!({"work": "unkeyed"}));
+
+    // `respond`: organising work answered once, its resend, and a second answer refused.
+    let r = |k: &str| answering(ids, k);
+    let op = "respond";
+    step(&r("r1"), op, json!({"text": "Done: the cache is tidy.", "op_key": "a1"}));
+    step(&r("r1"), op, json!({"text": "Done: the cache is tidy.", "op_key": "a1"}));
+    step(&r("r1"), op, json!({"text": "and again", "op_key": "a2"}));
+    // Parts as given, and what the render check says of them.
+    step(
+        &r("r2"),
+        op,
+        json!({"parts": [{"type": "text", "text": "```mermaid\nnot a diagram\n```"}],
+               "op_key": "a3"}),
+    );
+    step(&r("r3"), op, json!({"text": "   ", "op_key": "a4"}));
+    step(&r("r4"), op, json!({"text": "under", "under": "opr-x", "op_key": "a5"}));
+    // Naming the request's own post is where the answer goes anyway.
+    let own = ids["runs"]["r5"]["turn"].as_str().unwrap();
+    step(
+        &r("r5"),
+        op,
+        json!({"text": "placed where it goes", "replies_to": own, "op_key": "a6"}),
+    );
+    // Ordinary work the owner later let answer: admitted by the record, not the minted grant.
+    step(&r("wide"), op, json!({"text": "widened, so answered", "op_key": "a7"}));
+    step(&r("r6"), op, json!({"text": "unkeyed answer"}));
+
+    // `request_decision`: each run asks once (a second ask of a run folds into its form, which
+    // Python does), so each served step is its own run.
+    let op = "request_decision";
+    let asker = |exe: &str| grant(&s("coach"), exe, Some(&s("plain")), &c1);
+    step(&asker("E-d1"), op, one_choice("d1"));
+    step(&asker("E-d1"), op, one_choice("d1"));
+    step(&asker("E-d2"), op, batch(ids, "d2"));
+    step(&asker("E-d3"), op, approval("d3"));
+    step(&asker("E-d4"), op, json!({"question": "See SETUP.md", "op_key": "d4"}));
+    let mut both = batch(ids, "d5");
+    both["question"] = json!("And this one?");
+    step(&asker("E-d5"), op, both);
+    step(&asker("E-d6"), op, json!({"questions": [], "op_key": "d6"}));
+    step(&grant(&s("coach"), "E-d7", None, &c1), op, one_choice("d7"));
+    step(&asker("E-d8"), op, many_problems("d8"));
+    let mut under = one_choice("d9");
+    under["under"] = json!("opr-x");
+    step(&asker("E-d9"), op, under);
+    let mut nowhere = asker("E-d10");
+    nowhere["conversation"] = Value::Null;
+    step(&nowhere, op, one_choice("d10"));
+    step(&asker("E-d11"), op, bad_references("d11"));
+    step(&asker("E-d12"), op, approve_the_work("d12"));
+    let mut long = one_choice("d13");
+    long["presentation"]["steps"] = json!((0..21).map(|i| format!("step {i}")).collect::<Vec<_>>());
+    step(&asker("E-d13"), op, long);
+    let mut unkeyed = one_choice("d14");
+    unkeyed.as_object_mut().unwrap().remove("op_key");
+    step(&asker("E-d14"), op, unkeyed);
+    let mut odd = one_choice("d15");
+    odd["questions"] = json!([7, {"question": "  Keep the old cache?  ", "because": " habit ",
+        "presentation": {"version": 1, "type": "free_response", "scope": " the cache ",
+                         "stages": [], "primary": null, "primary_reason": "nothing yet"}}]);
+    for k in ["question", "options", "presentation"] {
+        odd.as_object_mut().unwrap().remove(k);
+    }
+    step(&asker("E-d15"), op, odd);
+    let mut free = one_choice("d16");
+    free["options"] = Value::Null;
+    free["presentation"]["type"] = json!("free_response");
+    step(&asker("E-d16"), op, free);
+    // What was transitional: `questions` and `options` sent as JSON text (read, and kept as text
+    // where `json.loads` raises), letters outside ASCII (`\w`, `re.I`'s folds, `casefold`: a
+    // duplicate label by `ß`, a pointer word spelled with `ſ`), several unknown keys (sorted),
+    // URLs `urlsplit` reads (a port, a user, brackets, an IPv4 in brackets).
+    let mut text = one_choice("d17");
+    text["questions"] = json!(serde_json::to_string(&json!([{
+        "question": "D\u{e9}ployer le cache maintenant ?",
+        "because": "le cache est p\u{e9}rim\u{e9}",
+        "options": [{"label": "Oui", "consequence": "d\u{e9}ploy\u{e9} ce soir"},
+                    {"label": "Non", "consequence": "attend lundi"}],
+        "presentation": {"version": 1, "type": "choice", "scope": "le cache",
+                         "stages": ["deployment"], "primary": null,
+                         "primary_reason": "rien \u{e0} montrer"}}])).unwrap());
+    for k in ["question", "options", "presentation"] {
+        text.as_object_mut().unwrap().remove(k);
+    }
+    step(&asker("E-d17"), op, text);
+    let mut broken = one_choice("d18");
+    broken["questions"] = json!("[{");
+    for k in ["question", "options", "presentation"] {
+        broken.as_object_mut().unwrap().remove(k);
+    }
+    step(&asker("E-d18"), op, broken);
+    let mut options_text = one_choice("d19");
+    options_text["options"] = json!("[{\"label\": \"Stra\\u00dfe\", \"consequence\": \"a\"}, \
+                                     {\"label\": \"STRASSE\", \"consequence\": \"b\"}]");
+    step(&asker("E-d19"), op, options_text);
+    let mut not_json = one_choice("d20");
+    not_json["options"] = json!("yes or no");
+    step(&asker("E-d20"), op, not_json);
+    let mut pointing = one_choice("d21");
+    pointing["question"] = json!("\u{17f}ee notes.md");
+    step(&asker("E-d21"), op, pointing);
+    let mut letters = one_choice("d22");
+    letters["question"] = json!("\u{c9}t\u{e9} \u{2014} d\u{e9}ployer le cache \u{17f}rc/x.py ?");
+    letters["presentation"]["steps"] = json!(["lire C:\\Work\\\u{e9}t\u{e9}.md", "ouvrir /etc/h\u{f4}tes"]);
+    step(&asker("E-d22"), op, letters);
+    let mut keys = one_choice("d23");
+    keys["presentation"]["zeta"] = json!(1);
+    keys["presentation"]["Alpha"] = json!(2);
+    keys["presentation"]["mid"] = json!(3);
+    step(&asker("E-d23"), op, keys);
+    for (key, url) in [
+        ("d24", "http://example.com:8080/x"),
+        ("d25", "http://user@example.com/x"),
+        ("d26", "http://[::1]:80/x"),
+        ("d27", "http://[127.0.0.1]/x"),
+        ("d28", "https://ex\u{e4}mple.com/x"),
+        ("d29", "http://ex\u{2100}ample.com/x"),
+    ] {
+        let mut port = approval(key);
+        port["presentation"]["primary"]["url"] = json!(url);
+        step(&asker(&format!("E-{key}")), op, port);
+    }
+    let mut approve = approval("d30");
+    approve["question"] = json!("Approve thi\u{17f} work?");
+    step(&asker("E-d30"), op, approve);
+
+    // `contribute` by a hand-started session: its host and authorization on every act, the key's
+    // included; joined to Contributions the first time; refusals in Python's words.
+    let op = "contribute";
+    let cli = session_grant(ids, "S-11111111-aaaa", Some("devbox"));
+    let bare = session_grant(ids, "S-22222222-bbbb", None);
+    let said = json!({"source": "owner-in-chat", "note": "  asked me to look  "});
+    step(&cli, op, json!({"kind": "observation", "text": " the cache is cold ",
+                          "authorized_by": said, "op_key": "c1"}));
+    step(&cli, op, json!({"kind": "observation", "text": " the cache is cold ",
+                          "authorized_by": said, "op_key": "c1"}));
+    step(&cli, op, json!({"kind": "proposed-work", "text": "warm it at start",
+                          "evidence": ["a", " a ", "b", ""], "authorized_by": "the owner said so",
+                          "op_key": "c2"}));
+    step(&bare, op, json!({"kind": "proposed-work", "text": "and measure it", "op_key": "c3"}));
+    step(&cli, op, json!({"kind": "idea", "text": "x", "op_key": "c4"}));
+    step(&cli, op, json!({"kind": "observation", "text": "  ", "op_key": "c5"}));
+    step(&cli, op, json!({"kind": "observation", "text": "x", "evidence": 5, "op_key": "c6"}));
+    step(&cli, op, json!({"kind": "observation", "text": "x", "authorized_by": {"source": "boss"},
+                          "op_key": "c7"}));
+    step(&bare, op, json!({"kind": "observation", "text": "x",
+                           "authorized_by": {"source": "request"}, "op_key": "c8"}));
+    step(&bare, op, json!({"kind": "observation", "text": "unkeyed, no authorization"}));
+    step(&cli, op, json!({"kind": "observation", "text": "x",
+                          "evidence": (0..31).map(|i| format!("e{i}")).collect::<Vec<_>>(),
+                          "op_key": "c10"}));
+    step(&bare, op, json!({"kind": "observation", "text": "said by request",
+                           "authorized_by": {"source": "request", "request": " opr-123 ",
+                                             "note": 7}, "op_key": "c11"}));
+    step(&bare, op, json!({"kind": "observation", "text": "said by request",
+                           "authorized_by": {"source": "request", "request": " opr-123 "},
+                           "op_key": "c12"}));
+
+    // `record_request` by a hand-started session: a request of its own, with everything it may
+    // say; under one it recorded (the owner's permission inherited, never widened), under another
+    // session's, and refused under the owner's stop, another's work, or nothing.
+    let op = "record_request";
+    let req = |text: &str, key: &str| json!({"conversation": c1, "text": text, "op_key": key});
+    step(&cli, op, req("  tidy the cache  ", "q1"));
+    step(&cli, op, req("  tidy the cache  ", "q1"));
+    step(&bare, op, json!({"conversation": c1, "text": "everything said",
+        "requester_note": " from the chat ", "repository": " Mentis ", "branch": "rust-m3",
+        "runtime": " claude ", "persona": s("persona"), "workflow": s("workflow"),
+        "authorized_by": {"source": "owner-in-chat", "note": " go "},
+        "follow_up": {"depth": 2, "extra": true}, "op_key": "q2"}));
+    step(&cli, op, json!({"conversation": c1, "text": "by request",
+        "authorized_by": {"source": "request", "request": s("plain")},
+        "follow_up": "unrestricted", "op_key": "q3"}));
+    step(&cli, op, json!({"conversation": c1, "text": "said nobody",
+        "authorized_by": {"source": "none"}, "follow_up": "ask", "op_key": "q4"}));
+    let mut under = req("under", "q5");
+    under["parent"] = json!(s("s_req"));
+    step(&cli, op, under.clone());
+    under["op_key"] = json!("q6");
+    under["follow_up"] = json!("unrestricted");
+    step(&cli, op, under.clone());
+    under["op_key"] = json!("q7");
+    under["follow_up"] = json!({"depth": 1});
+    step(&cli, op, under.clone());
+    under["op_key"] = json!("q8");
+    under["follow_up"] = Value::Null;
+    step(&cli, op, under);
+    for (key, parent) in [
+        ("q9", s("s_other")),
+        ("q10", s("s_parked")),
+        ("q11", s("s_retried")),
+        ("q12", s("s_under_parked")),
+        ("q13", s("plain")),
+        ("q14", "opr-ffffffffffff".to_owned()),
+        ("q15", s("c1")),
+    ] {
+        let mut r = req("under another", key);
+        r["parent"] = json!(parent);
+        step(&cli, op, r);
+    }
+    step(&cli, op, json!({"text": "nowhere", "op_key": "q16"}));
+    step(&cli, op, json!({"conversation": s("plain"), "text": "not one", "op_key": "q17"}));
+    step(&cli, op, req("   ", "q18"));
+    step(&cli, op, json!({"conversation": c1, "text": "x", "authorized_by": 5, "op_key": "q19"}));
+    for (k, v) in [
+        ("q20", json!({"depth": 0})),
+        ("q21", json!({"depth": true})),
+        ("q22", json!("sometimes")),
+        ("q23", json!({"depth": 1.0})),
+    ] {
+        let mut r = req("x", k);
+        r["follow_up"] = v;
+        step(&cli, op, r);
+    }
+    for (k, field, v) in [
+        ("q24", "persona", s("workflow")),
+        ("q25", "persona", s("draft")),
+        ("q26", "workflow", s("persona")),
+    ] {
+        let mut r = req("x", k);
+        r[field] = json!(v);
+        step(&cli, op, r);
+    }
+    let mut r = req("x", "q27");
+    r["under"] = json!(s("s_req"));
+    step(&cli, op, r);
+    step(&bare, op, json!({"conversation": c1, "text": "unkeyed request"}));
+    // What was transitional: a Conversation in Trash (409, `ensure_writable`'s words), a later
+    // version of one (400, `version_refusal`'s), and values that aren't text, spelled by `str()`.
+    step(&cli, op, json!({"conversation": s("c2"), "text": "binned", "op_key": "q28"}));
+    step(&cli, op, json!({"conversation": s("renamed"), "text": "a version", "op_key": "q29"}));
+    step(&cli, op, json!({"conversation": c1, "text": ["a", "list", 7, 1.5, null, true,
+        {"k": "v"}], "requester_note": 1e16, "repository": -0.5, "branch": 12345678901234567890u64,
+        "runtime": {"name": "x"}, "op_key": "q30"}));
+    step(&cli, op, json!({"conversation": 5, "text": "x", "op_key": "q31"}));
+
+    // `take_up` by a hand-started session: what the owner's permission or choice covers, under a
+    // request the session carries (recorded, taken up, or granted by the owner); refused for what
+    // the owner dismissed, deferred, is deciding or stopped, and for work of another line.
+    let op = "take_up";
+    let take = |picked: &str, under: &str, key: &str| {
+        json!({"expectation": s(picked), "under": s(under), "op_key": key})
+    };
+    step(&cli, op, take("t_free", "s_req", "u1"));
+    step(&cli, op, take("t_free", "s_req", "u1"));
+    step(&cli, op, take("t_deeper", "t_free", "u2"));
+    step(&cli, op, take("t_chosen", "plain", "u3"));
+    let mut why = take("t_pursued", "s_req", "u4");
+    why["because"] = json!("the owner chose it after all");
+    step(&cli, op, why);
+    step(&cli, op, take("t_governed", "s_req", "u5"));
+    for (i, picked) in [
+        "t_ask", "t_dismissed", "t_awaiting", "t_deferred", "t_withdrawn", "t_carried",
+        "t_parked", "t_elsewhere", "s_other", "t_free",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        step(&cli, op, take(picked, "s_req", &format!("u{}", 10 + i)));
+    }
+    step(&cli, op, take("t_free", "s_parked", "u30"));
+    step(&cli, op, take("t_free", "deep", "u31"));
+    step(&cli, op, json!({"expectation": s("t_free"), "op_key": "u32"}));
+    step(&cli, op, json!({"expectation": "opr-ffffffffffff", "under": s("s_req"), "op_key": "u33"}));
+    step(&cli, op, json!({"under": s("s_req"), "op_key": "u34"}));
+    step(&bare, op, json!({"expectation": s("t_ask"), "under": s("s_other")}));
+
+    // `request_input`: the carried work waits on a block's set, named or found from its post;
+    // refused for somebody's own set, what isn't a set or a post, and no carried request.
+    let op = "request_input";
+    let unrestricted = grant(&s("coach"), "E-free", Some(&s("free")), &c1);
+    let cutover = json!({"set": s("cutover"), "op_key": "w1"});
+    step(&plain, op, cutover.clone());
+    step(&plain, op, cutover);
+    step(&deep, op, json!({"post": s("block_post"), "block": " cutover ", "part": null,
+                            "because": "the window only you know", "op_key": "w2"}));
+    step(&unrestricted, op, json!({"set": s("each"), "op_key": "w3"}));
+    step(&unrestricted, op, json!({"set": s("plain"), "op_key": "w4"}));
+    step(&unrestricted, op, json!({"post": s("block_post"), "op_key": "w5"}));
+    step(&unrestricted, op, json!({"post": "ent-ffffffffffff", "block": "x", "op_key": "w6"}));
+    step(&none, op, json!({"set": s("cutover"), "op_key": "w7"}));
+    step(&unrestricted, op, json!({"set": s("cutover"), "under": "opr-x", "op_key": "w8"}));
+    // A wait it already holds, unanswered, is answered again with nothing written; one the owner
+    // answered (selfish's) is not, so a new one is recorded. A block with no set has one opened,
+    // its rules checked; then found by the next. Refused in `open_set`'s words.
+    step(&plain, op, json!({"set": s("cutover"), "op_key": "w9"}));
+    step(&plain, op, json!({"post": s("block_post"), "block": "later", "op_key": "w10"}));
+    step(&deep, op, json!({"post": s("block_post"), "block": "later", "op_key": "w11"}));
+    step(&plain, op, json!({"post": s("block_post"), "block": "nosuch", "op_key": "w12"}));
+    step(&plain, op, json!({"post": s("block_post"), "block": "cutover", "part": 5, "op_key": "w13"}));
+    step(&plain, op, json!({"post": s("block_post"), "block": "cutover", "part": "0", "op_key": "w14"}));
+    step(&unrestricted, op, json!({"set": s("cutover"), "because": 7, "op_key": "w15"}));
+    step(&selfish, op, json!({"set": s("cutover"), "op_key": "w16"}));
+    step(&plain, op, json!({"post": s("block_post"), "block": "cutover", "part": 0.0, "op_key": "w17"}));
+    step(&widened, op, json!({"set": s("cutover")}));
+
+    // `record_outcome` by a hand-started session: its claim reconciled met where nothing holds it,
+    // remaining work under a trunk still open, no claim for a session that neither recorded nor
+    // carries the work, what the learning hook rules out; refused in Python's words.
+    let op = "record_outcome";
+    let other = json!({"participant": ids["other_session"], "instance": "S-77777777-gggg",
+                       "runtime": "codex", "scope": "manual-session", "operations": null,
+                       "expectation": null, "conversation": null, "host": null, "delivered": []});
+    let close = |exp: &str, key: &str| {
+        json!({"expectation": s(exp), "result": "done", "outcome": "Closed it.", "op_key": key})
+    };
+    let first = json!({"expectation": s("s_close"), "result": "done",
+        "outcome": "  Closed it:\tthe cache   is warm.  ",
+        "references": [{"ref": s("plain"), "text": "the request"}, "a plain note",
+                       {"y": [2], "x": 1}, {"ref": "opr-NOT-HEX"}],
+        "runtimes": [" claude ", "", "codex"], "owner_wait": "  the owner's merge  ",
+        "replies_to": "", "op_key": "o1"});
+    step(&cli, op, first.clone());
+    step(&cli, op, first);
+    step(&cli, op, close("s_close", "o1"));
+    let mut left = close("s_child", "o2");
+    left["remaining"] = json!(["warm the cache", {"work": "measure it",
+        "because": "  numbers first ", "repository": "Mentis", "branch": ""}]);
+    step(&cli, op, left);
+    step(&cli, op, close("s_corrected", "o3"));
+    step(&cli, op, close("s_changed", "o4"));
+    step(&other, op, close("s_req", "o5"));
+    step(&cli, op, close("s_other", "o6"));
+    let mut named = close("s_named", "o7");
+    named["outcome"] = json!(format!("Followed {} throughout \u{2014} done.", s("workflow")));
+    step(&cli, op, named);
+    for (key, exp) in [("o10", s("deep")), ("o11", "opr-ffffffffffff".to_owned()), ("o12", s("c1"))] {
+        step(&cli, op, json!({"expectation": exp, "result": "done", "outcome": "x", "op_key": key}));
+    }
+    let mut bad = close("s_close", "o13");
+    bad["result"] = json!("maybe");
+    step(&cli, op, bad);
+    let mut bad = close("s_close", "o14");
+    bad["outcome"] = json!("   ");
+    step(&cli, op, bad);
+    let mut stopped = close("s_parked", "o15");
+    stopped["remaining"] = json!(["more"]);
+    step(&cli, op, stopped);
+    let mut empty = close("s_close", "o16");
+    empty["remaining"] = json!(["ok", "  "]);
+    step(&cli, op, empty);
+    let mut under = close("s_close", "o17");
+    under["under"] = json!(s("s_req"));
+    step(&cli, op, under);
+    step(&bare, op, json!({"expectation": s("s_close"), "result": "done", "outcome": "again"}));
+    out
+}
+
+/// A hand-started session's grant (`authority.mint_session`).
+fn session_grant(ids: &Value, exe: &str, host: Option<&str>) -> Value {
+    json!({"participant": ids["session"], "instance": exe, "runtime": "claude",
+           "scope": "manual-session", "operations": null, "expectation": null,
+           "conversation": null, "host": host, "delivered": []})
+}
+
+/// One `choice` question, shorthand, its `because` with a dash outside ASCII.
+fn one_choice(key: &str) -> Value {
+    json!({"question": "Ship the cache fix to TEST tonight?",
+           "because": "the cache \u{2014} it's stale, and the owner decides when it ships",
+           "options": [{"label": "Ship", "consequence": "  it goes to TEST now "},
+                       {"label": "Wait", "consequence": "it waits for Monday"}],
+           "presentation": {"version": 1, "type": "choice", "scope": "  the cache fix ",
+                            "stages": ["deployment"], "primary": null,
+                            "primary_reason": "nothing to point at"},
+           "op_key": key})
+}
+
+/// Two questions: references held and not, a commit, a URL, steps naming local files.
+fn batch(ids: &Value, key: &str) -> Value {
+    let c1 = ids["c1"].as_str().unwrap();
+    let plain = ids["plain"].as_str().unwrap();
+    json!({"because": "shared reason for both",
+           "questions": [
+               {"question": "Merge the cache branch into main now?",
+                "options": [{"label": "Merge", "consequence": "main gets docs/cache.md"},
+                            {"label": "Hold", "consequence": "nothing changes"}],
+                "presentation": {"version": 1, "type": "choice", "scope": "the cache branch",
+                    "stages": ["integration"],
+                    "primary": {"kind": "record", "id": c1, "label": " the Conversation "},
+                    "supporting": [
+                        {"kind": "record", "id": plain, "label": "the request"},
+                        {"kind": "record", "id": "ent-ffffffffffff", "label": "gone"},
+                        {"kind": "commit", "repository": " Mentis ",
+                         "sha": "0123456789abcdef0123456789abcdef01234567", "label": "the fix"},
+                        {"kind": "url", "url": "https://example.com/pr/1", "label": "the PR"}],
+                    "steps": ["  run tools/env/test_smoke.py ",
+                              "then read C:\\Work\\evidence\\run.log.", "open /etc/hosts"]}},
+               {"question": "What should the next cache size be?",
+                "because": "  its own reason ",
+                "presentation": {"version": 1, "type": "free_response", "scope": "sizing",
+                    "stages": [], "primary": null, "primary_reason": "no record yet",
+                    "applies_when": " after the merge "}}],
+           "op_key": key})
+}
+
+fn approval(key: &str) -> Value {
+    json!({"question": "Approve the new cache layout before release?",
+           "because": "it changes what every run reads",
+           "presentation": {"version": 1, "type": "action_approval", "scope": "the layout",
+                            "stages": ["design", "implementation"],
+                            "primary": {"kind": "url", "url": "http://example.com/layout",
+                                        "label": "layout"}},
+           "op_key": key})
+}
+
+fn many_problems(key: &str) -> Value {
+    json!({"question": "Pick a name for the cache?", "because": "   ",
+           "options": [{"label": "Alpha", "consequence": "a"}, {"label": " alpha", "consequence": ""},
+                       "not a dict"],
+           "presentation": {"version": 2, "type": "bogus", "scope": "x".repeat(2001),
+                            "stages": ["later"], "colour": "red"},
+           "op_key": key})
+}
+
+fn bad_references(key: &str) -> Value {
+    json!({"question": "Merge the reviewed fix?", "because": "reviewed",
+           "presentation": {"version": 1, "type": "artifact_approval", "scope": "the fix",
+                            "stages": ["integration"],
+                            "primary": {"kind": "url", "url": "ftp://example.com/x", "label": ""},
+                            "supporting": [{"kind": "record", "id": "ENT-12", "label": "x"},
+                                           {"kind": "commit", "repository": "r", "sha": "abc",
+                                            "label": "c", "extra": 1},
+                                           {"kind": "file", "label": "f"}, 3]},
+           "op_key": key})
+}
+
+fn approve_the_work(key: &str) -> Value {
+    json!({"question": "Approve this work?!", "because": "done",
+           "options": [{"label": "Yes", "consequence": "y"}, {"label": "No", "consequence": "n"}],
+           "presentation": {"version": 1, "type": "artifact_approval", "scope": "the work",
+                            "stages": [], "primary": null, "primary_reason": "none",
+                            "steps": "do it"},
+           "op_key": key})
+}
+
+/// A grant answering the seeded request `key` (`runs[key]`): organising with `respond`, or the
+/// ordinary worker grant for work that was minted without it.
+fn answering(ids: &Value, key: &str) -> Value {
+    let run = &ids["runs"][key];
+    let ordinary = key == "wide";
+    json!({"participant": ids["coach"], "instance": run["exe"], "runtime": "claude",
+           "scope": if ordinary { "worker" } else { "organising" },
+           "operations": if ordinary { json!([]) } else { json!(["respond"]) },
+           "expectation": run["exp"], "conversation": ids["c1"], "run": run["run"],
+           "delivered": []})
+}
+
+fn grant_of(v: &Value) -> Grant {
+    let t = |k: &str| v[k].as_str().map(str::to_owned);
+    Grant {
+        scope: t("scope").unwrap(),
+        participant: t("participant"),
+        execution: t("instance"),
+        runtime: t("runtime"),
+        expectation: t("expectation"),
+        conversation: t("conversation"),
+        delivered: None,
+        operations: v["operations"].as_array().map(|o| o.iter().map(|x| x.as_str().unwrap().to_owned()).collect()),
+        run: t("run"),
+        host: t("host"),
+    }
+}
+
+fn rust_answer(w: &Writer, window: &Arc<Window>, s: &Value) -> Value {
+    let s = s.clone();
+    let window = window.clone();
+    let bundle = window.bundle().expect("the render bundle reads");
+    let ran = w.run(move |tx| {
+        let mut ids: Vec<String> = s["ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i.as_str().unwrap().to_owned())
+            .collect();
+        let mut next = |_: &str| ids.remove(0);
+        let mut world = World {
+            now: s["at"].as_f64().unwrap(),
+            new_id: &mut next,
+            window: &window,
+            bundle: &bundle,
+        };
+        let args = pyjson::loads(&s["args"].to_string()).unwrap();
+        let g = grant_of(&s["grant"]);
+        turns::job(tx, s["op"].as_str().unwrap(), &g, &args, &mut world)
+    });
+    match ran {
+        Ok(Answer { status, body }) => json!({"status": status,
+            "body": serde_json::from_str::<Value>(&body.dumps()).unwrap()}),
+        Err(e) => json!({"forwarded": turns::forwarded(&e).expect("a forward, not a failure")}),
+    }
+}
+
+/// Every row of every table.
+fn rows(root: &Path) -> BTreeMap<String, Vec<String>> {
+    let out = python()
+        .arg("-c")
+        .arg(
+            "import sqlite3, sys, json\nc = sqlite3.connect(sys.argv[1])\nout = {}\n\
+             for (t,) in c.execute(\"SELECT name FROM sqlite_master WHERE type='table'\"):\n\
+             \x20   out[t] = sorted(json.dumps(list(r)) for r in c.execute(f'SELECT * FROM \"{t}\"'))\n\
+             print(json.dumps(out))",
+        )
+        .arg(root.join("corpus.db"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+fn same_rows(a: &Path, b: &Path) {
+    let (pr, rr) = (rows(a), rows(b));
+    assert_eq!(pr.keys().collect::<Vec<_>>(), rr.keys().collect::<Vec<_>>());
+    for (t, p) in &pr {
+        let r = &rr[t];
+        assert_eq!(p.len(), r.len(), "the same number of {t} rows");
+        for (p, r) in p.iter().zip(r) {
+            assert_eq!(p, r, "one {t} row, column for column");
+        }
+    }
+}
+
+fn window(root: &Path) -> Arc<Window> {
+    Arc::new(Window::new(root, &dist()))
+}
+
+#[test]
+fn the_rust_door_writes_turns_as_python_s_door_does() {
+    let (base, ids) = seeded("parity");
+    let (a, b) = (base.with_file_name("python"), base.with_file_name("rust"));
+    copy(&base, &a);
+    copy(&base, &b);
+    let steps = steps(&ids);
+    let file = base.with_file_name("steps.json");
+    std::fs::write(&file, Value::from(steps.clone()).to_string()).unwrap();
+    let python_says: Vec<Value> =
+        serde_json::from_str(&side(&["run", a.to_str().unwrap(), file.to_str().unwrap()])).unwrap();
+    let w = window(&b);
+    let (writer, task) = Writer::open(&b, WriterConfig::default()).unwrap();
+    let rust_says: Vec<Value> = steps.iter().map(|s| rust_answer(&writer, &w, s)).collect();
+    drop(writer);
+    task.join();
+    let mut said = BTreeMap::new();
+    for (i, (p, r)) in python_says.iter().zip(&rust_says).enumerate() {
+        assert_eq!(p, r, "step {i}: {}", steps[i]);
+        println!(
+            "step {i} {} {}: {}",
+            steps[i]["op"],
+            steps[i]["args"]["op_key"],
+            p["body"]["error"].as_str().map_or(
+                format!(
+                    "{} {}",
+                    p["status"],
+                    p["body"].get("workflow").or(p["body"].get("ready_now")).unwrap_or(&Value::Null)
+                ),
+                |e| e.chars().take(90).collect()
+            )
+        );
+        let b = &p["body"];
+        let what = if b["replayed"] == json!(true) {
+            "replayed".to_owned()
+        } else if p["status"] == 200 && b.get("form").is_some() {
+            format!(
+                "form questions={} warnings={}",
+                b["questions"].as_array().map_or(0, Vec::len),
+                b.get("warnings").is_some()
+            )
+        } else if p["status"] == 200 {
+            format!(
+                "may_pursue={} problems={}",
+                b["may_pursue"],
+                b["rendering"]["problems"].as_array().map_or(0, Vec::len)
+            )
+        } else {
+            format!("refused {}", p["status"])
+        };
+        *said.entry(what).or_insert(0) += 1;
+    }
+    assert_eq!(python_says.len(), rust_says.len());
+    println!("{} steps equal: {said:?}", rust_says.len());
+    for want in ["may_pursue=true", "may_pursue=false", "form questions=2 warnings=true"] {
+        assert!(
+            said.keys().any(|k| k.starts_with(want)),
+            "a step answered {want}: {said:?}"
+        );
+    }
+    assert!(
+        said.keys().any(|k| k.contains("problems=") && !k.ends_with("problems=0")),
+        "a written Turn the render check found problems in: {said:?}"
+    );
+    // `record_outcome`: met where nothing holds it, no claim for another session, remaining work,
+    // and what the learning hook ruled out, each said by both.
+    let outcomes: Vec<&Value> = python_says
+        .iter()
+        .zip(&steps)
+        .filter(|(p, s)| {
+            s["op"] == "record_outcome" && p["status"] == 200 && p["body"]["replayed"].is_null()
+        })
+        .map(|(p, _)| p)
+        .collect();
+    let reasons: BTreeSet<&str> = outcomes
+        .iter()
+        .flat_map(|p| p["body"]["learning"]["ruled_out"].as_array().unwrap())
+        .map(|r| r["reason"].as_str().unwrap())
+        .collect();
+    for want in [
+        "deferred",
+        "within-authorization",
+        "owner-authorized",
+        "single-correction",
+        "adapted-and-recorded",
+    ] {
+        assert!(reasons.contains(want), "an outcome ruled out {want}: {reasons:?}");
+    }
+    assert!(outcomes.iter().any(|p| p["body"]["fulfilled_by"].is_string()), "one recorded met");
+    assert!(outcomes.iter().any(|p| p["body"]["reconciled"]["already"] == json!(true)));
+    assert!(outcomes.iter().any(|p| p["body"].get("claim_why_not").is_some()), "one not claimed");
+    assert!(outcomes.iter().any(|p| p["body"]["remaining"].as_array().is_some_and(|r| r.len() == 2)));
+    // `request_input`: a wait already held answered again, and a set opened for a block.
+    assert!(python_says.iter().any(|p| p["body"]["already"] == json!(true)), "a wait already held");
+    let opened = rows(&b)["operational"]
+        .iter()
+        .filter(|r| r.contains("\"response-set-opened\""))
+        .count();
+    assert_eq!(opened, 3, "the seed's two sets and the one a wait opened");
+    same_rows(&a, &b);
+
+    // What Rust wrote, Python answers again from its key, and the other way round.
+    let d2 = steps
+        .iter()
+        .position(|s| s["args"]["op_key"] == json!("d2"))
+        .unwrap();
+    let resend: Vec<Value> = steps[..1]
+        .iter()
+        .chain(&steps[3..4])
+        .chain(&steps[d2..d2 + 1])
+        .chain(steps.iter().filter(|s| s["args"]["op_key"] == json!("o2")))
+        .cloned()
+        .map(|mut s| {
+            s["ids"] = json!((1..=20).map(|i| format!("x-{i}")).collect::<Vec<_>>());
+            s
+        })
+        .collect();
+    let rfile = base.with_file_name("resend.json");
+    std::fs::write(&rfile, Value::from(resend.clone()).to_string()).unwrap();
+    let python_again: Vec<Value> =
+        serde_json::from_str(&side(&["run", b.to_str().unwrap(), rfile.to_str().unwrap()]))
+            .unwrap();
+    let (writer, task) = Writer::open(&a, WriterConfig::default()).unwrap();
+    let rust_again: Vec<Value> = resend.iter().map(|s| rust_answer(&writer, &w, s)).collect();
+    drop(writer);
+    task.join();
+    assert_eq!(python_again, rust_again, "a resend is answered alike, whoever wrote it");
+    for got in &python_again {
+        assert_eq!(got["body"]["replayed"], json!(true), "{got}");
+    }
+    same_rows(&a, &b);
+}
+
+#[test]
+fn concurrent_sends_of_one_key_are_recorded_once() {
+    let (base, ids) = seeded("concurrent");
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let g = grant(&s("coach"), "E-plain", Some(&s("plain")), &s("c1"));
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let writer = Arc::new(writer);
+    let answers: Vec<Value> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..16)
+            .map(|i| {
+                let (writer, w, g) = (writer.clone(), w.clone(), g.clone());
+                scope.spawn(move || {
+                    let step = json!({"grant": g, "op": "record_discovered_work",
+                        "args": rdw("found at once", "same-key"), "at": T0,
+                        "ids": (0..8).map(|n| format!("c{i:02}-{n}")).collect::<Vec<_>>()});
+                    rust_answer(&writer, &w, &step)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    drop(writer);
+    task.join();
+    let ran: Vec<&Value> = answers
+        .iter()
+        .filter(|a| a["body"].get("replayed").is_none())
+        .collect();
+    assert_eq!(ran.len(), 1, "one send ran: {answers:?}");
+    for a in &answers {
+        assert_eq!(a["status"], 200);
+        assert_eq!(a["body"]["turn"], ran[0]["body"]["turn"], "every send names one Turn");
+    }
+    let counted = rows(&base)["operational"]
+        .iter()
+        .filter(|r| r.contains("\"work-discovered\"") && r.contains("found at once"))
+        .count();
+    assert_eq!(counted, 1, "one finding recorded");
+}
+
+#[test]
+fn concurrent_asks_of_one_key_make_one_form() {
+    let (base, ids) = seeded("concurrent-ask");
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let g = grant(&s("coach"), "E-ask", Some(&s("plain")), &s("c1"));
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let writer = Arc::new(writer);
+    let answers: Vec<Value> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..16)
+            .map(|i| {
+                let (writer, w, g) = (writer.clone(), w.clone(), g.clone());
+                scope.spawn(move || {
+                    let step = json!({"grant": g, "op": "request_decision",
+                        "args": one_choice("same-ask"), "at": T0,
+                        "ids": (0..8).map(|n| format!("q{i:02}-{n}")).collect::<Vec<_>>()});
+                    rust_answer(&writer, &w, &step)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    drop(writer);
+    task.join();
+    let ran: Vec<&Value> = answers
+        .iter()
+        .filter(|a| a["body"].get("replayed").is_none())
+        .collect();
+    assert_eq!(ran.len(), 1, "one send ran: {answers:?}");
+    for a in &answers {
+        assert_eq!(a["status"], 200, "{a}");
+        assert_eq!(a["body"]["form"], ran[0]["body"]["form"], "every send names one form");
+    }
+    let counted = rows(&base)["operational"]
+        .iter()
+        .filter(|r| r.contains("\"decision-form\""))
+        .count();
+    // The seeded Brain holds one form already (f7's).
+    assert_eq!(counted, 2, "one form recorded");
+}
+
+#[test]
+fn concurrent_contributions_of_one_key_are_recorded_once() {
+    let (base, ids) = seeded("concurrent-contribute");
+    let g = session_grant(&ids, "S-44444444-dddd", Some("devbox"));
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let writer = Arc::new(writer);
+    let answers: Vec<Value> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..16)
+            .map(|i| {
+                let (writer, w, g) = (writer.clone(), w.clone(), g.clone());
+                scope.spawn(move || {
+                    let step = json!({"grant": g, "op": "contribute",
+                        "args": {"kind": "proposed-work", "text": "at once", "op_key": "same"},
+                        "at": T0, "ids": (0..8).map(|n| format!("k{i:02}-{n}")).collect::<Vec<_>>()});
+                    rust_answer(&writer, &w, &step)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    drop(writer);
+    task.join();
+    let ran = answers.iter().filter(|a| a["body"].get("replayed").is_none()).count();
+    assert_eq!(ran, 1, "one send ran: {answers:?}");
+    for a in &answers {
+        assert_eq!(a["status"], 200, "{a}");
+        assert_eq!(a["body"]["turn"], answers[0]["body"]["turn"], "every send names one Turn");
+    }
+    let counted = rows(&base)["operational"]
+        .iter()
+        .filter(|r| r.contains("\"contribution-recorded\""))
+        .count();
+    assert_eq!(counted, 1, "one contribution recorded");
+}
+
+/// Sixteen sends of one op key, at once, through one writer: one ran, the rest replay it, and one
+/// more `act` is recorded.
+fn sixteen_at_once(name: &str, make: impl Fn(&Value) -> (Value, Value), op: &str, act: &str) {
+    let (base, ids) = seeded(name);
+    let (g, args) = make(&ids);
+    let quoted = format!("\"{act}\"");
+    let before = rows(&base)["operational"].iter().filter(|r| r.contains(&quoted)).count();
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let writer = Arc::new(writer);
+    let answers: Vec<Value> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..16)
+            .map(|i| {
+                let (writer, w, g, args) = (writer.clone(), w.clone(), g.clone(), args.clone());
+                scope.spawn(move || {
+                    let step = json!({"grant": g, "op": op, "args": args, "at": T0,
+                        "ids": (0..8).map(|n| format!("m{i:02}-{n}")).collect::<Vec<_>>()});
+                    rust_answer(&writer, &w, &step)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    drop(writer);
+    task.join();
+    let ran = answers.iter().filter(|a| a["body"].get("replayed").is_none()).count();
+    assert_eq!(ran, 1, "one send ran: {answers:?}");
+    for a in &answers {
+        assert_eq!(a["status"], 200, "{a}");
+        assert_eq!(a["body"]["turn"], answers[0]["body"]["turn"], "every send names one Turn");
+    }
+    let counted = rows(&base)["operational"].iter().filter(|r| r.contains(&quoted)).count();
+    assert_eq!(counted, before + 1, "one {act} recorded");
+}
+
+#[test]
+fn concurrent_requests_of_one_key_are_recorded_once() {
+    sixteen_at_once(
+        "concurrent-request",
+        |ids| {
+            (
+                session_grant(ids, "S-55555555-eeee", Some("devbox")),
+                json!({"conversation": ids["c1"], "text": "at once", "op_key": "same"}),
+            )
+        },
+        "record_request",
+        "manual-session-request-recorded",
+    );
+}
+
+#[test]
+fn concurrent_take_ups_of_one_key_are_recorded_once() {
+    sixteen_at_once(
+        "concurrent-take-up",
+        |ids| {
+            (
+                session_grant(ids, "S-66666666-ffff", None),
+                json!({"expectation": ids["t_free"], "under": ids["s_req"], "op_key": "same"}),
+            )
+        },
+        "take_up",
+        "expectation-assigned",
+    );
+}
+
+#[test]
+fn concurrent_waits_of_one_key_are_recorded_once() {
+    sixteen_at_once(
+        "concurrent-input",
+        |ids| {
+            let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+            (
+                grant(&s("coach"), "E-wait", Some(&s("plain")), &s("c1")),
+                json!({"set": ids["cutover"], "op_key": "same"}),
+            )
+        },
+        "request_input",
+        "input-requested",
+    );
+}
+
+#[test]
+fn concurrent_outcomes_of_one_key_are_recorded_once() {
+    sixteen_at_once(
+        "concurrent-outcome",
+        |ids| {
+            (
+                session_grant(ids, "S-88888888-hhhh", Some("devbox")),
+                json!({"expectation": ids["s_close"], "result": "done", "outcome": "at once",
+                       "op_key": "same"}),
+            )
+        },
+        "record_outcome",
+        "manual-session-outcome-recorded",
+    );
+}
+
+/// An open challenge anywhere in the record: which governing material a session's brief supplies
+/// is composition's (Python's), so the learning hook's `_contested` is Python's to answer.
+#[test]
+fn an_open_challenge_leaves_the_outcome_to_python() {
+    let (base, ids) = seeded_with("disputed", &["disputed"]);
+    let cli = session_grant(&ids, "S-99999999-iiii", Some("devbox"));
+    let before = rows(&base);
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let step = json!({"grant": cli, "op": "record_outcome",
+        "args": {"expectation": ids["s_close"], "result": "done", "outcome": "closed",
+                 "op_key": "d1"},
+        "at": T0, "ids": (0..20).map(|n| format!("d-{n}")).collect::<Vec<_>>()});
+    let got = rust_answer(&writer, &w, &step);
+    drop(writer);
+    task.join();
+    assert!(
+        got["forwarded"].as_str().is_some_and(|f| f.contains("challenge")),
+        "{got}"
+    );
+    assert_eq!(rows(&base), before, "nothing written");
+}
+
+#[test]
+fn what_rust_forwards_it_leaves_unwritten() {
+    let (base, ids) = seeded("forward");
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let c1 = s("c1");
+    let plain = grant(&s("coach"), "E-plain", Some(&s("plain")), &c1);
+    let binned = grant(&s("coach"), "E-bin", Some(&s("binned")), &s("c2"));
+    let renamed = grant(&s("coach"), "E-ren", Some(&s("renamed_req")), &s("renamed"));
+    let mut magnet = plain.clone();
+    magnet["scope"] = json!("magnet:ent-000000000000");
+    let mut session = plain.clone();
+    session["scope"] = json!("manual-session");
+    let cases = [
+        (binned, json!({"work": "in Trash", "op_key": "f1"})),
+        (renamed, json!({"work": "a version", "op_key": "f2"})),
+        (
+            plain.clone(),
+            json!({"work": "regards", "regarding": [s("plain")], "op_key": "f3"}),
+        ),
+        (plain.clone(), json!({"work": ["a", "list"], "op_key": "f4"})),
+        (
+            plain.clone(),
+            json!({"work": "why", "because": 7, "op_key": "f5"}),
+        ),
+        (plain.clone(), json!({"work": "a NUL \u{0} here", "op_key": "f6"})),
+        (magnet, json!({"work": "magnet", "op_key": "f7"})),
+        (session, json!({"work": "session", "op_key": "f8"})),
+    ];
+    let mut cases: Vec<(Value, Value)> = cases.into_iter().collect();
+    let r = |k: &str| answering(&ids, k);
+    let mut unrun = r("f8");
+    unrun["run"] = Value::Null;
+    let other = ids["runs"]["r1"]["turn"].clone();
+    // `respond`: what is a claim, a choice, a placement or a form, or isn't admitted, forwards.
+    for (g, args) in [
+        (r("f1"), json!({"text": "done", "fulfils": true, "op_key": "g1"})),
+        (
+            r("f2"),
+            json!({"text": "done\n\n```outcome\nresult: met\nsummary: tidy\n```", "op_key": "g2"}),
+        ),
+        (r("f3"), json!({"text": "Which?\n\n- one\n- two", "op_key": "g3"})),
+        (
+            r("f4"),
+            json!({"parts": [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}],
+                   "op_key": "g4"}),
+        ),
+        (r("f5"), json!({"text": "elsewhere", "replies_to": other, "op_key": "g5"})),
+        (r("f6"), json!({"text": "cited", "results": ["ent-x"], "op_key": "g6"})),
+        (r("f7"), json!({"text": "with a form waiting", "op_key": "g7"})),
+        (unrun, json!({"text": "no run", "op_key": "g8"})),
+        (r("narrow"), json!({"text": "narrowed away", "op_key": "g9"})),
+    ] {
+        cases.push((g, args));
+    }
+    // `request_decision`: a placement, a run's waiting form, a request that isn't an expectation,
+    // JSON text `json.loads` reads and `pyjson` can't hold (a lone surrogate).
+    let asker = |exe: &str| grant(&s("coach"), exe, Some(&s("plain")), &c1);
+    let f7 = &ids["runs"]["f7"];
+    let waiting = grant(&s("coach"), f7["exe"].as_str().unwrap(), f7["exp"].as_str(), &c1);
+    let mut on = one_choice("h1");
+    on["on"] = other.clone();
+    let mut lone = one_choice("h2");
+    lone["options"] = json!("[{\"label\": \"\\ud800\", \"consequence\": \"x\"}]");
+    for (g, args) in [
+        (asker("E-h1"), on),
+        (asker("E-h2"), lone),
+        (waiting, one_choice("h4")),
+        (grant(&s("coach"), "E-h7", Some(&c1), &c1), one_choice("h7")),
+    ] {
+        cases.push((g, args));
+    }
+    // `contribute`: governed material, `regarding`, a session's `under`.
+    let cli = session_grant(&ids, "S-33333333-cccc", Some("devbox"));
+    for args in [
+        json!({"kind": "finding", "text": "found", "op_key": "i1"}),
+        json!({"kind": "observation", "text": "x", "regarding": [c1.clone()], "op_key": "i2"}),
+        json!({"kind": "observation", "text": "x", "under": "opr-x", "op_key": "i3"}),
+    ] {
+        cases.push((cli.clone(), args));
+    }
+    // `record_request`: words `str()` spells that `repr` can't quote.
+    cases.push((
+        cli.clone(),
+        json!({"conversation": c1.clone(), "text": ["\u{e9}t\u{e9}"], "op_key": "j1"}),
+    ));
+    // `take_up`: a `because` `str()` spells, an `expectation` it spells.
+    for args in [
+        json!({"expectation": s("t_free"), "under": s("s_req"), "because": 7, "op_key": "k1"}),
+        json!({"expectation": ["a"], "under": s("s_req"), "op_key": "k2"}),
+    ] {
+        cases.push((cli.clone(), args));
+    }
+    // `request_input`: a `because` its store fails on, a part `True` compared with a set's.
+    for (g, args) in [
+        (plain.clone(), json!({"set": s("cutover"), "because": ["x"], "op_key": "l1"})),
+        (plain.clone(), json!({"post": s("block_post"), "block": "cutover", "part": true, "op_key": "l2"})),
+    ] {
+        cases.push((g, args));
+    }
+    // `record_outcome`: a claim short of met, an approval, a placement elsewhere, a learning signal
+    // (found after its writes), a finished trunk the owner is asked about, words `str()` spells.
+    let close = |exp: &str, key: &str| {
+        json!({"expectation": s(exp), "result": "done", "outcome": "closed", "op_key": key})
+    };
+    let mut partial = close("s_close", "p1");
+    partial["result"] = json!("partial");
+    let mut approving = close("s_close", "p2");
+    approving["approval"] = json!({"mode": "existing"});
+    let mut placed = close("s_close", "p3");
+    placed["replies_to"] = other.clone();
+    let mut spelled = close("s_close", "p6");
+    spelled["references"] = json!("a string");
+    let mut runtimes = close("s_close", "p7");
+    runtimes["runtimes"] = json!([5]);
+    for args in [
+        partial,
+        approving,
+        placed,
+        close("s_after", "p4"),
+        close("s_req", "p5"),
+        spelled,
+        runtimes,
+    ] {
+        cases.push((cli.clone(), args));
+    }
+    let op_of = |args: &Value| {
+        if args.get("outcome").is_some() {
+            "record_outcome"
+        } else if args.get("set").is_some() || args.get("block").is_some() {
+            "request_input"
+        } else if args.get("expectation").is_some() {
+            "take_up"
+        } else if args.get("conversation").is_some() {
+            "record_request"
+        } else if args.get("kind").is_some() {
+            "contribute"
+        } else if args.get("work").is_some() {
+            "record_discovered_work"
+        } else if args.get("text").is_some() || args.get("parts").is_some() {
+            "respond"
+        } else {
+            "request_decision"
+        }
+    };
+    let before = rows(&base);
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    for (i, (g, args)) in cases.iter().enumerate() {
+        let step = json!({"grant": g, "op": op_of(args), "args": args, "at": T0,
+                          "ids": (0..20).map(|n| format!("f{i}-{n}")).collect::<Vec<_>>()});
+        let got = rust_answer(&writer, &w, &step);
+        assert!(got.get("forwarded").is_some(), "case {i} forwards: {got}");
+        println!("case {i}: {}", got["forwarded"]);
+    }
+    drop(writer);
+    task.join();
+    assert_eq!(rows(&base), before, "nothing written");
+}

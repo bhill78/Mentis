@@ -121,7 +121,9 @@ def validate_question(raw, *, because=None, path="question", authoring=True):
                 bad(p + ".url", "http_url")
         else:
             bad(p + ".kind", "unsupported_reference_kind")
-        for k in v.keys() - keys:
+        # SORTED, so the refusal says the same words every time (a set's order
+        # is the process's hash seed's) and the Rust door can say them too.
+        for k in sorted(v.keys() - keys, key=str):
             bad(p + "." + str(k), "unknown_key")
         return copy.deepcopy(v)
 
@@ -157,7 +159,7 @@ def validate_question(raw, *, because=None, path="question", authoring=True):
     if not isinstance(meta, dict):
         bad(p, "required" if meta is None else "object")
     else:
-        for k in meta.keys() - PRESENTATION_KEYS:
+        for k in sorted(meta.keys() - PRESENTATION_KEYS, key=str):
             bad(p + "." + str(k), "unknown_key")
         if type(meta.get("version")) is not int or meta["version"] != 1:
             bad(p + ".version", "unsupported_version")

@@ -27,11 +27,20 @@ pub const LEDGER: &[(&str, &str)] = &[
         "0002-erasure",
         "b63e365b2978a121f7d26a1dc4040860f3ba56a01a06948d001df0721beddeae",
     ),
+    // An index on `operational(act, seq)`, additive, min_reader 2: no row or rule changes.
+    (
+        "0003-operational-act-index",
+        "2099ed22f94cfa79ffedd53dd7f1f91fd6d6105df1097a33f398fd38e0e8e133",
+    ),
 ];
 
 /// The schema version this build reads to: the last of [`LEDGER`]. A Brain at a later version is
 /// opened when every ledger row's `min_reader` is at most this.
 pub const READER_VERSION: i64 = LEDGER.len() as i64;
+/// How much of [`LEDGER`] a Brain must hold to be read: through `0002-erasure`, whose rules every
+/// reader and the writer depend on. A later additive step (an index) may be absent -- a Brain not yet
+/// migrated, or rolled back to a release before it -- and is read the same.
+pub const LEDGER_LEAST: usize = 2;
 
 /// Each class's cap on open scopes: the one table of them. Foreground and Agent each take what
 /// `spine/store.py`'s readers keep idle (`_IDLE_READERS`). Only Foreground is exercised in R1.
@@ -311,12 +320,16 @@ pub(crate) fn check_ledger(conn: &Connection) -> Result<(), OpenRefused> {
         .map_err(unreadable)?
         .collect::<Result<_, _>>()
         .map_err(unreadable)?;
-    let known = found.len() >= LEDGER.len()
+    // THE PREFIX THIS BUILD NAMES must match row for row. Two relaxations, each additive only:
+    // fewer rows down to LEDGER_LEAST (a Brain not yet migrated to a later additive step, read the
+    // same), and more rows than LEDGER names when each says a reader of this version may use it.
+    let prefix = found.len() >= LEDGER_LEAST
         && found
             .iter()
             .zip(LEDGER)
             .all(|((id, sum), (want_id, want_sum))| id == want_id && sum == want_sum);
-    if known && found.len() == LEDGER.len() {
+    let known = prefix && found.len() >= LEDGER.len();
+    if prefix && found.len() <= LEDGER.len() {
         return Ok(());
     }
     // A LATER MIGRATION THIS BUILD DOESN'T NAME is read as Python's gate reads it

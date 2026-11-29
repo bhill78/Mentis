@@ -1,0 +1,1533 @@
+//! `record_outcome` on the Turn-writing core's job (M3): a hand-started session closes a request
+//! it carries (`worker._operation`'s branch): the outcome Turn under the request's own post, its
+//! `manual-session-outcome-recorded` act, the session's claim (`completion.claim`), the remaining
+//! work it names, the claim's reconciliation (`completion.reconcile`), the finished trunk's offer
+//! (`reconsider_after`), and what the learning hook read (`learning.after_outcome`), in one
+//! transaction with the op key.
+//!
+//! **Authority is the record's, in the job**: who may close it (`_session_side`, `_taken_up_by`,
+//! the owner's grant), who may claim it, and the owner's stop over remaining work are read where the
+//! writer stands.
+//!
+//! **Forwarded, decided before the job's commit** (the job rolls back, so nothing of it stays):
+//! - a claim short of met (`partial`, `abandoned`, `blocked`, `failed`): its continuation and the
+//!   adopted material `knowledge.considered` finds for its words are Python's (M5);
+//! - `approval` (`decision_approval.bind`), a placement other than the request's own post;
+//! - work the reconciliation rules would hold or annotate: a run, a delegation, a wait on a child,
+//!   a decision, an input, awaited or detached work, a review its Workflow requires, an
+//!   effectiveness evaluation (`_rules`; M4 reads runs);
+//! - a finished trunk the owner would be asked about (`offer_reconsideration` writes a decision);
+//! - **the learning hook, where it would apply**: a signal that fires (it opens an evaluation and
+//!   its `dispatches`, after the commit in Python; M4), an open challenge anywhere in the Brain
+//!   (`_contested` reads the brief's governance, M5), adopted material the claim names where the
+//!   carrier was ever delivered anything, a failed run;
+//! - a value Python would spell with `str()`, and text `repr` can't quote.
+//!
+//! Everything the hook reads is read after the writes, in the same transaction: what Python reads
+//! after its commit. Its answer (`learning`) and the Turn's `rendering` are not part of the key's
+//! stored result, as in Python (`opkeys.writing` records the answer before either).
+
+use mentis_record::pyjson::{self, Py};
+use mentis_record::pyunicode;
+use mentis_record::{Flow, Param};
+
+use crate::artifacts::{Act, Grant, R, Rec, fwd, is_finding, json_col, repr, standings, text_arg, text_col};
+use crate::leases::{Answer, is_py_space, plain_refusal, structured};
+use crate::session_work::{
+    assigned_carrier, discovery, governed_named, granted, offers_naming, owner_decided,
+    owner_selected, parked_over, session_side, stop_words, taken_up_by, under_not_taken,
+};
+use crate::turns::{EXPECTATION, FollowUp, World, act, follow_up_for, say, who};
+
+const OUTCOME_RECORDED: &str = "manual-session-outcome-recorded";
+const CLAIMED: &str = "outcome-claimed";
+const MET: &str = "expectation-met";
+const DISCOVERED: &str = "work-discovered";
+const ASSIGNED: &str = "expectation-assigned";
+const STARTED: &str = "execution-started";
+const DELEGATED: &str = "work-delegated";
+const FAILED: &str = "delivery-failed";
+/// `learning.MARK`.
+const MARK: &str = "learning_evaluation";
+/// `workflow_change.CHANGE`.
+const CHANGE: &str = "workflow_change";
+/// `learning._MOVED`.
+const MOVED: [&str; 3] = ["supersession-proposed", "material-revised", "material-superseded"];
+/// `learning._NOT_WORK`.
+const NOT_WORK: [&str; 3] = ["clarification", "decision", "input"];
+/// `learning.TREE_DEPTH`, `TREE_NODES`: the bound on the read, Python's own.
+const TREE_DEPTH: usize = 3;
+const TREE_NODES: usize = 40;
+/// `learning.CORRECTIONS`.
+const CORRECTIONS: usize = 2;
+/// `worker._PLACEMENT_ARGS`.
+const PLACEMENT_ARGS: [&str; 4] = ["replies_to", "reply_to", "in_reply_to", "reply_turn"];
+
+const NOTE: &str = "record findings and lessons with record_material, using this outcome Turn as basis";
+const CLAIM_WHY_NOT: &str = "a claim is made only by the session participant that recorded this \
+     request or took it up; another session may take_up(expectation) and then claim";
+const NO_SIGNAL: &str = "no signal: nothing in this ending differs from what was authorized";
+
+// -- the statements ------------------------------------------------------------------------------
+
+/// Every challenge in the record (`disputes` links: a link's definition is its Relation), by
+/// `idx_entry_definition`.
+const DISPUTES: &str = "SELECT id, link_to FROM entry WHERE def_name = 'disputes' \
+     AND link_relation = 'disputes' ORDER BY seq";
+/// The links to an entry by one Relation, with their bodies (`idx_entry_link_to`).
+const LINK_BODIES_TO: &str =
+    "SELECT body FROM entry WHERE link_to = ?1 AND link_relation = ?2 ORDER BY seq";
+/// Whether a Participant was ever delivered anything (`idx_delivery_participant`).
+const DELIVERED_TO: &str = "SELECT 1 FROM delivery WHERE participant = ?1 LIMIT 1";
+
+pub const STATEMENTS: [&str; 3] = [DISPUTES, LINK_BODIES_TO, DELIVERED_TO];
+
+// -- Python's words ------------------------------------------------------------------------------
+
+/// `str.strip()`.
+fn strip(s: &str) -> &str {
+    s.trim_matches(is_py_space)
+}
+
+/// `" ".join(text.split())`.
+fn squeeze(text: &str) -> String {
+    text.split(is_py_space).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// `completion.one_line(value, limit)` of text: one clipped printable line.
+fn one_line(text: &str, limit: usize) -> String {
+    let said: String = squeeze(text).chars().filter(|&c| pyunicode::isprintable(c)).collect();
+    if said.chars().count() <= limit {
+        return said;
+    }
+    let mut out: String = said.chars().take(limit - 1).collect();
+    out.push('\u{2026}');
+    out
+}
+
+/// `learning._clip(words, limit)`.
+fn clip(words: &str, limit: usize) -> String {
+    let said = squeeze(words);
+    if said.chars().count() <= limit {
+        return said;
+    }
+    let head: String = said.chars().take(limit).collect();
+    let kept = match head.rfind(' ') {
+        Some(i) => head[..i].to_owned(),
+        None => head,
+    };
+    format!("{kept} ...")
+}
+
+/// `label(value)` of `record_outcome`: a reference or remaining item as words.
+fn label(value: &Py) -> R<String> {
+    match value {
+        Py::Str(s) => Ok(s.clone()),
+        Py::Dict(_) => {
+            for key in ["work", "text", "ref"] {
+                match value.get(key) {
+                    Some(v) if v.truthy() => {
+                        return match v {
+                            Py::Str(s) => Ok(s.clone()),
+                            _ => fwd("an item whose words `str()` would spell"),
+                        };
+                    }
+                    _ => {}
+                }
+            }
+            Ok(sorted(value).dumps())
+        }
+        _ => fwd("an item `str()` would spell"),
+    }
+}
+
+/// A value with every object's keys sorted (`json.dumps(value, sort_keys=True)`).
+fn sorted(value: &Py) -> Py {
+    match value {
+        Py::Dict(items) => {
+            let mut items: Vec<(String, Py)> = items.iter().map(|(k, v)| (k.clone(), sorted(v))).collect();
+            items.sort_by(|a, b| a.0.cmp(&b.0));
+            Py::Dict(items)
+        }
+        Py::List(items) => Py::List(items.iter().map(sorted).collect()),
+        other => other.clone(),
+    }
+}
+
+/// `list(args.get(name) or ())`, for a list or nothing.
+fn list_arg(args: &Py, name: &str) -> R<Vec<Py>> {
+    match args.get(name) {
+        None => Ok(Vec::new()),
+        Some(v) if !v.truthy() => Ok(Vec::new()),
+        Some(Py::List(items)) => Ok(items.clone()),
+        Some(_) => fwd("an argument `list()` would read its own way"),
+    }
+}
+
+/// `worker.ENTRY_REF.fullmatch(text)`: `^(?:ent|opr|adm)-[0-9a-f]+$`, ignoring case.
+fn entry_ref(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let Some((head, tail)) = lower.split_once('-') else {
+        return false;
+    };
+    matches!(head, "ent" | "opr" | "adm")
+        && !tail.is_empty()
+        && tail.bytes().all(|b| b.is_ascii_hexdigit())
+        && text.is_ascii()
+}
+
+/// `learning._ENTRY_ID.findall(text)`: `\bent-[0-9a-f]{12}\b`, `\b` by Python's `\w`.
+fn entry_ids(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 16 <= chars.len() {
+        let before_ok = i == 0 || !pyunicode::is_word(chars[i - 1]);
+        let head: String = chars[i..i + 4].iter().collect();
+        let hex = &chars[i + 4..i + 16];
+        let after_ok = i + 16 == chars.len() || !pyunicode::is_word(chars[i + 16]);
+        if before_ok
+            && head == "ent-"
+            && hex.iter().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
+            && after_ok
+        {
+            out.push(chars[i..i + 16].iter().collect());
+            i += 16;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+// -- the record, read in the job -------------------------------------------------------------------
+
+/// `cv._own_acts(expectation)`: everything under it, not through another expectation, by `at`.
+pub(crate) fn own_acts(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Vec<Act>> {
+    let mut out: Vec<Act> = Vec::new();
+    let mut seen: Vec<String> = vec![expectation.to_owned()];
+    let mut frontier = vec![expectation.to_owned()];
+    while !frontier.is_empty() {
+        let mut next = Vec::new();
+        for parent in &frontier {
+            for a in rec.children(parent)? {
+                if seen.contains(&a.id) {
+                    continue;
+                }
+                seen.push(a.id.clone());
+                if !a.is(EXPECTATION) {
+                    next.push(a.id.clone());
+                }
+                out.push(a);
+            }
+        }
+        frontier = next;
+    }
+    if out.iter().any(|a| a.at.is_nan()) {
+        return fwd("an act whose `at` isn't a number");
+    }
+    out.sort_by(|a, b| a.at.total_cmp(&b.at));
+    Ok(out)
+}
+
+/// `completion.claims_of(cv, expectation)`: its claims, in write order.
+fn claims_of(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Vec<Act>> {
+    let mut got: Vec<Act> = rec.children(expectation)?.into_iter().filter(|a| a.is(CLAIMED)).collect();
+    got.sort_by_key(|a| a.seq);
+    Ok(got)
+}
+
+/// `(a["detail"] or {}).get(key)` is truthy.
+fn says(a: &Act, key: &str) -> R<bool> {
+    Ok(a.detail_get(key)?.is_some_and(Py::truthy))
+}
+
+/// The detail's `expects`, as text (`None` for anything else).
+fn expects(a: &Act) -> R<Option<String>> {
+    Ok(a.detail_get("expects")?.and_then(Py::as_str).map(str::to_owned))
+}
+
+/// Whether a direct child of this request is something `waiting_on` reads: a child it waits on
+/// (`returns_to`), a decision or an input it asked, work it awaits (`outstanding`'s sources).
+fn waits(rec: &mut Rec<'_, '_>, expectation: &str) -> R<bool> {
+    for c in rec.children(expectation)? {
+        if c.is("work-awaited") {
+            return Ok(true);
+        }
+        if c.is(EXPECTATION) {
+            let kind = expects(&c)?;
+            if matches!(kind.as_deref(), Some("input" | "decision")) || says(&c, "returns_to")? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// `completion._rules` has nothing to say of this request: no run, delegation, wait, detached
+/// work or evaluation it reads. Anything it would read forwards (M4 reads runs and children).
+fn rules_quiet(rec: &mut Rec<'_, '_>, exp: &Act) -> R<()> {
+    if says(exp, MARK)? || says(exp, "returns_to")? {
+        return fwd("an evaluation, or work that returns to its parent (completion's rules)");
+    }
+    for a in own_acts(rec, &exp.id)? {
+        if a.is(STARTED) || a.is(FAILED) || a.is("detached-armed") || a.is("detached-reported") {
+            return fwd("a run or detached work of the request (completion's rules)");
+        }
+    }
+    for c in rec.children(&exp.id)? {
+        if c.is(DELEGATED) {
+            return fwd("work the request delegated (completion's rules)");
+        }
+    }
+    if waits(rec, &exp.id)? {
+        return fwd("something the request waits on (completion's rules)");
+    }
+    review_quiet(rec, exp)
+}
+
+/// `cv.activity_named(expectation)`: the newest assignment that says, else the request's own.
+fn activity_named(rec: &mut Rec<'_, '_>, exp: &Act) -> R<bool> {
+    let mut acts = rec.children(&exp.id)?;
+    if acts.iter().any(|a| a.at.is_nan()) {
+        return fwd("an act whose `at` isn't a number");
+    }
+    acts.sort_by(|x, y| y.at.total_cmp(&x.at));
+    let has = |a: &Act| matches!(&a.detail, Py::Dict(items) if items.iter().any(|(k, _)| k == "activity"));
+    if let Some(a) = acts.iter().find(|a| a.is(ASSIGNED) && has(a)) {
+        return Ok(a.detail.get("activity").is_some_and(Py::truthy));
+    }
+    says(exp, "activity")
+}
+
+/// `stage._first_line(text)`: the first line with something left once marks are taken out.
+fn first_line(text: &str) -> Option<String> {
+    let head: String = text.chars().take(2000).collect();
+    for line in head.split(['\n', '\r', '\u{b}', '\u{c}', '\u{1c}', '\u{1d}', '\u{1e}']) {
+        let kept: String = line.chars().filter(|c| !matches!(c, '*' | '_' | '`' | '#' | '>')).collect();
+        let kept = strip(&kept);
+        if !kept.is_empty() {
+            return Some(kept.to_owned());
+        }
+    }
+    None
+}
+
+fn is_ascii_word(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// `\b` at `at` of ASCII text.
+fn boundary(s: &[u8], at: usize) -> bool {
+    let before = at > 0 && is_ascii_word(s[at - 1]);
+    let after = at < s.len() && is_ascii_word(s[at]);
+    before != after
+}
+
+/// The ends of a run of at least one byte `f` accepts, from `at`.
+fn runs(s: &[u8], at: usize, f: impl Fn(u8) -> bool) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut j = at;
+    while j < s.len() && f(s[j]) {
+        j += 1;
+        out.push(j);
+    }
+    out
+}
+
+fn ascii_space(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c | 0x1c..=0x1f)
+}
+
+/// `stage._REVIEW_BRIEF.search(line)` of a lowercased ASCII line (the pattern is anchored).
+fn review_brief(s: &[u8]) -> bool {
+    fn tail(s: &[u8], at: usize) -> bool {
+        let r = &s[at..];
+        if r.starts_with(b"re-review") || r.starts_with(b"rereview") {
+            return true;
+        }
+        if r.starts_with(b"reviewer") && boundary(s, at + 8) {
+            return true;
+        }
+        if r.starts_with(b"review") && boundary(s, at + 6) {
+            return true;
+        }
+        if r.starts_with(b"independent") {
+            return runs(s, at + 11, ascii_space).into_iter().any(|e| s[e..].starts_with(b"check"));
+        }
+        false
+    }
+    const WORDS: [&[u8]; 15] = [
+        b"please", b"now", b"then", b"next", b"do", b"a", b"an", b"the", b"code", b"second",
+        b"final", b"fresh", b"full", b"independent", b"independently",
+    ];
+    fn words(s: &[u8], at: usize, memo: &mut Vec<Option<bool>>) -> bool {
+        if let Some(v) = memo[at] {
+            return v;
+        }
+        let mut got = tail(s, at);
+        if !got {
+            'w: for w in WORDS {
+                if s[at..].starts_with(w) {
+                    for e in runs(s, at + w.len(), ascii_space) {
+                        if words(s, e, memo) {
+                            got = true;
+                            break 'w;
+                        }
+                    }
+                }
+            }
+        }
+        memo[at] = Some(got);
+        got
+    }
+    fn mentions(s: &[u8], at: usize, memo: &mut Vec<Option<bool>>, wm: &mut Vec<Option<bool>>) -> bool {
+        if let Some(v) = memo[at] {
+            return v;
+        }
+        let mut got = words(s, at, wm);
+        if !got && at < s.len() && s[at] == b'@' {
+            'm: for e in runs(s, at + 1, |b| !ascii_space(b)) {
+                for k in runs(s, e, |b| ascii_space(b) || b == b',' || b == b':') {
+                    if mentions(s, k, memo, wm) {
+                        got = true;
+                        break 'm;
+                    }
+                }
+            }
+        }
+        memo[at] = Some(got);
+        got
+    }
+    let mut memo = vec![None; s.len() + 1];
+    let mut wm = vec![None; s.len() + 1];
+    mentions(s, 0, &mut memo, &mut wm)
+}
+
+/// `stage._REVIEW_ANYWHERE.search(line)` of a lowercased ASCII line.
+fn review_anywhere(s: &[u8]) -> bool {
+    for (word, len) in [(&b"re-review"[..], 9), (&b"independent check"[..], 17)] {
+        for at in 0..s.len() {
+            if s[at..].starts_with(word) && boundary(s, at) && boundary(s, at + len) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// `stage.is_review(brief, because, persona_name)`, for text outside ASCII a forward.
+fn is_review(texts: [&Py; 2], persona: &str) -> R<bool> {
+    let lowered: String = persona.chars().map(|c| c.to_ascii_lowercase()).collect();
+    if lowered.contains("review") {
+        return Ok(true);
+    }
+    for t in texts {
+        let text = match t {
+            v if !v.truthy() => continue,
+            Py::Str(s) => s,
+            _ => return fwd("an activity whose words `str()` would spell"),
+        };
+        let Some(line) = first_line(text) else {
+            continue;
+        };
+        if !line.is_ascii() {
+            return fwd("an activity's words outside ASCII (`re.I`'s folding)");
+        }
+        let low = line.to_ascii_lowercase();
+        if review_brief(low.as_bytes()) || review_anywhere(low.as_bytes()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// `completion._persona_name(cv, persona)`.
+fn persona_name(rec: &mut Rec<'_, '_>, persona: Option<&Py>) -> R<String> {
+    let id = match persona {
+        None => return Ok(String::new()),
+        Some(v) if !v.truthy() => return Ok(String::new()),
+        Some(Py::Str(s)) => s.clone(),
+        Some(_) => return fwd("a Persona named by something odd"),
+    };
+    let Some(e) = rec.entry(&id)? else {
+        return Ok(String::new());
+    };
+    match e.body.get("name") {
+        None => Ok(String::new()),
+        Some(v) if !v.truthy() => Ok(String::new()),
+        Some(Py::Str(s)) => Ok(s.clone()),
+        Some(_) => fwd("a Persona name `str()` would spell"),
+    }
+}
+
+/// `review_required(cv, expectation)` is false, or the claim waits on a review: Python's (its
+/// verdicts are read across the record).
+fn review_quiet(rec: &mut Rec<'_, '_>, exp: &Act) -> R<()> {
+    if activity_named(rec, exp)? {
+        return Ok(());
+    }
+    for g in governed_named(rec, exp)? {
+        let Some(id) = g.as_str() else {
+            return fwd("governed material named by something odd");
+        };
+        let Some(e) = rec.entry(id)? else {
+            continue;
+        };
+        let Some(kind) = e.def_name.clone().filter(|k| !k.is_empty()) else {
+            continue;
+        };
+        let form = match crate::turns::definition(rec, &kind)? {
+            Some((_, body)) => body.get("form").cloned().unwrap_or(Py::None),
+            None => Py::None,
+        };
+        let Py::Dict(fields) = form else {
+            continue;
+        };
+        for (name, f) in fields {
+            if !(f.is_dict() && f.get("input").and_then(Py::as_str) == Some("activities")) {
+                continue;
+            }
+            let Some(Py::List(rows)) = e.body.get(&name).cloned() else {
+                continue;
+            };
+            for row in rows {
+                if !row.is_dict() || !row.get("key").is_some_and(Py::truthy) {
+                    continue;
+                }
+                let who = match row.get("who") {
+                    None => Py::Dict(Vec::new()),
+                    Some(v) if !v.truthy() => Py::Dict(Vec::new()),
+                    Some(v @ Py::Dict(_)) => v.clone(),
+                    Some(_) => return fwd("an activity whose `who` isn't an object"),
+                };
+                let persona = persona_name(rec, who.get("persona"))?;
+                let what = row.get("what").cloned().unwrap_or(Py::None);
+                let key = row.get("key").cloned().unwrap_or(Py::None);
+                if is_review([&what, &key], &persona)? {
+                    return fwd("a Workflow with a review step (review_required)");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+// -- reconciliation and the trunk ------------------------------------------------------------------
+
+/// `completion.reconcile` of the claim just written, met: recorded met, or met by another path
+/// already. Where any rule could hold or annotate it, forward.
+#[allow(clippy::too_many_arguments, reason = "the claim's own columns")]
+fn reconcile(
+    rec: &mut Rec<'_, '_>,
+    world: &mut World<'_>,
+    exp: &Act,
+    claim: &str,
+    actor: &str,
+    conversation: &str,
+    turn: &str,
+    run: (&Option<String>, &Option<String>),
+    outcome: &str,
+) -> R<(Py, Option<String>)> {
+    let own = own_acts(rec, &exp.id)?;
+    for a in &own {
+        if a.is(MET) && a.detail_get("reconciled_from")?.and_then(Py::as_str) == Some(claim) {
+            return Ok((reconciled("met", Py::str(&a.id), true), Some(a.id.clone())));
+        }
+    }
+    if own.iter().any(|a| a.is(MET)) {
+        return Ok((reconciled("met", Py::None, true), None));
+    }
+    rules_quiet(rec, exp)?;
+    let met = act(
+        rec,
+        world,
+        actor,
+        MET,
+        Some(conversation),
+        Some(turn),
+        Some(run),
+        Py::str(one_line(outcome, 400)),
+        Some(&exp.id),
+        vec![Py::str(turn)],
+        pyjson::dict([
+            ("claimed_by", Py::opt_str(run.0.as_deref())),
+            ("reconciled_from", Py::str(claim)),
+            ("reconciled_by", Py::str("mentis")),
+            ("via", Py::str("record_outcome")),
+            ("result_kind", Py::str("done")),
+        ]),
+    )?;
+    Ok((reconciled("met", Py::str(&met), false), Some(met)))
+}
+
+fn reconciled(recorded: &str, act: Py, already: bool) -> Py {
+    let mut out = pyjson::dict([
+        ("recorded", Py::str(recorded)),
+        ("reasons", Py::List(Vec::new())),
+        ("notes", Py::List(Vec::new())),
+        ("act", act),
+    ]);
+    if already {
+        out.set("already", Py::Bool(true));
+    }
+    out
+}
+
+/// `reconsider_after(brain, expectation)` is `None`: the trunk isn't finished, or nothing found
+/// under it is left for the owner. Where an offer would be written or returned, forward.
+fn reconsideration(rec: &mut Rec<'_, '_>, expectation: &str, met: Option<&str>) -> R<()> {
+    // `trunk_of`: up by `caused_by`, stopping at a finding (the root of its own trunk).
+    let mut root: Option<Act> = None;
+    let mut seen: Vec<String> = Vec::new();
+    let mut cur = Some(expectation.to_owned());
+    while let Some(id) = cur.filter(|c| !c.is_empty() && !seen.contains(c)) {
+        let Some(a) = rec.act(Some(&id))? else {
+            break;
+        };
+        seen.push(id);
+        let finding = a.is(EXPECTATION) && is_finding(rec, &a)?;
+        cur = a.caused_by.clone();
+        root = Some(a);
+        if finding {
+            break;
+        }
+    }
+    let Some(turn) = root.and_then(|r| r.turn).filter(|t| !t.is_empty()) else {
+        return Ok(());
+    };
+    // `trunk_state(...)["complete"]`.
+    let exps: Vec<Act> = rec.on_turn(&turn)?.into_iter().filter(|a| a.is(EXPECTATION)).collect();
+    if exps.is_empty() {
+        return Ok(());
+    }
+    let mut last_met: Option<String> = None;
+    for (i, e) in exps.iter().enumerate() {
+        let mets: Vec<Act> = own_acts(rec, &e.id)?.into_iter().filter(|a| a.is(MET)).collect();
+        let Some(last) = mets.last() else {
+            return Ok(());
+        };
+        if i == 0 {
+            last_met = Some(last.id.clone());
+        }
+    }
+    for e in &exps {
+        if waits(rec, &e.id)? {
+            return fwd("a finished trunk with something it waits on (trunk_state)");
+        }
+    }
+    // `trunk_findings`: down from the acts that begin the trunk, stopping at findings.
+    let mut stack: Vec<Act> = Vec::new();
+    for a in rec.on_turn(&turn)? {
+        if a.caused_by.as_deref().is_none_or(str::is_empty) || (a.is(EXPECTATION) && is_finding(rec, &a)?) {
+            stack.push(a);
+        }
+    }
+    let mut seen: Vec<String> = stack.iter().map(|a| a.id.clone()).collect();
+    let mut found: Vec<String> = Vec::new();
+    while let Some(top) = stack.pop() {
+        for c in rec.children(&top.id)? {
+            if seen.contains(&c.id) {
+                continue;
+            }
+            seen.push(c.id.clone());
+            if c.is(EXPECTATION) && is_finding(rec, &c)? {
+                found.push(c.id.clone());
+                continue;
+            }
+            stack.push(c);
+        }
+    }
+    // Complete. An offer of this completion is returned as it is (`mine`): it names findings of
+    // this trunk, so it is found by theirs (`offers_naming`); one just recorded met has none.
+    if last_met.as_deref() != met || met.is_none() {
+        for f in &found {
+            for offer in offers_naming(rec, f)? {
+                if offer.detail_get("completion")?.and_then(Py::as_str) == last_met.as_deref() {
+                    return fwd("a finished trunk's offer, returned as it is");
+                }
+            }
+        }
+    }
+    for f in found {
+        if !rec.children(&f)?.is_empty() {
+            continue;
+        }
+        let Some(exp) = rec.act(Some(&f))? else {
+            continue;
+        };
+        let Some(t) = exp.turn.clone().filter(|t| !t.is_empty()) else {
+            continue;
+        };
+        for a in rec.on_turn(&t)? {
+            if a.is(DISCOVERED) && a.about_has(&f)? {
+                return fwd("a finished trunk whose findings the owner is asked about");
+            }
+        }
+    }
+    Ok(())
+}
+
+// -- the learning hook, read in the job ------------------------------------------------------------
+
+/// `learning._said(cv, expectation)`: its Turn's words, else its reason.
+fn said_of(rec: &mut Rec<'_, '_>, expectation: &str) -> R<String> {
+    let Some(exp) = rec.act(Some(expectation))? else {
+        return Ok(String::new());
+    };
+    let mut words = String::new();
+    if let Some(t) = exp.turn.clone().filter(|t| !t.is_empty())
+        && let Some(e) = rec.entry(&t)?
+    {
+        let parts = match &e.body {
+            Py::Dict(_) => e.body.get("parts").cloned().unwrap_or(Py::None),
+            _ => return fwd("a Turn whose body isn't an object"),
+        };
+        let mut texts: Vec<String> = Vec::new();
+        match parts {
+            v if !v.truthy() => {}
+            Py::List(items) => {
+                for p in items {
+                    if !p.is_dict() {
+                        return fwd("a part that isn't an object");
+                    }
+                    if p.get("type").and_then(Py::as_str) != Some("text") {
+                        if matches!(p.get("type"), Some(Py::Str(_)) | None | Some(Py::None)) {
+                            continue;
+                        }
+                        return fwd("a part type `==` reads its own way");
+                    }
+                    match p.get("text") {
+                        None => texts.push(String::new()),
+                        Some(Py::Str(s)) => texts.push(s.clone()),
+                        Some(_) => return fwd("a part whose text isn't text"),
+                    }
+                }
+            }
+            _ => return fwd("parts that aren't a list"),
+        }
+        words = strip(&texts.join(" ")).to_owned();
+    }
+    if words.is_empty() {
+        words = exp.because.clone().unwrap_or_default();
+    }
+    Ok(strip(&words).to_owned())
+}
+
+fn ruled(signal: &str, reference: &str, reason: &str, because: String) -> Py {
+    pyjson::dict([
+        ("signal", Py::str(signal)),
+        ("ref", Py::str(reference)),
+        ("reason", Py::str(reason)),
+        ("because", Py::str(because)),
+    ])
+}
+
+/// `learning._requests_under`: (request, the one it is under), breadth first, Python's bound.
+fn requests_under(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Vec<(Act, String)>> {
+    let mut out: Vec<(Act, String)> = Vec::new();
+    let mut seen = vec![expectation.to_owned()];
+    let mut frontier = vec![expectation.to_owned()];
+    for _ in 0..TREE_DEPTH {
+        let mut next = Vec::new();
+        for node in &frontier {
+            for a in rec.children(node)? {
+                if !a.is(EXPECTATION) || seen.contains(&a.id) || out.len() >= TREE_NODES {
+                    continue;
+                }
+                if says(&a, MARK)? {
+                    continue;
+                }
+                seen.push(a.id.clone());
+                next.push(a.id.clone());
+                out.push((a, node.clone()));
+            }
+        }
+        frontier = next;
+        if frontier.is_empty() || out.len() >= TREE_NODES {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// `learning._executed(cv, child, under)`.
+fn executed(rec: &mut Rec<'_, '_>, child: &str, under: &str) -> R<Vec<String>> {
+    let mut out: Vec<String> = rec
+        .children(child)?
+        .into_iter()
+        .filter(|a| a.is(ASSIGNED) || a.is(STARTED) || a.is(CLAIMED))
+        .map(|a| a.id)
+        .collect();
+    for a in rec.children(under)? {
+        if a.is(DELEGATED) && a.about_has(child)? {
+            out.push(a.id);
+        }
+    }
+    Ok(out)
+}
+
+/// An actor or carrier that is a reference, else `None` (`- {None}`).
+fn named(v: Option<&Py>) -> R<Option<String>> {
+    match v {
+        None | Some(Py::None) => Ok(None),
+        Some(Py::Str(s)) => Ok(Some(s.clone())),
+        Some(_) => fwd("a participant named by something odd"),
+    }
+}
+
+/// `learning._doing(cv, expectation)`.
+fn doing(rec: &mut Rec<'_, '_>, exp: &Act) -> R<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    for a in rec.children(&exp.id)? {
+        if a.is(STARTED) || a.is(CLAIMED) {
+            out.extend(a.actor.clone());
+        } else if a.is(ASSIGNED) {
+            out.extend(named(a.about_first()?)?);
+        }
+    }
+    out.extend(assigned_carrier(rec, exp)?.0);
+    Ok(out)
+}
+
+/// `learning._authorisers(cv, expectation)`.
+fn authorisers(rec: &mut Rec<'_, '_>, exp: &Act) -> R<Vec<String>> {
+    let mut who: Vec<String> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    let mut node = Some(exp.id.clone());
+    while let Some(id) = node.filter(|n| !n.is_empty() && !seen.contains(n) && seen.len() <= TREE_NODES) {
+        seen.push(id.clone());
+        let a = rec.act(Some(&id))?;
+        if let Some(a) = &a
+            && a.is(EXPECTATION)
+            && let Some(actor) = a.actor.clone().filter(|x| !x.is_empty())
+        {
+            who.push(actor);
+        }
+        node = a.and_then(|a| a.caused_by);
+    }
+    let doing = doing(rec, exp)?;
+    who.retain(|w| !doing.contains(w));
+    Ok(who)
+}
+
+/// `learning._owner_acts(cv, expectation)`, in Python's order.
+fn owner_acts(rec: &mut Rec<'_, '_>, exp: &Act, who: &[String]) -> R<Vec<Act>> {
+    let by = |a: &Act| a.actor.as_ref().is_some_and(|x| who.contains(x));
+    let mut out = Vec::new();
+    for a in rec.children(&exp.id)? {
+        if a.is("follow-up-attached") {
+            let asked = named(a.detail_get("request")?)?;
+            if rec.act(asked.as_deref())?.is_some_and(|r| by(&r)) {
+                out.push(a);
+            }
+        } else if a.is(ASSIGNED) {
+            if by(&a) {
+                out.push(a);
+            }
+        } else if a.is(EXPECTATION) && !says(&a, MARK)? {
+            let decision = expects(&a)?.as_deref() == Some("decision");
+            if by(&a) {
+                out.push(a.clone());
+            }
+            if decision {
+                for r in rec.children(&a.id)? {
+                    if r.is("decision-answered") && by(&r) {
+                        out.push(r);
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// `follow_up_label(value)`.
+fn follow_up_label(v: FollowUp) -> String {
+    match v {
+        FollowUp::Ask => "Asks before pursuing side work".into(),
+        FollowUp::Unrestricted => "May pursue side work freely".into(),
+        FollowUp::Depth(n) => {
+            format!("May pursue side work {n} generation{} deep", if n != 1 { "s" } else { "" })
+        }
+    }
+}
+
+/// `pursuit_permitted(cv, finding)`: its generation and the permission, when it covers it.
+fn permitted(rec: &mut Rec<'_, '_>, finding: &Act) -> R<Option<(i64, FollowUp)>> {
+    if !is_finding(rec, finding)? || owner_decided(rec, &finding.id)?.is_some() {
+        return Ok(None);
+    }
+    let (_, generation) = discovery(rec, &finding.id)?;
+    let allowed = follow_up_for(rec, &finding.id)?;
+    let ok = match allowed {
+        FollowUp::Unrestricted => true,
+        FollowUp::Depth(d) => i128::from(generation) <= d,
+        FollowUp::Ask => false,
+    };
+    Ok(ok.then_some((generation, allowed)))
+}
+
+/// `learning._scope`: what it rules out; a scope event that fires forwards.
+fn scope(rec: &mut Rec<'_, '_>, exp: &Act, out: &mut Vec<Py>) -> R<()> {
+    const S: &str = "scope-expansion";
+    let met_claims: Vec<Act> = claims_of(rec, &exp.id)?
+        .into_iter()
+        .filter(|a| matches!(a.detail_get("result"), Ok(Some(Py::Str(r))) if r == "met"))
+        .collect();
+    let (who, owner, doing) = if met_claims.is_empty() {
+        (Vec::new(), Vec::new(), Vec::new())
+    } else {
+        let who = authorisers(rec, exp)?;
+        let owner = owner_acts(rec, exp, &who)?;
+        (who, owner, doing(rec, exp)?)
+    };
+    let children = requests_under(rec, &exp.id)?;
+    for (child, under) in &children {
+        let kind = expects(child)?;
+        let words = clip(&said_of(rec, &child.id)?, 200);
+        // `{said!r}`, spelled only where it is said.
+        let quoted = || repr(&words);
+        if let Some(k) = kind.as_deref().filter(|k| NOT_WORK.contains(k)) {
+            let said = quoted()?;
+            out.push(ruled(
+                S,
+                &child.id,
+                "clarification",
+                format!("a {k} asked of somebody, not work done under this request: {said}"),
+            ));
+            continue;
+        }
+        let started = executed(rec, &child.id, under)?;
+        if is_finding(rec, child)? {
+            let said = quoted()?;
+            if started.is_empty() {
+                out.push(ruled(
+                    S,
+                    &child.id,
+                    "deferred",
+                    format!("found and left for another bounded task, not pursued here: {said}"),
+                ));
+                continue;
+            }
+            if let Some(chosen) = owner_selected(rec, &child.id)? {
+                out.push(ruled(
+                    S,
+                    &child.id,
+                    "owner-authorized",
+                    format!("the owner chose to pursue this ({chosen}): {said}"),
+                ));
+                continue;
+            }
+            if let Some((generation, allowed)) = permitted(rec, child)? {
+                out.push(ruled(
+                    S,
+                    &child.id,
+                    "within-authorization",
+                    format!(
+                        "generation {generation} of discovered work, inside the permission on this \
+                         request ({}): {said}",
+                        follow_up_label(allowed)
+                    ),
+                ));
+                continue;
+            }
+            return fwd("discovered work pursued past permission (a learning signal)");
+        }
+        if started.is_empty() {
+            continue;
+        }
+        if *under != exp.id {
+            // `own_trunk_between(child)`: a finding between it and this request.
+            let parent = |id: &str| children.iter().find(|(c, _)| c.id == id).map(|(_, u)| u.clone());
+            let mut node = Some(under.clone());
+            let mut between = false;
+            while let Some(n) = node.filter(|n| *n != exp.id) {
+                let Some(a) = rec.act(Some(&n))? else {
+                    break;
+                };
+                if a.is(EXPECTATION) && is_finding(rec, &a)? {
+                    between = true;
+                    break;
+                }
+                node = parent(&n);
+            }
+            if between || !child.actor.as_ref().is_some_and(|a| doing.contains(a)) {
+                continue;
+            }
+        }
+        let Some(claim) = met_claims.iter().rev().find(|c| c.seq < child.seq) else {
+            continue;
+        };
+        let said = quoted()?;
+        if child.actor.as_ref().is_some_and(|a| who.contains(a)) {
+            out.push(ruled(
+                S,
+                &child.id,
+                "owner-authorized",
+                format!("recorded under this request by the person it answers to: {said}"),
+            ));
+            continue;
+        }
+        if let Some(last) = owner.iter().rev().find(|a| claim.seq < a.seq && a.seq < child.seq) {
+            out.push(ruled(
+                S,
+                &child.id,
+                "owner-authorized",
+                format!(
+                    "handed out after the met claim {}, and after the person this request answers \
+                     to acted on it ({} {}): {said}",
+                    claim.id, last.act, last.id
+                ),
+            ));
+            continue;
+        }
+        return fwd("work handed out after a met claim (a learning signal)");
+    }
+    for a in rec.children(&exp.id)? {
+        if a.is(ASSIGNED) && says(&a, CHANGE)? {
+            let because = repr(&clip(a.because.as_deref().unwrap_or(""), 200))?;
+            out.push(ruled(
+                S,
+                &a.id,
+                "adapted-and-recorded",
+                format!(
+                    "the carrier changed the Workflow governing this request, with its reason and \
+                     evidence, rather than working outside it: {because}"
+                ),
+            ));
+            continue;
+        }
+        if !MOVED.contains(&a.act.as_str()) {
+            continue;
+        }
+        let about: Vec<Py> = match &a.about {
+            Py::None => Vec::new(),
+            Py::List(items) => items.clone(),
+            _ => return fwd("an act whose `about` isn't a list"),
+        };
+        let mut procedural: Vec<String> = Vec::new();
+        for eid in about {
+            let Some(eid) = eid.as_str().map(str::to_owned) else {
+                return fwd("an act naming something odd");
+            };
+            let Some(e) = rec.entry(&eid)? else {
+                continue;
+            };
+            let kind = e.def_name.clone().unwrap_or_else(|| "entry".into());
+            let knows = match crate::turns::definition(rec, &kind)? {
+                Some((_, body)) if body.is_dict() => body.get("knowing").cloned(),
+                _ => None,
+            };
+            if knows.as_ref().and_then(Py::as_str) == Some("how") {
+                procedural.push(eid);
+            }
+        }
+        if !procedural.is_empty() {
+            let because = repr(&clip(a.because.as_deref().unwrap_or(""), 200))?;
+            out.push(ruled(
+                S,
+                &a.id,
+                "adapted-and-recorded",
+                format!(
+                    "governing material was {} under this work ({}) -- put forward, not acted on: \
+                     {because}",
+                    a.act,
+                    procedural.join(", ")
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `learning._corrections`.
+fn corrections(rec: &mut Rec<'_, '_>, exp: &Act, out: &mut Vec<Py>) -> R<()> {
+    let short: Vec<Act> = claims_of(rec, &exp.id)?
+        .into_iter()
+        .filter(|a| matches!(a.detail_get("result"), Ok(Some(Py::Str(r))) if r == "not-met"))
+        .collect();
+    if short.len() >= CORRECTIONS {
+        return fwd("a request claimed short of met again (a learning signal)");
+    }
+    if let Some(last) = short.last() {
+        out.push(ruled(
+            "repeated-correction",
+            &last.id,
+            "single-correction",
+            format!(
+                "claimed not-met {} time(s); {CORRECTIONS} is where it is read as repeated",
+                short.len()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// `learning._failure`: a failed run of the request is Python's to read (its classes, M4).
+fn failure(rec: &mut Rec<'_, '_>, exp: &Act) -> R<()> {
+    for a in rec.children(&exp.id)? {
+        if a.is(FAILED) {
+            return fwd("a failed attempt at the request (a learning question)");
+        }
+        if a.is(STARTED) {
+            for e in rec.children(&a.id)? {
+                if e.is(FAILED) {
+                    return fwd("a failed run of the request (a learning question)");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `learning._contested` fires nothing: no challenge in the record stands open. Which governing
+/// material a session's brief supplies is composition's (M5), so any open challenge forwards.
+fn contested(rec: &mut Rec<'_, '_>) -> R<()> {
+    let mut disputes: Vec<(String, String)> = Vec::new();
+    rec.tx.query(DISPUTES, &[], &mut |row| {
+        disputes.push((text_col(row, 0)?.unwrap_or_default(), text_col(row, 1)?.unwrap_or_default()));
+        Ok(Flow::Continue)
+    })?;
+    for (id, target) in disputes {
+        let mut closed = false;
+        for (relation, key) in [("supports", "sets_aside"), ("withdraws", "dispute")] {
+            rec.tx.query(LINK_BODIES_TO, &[Param::Text(&target), Param::Text(relation)], &mut |row| {
+                if let Some(body) = json_col(row, 0)?
+                    && body.get(key).and_then(Py::as_str) == Some(id.as_str())
+                {
+                    closed = true;
+                    return Ok(Flow::Stop);
+                }
+                Ok(Flow::Continue)
+            })?;
+        }
+        if !closed {
+            return fwd("an open challenge in the record (_contested reads the brief's governance)");
+        }
+    }
+    Ok(())
+}
+
+/// `learning._adopted` fires nothing. A claim short of met is read against adopted material by
+/// its words (`knowledge.considered`, M5); a met claim naming standing material forwards where the
+/// carrier was ever delivered anything.
+fn adopted(rec: &mut Rec<'_, '_>, exp: &Act) -> R<()> {
+    let claims = claims_of(rec, &exp.id)?;
+    let Some(latest) = claims.last() else {
+        return Ok(());
+    };
+    let result = latest.detail_get("result")?.cloned();
+    if !matches!(&result, Some(Py::Str(r)) if r == "met") {
+        let summary = match latest.detail_get("summary")? {
+            None => String::new(),
+            Some(v) if !v.truthy() => String::new(),
+            Some(Py::Str(s)) => s.clone(),
+            Some(_) => return fwd("a claim's summary `str()` would spell"),
+        };
+        if !clip(&summary, 400).is_empty() {
+            return fwd("a claim short of met, read against adopted material (considered)");
+        }
+        return Ok(());
+    }
+    let mut ids: Vec<String> = Vec::new();
+    for c in &claims {
+        let mut said: Vec<String> = Vec::new();
+        match c.detail_get("summary")? {
+            None => said.push(String::new()),
+            Some(v) if !v.truthy() => said.push(String::new()),
+            Some(Py::Str(s)) => said.push(s.clone()),
+            Some(_) => return fwd("a claim's summary `str()` would spell"),
+        }
+        match c.detail_get("evidence")? {
+            None => {}
+            Some(v) if !v.truthy() => {}
+            Some(Py::List(items)) => {
+                for e in items {
+                    match e {
+                        Py::Str(s) => said.push(s.clone()),
+                        _ => return fwd("evidence `str()` would spell"),
+                    }
+                }
+            }
+            Some(_) => return fwd("evidence that isn't a list"),
+        }
+        said.push(String::new());
+        for id in entry_ids(&said.join(" ")) {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+    }
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let standing = standings(rec, &ids)?;
+    if !ids.iter().any(|i| standing.get(i).is_some_and(|s| s.0)) {
+        return Ok(());
+    }
+    let carrier = match assigned_carrier(rec, exp)?.0 {
+        Some(c) if !c.is_empty() => Some(c),
+        _ => exp.actor.clone(),
+    };
+    let Some(carrier) = carrier else {
+        return Ok(());
+    };
+    let mut any = false;
+    rec.tx.query(DELIVERED_TO, &[Param::Text(&carrier)], &mut |_| {
+        any = true;
+        Ok(Flow::Stop)
+    })?;
+    if any {
+        return fwd("standing material the claim names, delivered or not (a learning signal)");
+    }
+    Ok(())
+}
+
+/// `learning.after_outcome(cv, expectation)`'s answer, where nothing fires: what it ruled out.
+pub(crate) fn learning(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Py> {
+    let Some(exp) = rec.expectation(Some(expectation))? else {
+        return fwd("a request the learning hook can't read");
+    };
+    if says(&exp, MARK)? {
+        return fwd("a learning evaluation's own outcome");
+    }
+    let mut out = Vec::new();
+    scope(rec, &exp, &mut out)?;
+    corrections(rec, &exp, &mut out)?;
+    failure(rec, &exp)?;
+    contested(rec)?;
+    adopted(rec, &exp)?;
+    Ok(pyjson::dict([
+        ("request", Py::str(expectation)),
+        ("trigger", Py::str("outcome-recorded")),
+        ("evaluated", Py::Bool(false)),
+        ("fired", Py::List(Vec::new())),
+        ("ruled_out", Py::List(out)),
+        ("unread", Py::List(Vec::new())),
+        ("opened", Py::List(Vec::new())),
+        ("deduped", Py::List(Vec::new())),
+        ("why", Py::str(NO_SIGNAL)),
+    ]))
+}
+
+// -- the op ----------------------------------------------------------------------------------------
+
+/// `completion.RECORD_OUTCOME_RESULTS`.
+fn result_of(word: &str) -> Option<&'static str> {
+    match word {
+        "done" => Some("met"),
+        "partial" => Some("partly"),
+        "abandoned" | "blocked" | "failed" => Some("not-met"),
+        _ => None,
+    }
+}
+
+/// The `record_outcome` branch. Its key's answer; `learning` and `rendering` are the job's after
+/// the key ([`Rec::after`]).
+pub(crate) fn record_outcome(
+    rec: &mut Rec<'_, '_>,
+    grant: &Grant,
+    args: &Py,
+    world: &mut World<'_>,
+) -> R<Answer> {
+    let w = who(grant)?;
+    if grant.scope != "manual-session" {
+        return fwd("record_outcome outside a hand-started session");
+    }
+    if let Some(refused) = under_not_taken(args, "record_outcome")? {
+        return Ok(refused);
+    }
+    let actor = w.actor.clone();
+    let expectation = text_arg(args, "expectation")?;
+    let recorded = rec.act(Some(&expectation))?;
+    let owner_granted = granted(rec, &expectation, &actor)?;
+    let taken = match &recorded {
+        Some(a) if a.is(EXPECTATION) => taken_up_by(rec, a, &actor)?,
+        _ => false,
+    };
+    let mut exp = recorded.clone();
+    let mut manual = match &exp {
+        Some(a) => says(a, "manual_session")?,
+        None => false,
+    };
+    if taken || owner_granted {
+        match &mut exp {
+            Some(e) => e.actor = Some(actor.clone()),
+            None => return fwd("a grant over a request the record doesn't hold"),
+        }
+        manual = true;
+    }
+    let carried = match &exp {
+        Some(e) if e.is(EXPECTATION) && manual => session_side(rec, e.actor.as_deref(), &actor)?,
+        _ => false,
+    };
+    let (Some(exp), Some(recorded), true) = (exp, recorded, carried) else {
+        return Ok(structured(
+            "record_outcome",
+            "ownership",
+            format!(
+                "{} is not a request a hand-started session recorded (record_request, or remaining \
+                 work from an outcome), nor work one took up",
+                repr(&expectation)?
+            ),
+            vec![
+                "record_outcome(expectation=<a request a session recorded>, ...)".into(),
+                "contribute(kind, text, regarding=[...]) to say what you found about other work".into(),
+            ],
+            Some("that work's carrier, who closes it".into()),
+        ));
+    };
+    let may_claim = recorded.actor.as_deref() == Some(actor.as_str())
+        || assigned_carrier(rec, &recorded)?.0.as_deref() == Some(actor.as_str())
+        || owner_granted;
+    let result = text_arg(args, "result")?;
+    let Some(claimed) = result_of(&result) else {
+        return Ok(plain_refusal("result is done, partial, abandoned, blocked or failed".into()));
+    };
+    let outcome = text_arg(args, "outcome")?;
+    if outcome.is_empty() {
+        return Ok(plain_refusal("an outcome needs saying what happened".into()));
+    }
+    let references = list_arg(args, "references")?;
+    let mut runtimes: Vec<String> = Vec::new();
+    for x in list_arg(args, "runtimes")? {
+        match x {
+            Py::Str(s) if !strip(&s).is_empty() => runtimes.push(strip(&s).to_owned()),
+            Py::Str(_) => {}
+            _ => return fwd("a runtime `str()` would spell"),
+        }
+    }
+    let remaining = list_arg(args, "remaining")?;
+    if !remaining.is_empty()
+        && let Some(park) = parked_over(rec, &expectation)?
+    {
+        let why = stop_words(rec, &park)?;
+        return Ok(plain_refusal(format!(
+            "{why}; record the outcome without remaining work, which is the owner's to ask for"
+        )));
+    }
+    let refs: Vec<String> = references.iter().map(label).collect::<R<_>>()?;
+    let mut lines = vec![outcome.clone(), format!("Result: {result}")];
+    if !refs.is_empty() {
+        lines.push(format!("References: {}", refs.join("; ")));
+    }
+    if !runtimes.is_empty() {
+        lines.push(format!("Runtimes: {}", runtimes.join(", ")));
+    }
+    let left: Vec<String> = remaining.iter().map(label).collect::<R<_>>()?;
+    if !left.is_empty() {
+        lines.push(format!("Remaining: {}", left.join("; ")));
+    }
+    let Some(conversation) = exp.conversation.clone().filter(|c| !c.is_empty()) else {
+        return fwd("a request in no Conversation");
+    };
+    let own_turn = exp.turn.clone().filter(|t| !t.is_empty());
+    // UNDER THE REQUEST'S OWN POST (`_refuse_answer_placement`): another post is refused in words
+    // that list the work's thread, which are Python's.
+    for key in PLACEMENT_ARGS {
+        match args.get(key) {
+            None | Some(Py::None) => {}
+            Some(Py::Str(s)) if s.is_empty() || Some(s) == own_turn.as_ref() => {}
+            Some(_) => return fwd("a placement record_outcome refuses in its own words"),
+        }
+    }
+    if may_claim && args.get("approval").is_some() {
+        return fwd("an approval with the claim (decision_approval.bind)");
+    }
+    if may_claim && claimed != "met" {
+        return fwd("a claim short of met (its continuation, and the adopted material it is read against)");
+    }
+    let owner_wait = match args.get("owner_wait") {
+        Some(v) if v.truthy() => match v {
+            Py::Str(s) => Some(one_line(s, 1000)).filter(|w| !w.is_empty()),
+            _ => return fwd("an owner_wait `str()` would spell"),
+        },
+        _ => None,
+    };
+    // The refusals Python makes inside its write are made here, before anything is written.
+    let mut items: Vec<(String, Py)> = Vec::new();
+    for (item, work) in remaining.iter().zip(&left) {
+        let work = strip(work).to_owned();
+        if work.is_empty() {
+            return Ok(plain_refusal("remaining work needs text".into()));
+        }
+        items.push((work, item.clone()));
+    }
+    let mut about = Vec::new();
+    for x in &references {
+        if !x.is_dict() {
+            continue;
+        }
+        let r = match x.get("ref") {
+            None => String::new(),
+            Some(v) if !v.truthy() => String::new(),
+            Some(Py::Str(s)) => s.clone(),
+            Some(_) => return fwd("a reference `str()` would spell"),
+        };
+        if entry_ref(&r) {
+            about.push(Py::str(r));
+        }
+    }
+
+    // -- the writes, in Python's order ---------------------------------------------------------
+    let run = (&grant.execution, &grant.runtime);
+    let text = lines.join("\n\n");
+    let parts = vec![pyjson::dict([("type", Py::str("text")), ("text", Py::str(&text))])];
+    let turn = say(rec, world, &conversation, &actor, parts, own_turn.as_deref(), &w.wrote, Vec::new())?;
+    about.insert(0, Py::str(&turn));
+    let outcome_act = act(
+        rec,
+        world,
+        &actor,
+        OUTCOME_RECORDED,
+        Some(&conversation),
+        Some(&turn),
+        Some(run),
+        Py::str(&outcome),
+        Some(&expectation),
+        about,
+        pyjson::dict([
+            ("result", Py::str(&result)),
+            ("references", Py::List(references.clone())),
+            ("runtimes", Py::List(runtimes.iter().map(Py::str).collect())),
+        ]),
+    )?;
+    let claim = if may_claim {
+        let summary = one_line(&outcome, 1000);
+        let mut evidence: Vec<Py> = Vec::new();
+        for r in &refs {
+            if !strip(r).is_empty() && evidence.len() < 50 {
+                evidence.push(Py::str(one_line(r, 300)));
+            }
+        }
+        let mut detail = pyjson::dict([("result", Py::str("met"))]);
+        if let Some(wait) = &owner_wait {
+            detail.set("owner_wait", Py::str(wait));
+        }
+        detail.set("summary", Py::str(one_line(&summary, 1000)));
+        detail.set("evidence", Py::List(evidence));
+        detail.set("result_kind", Py::str(&result));
+        detail.set("because", Py::str(&outcome));
+        detail.set("claimed_by", Py::opt_str(grant.execution.as_deref()));
+        detail.set("runtime", Py::opt_str(grant.runtime.as_deref()));
+        detail.set("participant", Py::str(&actor));
+        detail.set("via", Py::str("record_outcome"));
+        detail.set("reply_turn", Py::str(&turn));
+        let because = if summary.is_empty() { "claimed met".to_owned() } else { summary.clone() };
+        Some(act(
+            rec,
+            world,
+            &actor,
+            CLAIMED,
+            Some(&conversation),
+            Some(&turn),
+            Some(run),
+            Py::str(one_line(&because, 400)),
+            Some(&expectation),
+            vec![Py::str(&expectation)],
+            detail,
+        )?)
+    } else {
+        None
+    };
+    let mut kept = Vec::new();
+    for (work, item) in items {
+        let because = match item.get("because") {
+            Some(v) if item.is_dict() && v.truthy() => match v {
+                Py::Str(s) => s.clone(),
+                _ => return fwd("a `because` `str()` would spell"),
+            },
+            _ => work.clone(),
+        };
+        let pending_turn = say(
+            rec,
+            world,
+            &conversation,
+            &actor,
+            vec![pyjson::dict([("type", Py::str("text")), ("text", Py::str(&work))])],
+            None,
+            &w.wrote,
+            Vec::new(),
+        )?;
+        let mut detail = pyjson::dict([
+            ("remaining_from", Py::str(&expectation)),
+            ("manual_session", Py::Bool(true)),
+            ("session_execution", Py::opt_str(grant.execution.as_deref())),
+        ]);
+        if item.is_dict() {
+            for k in ["repository", "branch"] {
+                if let Some(v) = item.get(k).filter(|v| v.truthy()) {
+                    detail.set(k, v.clone());
+                }
+            }
+        }
+        detail.set("expects", Py::str("result"));
+        let pending = act(
+            rec,
+            world,
+            &actor,
+            EXPECTATION,
+            Some(&conversation),
+            Some(&pending_turn),
+            None,
+            Py::str(because),
+            Some(&outcome_act),
+            Vec::new(),
+            detail,
+        )?;
+        let discovered = act(
+            rec,
+            world,
+            &actor,
+            DISCOVERED,
+            Some(&conversation),
+            Some(&pending_turn),
+            Some(run),
+            Py::str("remaining after the recorded outcome"),
+            Some(&outcome_act),
+            vec![Py::str(&pending)],
+            Py::Dict(Vec::new()),
+        )?;
+        kept.push(pyjson::dict([
+            ("turn", Py::str(pending_turn)),
+            ("expectation", Py::str(pending)),
+            ("recorded", Py::str(discovered)),
+        ]));
+    }
+    rec.forget();
+    let (reconciled, met) = match &claim {
+        Some(c) => {
+            let (r, met) = reconcile(rec, world, &recorded, c, &actor, &conversation, &turn, run, &outcome)?;
+            (r, met)
+        }
+        None => (Py::None, None),
+    };
+    let fulfilled = match (&reconciled, &met) {
+        (Py::Dict(_), Some(m)) => Py::str(m),
+        _ => Py::None,
+    };
+    if result == "done" {
+        rec.forget();
+        reconsideration(rec, &expectation, met.as_deref())?;
+    }
+    let mut body = pyjson::dict([
+        ("ok", Py::Bool(true)),
+        ("conversation", Py::str(&conversation)),
+        ("turn", Py::str(&turn)),
+        ("expectation", Py::str(&expectation)),
+        ("outcome_act", Py::str(&outcome_act)),
+        ("result", Py::str(&result)),
+        ("fulfilled_by", fulfilled),
+        ("claim", Py::opt_str(claim.as_deref())),
+        ("reconciled", reconciled),
+    ]);
+    if !may_claim {
+        body.set("claim_why_not", Py::str(CLAIM_WHY_NOT));
+    }
+    body.set("remaining", Py::List(kept));
+    body.set("reconsideration", Py::None);
+    body.set("note", Py::str(NOTE));
+    rec.after = Some((expectation, text));
+    Ok(Answer { status: 200, body })
+}

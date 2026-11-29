@@ -2602,12 +2602,27 @@ class MentisService:
         token = self.authority.grant_of(instance_id)
         if not (self._record and token):
             return ()
+        permits = self.authority.permits_for(instance_id)
+        execution = run_identity(instance_id, token)
+        rust = rust_bridge()
+        if rust:
+            # THE RUST BRIDGE (M3, `crates/mentis-mcp`): the same tools, the same door, the
+            # same write keys and outbox, the same words -- byte for byte with the Python
+            # bridge below (`crates/mentis-server/tests/mcp_bridge.rs`) -- and no Python
+            # process per run. It decides nothing: `/api/worker` admits or refuses each call.
+            args = ["--record", self._record, "--via", self._answers_at,
+                    "--capability", token]
+            if permits:
+                args += ["--permits", ",".join(permits)]
+            if workspace:
+                args += ["--project", workspace]
+            args += ["--execution", execution]
+            return ({"name": "mentis", "command": rust, "args": args, "env": []},)
         from mentis.worker import boot_command
         return ({"name": "mentis", "command": sys.executable,
                  "args": ["-I", "-c", boot_command(
                      self._record, via=self._answers_at, capability=token,
-                     permits=self.authority.permits_for(instance_id),
-                     project=workspace, execution=run_identity(instance_id, token))],
+                     permits=permits, project=workspace, execution=execution)],
                  "env": []},)
 
     def mcp_statement_for(self, instance_id: str) -> dict:
@@ -3293,6 +3308,27 @@ def mars_execution(command: str | None) -> Execution:
             f"MARS could not be started with {command!r}: "
             f"{type(exc).__name__}: {exc}")
 
+
+
+#: WHICH BRIDGE A DISPATCHED RUN IS GIVEN. `MENTIS_MCP_BRIDGE` names the Rust bridge's
+#: executable, or says `python` for the Python one; unset, the release's own
+#: `bin/mentis-mcp[.exe]` beside `code/` is used when it is there, else Python. A checkout
+#: (no `bin/`) keeps the Python bridge. Removal point of the Python bridge: end of M3.
+MCP_BRIDGE_ENV = "MENTIS_MCP_BRIDGE"
+
+
+def rust_bridge() -> str | None:
+    """The Rust MCP bridge's executable for this release, or None for the Python one."""
+    import os
+    named = os.environ.get(MCP_BRIDGE_ENV, "").strip()
+    if named.lower() == "python":
+        return None
+    if named:
+        return named if os.path.isfile(named) else None
+    from mentis.worker import package_root
+    exe = "mentis-mcp.exe" if os.name == "nt" else "mentis-mcp"
+    found = os.path.join(os.path.dirname(package_root()), "bin", exe)
+    return found if os.path.isfile(found) else None
 
 
 def run_identity(instance_id: str, grant: str) -> str:

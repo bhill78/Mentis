@@ -1,0 +1,342 @@
+"""Python's side of `tests/turns.rs`: the agent door's Turn writers (`record_discovered_work`).
+
+    python turns_side.py seed <brain dir> [disputed]  a Conversation of work; prints its ids
+    python turns_side.py run <brain dir> <steps.json> one answer per step
+
+`seed` builds, through Mentis's own writers, what the Turn writers read: an owner's request filed
+under two Topics (one filing since ended), a request asked under follow-up permission, work
+delegated under it and a finding picked up, the owner's later words on that line (a continuation
+widening it, a follow-up attached that narrows another), a renamed Conversation and one in Trash.
+
+`run` is `web._routes`' `/api/worker` write path: `opkeys.keyed` around `worker._operate`, a
+refusal answered by `refusal.body`, an answer as `json.dumps(value, default=str)` reads back. Ids
+and `seam._now` come from the step, so the Rust side writes the same rows.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+
+from mentis import opkeys, refusal, worker
+from mentis.api import open_corpus
+from mentis.conversation import text
+from mentis.spine import seam
+
+
+def _pin(ids, at):
+    ids = list(ids)
+    seam._new_id = lambda prefix: ids.pop(0)        # noqa: E731
+    seam._now = lambda: at                          # noqa: E731
+
+
+def _id(written):
+    return written if isinstance(written, str) else written["entry"]
+
+
+def seed(root, disputed=False):
+    corpus = open_corpus(root)
+    surface = worker.Surface(root, corpus=corpus)
+    cv = surface.cv
+    owner = cv.create_participant("@brian", about="the owner")
+    coach = cv.create_participant("@Coach")
+    builder = cv.create_participant("@Builder")
+    c1 = cv.open_conversation("Work", attributed_to=owner)
+    c2 = cv.open_conversation("Binned", attributed_to=owner)
+    c3 = cv.open_conversation("Old name", attributed_to=owner)
+    for p in (owner, coach, builder):
+        cv.join(p, c1, attributed_to=owner)
+        cv.join(p, c2, attributed_to=owner)
+        cv.join(p, c3, attributed_to=owner)
+    t_a = cv.open_topic(c1, "Caching", attributed_to=owner)
+    t_b = cv.open_topic(c1, "Releases", attributed_to=owner)
+    t_c = cv.open_topic(c1, "Unfiled later", attributed_to=owner)
+
+    # The owner's plain request (asks before pursuing), filed under two Topics; a third ended.
+    t1 = cv.say(c1, owner, [text("@Coach tidy the cache")])
+    for t in (t_a, t_b, t_c):
+        cv.assign_topic(t1, t, attributed_to=owner)
+    cv.end_filing(t1, t_c, by=owner, because="not this")
+    plain = cv.expect(t1, of=coach, kind="result", by=owner)
+
+    # A request with permission one generation deep, a finding under it picked up by @Builder.
+    t2 = cv.say(c1, owner, [text("@Coach release it")])
+    deep = cv.expect(t2, of=coach, kind="result", by=owner, detail={"follow_up": {"depth": 1}})
+    ft = cv.say(c1, coach, [text("found: the build is slow")])
+    finding = cv.expect(ft, of=None, kind="result", by=coach, caused_by=deep)
+    cv.record_act(actor=coach, act="work-discovered", conversation=c1, turn=ft,
+                  caused_by=deep, about=[finding])
+    cv.assign(finding, builder, by=coach, detail={"picked_up_under": deep})
+
+    # Unrestricted from the start.
+    t3 = cv.say(c1, owner, [text("@Coach anything goes")])
+    free = cv.expect(t3, of=coach, kind="result", by=owner, detail={"follow_up": "unrestricted"})
+
+    # Asked, then widened by the owner's continuation, then narrowed again by an attached
+    # follow-up whose request says ask.
+    t4 = cv.say(c1, owner, [text("@Coach a long job")])
+    widened = cv.expect(t4, of=coach, kind="result", by=owner)
+    t5 = cv.say(c1, owner, [text("@Coach go as far as you need")])
+    cv.expect(t5, of=coach, kind="result", by=owner, caused_by=widened,
+              detail={"follow_up": "unrestricted"})
+    t6 = cv.say(c1, owner, [text("@Coach a second long job")])
+    narrowed = cv.expect(t6, of=coach, kind="result", by=owner, detail={"follow_up": "unrestricted"})
+    t7 = cv.say(c1, owner, [text("@Coach actually ask me first")])
+    req = cv.expect(t7, of=coach, kind="result", by=owner, detail={"follow_up": "ask"})
+    cv.record_act(actor=owner, act="follow-up-attached", conversation=c1, turn=t7,
+                  caused_by=narrowed, detail={"request": req})
+    # An agent's own words on its work are never read.
+    t8 = cv.say(c1, coach, [text("I'll take it all")])
+    selfish = cv.expect(t8, of=coach, kind="result", by=coach, caused_by=plain,
+                        detail={"follow_up": "unrestricted"})
+
+    # Work to answer (`respond`): each request with its run's `execution-started`, one run per
+    # answer. Organising work granted `respond`; ordinary work the owner later widened, and
+    # organising work the owner later narrowed, both on a continuation of theirs.
+    runs = {}
+
+    def answerable(key, words, ops=None, exe=None):
+        t = cv.say(c1, owner, [text(words)])
+        exp = cv.expect(t, of=coach, kind="result", by=owner)
+        if ops is not None:
+            cv.grant_authority(exp, ops, by=owner, source="explicit", because="asked")
+        exe = exe or f"E-{key}"
+        run = cv.record_act(actor=coach, act="execution-started", conversation=c1, turn=t,
+                            execution=exe, runtime="claude", caused_by=exp)
+        runs[key] = {"exp": exp, "run": run, "exe": exe, "turn": t}
+        return exp
+
+    for key in ("r1", "r2", "r3", "r4", "r5", "r6", "f1", "f2", "f3", "f4", "f5", "f6", "f7",
+                "f8"):
+        answerable(key, f"@Coach answer {key}", ops=["respond"])
+    wide = answerable("wide", "@Coach ordinary work")
+    tw = cv.say(c1, owner, [text("@Coach and you may answer it")])
+    cont = cv.expect(tw, of=coach, kind="result", by=owner, caused_by=wide)
+    cv.grant_authority(cont, ["respond"], by=owner, source="explicit", because="widened")
+    narrow = answerable("narrow", "@Coach organised work", ops=["respond"])
+    tn = cv.say(c1, owner, [text("@Coach no more organising")])
+    cont = cv.expect(tn, of=coach, kind="result", by=owner, caused_by=narrow)
+    cv.grant_authority(cont, [], by=owner, source="explicit", because="narrowed")
+    # A decision form f7's run asked with no post yet: its answer post would carry it.
+    cv.record_act(actor=coach, act="decision-form", conversation=c1,
+                  execution=runs["f7"]["exe"], caused_by=runs["f7"]["exp"],
+                  detail={"questions": []})
+
+    # Elsewhere: a Conversation in Trash, and a renamed one (its version is no Conversation).
+    tb = cv.say(c2, owner, [text("@Coach binned work")])
+    binned = cv.expect(tb, of=coach, kind="result", by=owner)
+    cv.change_conversation_state(c2, "trash", by=owner)
+    tr = cv.say(c3, owner, [text("@Coach renamed work")])
+    renamed_req = cv.expect(tr, of=coach, kind="result", by=owner)
+    renamed = cv.rename_conversation(c3, "New name", by=owner)["version"]
+
+    # The Brain's Contributions Conversation, opened once; a hand-started session's Participant.
+    from mentis.operational.contribution import contributions_conversation
+    contributions = contributions_conversation(cv, actor=owner, written_by=None)
+    session = cv.create_participant("@cli-claude")
+
+    # A hand-started session's own requests (`record_request` under `parent`): one asked with
+    # permission two deep, one by another session's Participant, one the owner parked, one
+    # parked and then retried by the owner, and one the owner recorded (no session's).
+    other_session = cv.create_participant("@cli-codex")
+    cv.record_act(actor=other_session, act="manual-session-started", execution="S-other")
+    cv.record_act(actor=session, act="manual-session-started", execution="S-self")
+
+    def session_request(by, words, detail=None):
+        t = cv.say(c1, by, [text(words)])
+        return cv.expect(t, of=by, kind="result", by=by,
+                         detail={"manual_session": True, **(detail or {})})
+
+    s_req = session_request(session, "tidy the logs", {"follow_up": {"depth": 2}})
+    s_other = session_request(other_session, "and the other logs")
+    s_parked = session_request(session, "parked work")
+    cv.record_act(actor=owner, act="work-parked", conversation=c1, caused_by=s_parked,
+                  because="  not now  ")
+    s_retried = session_request(session, "retried work")
+    cv.record_act(actor=owner, act="work-parked", conversation=c1, caused_by=s_retried)
+    cv.record_act(actor=owner, act="work-retried", conversation=c1, caused_by=s_retried)
+    s_under_parked = cv.expect(cv.say(c1, session, [text("under parked")]), of=session,
+                               kind="result", by=session, caused_by=s_parked,
+                               detail={"manual_session": True})
+    persona = corpus.create_and_establish(
+        kind="persona", body={"name": "Recorder", "about": "", "behaviour": "Record."},
+        attributed_to=owner)
+    draft = corpus.write(kind="persona", body={"name": "Draft", "about": "", "behaviour": "x"},
+                         attributed_to=owner)
+    draft = draft if isinstance(draft, str) else draft["entry"]
+    workflow = corpus.create_and_establish(
+        kind="workflow", body={"name": "Review", "about": "", "text": "Review it."}, attributed_to=owner)
+
+    # Discovered work for `take_up`: findings under the session's requests and others', what the
+    # owner said of them (dismissed, selected, offered and awaiting, kept deferred), one carried
+    # already, one governed by the Workflow, and the owner's grant of a request to the session.
+    def found(by, under, words, detail=None):
+        t = cv.say(c1, by, [text(words)])
+        f = cv.expect(t, of=None, kind="result", by=by, caused_by=under, detail=detail)
+        cv.record_act(actor=by, act="work-discovered", conversation=c1, turn=t, caused_by=under,
+                      about=[f])
+        return f
+
+    def resolved(finding, choice, *, withdraw=False):
+        t = cv.say(c1, coach, [text(f"what of {finding}?")])
+        decision = cv.expect(t, of=owner, kind="decision", by=coach,
+                             detail={"reconsideration": {"findings": [finding]}})
+        cv.record_act(actor=coach, act="reconsideration-offered", conversation=c1, turn=t,
+                      caused_by=decision, about=[decision, finding],
+                      detail={"decision_expectation": decision, "findings": [finding]})
+        if withdraw:
+            cv.record_act(actor=owner, act="expectation-met", conversation=c1, turn=t,
+                          caused_by=decision, detail={"withdrawn": True})
+        elif choice:
+            cv.record_act(actor=owner, act="expectation-met", conversation=c1, turn=t,
+                          caused_by=decision, detail={"selections": {finding: choice}})
+        return decision
+
+    t_free = found(session, s_req, "a finding it may pursue")
+    t_ask = found(other_session, s_other, "a finding nobody may pursue")
+    t_chosen = found(coach, plain, "a finding the owner chose")
+    chose = resolved(t_chosen, "pursue")
+    cv.record_act(actor=owner, act="work-pursued", conversation=c1, caused_by=t_chosen,
+                  detail={"decision": chose})
+    t_dismissed = found(session, s_req, "a finding the owner dismissed")
+    cv.record_act(actor=owner, act="work-dismissed", conversation=c1, caused_by=t_dismissed)
+    t_awaiting = found(session, s_req, "a finding put to the owner")
+    resolved(t_awaiting, None)
+    t_deferred = found(session, s_req, "a finding kept deferred")
+    resolved(t_deferred, "defer")
+    t_withdrawn = found(session, s_req, "a finding in a withdrawn decision")
+    resolved(t_withdrawn, None, withdraw=True)
+    t_pursued = found(session, s_req, "a finding chosen after a deferral")
+    resolved(t_pursued, "defer")
+    resolved(t_pursued, "pursue")
+    t_carried = found(session, s_req, "a finding somebody carries")
+    cv.assign(t_carried, builder, by=coach)
+    t_parked = found(session, s_parked, "a finding under stopped work")
+    t_elsewhere = found(coach, deep, "a finding of another line")
+    t_governed = found(session, s_req, "a governed finding",
+                       detail={"governed": [workflow, persona, "ent-ffffffffffff"]})
+    t_deeper = found(session, t_free, "a finding under the first")
+    # Blocks awaiting input (`request_input`): a shared set answered and marked ready, one each
+    # set held by @Coach, a block with no set yet, and a wait the selfish request already holds.
+    from mentis.conversation import responses
+    block_post = cv.say(c1, coach, [text(
+        "Fill in the cut-over window.\n\n```form version=1 name=cutover\n"
+        "when: text \"When may it start?\" required\n```\n\n"
+        "```form version=1 name=rollback\n"
+        "how: text \"How is it rolled back?\" required\n```\n\n"
+        "```form version=1 name=later\n"
+        "why: text \"Why?\" required\n```")], addressed_to=[owner])
+    cutover = responses.open_set(cv, block_post, block="cutover", by=coach)["set"]
+    each = responses.open_set(cv, block_post, block="rollback", mode="each", by=coach)["set"]
+    responses.answer(cv, cutover, field="when", value="tonight", by=owner)
+    responses.mark_ready(cv, cutover, by=owner)
+    cv.expect(block_post, of=owner, kind="input", by=coach, caused_by=selfish,
+              detail={"response_set": cutover, "block": "cutover", "part": 0, "ready_before": []})
+    cv.record_act(actor=owner, act="session-coordination-granted", conversation=c1,
+                  caused_by=plain, about=[plain, session], because="carry it",
+                  detail={"participant": session, "request": plain,
+                          "scope": "carry-and-coordinate"})
+    # Work a hand-started session closes (`record_outcome`): a request of its own with nothing
+    # under it, a child of one (its trunk unfinished), one claimed not-met before, one whose
+    # Workflow its carrier changed, one handed more work after a met claim, one to be closed
+    # naming the standing Workflow, and a challenge to that Workflow, withdrawn (an open one to
+    # the Persona only in the `disputed` seed).
+    s_close = session_request(session, "close me")
+    s_child = cv.expect(cv.say(c1, session, [text("a child of the logs")]), of=session,
+                        kind="result", by=session, caused_by=s_req,
+                        detail={"manual_session": True})
+    s_corrected = session_request(session, "tried before")
+    cv.record_act(actor=session, act="outcome-claimed", conversation=c1, caused_by=s_corrected,
+                  about=[s_corrected], because="first try failed",
+                  detail={"result": "not-met", "summary": "first try failed", "evidence": []})
+    s_changed = session_request(session, "its workflow changed")
+    cv.assign(s_changed, session, by=session, because="  the work turned out\nbigger ",
+              detail={"workflow_change": {"to": workflow}})
+    s_after = session_request(session, "met, then more")
+    cv.record_act(actor=session, act="outcome-claimed", conversation=c1, caused_by=s_after,
+                  about=[s_after], detail={"result": "met", "summary": "met once",
+                                           "evidence": []})
+    more = cv.expect(cv.say(c1, coach, [text("and more")]), of=coach, kind="result", by=coach,
+                     caused_by=s_after)
+    cv.assign(more, coach, by=coach)
+    s_named = session_request(session, "names the workflow")
+    t_owned = found(session, s_named, "a finding the owner chose for it")
+    cv.record_act(actor=owner, act="work-pursued", conversation=c1, caused_by=t_owned,
+                  detail={"decision": resolved(t_owned, "pursue")})
+    cv.assign(t_owned, session, by=session)
+    note = corpus.create_and_establish(kind="note", body={"text": "doubt"}, attributed_to=owner)
+    doubt = _id(corpus.write(body={"reason": "doubt"}, attributed_to=owner,
+                             link={"from": note, "to": workflow, "relation": "disputes"}))
+    corpus.write(body={"reason": "taken back", "dispute": doubt}, attributed_to=owner,
+                 link={"from": note, "to": workflow, "relation": "withdraws"})
+    if disputed:
+        corpus.write(body={"reason": "still in doubt"}, attributed_to=owner,
+                     link={"from": note, "to": persona, "relation": "disputes"})
+    corpus.close()
+    print(json.dumps({
+        "owner": owner, "coach": coach, "builder": builder, "c1": c1, "c2": c2, "c3": c3,
+        "plain": plain, "deep": deep, "finding": finding, "free": free, "widened": widened,
+        "narrowed": narrowed, "selfish": selfish, "binned": binned,
+        "renamed_req": renamed_req, "renamed": renamed, "runs": runs,
+        "contributions": contributions, "session": session, "other_session": other_session,
+        "s_req": s_req, "s_other": s_other, "s_parked": s_parked, "s_retried": s_retried,
+        "s_under_parked": s_under_parked, "persona": persona, "draft": draft,
+        "workflow": workflow, "t_free": t_free, "t_ask": t_ask, "t_chosen": t_chosen,
+        "t_dismissed": t_dismissed, "t_awaiting": t_awaiting, "t_deferred": t_deferred,
+        "t_withdrawn": t_withdrawn, "t_pursued": t_pursued, "t_carried": t_carried,
+        "t_parked": t_parked, "t_elsewhere": t_elsewhere, "t_governed": t_governed,
+        "t_deeper": t_deeper, "block_post": block_post, "cutover": cutover, "each": each,
+        "s_close": s_close, "s_child": s_child, "s_corrected": s_corrected,
+        "s_changed": s_changed, "s_after": s_after, "s_named": s_named},
+        default=str))
+
+
+def door(surface, corpus, op, args, grant):
+    # The route's admission: the grant as the owner's word stands now (`_authority_now`), then
+    # `permitted`. What it refuses here the Rust side forwards (its words are the route's).
+    from types import SimpleNamespace
+    from mentis.web import _authority_now
+    grant = _authority_now(SimpleNamespace(cv=surface.cv), grant)
+    if op not in worker.permitted(grant.get("scope"), grant.get("operations")):
+        return {"status": "not admitted"}
+    try:
+        # The route's `_session_annotations` around `keyed`: a session's key act carries them too.
+        with worker._session_annotations(grant, args):
+            out = opkeys.keyed(corpus, surface.cv,
+                               participant=grant.get("participant") or grant["instance"], op=op,
+                               args=args,
+                               run=lambda call: worker._operate(surface, op, call, grant),
+                               execution=grant.get("instance"), runtime=grant.get("runtime"))
+        return {"status": 200, "body": json.loads(json.dumps(out, default=str))}
+    except worker.NotPermitted as exc:
+        if exc.structured and exc.op is None:
+            exc.op = op
+        return {"status": 403, "body": refusal.body(exc)}
+    except Exception as exc:                                   # noqa: BLE001
+        # The route's own last answer (`web.Handler`): a Conversation in Trash or deleted is 409
+        # with its refusal; anything else a POST raises is 400 with its words and kind.
+        from mentis.conversation.erasure import status_of
+        said = getattr(exc, "refusal", None)
+        if status_of(said, 0) == 409:
+            return {"status": 409, "body": json.loads(json.dumps(
+                {**said, "refused": True, "kind": "ConversationNotWritable"}, default=str))}
+        return {"status": 400, "body": {"error": str(exc), "kind": type(exc).__name__}}
+
+
+def run(root, steps_file):
+    with open(steps_file, encoding="utf-8") as fh:
+        steps = json.load(fh)
+    corpus = open_corpus(root)
+    surface = worker.Surface(root, corpus=corpus)
+    out = []
+    for s in steps:
+        _pin(s["ids"], s["at"])
+        grant = {**s["grant"], "corpus": root}
+        out.append(door(surface, corpus, s["op"], s["args"], grant))
+    print(json.dumps(out))
+    corpus.close()
+
+
+if __name__ == "__main__":
+    {"seed": lambda: seed(sys.argv[2], disputed=sys.argv[3:] == ["disputed"]),
+     "run": lambda: run(sys.argv[2], sys.argv[3])}[sys.argv[1]]()

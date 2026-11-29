@@ -1,0 +1,310 @@
+//! **No whole-Brain scans at the agent door** (owner requirement, 2026-11-28, `MIGRATION-PLAN.md`
+//! "Scoped retrieval"). Every statement each op the Rust door answers runs, on a real Brain copy,
+//! is traced (`mentis-record`'s `sql-trace`) and `EXPLAIN QUERY PLAN`ned through a read scope. A
+//! plan that reads a chained table (`entry`, `operational`, `delivery`) by `SCAN` -- a full table
+//! scan, or a full walk of one of its indexes -- fails, unless the statement is on `ALLOWED`, which
+//! says why for each and names when it goes. A scan of `json_each`, a CTE or a subquery's result
+//! is the statement's own working set and passes.
+//!
+//! The Brain is `MENTIS_PLAN_BRAIN`, else R1's `brain-copy-master`, copied first so the fixture is
+//! left byte for byte as it was.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use mentis_ops::window::Window;
+use mentis_record::{Brain, BrainOpener, Flow, Param, ReadClass, RecordReader};
+use mentis_server::{object_worker_reads, worker_reads};
+use serde_json::{Map, Value, json};
+
+const CHAINED: [&str; 3] = ["entry", "operational", "delivery"];
+
+/// Statements known to scan, each with why, and the increment that removes it.
+const ALLOWED: &[(&str, &str)] = &[
+    (
+        // `history` with no Conversation, Turn or participant: Python's answer counts every act
+        // (`total`), so reading them all is its definition, not an accident. Removal: when
+        // `history` gets the working-view cursor (M4/M5), or drops the unfiltered form.
+        concat!(
+            "SELECT id, act, at, actor, conversation, turn, execution, runtime, because, ",
+            "caused_by, about, detail, json_valid(about) AND json_valid(detail) FROM operational ",
+            "ORDER BY seq DESC"
+        ),
+        "history, unfiltered",
+    ),
+];
+
+fn brain() -> PathBuf {
+    let from = std::env::var_os("MENTIS_PLAN_BRAIN")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(
+                std::env::var_os("MENTIS_R1_FIXTURES")
+                    .expect("MENTIS_PLAN_BRAIN or MENTIS_R1_FIXTURES names a Brain"),
+            )
+            .join("brain-copy-master")
+        });
+    let to = Path::new(env!("CARGO_TARGET_TMPDIR")).join("door-plans-brain");
+    let _ = std::fs::remove_dir_all(&to);
+    std::fs::create_dir_all(&to).unwrap();
+    // The record is copied through SQLite, as every Brain copy is (AGENTS.md): the backup API
+    // from a read-only connection. The corpus file beside it is not the database.
+    let exe = std::env::var_os("MENTIS_PARITY_PYTHON").expect("MENTIS_PARITY_PYTHON names the oracle");
+    let done = std::process::Command::new(exe)
+        .arg("-c")
+        .arg(
+            "import sqlite3, sys, pathlib\n\
+             src = sqlite3.connect(pathlib.Path(sys.argv[1]).as_uri() + '?mode=ro', uri=True)\n\
+             dst = sqlite3.connect(sys.argv[2])\n\
+             src.backup(dst)\n\
+             dst.close(); src.close()",
+        )
+        .arg(from.join(mentis_record::CORPUS_DB))
+        .arg(to.join(mentis_record::CORPUS_DB))
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    let corpus = from.join("mentis-corpus.json");
+    if corpus.is_file() {
+        std::fs::copy(&corpus, to.join("mentis-corpus.json")).unwrap();
+        let mut perms = std::fs::metadata(to.join("mentis-corpus.json")).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        std::fs::set_permissions(to.join("mentis-corpus.json"), perms).unwrap();
+    }
+    to
+}
+
+fn one(reader: &dyn RecordReader, sql: &'static str) -> Vec<String> {
+    let mut scope = reader.read_scope(ReadClass::Agent).unwrap();
+    let mut out = Vec::new();
+    scope
+        .query(sql, &[], &mut |row| {
+            if let Some(t) = row.value(0)?.text() {
+                out.push(t.to_owned());
+            }
+            Ok(Flow::Continue)
+        })
+        .unwrap();
+    out
+}
+
+fn args(v: Value) -> Map<String, Value> {
+    v.as_object().unwrap().clone()
+}
+
+/// `EXPLAIN QUERY PLAN` of `sql`, its parameters all NULL: the plan's detail lines.
+fn plan(reader: &dyn RecordReader, sql: &str) -> Result<Vec<String>, String> {
+    let explain: &'static str = Box::leak(format!("EXPLAIN QUERY PLAN {sql}").into_boxed_str());
+    let numbered = highest_numbered(sql);
+    let count = if numbered > 0 {
+        numbered
+    } else {
+        sql.matches('?').count()
+    };
+    let params = vec![Param::Null; count];
+    let mut scope = reader
+        .read_scope(ReadClass::Agent)
+        .map_err(|e| e.to_string())?;
+    let mut lines = Vec::new();
+    scope
+        .query(explain, &params, &mut |row| {
+            if let Some(t) = row.value(3)?.text() {
+                lines.push(t.to_owned());
+            }
+            Ok(Flow::Continue)
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(lines)
+}
+
+fn highest_numbered(sql: &str) -> usize {
+    let b = sql.as_bytes();
+    let mut most = 0;
+    for (i, c) in b.iter().enumerate() {
+        if *c == b'?' {
+            let digits: String = sql[i + 1..]
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            most = most.max(digits.parse().unwrap_or(0));
+        }
+    }
+    most
+}
+
+fn scans_chained(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix("SCAN ") else {
+        return false;
+    };
+    let table = rest.split_whitespace().next().unwrap_or("");
+    CHAINED.contains(&table)
+}
+
+#[test]
+fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
+    let root = brain();
+    let trace = Path::new(env!("CARGO_TARGET_TMPDIR")).join("door-plans-trace");
+    let _ = std::fs::remove_dir_all(&trace);
+    std::fs::create_dir_all(&trace).unwrap();
+    // SAFETY: set once, before any connection is opened in this test binary (its only test).
+    unsafe {
+        std::env::set_var("WORKLOAD_TRACE_DIR", &trace);
+        std::env::set_var("WORKLOAD_TRACE_WHOLE", "1");
+    }
+    let reader = Brain::open(&root).expect("the Brain copy opens");
+
+    // What to ask about, taken from the newest acts (the test's own reads, left out of the check).
+    let pick = |sql: &'static str| one(&reader, sql).first().cloned().unwrap_or_default();
+    let conversation = pick(
+        "SELECT conversation FROM operational WHERE conversation IS NOT NULL ORDER BY seq DESC LIMIT 1",
+    );
+    let turn =
+        pick("SELECT turn FROM operational WHERE turn IS NOT NULL ORDER BY seq DESC LIMIT 1");
+    let participant =
+        pick("SELECT actor FROM operational WHERE actor LIKE 'ent-%' ORDER BY seq DESC LIMIT 1");
+    let act = pick("SELECT id FROM operational WHERE actor IS NOT NULL ORDER BY seq DESC LIMIT 1");
+    for (what, id) in [
+        ("conversation", &conversation),
+        ("turn", &turn),
+        ("participant", &participant),
+    ] {
+        assert!(!id.is_empty(), "the Brain copy has a {what} to ask about");
+    }
+
+    // Each moved op, with the arguments agents send it (`tools/load/mix.json`'s ops).
+    let mut asked: Vec<(&str, Map<String, Value>)> = vec![
+        ("kinds", args(json!({}))),
+        ("capabilities", args(json!({}))),
+        ("history", args(json!({"conversation": conversation}))),
+        ("history", args(json!({"turn": turn}))),
+        ("history", args(json!({"participant": participant}))),
+        (
+            "history",
+            args(json!({"conversation": conversation, "limit": 5})),
+        ),
+        (
+            "history",
+            args(json!({"conversation": conversation, "view": "acts"})),
+        ),
+        (
+            "history",
+            args(json!({"conversation": conversation, "participant": participant})),
+        ),
+        ("history", args(json!({}))),
+        (
+            "owner_decisions",
+            args(json!({"conversation": conversation})),
+        ),
+        ("governed", args(json!({}))),
+        ("governed", args(json!({"kind": "rule", "q": "test"}))),
+        ("find", args(json!({"q": "release"}))),
+        ("find", args(json!({"q": conversation}))),
+    ];
+    for r in [&conversation, &turn, &participant, &act] {
+        asked.push(("resolve", args(json!({"ref": r}))));
+    }
+    let dist = Path::new(env!("CARGO_TARGET_TMPDIR")).join("door-plans-dist");
+    std::fs::create_dir_all(&dist).unwrap();
+    let window = Window::new(&root, &dist);
+    let mut answered = BTreeMap::<&str, (u32, u32)>::new();
+    for (op, a) in &asked {
+        let got = if object_worker_reads::MOVED.contains(op) {
+            object_worker_reads::read(op, a, &reader, &window)
+        } else {
+            worker_reads::read(op, a, &reader, 1_764_340_000.0)
+        };
+        let e = answered.entry(op).or_default();
+        match got {
+            worker_reads::Read::Body(_) => e.0 += 1,
+            worker_reads::Read::NotOwned => e.1 += 1,
+        }
+    }
+
+    let mut statements = BTreeMap::<String, u32>::new();
+    for file in std::fs::read_dir(&trace).unwrap() {
+        let text = std::fs::read_to_string(file.unwrap().path()).unwrap();
+        for line in text.lines() {
+            let raw = line.splitn(3, '\t').nth(2).unwrap_or("");
+            // The trace keeps 400 characters: one that long was cut, and is marked so.
+            let cut = false;
+            let sql = format!("{}{}", raw.trim(), if cut { " <cut>" } else { "" });
+            let head = sql
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .to_ascii_uppercase();
+            let own = sql.ends_with("ORDER BY seq DESC LIMIT 1")
+                && sql.starts_with("SELECT ")
+                && sql.contains(" FROM operational WHERE ")
+                && !sql.contains('?');
+            if (head == "SELECT" || head == "WITH") && !own {
+                *statements.entry(sql).or_default() += 1;
+            }
+        }
+    }
+    assert!(
+        statements.len() > 5,
+        "the trace caught the door's statements: {statements:?}"
+    );
+
+    // The artifact ops' own statements run in the writer's transaction, which the read trace
+    // doesn't see: each is planned as written (`artifacts::STATEMENTS`).
+    for sql in mentis_server::artifacts::STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
+    // And the Turn writers' (`turns::STATEMENTS`), which also read through `artifacts`' and run
+    // `heads` for the render check's `about=` ids, as `check_rendering` does above.
+    for sql in mentis_server::turns::STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
+    // And the session intake's (`session_work::STATEMENTS`).
+    for sql in mentis_server::session_work::STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
+    for sql in mentis_server::turns::INPUT_STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
+    // And `record_outcome`'s (`turns::OUTCOME_STATEMENTS`): the record's challenges, the links
+    // that close one, and whether a carrier was ever delivered anything.
+    for sql in mentis_server::turns::OUTCOME_STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
+    // And the op key's look, which every keyed write asks, and `contribute` asks of the Brain's
+    // Contributions Conversation (`opkeys::find`).
+    statements
+        .entry(mentis_record::write::opkeys::BY_KEY.to_owned())
+        .or_default();
+
+    let mut scans = Vec::new();
+    let mut checked = 0;
+    for sql in statements.keys() {
+        if sql.ends_with(" <cut>") {
+            // The trace keeps 400 characters of a statement, as Python's does: not whole, so not
+            // plannable here. Counted, and named if one ever scans in a shorter form.
+            continue;
+        }
+        let lines = plan(&reader, sql).unwrap_or_else(|e| panic!("EXPLAIN failed: {e}\n{sql}"));
+        checked += 1;
+        let bad: Vec<&String> = lines.iter().filter(|l| scans_chained(l)).collect();
+        if !bad.is_empty() && !ALLOWED.iter().any(|(s, _)| sql.starts_with(s)) {
+            scans.push(format!(
+                "{sql}\n    {}",
+                bad.iter()
+                    .map(|s| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n    ")
+            ));
+        }
+    }
+    println!("ops answered/forwarded: {answered:?}");
+    println!(
+        "{checked} of {} distinct statements planned",
+        statements.len()
+    );
+    assert!(
+        scans.is_empty(),
+        "whole-table reads at the door:\n{}",
+        scans.join("\n")
+    );
+}

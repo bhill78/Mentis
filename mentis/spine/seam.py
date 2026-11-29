@@ -445,8 +445,14 @@ class Corpus:
         answer between the appends and the commit. The commit moving this too
         is what keeps that answer from being reused once the rows are visible.
         Between COMMIT and that count the rows are visible and this has not
-        moved; a reader that must not straddle a commit asks `steady`."""
-        return self._store.writes + self._store.commits
+        moved; a reader that must not straddle a commit asks `steady`.
+
+        PLUS ANOTHER PROCESS'S COMMITS (M3): `Store.foreign`, the
+        `data_version` of a connection that never writes, so a commit by the
+        Rust writer moves this too and nothing kept by it outlives that commit.
+        Still not a clock: it only ever says "moved"."""
+        st = self._store
+        return st.writes + st.commits + st.foreign
 
     @property
     def steady(self):
@@ -480,7 +486,7 @@ class Corpus:
         st = self._store
         if st.committing != st.commits:
             return None
-        return st.writes + st.commits + st.rollbacks
+        return st.writes + st.commits + st.rollbacks + st.foreign
 
     @property
     def uncommitted(self) -> bool:

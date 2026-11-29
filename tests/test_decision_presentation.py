@@ -50,6 +50,22 @@ def test_invalid_presentation(update, path):
     assert any(path in p["path"] for p in exc.value.problems)
 
 
+def test_unknown_keys_are_refused_in_sorted_order():
+    # A set's order is the hash seed's: the refusal lists them sorted, so its
+    # words are the same in every process (and the Rust door says them too).
+    q = question()
+    q["presentation"].update({"zeta": 1, "alpha": 2, "Mid": 3})
+    q["presentation"]["primary"] = {"kind": "record", "id": "ent-0123abcd", "label": "x",
+                                    "z": 1, "b": 2}
+    with pytest.raises(InvalidDecision) as exc:
+        validate_batch(q)
+    unknown = [p["path"] for p in exc.value.problems if p["code"] == "unknown_key"]
+    assert unknown == ["questions[0].presentation.Mid", "questions[0].presentation.alpha",
+                       "questions[0].presentation.zeta",
+                       "questions[0].presentation.primary.b",
+                       "questions[0].presentation.primary.z"]
+
+
 def test_free_response_and_choice_need_no_artifact_and_do_not_gain_options():
     q = question("Which maintenance window can you attend?")
     q.pop("options")

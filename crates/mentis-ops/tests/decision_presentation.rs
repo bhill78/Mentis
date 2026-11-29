@@ -15,7 +15,7 @@ use mentis_ops::views::{
     DecisionsView, DecisionsViewArgs, ThreadView, ThreadViewArgs, TurnView, TurnViewArgs,
 };
 use mentis_ops::{OpError, ReadClass, ReadRequest};
-use mentis_record::{Brain, BrainOpener, Position, RecordReader};
+use mentis_record::{Brain, BrainOpener, ChainVerifier, Position, RecordReader};
 use serde_json::Value;
 
 fn request<A>(args: A) -> ReadRequest<A> {
@@ -112,7 +112,9 @@ fn forms_and_expectations_preserve_metadata_and_closure_or_forward() {
     for case in fixture["scenarios"].as_array().unwrap() {
         let root = PathBuf::from(case["brain"].as_str().unwrap());
         let reader = Brain::open(&root).unwrap();
-        let before = std::fs::read(root.join("corpus.db")).unwrap();
+        // Every chained row's content and the heads, read through SQLite: what a rewrite changes.
+        let chained = |r: &mentis_record::Reader| mentis_record::Chains.verify_report(r).unwrap();
+        let before = chained(&reader);
         let form = case["form"].as_str().unwrap().to_owned();
         let ids: Vec<String> = serde_json::from_value(case["ids"].clone()).unwrap();
         let mut scope = reader.read_scope(ReadClass::Foreground).unwrap();
@@ -147,7 +149,7 @@ fn forms_and_expectations_preserve_metadata_and_closure_or_forward() {
         }
         assert_eq!(
             before,
-            std::fs::read(root.join("corpus.db")).unwrap(),
+            chained(&reader),
             "reads never rewrite the Brain"
         );
     }

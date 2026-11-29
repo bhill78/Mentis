@@ -29,9 +29,11 @@ pub fn base() -> PathBuf {
     PathBuf::from(fixtures).join("erasure").join("brain")
 }
 
-/// A Python that can import this clone's `mentis`: `MENTIS_STRESS_PYTHON`, else R1's venv.
+/// A Python that can import this clone's `mentis`: `MENTIS_STRESS_PYTHON`, else the oracle the
+/// parity tests use (`MENTIS_PARITY_PYTHON`), else R1's venv.
 pub fn python() -> Command {
     let exe = std::env::var("MENTIS_STRESS_PYTHON")
+        .or_else(|_| std::env::var("MENTIS_PARITY_PYTHON"))
         .map(PathBuf::from)
         .unwrap_or_else(|_| {
             let venv =
