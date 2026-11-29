@@ -650,7 +650,10 @@ fn digest_map(value: Option<&Json>) -> Option<BTreeMap<String, String>> {
         .collect()
 }
 
-fn prior_field_digests(root: &Path, observation: &Map<String, Json>) -> Option<BTreeMap<String, String>> {
+fn prior_field_digests(
+    root: &Path,
+    observation: &Map<String, Json>,
+) -> Option<BTreeMap<String, String>> {
     if let Some(digests) = digest_map(
         observation
             .get("native")
@@ -707,7 +710,7 @@ fn sqlite_change(
     {
         return None;
     }
-    (new_withheld > old_withheld)
+    (new_withheld.is_superset(&old_withheld) && new_withheld != old_withheld)
         .then_some("kept")
         .or(Some("widened"))
 }
@@ -1045,8 +1048,17 @@ mod tests {
         .as_object()
         .unwrap()
         .clone();
+        let exchanged = serde_json::json!({
+            "relations": [],
+            "native": {"kind": "row", "withheld_fields": ["note"],
+                       "field_digests": {"id": "one", "name": "same", "secret": "now"}}
+        })
+        .as_object()
+        .unwrap()
+        .clone();
         assert_eq!(sqlite_change(&root, &prior, &narrower), Some("kept"));
         assert_eq!(sqlite_change(&root, &prior, &wider), Some("widened"));
+        assert_eq!(sqlite_change(&root, &prior, &exchanged), Some("widened"));
     }
 
     #[test]
