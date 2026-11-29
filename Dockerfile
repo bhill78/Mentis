@@ -23,7 +23,7 @@ COPY --from=rust /src/target/release/mentis /opt/mentis/app/bin/mentis
 COPY --from=rust /src/target/release/mentis-server /opt/mentis/app/bin/mentis-server
 COPY --from=rust /src/target/release/mentis-mcp /opt/mentis/app/bin/mentis-mcp
 COPY --from=fluid /src/apps/fluid-web/dist /opt/mentis/app/share/fluid
-COPY crates/mentis-server/route-table.default.json /opt/mentis/app/share/route-table.json
+COPY crates/mentis-server/route-table.no-python.json /opt/mentis/app/share/route-table.json
 RUN chown -R root:root /opt/mentis && chmod -R a-w /opt/mentis
 USER mentis
 VOLUME ["/var/lib/mentis"]

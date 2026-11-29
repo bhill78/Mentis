@@ -62,6 +62,38 @@ while [ "$i" -lt 60 ]; do
                 cat "$work/pulse.json" >&2
                 exit 1
             }
+            quiet=$(curl -sS -o "$work/quiet.html" -w '%{http_code}' \
+                "http://127.0.0.1:$address/" || true)
+            [ "$quiet" = 200 ] || {
+                echo "Quiet returned HTTP $quiet, expected 200" >&2
+                exit 1
+            }
+            read_status=$(curl -sS -o "$work/conversations.json" -w '%{http_code}' \
+                -H 'X-Mentis-Client: 1' -H "Authorization: Bearer $token" \
+                "http://127.0.0.1:$address/api/conversations" || true)
+            [ "$read_status" = 200 ] || {
+                echo "Rust conversation read returned HTTP $read_status, expected 200" >&2
+                cat "$work/conversations.json" >&2
+                exit 1
+            }
+
+            # Record-only posting is not on this branch until M5 integrates. In the Python-free
+            # package it must be a declared unavailable capability, never a dead-upstream error.
+            post_status=$(curl -sS -o "$work/post.json" -w '%{http_code}' \
+                -X POST -H 'Content-Type: application/json' \
+                -H 'X-Mentis-Client: 1' -H "Authorization: Bearer $token" --data '{}' \
+                "http://127.0.0.1:$address/fluid/api/posts" || true)
+            [ "$post_status" = 503 ] || {
+                echo "unavailable Record-only post returned HTTP $post_status, expected 503" >&2
+                cat "$work/post.json" >&2
+                exit 1
+            }
+            grep -q '"kind": "CapabilityUnavailable"' "$work/post.json"
+            grep -q '"capability": "python-capability-host-fluid"' "$work/post.json"
+            if grep -q 'Python is not answering' "$work/post.json"; then
+                echo "optional capability was reported as a crashed Python core" >&2
+                exit 1
+            fi
             exit 0
             ;;
     esac

@@ -367,7 +367,18 @@ async fn request(
         Decision::Rust { handler } => (*handler).to_owned(),
         Decision::Python { rule: Some(rule) } => (*rule).to_owned(),
         Decision::Python { rule: None } => unnamed_route(&path).to_owned(),
+        Decision::Unavailable { capability } => (*capability).to_owned(),
     };
+    if let Decision::Unavailable { capability } = decision {
+        if head.expects_continue() {
+            let _ = client.write_all(CONTINUE).await;
+        }
+        if !head.has_value("Transfer-Encoding") {
+            discard(client, buffer, &head, still_unread).await;
+        }
+        let answer = answers::capability_unavailable(capability, body_unread);
+        return (give(client, answer).await, format!("{filed}:unavailable"));
+    }
     if method == "POST" && path == super::session_door::PATH && shared.writes("session_grant") {
         let ended = super::session_door::answer(
             client,
