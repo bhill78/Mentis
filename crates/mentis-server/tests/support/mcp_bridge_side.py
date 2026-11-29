@@ -254,6 +254,19 @@ def numbered(text: str, seen: dict) -> str:
     return UUID.sub(lambda m: seen.setdefault(m.group(0), f"<uuid{len(seen)}>"), text)
 
 
+def scratch_named(text: str, cwd: str) -> str:
+    """`text` with the run's scratch named `<work>`, however deeply JSON-encoded it appears: a tool
+    result is JSON inside a JSON-RPC line, so a Windows path's backslashes are doubled once per
+    level (`C:\\x`, `C:\\\\x`). Without backslashes every level is the same string."""
+    spelt = cwd
+    for _ in range(3):
+        spelt = json.dumps(spelt)[1:-1]
+        text = text.replace(spelt, "<work>")
+    # the order is free: one level's spelling is never inside another's (`C:` then a different
+    # number of backslashes)
+    return text.replace(cwd, "<work>")
+
+
 def run_one(argv: list[str], lines: list[str], cwd: str, door: Door) -> dict:
     data = ("\n".join(lines) + "\n").encode("utf-8")
     done = subprocess.run(argv, input=data, capture_output=True, cwd=cwd, timeout=120)
@@ -261,8 +274,8 @@ def run_one(argv: list[str], lines: list[str], cwd: str, door: Door) -> dict:
     # Paths differ only by which run's scratch they name.
     out = numbered(done.stdout.decode("utf-8", "replace"), seen)
     reqs = numbered(json.dumps(door.seen, sort_keys=True), seen)
-    return {"stdout": out.replace(cwd, "<work>").replace(json.dumps(cwd)[1:-1], "<work>"),
-            "requests": reqs.replace(cwd, "<work>").replace(json.dumps(cwd)[1:-1], "<work>"),
+    return {"stdout": scratch_named(out, cwd),
+            "requests": scratch_named(reqs, cwd),
             "exit": done.returncode, "stderr": done.stderr.decode("utf-8", "replace")[-2000:]}
 
 

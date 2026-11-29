@@ -13,6 +13,8 @@ pub mod live;
 pub mod logs;
 pub mod mars;
 pub mod object_worker_reads;
+#[cfg(test)]
+mod oracle;
 mod outcomes;
 mod pyurl;
 pub mod route_table;

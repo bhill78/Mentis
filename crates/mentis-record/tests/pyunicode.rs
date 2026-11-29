@@ -1,6 +1,11 @@
 //! `mentis_record::pyunicode`'s tables are the oracle Python's: rebuilt here from its `unicodedata`
 //! and compared range for range, so a table edited by hand, or a Python of another Unicode version,
 //! fails.
+//!
+//! The tables target Unicode 15.0.0, the version of the Python that writes the Brain (CPython 3.12,
+//! the deployed runtime). `MENTIS_PARITY_PYTHON` must be a 3.12 oracle: on Windows the test venv, on
+//! the devbox `~/src/oracle-venv-312`. `tools/rust/gen_pyunicode.py`, run with that Python,
+//! regenerates them.
 
 use std::process::Command;
 
@@ -33,6 +38,36 @@ print(json.dumps({"version": unicodedata.unidata_version,
                   "nfkc": [i for i in range(0x80, 0x110000) if not 0xD800 <= i <= 0xDFFF
                            and any(d in unicodedata.normalize("NFKC", chr(i)) for d in "/?#@:")]}))
 "#;
+
+/// The Unicode version these tests and `tools/rust/gen_pyunicode.py` target.
+const TARGET: &str = "15.0.0";
+
+/// The oracle's `unicodedata.unidata_version`.
+fn oracle_unicode_version() -> String {
+    let exe = std::env::var_os("MENTIS_PARITY_PYTHON").expect("MENTIS_PARITY_PYTHON names the oracle");
+    let done = Command::new(exe)
+        .arg("-c")
+        .arg("import unicodedata; print(unicodedata.unidata_version)")
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    String::from_utf8(done.stdout).unwrap().trim().to_owned()
+}
+
+/// The guard: an oracle of another Unicode version would make every parity test compare Rust with
+/// the wrong Python, so it fails here, by name, before any table is compared.
+#[test]
+fn the_oracle_python_is_of_the_tables_unicode_version() {
+    assert_eq!(pyunicode::UNICODE_VERSION, TARGET, "the tables are not of the targeted version");
+    let oracle = oracle_unicode_version();
+    assert_eq!(
+        oracle,
+        pyunicode::UNICODE_VERSION,
+        "MENTIS_PARITY_PYTHON is Unicode {oracle}, the tables are {}: point it at a Python 3.12 \
+         oracle (the deployed runtime's version), or regenerate with tools/rust/gen_pyunicode.py",
+        pyunicode::UNICODE_VERSION
+    );
+}
 
 #[test]
 fn the_tables_are_the_oracle_pythons() {

@@ -60,7 +60,13 @@ if step == "1":
     ids["P1"] = cv.define_persona("Builder", "builds")
     ids["P2"] = cv.define_persona("Reviewer", "reviews")
     ws, sub, repo = d("ws1"), d("ws1", "sub"), d("repo")
-    os.symlink(sub, os.path.join(place, "link"))
+    # a directory link: a junction on Windows, which needs no privilege (a symlink needs
+    # SeCreateSymbolicLinkPrivilege, WinError 1314 without it); a symlink elsewhere
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(sub, os.path.join(place, "link"))
+    else:
+        os.symlink(sub, os.path.join(place, "link"))
     ids["T1"] = cv.say(ids["conv"], ids["owner"],
                        [{"type": "text", "text": "Please"}, {"type": "text", "text": "Cite sources, the up-to-date ones"}])
     ids["T2"] = cv.say(ids["conv"], ids["lead"], [{"type": "text", "text": "found something"}])
