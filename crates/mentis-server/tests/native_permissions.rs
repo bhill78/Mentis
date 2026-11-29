@@ -10,9 +10,11 @@ use mentis_record::Flow;
 use mentis_record::pyjson::Py;
 use mentis_record::write::{ActRecord, Writer, WriterConfig};
 use mentis_server::mars::permissions::{
-    NativeAudit, OperationEvidence, OwnerOption, OwnerQuestion, OwnerQuestionState, RunIdentity,
-    open_owner_question, retire_owner_question, retire_unconsumable, wait_for_owner_answer,
+    Consent, LivePolicy, NativeAudit, OperationEvidence, OwnerOption, OwnerQuestion,
+    OwnerQuestionState, RunIdentity, open_owner_question, retire_owner_question,
+    retire_unconsumable, wait_for_owner_answer,
 };
+use serde_json::{Value, json};
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
@@ -70,6 +72,53 @@ fn operation() -> OperationEvidence {
         command: Some("GH_TOKEN=secret git clone https://host/repo".into()),
         cwd: Some("C:\\repo".into()),
     }
+}
+
+fn permission_request(kind: &str, path: &str) -> Value {
+    json!({
+        "tool_call": {
+            "kind": kind,
+            "title": format!("{kind} {path}"),
+            "locations": [{"path": path}],
+            "_meta": {"mars/tool": {"name": if kind == "read" { "Read" } else { "Edit" }}}
+        },
+        "options": [
+            {"optionId": "allow-it", "kind": "allow_once"},
+            {"optionId": "reject-it", "kind": "reject_once"}
+        ]
+    })
+}
+
+fn committed_run(writer: &Writer, run: &RunIdentity) {
+    writer
+        .append_act(ActRecord {
+            id: "opr-request".into(),
+            at: run.at - 1.0,
+            actor: "ent-owner".into(),
+            act: "expectation-recorded".into(),
+            conversation: Some(run.conversation.clone()),
+            turn: Some(run.turn.clone()),
+            detail: Some(mentis_record::pyjson::dict([(
+                "expects",
+                Py::str("result"),
+            )])),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    writer
+        .append_act(ActRecord {
+            id: run.run.clone(),
+            at: run.at,
+            actor: run.actor.clone(),
+            act: "execution-started".into(),
+            conversation: Some(run.conversation.clone()),
+            turn: Some(run.turn.clone()),
+            execution: Some(run.execution.clone()),
+            runtime: Some(run.runtime.clone()),
+            caused_by: Some("opr-request".into()),
+            ..ActRecord::default()
+        })
+        .unwrap();
 }
 
 #[test]
@@ -470,4 +519,162 @@ fn owner_question_commits_one_complete_needs_you_form_for_the_exact_run() {
     drop(writer);
     drop(task);
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn production_callback_records_grant_and_protected_path_refusal_before_answering() {
+    let root = brain();
+    let workspace = root.with_file_name("native-permission-workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let run = run();
+    committed_run(&writer, &run);
+    let mut consent = Consent::ask();
+    consent.mode = "deny".into();
+    let mut policy = LivePolicy::new(
+        writer.clone(),
+        &root,
+        run,
+        Some(&workspace),
+        consent,
+        Duration::from_secs(2),
+    )
+    .unwrap();
+
+    let ordinary = workspace.join("src").join("lib.rs");
+    let allowed = policy.handle(&permission_request("read", &ordinary.to_string_lossy()));
+    assert_eq!(allowed.result["outcome"]["optionId"], "allow-it");
+    let secret = workspace.join(".env");
+    let denied = policy.handle(&permission_request("read", &secret.to_string_lossy()));
+    assert_eq!(denied.result["outcome"]["optionId"], "reject-it");
+
+    let answers = writer
+        .run(|tx| {
+            let mut rows = Vec::new();
+            tx.query(
+                "SELECT detail FROM operational WHERE act = 'operation-answered' ORDER BY seq",
+                &[],
+                &mut |row| {
+                    rows.push(
+                        row.value(0)?
+                            .text()
+                            .and_then(mentis_record::pyjson::loads)
+                            .unwrap(),
+                    );
+                    Ok(Flow::Continue)
+                },
+            )?;
+            Ok(rows)
+        })
+        .unwrap();
+    assert_eq!(answers.len(), 2);
+    assert_eq!(
+        answers[0].get("answer").and_then(Py::as_str),
+        Some("allowed")
+    );
+    assert_eq!(answers[0].get("by").and_then(Py::as_str), Some("grant"));
+    assert_eq!(
+        answers[1].get("answer").and_then(Py::as_str),
+        Some("refused")
+    );
+    assert_eq!(answers[1].get("by").and_then(Py::as_str), Some("deny"));
+
+    drop(policy);
+    drop(writer);
+    drop(task);
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(workspace);
+}
+
+#[test]
+fn production_callback_waits_for_the_existing_needs_you_answer_and_audits_it() {
+    let root = brain();
+    let workspace = root.with_file_name("native-permission-owner-workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let run = run();
+    committed_run(&writer, &run);
+    let policy = LivePolicy::new(
+        writer.clone(),
+        &root,
+        run.clone(),
+        Some(&workspace),
+        Consent::ask(),
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    let outside = workspace.with_file_name("outside.txt");
+    let request = permission_request("edit", &outside.to_string_lossy());
+    let asking = thread::spawn(move || {
+        let mut policy = policy;
+        policy.handle(&request)
+    });
+
+    let opened = (0..100)
+        .find_map(|_| {
+            let found = writer
+                .run(|tx| {
+                    let mut found = None;
+                    tx.query(
+                        "SELECT e.id, f.id FROM operational e JOIN operational f ON f.id = json_extract(e.detail, '$.form') WHERE e.act = 'expectation-recorded' AND json_extract(f.detail, '$.permission') = 1 ORDER BY e.seq DESC LIMIT 1",
+                        &[],
+                        &mut |row| {
+                            found = Some((
+                                row.value(0)?.text().unwrap().to_owned(),
+                                row.value(1)?.text().unwrap().to_owned(),
+                            ));
+                            Ok(Flow::Stop)
+                        },
+                    )?;
+                    Ok(found)
+                })
+                .unwrap();
+            if found.is_none() {
+                thread::sleep(Duration::from_millis(20));
+            }
+            found
+        })
+        .expect("the callback committed its permission form");
+    writer
+        .append_act(ActRecord {
+            id: "opr-live-owner-answer".into(),
+            at: run.at + 2.0,
+            actor: "ent-owner".into(),
+            act: "decision-answered".into(),
+            conversation: Some(run.conversation.clone()),
+            turn: Some("ent-owner-answer-turn".into()),
+            caused_by: Some(opened.0),
+            detail: Some(mentis_record::pyjson::dict([(
+                "label",
+                Py::str("Allow once"),
+            )])),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    let answer = asking.join().unwrap();
+    assert_eq!(answer.result["outcome"]["optionId"], "allow-it");
+    let form = opened.1;
+    let audited = writer
+        .run(move |tx| {
+            let mut audited = false;
+            tx.query(
+                "SELECT 1 FROM operational WHERE act = 'operation-answered' AND json_extract(detail, '$.answer') = 'allowed' AND json_extract(detail, '$.by') = 'owner' AND json_extract(detail, '$.form') = ?1 LIMIT 1",
+                &[mentis_record::Param::Text(&form)],
+                &mut |_| {
+                    audited = true;
+                    Ok(Flow::Stop)
+                },
+            )?;
+            Ok(audited)
+        })
+        .unwrap();
+    assert!(
+        audited,
+        "the runtime answer followed the durable owner audit"
+    );
+
+    drop(writer);
+    drop(task);
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(workspace);
 }

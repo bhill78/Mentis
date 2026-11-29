@@ -8,6 +8,7 @@
 //! runtime paths cannot prove the real-path/protected-path checks made by Mentis.
 
 use std::path::Path;
+use std::path::{Component, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::artifacts::{Rec, Stop};
@@ -122,6 +123,19 @@ pub struct RunIdentity {
 #[derive(Clone)]
 pub struct NativeAudit {
     writer: Writer,
+}
+
+/// The production permission callback for one native run.  It owns the policy facts rather than
+/// accepting a caller-supplied answer function, and every answer is durably recorded before it is
+/// returned to MARS.
+#[derive(Clone)]
+pub struct LivePolicy {
+    writer: Writer,
+    root: PathBuf,
+    run: RunIdentity,
+    workspace: Option<PathBuf>,
+    consent: Consent,
+    wait: Duration,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -709,6 +723,182 @@ impl NativeAudit {
     }
 }
 
+impl LivePolicy {
+    pub fn new(
+        writer: Writer,
+        root: impl AsRef<Path>,
+        run: RunIdentity,
+        workspace: Option<impl AsRef<Path>>,
+        consent: Consent,
+        wait: Duration,
+    ) -> Result<Self, String> {
+        if run.run.is_empty()
+            || run.actor.is_empty()
+            || run.conversation.is_empty()
+            || run.turn.is_empty()
+            || run.execution.is_empty()
+            || run.runtime.is_empty()
+            || !run.at.is_finite()
+            || wait.is_zero()
+        {
+            return Err("a live permission owner needs its exact run and wait".into());
+        }
+        if !matches!(consent.mode.as_str(), ASK | TASK | DENY | ALL) {
+            return Err("a live permission owner needs a known consent mode".into());
+        }
+        Ok(Self {
+            writer,
+            root: root.as_ref().to_path_buf(),
+            run,
+            workspace: workspace.map(|path| path.as_ref().to_path_buf()),
+            consent,
+            wait,
+        })
+    }
+
+    /// The callback shape consumed by [`super::PromptSpec`].
+    pub fn callback(mut self) -> Box<dyn FnMut(&Value) -> PermissionDecision + Send> {
+        Box::new(move |request| self.handle(request))
+    }
+
+    pub fn handle(&mut self, request: &Value) -> PermissionDecision {
+        let operation = classify(
+            request,
+            self.workspace.as_deref(),
+            &self.root,
+            &self.consent,
+        );
+        let verdict = live_verdict(request, &operation, &self.consent);
+        match verdict {
+            Verdict::Allow => self.recorded(
+                request,
+                &operation,
+                "allowed",
+                authority(&operation, &self.consent),
+                None,
+            ),
+            Verdict::Deny => self.recorded(request, &operation, "refused", "deny", None),
+            Verdict::Ask => self.ask_owner(request, &operation),
+        }
+    }
+
+    fn ask_owner(&self, request: &Value, operation: &OperationEvidence) -> PermissionDecision {
+        if option(request, "allow_once").is_none() {
+            return self.recorded(request, operation, "refused", "unanswered", None);
+        }
+        let question = OwnerQuestion {
+            alias: "the agent".into(),
+            question: format!("The agent asks to {}?", lower_first(&operation.summary)),
+            options: vec![
+                OwnerOption {
+                    label: "Allow once".into(),
+                    consequence: "Only this operation; the next one like it is asked again.".into(),
+                },
+                OwnerOption {
+                    label: "Deny".into(),
+                    consequence: "Refuse this operation; the agent is told it was refused.".into(),
+                },
+            ],
+            offers: vec!["once".into(), "deny".into()],
+        };
+        let now = epoch();
+        let opened = match open_owner_question(
+            &self.writer,
+            &self.root,
+            now,
+            &self.run,
+            operation,
+            &question,
+        ) {
+            Ok(opened) => opened,
+            Err(_) => return self.recorded(request, operation, "refused", "unanswered", None),
+        };
+        let state = wait_for_owner_answer(&self.writer, &opened, self.wait);
+        let state = match state {
+            Ok(OwnerQuestionState::Open) => {
+                retire_owner_question(&self.writer, &opened, &self.run, epoch(), "timed-out")
+            }
+            Ok(state) => Ok(state),
+            Err(_) => {
+                retire_owner_question(&self.writer, &opened, &self.run, epoch(), "wait-failed")
+            }
+        };
+        match state {
+            Ok(OwnerQuestionState::Answered { label })
+                if label.eq_ignore_ascii_case("Allow once") =>
+            {
+                self.recorded(request, operation, "allowed", "owner", Some(&opened.form))
+            }
+            _ => self.recorded(request, operation, "refused", "owner", Some(&opened.form)),
+        }
+    }
+
+    fn recorded(
+        &self,
+        request: &Value,
+        operation: &OperationEvidence,
+        answer: &str,
+        by: &str,
+        form: Option<&str>,
+    ) -> PermissionDecision {
+        let result = NativeAudit::new(self.writer.clone()).record(
+            match permission_id() {
+                Ok(id) => id,
+                Err(error) => {
+                    return refused(&format!("permission audit identity failed: {error}"));
+                }
+            },
+            epoch(),
+            &self.run,
+            operation,
+            answer,
+            by,
+            form,
+        );
+        if let Err(error) = result {
+            return refused(&format!("permission audit failed: {error}"));
+        }
+        if answer == "allowed" {
+            selected(
+                request,
+                "allow_once",
+                "allowed by native Mentis permission policy",
+            )
+        } else {
+            selected(
+                request,
+                "reject_once",
+                "refused by native Mentis permission policy",
+            )
+        }
+    }
+}
+
+fn selected(request: &Value, kind: &str, reason: &str) -> PermissionDecision {
+    match option(request, kind) {
+        Some(id) => PermissionDecision {
+            result: json!({"outcome": {"outcome": "selected", "optionId": id}}),
+            reason: reason.into(),
+        },
+        None => refused(reason),
+    }
+}
+
+fn epoch() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs_f64()
+}
+
+fn lower_first(value: &str) -> String {
+    let mut chars = value.chars();
+    chars
+        .next()
+        .map(|first| first.to_lowercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
 /// Build Python's `operation-answered` shape. All potentially secret text is redacted before the
 /// record exists, so a rejected append cannot leak it through diagnostics either.
 pub fn answered_record(
@@ -865,6 +1055,320 @@ fn hard_secret_rules() -> Vec<String> {
         }
     }
     rules
+}
+
+fn classify(
+    request: &Value,
+    workspace: Option<&Path>,
+    brain: &Path,
+    consent: &Consent,
+) -> OperationEvidence {
+    let tool = request.get("tool_call").and_then(Value::as_object);
+    let kind = tool
+        .and_then(|tool| tool.get("kind"))
+        .and_then(Value::as_str)
+        .unwrap_or("other");
+    let name = tool.and_then(tool_name).unwrap_or(kind);
+    let raw = tool.and_then(|tool| tool.get("raw_input").or_else(|| tool.get("rawInput")));
+    let command = raw
+        .and_then(|raw| raw.get("command"))
+        .and_then(Value::as_str)
+        .or_else(|| {
+            (kind == "execute")
+                .then(|| {
+                    tool.and_then(|tool| tool.get("title"))
+                        .and_then(Value::as_str)
+                })
+                .flatten()
+        })
+        .map(str::to_owned);
+    let cwd = request
+        .get("shell_cwd")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| workspace.map(|path| path.to_string_lossy().into_owned()));
+    let mut paths = tool
+        .and_then(|tool| tool.get("locations"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|location| location.get("path").and_then(Value::as_str))
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    if paths.is_empty() {
+        for field in ["file_path", "path", "notebook_path"] {
+            if let Some(path) = raw.and_then(|raw| raw.get(field)).and_then(Value::as_str) {
+                paths.push(path.into());
+                break;
+            }
+        }
+    }
+    let paths = paths
+        .into_iter()
+        .map(|path| absolute(&path, cwd.as_deref()))
+        .collect::<Vec<_>>();
+    let roots = workspace
+        .into_iter()
+        .map(Path::to_path_buf)
+        .chain(consent.workspaces.iter().map(PathBuf::from))
+        .collect::<Vec<_>>();
+    let protected = paths.iter().find(|path| protected_path(path, brain));
+    let in_workspaces = !paths.is_empty()
+        && paths
+            .iter()
+            .all(|path| roots.iter().any(|root| path_within(path, root)));
+    let guarded = matches!(kind, "edit" | "delete" | "move")
+        && paths.iter().any(|path| {
+            roots
+                .iter()
+                .any(|root| path_within(path, root) && guarded_path(path, root))
+        });
+    let category = match kind {
+        _ if name.starts_with("mcp__mentis__") => "mentis",
+        "read" | "search" | "think" => "read",
+        "edit" | "delete" | "move" => "edit",
+        "fetch" => "network",
+        "execute" => "other",
+        _ => "other",
+    };
+    let mut outside = Vec::new();
+    if let Some(path) = protected {
+        outside.push(format!(
+            "it touches a protected location ({}): credentials are never part of a task",
+            path.display()
+        ));
+    }
+    if matches!(kind, "edit" | "delete" | "move") && !in_workspaces {
+        outside.push("it works outside the approved workspaces".into());
+    }
+    if guarded {
+        outside
+            .push("it changes a guarded file that can run code or change permissions later".into());
+    }
+    if category == "other" {
+        outside.push("Mentis does not recognise this operation safely".into());
+    }
+    let title = tool
+        .and_then(|tool| tool.get("title"))
+        .and_then(Value::as_str)
+        .filter(|title| !title.trim().is_empty());
+    let summary = if name.starts_with("mcp__mentis__") {
+        format!(
+            "Use its Mentis tool {}",
+            name.trim_start_matches("mcp__mentis__")
+        )
+    } else if let Some(title) = title {
+        title.split_whitespace().collect::<Vec<_>>().join(" ")
+    } else if paths.is_empty() {
+        format!("Use {name}")
+    } else {
+        format!(
+            "{} {}",
+            if category == "read" { "Read" } else { "Change" },
+            paths[0].display()
+        )
+    };
+    OperationEvidence {
+        summary,
+        kind: kind.into(),
+        category: category.into(),
+        tool: name.to_ascii_lowercase(),
+        tool_label: name.into(),
+        within: outside.is_empty(),
+        outside,
+        resources: paths
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect(),
+        command,
+        cwd,
+    }
+}
+
+fn live_verdict(request: &Value, operation: &OperationEvidence, consent: &Consent) -> Verdict {
+    if option(request, "allow_once").is_some()
+        && (operation.category == "mentis"
+            || operation.category == "read"
+                && !operation
+                    .outside
+                    .iter()
+                    .any(|why| why.contains("protected location"))
+            || operation.kind == "edit" && operation.within)
+    {
+        return Verdict::Allow;
+    }
+    if option(request, "allow_once").is_some() && consent.mode == ALL {
+        return Verdict::Allow;
+    }
+    if option(request, "allow_once").is_some()
+        && operation.within
+        && ((matches!(consent.mode.as_str(), TASK | DENY)
+            && consent
+                .categories
+                .iter()
+                .any(|category| category == &operation.category))
+            || consent.tools.iter().any(|tool| tool == &operation.tool))
+    {
+        return Verdict::Allow;
+    }
+    if consent.mode == DENY {
+        Verdict::Deny
+    } else {
+        Verdict::Ask
+    }
+}
+
+fn authority(operation: &OperationEvidence, consent: &Consent) -> &'static str {
+    if operation.category == "mentis"
+        || operation.category == "read"
+        || operation.kind == "edit" && operation.within
+    {
+        "grant"
+    } else if consent.mode == ALL {
+        "all"
+    } else if consent.tools.iter().any(|tool| tool == &operation.tool) {
+        "tool"
+    } else {
+        "task"
+    }
+}
+
+fn absolute(path: &str, cwd: Option<&str>) -> PathBuf {
+    let path = PathBuf::from(path);
+    if path.is_absolute() {
+        path
+    } else {
+        cwd.map(PathBuf::from).unwrap_or_default().join(path)
+    }
+}
+
+fn path_within(path: &Path, root: &Path) -> bool {
+    let path = clean_components(path);
+    let root = clean_components(root);
+    if cfg!(windows) {
+        path.to_string_lossy()
+            .to_ascii_lowercase()
+            .starts_with(&format!(
+                "{}{}",
+                root.to_string_lossy().to_ascii_lowercase(),
+                std::path::MAIN_SEPARATOR
+            ))
+            || path
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&root.to_string_lossy())
+    } else {
+        path.starts_with(root)
+    }
+}
+
+fn clean_components(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            component => out.push(component.as_os_str()),
+        }
+    }
+    out
+}
+
+fn guarded_path(path: &Path, root: &Path) -> bool {
+    path.strip_prefix(root)
+        .ok()
+        .into_iter()
+        .flat_map(Path::components)
+        .any(|part| {
+            matches!(
+                part.as_os_str()
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+                    .as_str(),
+                ".git"
+                    | ".claude"
+                    | ".codex"
+                    | ".gemini"
+                    | ".kimi"
+                    | ".agents"
+                    | ".vscode"
+                    | ".idea"
+                    | ".mcp.json"
+                    | ".gitmodules"
+                    | ".gitattributes"
+                    | ".husky"
+                    | ".github"
+            )
+        })
+}
+
+fn secret_path(path: &Path) -> bool {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    name == ".env"
+        || name.starts_with(".env.")
+        || name == "auth.json"
+        || name == "credentials"
+        || name.starts_with("credentials.")
+        || matches!(
+            name.as_str(),
+            "id_rsa" | "id_ed25519" | "id_ecdsa" | "id_dsa"
+        )
+        || [".pem", ".pfx", ".key"]
+            .iter()
+            .any(|suffix| name.ends_with(suffix))
+}
+
+fn protected_path(path: &Path, brain: &Path) -> bool {
+    if secret_path(path) || path_within(path, brain) {
+        return true;
+    }
+    let protected_component = path.components().any(|component| {
+        matches!(
+            component
+                .as_os_str()
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .as_str(),
+            ".ssh"
+                | ".codex"
+                | ".claude"
+                | ".gemini"
+                | ".kimi"
+                | ".aws"
+                | ".azure"
+                | ".gnupg"
+                | ".docker"
+                | ".kube"
+                | ".mentis-ambient-backup"
+                | ".git-credentials"
+                | ".npmrc"
+                | ".pypirc"
+                | ".netrc"
+                | "_netrc"
+        )
+    });
+    if protected_component {
+        return true;
+    }
+    for variable in ["MARS_DATA_DIR", "LOCALAPPDATA"] {
+        let Some(root) = std::env::var_os(variable).map(PathBuf::from) else {
+            continue;
+        };
+        if variable == "LOCALAPPDATA" {
+            if path_within(path, &root.join("Mentis")) || path_within(path, &root.join("mars")) {
+                return true;
+            }
+        } else if path_within(path, &root) {
+            return true;
+        }
+    }
+    std::env::var_os("MENTIS_PROTECTED_PATHS")
+        .is_some_and(|roots| std::env::split_paths(&roots).any(|root| path_within(path, &root)))
 }
 
 fn case_pattern(value: &str) -> String {
