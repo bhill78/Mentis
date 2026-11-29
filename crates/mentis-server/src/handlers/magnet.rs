@@ -151,20 +151,30 @@ fn read(
     let op = MagnetRead {
         window: &context.window,
     };
-    let mut read = pressure::patiently(pressure::patience(), || {
-        let request = ReadRequest {
-            args: MagnetArgs {
-                magnet: magnet.clone(),
-                mode: mode.clone(),
-                bundle: bundle.clone(),
-                gone: gone.clone(),
-            },
-            cursor: cursor.clone(),
-            limit: None,
-            deadline: Instant::now() + READ_SCOPE_LIMIT,
-        };
-        mentis_ops::run(&op, &*context.record, ReadClass::Background, &request)
-    })?;
+    let mut read = pressure::patiently_while(
+        pressure::patience(),
+        || {
+            let request = ReadRequest {
+                args: MagnetArgs {
+                    magnet: magnet.clone(),
+                    mode: mode.clone(),
+                    bundle: bundle.clone(),
+                    gone: gone.clone(),
+                },
+                cursor: cursor.clone(),
+                limit: None,
+                deadline: Instant::now() + READ_SCOPE_LIMIT,
+            };
+            mentis_ops::run(&op, &*context.record, ReadClass::Background, &request)
+        },
+        // An activation and a GET both watch their client. Once it has gone,
+        // release the request's lane immediately instead of spending its
+        // remaining patience retrying an answer nobody can receive.
+        |got| {
+            !gone.load(Ordering::Relaxed)
+                && matches!(got, Err(error) if pressure::under_pressure(error))
+        },
+    )?;
     let Prepared(plan) = read.rows.pop().expect("magnet_read answers one plan");
     let until = Instant::now() + FINISH_WITHIN;
     let stop = || Instant::now() >= until || gone.load(Ordering::Relaxed);
