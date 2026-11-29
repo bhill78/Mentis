@@ -441,6 +441,14 @@ def wire(brain):
           {"q": "w", "limit": 1.5}, {"q": "w", "limit": -1}, {"q": "w", "limit": True},
           {"q": "w", "limit": 2.0})
 
+    # -- recall: argument-only refusals move before the composition itself -------------------------
+    asked("recall", "refused before composition", {}, {"work": None}, {"work": "  "},
+          {"work": "a durable record", "limit": 0},
+          {"work": "a durable record", "limit": -1})
+    asked("recall", "composition forwarded", {"work": "a durable record"},
+          {"work": "a durable record", "limit": 2}, {"work": 3},
+          {"work": "a durable record", "limit": "2"})
+
     # -- check_rendering -----------------------------------------------------------------------------
     good = BLOCK
     bad = "```chart version=1 form=nothing\nnot,a\nchart\n```"
