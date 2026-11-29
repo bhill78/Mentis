@@ -80,7 +80,8 @@ def change(brain):
         kind="lesson", body={"text": "Quasarexperience has one equally ranked record."},
         attributed_to=owner) for _ in range(7)]
     recorded_provenance = ladder_writes.record(
-        cv, kind="note", body={"text": "Quasarprovenance has a recorded origin."}, by=owner,
+        cv, kind="lesson", body={"text": "Quasarprovenance has a recorded origin."}, by=owner,
+        basis=[owed_turn],
         context={"conversation": owed_home, "turn": owed_turn,
                  "execution": "opr-recall-provenance", "runtime": "codex"})["entry"]
 

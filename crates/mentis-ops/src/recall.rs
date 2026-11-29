@@ -9,14 +9,14 @@
 //! history. Anything richer forwards whole until the corresponding composition source is native;
 //! a partial composition must never look like an empty one.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use mentis_record::{Flow, Id, Param, READ_SCOPE_LIMIT, ReadClass, ReadScope, RecordReader, Value};
 use mentis_rules::standing_many;
 
 use crate::pyjson::{Py, dict, loads};
 use crate::python;
-use crate::vocabulary::{Ground, Vocabulary};
+use crate::vocabulary::{Ground, KindDefinition, Vocabulary};
 use crate::window::Prepared;
 use crate::window::reads::{self, text};
 use crate::{Budget, OpError, ReadAnswer, ReadOp, ReadRequest, run};
@@ -30,7 +30,7 @@ const CONTRIBUTIONS: &str = "SELECT COUNT(*) FROM entry l JOIN entry e ON e.id =
 
 const WHOLE_BRAIN: &str = "SELECT id FROM entry WHERE def_name = 'whole-brain' \
      AND family = 'entry' AND link_relation IS NULL ORDER BY seq";
-const MATERIAL: &str = "SELECT id,def_name,body,seq,attributed_to,recorded_at FROM entry WHERE family = 'entry' \
+const MATERIAL: &str = "SELECT id,def_name,def_version,body,seq,attributed_to,recorded_at FROM entry WHERE family = 'entry' \
      AND link_relation IS NULL AND id IN (SELECT value FROM json_each(?1)) ORDER BY seq";
 /// Evidence makes the governing trailer non-empty. It is a complete-composition forward until the
 /// trailer reader moves; `scoped-to` itself is the placement already being composed.
@@ -41,9 +41,15 @@ const OTHER_OUTGOING: &str = "SELECT 1 FROM entry WHERE link_from IN \
 /// words of an act, supply a basis/trailer or bring a derived neighbourhood. Recording provenance
 /// itself is read below through the bounded `produced` link and operational-id point lookup.
 const KNOWLEDGE_LINK: &str = "SELECT 1 FROM entry WHERE link_relation IS NOT NULL \
-     AND link_relation NOT IN ('establishes','produced') AND \
+     AND NOT (link_relation IN ('establishes','produced') \
+       OR (link_from IN (SELECT value FROM json_each(?1)) \
+           AND link_relation IN ('derived-from','extracted-from','outcome-of','in-context'))) AND \
      (link_from IN (SELECT value FROM json_each(?1)) \
       OR link_to IN (SELECT value FROM json_each(?1))) LIMIT 1";
+
+const BASIS_LINKS: &str = "SELECT link_from,link_to,link_relation,body FROM entry \
+     WHERE link_from IN (SELECT value FROM json_each(?1)) \
+       AND link_relation IN ('derived-from','extracted-from','outcome-of','in-context') ORDER BY seq";
 
 const RECORDING_ACTS: &str = "SELECT l.link_to,o.id,o.at,o.actor,o.act,o.conversation,o.turn, \
      o.execution,o.runtime,o.detail FROM entry l JOIN operational o ON o.id = l.link_from \
@@ -52,7 +58,7 @@ const RECORDING_ACTS: &str = "SELECT l.link_to,o.id,o.at,o.actor,o.act,o.convers
 
 /// Statements whose narrow paths the door-wide EXPLAIN guard must prove even when its real Brain
 /// does not happen to contain this recall shape.
-pub const STATEMENTS: &[&str] = &[RECORDING_ACTS];
+pub const STATEMENTS: &[&str] = &[RECORDING_ACTS, BASIS_LINKS];
 
 /// Trigram FTS supplies a bounded superset of knowledge and guidance candidates. Composition then
 /// narrows them by current Kind, selected field and standing; 65 says the bounded reader must leave
@@ -149,6 +155,7 @@ fn answer(
 struct Material {
     id: String,
     kind: String,
+    version: i64,
     body: Py,
     seq: i64,
     attributed_to: Option<String>,
@@ -223,6 +230,127 @@ fn recording_acts(
     Ok(out)
 }
 
+fn first_160(text: &str) -> String {
+    text.chars().take(160).collect()
+}
+
+fn basis_label(
+    entry: &Material,
+    definitions: &BTreeMap<String, KindDefinition>,
+) -> Result<String, OpError> {
+    if entry.kind == "contribution" {
+        let parts = entry
+            .body
+            .get("parts")
+            .and_then(Py::as_list)
+            .ok_or_else(|| OpError::NotOwned {
+                why: "a basis Turn whose parts remain Python's".into(),
+            })?;
+        let said = parts
+            .iter()
+            .filter(|part| part.get("type").and_then(Py::as_str) == Some("text"))
+            .map(|part| part.get("text").and_then(Py::as_str).unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let said = python::strip(&said);
+        return Ok(first_160(python::lines(said).next().unwrap_or("")));
+    }
+    let definition = definitions
+        .get(&entry.kind)
+        .filter(|definition| definition.version == entry.version)
+        .ok_or_else(|| OpError::NotOwned {
+            why: "a basis entry under an older definition remains Python's".into(),
+        })?;
+    let fields = definition.fields.items_or_none()?;
+    let Py::Dict(body) = &entry.body else {
+        return Err(OpError::NotOwned {
+            why: "a basis body Python has to read".into(),
+        });
+    };
+    let mut order = Vec::new();
+    for field in fields {
+        let field = field.string()?.ok_or_else(|| OpError::NotOwned {
+            why: "a basis field whose name is not text".into(),
+        })?;
+        if !order.contains(&field) {
+            order.push(field);
+        }
+    }
+    for (field, _) in body {
+        if !order.contains(field) {
+            order.push(field.clone());
+        }
+    }
+    for field in order {
+        let Some(Py::Str(value)) = entry.body.get(&field) else {
+            continue;
+        };
+        let value = python::strip(value);
+        if !value.is_empty() {
+            return Ok(first_160(value));
+        }
+    }
+    Ok(String::new())
+}
+
+fn basis_of(
+    scope: &mut dyn ReadScope,
+    ids: &[String],
+    definitions: &BTreeMap<String, KindDefinition>,
+) -> Result<HashMap<String, Vec<Py>>, OpError> {
+    let list = mentis_rules::id_list(ids.iter().map(String::as_str));
+    let mut links = Vec::new();
+    scope.query(BASIS_LINKS, &[Param::Text(&list)], &mut |row| {
+        links.push((
+            text(row, 0)?.unwrap_or_default(),
+            text(row, 1)?.unwrap_or_default(),
+            text(row, 2)?.unwrap_or_default(),
+            text(row, 3)?.unwrap_or_default(),
+        ));
+        Ok(Flow::Continue)
+    })?;
+    let targets: Vec<String> = links
+        .iter()
+        .filter(|(_, target, _, _)| target.starts_with("ent-"))
+        .map(|(_, target, _, _)| target.clone())
+        .collect();
+    let entries = material(scope, &targets)?;
+    let mut out: HashMap<String, Vec<Py>> = HashMap::new();
+    for (source, target, relation, body) in links {
+        if target.starts_with("adm-") {
+            return Err(OpError::NotOwned {
+                why: "artifact basis citations remain Python's".into(),
+            });
+        }
+        let body = loads(&body)
+            .filter(Py::is_dict)
+            .ok_or_else(|| OpError::NotOwned {
+                why: "a basis link body Python has to read".into(),
+            })?;
+        let cite = body.get("cite").cloned().unwrap_or(Py::None);
+        if !matches!(cite, Py::None) {
+            return Err(OpError::NotOwned {
+                why: "byte-range basis citations remain Python's".into(),
+            });
+        }
+        let (kind, label) = match entries.get(&target) {
+            Some(entry) => (
+                Py::str(&entry.kind),
+                Py::str(basis_label(entry, definitions)?),
+            ),
+            None => (Py::None, Py::str(&target)),
+        };
+        out.entry(source).or_default().push(dict([
+            ("ref", Py::str(&target)),
+            ("relation", Py::str(&relation)),
+            ("kind", kind),
+            ("label", label),
+            ("cite", cite),
+        ]));
+    }
+    Ok(out)
+}
+
 fn material(
     scope: &mut dyn ReadScope,
     ids: &[String],
@@ -233,8 +361,16 @@ fn material(
         raw.push((
             text(row, 0)?.unwrap_or_default(),
             text(row, 1)?.unwrap_or_default(),
-            text(row, 2)?.unwrap_or_default(),
-            match row.value(3)? {
+            match row.value(2)? {
+                Value::Integer(version) => version,
+                _ => {
+                    return Err(mentis_record::RecordError::Sqlite {
+                        detail: "material definition version is not an integer".into(),
+                    });
+                }
+            },
+            text(row, 3)?.unwrap_or_default(),
+            match row.value(4)? {
                 Value::Integer(seq) => seq,
                 _ => {
                     return Err(mentis_record::RecordError::Sqlite {
@@ -242,8 +378,8 @@ fn material(
                     });
                 }
             },
-            text(row, 4)?,
-            match row.value(5)? {
+            text(row, 5)?,
+            match row.value(6)? {
                 Value::Real(at) => at,
                 Value::Integer(at) => at as f64,
                 _ => {
@@ -256,7 +392,7 @@ fn material(
         Ok(Flow::Continue)
     })?;
     let mut out = HashMap::new();
-    for (id, kind, body, seq, attributed_to, recorded_at) in raw {
+    for (id, kind, version, body, seq, attributed_to, recorded_at) in raw {
         let body = loads(&body)
             .filter(Py::is_dict)
             .ok_or_else(|| OpError::NotOwned {
@@ -267,6 +403,7 @@ fn material(
             Material {
                 id,
                 kind,
+                version,
                 body,
                 seq,
                 attributed_to,
@@ -415,13 +552,9 @@ fn relevant(
             });
         }
     }
-    let acts = recording_acts(
-        scope,
-        &propositions
-            .iter()
-            .map(|entry| entry.id.clone())
-            .collect::<Vec<_>>(),
-    )?;
+    let proposition_ids: Vec<String> = propositions.iter().map(|entry| entry.id.clone()).collect();
+    let acts = recording_acts(scope, &proposition_ids)?;
+    let basis = basis_of(scope, &proposition_ids, &vocabulary)?;
     let people: Vec<String> = propositions
         .iter()
         .filter_map(|entry| {
@@ -564,7 +697,10 @@ fn relevant(
             .filter(|limits| !limits.trim().is_empty());
         let trailer = dict([
             ("recorded_by", recorded_by),
-            ("basis", Py::List(Vec::new())),
+            (
+                "basis",
+                Py::List(basis.get(&entry.id).cloned().unwrap_or_default()),
+            ),
             ("limits", Py::opt_str(limits)),
             ("outcomes", Py::List(Vec::new())),
             ("outcomes_total", Py::int(0)),
