@@ -1511,7 +1511,7 @@ pub(crate) fn perspective_run(
     if execution.is_some() {
         let mut current = rec.expectation(Some(&actual))?;
         let mut seen = HashSet::new();
-        while let Some(row) = current {
+        while let Some(row) = current.clone() {
             if row.id == bound { break; }
             if !seen.insert(row.id.clone()) { return Ok(Err("not-lineage")); }
             current = handed_down_from(&mut rec, &row)?;
