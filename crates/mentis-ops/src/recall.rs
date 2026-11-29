@@ -28,13 +28,18 @@ const CONTRIBUTIONS: &str = "SELECT COUNT(*) FROM entry l JOIN entry e ON e.id =
 
 const WHOLE_BRAIN: &str = "SELECT id FROM entry WHERE def_name = 'whole-brain' \
      AND family = 'entry' AND link_relation IS NULL ORDER BY seq";
-const MATERIAL: &str = "SELECT id,def_name,body,seq FROM entry WHERE family = 'entry' \
+const MATERIAL: &str = "SELECT id,def_name,body,seq,attributed_to,recorded_at FROM entry WHERE family = 'entry' \
      AND link_relation IS NULL AND id IN (SELECT value FROM json_each(?1)) ORDER BY seq";
 /// Evidence makes the governing trailer non-empty. It is a complete-composition forward until the
 /// trailer reader moves; `scoped-to` itself is the placement already being composed.
 const OTHER_OUTGOING: &str = "SELECT 1 FROM entry WHERE link_from IN \
      (SELECT value FROM json_each(?1)) AND link_relation IS NOT NULL \
      AND link_relation IN ('derived-from','extracted-from','outcome-of','in-context') LIMIT 1";
+const KNOWLEDGE_EVIDENCE: &str = "SELECT 1 FROM entry WHERE \
+     (link_from IN (SELECT value FROM json_each(?1)) \
+      AND link_relation IN ('derived-from','extracted-from','outcome-of','in-context')) \
+     OR (link_to IN (SELECT value FROM json_each(?1)) \
+         AND link_relation IN ('derived-from','outcome-of','disputes','produced')) LIMIT 1";
 
 /// Trigram FTS supplies a bounded superset of knowledge and guidance candidates. Composition then
 /// narrows them by current Kind, selected field and standing; 65 says the bounded reader must leave
@@ -88,17 +93,19 @@ fn answer(
     args: &RecallArgs,
     governing: Vec<Py>,
     omitted_governing: usize,
+    adopted: Vec<Py>,
+    omitted_adopted: usize,
     guidance: Vec<Py>,
     withheld: Vec<Py>,
 ) -> Py {
     let tiers = dict([
         ("governing", Py::List(governing)),
-        ("adopted", Py::List(Vec::new())),
+        ("adopted", Py::List(adopted)),
         ("experience", Py::List(Vec::new())),
     ]);
     let omitted = dict([
         ("governing", Py::int(omitted_governing)),
-        ("adopted", Py::int(0)),
+        ("adopted", Py::int(omitted_adopted)),
         ("experience", Py::int(0)),
     ]);
     dict([
@@ -122,6 +129,8 @@ struct Material {
     kind: String,
     body: Py,
     seq: i64,
+    attributed_to: Option<String>,
+    recorded_at: f64,
 }
 
 fn material(
@@ -143,11 +152,21 @@ fn material(
                     });
                 }
             },
+            text(row, 4)?,
+            match row.value(5)? {
+                Value::Real(at) => at,
+                Value::Integer(at) => at as f64,
+                _ => {
+                    return Err(mentis_record::RecordError::Sqlite {
+                        detail: "material recorded_at is not a number".into(),
+                    });
+                }
+            },
         ));
         Ok(Flow::Continue)
     })?;
     let mut out = HashMap::new();
-    for (id, kind, body, seq) in raw {
+    for (id, kind, body, seq, attributed_to, recorded_at) in raw {
         let body = loads(&body)
             .filter(Py::is_dict)
             .ok_or_else(|| OpError::NotOwned {
@@ -160,22 +179,34 @@ fn material(
                 kind,
                 body,
                 seq,
+                attributed_to,
+                recorded_at,
             },
         );
     }
     Ok(out)
 }
 
-/// Classify the bounded FTS candidates. Any propositional hit keeps the whole composition on the
-/// Python side for now. Workflow and Discipline applicability is already complete here, however:
-/// its only selection facts are current standing and substring overlap with `about`.
+struct Relevant {
+    adopted: Vec<Py>,
+    guidance: Vec<Py>,
+}
+
+/// Classify the bounded FTS candidates. One-token questions with one plain adopted answer are
+/// complete here: ranking and both knowledge bounds cannot change their place. Richer
+/// propositional sets remain Python's. Workflow and Discipline applicability is complete too; its
+/// only selection facts are current standing and substring overlap with `about`.
 fn relevant(
     scope: &mut dyn ReadScope,
     wanted: &[String],
     ids: &[String],
-) -> Result<Vec<Py>, OpError> {
+    full: bool,
+) -> Result<Relevant, OpError> {
     if ids.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Relevant {
+            adopted: Vec::new(),
+            guidance: Vec::new(),
+        });
     }
     if ids.len() >= 65 {
         return Err(OpError::NotOwned {
@@ -185,6 +216,7 @@ fn relevant(
     let entries = material(scope, ids)?;
     let vocabulary = Vocabulary::read(scope)?.kinds()?;
     let mut guides = Vec::new();
+    let mut propositions = Vec::new();
     for entry in entries.values() {
         let Some(definition) = vocabulary.get(&entry.kind) else {
             continue;
@@ -199,9 +231,7 @@ fn relevant(
             }
             let lowered = words.to_ascii_lowercase();
             if wanted.iter().any(|token| lowered.contains(token)) {
-                return Err(OpError::NotOwned {
-                    why: "indexed propositional material may answer the question".into(),
-                });
+                propositions.push(entry);
             }
         }
         if !matches!(entry.kind.as_str(), "workflow" | "discipline") {
@@ -221,16 +251,98 @@ fn relevant(
             guides.push((entry, met_by));
         }
     }
-    if guides.is_empty() {
-        return Ok(Vec::new());
+    if !propositions.is_empty() && (wanted.len() != 1 || propositions.len() != 1) {
+        return Err(OpError::NotOwned {
+            why: "indexed propositional ranking remains Python's".into(),
+        });
     }
     let named: Vec<Id> = guides
         .iter()
         .map(|(entry, _)| Id(entry.id.clone()))
+        .chain(propositions.iter().map(|entry| Id(entry.id.clone())))
         .collect();
     let standing = standing_many(scope, &named, None)?;
+    let mut adopted = Vec::new();
+    if let Some(entry) = propositions.first() {
+        if !standing
+            .get(&Id(entry.id.clone()))
+            .is_some_and(|state| state.stands)
+        {
+            return Err(OpError::NotOwned {
+                why: "indexed recorded experience remains Python's".into(),
+            });
+        }
+        let list = mentis_rules::id_list([entry.id.as_str()]);
+        let mut evidence = false;
+        scope.query(KNOWLEDGE_EVIDENCE, &[Param::Text(&list)], &mut |_| {
+            evidence = true;
+            Ok(Flow::Stop)
+        })?;
+        if evidence {
+            return Err(OpError::NotOwned {
+                why: "knowledge with a basis, act, outcome, challenge or neighbourhood remains Python's"
+                    .into(),
+            });
+        }
+        let text = entry
+            .body
+            .get("text")
+            .and_then(Py::as_str)
+            .filter(|text| !text.trim().is_empty())
+            .ok_or_else(|| OpError::NotOwned {
+                why: "matching knowledge without plain text remains Python's".into(),
+            })?;
+        let people: Vec<String> = entry.attributed_to.iter().cloned().collect();
+        let aliases = crate::views::aliases(scope, &people)?;
+        let participant = entry.attributed_to.as_deref();
+        let recorded_by = dict([
+            ("participant", Py::opt_str(participant)),
+            (
+                "alias",
+                Py::opt_str(participant.and_then(|id| aliases.get(id).map(String::as_str))),
+            ),
+            ("runtime", Py::None),
+            ("model", Py::None),
+            ("persona", Py::None),
+            ("persona_name", Py::None),
+            ("conversation", Py::None),
+            ("conversation_name", Py::None),
+            ("turn", Py::None),
+            ("number", Py::None),
+            ("execution", Py::None),
+            ("at", Py::Float(entry.recorded_at)),
+            ("act", Py::None),
+        ]);
+        let limits = entry
+            .body
+            .get("limits")
+            .and_then(Py::as_str)
+            .filter(|limits| !limits.trim().is_empty());
+        let trailer = dict([
+            ("recorded_by", recorded_by),
+            ("basis", Py::List(Vec::new())),
+            ("limits", Py::opt_str(limits)),
+            ("outcomes", Py::List(Vec::new())),
+            ("outcomes_total", Py::int(0)),
+            ("challenges", Py::List(Vec::new())),
+            ("status", Py::str("adopted")),
+        ]);
+        let summary = python::first_line(text, 240);
+        let mut row = dict([
+            ("id", Py::str(&entry.id)),
+            ("kind", Py::str(&entry.kind)),
+            ("title", Py::str(&summary)),
+            ("summary", Py::str(&summary)),
+            ("why", Py::str("answers the question asked")),
+            ("trailer", trailer),
+        ]);
+        if full {
+            row.set("text", Py::str(text));
+        }
+        adopted.push(row);
+    }
     guides.sort_by_key(|(entry, _)| (if entry.kind == "workflow" { 0 } else { 1 }, entry.seq));
-    let mut out = Vec::new();
+    let mut guidance = Vec::new();
     for (entry, met_by) in guides {
         if !standing
             .get(&Id(entry.id.clone()))
@@ -238,7 +350,7 @@ fn relevant(
         {
             continue;
         }
-        out.push(dict([
+        guidance.push(dict([
             ("id", Py::str(&entry.id)),
             ("kind", Py::str(&entry.kind)),
             (
@@ -255,7 +367,7 @@ fn relevant(
             ),
         ]));
     }
-    Ok(out)
+    Ok(Relevant { adopted, guidance })
 }
 
 fn governing(
@@ -467,7 +579,7 @@ impl ReadOp for Recall {
                 Ok(Flow::Continue)
             })?;
         }
-        let guidance = relevant(scope, &content, &candidates)?;
+        let relevant = relevant(scope, &content, &candidates, args.full)?;
 
         let (governing, omitted, mut withheld) =
             governing(scope, &args.conversation, args.limit, args.full)?;
@@ -486,7 +598,13 @@ impl ReadOp for Recall {
         }
         Ok(ReadAnswer {
             rows: vec![Prepared(answer(
-                args, governing, omitted, guidance, withheld,
+                args,
+                governing,
+                omitted,
+                relevant.adopted,
+                0,
+                relevant.guidance,
+                withheld,
             ))],
             as_of: scope.position(),
             more: None,
