@@ -307,6 +307,17 @@ def conversation_named(brain, name: str) -> str:
     return found[0][0]
 
 
+def trust_local_owner(brain) -> None:
+    """A copy whose installation trusts its local owner (`python -m mentis.owner_auth trust-local`),
+    so a row that posts as the owner is admitted: the credential beside the copy, where its Python
+    looks, since a pair is given no MENTIS_*. For a test's disposable copy only."""
+    from mentis import owner_auth
+    brain = pathlib.Path(brain).resolve()
+    # Beside the copy by name: `credential_path` follows this test session's own MENTIS_OWNER_AUTH_FILE.
+    owner_auth.Credential(brain.parent / (brain.name + owner_auth.SUFFIX)).trust_local(
+        "a test's disposable Brain copy, on this machine only")
+
+
 # -- the pair -----------------------------------------------------------------------------------
 
 

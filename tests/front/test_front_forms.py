@@ -25,7 +25,7 @@ import unicodedata
 import pytest
 
 from tests.front import request_forms as forms
-from tests.front.pair import PORT, PY_PORT, SPARE_PORTS, Answer, exchange
+from tests.front.pair import PORT, PY_PORT, SPARE_PORTS, Answer, exchange, trust_local_owner
 from tools.r1 import common, py_alone
 
 SECRET = "forms-secret"
@@ -93,6 +93,8 @@ def recorder(brain_seed, tmp_path_factory):
     ours.parent.mkdir()
     shutil.copytree(brain_seed, theirs)
     shutil.copytree(brain_seed, ours)
+    for copy in (theirs, ours):  # an owner POST is answered as its route answers it, on both
+        trust_local_owner(copy)
     listening = Recorder(RECORDER_PORT)
     with py_alone.running(theirs, port=PY_PORT):
         one = front(theirs, PORT, PY_PORT, parent / "front.log")
@@ -116,6 +118,8 @@ def python_now(brain_seed, tmp_path_factory):
     ours.parent.mkdir()
     shutil.copytree(brain_seed, theirs)
     shutil.copytree(brain_seed, ours)
+    for copy in (theirs, ours):  # an owner POST is answered as its route answers it, on both
+        trust_local_owner(copy)
     with py_alone.running(theirs, port=PY_NOW_PORT, code=common.REPO):
         started = front(ours, FRONT_OF_PY_NOW_PORT, PY_NOW_PORT, parent / "front.log")
         try:
@@ -195,7 +199,11 @@ def test_elsewhere_is_python_s_answer_and_carries_the_proof(recorder, method, ta
     data = plain(method, target)
     same_as_python(data)
     seen = seen_by(recorder, data)
-    assert len(seen) == 1 and carries_proof(seen[0]), seen
+    # A GET of a page path is the front's own (Static: Fluid's index, Python's bytes, as above).
+    # Whatever goes up carries the proof.
+    if method != "GET":
+        assert len(seen) == 1, seen
+    assert len(seen) <= 1 and all(carries_proof(head) for head in seen), seen
 
 
 @pytest.mark.parametrize("method", ["GET", "POST", "OPTIONS"])

@@ -103,8 +103,10 @@ def test_python_alone_answers_private_paths_as_it_always_did(brain):
             status, body = ask(path)
             assert status == 404 and b"Fluid is not built" in body, "as `_static` with no build"
         assert ask("/private/live", {BOOT_SECRET: "anything"})[0] == 404
-        status, body = ask("/private/live", {**CLIENT, "Content-Type": "application/json"}, "POST")
-        assert status == 404, body
+        # A POST is answered as one to any path Python doesn't know: owner authentication comes
+        # first (no credential beside this copy), so both are the same 401.
+        posted = {**CLIENT, "Content-Type": "application/json"}
+        assert ask("/private/live", posted, "POST") == ask("/no-such/live", posted, "POST")
 
 
 def test_behind_a_front_private_live_is_gone_and_nothing_else_is_private(brain):

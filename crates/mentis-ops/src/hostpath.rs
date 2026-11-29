@@ -170,10 +170,11 @@ impl Flavour {
     }
 }
 
-/// **Kept forwarding until verified on a Windows host** (`tests/windows_paths.rs`, run there at TEST
-/// verification): a Windows path the OS can't resolve to its end, which Python goes on to read by
-/// hand (`_readlink_deep`), and a non-ASCII one, whose case `LCMapStringEx` folds.
-pub const WINDOWS_UNVERIFIED_FORWARD: bool = true;
+/// **Forwarded until verified on a Windows host** (`tests/windows_paths.rs`, run there): a Windows
+/// path the OS can't resolve to its end, which Python goes on to read by hand (`_readlink_deep`),
+/// and a non-ASCII one, whose case `LCMapStringEx` folds. Verified on the Windows fixture host
+/// (2026-11-28, `cargo test -p mentis-ops --test windows_paths -- --ignored`), so answered here.
+pub const WINDOWS_UNVERIFIED_FORWARD: bool = false;
 
 fn common_prefix(a: &[String], b: &[String]) -> Vec<String> {
     a.iter()

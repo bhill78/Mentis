@@ -698,17 +698,16 @@ fn expectation_py(
         );
         out.set("answer", serde_py(&state.answer)?);
     }
-    if let Some(fields) = &state.presentation_fields {
-        out.set(
-            "presentation_status",
-            serde_py(&fields.presentation_status)?,
-        );
-        if let Some(meta) = &fields.presentation {
-            out.set("presentation", py_body(meta.text())?);
-        }
-        if let Some(unheld) = &fields.unheld {
-            out.set("unheld", py_body(unheld.text())?);
-        }
+    // Where `_expectation_view` puts them: right after `options`, as `presentation`,
+    // `presentation_status`, `unheld`.
+    if let Some(fields) = &state.presentation_fields
+        && let (Py::Dict(added), Py::Dict(items)) = (serde_py(fields)?, &mut out)
+    {
+        let at = items
+            .iter()
+            .position(|(key, _)| key == "options")
+            .map_or(items.len(), |at| at + 1);
+        items.splice(at..at, added);
     }
     Ok(out)
 }
