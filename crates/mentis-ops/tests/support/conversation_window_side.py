@@ -5,7 +5,7 @@ replies, folded agent work (follow-ups of a run and a Magnet's bookkeeping), an 
 Turn, a filed reply, replies to and from another Conversation, an attachment Python annotates, and a
 thread bigger than a reply page.
 C has A's history and A's newest content with ten times A's folded roots interleaved among its
-newest drawn roots (`EXTRA` more, half a run's follow-ups and half a Magnet's bookkeeping), as the
+newest drawn roots (`EXTRA` more, about half a run's follow-ups and half a Magnet's bookkeeping), as the
 newest window of a big Conversation is on TEST.
 
 `grow <root> <H>` instead opens that Brain again and adds ten times A's history in ten other
@@ -29,8 +29,8 @@ def text(words):
     return [{"type": "text", "text": words}]
 
 
-# A's newest window folds six roots; C's folds ten times as many.
-EXTRA = 54
+# A's newest window folds five roots (the follow-up with a reply is drawn); C's ten times as many.
+EXTRA = 45
 
 if sys.argv[1] == "grow":
     root, H = sys.argv[2], int(sys.argv[3])
