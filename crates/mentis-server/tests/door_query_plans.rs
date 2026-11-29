@@ -6,8 +6,9 @@
 //! says why for each and names when it goes. A scan of `json_each`, a CTE or a subquery's result
 //! is the statement's own working set and passes.
 //!
-//! The Brain is `MENTIS_PLAN_BRAIN`, else R1's `brain-copy-master`, copied first so the fixture is
-//! left byte for byte as it was.
+//! The Brain is `MENTIS_PLAN_BRAIN`, else R1's `brain-copy-master`, copied first (SQLite's backup
+//! API) so the fixture is left byte for byte as it was, and the copy migrated to this build's
+//! schema by the migration runner, so the test runs anywhere the fixtures are.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -50,7 +51,7 @@ fn brain() -> PathBuf {
     // The record is copied through SQLite, as every Brain copy is (AGENTS.md): the backup API
     // from a read-only connection. The corpus file beside it is not the database.
     let exe = std::env::var_os("MENTIS_PARITY_PYTHON").expect("MENTIS_PARITY_PYTHON names the oracle");
-    let done = std::process::Command::new(exe)
+    let done = std::process::Command::new(&exe)
         .arg("-c")
         .arg(
             "import sqlite3, sys, pathlib\n\
@@ -72,6 +73,25 @@ fn brain() -> PathBuf {
         perms.set_readonly(false);
         std::fs::set_permissions(to.join("mentis-corpus.json"), perms).unwrap();
     }
+    // The copy is brought to this build's schema by the migration runner, the one way a Brain is
+    // migrated: R1's master copy is older (schema 1), and a `MENTIS_PLAN_BRAIN` already current
+    // has nothing pending. Only the copy is migrated.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let done = std::process::Command::new(&exe)
+        .arg("-c")
+        .arg(
+            "import sys\n\
+             from mentis.spine import migrations\n\
+             if migrations.plan(sys.argv[1]).get('migrations'):\n\
+             \x20   migrations.apply(sys.argv[1], allow_breaking=True)",
+        )
+        .arg(&to)
+        .current_dir(&root)
+        .env("PYTHONPATH", &root)
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "migrating the copy: {}", String::from_utf8_lossy(&done.stderr));
     to
 }
 
