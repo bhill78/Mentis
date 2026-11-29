@@ -347,7 +347,12 @@ fn recall_cost_is_independent_of_tenfold_unrelated_history() {
     let world: Value =
         serde_json::from_slice(&std::fs::read(brain.join("r5-1-world.json")).unwrap()).unwrap();
     let conversation = world["owed_home"].as_str().unwrap();
-    let asks = ["quasarnomatchtoken", "quasarcluster"].map(|work| {
+    let asks = [
+        "quasarnomatchtoken",
+        "quasarcluster",
+        "quasarexperience",
+    ]
+    .map(|work| {
         Map::from_iter([
             ("work".to_owned(), json!(work)),
             ("conversation".to_owned(), json!(conversation)),
@@ -383,7 +388,11 @@ fn recall_cost_is_independent_of_tenfold_unrelated_history() {
     assert_eq!(grown["turns"], 2000);
     let after: Vec<_> = asks.iter().map(|args| run(&large_root, args)).collect();
     for ((work, (before, small)), (after, large)) in
-        ["no match", "equivalent adopted ranking"]
+        [
+            "no match",
+            "equivalent adopted ranking",
+            "equivalent experience ranking",
+        ]
             .into_iter()
             .zip(before)
             .zip(after)

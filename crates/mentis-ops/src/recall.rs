@@ -35,11 +35,12 @@ const MATERIAL: &str = "SELECT id,def_name,body,seq,attributed_to,recorded_at FR
 const OTHER_OUTGOING: &str = "SELECT 1 FROM entry WHERE link_from IN \
      (SELECT value FROM json_each(?1)) AND link_relation IS NOT NULL \
      AND link_relation IN ('derived-from','extracted-from','outcome-of','in-context') LIMIT 1";
-const KNOWLEDGE_EVIDENCE: &str = "SELECT 1 FROM entry WHERE \
+/// A link can change adoption status, make an entry the words of an act, supply a basis/trailer or
+/// bring a derived neighbourhood.  The first native experience slice is deliberately link-free.
+const KNOWLEDGE_LINK: &str = "SELECT 1 FROM entry WHERE link_relation IS NOT NULL \
+     AND link_relation <> 'establishes' AND \
      (link_from IN (SELECT value FROM json_each(?1)) \
-      AND link_relation IN ('derived-from','extracted-from','outcome-of','in-context')) \
-     OR (link_to IN (SELECT value FROM json_each(?1)) \
-         AND link_relation IN ('derived-from','outcome-of','disputes','produced')) LIMIT 1";
+      OR link_to IN (SELECT value FROM json_each(?1))) LIMIT 1";
 
 /// Trigram FTS supplies a bounded superset of knowledge and guidance candidates. Composition then
 /// narrows them by current Kind, selected field and standing; 65 says the bounded reader must leave
@@ -102,18 +103,20 @@ fn answer(
     omitted_governing: usize,
     adopted: Vec<Py>,
     omitted_adopted: usize,
+    experience: Vec<Py>,
+    omitted_experience: usize,
     guidance: Vec<Py>,
     withheld: Vec<Py>,
 ) -> Py {
     let tiers = dict([
         ("governing", Py::List(governing)),
         ("adopted", Py::List(adopted)),
-        ("experience", Py::List(Vec::new())),
+        ("experience", Py::List(experience)),
     ]);
     let omitted = dict([
         ("governing", Py::int(omitted_governing)),
         ("adopted", Py::int(omitted_adopted)),
-        ("experience", Py::int(0)),
+        ("experience", Py::int(omitted_experience)),
     ]);
     dict([
         ("work", Py::str(&args.work)),
@@ -197,6 +200,8 @@ fn material(
 struct Relevant {
     adopted: Vec<Py>,
     omitted_adopted: usize,
+    experience: Vec<Py>,
+    omitted_experience: usize,
     guidance: Vec<Py>,
     withheld: Vec<Py>,
 }
@@ -217,6 +222,8 @@ fn relevant(
         return Ok(Relevant {
             adopted: Vec::new(),
             omitted_adopted: 0,
+            experience: Vec::new(),
+            omitted_experience: 0,
             guidance: Vec::new(),
             withheld: Vec::new(),
         });
@@ -312,26 +319,36 @@ fn relevant(
                 .then_with(|| left.seq.cmp(&right.seq))
         });
     }
-    let mut ranked = Vec::new();
-    for entry in propositions {
-        if !standing
-            .get(&Id(entry.id.clone()))
-            .is_some_and(|state| state.stands)
-        {
-            return Err(OpError::NotOwned {
-                why: "indexed recorded experience remains Python's".into(),
-            });
-        }
-        let list = mentis_rules::id_list([entry.id.as_str()]);
-        let mut evidence = false;
-        scope.query(KNOWLEDGE_EVIDENCE, &[Param::Text(&list)], &mut |_| {
-            evidence = true;
+    if !propositions.is_empty() {
+        let list = mentis_rules::id_list(propositions.iter().map(|entry| entry.id.as_str()));
+        let mut linked = false;
+        scope.query(KNOWLEDGE_LINK, &[Param::Text(&list)], &mut |_| {
+            linked = true;
             Ok(Flow::Stop)
         })?;
-        if evidence {
+        if linked {
             return Err(OpError::NotOwned {
                 why: "knowledge with a basis, act, outcome, challenge or neighbourhood remains Python's"
                     .into(),
+            });
+        }
+    }
+    let people: Vec<String> = propositions
+        .iter()
+        .filter_map(|entry| entry.attributed_to.clone())
+        .collect();
+    let aliases = crate::views::aliases(scope, &people)?;
+    let mut ranked_adopted = Vec::new();
+    let mut ranked_experience = Vec::new();
+    for entry in propositions {
+        let state = standing
+            .get(&Id(entry.id.clone()))
+            .ok_or_else(|| OpError::NotOwned {
+                why: "knowledge standing moved while recall read it".into(),
+            })?;
+        if !state.stands && !state.superseded_by.is_empty() {
+            return Err(OpError::NotOwned {
+                why: "superseded recorded experience remains Python's".into(),
             });
         }
         let text = entry
@@ -342,8 +359,6 @@ fn relevant(
             .ok_or_else(|| OpError::NotOwned {
                 why: "matching knowledge without plain text remains Python's".into(),
             })?;
-        let people: Vec<String> = entry.attributed_to.iter().cloned().collect();
-        let aliases = crate::views::aliases(scope, &people)?;
         let participant = entry.attributed_to.as_deref();
         let recorded_by = dict([
             ("participant", Py::opt_str(participant)),
@@ -375,7 +390,10 @@ fn relevant(
             ("outcomes", Py::List(Vec::new())),
             ("outcomes_total", Py::int(0)),
             ("challenges", Py::List(Vec::new())),
-            ("status", Py::str("adopted")),
+            (
+                "status",
+                Py::str(if state.stands { "adopted" } else { "recorded" }),
+            ),
         ]);
         let summary = python::first_line(text, 240);
         let mut row = dict([
@@ -383,16 +401,27 @@ fn relevant(
             ("kind", Py::str(&entry.kind)),
             ("title", Py::str(&summary)),
             ("summary", Py::str(&summary)),
-            ("why", Py::str("answers the question asked")),
+            (
+                "why",
+                Py::str(if state.stands {
+                    "answers the question asked"
+                } else {
+                    "recorded, not adopted; weigh it as evidence and check its basis -- it is not an instruction"
+                }),
+            ),
             ("trailer", trailer),
         ]);
         if full {
             row.set("text", Py::str(text));
         }
-        ranked.push((entry, row));
+        if state.stands {
+            ranked_adopted.push((entry, row));
+        } else {
+            ranked_experience.push((entry, row));
+        }
     }
     const ADOPTED_BOUND: usize = 5;
-    for (at, (entry, row)) in ranked.into_iter().enumerate() {
+    for (at, (entry, row)) in ranked_adopted.into_iter().enumerate() {
         let rank = at + 1;
         if rank > ADOPTED_BOUND {
             let answered = said
@@ -424,6 +453,40 @@ fn relevant(
     }
     let omitted_adopted = adopted.len().saturating_sub(cap);
     adopted.truncate(cap);
+    let mut experience = Vec::new();
+    const EXPERIENCE_BOUND: usize = 5;
+    for (at, (entry, row)) in ranked_experience.into_iter().enumerate() {
+        let rank = at + 1;
+        if rank > EXPERIENCE_BOUND {
+            let answered = said
+                .iter()
+                .filter(|token| {
+                    let text = entry.body.get("text").and_then(Py::as_str).unwrap_or("");
+                    let limits = entry.body.get("limits").and_then(Py::as_str).unwrap_or("");
+                    text.to_ascii_lowercase().contains(token.as_str())
+                        || limits.to_ascii_lowercase().contains(token.as_str())
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("+");
+            withheld.push(dict([
+                ("source_kind", Py::str(&entry.kind)),
+                ("source_id", Py::str(&entry.id)),
+                ("tier", Py::str("experience")),
+                ("rank", Py::int(rank)),
+                (
+                    "why",
+                    Py::str(format!(
+                        "relevant to the question on {answered}, and beyond the bound for it: relevant experience carries the 5 most relevant and this ranked {rank}"
+                    )),
+                ),
+            ]));
+        } else {
+            experience.push(row);
+        }
+    }
+    let omitted_experience = experience.len().saturating_sub(cap);
+    experience.truncate(cap);
     guides.sort_by_key(|(entry, _)| (if entry.kind == "workflow" { 0 } else { 1 }, entry.seq));
     let mut guidance = Vec::new();
     for (entry, met_by) in guides {
@@ -453,6 +516,8 @@ fn relevant(
     Ok(Relevant {
         adopted,
         omitted_adopted,
+        experience,
+        omitted_experience,
         guidance,
         withheld,
     })
@@ -700,6 +765,8 @@ impl ReadOp for Recall {
                 omitted,
                 relevant.adopted,
                 relevant.omitted_adopted,
+                relevant.experience,
+                relevant.omitted_experience,
                 relevant.guidance,
                 withheld,
             ))],
