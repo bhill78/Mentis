@@ -486,6 +486,10 @@ async fn first_extractively_written_standing_answer_stays_in_rust() {
     let (status, detail) = get(address, &format!("/fluid/api/magnets/{mid}/perspectives/{topic}")).await;
     assert_eq!(status, 200, "{detail}");
     assert_eq!(detail["freshness"]["status"], "current", "{detail}");
+    let python = oracle(&root, mid, topic);
+    assert_eq!(python["latest_answer"]["text"], regenerated["text"]);
+    assert_eq!(python["latest_answer"]["basis"], regenerated["basis"]);
+    assert_eq!(python["latest_answer"]["support"], regenerated["support"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -511,6 +515,9 @@ async fn fresh_extractive_question_records_its_revision_and_answer_in_rust() {
         "brain": fixture["brain"], "op": "direct-question-native-2"})).await;
     assert_eq!(status, 422, "{unchanged}");
     assert_eq!(unchanged["code"], "nothing-new");
+    let python = oracle(&root, mid, topic);
+    assert_eq!(python["latest_answer"]["question"], answer["question"]);
+    assert_eq!(python["latest_answer"]["text"], answer["text"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

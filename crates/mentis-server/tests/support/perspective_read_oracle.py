@@ -20,6 +20,12 @@ answer = {
     "detail": {**common, **P.state(state, mid, topic, detail=True)},
     "history": P.history(state, mid, topic),
 }
+answered = next((event for event in reversed(answer["history"]["events"])
+                 if event["event"] == "answered"), None)
+if answered:
+    graph = E.Closure(state, mid)
+    graph.add(answered["snapshot"]["ref"], answered["snapshot"])
+    answer["latest_answer"] = graph.objects[answered["snapshot"]["ref"]]
 if len(sys.argv) > 4:
     answer["intent"] = W.intent_read(state, mid, topic, sys.argv[4])
     prepared = answer["intent"]["prepared"]
