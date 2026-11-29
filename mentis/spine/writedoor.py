@@ -380,6 +380,31 @@ def _address(store=None) -> tuple[str, int]:
     return host.strip("[]"), int(port)
 
 
+def backup(store, path) -> dict:
+    """`Store.snapshot` through the door: the front's writer copies the database in steps
+    from its own connection. Answers what it did; raises as a failed write would."""
+    host, port = _address(store)
+    secret = SECRET or os.environ.get(SECRET_ENV, "")
+    body = json.dumps({"backup": {"path": os.path.abspath(str(path)),
+                                  "corpus_id": store.corpus_id}}).encode("utf-8")
+    import http.client
+    try:
+        c = http.client.HTTPConnection(host, port, timeout=3600)
+        c.request("POST", PATH, body=body,
+                  headers={"X-Mentis-Boot-Secret": secret,
+                           "Content-Type": "application/json"})
+        r = c.getresponse()
+        status, got = r.status, json.loads(r.read().decode("utf-8") or "{}")
+        c.close()
+    except (OSError, ValueError) as e:
+        raise WriteDoorUnavailable(f"the write door is unreachable: {e}") from None
+    if status != 200:
+        raise WriteDoorUnavailable(f"the write door answered {status}")
+    if "error" in got:
+        _raise(got["error"], store)
+    return got["backup"]
+
+
 def begin(store, wait_ms: int = BUSY_MS) -> Lease:
     kept = getattr(store, "_door_link", None)
     store._door_link = None

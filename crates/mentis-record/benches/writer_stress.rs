@@ -8,14 +8,15 @@
 #[path = "../tests/stress/mod.rs"]
 mod stress;
 
-use std::io::Write;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use mentis_record::write::{ActRecord, Txn, WriteError, Writer, WriterConfig};
+use mentis_record::write::{
+    ActRecord, CheckpointPolicy, Txn, WriteError, Writer, WriterConfig, WriterStats,
+};
 use mentis_record::{Brain, BrainOpener, Flow, Param, ReadClass, RecordReader};
 use stress::*;
 
@@ -123,18 +124,6 @@ fn seconds() -> f64 {
         .unwrap_or(4.0)
 }
 
-fn emit(line: String) {
-    println!("{line}");
-    if let Ok(path) = std::env::var("M2_STRESS_OUT") {
-        let mut f = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .unwrap();
-        writeln!(f, "{line}").unwrap();
-    }
-}
-
 fn summary(name: &str, mut v: Vec<u64>) -> String {
     v.sort_unstable();
     format!(
@@ -209,29 +198,90 @@ fn tail() {
     }
 }
 
+/// `M2_STRESS_POLICY=inline`: SQLite's own checkpoints inside commits (what `writer-stress.md`'s
+/// baseline ran); otherwise the writer's (`write/checkpoint.rs`).
+fn config() -> WriterConfig {
+    let checkpoints = match std::env::var("M2_STRESS_POLICY").as_deref() {
+        Ok("inline") => CheckpointPolicy::Inline,
+        _ => CheckpointPolicy::Writer,
+    };
+    let mut bounds = mentis_record::write::CheckpointBounds::default();
+    if let Some(n) = std::env::var("M2_STRESS_BUSY_FRAMES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        bounds.busy_frames = n;
+    }
+    if let Some(n) = std::env::var("M2_STRESS_BP_FRAMES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        bounds.backpressure_frames = n;
+    }
+    WriterConfig {
+        checkpoints,
+        checkpoint_bounds: bounds,
+        ..WriterConfig::default()
+    }
+}
+
+fn policy() -> &'static str {
+    match config().checkpoints {
+        CheckpointPolicy::Inline => "inline",
+        CheckpointPolicy::Writer => "writer",
+    }
+}
+
+fn checkpoint_fields(s: &WriterStats) -> String {
+    format!(
+        "\"checkpoints\": {{\"passive\": {}, \"truncated\": {}, \"truncate_held_off\": {}, \"pinned_ms_max\": {}, \"writer_passive\": {}, \"writer_ms_max\": {:.1}, \"backpressure\": {}, \
+         \"ms_total\": {:.1}, \"ms_max\": {:.1}}}",
+        s.checkpoints,
+        s.truncations,
+        s.truncations_held_off,
+        s.pinned_ms_max,
+        s.writer_checkpoints,
+        s.writer_checkpoint_micros_max as f64 / 1000.0,
+        s.backpressure,
+        s.checkpoint_micros_total as f64 / 1000.0,
+        s.checkpoint_micros_max as f64 / 1000.0
+    )
+}
+
 fn point_with(submitters: u32, size: Size, reader_threads: usize, label: &str) {
     let copy = copy("bench");
     let secs = seconds();
-    let (writer, task) = Writer::open(&copy.root, WriterConfig::default()).unwrap();
+    let (writer, task) = Writer::open(&copy.root, config()).unwrap();
     let stop = Arc::new(AtomicBool::new(false));
     let rs = readers(&copy.root, reader_threads, Arc::clone(&stop));
     let depth = {
-        let (writer, stop) = (writer.clone(), Arc::clone(&stop));
+        let (writer, stop, root) = (writer.clone(), Arc::clone(&stop), copy.root.clone());
         std::thread::spawn(move || {
-            let mut seen = Vec::new();
+            let (mut seen, mut wal) = (Vec::new(), 0u64);
+            let mut at = 0u32;
             while !stop.load(Ordering::Relaxed) {
                 seen.push(writer.stats().queued());
+                if at.is_multiple_of(50) {
+                    wal = wal.max(wal_bytes(&root));
+                }
+                at += 1;
                 std::thread::sleep(Duration::from_millis(1));
             }
-            seen
+            (seen, wal)
         })
     };
+    let cpu0 = cpu_seconds();
     let started = Instant::now();
     let (lat, wait, refused) = drive(&writer, submitters, size, secs, 0x80);
     let took = started.elapsed().as_secs_f64();
     stop.store(true, Ordering::Relaxed);
     let read: Vec<u64> = rs.into_iter().flat_map(|h| h.join().unwrap()).collect();
-    let depth = depth.join().unwrap();
+    let (depth, wal_max) = depth.join().unwrap();
+    let cpu = match (cpu0, cpu_seconds()) {
+        (Some(a), Some(b)) => format!("{:.0}", (b - a) / took * 100.0),
+        _ => "null".into(),
+    };
+    let stats = writer.stats();
     let commits = lat.len() as f64;
     let slow = lat.iter().filter(|l| **l > 50_000).count();
     let depth_max = depth.iter().copied().max().unwrap_or(0);
@@ -241,13 +291,115 @@ fn point_with(submitters: u32, size: Size, reader_threads: usize, label: &str) {
     emit(format!(
         "{{\"point\": \"{label}\", \"submitters\": {submitters}, \"slow_over_50ms\": {slow}, \"job\": \"{}\", \
          \"commits_per_s\": {:.0}, \"rows_per_s\": {:.0}, \"refused\": {refused}, {}, {}, {}, \
-         \"queue_depth\": {{\"mean\": {depth_mean:.1}, \"max\": {depth_max}}}}}",
+         \"queue_depth\": {{\"mean\": {depth_mean:.1}, \"max\": {depth_max}}}, \
+         \"policy\": \"{}\", \"cpu_pct\": {cpu}, \"wal_mb_max\": {:.1}, {}}}",
         size.name(),
         commits / took,
         commits * size.rows() as f64 / took,
         summary("latency_us", lat),
         summary("lock_wait_us", wait),
         summary("reader_us", read),
+        policy(),
+        wal_max as f64 / 1e6,
+        checkpoint_fields(&stats),
+    ));
+}
+
+/// A reader holding one snapshot for 10 s in the middle of 20 s of writes (8 submitters, groups):
+/// the log's size over time, and the writers' latency.
+fn long_reader() {
+    let copy = copy("bench-long-reader");
+    let (writer, task) = Writer::open(&copy.root, config()).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let sampler = {
+        let (stop, root) = (Arc::clone(&stop), copy.root.clone());
+        std::thread::spawn(move || {
+            let began = Instant::now();
+            let mut series = Vec::new();
+            while !stop.load(Ordering::Relaxed) {
+                series.push((began.elapsed().as_secs_f64(), wal_bytes(&root)));
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            series
+        })
+    };
+    let holder = {
+        let root = copy.root.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(5));
+            let c = held_reader(&root);
+            std::thread::sleep(Duration::from_secs(10));
+            drop(c);
+        })
+    };
+    let started = Instant::now();
+    let (lat, wait, refused) = drive(&writer, 8, Size::Group, 20.0, 0x80);
+    let took = started.elapsed().as_secs_f64();
+    let _ = holder.join();
+    std::thread::sleep(Duration::from_millis(500));
+    stop.store(true, Ordering::Relaxed);
+    let series = sampler.join().unwrap();
+    let stats = writer.stats();
+    drop(writer);
+    task.join();
+    let at = |from: f64, to: f64| {
+        series
+            .iter()
+            .filter(|(t, _)| *t >= from && *t < to)
+            .map(|(_, b)| *b)
+            .max()
+            .unwrap_or(0) as f64
+            / 1e6
+    };
+    let points: Vec<String> = series
+        .iter()
+        .step_by(4)
+        .map(|(t, b)| format!("[{t:.1}, {:.1}]", *b as f64 / 1e6))
+        .collect();
+    emit(format!(
+        "{{\"point\": \"long reader\", \"policy\": \"{}\", \"commits_per_s\": {:.0}, \"refused\": {refused}, \
+         {}, {}, \"wal_mb_max\": {{\"before\": {:.1}, \"held\": {:.1}, \"after\": {:.1}, \"end\": {:.1}}}, \
+         {}, \"wal_mb_series\": [{}]}}",
+        policy(),
+        lat.len() as f64 / took,
+        summary("latency_us", lat),
+        summary("lock_wait_us", wait),
+        at(0.0, 5.0),
+        at(5.0, 15.0),
+        at(15.0, 21.0),
+        series.last().map_or(0.0, |(_, b)| *b as f64 / 1e6),
+        checkpoint_fields(&stats),
+        points.join(", ")
+    ));
+}
+
+/// Bursts: 200 groups as fast as one submitter can, then 300 ms with nothing, for 12 s. Where
+/// the writer's checkpoints fall in the pauses, no commit in a burst pays for one.
+fn bursts() {
+    let copy = copy("bench-bursts");
+    let (writer, task) = Writer::open(&copy.root, config()).unwrap();
+    let mut lat = Vec::new();
+    let started = Instant::now();
+    let mut k = 0u32;
+    while started.elapsed() < Duration::from_secs(12) {
+        for _ in 0..200 {
+            let asked = Instant::now();
+            writer.run(move |tx| job(tx, Size::Group, 0x88, k)).unwrap();
+            lat.push(asked.elapsed().as_micros() as u64);
+            k += 1;
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    let stats = writer.stats();
+    drop(writer);
+    task.join();
+    let slow = lat.iter().filter(|l| **l > 50_000).count();
+    emit(format!(
+        "{{\"point\": \"bursts\", \"policy\": \"{}\", \"commits\": {}, \"slow_over_50ms\": {slow}, {}, {}}}",
+        policy(),
+        lat.len(),
+        summary("latency_us", lat),
+        checkpoint_fields(&stats)
     ));
 }
 
@@ -272,7 +424,7 @@ fn child(args: &[String]) {
         args[2].parse().unwrap(),
         args[3].parse().unwrap(),
     );
-    let (writer, task) = Writer::open(root, WriterConfig::default()).unwrap();
+    let (writer, task) = Writer::open(root, config()).unwrap();
     let (lat, wait, refused) = drive(&writer, threads, Size::Group, secs, tag);
     drop(writer);
     task.join();
@@ -369,7 +521,7 @@ fn python_beside() {
             .spawn()
             .unwrap();
         let rust = if with_rust {
-            let (writer, task) = Writer::open(&copy.root, WriterConfig::default()).unwrap();
+            let (writer, task) = Writer::open(&copy.root, config()).unwrap();
             let started = Instant::now();
             let (lat, wait, refused) = drive(&writer, 8, Size::Group, secs, 0x80);
             let took = started.elapsed().as_secs_f64();
@@ -423,6 +575,20 @@ fn main() {
             point(n, size);
         }
         return;
+    }
+    if std::env::var("M2_STRESS_ONLY").as_deref() == Ok("checkpoints") {
+        baseline_readers();
+        for size in [Size::Act, Size::Group, Size::Batch] {
+            for submitters in [1, 4, 8, 16, 64] {
+                point(submitters, size);
+            }
+        }
+        long_reader();
+        bursts();
+        return;
+    }
+    if std::env::var("M2_STRESS_ONLY").as_deref() == Ok("bursts") {
+        return bursts();
     }
     baseline_readers();
     for size in [Size::Act, Size::Group, Size::Batch] {

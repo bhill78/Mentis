@@ -199,9 +199,18 @@ pub(crate) struct State {
     gated: bool,
     /// How long the current job waited for the writer lock and `BEGIN IMMEDIATE`.
     waited: Duration,
+    /// The Brain's database file, which a backup is never written over.
+    brain_db: PathBuf,
+    /// A backup in progress (`write/backup.rs`), and where it goes.
+    backup: Option<(super::backup::Run, PathBuf)>,
+    /// When checkpoints run (`write/checkpoint.rs`).
+    checkpoints: super::checkpoint::Checkpointer,
+    checkpoint_bounds: super::checkpoint::Bounds,
+    checkpoint_counts: std::sync::Arc<super::checkpoint::CheckpointCounts>,
 }
 
 impl State {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         conn: Connection,
         root: PathBuf,
@@ -210,8 +219,17 @@ impl State {
         ledger_seen: crate::deletions::Signature,
         lock: WriterLockFile,
         lock_wait: Duration,
+        checkpoints: super::checkpoint::Checkpointer,
+        checkpoint_bounds: super::checkpoint::Bounds,
+        checkpoint_counts: std::sync::Arc<super::checkpoint::CheckpointCounts>,
+        brain_db: PathBuf,
     ) -> State {
         State {
+            brain_db,
+            backup: None,
+            checkpoint_bounds,
+            checkpoint_counts,
+            checkpoints,
             conn: Some(conn),
             root,
             corpus_id,
@@ -319,8 +337,57 @@ impl State {
         self.lock.release();
     }
 
+    pub(crate) fn backup_begin(&mut self, path: PathBuf) -> Result<(), WriteError> {
+        if self.backup.is_some() {
+            return Err(WriteError::Refused {
+                detail: "a backup is already in progress".into(),
+            });
+        }
+        let run = super::backup::Run::begin(self.conn(), &self.brain_db, &path)?;
+        self.backup = Some((run, path));
+        Ok(())
+    }
+
+    pub(crate) fn backup_step(
+        &mut self,
+        pages: i32,
+    ) -> Result<Option<super::backup::BackupDone>, WriteError> {
+        let Some((run, _)) = self.backup.as_mut() else {
+            return Err(WriteError::Refused {
+                detail: "no backup is in progress".into(),
+            });
+        };
+        match run.step(pages) {
+            Ok(None) => Ok(None),
+            Ok(Some(total)) => {
+                let (run, path) = self.backup.take().expect("in progress");
+                Ok(Some(super::backup::BackupDone {
+                    path,
+                    pages: total,
+                    steps: run.steps,
+                    millis: run.began.elapsed().as_millis() as u64,
+                }))
+            }
+            Err(e) => {
+                self.backup = None;
+                Err(e)
+            }
+        }
+    }
+
+    pub(crate) fn after_job(&mut self) {
+        if let Some(conn) = self.conn.as_ref()
+            && conn.is_autocommit()
+        {
+            self.checkpoints
+                .after_job(conn, self.checkpoint_bounds, &self.checkpoint_counts);
+        }
+    }
+
     pub(crate) fn close(&mut self) {
+        self.backup = None;
         if let Some(conn) = self.conn.take() {
+            self.checkpoints.last(&conn, &self.checkpoint_counts);
             let _ = conn.close();
         }
     }

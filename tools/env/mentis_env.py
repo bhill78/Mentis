@@ -164,6 +164,33 @@ def http(url: str, timeout=15.0) -> bytes:
         return resp.read()
 
 
+def write_door_env(env: dict) -> dict:
+    """What a process that writes or backs up `env`'s Brain from outside its server needs
+    in its environment, when that environment's front holds the one writer
+    (`MENTIS_WRITE_DOOR=rust`; `docs/rust/contracts/write-door.md`): the door's address and the
+    boot secret, from the run directory's `launch.json`, once the door itself has answered. Then
+    `Store` writes through the door, and a backup (`mentis.brain backup`) is the writer's stepped
+    copy, which holds no snapshot across the copy. `{}` when the front isn't up or has no door:
+    Python's local `Store`, as before."""
+    launch = read_json(pathlib.Path(env["run_dir"]) / "launch.json") or {}
+    port, secret = launch.get("public_port"), launch.get("secret")
+    if not port or not secret:
+        return {}
+    host = launch.get("public_host") or "127.0.0.1"
+    if host in ("0.0.0.0", "::", "[::]", "localhost"):
+        host = "127.0.0.1"
+    req = urllib.request.Request(f"http://{host}:{port}/private/write", data=b"", method="POST",
+                                 headers={"X-Mentis-Boot-Secret": secret})
+    try:
+        with urllib.request.urlopen(req, timeout=5) as r:
+            if r.status != 200:
+                return {}
+    except (OSError, urllib.error.URLError, ValueError):
+        return {}
+    return {"MENTIS_WRITE_DOOR": "rust", "MENTIS_WRITE_DOOR_AT": f"{host}:{port}",
+            "MENTIS_BOOT_SECRET": secret}
+
+
 def http_json(url: str, timeout=15.0):
     return json.loads(http(url, timeout).decode("utf-8"))
 

@@ -18,6 +18,8 @@
 //!
 //! **No HTTP route uses this yet.** It is the API the later families call.
 
+mod backup;
+mod checkpoint;
 mod guard;
 mod refs;
 pub mod opkeys;
@@ -38,6 +40,8 @@ use crate::lock::{NotTaken, OpenLock, WriterLockFile};
 use crate::pyjson::Py;
 use crate::{CORPUS_DB, OPEN_LOCK, OpenRefused, RESTORING};
 
+pub use backup::BackupDone;
+pub use checkpoint::{Bounds as CheckpointBounds, Policy as CheckpointPolicy};
 pub use txn::Txn;
 
 /// The settings `Store.__init__` and `_configure` give a writable connection.
@@ -57,6 +61,10 @@ pub struct WriterConfig {
     /// How long a job waits for `.mentis.writer.lock` (W0's `Writer.wait`) before
     /// [`WriteError::WriterLockBusy`].
     pub lock_wait: Duration,
+    /// Who runs checkpoints (`write/checkpoint.rs`): a checkpoint thread of the writer's, by default.
+    pub checkpoints: checkpoint::Policy,
+    /// The frame counts those checkpoints work to.
+    pub checkpoint_bounds: checkpoint::Bounds,
 }
 
 impl Default for WriterConfig {
@@ -64,6 +72,8 @@ impl Default for WriterConfig {
         WriterConfig {
             queue: 256,
             lock_wait: Duration::from_secs(60),
+            checkpoints: checkpoint::Policy::Writer,
+            checkpoint_bounds: checkpoint::Bounds::default(),
         }
     }
 }
@@ -272,6 +282,7 @@ pub(crate) struct Counts {
     pub(crate) committed: AtomicU64,
     pub(crate) failed: AtomicU64,
     pub(crate) cancelled: AtomicU64,
+    pub(crate) checkpoints: Arc<checkpoint::CheckpointCounts>,
 }
 
 /// A snapshot of [`Writer::stats`].
@@ -288,6 +299,24 @@ pub struct WriterStats {
     pub failed: u64,
     /// Given up by their submitter before committing.
     pub cancelled: u64,
+    /// PASSIVE checkpoints the checkpoint thread ran (when commits went quiet, or past the busy
+    /// bound while they kept coming).
+    pub checkpoints: u64,
+    /// TRUNCATEs that gave a large log file's space back, and those a reader or the writer held off.
+    pub truncations: u64,
+    pub truncations_held_off: u64,
+    /// The longest a reader's snapshot held the log back, milliseconds (`checkpoint.rs`).
+    pub pinned_ms_max: u64,
+    /// PASSIVEs the writer ran itself to let the log restart, and the longest, microseconds.
+    pub writer_checkpoints: u64,
+    pub writer_checkpoint_micros_max: u64,
+    /// Times the writer waited because the checkpoint thread had fallen far behind.
+    pub backpressure: u64,
+    /// Time spent in checkpoints, in all and at most once, microseconds.
+    pub checkpoint_micros_total: u64,
+    pub checkpoint_micros_max: u64,
+    /// Frames in the write-ahead log at the last commit.
+    pub wal_frames: u64,
 }
 
 impl WriterStats {
@@ -416,6 +445,23 @@ impl Writer {
                 |row| row.get(0),
             )
             .map_err(unwritable)?;
+        let counts = Arc::new(Counts::default());
+        // THE CHECKPOINT CONNECTION: `query_only`, so it can't write a row; its thread
+        // copies the log back while the writer goes on (`write/checkpoint.rs`)
+        let own = if config.checkpoints == checkpoint::Policy::Writer {
+            Some(Connection::open_with_flags(&db, WRITE_FLAGS).map_err(unwritable)?)
+        } else {
+            None
+        };
+        let checkpoints = checkpoint::Checkpointer::install(
+            &conn,
+            own,
+            config.checkpoints,
+            config.checkpoint_bounds,
+            Arc::clone(&counts.checkpoints),
+            root.join(format!("{CORPUS_DB}-wal")),
+        )
+        .map_err(unwritable)?;
         let mut state = txn::State::new(
             conn,
             root.to_path_buf(),
@@ -424,6 +470,10 @@ impl Writer {
             seen,
             writer_lock,
             config.lock_wait,
+            checkpoints,
+            config.checkpoint_bounds,
+            Arc::clone(&counts.checkpoints),
+            db.clone(),
         );
         let (jobs, queue) = mpsc::sync_channel::<Job>(config.queue.max(1));
         let thread = std::thread::Builder::new()
@@ -433,6 +483,7 @@ impl Writer {
                 let _open_lock = open_lock;
                 for job in queue {
                     job(&mut state);
+                    state.after_job();
                 }
                 state.close();
             })
@@ -443,7 +494,7 @@ impl Writer {
             Writer {
                 jobs,
                 corpus_id,
-                counts: Arc::new(Counts::default()),
+                counts,
             },
             WriterTask {
                 thread: Some(thread),
@@ -467,6 +518,16 @@ impl Writer {
             committed: get(&c.committed),
             failed: get(&c.failed),
             cancelled: get(&c.cancelled),
+            checkpoints: get(&c.checkpoints.passive),
+            truncations: get(&c.checkpoints.truncated),
+            truncations_held_off: get(&c.checkpoints.truncate_held_off),
+            pinned_ms_max: get(&c.checkpoints.pinned_ms_max),
+            writer_checkpoints: get(&c.checkpoints.writer_passive),
+            writer_checkpoint_micros_max: get(&c.checkpoints.writer_micros_max),
+            backpressure: get(&c.checkpoints.backpressure),
+            checkpoint_micros_total: get(&c.checkpoints.micros_total),
+            checkpoint_micros_max: get(&c.checkpoints.micros_max),
+            wal_frames: get(&c.checkpoints.log_frames),
         }
     }
 
@@ -517,6 +578,34 @@ impl Writer {
             Err(TrySendError::Disconnected(_)) => {
                 self.counts.submitted.fetch_sub(1, Ordering::Relaxed);
                 Err(WriteError::Closed)
+            }
+        }
+    }
+
+    /// Something the writer task does between jobs, outside any transaction (a backup's step).
+    /// Waits for room in the queue rather than refusing.
+    fn between<T, F>(&self, f: F) -> Result<T, WriteError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut txn::State) -> Result<T, WriteError> + Send + 'static,
+    {
+        let (answer, got) = mpsc::sync_channel(1);
+        let job: Job = Box::new(move |state: &mut txn::State| {
+            let _ = answer.send(f(state));
+        });
+        self.jobs.send(job).map_err(|_| WriteError::Closed)?;
+        got.recv().unwrap_or(Err(WriteError::Closed))
+    }
+
+    /// A consistent copy of the Brain's database at `path` (a new file), by SQLite's online backup
+    /// in steps from the writer's own connection, between jobs (`write/backup.rs`): no snapshot
+    /// is held across the copy, and the commits made meanwhile are in it.
+    pub fn backup_to(&self, path: &Path) -> Result<BackupDone, WriteError> {
+        let dest = path.to_path_buf();
+        self.between(move |state| state.backup_begin(dest))?;
+        loop {
+            if let Some(done) = self.between(|state| state.backup_step(backup::STEP_PAGES))? {
+                return Ok(done);
             }
         }
     }

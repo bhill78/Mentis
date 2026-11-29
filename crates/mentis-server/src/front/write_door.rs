@@ -437,6 +437,9 @@ pub(super) async fn serve(
     if asked.get("ready").is_some() {
         return json_answer(&dict(vec![("ready", Py::Bool(true))]), true);
     }
+    if let Some(backup) = asked.get("backup") {
+        return backup_through_writer(door, backup).await;
+    }
     let Some(begin) = asked.get("begin") else {
         return answers::send_json(400, "{\"error\": \"a malformed write\"}", false, true);
     };
@@ -511,6 +514,46 @@ enum Ended {
     Rollback,
     /// The connection ended, or broke, first.
     Gone,
+}
+
+/// `{"backup": {"path": ..., "corpus_id": ...}}`: `Writer::backup_to`, in steps between jobs.
+async fn backup_through_writer(door: &WriteDoor, asked: &Py) -> Written {
+    if asked.get("corpus_id").and_then(Py::as_str) != Some(door.writer.corpus_id()) {
+        let answer = dict(vec![(
+            "error",
+            dict(vec![
+                ("kind", Py::str("wrong_brain")),
+                (
+                    "message",
+                    Py::str("this front's writer serves another Brain"),
+                ),
+                ("code", Py::int(0)),
+            ]),
+        )]);
+        return json_answer(&answer, true);
+    }
+    let Some(path) = asked
+        .get("path")
+        .and_then(Py::as_str)
+        .map(std::path::PathBuf::from)
+    else {
+        return answers::send_json(400, "{\"error\": \"a malformed write\"}", false, true);
+    };
+    let writer = door.writer.clone();
+    let done = tokio::task::spawn_blocking(move || writer.backup_to(&path)).await;
+    let answer = match done {
+        Ok(Ok(done)) => dict(vec![(
+            "backup",
+            dict(vec![
+                ("pages", Py::int(done.pages)),
+                ("steps", Py::int(done.steps)),
+                ("millis", Py::int(done.millis)),
+            ]),
+        )]),
+        Ok(Err(e)) => error(&e),
+        Err(_) => error(&WriteError::Panicked),
+    };
+    json_answer(&answer, true)
 }
 
 async fn lease(

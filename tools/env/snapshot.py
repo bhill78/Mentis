@@ -84,8 +84,12 @@ def populate(cfg, a, me) -> int:
         raise me.Refused(f"{backup} is left from an earlier attempt: look at it before anything else")
     py = [cfg.python, "-B", "-X", "utf8", "-m"]
     t0 = time.time()
+    # THROUGH THE WRITE DOOR when the source's front holds the writer: the writer's stepped
+    # copy, so the backup holds no snapshot of the live Brain across the copy
+    door = me.write_door_env(src)
     made = json.loads(me.run([*py, "mentis.brain", "backup", src["brain"], "--dest", backup,
-                              "--portable"], cwd=code, timeout=3600).stdout)
+                              "--portable"], cwd=code, timeout=3600,
+                             env={**os.environ, **door} if door else None).stdout)
     manifest = me.read_json(backup / "BACKUP.json") or {}
     # the permanent-deletion ledger and erase-set live BESIDE a Brain, keyed by its path, and a
     # portable backup does not carry them: the copy gets its own, put in place BEFORE the restore

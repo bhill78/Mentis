@@ -2298,6 +2298,12 @@ class Store:
         corpus is open is not.
         """
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        from mentis.spine import writedoor
+        if writedoor.through_door(self.root):
+            # THROUGH THE WRITE DOOR: the front's writer copies it in steps from its own
+            # connection, so no snapshot is held across the copy (`write/backup.rs`)
+            writedoor.backup(self, path)
+            return
         dest = sqlite3.connect(path)
         try:
             with self._lock, dest:

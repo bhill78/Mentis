@@ -33,6 +33,8 @@ FILE_DOOR = re.compile(
 #: Every door in what ships, by file, with how many it may have and where its path comes from. A
 #: file may have fewer. A new one is a person's decision that its path can't be the database.
 FILE_DOORS = {
+    "mentis-record/src/write/checkpoint.rs": (1, "no file: the `extern \"C\"` WAL hook SQLite calls after each commit; the log's size is a `metadata` of the path `write/mod.rs` joins"),
+    "mentis-record/examples/write_sequence.rs": (1, "the ops file its command line names, read-only, for the parity proof"),
     "mentis-record/src/lock.rs": (2, "`.mentis.lock`, `root.join(OPEN_LOCK)`, and the writer's `.mentis.writer.lock`, `root.join(WRITER_LOCK)`, for locking only"),
     "mentis-record/src/deletions.rs": (3, "the deletion ledger beside the Brain, `<brain dir>.erasures.jsonl`, and its erase sets in `<brain dir>.erasures/` (listed, and each read), read-only"),
     "mentis-record/src/probe.rs": (3, "`ROW_H_PROBE_DIR`'s own files, with `row-h-probe`"),
@@ -91,6 +93,8 @@ NAMES_THE_DATABASE_IN = {"mentis-record/src/lib.rs", "mentis-record/src/open.rs"
 #: included; M2). The writer task's connection, opened read-write and never creating the database,
 #: and the one file whose pragmas may set the journal mode, as `Store.__init__` does.
 WRITER = "mentis-record/src/write/mod.rs"
+#: and the writer's checkpoints (`write/checkpoint.rs`), the one place that runs them
+WRITER_FILES = (WRITER, "mentis-record/src/write/checkpoint.rs")
 
 
 def state_of(brain) -> dict:
@@ -289,7 +293,7 @@ def door_violations(sources: dict[str, str], manifests: dict[str, str]) -> list[
         for found in SQLITE_DOOR.finditer(code):
             sqlite_doors.append((name, code[found.start():code.find(";", found.start())]))
         for found in WAYS_ROUND_THE_FLAGS.finditer(kept):
-            if name == WRITER and found.group(0) == "journal_mode":
+            if name in WRITER_FILES and found.group(0) in ("journal_mode", "wal_checkpoint"):
                 continue
             wrong.append(f"{name}: {found.group(0)}")
         for statement in re.findall(r"\buse\s[^;]*;", code):
@@ -312,13 +316,19 @@ def door_violations(sources: dict[str, str], manifests: dict[str, str]) -> list[
 
     # Two connections are opened, in the crate that may: the readers' with the contract's flags,
     # and the one writer's with its own.
-    if [name for name, _ in sqlite_doors] != ["mentis-record/src/open.rs", WRITER]:
+    # The writer's two: its write connection, and its checkpoint connection (`query_only`).
+    # and the copy's own, a new file the stepped backup writes (`write/backup.rs`)
+    if [name for name, _ in sqlite_doors] != ["mentis-record/src/open.rs",
+                                              "mentis-record/src/write/backup.rs", WRITER, WRITER]:
         wrong.append(f"not the reader's and the writer's ways to open a connection: {sqlite_doors}")
     else:
         if not re.search(r"open_with_flags\s*\(\s*[^,]+,\s*OPEN_FLAGS\s*,?\s*\)", sqlite_doors[0][1]):
             wrong.append(f"a connection opened other than with OPEN_FLAGS: {sqlite_doors[0][1]}")
-        if not re.search(r"open_with_flags\s*\(\s*[^,]+,\s*WRITE_FLAGS\s*,?\s*\)", sqlite_doors[1][1]):
-            wrong.append(f"the writer opened other than with WRITE_FLAGS: {sqlite_doors[1][1]}")
+        if not re.search(r"open_with_flags\s*\(\s*path\s*,\s*BACKUP_FLAGS\s*\)", sqlite_doors[1][1]):
+            wrong.append(f"the backup's copy opened other than with BACKUP_FLAGS: {sqlite_doors[1][1]}")
+        for door in sqlite_doors[2:]:
+            if not re.search(r"open_with_flags\s*\(\s*[^,]+,\s*WRITE_FLAGS\s*,?\s*\)", door[1]):
+                wrong.append(f"the writer opened other than with WRITE_FLAGS: {door[1]}")
         writing = re.search(r"const WRITE_FLAGS[^;]*;", _strip(sources[WRITER])[1])
         if not writing or "SQLITE_OPEN_READ_WRITE" not in writing.group(0) or re.search(
                 r"CREATE|URI|MEMORY", writing.group(0)):

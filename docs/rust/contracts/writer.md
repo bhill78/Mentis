@@ -28,6 +28,28 @@ route uses it yet**, and nothing here changes what Python writes.
   `Writer::submit/run(|tx| ...)` for an atomic multi-write over `Txn::{append_act, append_entry,
   append_entries, append_delivery, erase, query}`.
 
+## Checkpoints (`write/checkpoint.rs`) and backups (`write/backup.rs`)
+
+- **Not in commits:** `wal_autocheckpoint` is off on the write connection. A WAL hook signals each
+  commit's frame count to a checkpoint thread.
+- **The checkpoint thread:** the writer starts it, it has a `query_only` connection of its own, and
+  it is stopped at close. It runs PASSIVE concurrently with commits, past 1,024 waiting frames and
+  when commits go quiet (100 ms). It sleeps on that signal: no idle CPU.
+- **The writer never waits for it:** it copies a short remainder itself (≤512 frames, only when the
+  thread is idle) so the log can restart.
+- **TRUNCATE:** only when commits are quiet and everything is copied, to give a file past 64 MB its
+  space back.
+- **The log's size:** at half the back-pressure bound (~48 MB) the writer has the thread leave a
+  gap and copies the last few MB itself, so the log restarts. If the thread is further behind,
+  each job slows by up to 20 ms until it catches up. Not while a reader pins the log.
+- **At close:** a final TRUNCATE.
+- **The longest reader hold** is measured, and said in the log at each doubling past 1 s.
+- **Unchanged:** `synchronous`, and kill safety (SQLite's own checkpoints).
+- **Selectable:** `CheckpointPolicy::Inline` is SQLite's own autocheckpoint, for comparison.
+- **Backups:** `Writer::backup_to(path)` is SQLite's online backup in steps from the write
+  connection, between jobs. No snapshot is held across steps, and commits made meanwhile are in the
+  copy. `Store.snapshot` uses it through the write door.
+
 ## Byte parity with `Store`
 
 Each append reads its chain head inside the transaction and hashes with `canonical`/`row_hash`;
