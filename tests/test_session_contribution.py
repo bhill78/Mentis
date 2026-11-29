@@ -640,6 +640,30 @@ def test_an_owner_configured_participant_is_not_bindable(world):
     assert status == 403 and said["refusal"]["boundary"] == "ownership", said
 
 
+def test_work_reassigned_decides_by_its_carrier_now(world):
+    """`bindable_problem` reads only the expectations that name the
+    Participant, and the carrier rule decides each: work assigned TO it by
+    somebody else refuses it; work recorded of it but assigned AWAY does not."""
+    st, url, cv = world["st"], world["url"], world["st"].cv
+    from mentis.conversation import text
+    from mentis.session_identity import bindable_problem
+    to, _ = _start(world, "claude", host="ALPHA", participant="Helper-To")
+    away, _ = _start(world, "claude", host="ALPHA", participant="Helper-Away")
+    cid = cv.open_conversation("Reassigned", attributed_to=world["owner"])
+    t = cv.say(cid, world["owner"], [text("somebody, please")])
+    e1 = cv.expect(t, of=world["owner"], kind="result", by=world["owner"])
+    cv.assign(e1, to["participant"], by=world["owner"])
+    e2 = cv.expect(t, of=away["participant"], kind="result", by=world["owner"])
+    cv.assign(e2, world["owner"], by=world["owner"])
+    assert bindable_problem(cv, to["participant"])
+    assert bindable_problem(cv, away["participant"]) is None
+    for alias, code in (("Helper-To", 403), ("Helper-Away", 200)):
+        status, said = _post(url + SESSION_ROUTE,
+                             {"corpus": st.path, "runtime": "claude",
+                              "participant": alias}, {"X-Mentis-Client": "1"})
+        assert status == code, (alias, said)
+
+
 def test_orient_and_tools_say_which_ops_need_a_request(world):
     """Live experiment: a session's orient and tools/list offered the
     coordinating ops as if no request were needed. Through the real bridge:

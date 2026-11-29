@@ -150,11 +150,35 @@ def bindable_problem(cv, pid: str) -> str | None:
     carrier = cv.intake_carrier()
     if carrier.get("resolved") and carrier.get("participant") == pid:
         return f"{name} carries unaddressed requests: it is configured as an agent"
-    for e in cv.expectations(of=pid):
-        if e.get("requested_by") not in (None, pid):
-            return (f"{name} has work addressed to it by somebody else, so it "
-                    f"is an agent participant, not a CLI session label")
+    if _carries_for_another(cv, pid):
+        return (f"{name} has work addressed to it by somebody else, so it "
+                f"is an agent participant, not a CLI session label")
     return None
+
+
+def _carries_for_another(cv, pid: str) -> bool:
+    """Whether an expectation somebody else recorded is carried by `pid` now:
+    `any(e["requested_by"] not in (None, pid) for e in cv.expectations(of=pid))`,
+    without evaluating every expectation in the Brain.
+
+    THE SAME RULE, READ FROM FEWER ROWS. An expectation's carrier is the
+    `about[0]` of its latest assignment, else its own `about[0]`
+    (`Conversations._carriers`), so one carried by `pid` names `pid` in its own
+    `about` or is caused by an assignment that does. Those are the only
+    candidates read, and the carrier rule decides each (session-grant cost,
+    2026-11-28: the whole-Brain read was most of a grant's second)."""
+    acts = cv._c.operational
+    rows = {a["id"]: a for a in acts(act="expectation-recorded", about=pid)}
+    for a in acts(act="expectation-assigned", about=pid):
+        parent = a.get("caused_by")
+        if parent and parent not in rows:
+            for e in acts(id=parent, act="expectation-recorded"):
+                rows[e["id"]] = e
+    others = [a for a in rows.values() if a.get("actor") not in (None, pid)]
+    if not others:
+        return False
+    carriers = cv._carriers(others)
+    return any(carriers.get(a["id"]) == pid for a in others)
 
 
 def resolve(cv, *, runtime: str, host: str | None,
@@ -172,14 +196,23 @@ def resolve(cv, *, runtime: str, host: str | None,
     from mentis.conversation.owner import _owner
     from mentis.conversation.versions import Refused
     asked = str(participant or "").strip()
+    judged: dict = {}
     if asked.startswith("ent-"):
         if not cv._is_kind(asked, "participant"):
             raise ValueError(f"{asked!r} is not a Participant in this record")
         pid = asked
     else:
         alias = ("@" + asked.lstrip("@")) if asked else default_alias(runtime, host)
-        existing = cv.find_participant(alias) or next(
-            (p["id"] for p in cv.all_participants()
+        # ONE READ OF THE PARTICIPANTS for every name below: `find_participant`
+        # is the first whose alias is exactly this, and nothing is written
+        # between these lookups.
+        everyone = cv.all_participants()
+
+        def named(a):
+            return next((p["id"] for p in everyone
+                         if p["body"]["alias"] == a), None)
+        existing = named(alias) or next(
+            (p["id"] for p in everyone
              if str(p["body"].get("alias") or "").lower() == alias.lower()),
             None)
         if existing and not asked:
@@ -188,11 +221,12 @@ def resolve(cv, *, runtime: str, host: str | None,
             # takes the next free default (`-2`, `-3`, ...) instead of being
             # told to do what it just did.
             pid = existing
+            owner = _owner(cv)
             n = 1
-            while (pid == _owner(cv) or bindable_problem(cv, pid)) and n < 50:
+            while (pid == owner or _problem(cv, pid, judged)) and n < 50:
                 n += 1
                 alias = f"{default_alias(runtime, host)}-{n}"
-                pid = cv.find_participant(alias)
+                pid = named(alias)
                 if pid is None:
                     break
             existing = pid          # None: that next default is free
@@ -210,7 +244,7 @@ def resolve(cv, *, runtime: str, host: str | None,
         raise _refused(
             "a hand-started session is not bound to the owner's own "
             "Participant: what it writes would read as the owner's own act")
-    problem = bindable_problem(cv, pid)
+    problem = _problem(cv, pid, judged)
     if problem:
         raise _refused(problem)
     try:
@@ -218,6 +252,14 @@ def resolve(cv, *, runtime: str, host: str | None,
     except Refused as refused:
         raise ValueError(refused.refusal.get("error") or str(refused)) from None
     return pid
+
+
+def _problem(cv, pid: str, judged: dict) -> str | None:
+    """`bindable_problem`, once per Participant in one `resolve`: the default's
+    walk has already judged the one it settles on."""
+    if pid not in judged:
+        judged[pid] = bindable_problem(cv, pid)
+    return judged[pid]
 
 
 def is_session_participant(cv, pid: str | None) -> bool:

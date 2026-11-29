@@ -262,6 +262,11 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_server::session_work::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }
+    // And the session grant's (`session_grant::STATEMENTS`): every Participant, their versions,
+    // and `bindable_problem`'s reasons, by actor, execution, act or definition.
+    for sql in mentis_server::session_grant::STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
     for sql in mentis_server::turns::INPUT_STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }

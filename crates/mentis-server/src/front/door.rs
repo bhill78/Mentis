@@ -462,7 +462,7 @@ async fn turn_answer(
 }
 
 /// `_new_id(prefix)`: the prefix, `-` and 12 hex digits, from the process's OS-seeded hasher keys.
-fn new_id(prefix: &str) -> String {
+pub(super) fn new_id(prefix: &str) -> String {
     use std::collections::hash_map::RandomState;
     use std::hash::{BuildHasher, Hasher};
     let mut h = RandomState::new().build_hasher();

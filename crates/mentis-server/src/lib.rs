@@ -16,6 +16,7 @@ pub mod object_worker_reads;
 mod outcomes;
 mod pyurl;
 pub mod route_table;
+pub mod session_grant;
 pub mod session_work;
 pub mod turns;
 pub mod worker_reads;
