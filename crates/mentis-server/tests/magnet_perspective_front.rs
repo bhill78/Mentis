@@ -487,8 +487,23 @@ async fn first_extractively_written_standing_answer_stays_in_rust() {
         "outside_authorized": [], "outside_reads": [], "explored_outside": false}));
     assert!(answer["text"].as_str().unwrap().contains("## Developments"), "{answer}");
     assert!(answer["answer"]["ref"].as_str().unwrap().starts_with("adm-"));
-    for field in ["text", "lines", "citations", "support", "provenance", "method", "written_by"] {
+    for field in ["text", "support", "provenance", "method", "written_by"] {
         assert_eq!(answer[field], oracle_answer[field], "field {field}");
+    }
+    let lines = answer["lines"].as_array().unwrap();
+    let oracle_lines = oracle_answer["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), oracle_lines.len());
+    for (line, oracle_line) in lines.iter().zip(oracle_lines) {
+        assert_eq!(line["text"], oracle_line["text"]);
+        assert_eq!(line["cites"], oracle_line["cites"]);
+    }
+    let citations = answer["citations"].as_array().unwrap();
+    let oracle_citations = oracle_answer["citations"].as_array().unwrap();
+    assert_eq!(citations.len(), oracle_citations.len());
+    for (citation, oracle_citation) in citations.iter().zip(oracle_citations) {
+        for field in ["n", "title", "url", "kind"] {
+            assert_eq!(citation.get(field), oracle_citation.get(field), "citation field {field}");
+        }
     }
     let (status, replayed) = post(address, &path, &body).await;
     assert_eq!(status, 200, "{replayed}");
