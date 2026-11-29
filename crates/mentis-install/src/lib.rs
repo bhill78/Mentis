@@ -511,10 +511,15 @@ pub fn start(config: &Configuration) -> Result<ExitStatus, Refused> {
                     node.display()
                 ))
             })?;
-        return Command::new(server)
+        let mut command = Command::new(server);
+        command
             .args(["node", "--server", origin, "--token-file"])
             .arg(node)
-            .args(["--mars", unavailable_mars_command()])
+            .args(["--mars", unavailable_mars_command()]);
+        #[cfg(windows)]
+        return service::run_windows(&mut command, config, None);
+        #[cfg(not(windows))]
+        return command
             .status()
             .map_err(|e| refused_io("start execution node", e));
     }
@@ -535,6 +540,7 @@ pub fn start(config: &Configuration) -> Result<ExitStatus, Refused> {
     // unreachable loopback endpoint. Rust-owned routes continue to work; forwarded capabilities
     // answer unavailable rather than preventing the core from starting.
     let mut command = Command::new(server);
+    let secret = boot_secret();
     command
         .arg(brain)
         .args(["--host", &config.host, "--port", &config.port.to_string()])
@@ -544,7 +550,7 @@ pub fn start(config: &Configuration) -> Result<ExitStatus, Refused> {
         .arg("--route-table")
         .arg(route_table)
         .args(["--mars", unavailable_mars_command()])
-        .env("MENTIS_BOOT_SECRET", boot_secret())
+        .env("MENTIS_BOOT_SECRET", &secret)
         .env("MENTIS_OWNER_AUTH_FILE", config.owner_credential());
     if let Some(origin) = &config.public_origin {
         command.env("MENTIS_PUBLIC_ORIGIN", origin);
@@ -555,7 +561,7 @@ pub fn start(config: &Configuration) -> Result<ExitStatus, Refused> {
         return Err(refused_io("start Mentis", command.exec()));
     }
     #[cfg(not(unix))]
-    command.status().map_err(|e| refused_io("start Mentis", e))
+    service::run_windows(&mut command, config, Some(&secret))
 }
 
 fn unavailable_mars_command() -> &'static str {

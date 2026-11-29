@@ -27,8 +27,10 @@ The matching Python 3.12 host package currently provides:
   custody bytes; it receives no Brain path, binding token, declaration,
   prior record, authority, or write decision. Git additionally requires Git
   2.x (GPL-2.0-only); SQLite uses Python's public-domain standard-library
-  SQLite binding. A local Git binding is validated through the same
-  one-process boundary before Rust changes the per-instance sidecar.
+  SQLite binding.
+- `source-git-check`, using the same Git 2.x dependency and one-process boundary to validate a
+  proposed local Git binding before Rust changes the per-instance sidecar. It receives the proposed
+  repository path, not the Brain or owner credential.
 
 Install Python 3.12 and the optional capability-host package matching the
 Mentis release, then set `MENTIS_CAPABILITY_HOST` to its invocation. Omitting
