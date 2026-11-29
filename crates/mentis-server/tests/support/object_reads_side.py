@@ -89,6 +89,15 @@ def change(brain):
         body={"text": f"trial {at}", "result": result, "attempted": at != 1}, by=owner,
         outcome_of=recorded_provenance, in_context=owed_home)["entry"]
         for at, result in enumerate(("worked", "failed", "inconclusive", "worked"))]
+    open_challenge = ladder_writes.challenge(
+        cv, target=recorded_provenance, because="the provenance needs checking",
+        evidence=[owed_turn], by=owner)["disputed"]
+    withdrawn_challenge = ladder_writes.challenge(
+        cv, target=recorded_provenance, because="this concern will be withdrawn",
+        evidence=[owed_turn], by=owner)["disputed"]
+    ladder_writes.withdraw(
+        cv, target=recorded_provenance, dispute=withdrawn_challenge,
+        because="the concern was resolved", by=owner)
     adoption_requested = ladder_writes.record(
         cv, kind="lesson", body={"text": "Quasarrequested remains under review."}, by=owner,
         basis=[owed_turn])["entry"]
@@ -196,6 +205,7 @@ def change(brain):
         "experience_cluster": experience_cluster,
         "recorded_provenance": recorded_provenance,
         "provenance_outcomes": provenance_outcomes,
+        "open_challenge": open_challenge, "withdrawn_challenge": withdrawn_challenge,
         "adoption_requested": adoption_requested, "adoption_declined": adoption_declined,
         "source": source, "attached": attached, "whole": whole, "holder": holder,
         "edited_holder": edited_holder, "deleted_holder": deleted_holder, "many": many,

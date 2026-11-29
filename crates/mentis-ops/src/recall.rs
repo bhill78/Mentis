@@ -1,8 +1,8 @@
 //! The first record-owned slices of worker `recall`.
 //!
 //! A question with no indexed propositional overlap has complete empty knowledge tiers. Equivalent
-//! plain matches whose ranking is provably newest-first supply adopted knowledge and link-free
-//! recorded experience with their independent visible bounds. Standing Workflow and Discipline
+//! plain matches whose ranking is provably newest-first supply adopted knowledge and recorded
+//! experience, including their bounded provenance trailers. Standing Workflow and Discipline
 //! applicability is selected from bounded FTS candidates, and simple current governing material
 //! placed on its Conversation or the whole Brain is composed too. Proving the knowledge negative
 //! through FTS, and reading placement through indexed scoped links, is independent of unrelated
@@ -45,7 +45,7 @@ const KNOWLEDGE_LINK: &str = "SELECT 1 FROM entry WHERE link_relation IS NOT NUL
        OR (link_from IN (SELECT value FROM json_each(?1)) \
            AND link_relation IN ('derived-from','extracted-from','outcome-of','in-context')) \
        OR (link_to IN (SELECT value FROM json_each(?1)) \
-           AND link_relation IN ('proposes','declines','outcome-of'))) AND \
+           AND link_relation IN ('proposes','declines','outcome-of','disputes','supports','withdraws'))) AND \
      (link_from IN (SELECT value FROM json_each(?1)) \
       OR link_to IN (SELECT value FROM json_each(?1))) LIMIT 1";
 
@@ -66,9 +66,22 @@ const OUTCOMES: &str = "SELECT l.link_to,e.id,e.body,e.recorded_at FROM entry l 
      WHERE l.link_relation = 'outcome-of' AND l.link_to IN (SELECT value FROM json_each(?1)) \
        AND e.family = 'entry' AND e.link_relation IS NULL ORDER BY l.seq";
 
+const CHALLENGES: &str = "SELECT link_to,id,link_from,link_relation,body,attributed_to,recorded_at FROM entry \
+     WHERE link_relation IN ('disputes','supports','withdraws') \
+       AND link_to IN (SELECT value FROM json_each(?1)) ORDER BY seq";
+const LEGACY_CHALLENGE_EVIDENCE: &str = "SELECT 1 FROM entry WHERE link_relation = 'supports' \
+     AND link_from IN (SELECT value FROM json_each(?1)) LIMIT 1";
+
 /// Statements whose narrow paths the door-wide EXPLAIN guard must prove even when its real Brain
 /// does not happen to contain this recall shape.
-pub const STATEMENTS: &[&str] = &[RECORDING_ACTS, BASIS_LINKS, ADOPTION_LINKS, OUTCOMES];
+pub const STATEMENTS: &[&str] = &[
+    RECORDING_ACTS,
+    BASIS_LINKS,
+    ADOPTION_LINKS,
+    OUTCOMES,
+    CHALLENGES,
+    LEGACY_CHALLENGE_EVIDENCE,
+];
 
 /// Trigram FTS supplies a bounded superset of knowledge and guidance candidates. Composition then
 /// narrows them by current Kind, selected field and standing; 65 says the bounded reader must leave
@@ -500,6 +513,146 @@ fn outcomes_of(
     Ok(answer)
 }
 
+fn open_challenges(
+    scope: &mut dyn ReadScope,
+    ids: &[String],
+) -> Result<HashMap<String, Vec<Py>>, OpError> {
+    let list = mentis_rules::id_list(ids.iter().map(String::as_str));
+    #[derive(Clone)]
+    struct Link {
+        target: String,
+        id: String,
+        from: String,
+        relation: String,
+        body: Py,
+        by: Option<String>,
+        at: Py,
+    }
+    let mut links = Vec::new();
+    scope.query(CHALLENGES, &[Param::Text(&list)], &mut |row| {
+        let body = loads(&text(row, 4)?.unwrap_or_default())
+            .filter(Py::is_dict)
+            .ok_or_else(|| mentis_record::RecordError::Sqlite {
+                detail: "challenge link body is not an object".into(),
+            })?;
+        links.push(Link {
+            target: text(row, 0)?.unwrap_or_default(),
+            id: text(row, 1)?.unwrap_or_default(),
+            from: text(row, 2)?.unwrap_or_default(),
+            relation: text(row, 3)?.unwrap_or_default(),
+            body,
+            by: text(row, 5)?,
+            at: reads::number(row, 6)?,
+        });
+        Ok(Flow::Continue)
+    })?;
+    let mut resolved = HashSet::new();
+    let mut disputes = Vec::new();
+    for link in links {
+        let resolution = match link.relation.as_str() {
+            "supports" => link.body.get("sets_aside"),
+            "withdraws" => link.body.get("dispute"),
+            "disputes" => {
+                disputes.push(link);
+                continue;
+            }
+            _ => continue,
+        };
+        let Some(resolution) = resolution.filter(|value| value.truthy()) else {
+            continue;
+        };
+        let Some(resolution) = resolution.as_str() else {
+            return Err(OpError::NotOwned {
+                why: "challenge resolution that is not a reference remains Python's".into(),
+            });
+        };
+        resolved.insert(resolution.to_owned());
+    }
+    let objections: Vec<String> = disputes.iter().map(|link| link.from.clone()).collect();
+    let objection_list = mentis_rules::id_list(objections.iter().map(String::as_str));
+    let mut legacy = false;
+    scope.query(
+        LEGACY_CHALLENGE_EVIDENCE,
+        &[Param::Text(&objection_list)],
+        &mut |_| {
+            legacy = true;
+            Ok(Flow::Stop)
+        },
+    )?;
+    if legacy {
+        return Err(OpError::NotOwned {
+            why: "legacy challenge evidence remains Python's".into(),
+        });
+    }
+    let objections = material(scope, &objections)?;
+    let people: Vec<String> = disputes.iter().filter_map(|link| link.by.clone()).collect();
+    let aliases = crate::views::aliases(scope, &people)?;
+    let mut out: HashMap<String, Vec<Py>> = HashMap::new();
+    for dispute in disputes {
+        if resolved.contains(&dispute.id) {
+            continue;
+        }
+        let reason = dispute
+            .body
+            .get("reason")
+            .and_then(Py::as_str)
+            .unwrap_or("");
+        let because = objections
+            .get(&dispute.from)
+            .and_then(|entry| entry.body.get("text"))
+            .and_then(Py::as_str)
+            .filter(|text| !text.is_empty())
+            .unwrap_or(reason);
+        let evidence = match dispute.body.get("evidence") {
+            None | Some(Py::None) => Vec::new(),
+            Some(Py::List(items)) => {
+                let mut seen = HashSet::new();
+                let mut evidence = Vec::new();
+                for item in items {
+                    let Some(item) = item.as_str() else {
+                        return Err(OpError::NotOwned {
+                            why: "challenge evidence that is not references remains Python's"
+                                .into(),
+                        });
+                    };
+                    if seen.insert(item) {
+                        evidence.push(Py::str(item));
+                    }
+                }
+                evidence
+            }
+            Some(_) => {
+                return Err(OpError::NotOwned {
+                    why: "challenge evidence that is not a list remains Python's".into(),
+                });
+            }
+        };
+        let by = dispute.by.as_deref();
+        out.entry(dispute.target).or_default().push(dict([
+            ("link", Py::str(&dispute.id)),
+            ("objection", Py::str(&dispute.from)),
+            ("by", Py::opt_str(by)),
+            (
+                "by_alias",
+                Py::opt_str(by.map(|id| aliases.get(id).map_or(id, String::as_str))),
+            ),
+            ("because", Py::str(because)),
+            ("evidence", Py::List(evidence)),
+            ("at", dispute.at),
+            ("resolution", Py::str("open")),
+            ("withdrawn", Py::None),
+            ("set_aside", Py::None),
+        ]));
+    }
+    for rows in out.values_mut() {
+        rows.sort_by(|left, right| {
+            let at = |row: &Py| row.get("at").map(reads::as_f64).unwrap_or(0.0);
+            at(left).total_cmp(&at(right))
+        });
+    }
+    Ok(out)
+}
+
 fn material(
     scope: &mut dyn ReadScope,
     ids: &[String],
@@ -696,8 +849,7 @@ fn relevant(
         })?;
         if linked {
             return Err(OpError::NotOwned {
-                why: "knowledge with a basis, act, outcome, challenge or neighbourhood remains Python's"
-                    .into(),
+                why: "knowledge with an unsupported linked neighbourhood remains Python's".into(),
             });
         }
     }
@@ -706,6 +858,7 @@ fn relevant(
     let basis = basis_of(scope, &proposition_ids, &vocabulary)?;
     let adoption = adoption_statuses(scope, &proposition_ids)?;
     let outcomes = outcomes_of(scope, &proposition_ids)?;
+    let challenges = open_challenges(scope, &proposition_ids)?;
     let people: Vec<String> = propositions
         .iter()
         .filter_map(|entry| {
@@ -864,7 +1017,10 @@ fn relevant(
             ("limits", Py::opt_str(limits)),
             ("outcomes", Py::List(latest_outcomes)),
             ("outcomes_total", Py::int(outcomes_total)),
-            ("challenges", Py::List(Vec::new())),
+            (
+                "challenges",
+                Py::List(challenges.get(&entry.id).cloned().unwrap_or_default()),
+            ),
             ("status", Py::str(status)),
         ]);
         let summary = python::first_line(text, 240);
