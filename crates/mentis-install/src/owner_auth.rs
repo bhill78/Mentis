@@ -291,7 +291,7 @@ fn derive(
     p: u32,
     length: usize,
 ) -> Result<Vec<u8>, Refused> {
-    let params = Params::new(log_n, r, p, length).map_err(|e| {
+    let params = Params::new(log_n, r, p).map_err(|e| {
         Refused(format!(
             "owner credential has invalid scrypt parameters: {e}"
         ))
