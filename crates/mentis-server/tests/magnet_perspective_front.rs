@@ -32,6 +32,18 @@ fn seed_mode(root: &Path, mode: Option<&str>) -> Json {
 
 fn seed(root: &Path) -> Json { seed_mode(root, None) }
 
+fn oracle(root: &Path, mid: &str, topic: &str) -> Json {
+    let exe = std::env::var_os("MENTIS_PARITY_PYTHON").expect("MENTIS_PARITY_PYTHON");
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = std::process::Command::new(exe)
+        .arg(repo.join("crates/mentis-server/tests/support/perspective_read_oracle.py"))
+        .arg(root).arg(mid).arg(topic).current_dir(&repo)
+        .env("PYTHONPATH", &repo).env("PYTHONDONTWRITEBYTECODE", "1")
+        .output().unwrap();
+    assert!(read.status.success(), "{}", String::from_utf8_lossy(&read.stderr));
+    serde_json::from_slice(&read.stdout).unwrap()
+}
+
 async fn front(root: &Path) -> SocketAddr {
     std::fs::create_dir_all(root.join("dist")).unwrap();
     let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -151,4 +163,12 @@ async fn perspective_lifecycle_writes_and_replays_stay_in_rust() {
     assert_eq!(detail["retired"], true);
     assert!(detail["selected"].is_null());
     assert_eq!(detail["current_question"]["text"], "What changed?");
+    let expected = oracle(&root, mid, topic);
+    assert_eq!(detail, expected["detail"]);
+    let (status, listing) = get(address, &path).await;
+    assert_eq!(status, 200, "{listing}");
+    assert_eq!(listing, expected["listing"]);
+    let (status, history) = get(address, &format!("{path}/{topic}/history")).await;
+    assert_eq!(status, 200, "{history}");
+    assert_eq!(history, expected["history"]);
 }
