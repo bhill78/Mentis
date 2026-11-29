@@ -362,7 +362,13 @@ impl ReadOp for TurnView {
         scope: &mut dyn ReadScope,
         request: &ReadRequest<Self::Args>,
     ) -> Result<ReadAnswer<ViewRow>, OpError> {
-        let row = turn_view(scope, &request.args.turn, &request.args.overlay, None)?;
+        let row = turn_view(
+            scope,
+            &request.args.turn,
+            &request.args.overlay,
+            None,
+            false,
+        )?;
         Ok(ReadAnswer {
             rows: vec![ViewRow(row)],
             as_of: scope.position(),
@@ -755,6 +761,7 @@ fn turn_view(
     turn: &str,
     overlay: &Overlay,
     shown_in: Option<&str>,
+    allow_reply: bool,
 ) -> Result<Py, OpError> {
     let entry = turn_entry(scope, turn)?;
     if on_an_edited_line(scope, turn)? {
@@ -786,12 +793,12 @@ fn turn_view(
 
     let mut home = None;
     let mut filed = false;
-    let mut answers = false;
+    let mut answering = None;
     scope.query(TURN_LINKS_FROM, &[Param::Text(turn)], &mut |row| {
         match reads::text(row, 2)?.as_deref() {
             Some("in-conversation") if home.is_none() => home = reads::text(row, 1)?,
             Some("about-topic" | "linked-into") => filed = true,
-            Some("replies-to") => answers = true,
+            Some("replies-to") if answering.is_none() => answering = reads::text(row, 1)?,
             _ => {}
         }
         Ok(Flow::Continue)
@@ -799,7 +806,7 @@ fn turn_view(
     if filed {
         return Err(python_says("a Turn's filing or link history"));
     }
-    if answers {
+    if answering.is_some() && !allow_reply {
         return Err(python_says("a reply's inherited address and thread root"));
     }
     let Some(home) = home else {
@@ -935,7 +942,7 @@ fn turn_view(
         ("addressees", Py::List(addressee_rows)),
         ("topics", Py::List(vec![])),
         ("linked_into", Py::List(vec![])),
-        ("answering", Py::None),
+        ("answering", Py::opt_str(answering.as_deref())),
         (
             "replies",
             Py::List(replies.into_iter().map(Py::str).collect()),
@@ -1308,7 +1315,7 @@ impl ReadOp for TurnsView {
     ) -> Result<ReadAnswer<ViewRow>, OpError> {
         let mut rows = Vec::new();
         for id in &request.args.turns {
-            match turn_view(scope, id, &request.args.overlay, None) {
+            match turn_view(scope, id, &request.args.overlay, None, false) {
                 Ok(turn) => rows.push(dict([("id", Py::str(id)), ("turn", turn)])),
                 Err(OpError::NotFound { .. }) => rows.push(dict([
                     ("id", Py::str(id)),
@@ -1343,7 +1350,9 @@ impl ReadOp for ThreadView {
     type Args = ThreadViewArgs;
     type Row = ViewRow;
     const NAME: &'static str = "thread-view";
-    const BUDGET: Budget = Budget { statements: 120 };
+    const BUDGET: Budget = Budget {
+        statements: 64 * 120,
+    };
     fn read(
         &self,
         scope: &mut dyn ReadScope,
@@ -1400,29 +1409,94 @@ fn thread_of(scope: &mut dyn ReadScope, args: &ThreadViewArgs) -> Result<Py, OpE
             ("root", Py::str(thread)),
         ]));
     }
-    // Every reply is forwarded by its own view, so a thread with one is Python's whole.
-    if chain
+    let members: Vec<&str> = turns
         .iter()
-        .any(|(from, to)| to == root && from != root && order.contains_key(from.as_str()))
-    {
-        return Err(python_says("a thread with replies"));
+        .map(String::as_str)
+        .filter(|turn| thread_root(turn, &chain, &order) == root)
+        .collect();
+    if members.len() > 64 {
+        return Err(python_says("a thread with more than 64 Turns"));
     }
-    let mut head = turn_view(scope, root, &args.overlay, Some(&args.conversation))?;
-    if let Py::Dict(items) = &mut head {
-        items.retain(|(key, _)| !matches!(key.as_str(), "versions" | "filings" | "inspector"));
+    let mut views: HashMap<String, Py> = HashMap::new();
+    for turn in &members {
+        let mut view = turn_view(scope, turn, &args.overlay, Some(&args.conversation), true)?;
+        if let Py::Dict(items) = &mut view {
+            items.retain(|(key, _)| !matches!(key.as_str(), "versions" | "filings" | "inspector"));
+        }
+        views.insert((*turn).to_owned(), view);
     }
-    // `_placed` of a root that answers nothing and has nothing under it, as the guards prove.
-    head.set("root", Py::str(root));
-    head.set("answering_number", Py::None);
-    head.set("parent_in_scope", Py::None);
-    head.set("thread_replies", Py::int(0));
-    head.set("thread_repliers", Py::List(vec![]));
+
+    // `_subtree` and `_placed`, over only this Conversation's reply graph.  A descendant is any
+    // later member whose parent walk reaches this Turn; cycles have already been assigned one
+    // stable root by `thread_root`, and the seen set bounds every walk.
+    for turn in &members {
+        let mut descendants = Vec::new();
+        for candidate in &members {
+            if candidate == turn {
+                continue;
+            }
+            let mut seen = HashSet::new();
+            let mut up = *candidate;
+            while let Some(parent) = chain.get(up).map(String::as_str) {
+                if parent == *turn {
+                    descendants.push(*candidate);
+                    break;
+                }
+                if !order.contains_key(parent) || !seen.insert(up) {
+                    break;
+                }
+                up = parent;
+            }
+        }
+        descendants.sort_by_key(|id| order.get(id).copied().unwrap_or(usize::MAX));
+        let mut repliers = Vec::new();
+        for descendant in descendants.iter().rev() {
+            let author = views
+                .get(*descendant)
+                .and_then(|view| view.get("author"))
+                .and_then(Py::as_str);
+            if let Some(author) = author
+                && !repliers.iter().any(|held: &String| held == author)
+            {
+                repliers.push(author.to_owned());
+                if repliers.len() == 3 {
+                    break;
+                }
+            }
+        }
+        let parent = chain
+            .get(*turn)
+            .filter(|parent| order.contains_key(parent.as_str()));
+        let view = views.get_mut(*turn).unwrap();
+        view.set("root", Py::str(root));
+        view.set(
+            "answering_number",
+            parent
+                .and_then(|parent| order.get(parent.as_str()))
+                .map_or(Py::None, |number| Py::int(*number + 1)),
+        );
+        view.set(
+            "parent_in_scope",
+            parent.map_or(Py::None, |_| Py::Bool(true)),
+        );
+        view.set("thread_replies", Py::int(descendants.len()));
+        view.set(
+            "thread_repliers",
+            Py::List(repliers.into_iter().map(Py::str).collect()),
+        );
+    }
+    let head = views.remove(root).unwrap();
+    let replies = members
+        .iter()
+        .filter(|turn| **turn != root)
+        .map(|turn| views.remove(*turn).unwrap())
+        .collect();
     Ok(dict([
         ("conversation", Py::str(&args.conversation)),
         ("root", Py::str(root)),
         ("turn", head),
-        ("replies_total", Py::int(0)),
-        ("replies", Py::List(vec![])),
+        ("replies_total", Py::int(members.len() - 1)),
+        ("replies", Py::List(replies)),
     ]))
 }
 
@@ -1484,7 +1558,7 @@ impl ReadOp for DecisionsView {
             if !is_post {
                 return Err(OpError::NotFound { what: post.clone() });
             }
-            let view = turn_view(scope, post, &request.args.overlay, None)?;
+            let view = turn_view(scope, post, &request.args.overlay, None, false)?;
             let home = reads::homes_of(scope, &[post.as_str()])?.remove(post);
             let summary = dict([
                 ("id", Py::str(post)),
