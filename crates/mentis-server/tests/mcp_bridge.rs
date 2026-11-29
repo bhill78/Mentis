@@ -1,6 +1,7 @@
 //! `mentis-mcp` against `mentis.worker.serve`: the same stdin, the same recording door, and the same
 //! bytes out and requests in (`support/mcp_bridge_side.py`). Fresh `uuid4` keys are numbered by order
-//! of appearance and each run's scratch is named `<work>`; nothing else is normalised.
+//! of appearance and each run's scratch is named `<work>` (at every level of JSON encoding it
+//! appears in, so a Windows path's escaped backslashes too); nothing else is normalised.
 //!
 //! The oracle is the Python that has this clone's `mentis` importable: `MENTIS_PARITY_PYTHON`, else
 //! `python3`. It needs no Brain and no fixtures.
