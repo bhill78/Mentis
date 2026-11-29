@@ -264,6 +264,7 @@ fn production_handoff_composes_selection_and_start_only_from_the_request() {
             root: &root,
             workspace: &root,
             offers: &[offer],
+            history: None,
             grants: &grants,
             bridge: "mentis-mcp",
             via: "http://127.0.0.1:8760",

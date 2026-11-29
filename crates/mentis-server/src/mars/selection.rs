@@ -6,6 +6,7 @@
 //! from that node.  Model/effort suitability remains the next layer of selection.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 
@@ -65,6 +66,41 @@ pub struct Decision {
     pub considered: Vec<Considered>,
     pub because: Vec<String>,
     pub model: Option<model::Decision>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct History {
+    state: Arc<Mutex<HistoryState>>,
+}
+
+#[derive(Debug, Default)]
+struct HistoryState {
+    ordinal: u64,
+    selected: BTreeMap<String, u64>,
+}
+
+impl History {
+    /// Select and advance the process-local least-recent choice under one lock, so concurrent
+    /// dispatches cannot all observe the same previous ordinal.
+    pub fn select(&self, offers: &[NodeOffer], request: &Request) -> Result<Decision, String> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut request = request.clone();
+        request.last_selected = state.selected.clone();
+        let decision = select(offers, &request)?;
+        state.ordinal = state.ordinal.saturating_add(1);
+        let ordinal = state.ordinal;
+        state.selected.insert(
+            format!(
+                "{}\0{}",
+                decision.placement.node, decision.placement.runtime
+            ),
+            ordinal,
+        );
+        Ok(decision)
+    }
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -618,6 +654,31 @@ mod tests {
                 .iter()
                 .any(|row| row.node == "node-a" && row.outcome == "excluded")
         );
+    }
+
+    #[test]
+    fn process_history_rotates_node_then_runtime_choices_atomically() {
+        let offers = vec![
+            offer(
+                "node-a",
+                1,
+                json!([{"id": "codex", "available": true}]),
+                json!({"codex": {"state": "available"}}),
+            ),
+            offer(
+                "node-b",
+                1,
+                json!([{"id": "claude", "available": true}]),
+                json!({"claude": {"state": "available"}}),
+            ),
+        ];
+        let history = History::default();
+        let first = history.select(&offers, &Request::default()).unwrap();
+        let second = history.select(&offers, &Request::default()).unwrap();
+        let third = history.select(&offers, &Request::default()).unwrap();
+        assert_eq!(first.placement.node, "node-a");
+        assert_eq!(second.placement.node, "node-b");
+        assert_eq!(third.placement.node, "node-a");
     }
 
     #[test]

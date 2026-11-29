@@ -211,6 +211,7 @@ pub(super) async fn answer(
     let control = shared.native_control.clone();
     let drain = shared.native_drain.clone();
     let grants = shared.native_grants.clone();
+    let selection = shared.native_selection.clone();
     let root = shared.mirror.brain().to_path_buf();
     let workspace = shared.workspace.clone();
     let bridge = shared.native_bridge.clone();
@@ -223,6 +224,7 @@ pub(super) async fn answer(
         control,
         drain,
         grants,
+        selection,
         root,
         workspace,
         bridge,
@@ -312,6 +314,7 @@ fn spawn_from_shared(
         shared.native_control.clone(),
         shared.native_drain.clone(),
         shared.native_grants.clone(),
+        shared.native_selection.clone(),
         shared.mirror.brain().to_path_buf(),
         shared.workspace.clone(),
         shared.native_bridge.clone(),
@@ -330,6 +333,7 @@ fn spawn(
     control: crate::mars::control::Control,
     drain: crate::mars::drain::Drain,
     grants: super::native_grants::NativeGrants,
+    selection: crate::mars::selection::History,
     root: std::path::PathBuf,
     workspace: std::path::PathBuf,
     bridge: String,
@@ -346,6 +350,7 @@ fn spawn(
             control,
             drain,
             grants,
+            selection,
             root,
             workspace,
             bridge,
@@ -368,6 +373,7 @@ async fn perform(
     control: crate::mars::control::Control,
     drain: crate::mars::drain::Drain,
     grants: super::native_grants::NativeGrants,
+    selection: crate::mars::selection::History,
     root: std::path::PathBuf,
     workspace: std::path::PathBuf,
     bridge: String,
@@ -383,6 +389,7 @@ async fn perform(
             root: &root,
             workspace: &workspace,
             offers: &offers,
+            history: Some(&selection),
             grants: &grants,
             bridge: &bridge,
             via: &via,

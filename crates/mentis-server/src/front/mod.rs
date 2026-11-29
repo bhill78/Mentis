@@ -200,6 +200,7 @@ pub struct Shared {
     /// Process-wide lifecycle ownership for Rust-dispatched runs.
     pub(crate) native_control: crate::mars::control::Control,
     pub(crate) native_drain: crate::mars::drain::Drain,
+    pub(crate) native_selection: crate::mars::selection::History,
     /// Forwarded reads of the front's own routes: shared, and only so many at once.
     flights: Arc<Flights>,
     upstream: SocketAddr,
@@ -474,6 +475,7 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         native_dispatch,
         native_control: crate::mars::control::Control::default(),
         native_drain: crate::mars::drain::Drain::default(),
+        native_selection: crate::mars::selection::History::default(),
         flights: Arc::new(Flights::with_lanes(
             config.upstream,
             Arc::new(admission),

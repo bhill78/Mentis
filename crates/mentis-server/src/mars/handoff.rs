@@ -25,6 +25,7 @@ pub struct Environment<'a> {
     pub root: &'a Path,
     pub workspace: &'a Path,
     pub offers: &'a [NodeOffer],
+    pub history: Option<&'a selection::History>,
     pub grants: &'a NativeGrants,
     pub bridge: &'a str,
     pub via: &'a str,
@@ -124,7 +125,12 @@ pub fn compose(
         open_timeout: environment.open_timeout,
         cleanup_timeout: environment.cleanup_timeout,
     };
-    let dispatch = production::compose(environment.offers, environment.grants, request)?;
+    let dispatch = production::compose_with_history(
+        environment.offers,
+        environment.grants,
+        request,
+        environment.history,
+    )?;
     Ok(Prepared {
         authored,
         prompt,
