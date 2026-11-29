@@ -1,0 +1,125 @@
+# M3 remaining agent operations at `602e2216`
+
+This is the inventory taken before completing M3, after native M4 dispatch reached
+`test/integration`.  The source of truth is the 54 names in
+`mentis.worker.ALL_TOOLS`, the `/api/worker/session` bootstrap used by
+`tools/mcp_bridge.py`, and the Rust door's explicit route lists.  Unknown names are
+still forwarded at this baseline; an operation is not counted as Rust-owned merely
+because a related Fluid HTTP route is native.
+
+Status has three meanings:
+
+- **Rust-owned**: `/api/worker` admits, authorizes and answers the operation in Rust.
+  A named write family is opt-in through `MENTIS_RUST_WRITES`.  The older families
+  still have documented compatibility cases that forward before writing; those
+  cases must be closed before Python is retired.
+- **Rust read only**: Rust answers the operation without a writer-family switch.
+- **Still Python**: the Rust worker door does not yet claim the tool name, even if
+  reusable native M4, M5 or M6 primitives now exist behind another route.
+
+## Complete operation inventory
+
+| Operation | Baseline status | Rust family or route / remaining ownership work |
+|---|---|---|
+| `orient` | Still Python | Compose from indexed native conversation, work and live-run views. |
+| `recall` | Rust read only | `object_worker_reads::MOVED`; scoped native recall. |
+| `work_overview` | Still Python | Compose from the M4 maintained work projection and live state. |
+| `resolve` | Rust read only | `worker_reads::MOVED`. |
+| `history` | Rust read only | `worker_reads::MOVED`. |
+| `find` | Rust read only | `object_worker_reads::MOVED`; native FTS5 route. |
+| `kinds` | Rust read only | `worker_reads::MOVED`. |
+| `check_rendering` | Rust read only | `object_worker_reads::MOVED`. |
+| `governed` | Rust read only | `worker_reads::MOVED`. |
+| `owner_decisions` | Rust read only | `worker_reads::MOVED`. |
+| `capabilities` | Rust read only | `worker_reads::MOVED`. |
+| `brief` | Still Python | Native composition over indexed context; no Python condensation/cache dependency. |
+| `sources` | Still Python | Reuse M6 Source listing primitives through the worker door. |
+| `source_history` | Still Python | Reuse M6 indexed Source history. |
+| `source_links` | Still Python | Reuse M6 indexed Source link reads. |
+| `read_source` | Still Python | Reuse M6 Source content/capability boundary. |
+| `search_sources` | Still Python | Reuse M6 indexed Source search. |
+| `write_source` | Still Python | M2-keyed worker family over the M6 Source writer. |
+| `record_request` | Rust-owned | `record_request`; `turns` / `session_work`. |
+| `claim_resource` | Rust-owned | `leases`; close the documented platform/session compatibility forwards. |
+| `release_resource` | Rust-owned | `leases`; close the documented platform/session compatibility forwards. |
+| `resources` | Rust-owned | `leases` read through the worker route. |
+| `take_up` | Rust-owned | `take_up`; `turns` / `session_work`. |
+| `record_outcome` | Rust-owned | `record_outcome`; `turns` / `outcomes`.  Outcome dispatch/learning variants become fully native with M4. |
+| `request_decision` | Rust-owned | `decisions`; `turns` / `decisions`. |
+| `request_input` | Rust-owned | `request_input`; `turns` / `inputs`. |
+| `timer` | Still Python | M4 wait/wake family; durable keyed timer expectation and native continuation. |
+| `answer` | Still Python | M4 wait/wake family; durable keyed answer and native continuation. |
+| `arm_detached` | Still Python | M4 continuation family; native detached completion/evidence. |
+| `await_work` | Still Python | M4 wait/wake family; indexed completion and native continuation. |
+| `record_discovered_work` | Rust-owned | `discovered_work`; close the documented `regarding` and unusual-value forwards. |
+| `change_workflow` | Still Python | Conversation/work mutation family on the M2 writer. |
+| `propose_suitability` | Rust-owned | `ladder_writes`. |
+| `record_verdict` | Still Python | M4 review/evidence family over native completion state. |
+| `return_artifact` | Rust-owned | `artifacts`; close the documented reach/encoding compatibility forwards. |
+| `workspace_objects` | Still Python | M4 evidence read over native managed-context/workspace evidence. |
+| `read_artifact` | Rust-owned | `artifacts`; close the documented reach/encoding compatibility forwards. |
+| `open_topic` | Rust-owned | `conversation_writes`. |
+| `open_conversation` | Rust-owned | `conversation_writes`. |
+| `summon_participant` | Still Python | M4 delegation family using native selection/start. |
+| `delegate` | Still Python | M4 delegation family using native selection/start. |
+| `propose_material` | Rust-owned | `ladder_writes`. |
+| `propose_revision` | Rust-owned | `ladder_writes`. |
+| `anchor` | Still Python | Conversation interaction writer family. |
+| `react` | Still Python | Conversation interaction writer family. |
+| `deep_dive` | Still Python | Conversation interaction/delegation family. |
+| `attach_follow_up` | Still Python | M4 follow-up family using native continuation and recovery. |
+| `resume_intake` | Still Python | M4 continuation family using native dispatch. |
+| `respond` | Rust-owned | `respond`; close outcome, choice, placement and dispatch variants now that M4 is native. |
+| `record_material` | Rust-owned | `ladder_writes`; close `regarding`/outcome placement compatibility forwards. |
+| `request_adoption` | Rust-owned | `ladder_writes`; close uncommon revision/evidence compatibility forwards. |
+| `challenge` | Rust-owned | `ladder_writes`; close `regarding` compatibility forwards. |
+| `withdraw_challenge` | Rust-owned | `ladder_writes`. |
+| `contribute` | Rust-owned | `contribute`; `turns` / native contribution writer. |
+
+Totals at the inventory commit: **9 Rust read-only**, **22 Rust-owned names behind
+writer families**, and **23 still-Python names**.  The 22 writer names are not the
+retirement claim yet: their explicitly forwarded compatibility shapes remain part of
+the work.
+
+## M4 blockers that are now removed
+
+M3 originally left any operation that could start, continue, wait for, review, or
+attach evidence to a run in Python because Rust did not own dispatch and completion.
+Commit `602e2216` makes native dispatch production and removes that sequencing block:
+
+| Former M4 dependency | Worker operations now unblocked |
+|---|---|
+| Delegation and native start | `delegate`, `summon_participant`, `deep_dive` |
+| Continuation and detached completion | `resume_intake`, `arm_detached`, the dispatching variants of `respond` and `record_outcome` |
+| Follow-ups and recovery | `attach_follow_up` |
+| Wait / wake and owner answers | `await_work`, `timer`, `answer`, and the continuation side of `request_input` |
+| Review and completion reconciliation | `record_verdict` |
+| Managed-context and result evidence | `workspace_objects`, evidence-bearing outcome and response variants |
+
+These operations must call the native M4 seams; they must not recreate dispatch,
+polling, recovery, or live-state ownership in the worker door.
+
+## MCP/bootstrap inventory
+
+- Dispatched and hand-started sessions already execute the Rust `mentis-mcp` binary.
+  It owns MCP stdio framing, `tools/list`, `tools/call`, file bytes, write-key
+  derivation and the activity-bound outbox.  Its parity oracle is
+  `mentis.worker.serve` in `tests/mcp_bridge.rs`.
+- `tools/mcp_bridge.py` is currently a Python launcher/discovery shim.  It locates the
+  serving release and starts `mentis-mcp`; it is not itself an operation handler.
+- `POST /api/worker/session` is Rust-owned behind
+  `MENTIS_RUST_WRITES=session_grant`, but the baseline still adopts the resulting
+  grant into Python's temporary mirror/table.  Final M3 removes that Python adoption
+  and makes the Rust grant registry the sole core path.
+- `mentis/worker.py` remains the behavioural oracle until every row above is owned by
+  Rust.  Retirement means removing its runtime per-op dispatch and bridge entry point,
+  while retaining renamed oracle fixtures/tests and their byte-for-byte expectations.
+
+## Required proof for each remaining family
+
+Every newly claimed family is admitted by the Rust authority and consent boundary,
+executes keyed writes inside the M2 writer transaction, and returns a committed replay
+for a lost response without repeating any record mutation.  Its differential fixture
+compares status, response bytes and all affected record rows with Python.  Every query
+is listed in the EXPLAIN-plan test, and a tenfold increase in unrelated history must
+not materially increase the scoped operation's work or latency.
