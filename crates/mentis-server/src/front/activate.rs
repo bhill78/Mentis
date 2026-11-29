@@ -365,17 +365,18 @@ fn text_col(row: &dyn mentis_record::Row, at: usize) -> Option<String> {
     }
 }
 
-/// The deliberately narrow first native preflight slice. It accepts the ordinary one-time
-/// Conversation-source definition the UI writes, including the optional activation fields whose
-/// meaning M1 already implements. Anything outside this fully checked shape goes through Python's
-/// preflight unchanged; accepting less is safe, accepting a definition Rust has not checked is not.
+/// The deliberately bounded native preflight slice. It accepts every executable shape in the M1
+/// activation conformance record, including a scheduled collection activated by hand, an already
+/// named Magnet Conversation, and unavailable web sources beside a readable Conversation. Anything
+/// outside this fully checked shape goes through Python's preflight unchanged; accepting less is
+/// safe, accepting a definition Rust has not checked is not.
 fn native_definition(asked: &str, raw: &str) -> Option<(Py, Py, Py, MagnetDefinition)> {
     let value: Json = serde_json::from_str(raw).ok()?;
     let object = value.as_object()?;
     const TOP: &[&str] = &[
         "id", "sources", "selection", "collection", "synthesis", "notifications",
         "presentation", "activation", "processing", "schema_version", "ai", "outputs",
-        "destinations",
+        "destinations", "conversation",
     ];
     if object.keys().any(|key| !TOP.contains(&key.as_str()))
         || object.get("id")?.as_str()? != asked
@@ -386,18 +387,44 @@ fn native_definition(asked: &str, raw: &str) -> Option<(Py, Py, Py, MagnetDefini
         return None;
     }
     let sources = object.get("sources")?.as_array()?;
-    if sources.is_empty()
-        || sources.iter().any(|source| {
-            source.as_object().is_none_or(|source| {
-                source.len() != 2
-                    || source.get("kind").and_then(Json::as_str) != Some("conversation")
-                    || source
-                        .get("conversation")
-                        .and_then(Json::as_str)
-                        .is_none_or(str::is_empty)
+    let conversation_source = |source: &serde_json::Map<String, Json>| {
+        source.len() == 2
+            && source.get("kind").and_then(Json::as_str) == Some("conversation")
+            && source
+                .get("conversation")
+                .and_then(Json::as_str)
+                .is_some_and(|id| id.starts_with("ent-") && id.len() <= 64)
+    };
+    let web_source = |source: &serde_json::Map<String, Json>| {
+        source.get("kind").and_then(Json::as_str) == Some("web")
+            && source.keys().all(|key| matches!(key.as_str(), "kind" | "url" | "domain"))
+            && source.get("url").is_some_and(|url| {
+                url.as_str().is_some_and(|url| {
+                    url.len() <= 2_000 && (url.starts_with("http://") || url.starts_with("https://"))
+                })
             })
+            && source
+                .get("domain")
+                .is_none_or(|domain| domain.as_str().is_some_and(|domain| domain.len() <= 253))
+    };
+    if sources.is_empty()
+        || !sources.iter().any(|source| {
+            source.as_object().is_some_and(conversation_source)
+        })
+        || sources.iter().any(|source| {
+            source
+                .as_object()
+                .is_none_or(|source| !conversation_source(source) && !web_source(source))
         })
     {
+        return None;
+    }
+    if object.get("conversation").is_some_and(|conversation| {
+        !conversation.is_null()
+            && conversation
+                .as_str()
+                .is_none_or(|id| !id.starts_with("ent-") || id.len() > 64)
+    }) {
         return None;
     }
     let selection = object.get("selection")?.as_object()?;
@@ -415,7 +442,20 @@ fn native_definition(asked: &str, raw: &str) -> Option<(Py, Py, Py, MagnetDefini
             value.len() == 1 && value.get(field).and_then(Json::as_str) == Some(word)
         })
     };
-    if !exactly("collection", "mode", "one-time")
+    let collection = object.get("collection")?.as_object()?;
+    let collection_ok = match collection.get("mode").and_then(Json::as_str) {
+        Some("one-time") => collection.len() == 1,
+        Some("scheduled") => {
+            collection.len() == 2
+                && collection.get("schedule").and_then(Json::as_str).is_some_and(|schedule| {
+                    !schedule.is_empty()
+                        && schedule.len() <= 120
+                        && (schedule.starts_with('P') || schedule.split_whitespace().count() == 5)
+                })
+        }
+        _ => false,
+    };
+    if !collection_ok
         || !exactly("synthesis", "mode", "manual")
         || !exactly("presentation", "renderer", "disc")
         || !exactly("activation", "mode", "manual")
@@ -1224,21 +1264,11 @@ mod tests {
         let fixture: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         let magnet = fixture["magnet"].as_str().unwrap();
-        let native = [
-            "plain",
-            "no-schema-version",
-            "operation-named",
-            "options-empty",
-            "options-m1-page",
-            "ai-none",
-            "outputs-records",
-            "destination-own",
-        ];
         for row in fixture["executable"].as_array().unwrap() {
             let id = row["id"].as_str().unwrap();
             let raw = row["definition"].to_string();
             let got = native_definition(magnet, &raw);
-            assert_eq!(got.is_some(), native.contains(&id), "{id}");
+            assert_eq!(got.is_some(), row["answer"] == "ready", "{id}");
             if let Some((checked, _, _, _)) = got {
                 assert!(checked.get("schema_version").is_none(), "{id}");
             }
