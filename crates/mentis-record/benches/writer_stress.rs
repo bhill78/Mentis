@@ -8,7 +8,6 @@
 #[path = "../tests/stress/mod.rs"]
 mod stress;
 
-use std::io::Write;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
