@@ -50,4 +50,33 @@ fn installed_configuration_creates_a_brain_without_python() {
         made.stdout.strip_suffix(b"\n").unwrap(),
         reader.corpus_id().as_bytes()
     );
+    drop(reader);
+
+    let backup = root.join("backup");
+    let made = Command::new(env!("CARGO_BIN_EXE_mentis"))
+        .args(["backup", "create", "--config"])
+        .arg(config.layout.config_file())
+        .args(["--dest"])
+        .arg(&backup)
+        .arg("--portable")
+        .output()
+        .unwrap();
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let made: serde_json::Value = serde_json::from_slice(&made.stdout).unwrap();
+    assert_eq!(made["kind"], "portable");
+    let checked = Command::new(env!("CARGO_BIN_EXE_mentis"))
+        .args(["backup", "verify", "--backup"])
+        .arg(&backup)
+        .output()
+        .unwrap();
+    assert!(checked.status.success());
+    let checked: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
+    assert_eq!(
+        (checked["usable"].as_bool(), checked["intact"].as_bool()),
+        (Some(true), Some(true))
+    );
 }

@@ -1,10 +1,10 @@
 use mentis_install::owner_auth::Credential;
 use mentis_install::{Configuration, Layout, Mode, Refused, install, rollback, start, update};
-use mentis_record::Brain;
+use mentis_record::{BackupKind, Brain, create_backup, verify_backup};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "mentis install --package DIR --root DIR --mode MODE [--portable] [--config DIR] [--data DIR] [--host HOST] [--port PORT] [--public-origin URL] [--server URL]\nmentis update --package DIR --config FILE\nmentis rollback --config FILE\nmentis start --config FILE\nmentis show --config FILE\nmentis brain create --config FILE\nmentis owner set|token --config FILE --passphrase-env NAME";
+const USAGE: &str = "mentis install --package DIR --root DIR --mode MODE [--portable] [--config DIR] [--data DIR] [--host HOST] [--port PORT] [--public-origin URL] [--server URL]\nmentis update --package DIR --config FILE\nmentis rollback --config FILE\nmentis start --config FILE\nmentis show --config FILE\nmentis brain create --config FILE\nmentis backup create --config FILE --dest DIR [--portable]\nmentis backup verify --backup DIR [--config FILE]\nmentis owner set|token --config FILE --passphrase-env NAME";
 
 fn main() -> ExitCode {
     match run(std::env::args().skip(1).collect()) {
@@ -44,9 +44,92 @@ fn run(args: Vec<String>) -> Result<u8, Refused> {
         }
         "container" => container_command(&args[1..]),
         "brain" => brain_command(&args[1..]),
+        "backup" => backup_command(&args[1..]),
         "owner" => owner_command(&args[1..]),
         _ => Err(Refused(format!("unknown command {command:?}"))),
     }
+}
+
+fn backup_command(args: &[String]) -> Result<u8, Refused> {
+    let Some(action) = args.first().map(String::as_str) else {
+        return Err(Refused("backup needs create or verify".into()));
+    };
+    let mut config = None;
+    let mut dest = None;
+    let mut backup = None;
+    let mut portable = false;
+    let mut at = 1;
+    while at < args.len() {
+        let flag = args[at].as_str();
+        if flag == "--portable" {
+            portable = true;
+            at += 1;
+            continue;
+        }
+        let value = args
+            .get(at + 1)
+            .ok_or_else(|| Refused(format!("{flag} needs a value")))?;
+        match flag {
+            "--config" => config = Some(PathBuf::from(value)),
+            "--dest" => dest = Some(PathBuf::from(value)),
+            "--backup" => backup = Some(PathBuf::from(value)),
+            _ => return Err(Refused(format!("unknown backup option {flag:?}"))),
+        }
+        at += 2;
+    }
+    match action {
+        "create" => {
+            let config = Configuration::read(&required(config, "--config")?)?;
+            let brain = config
+                .brain()
+                .ok_or_else(|| Refused("this topology has no Brain to back up".into()))?;
+            let made = create_backup(
+                &brain,
+                &required(dest, "--dest")?,
+                if portable {
+                    BackupKind::Portable
+                } else {
+                    BackupKind::LocalRecovery
+                },
+            )
+            .map_err(|why| Refused(why.to_string()))?;
+            println!(
+                "{}",
+                serde_json::json!({
+                    "backup": made.path, "id": made.id,
+                    "kind": if made.kind == BackupKind::Portable { "portable" } else { "local-recovery" },
+                    "corpus_id": made.corpus_id, "stored_files": made.stored_files,
+                    "unnamed_stored_files": made.unnamed_stored_files, "usable": true
+                })
+            );
+        }
+        "verify" => {
+            if portable || dest.is_some() {
+                return Err(Refused(
+                    "backup verify takes --backup and optional --config".into(),
+                ));
+            }
+            let live = match config {
+                Some(path) => Configuration::read(&path)?.brain(),
+                None => None,
+            };
+            let checked = verify_backup(&required(backup, "--backup")?, live.as_deref())
+                .map_err(|why| Refused(why.to_string()))?;
+            println!(
+                "{}",
+                serde_json::json!({
+                    "usable": checked.usable, "intact": checked.intact,
+                    "problems": checked.problems,
+                    "live_store_problems": checked.live_store_problems
+                })
+            );
+            if !checked.usable {
+                return Ok(1);
+            }
+        }
+        other => return Err(Refused(format!("unknown backup action {other:?}"))),
+    }
+    Ok(0)
 }
 
 fn update_command(args: &[String]) -> Result<u8, Refused> {

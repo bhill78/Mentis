@@ -281,6 +281,7 @@ dependencies = [
  "getrandom",
  "libc",
  "rusqlite",
+ "serde",
  "serde_json",
  "sha2",
  "windows-sys",

@@ -52,3 +52,12 @@ verifies that retained tree and swaps back while retaining the release it leaves
 leave configuration and Brain data untouched. These are the common offline activation primitives;
 the platform service wrapper still has to add drain/stop, Brain backup, restart and health checking
 before the packaging capability is ready for integration.
+
+`mentis backup create --config ... --dest ... [--portable]` takes the database through the
+existing stepped Rust writer backup, then writes the established `BACKUP.json` format. A local
+recovery backup carries the database and auxiliary Brain state while verifying referenced stored
+files in the live Brain. A portable backup additionally carries every sound, non-purged stored
+file—including unnamed files—and reports corrupt, misplaced, or unfinished store entries without
+copying them. Both kinds are written as `.partial`, hash- and chain-checked, and renamed only after
+verification. `mentis backup verify --backup ... [--config ...]` is read-only. Restore/quarantine
+and retention are not yet moved, so backup/restore is not an integration-ready capability yet.

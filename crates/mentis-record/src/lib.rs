@@ -7,6 +7,7 @@
 //! the workspace opens `corpus.db*` except through SQLite.
 
 mod chain;
+mod backup;
 mod deletions;
 mod lock;
 mod new_brain;
@@ -24,6 +25,7 @@ pub use chain::{
     Chains, CodecRefused, DELETION_ACT, canonical, erasure_digest, erasure_marker,
     is_erasure_marker, python_float, row_hash, sha256_hex,
 };
+pub use backup::{BackupCheck, BackupCreated, BackupKind, BackupRefused, create_backup, verify_backup};
 pub use deletions::{LEDGER_SUFFIX, Signature, erase_set_dir, ledger_path};
 pub use new_brain::{CreateRefused, CreatedBrain};
 pub use open::{Brain, LEDGER, LEDGER_WATCH, READER_CAPS, READER_VERSION, Reader};
