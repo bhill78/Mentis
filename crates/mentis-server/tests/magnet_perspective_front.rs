@@ -567,6 +567,43 @@ async fn fresh_extractive_question_records_its_revision_and_answer_in_rust() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn contentful_extractive_answer_matches_the_python_oracle() {
+    let root = root().with_file_name(format!("perspective-direct-content-{}",
+        std::process::id()));
+    let oracle_root = root.with_file_name(format!("perspective-direct-content-oracle-{}",
+        std::process::id()));
+    let fixture = seed_mode(&root, Some("content"));
+    let oracle_fixture = seed_mode(&oracle_root, Some("content"));
+    let question = "What did Roman Space Telescope establish?";
+    let oracle_answer = direct_oracle(&oracle_root, oracle_fixture["magnet"].as_str().unwrap(),
+        oracle_fixture["ordinary"].as_str().unwrap(), &serde_json::json!({
+            "op": "direct-content-oracle-1", "text": question}));
+    let address = front(&root).await;
+    let mid = fixture["magnet"].as_str().unwrap();
+    let topic = fixture["ordinary"].as_str().unwrap();
+    let (status, answer) = post(address,
+        &format!("/fluid/api/magnets/{mid}/perspectives/{topic}/answer"),
+        &serde_json::json!({"brain": fixture["brain"], "op": "direct-content-native-1",
+            "text": question})).await;
+    assert_eq!(status, 200, "{answer}");
+    for field in ["text", "support", "provenance", "method", "written_by"] {
+        assert_eq!(answer[field], oracle_answer[field], "field {field}");
+    }
+    let lines = answer["lines"].as_array().unwrap();
+    let oracle_lines = oracle_answer["lines"].as_array().unwrap();
+    assert_eq!(lines.iter().map(|line| &line["text"]).collect::<Vec<_>>(),
+        oracle_lines.iter().map(|line| &line["text"]).collect::<Vec<_>>());
+    let citations = answer["citations"].as_array().unwrap();
+    let oracle_citations = oracle_answer["citations"].as_array().unwrap();
+    assert_eq!(citations.len(), oracle_citations.len());
+    for (citation, oracle_citation) in citations.iter().zip(oracle_citations) {
+        for field in ["n", "title", "url"] {
+            assert_eq!(citation[field], oracle_citation[field], "citation field {field}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn started_perspective_reconciliation_uses_recorded_delivery_and_reuses_its_receipt() {
     let root = root().with_file_name(format!("perspective-reconcile-{}", std::process::id()));
     let fixture = seed_mode(&root, Some("started"));

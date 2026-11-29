@@ -21,6 +21,7 @@ from mentis.web import _State, fixture
 from tests.test_magnet_activation import World, artifact_of, ask_commit, define_from
 
 root = pathlib.Path(sys.argv[1])
+mode = sys.argv[2] if len(sys.argv) > 2 else None
 fixture.build(str(root))
 credential = root.parent / f"{root.name}.owner-auth.json"
 credential.write_text('{"format":1,"install":"native","mode":"trusted-local","sessions":[]}',
@@ -28,6 +29,10 @@ credential.write_text('{"format":1,"install":"native","mode":"trusted-local","se
 activation_world = World(root)
 activation_raw = artifact_of(activation_world, op="perspective-seed-batch")
 define_from(activation_world, activation_raw)
+if mode == "content":
+    source_conversation = json.loads(activation_raw)["definition"]["value"]["sources"][0]["conversation"]
+    activation_world.cv.say(source_conversation, activation_world.who,
+        [text("Roman Space Telescope mission dates remain provisional.")])
 activated = ask_commit(activation_world, activation_raw)
 assert "artifact" in activated.get("body", {}), activated
 batch = activated["body"]["artifact"]
@@ -44,7 +49,6 @@ definition["conversation"] = activated["body"]["conversation"]
 path.write_text(json.dumps(definition), encoding="utf-8")
 brain = brain_key(state.corpus)
 by = _owner(state.cv)
-mode = sys.argv[2] if len(sys.argv) > 2 else None
 if mode == "empty":
     print(json.dumps({"brain": brain, "magnet": mid}, sort_keys=True))
     raise SystemExit(0)
@@ -80,7 +84,7 @@ P.event(state, mid, ordinary["perspective"], "bound",
 answer = P.hold(state, mid, {"format": P.FORMAT, "version": 1, "kind": "answer",
     "brain": brain, "magnet": mid, "perspective": ordinary["perspective"],
     "intent": intent, "text": "It changed."}, by, name="answer")
-if mode != "direct":
+if mode not in ("direct", "content"):
     P.event(state, mid, ordinary["perspective"], "answered",
         {"intent": intent, "answer": answer, "text": "It changed."}, by,
         written_by="unattributed-local-request")
@@ -207,7 +211,7 @@ if mode == "summary":
     summary_started = {"intent": summary_prepared["intent"], "execution": summary_execution,
                        "run": summary_run, "request": summary_request}
 basis = E.summary_basis(state, mid)
-if mode != "direct":
+if mode not in ("direct", "content"):
     P.event(state, mid, standing["perspective"], "answered",
             {"basis": {"summary_context": basis}}, by,
             written_by="unattributed-local-request")
