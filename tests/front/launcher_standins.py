@@ -33,7 +33,9 @@ def main() -> None:
         log.write(json.dumps({"who": who, "at": time.time(), "pid": os.getpid(), "argv": args,
                               "secret": os.environ.get(SECRET), "cwd": os.getcwd(),
                               "dist_env": os.environ.get("MENTIS_FLUID_DIST"),
-                              "mars_env": os.environ.get("MENTIS_MARS_COMMAND")}) + "\n")
+                              "mars_env": os.environ.get("MENTIS_MARS_COMMAND"),
+                              "relay_env": os.environ.get("MENTIS_MARS_RELAY"),
+                              "door_env": os.environ.get("MENTIS_WRITE_DOOR_AT")}) + "\n")
     mode = behaviour.get(who)
     if mode == "refuse":
         print(f"{who} stand-in refuses, in words", file=sys.stderr, flush=True)

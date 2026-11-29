@@ -156,7 +156,9 @@ fn every_statement_the_view_runs_searches_by_an_index_and_scans_nothing() {
         (
             RUN_ACTS_SINCE,
             &[Param::Integer(0)],
-            "INTEGER PRIMARY KEY (rowid>?)",
+            // By rowid, or, on a Brain with migration 0003, by `idx_operational_act` and its
+            // seq range, sorting only what it finds.
+            "INTEGER PRIMARY KEY (rowid>?)|idx_operational_act (act=? AND seq>?)",
         ),
         (
             STARTS_SINCE,
@@ -183,11 +185,13 @@ fn every_statement_the_view_runs_searches_by_an_index_and_scans_nothing() {
         assert!(
             steps
                 .iter()
-                .any(|step| step.starts_with("SEARCH operational USING") && step.contains(index)),
+                .any(|step| step.starts_with("SEARCH operational USING")
+                    && index.split('|').any(|one| step.contains(one))),
             "{sql}: {steps:#?}"
         );
         assert!(
-            steps.iter().all(|step| !step.contains("TEMP B-TREE")),
+            steps.iter().all(|step| !step.contains("TEMP B-TREE"))
+                || steps.iter().any(|step| step.contains("idx_operational_act (act=?")),
             "{sql}: {steps:#?}"
         );
     }

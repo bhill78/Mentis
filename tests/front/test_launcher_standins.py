@@ -179,18 +179,20 @@ def test_python_refusing_stops_the_order_with_its_reason(rig):
     done = rig.launch(*rig.args())
     assert done.returncode == 3
     assert "python stand-in refuses, in words" in done.stderr
-    assert rig.events("front") == []
+    # M1: the front starts first, as MARS's parent; Python refusing stops it.
+    front = rig.events("front")[0]
+    wait_free(PUBLIC)
+    assert not alive(front["pid"])
     assert not (rig.run_dir / "launch.json").exists()
 
 
-def test_a_front_refusing_stops_the_python_this_invocation_started(rig):
+def test_a_front_refusing_starts_no_python(rig):
+    """M1: the front starts first, so a front that refuses leaves nothing to stop."""
     rig.behaviour({"front": "refuse"})
     done = rig.launch(*rig.args())
     assert done.returncode == 3
     assert "front stand-in refuses, in words" in done.stderr
-    python = rig.events("python")[0]
-    wait_free(PRIVATE)
-    assert not alive(python["pid"])
+    assert rig.events("python") == []
     assert not (rig.run_dir / "launch.json").exists()
 
 
@@ -212,16 +214,18 @@ def test_the_order_and_the_contracts_commands(rig):
     assert done.stdout.strip() == f"Mentis on http://127.0.0.1:{PUBLIC}"
 
     python, front = rig.events("python")[0], rig.events("front")[0]
-    assert python["at"] < front["at"], "Python starts first, and answers before the front starts"
+    assert front["at"] < python["at"], "the front starts first: it is MARS's parent (M1)"
     assert python["argv"] == [str(rig.brain), "--host", "127.0.0.1", "--port", str(PRIVATE),
                               "--answers-at", f"http://127.0.0.1:{PUBLIC}",
                               "--workspace", str(rig.workspace),
-                              "--writable-root", str(rig.root),
-                              "--mars", "workload-no-mars-here"]
+                              "--writable-root", str(rig.root)]
     assert pathlib.Path(python["cwd"]) == rig.code
+    assert python["relay_env"] == f"http://127.0.0.1:{PUBLIC}/private/mars"
+    assert python["door_env"] is None, "the write door is off unless MENTIS_WRITE_DOOR=rust"
     assert front["argv"] == [str(rig.brain), "--host", "127.0.0.1", "--port", str(PUBLIC),
                              "--upstream", f"http://127.0.0.1:{PRIVATE}",
-                             "--dist", str(rig.root / "dist")]
+                             "--dist", str(rig.root / "dist"),
+                             "--mars", "workload-no-mars-here"]
 
     secret = python["secret"]
     assert secret and secret == front["secret"] and len(secret) == 43
@@ -332,7 +336,8 @@ def test_only_python_takes_the_secret_and_leaves_the_front(rig):
     assert second["python"]["pid"] != first["python"]["pid"]
     python = rig.events("python")[-1]
     assert python["secret"] == first["secret"]
-    assert "--mars" in python["argv"] and "mars here" in python["argv"]
+    assert "--mars" not in python["argv"], "MARS is the front's (M1)"
+    assert python["relay_env"] == f"http://127.0.0.1:{PUBLIC}/private/mars"
     assert len(rig.events("front")) == 1
 
 
