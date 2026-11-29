@@ -216,6 +216,22 @@ fn native_handoff_derives_authored_facts_and_rechecks_them_at_send_one() {
 }
 
 #[test]
+fn native_handoff_derives_the_owner_selected_execution_mode() {
+    let (root, seeded) = seed_brain(Some("execution-mode"));
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let authored = admission::read(&writer, &root, text(&seeded, "request")).unwrap();
+    let selected = authored.execution_mode.unwrap();
+    assert_eq!(selected.mode, "unrestricted-host");
+    assert_eq!(selected.ack.as_deref(), Some("unrestricted-host/v1"));
+    assert_eq!(selected.selected_by.as_deref(), Some(text(&seeded, "owner").as_str()));
+    assert_eq!(selected.request, text(&seeded, "request"));
+    assert!(selected.by_owner);
+    drop(writer);
+    task.join();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn production_completion_posts_one_fallback_answer_and_owns_the_end() {
     let (root, seeded) = seed_brain(None);
     let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();

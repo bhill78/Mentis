@@ -14,6 +14,7 @@ from mentis.fluid.inspect import brain_key
 
 
 def seed(root: str) -> None:
+    mode = sys.argv[2] if len(sys.argv) > 2 else None
     corpus = create_corpus(root)
     cv = brain(corpus).conversations
     owner = cv.create_participant("@Owner", about="the owner")
@@ -24,7 +25,23 @@ def seed(root: str) -> None:
     words = "Use this exact managed request."
     parts = [text(words)]
     turn = cv.say(conversation, owner, parts, addressed_to=[agent], written_by=owner)
-    request = cv.expect(turn, of=agent, kind="result", by=owner)
+    request = cv.expect(
+        turn,
+        of=agent,
+        kind="result",
+        by=owner,
+        detail=(
+            {
+                "execution_mode": {
+                    "mode": "unrestricted-host",
+                    "ack": "unrestricted-host/v1",
+                    "selected_by": owner,
+                }
+            }
+            if mode == "execution-mode"
+            else None
+        ),
+    )
     magnet = "mag-a1c7e2f09b3d4e68"
     fixture = Path(__file__).parents[4] / "tests" / "fixtures" / "magnet-conformance" / "activation" / "artifacts" / "complete.bin"
     fixture_envelope = json.loads(fixture.read_bytes())
@@ -36,7 +53,6 @@ def seed(root: str) -> None:
     definition = S.take(corpus.root, magnet)
     configuration = json.loads(definition.canonical)
     configuration_digest = definition.digest
-    mode = sys.argv[2] if len(sys.argv) > 2 else None
     perspective = None
     question = None
     if mode in {"perspective", "retired-perspective"}:

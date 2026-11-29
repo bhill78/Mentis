@@ -15,7 +15,7 @@ use crate::artifacts::{Act, Rec, Stop};
 use crate::session_work::assigned_carrier;
 use crate::turns::{authority_for_start, owner};
 
-use super::model;
+use super::{mode, model};
 
 const ASSIGNED: &str = "expectation-assigned";
 const REASSIGNED: &str = "work-reassigned";
@@ -41,6 +41,7 @@ pub struct Authored {
     pub routing: Option<Py>,
     pub constraints: Option<Py>,
     pub repository: Option<Py>,
+    pub execution_mode: Option<mode::Selection>,
     pub managed: Option<Py>,
     pub need: model::Need,
     pub exploratory: bool,
@@ -90,7 +91,8 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
     let turn = required(exp.turn.clone(), "request Turn")?;
     let (participant, _) = assigned_carrier(&mut rec, &exp).map_err(policy_read)?;
     let participant = required(participant, "request's current carrier")?;
-    let by_owner = owner(&mut rec).map_err(policy_read)?.as_deref() == exp.actor.as_deref();
+    let owner = owner(&mut rec).map_err(policy_read)?;
+    let by_owner = owner.as_deref() == exp.actor.as_deref();
     let work = rec
         .presented_flow_text(&turn)
         .map_err(policy_read)?
@@ -143,6 +145,7 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         runtime_binding(&children, constraints.as_ref(), expectation)?;
     let authority = authority_for_start(&mut rec, expectation).map_err(policy_read)?;
     let managed = managed_context(&mut rec, &turn)?;
+    let execution_mode = execution_mode(&mut rec, expectation, owner.as_deref())?;
     let standing = model::standing(rec.tx)?;
     let projection = projection(
         expectation,
@@ -160,6 +163,7 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         routing.as_ref(),
         constraints.as_ref(),
         repository.as_ref(),
+        execution_mode.as_ref(),
         managed.as_ref(),
         &authority,
     );
@@ -180,6 +184,7 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         routing,
         constraints,
         repository,
+        execution_mode,
         managed,
         need,
         exploratory,
@@ -284,6 +289,7 @@ fn projection(
     routing: Option<&Py>,
     constraints: Option<&Py>,
     repository: Option<&Py>,
+    execution_mode: Option<&mode::Selection>,
     managed: Option<&Py>,
     authority: &Py,
 ) -> Py {
@@ -306,9 +312,77 @@ fn projection(
         ("routing", routing.cloned().unwrap_or(Py::None)),
         ("constraints", constraints.cloned().unwrap_or(Py::None)),
         ("repository", repository.cloned().unwrap_or(Py::None)),
+        (
+            "execution_mode",
+            execution_mode.map_or(Py::None, |selection| {
+                pyjson::dict([
+                    ("mode", Py::str(&selection.mode)),
+                    ("ack", Py::opt_str(selection.ack.as_deref())),
+                    (
+                        "selected_by",
+                        Py::opt_str(selection.selected_by.as_deref()),
+                    ),
+                    ("request", Py::str(&selection.request)),
+                    ("by_owner", Py::Bool(selection.by_owner)),
+                ])
+            }),
+        ),
         ("managed_context", managed.cloned().unwrap_or(Py::None)),
         ("authority", authority.clone()),
     ])
+}
+
+/// Python's `execution.mode.of_request`: a request's own selection, or the selection of the
+/// owner-authored request it continues. Agent-authored work neither inherits nor widens.
+fn execution_mode(
+    rec: &mut Rec<'_, '_>,
+    expectation: &str,
+    owner: Option<&str>,
+) -> Result<Option<mode::Selection>, WriteError> {
+    let mut current = Some(expectation.to_owned());
+    let mut seen = Vec::new();
+    while let Some(id) = current {
+        if seen.contains(&id) {
+            return Ok(None);
+        }
+        seen.push(id.clone());
+        let Some(request) = rec.expectation(Some(&id)).map_err(policy_read)? else {
+            return Ok(None);
+        };
+        let by_owner = owner.is_some() && request.actor.as_deref() == owner;
+        let selected = request
+            .detail_get("execution_mode")
+            .map_err(policy_read)?
+            .filter(|value| matches!(value, Py::Dict(_)));
+        if let Some(selected) = selected
+            && let Some(chosen) = selected.get("mode").and_then(Py::as_str)
+            && [mode::SANDBOXED, mode::UNRESTRICTED_HOST, mode::CONTAINER].contains(&chosen)
+        {
+            if !by_owner && chosen != mode::SANDBOXED {
+                return Ok(None);
+            }
+            return mode::requested(mode::Selection {
+                mode: chosen.to_owned(),
+                ack: selected
+                    .get("ack")
+                    .and_then(Py::as_str)
+                    .map(str::to_owned),
+                selected_by: selected
+                    .get("selected_by")
+                    .and_then(Py::as_str)
+                    .map(str::to_owned),
+                request: request.id,
+                by_owner,
+            })
+            .map(Some)
+            .map_err(refused);
+        }
+        if !by_owner {
+            return Ok(None);
+        }
+        current = request.caused_by;
+    }
+    Ok(None)
 }
 
 fn managed_context(rec: &mut Rec<'_, '_>, turn: &str) -> Result<Option<Py>, WriteError> {

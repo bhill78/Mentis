@@ -11,7 +11,7 @@ pub const CONTAINER: &str = "container";
 pub const NOTICE_ID: &str = "unrestricted-host/v1";
 const MODES: [&str; 3] = [SANDBOXED, UNRESTRICTED_HOST, CONTAINER];
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Selection {
     pub mode: String,
     pub ack: Option<String>,
