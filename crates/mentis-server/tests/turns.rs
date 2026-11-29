@@ -258,6 +258,7 @@ fn steps(ids: &Value) -> Vec<Value> {
         odd.as_object_mut().unwrap().remove(k);
     }
     step(&asker("E-d15"), op, odd);
+
     let mut free = one_choice("d16");
     free["options"] = Value::Null;
     free["presentation"]["type"] = json!("free_response");
@@ -319,6 +320,62 @@ fn steps(ids: &Value) -> Vec<Value> {
     let mut approve = approval("d30");
     approve["question"] = json!("Approve thi\u{17f} work?");
     step(&asker("E-d30"), op, approve);
+
+    // `record_verdict`: review evidence is keyed with the carried request and identity from the
+    // grant.  A pass on this ordinary (non-review) request reconciles nothing.
+    let op = "record_verdict";
+    step(
+        &plain,
+        op,
+        json!({"verdict": " block ", "summary": "the cache is still stale",
+               "commit": " abc123 ", "op_key": "v1"}),
+    );
+    step(
+        &plain,
+        op,
+        json!({"verdict": " block ", "summary": "the cache is still stale",
+               "commit": " abc123 ", "op_key": "v1"}),
+    );
+    step(
+        &plain,
+        op,
+        json!({"verdict": "incomplete", "summary": "needs a browser check",
+               "lacks": ["drive_browser", "drive_browser", "observe_capacity"],
+               "op_key": "v2"}),
+    );
+    step(
+        &plain,
+        op,
+        json!({"verdict": "PASS", "summary": "independent checks pass", "op_key": "v3"}),
+    );
+    step(
+        &plain,
+        op,
+        json!({"verdict": "maybe", "summary": "uncertain", "op_key": "v4"}),
+    );
+    step(
+        &plain,
+        op,
+        json!({"verdict": "pass", "summary": "looks good",
+               "lacks": ["drive_browser"], "op_key": "v5"}),
+    );
+    step(
+        &plain,
+        op,
+        json!({"verdict": "incomplete", "summary": "unknown capability",
+               "lacks": ["teleport"], "op_key": "v6"}),
+    );
+    let review = grant(
+        &s("reviewer"),
+        "E-review",
+        Some(&s("review_request")),
+        &c1,
+    );
+    step(
+        &review,
+        op,
+        json!({"verdict": "pass", "summary": "independent checks pass", "op_key": "v7"}),
+    );
 
     // `contribute` by a hand-started session: its host and authorization on every act, the key's
     // included; joined to Contributions the first time; refusals in Python's words.
@@ -1047,6 +1104,62 @@ fn suitability_evidence_cost_is_independent_of_tenfold_unrelated_history() {
     assert_eq!(after, before, "unrelated history cannot change the refusal");
     eprintln!(
         "suitability evidence over +{} unrelated Turns: {:?} -> {:?}",
+        grown["turns"], small, large
+    );
+    assert!(
+        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+        "tenfold unrelated-history guard: {small:?} -> {large:?}"
+    );
+}
+
+#[test]
+fn review_reconciliation_cost_is_independent_of_tenfold_unrelated_history() {
+    let (base, ids) = seeded("review-tenfold");
+    let s = |key: &str| ids[key].as_str().unwrap().to_owned();
+    let probe = json!({
+        "grant": grant(&s("reviewer"), "E-review", Some(&s("review_request")), &s("c1")),
+        "op": "record_verdict",
+        "args": {"verdict": "pass", "summary": "independent checks pass"},
+        "at": T0,
+        "ids": (0..12).map(|n| format!("review-cost-{n}")).collect::<Vec<_>>()
+    });
+    let small_root = base.with_file_name("review-small");
+    let large_root = base.with_file_name("review-large");
+    copy(&base, &small_root);
+    copy(&base, &large_root);
+    let run = |root: &Path| {
+        let w = window(root);
+        let (writer, task) = Writer::open(root, WriterConfig::default()).unwrap();
+        let started = Instant::now();
+        let answer = rust_answer(&writer, &w, &probe);
+        let elapsed = started.elapsed();
+        drop(writer);
+        task.join();
+        (answer, elapsed)
+    };
+    let (before, small) = run(&small_root);
+    assert_eq!(before["status"], 200, "{before}");
+    let written = rows(&small_root);
+    let review_rows: Vec<&String> = written["operational"]
+        .iter()
+        .filter(|row| {
+            row.contains("\"review-verdict\"")
+                || row.contains("\"outcome-pending\"")
+                || row.contains("\"expectation-met\"")
+        })
+        .collect();
+    assert!(
+        review_rows.iter().any(|row| {
+            row.contains("\"expectation-met\"") && row.contains(&s("reviewed_claim"))
+        }),
+        "the pending claim was reconciled: {review_rows:#?}"
+    );
+    let grown = grow_unrelated(&large_root, 2_000);
+    assert_eq!(grown["turns"], 2_000);
+    let (after, large) = run(&large_root);
+    assert_eq!(after, before, "unrelated history cannot change review completion");
+    eprintln!(
+        "review reconciliation over +{} unrelated Turns: {:?} -> {:?}",
         grown["turns"], small, large
     );
     assert!(

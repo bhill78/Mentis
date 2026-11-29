@@ -31,7 +31,7 @@ use crate::artifacts::{
 use crate::leases::{Answer, Forward, plain_refusal, structured};
 
 /// The ops this module answers.
-pub const MOVED: [&str; 17] = [
+pub const MOVED: [&str; 18] = [
     "record_discovered_work",
     "respond",
     "request_decision",
@@ -49,6 +49,7 @@ pub const MOVED: [&str; 17] = [
     "propose_revision",
     "open_conversation",
     "open_topic",
+    "record_verdict",
 ];
 
 /// The ops this module answers for a hand-started session (`manual-session`) too, with the
@@ -91,6 +92,7 @@ pub fn family(op: &str) -> Option<&'static str> {
         | "request_adoption"
         | "propose_revision" => Some("ladder_writes"),
         "open_conversation" | "open_topic" => Some("conversation_writes"),
+        "record_verdict" => Some("review_evidence"),
         "record_request" => Some("record_request"),
         "take_up" => Some("take_up"),
         "request_input" => Some("request_input"),
@@ -140,6 +142,8 @@ pub const INPUT_STATEMENTS: [&str; 1] = crate::inputs::STATEMENTS;
 
 /// `record_outcome`'s own (`outcomes.rs`).
 pub const OUTCOME_STATEMENTS: [&str; 4] = crate::outcomes::STATEMENTS;
+/// Review-pass reconciliation uses the same indexed completion reads as `record_outcome`.
+pub const REVIEW_STATEMENTS: [&str; 4] = crate::outcomes::STATEMENTS;
 /// Material-ladder reads that run in the writer transaction.
 pub const LADDER_STATEMENTS: [&str; 3] = crate::ladder_writes::STATEMENTS;
 
@@ -1252,6 +1256,7 @@ fn run(rec: &mut Rec<'_, '_>, op: &str, grant: &Grant, args: &Py, world: &mut Wo
         "propose_revision" => crate::ladder_writes::request_adoption(rec, grant, args, world),
         "open_conversation" => open_conversation(rec, grant, args, world),
         "open_topic" => open_topic(rec, grant, args, world),
+        "record_verdict" => crate::review_writes::record_verdict(rec, grant, args, world),
         _ => fwd("not a Turn op this answers"),
     }
 }
