@@ -1,0 +1,232 @@
+//! Bounded cadence identities for scheduled Magnet collection.
+//!
+//! This module does not start work. It only turns the already-recorded cadence and a time into the
+//! stable operation-key slot the append-only record uses to make one collection per slot.
+
+use std::collections::BTreeSet;
+
+pub const PASS_EVERY_S: f64 = 300.0;
+pub const CADENCE_LEAST_S: f64 = 300.0;
+pub const MAGNETS_MOST: usize = 5;
+pub const COLLECTIONS_MOST: usize = 5;
+pub const REFRESH_PER_COLLECTION_MOST: usize = 1;
+pub const ATTEMPTS_PER_SLOT_MOST: usize = 2;
+pub const CRON_BACK_MINUTES: i64 = 60 * 24 * 7;
+pub const DUE_OP_PREFIX: &str = "magnet-due:";
+pub const DUE_WRITER: &str = "scheduled:magnet-due";
+
+fn iso_seconds(value: &str) -> Option<u64> {
+    let value = value.strip_prefix('P')?;
+    if value.is_empty() {
+        return None;
+    }
+    let (date, time, has_time) = value
+        .split_once('T')
+        .map_or((value, "", false), |(date, time)| (date, time, true));
+    if has_time && time.is_empty() {
+        return None;
+    }
+    let parse = |mut text: &str, units: &[char]| -> Option<Vec<u64>> {
+        let mut out = vec![0; units.len()];
+        let mut seen = vec![false; units.len()];
+        let mut after = None;
+        while !text.is_empty() {
+            let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+            if digits == 0 {
+                return None;
+            }
+            let number = text[..digits].parse::<u64>().ok()?;
+            let unit = text[digits..].chars().next()?;
+            let at = units.iter().position(|candidate| *candidate == unit)?;
+            if seen[at] || after.is_some_and(|after| at <= after) {
+                return None;
+            }
+            seen[at] = true;
+            after = Some(at);
+            out[at] = number;
+            text = &text[digits + unit.len_utf8()..];
+        }
+        Some(out)
+    };
+    let date = parse(date, &['W', 'D'])?;
+    let time = parse(time, &['H', 'M', 'S'])?;
+    let seconds = date[0]
+        .checked_mul(7 * 86_400)?
+        .checked_add(date[1].checked_mul(86_400)?)?
+        .checked_add(time[0].checked_mul(3_600)?)?
+        .checked_add(time[1].checked_mul(60)?)?
+        .checked_add(time[2])?;
+    (seconds > 0).then_some(seconds)
+}
+
+fn cron_field(value: &str, low: u32, high: u32) -> Option<BTreeSet<u32>> {
+    if value.is_empty()
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'*' | b'/' | b',' | b'-'))
+    {
+        return None;
+    }
+    let mut out = BTreeSet::new();
+    for part in value.split(',') {
+        let (range, every) = part
+            .split_once('/')
+            .map_or(Some((part, 1)), |(range, every)| {
+                Some((range, every.parse::<u32>().ok()?))
+            })?;
+        if every == 0 {
+            return None;
+        }
+        let (first, last) = if range == "*" {
+            (low, high)
+        } else if let Some((first, last)) = range.split_once('-') {
+            (first.parse().ok()?, last.parse().ok()?)
+        } else {
+            let one = range.parse().ok()?;
+            (one, one)
+        };
+        if first < low || last > high || first > last {
+            return None;
+        }
+        out.extend((first..=last).step_by(every as usize));
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+fn cron(value: &str) -> Option<[BTreeSet<u32>; 5]> {
+    let fields = value.split(' ').collect::<Vec<_>>();
+    let [minute, hour, day, month, weekday] = fields.as_slice() else {
+        return None;
+    };
+    let mut weekday = cron_field(weekday, 0, 7)?;
+    if weekday.remove(&7) {
+        weekday.insert(0);
+    }
+    Some([
+        cron_field(minute, 0, 59)?,
+        cron_field(hour, 0, 23)?,
+        cron_field(day, 1, 31)?,
+        cron_field(month, 1, 12)?,
+        weekday,
+    ])
+}
+
+fn cron_matches(fields: &[BTreeSet<u32>; 5], minute_at: i64) -> bool {
+    let seconds = minute_at.saturating_mul(60);
+    let civil = mentis_ops::working::civil_of(seconds, 0);
+    let weekday = (seconds.div_euclid(86_400) + 4).rem_euclid(7) as u32;
+    let day = fields[2].contains(&civil.day);
+    let weekday = fields[4].contains(&weekday);
+    let both_said = fields[2].len() != 31 && fields[4].len() != 7;
+    fields[0].contains(&civil.minute)
+        && fields[1].contains(&civil.hour)
+        && fields[3].contains(&civil.month)
+        && if both_said {
+            day || weekday
+        } else {
+            day && weekday
+        }
+}
+
+pub fn slot_of(schedule: &str, now: f64) -> Option<String> {
+    if !now.is_finite() {
+        return None;
+    }
+    let schedule = schedule.trim();
+    if schedule.is_empty() {
+        return None;
+    }
+    if let Some(seconds) = iso_seconds(schedule) {
+        let period = seconds.max(CADENCE_LEAST_S as u64);
+        return Some(format!(
+            "every{period}s@{}",
+            (now / period as f64).floor() as i64
+        ));
+    }
+    let fields = cron(schedule)?;
+    let mut minute = (now / 60.0).floor() as i64;
+    for _ in 0..=CRON_BACK_MINUTES {
+        if cron_matches(&fields, minute) {
+            let civil = mentis_ops::working::civil_of(minute.saturating_mul(60), 0);
+            return Some(format!(
+                "cron@{:04}-{:02}-{:02}T{:02}:{:02}Z",
+                civil.year, civil.month, civil.day, civil.hour, civil.minute
+            ));
+        }
+        minute = minute.saturating_sub(1);
+    }
+    None
+}
+
+pub fn op_for(magnet: &str, slot: &str) -> String {
+    format!("{DUE_OP_PREFIX}{magnet}:{slot}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn iso_slots_have_the_python_floor_and_identity() {
+        let base = 1_000_000_800.0;
+        let first = slot_of("PT1H", base).unwrap();
+        assert_eq!(
+            slot_of("PT1H", base + 3599.0).as_deref(),
+            Some(first.as_str())
+        );
+        assert_ne!(
+            slot_of("PT1H", base + 3600.0).as_deref(),
+            Some(first.as_str())
+        );
+        let short = slot_of("PT1S", base).unwrap();
+        assert_eq!(short, "every300s@3333336");
+        assert_eq!(
+            slot_of("PT1S", base + 299.0).as_deref(),
+            Some(short.as_str())
+        );
+        assert_ne!(
+            slot_of("PT1S", base + 300.0).as_deref(),
+            Some(short.as_str())
+        );
+    }
+
+    #[test]
+    fn cron_names_the_latest_matching_utc_minute_and_refuses_later_forms() {
+        let noon = 1_795_696_200.0; // 2026-11-26 12:30 UTC.
+        assert_eq!(
+            slot_of("0 * * * *", noon).as_deref(),
+            Some("cron@2026-11-26T12:00Z")
+        );
+        assert_eq!(
+            slot_of("*/15 * * * *", noon).as_deref(),
+            Some("cron@2026-11-26T12:30Z")
+        );
+        assert_eq!(
+            slot_of("0 0 * * *", noon).as_deref(),
+            Some("cron@2026-11-26T00:00Z")
+        );
+        for bad in [
+            "",
+            "   ",
+            "not a cadence",
+            "0 0 * *",
+            "0 0 * * * *",
+            "99 * * * *",
+            "P",
+            "PTX",
+            "P1D2W",
+            "P1DT",
+            "PT0H0H",
+        ] {
+            assert_eq!(slot_of(bad, noon), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn operation_key_is_the_due_slot() {
+        assert_eq!(
+            op_for("mag-a", "every300s@7"),
+            "magnet-due:mag-a:every300s@7"
+        );
+    }
+}
