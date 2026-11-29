@@ -381,10 +381,10 @@ impl Checkpointer {
     /// always copying the frames the writer has just added. So the writer finishes it itself:
     ///
     /// - past four busy bounds, when the checkpoint thread is idle and has copied all but half a
-    ///   bound, the writer copies that short remainder (a few hundred frames) at no wait;
-    /// - past the hard bound it waits for the thread's current checkpoint and copies the rest. That
-    ///   is the one stall left, once per hard bound of log, and it is what bounds the log under
-    ///   sustained writes.
+    ///   bound, the writer copies that short remainder (a few hundred frames);
+    /// - past the hard bound, whenever the thread is idle, it copies whatever is left.
+    ///
+    /// It never waits for the thread: while the thread copies, the writer goes on.
     ///
     /// Either way its next commit restarts the log from the beginning.
     pub(crate) fn after_job(&self, writer: &Connection, bounds: Bounds, counts: &CheckpointCounts) {
@@ -413,21 +413,17 @@ impl Checkpointer {
                 _ => self.finish_held.set(None),
             }
         };
+        // NEVER WAITING FOR THE THREAD: while it copies (a catch-up after a long reader
+        // included) the writer goes on, and finishes the next time the thread is idle
         let began = Instant::now();
-        if log >= bounds.hard_frames {
-            finish(
-                self.shared
-                    .running
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner()),
-            );
-        } else if log >= bounds.busy_frames * 4 && log - copied <= bounds.busy_frames / 2 {
-            match self.shared.running.try_lock() {
-                Ok(running) => finish(running),
-                Err(_) => return,
-            }
-        } else {
+        let due = log >= bounds.hard_frames
+            || (log >= bounds.busy_frames * 4 && log - copied <= bounds.busy_frames / 2);
+        if !due {
             return;
+        }
+        match self.shared.running.try_lock() {
+            Ok(running) => finish(running),
+            Err(_) => return,
         }
         let us = began.elapsed().as_micros() as u64;
         counts.writer_micros_max.fetch_max(us, Ordering::Relaxed);
