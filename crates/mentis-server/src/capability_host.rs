@@ -93,6 +93,13 @@ pub fn pdf_text(data: &[u8]) -> Answer {
         Ok(words) => words,
         Err(why) => return unavailable(why),
     };
+    pdf_text_with(&words, data)
+}
+
+fn pdf_text_with(words: &[String], data: &[u8]) -> Answer {
+    if words.is_empty() {
+        return unavailable("the optional capability host command is empty");
+    }
     let request = serde_json::json!({
         "version": 1, "capability": "pdf-text", "data_base64": base64(data),
     });
@@ -204,5 +211,24 @@ mod tests {
                 Answer::Unavailable("the optional capability host is not configured".into())
             );
         }
+    }
+
+    #[test]
+    fn rust_and_the_optional_python_host_speak_the_bounded_protocol() {
+        let Some(python) = std::env::var_os("MENTIS_PARITY_PYTHON") else {
+            return;
+        };
+        let words = vec![
+            python.to_string_lossy().into_owned(),
+            "-m".into(),
+            "mentis.capability_host".into(),
+        ];
+        let got = pdf_text_with(&words, b"%PDF-1.4\nnot a complete PDF");
+        let Answer::Available(got) = got else {
+            panic!("the configured host is available: {got:?}");
+        };
+        assert_eq!(got["capability"], "pdf-text");
+        assert!(got["status"].as_str().unwrap().starts_with("failed:"));
+        assert_eq!(got["text"], "");
     }
 }

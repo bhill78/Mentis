@@ -28,6 +28,16 @@ def _unavailable(capability, why) -> dict:
     return _answer(capability=capability, state="unavailable", why=str(why)[:1000])
 
 
+def _pdf_available(extractor, *, text, spans, status) -> dict:
+    return _answer(
+        capability="pdf-text", state="available", extractor_id=extractor.id,
+        name=extractor.name, extractor_version=extractor.version,
+        options=extractor.options, deps=extractor.all_deps,
+        locator_scheme=extractor.locator_scheme, status=status,
+        text=text, map=spans,
+    )
+
+
 def run(request) -> dict:
     """Answer one decoded request.  Every caller error is a protocol error;
     absence or mismatch of the optional library is clean unavailability."""
@@ -67,18 +77,12 @@ def run(request) -> dict:
         bad = X.check(text, spans, status, scheme) if scheme is not None else "locator scheme missing"
         if bad:
             text, spans, status = "", [], f"failed: invalid output: {bad}"
-        return _answer(
-            capability=capability, state="available", extractor_id=PDF_TEXT.id,
-            name=PDF_TEXT.name, extractor_version=PDF_TEXT.version,
-            options=PDF_TEXT.options, deps=PDF_TEXT.all_deps,
-            locator_scheme=PDF_TEXT.locator_scheme, status=status,
-            text=text, map=spans,
-        )
+        return _pdf_available(PDF_TEXT, text=text, spans=spans, status=status)
     except X.TRANSIENT as exc:
         return _unavailable(capability, f"{type(exc).__name__}: {exc}")
     except Exception as exc:  # deterministic failure of these bytes
-        return _answer(capability=capability, state="available", status=
-                       f"failed: {type(exc).__name__}: {str(exc)[:300]}", text="", map=[])
+        return _pdf_available(PDF_TEXT, text="", spans=[], status=
+                              f"failed: {type(exc).__name__}: {str(exc)[:300]}")
 
 
 def main() -> int:
