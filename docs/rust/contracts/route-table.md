@@ -23,7 +23,7 @@ A UTF-8 JSON file. The launcher names it with `--route-table`. With none, the fr
 | `id` | Unique. For `rust` it is the handler's name in `mentis_server::HANDLERS`. Logs name the rule by it |
 | `method` | `GET`, `POST`, `OPTIONS`, or `*` |
 | `path` | Exact `/api/pulse`; one-segment `/fluid/api/posts/{}/anchors`; prefix `/fluid/api/*`; or `*` |
-| `owner` | `rust` or `python` |
+| `owner` | `rust`, `python`, or `unavailable`. The last is for a deliberately omitted optional capability and answers a non-retryable `503` with `kind: CapabilityUnavailable`, naming the rule id as the capability |
 | `python_handler` | Optional, default true. Set to `false` when Python's handler is retired, and `python` is then refused |
 
 Unknown fields are refused, so a typo can't silently change nothing.
@@ -35,6 +35,7 @@ Unknown fields are refused, so a typo can't silently change nothing.
 3. **Most specific wins, whatever order the file is in:** exact, then the most literal segments, then the longest prefix, then `*`. At one path, a rule naming the method beats `*`. Two rules with the same method and path are refused.
 4. **`rust` may still forward.** A handler that meets a case it doesn't own returns `OpError::NotOwned` or its equivalent, and the request goes to Python unchanged. That is how `resolve` moves kind by kind.
 5. **Python gone:** a request for a `rust` rule is answered. A forwarded one gets 503 with the reason.
+6. **Optional host absent:** the self-contained package uses `route-table.no-python.json`. Its still-unported `/api/*` and `/fluid/api/*` routes are `unavailable`, so they never attempt a dead upstream and never imply the core crashed. Development's default table remains Python-compatible.
 
 **A Magnet's activation (`docs/magnets/M1-contract.md`, "Manual activation"), in the built-in table:** `{"id": "magnet-activate", "method": "POST", "path": "/fluid/api/magnets/{}/activate", "owner": "rust"}`, listed in `handlers::WATCHES_ITS_CLIENT`. It is the front's first `rust` POST beside `/api/worker`, so it has a door of its own. By rule 2 the trailing-slash spelling matches no `rust` rule and goes to Python, which answers it as it answers the path itself on Python alone, and records nothing. Rolling the rule back gives the same answer on the exact path.
 

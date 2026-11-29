@@ -21,8 +21,8 @@
 mod backup;
 mod checkpoint;
 mod guard;
-mod refs;
 pub mod opkeys;
+pub(crate) mod refs;
 mod txn;
 
 use std::fmt;
