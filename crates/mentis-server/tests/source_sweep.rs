@@ -1,0 +1,143 @@
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use mentis_record::write::{Writer, WriterConfig};
+use mentis_record::{Brain, BrainOpener, Flow, Param, ReadClass, RecordReader};
+use mentis_server::source_sweep;
+use serde_json::{Map, Value as Json};
+use sha2::{Digest, Sha256};
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
+}
+
+fn brain() -> PathBuf {
+    let root =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("source-sweep-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let exe = std::env::var_os("MENTIS_PARITY_PYTHON").expect("MENTIS_PARITY_PYTHON");
+    let made = std::process::Command::new(exe)
+        .arg("-c")
+        .arg("import sys\nfrom mentis.api import create_corpus\ncreate_corpus(sys.argv[1]).close()")
+        .arg(&root)
+        .current_dir(repo_root())
+        .env("PYTHONPATH", repo_root())
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .output()
+        .unwrap();
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    root
+}
+
+fn digest(data: &[u8]) -> String {
+    Sha256::digest(data)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn observation(object: &str, digest: &str, size: usize) -> Map<String, Json> {
+    serde_json::json!({
+        "object": object, "state": "present", "retention": "held",
+        "digest": digest, "size": size, "payload_type": "text/plain",
+        "encoding": {"bom": null, "utf8_strict": true, "nul": false, "text": true},
+        "relations": [], "native": {}
+    })
+    .as_object()
+    .unwrap()
+    .clone()
+}
+
+#[test]
+fn native_sweep_atomically_records_admissions_act_links_and_absence() {
+    let root = brain();
+    let data = b"source bytes";
+    let digest = digest(data);
+    let blob = root
+        .join("artifacts")
+        .join("sha256")
+        .join(&digest[..2])
+        .join(&digest);
+    std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
+    std::fs::write(&blob, data).unwrap();
+
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let first_observations = vec![observation("notes/a.txt", &digest, data.len())];
+    let first_root = root.clone();
+    let first = writer
+        .run(move |tx| {
+            source_sweep::apply_plain(
+                tx,
+                &first_root,
+                1_795_000_000.25,
+                "filesystem:col-test",
+                "col-test",
+                "filesystem",
+                &first_observations,
+                |_| true,
+                &BTreeSet::new(),
+                &serde_json::json!({
+                    "declaration": "opr-declared", "revision": null, "within": null
+                }),
+                serde_json::json!({"binding": "bnd-test", "plan": "plan-test"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                "ent-owner",
+                Some("unattributed-local-request"),
+            )
+        })
+        .unwrap();
+    assert_eq!(first.admitted.len(), 1);
+    assert_eq!(first.diff.admit[0].action, "new");
+
+    let second_root = root.clone();
+    let second = writer
+        .run(move |tx| {
+            source_sweep::apply_plain(
+                tx,
+                &second_root,
+                1_795_000_100.25,
+                "filesystem:col-test",
+                "col-test",
+                "filesystem",
+                &[],
+                |_| true,
+                &BTreeSet::new(),
+                &serde_json::json!({
+                    "declaration": "opr-declared", "revision": null, "within": null
+                }),
+                Map::new(),
+                "ent-owner",
+                Some("unattributed-local-request"),
+            )
+        })
+        .unwrap();
+    assert_eq!(second.diff.absent, ["notes/a.txt"]);
+    assert_eq!(second.admitted.len(), 1);
+    drop(writer);
+    task.join();
+
+    let reader = Brain::open(&root).unwrap();
+    let mut scope = reader.read_scope(ReadClass::Connector).unwrap();
+    let latest = source_sweep::latest(&mut *scope, "filesystem:col-test").unwrap();
+    assert_eq!(latest["notes/a.txt"].admission, second.admitted[0]);
+    assert_eq!(latest["notes/a.txt"].observation["state"], "absent");
+    drop(scope);
+
+    const PRODUCED: &str = "SELECT COUNT(*) FROM entry INDEXED BY idx_entry_link_from \
+        WHERE link_from = ?1 AND link_relation = 'produced'";
+    let mut scope = reader.read_scope(ReadClass::Connector).unwrap();
+    let mut links = 0;
+    scope
+        .query(PRODUCED, &[Param::Text(&second.act)], &mut |row| {
+            links = row.value(0)?.integer().unwrap_or_default();
+            Ok(Flow::Stop)
+        })
+        .unwrap();
+    assert_eq!(links, 1);
+}

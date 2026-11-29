@@ -397,7 +397,7 @@ fn absent_admission(
         "digest": null, "size": null, "payload_type": null,
         "encoding": null, "relations": []
     });
-    let mut map = observation.as_object().unwrap().clone();
+    let map = observation.as_object().unwrap().clone();
     let token = token(&map);
     let admitted = Admitted {
         observation: map,
