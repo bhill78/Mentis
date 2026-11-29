@@ -5,6 +5,7 @@
     object_reads_side.py wire <brain>      print every case as JSON, each with Python's answer
     object_reads_side.py declare <brain>   declare a source, so a `find` is the source scan's
     object_reads_side.py grow <brain> <n>  a Conversation of n posts, for the search's cost
+    object_reads_side.py grow-unrelated <brain> <n>  n unrelated Conversations and Turns
     object_reads_side.py sample <brain>    a sample of what a copy of a real Brain answers, timed
     object_reads_side.py search-cost <brain> <home> <needle>   Python's own time for one search
     object_reads_side.py letters           `re`'s own relation, for every ASCII character
@@ -57,6 +58,13 @@ def change(brain):
     owner = cv.resolve_participant("@r1-owner")
     known = python_side._named(corpus, "conversation", "R1 known conversation")
     second = python_side._named(corpus, "conversation", "R1 second conversation")
+    owed_home = cv.open_conversation("M5 owed route fixture", about="one bounded obligation")
+    cv.join(owner, owed_home)
+    owed_turn = cv.say(owed_home, owner, _text("return the exact route fixture"))
+    cv.expect(owed_turn, of=owner, kind="result", by=owner,
+              because="the owed route must preserve this state", conversation=owed_home)
+    cv.instruct_conversation(known, "Keep this fixture's reads bounded.",
+                             about="Rust parity", attributed_to=owner)
 
     # -- what a search and a find read ---------------------------------------------------------------
     for words in ("KELVIN and kelvin in one", "Kelvin with the sign", "ſo long, İstanbul ı",
@@ -147,6 +155,7 @@ def change(brain):
     (pathlib.Path(brain) / "r5-1-world.json").write_text(json.dumps({
         "plain": plain, "latin": latin, "cuts": cuts, "junk": junk, "exact": exact,
         "missing": missing, "corrupt": corrupt, "purged": purged, "known": known, "second": second,
+        "owed_home": owed_home,
         "source": source, "attached": attached, "whole": whole, "holder": holder,
         "edited_holder": edited_holder, "deleted_holder": deleted_holder, "many": many,
         "plain_post": plain_post, "later": later, "deleted": deleted}), encoding="utf-8")
@@ -169,6 +178,24 @@ def grow(brain, count):
         cv.say(home, owner, _text(f"post {at} of a long Conversation, with ordinary words in it"))
     corpus.close()
     print(json.dumps({"home": home}))
+
+
+def grow_unrelated(brain, count):
+    """Add broad-history noise that has no match and no link to the fixture Conversations."""
+    corpus, cv = python_side._open(brain)
+    owner = cv.resolve_participant("@r1-owner")
+    count = int(count)
+    conversations = max(1, count // 20)
+    turns = 0
+    for at in range(conversations):
+        home = cv.open_conversation(f"Unrelated archive {at}")
+        for number in range(20):
+            if turns >= count:
+                break
+            cv.say(home, owner, _text(f"archived background material {at} {number}"))
+            turns += 1
+    corpus.close()
+    print(json.dumps({"conversations": conversations, "turns": turns}))
 
 
 def search_cost(brain, home, needle):
@@ -236,7 +263,7 @@ def _quote(text):
 def wire(brain):
     corpus, cv = python_side._open(brain)
     surface = worker.Surface(brain, corpus=corpus)
-    st = types.SimpleNamespace(corpus=corpus, cv=cv, agents=None)
+    st = types.SimpleNamespace(corpus=corpus, cv=cv, brain=surface.brain, agents=None)
     w = json.loads((pathlib.Path(brain) / "r5-1-world.json").read_text(encoding="utf-8"))
     db = sqlite3.connect(f"file:{brain}/corpus.db?mode=ro", uri=True)
     posts = [r[0] for r in db.execute(
@@ -266,6 +293,19 @@ def wire(brain):
             cases.append({"route": name, "path": PREFIX + rest if rest else "/api/references",
                           "query": query, "sort": sort, **answer})
 
+    def turns_route(sort, *queries):
+        from mentis.web import _BadRequest, _routes
+        for query in queries:
+            try:
+                value = _routes(st, "/api/turns", urllib.parse.parse_qs(query,
+                                keep_blank_values=True), {}, "GET")
+                answer = {"status": 200, "body": json.dumps(value, default=str)}
+            except _BadRequest as exc:
+                answer = {"status": 400, "body": json.dumps(
+                    {"error": str(exc), "kind": "_BadRequest"})}
+            cases.append({"route": "turns", "path": "/api/turns", "query": query,
+                          "sort": sort, **answer})
+
     # -- /fluid/api/document -------------------------------------------------------------------------
     route("document", "document", "held", f"ref={w['plain']}", f"ref={w['latin']}",
           f"ref={w['exact']}", f"ref={w['junk']}", *[f"ref={r}" for r in w["cuts"]])
@@ -289,6 +329,54 @@ def wire(brain):
           f"ref=a:b&key=c:d", "ref=caf%C3%A9&key=x", "ref=x&key=caf%C3%A9",
           f"post={w['plain_post']}&ref={whole['ref']}&key={key}")
     route("object-refs", "object-refs", "refused", "", "post=", "ref=x", "key=x", "ref=&key=x")
+
+    # -- /api/turns?ids=&fields= ---------------------------------------------------------------
+    turn = w["plain_post"]
+    turns_route("fields", f"ids={turn}&fields=addressees",
+                f"ids={turn}&fields=returned_with,addressees",
+                f"ids={turn},{turn}&fields=expectations,expectations")
+    turns_route("fields refused", f"ids={turn}&fields=", f"ids={turn}&fields=unknown")
+
+    # -- /api/conversations/<id>/instructions ------------------------------------------------------
+    # The dedicated M5 route is new; its value is Python's exact full-form piece.
+    from mentis.web import _routes
+    full = _routes(st, f"/api/conversations/{known}", {"batch": ["1"]}, {}, "GET")
+    cases.append({
+        "route": "conversation-fields",
+        "path": f"/api/conversations/{known}/instructions",
+        "query": "",
+        "sort": "instructions",
+        "status": 200,
+        "body": json.dumps({"conversation": known, "instructions": full["instructions"]}),
+    })
+    cases.append({
+        "route": "conversation-fields",
+        "path": f"/api/conversations/{known}/linked",
+        "query": "",
+        "sort": "linked",
+        "status": 200,
+        "body": json.dumps({"conversation": known, "linked": full["linked"],
+                            "linked_total": full["linked_total"]}),
+    })
+    for field in ("awaiting", "failures"):
+        cases.append({
+            "route": "conversation-fields",
+            "path": f"/api/conversations/{known}/{field}",
+            "query": "",
+            "sort": field,
+            "status": 200,
+            "body": json.dumps({"conversation": known, field: full[field]}),
+        })
+    owed_home = w["owed_home"]
+    owed_full = _routes(st, f"/api/conversations/{owed_home}", {"batch": ["1"]}, {}, "GET")
+    cases.append({
+        "route": "conversation-fields",
+        "path": f"/api/conversations/{owed_home}/owed",
+        "query": "",
+        "sort": "owed",
+        "status": 200,
+        "body": json.dumps({"conversation": owed_home, "owed": owed_full["owed"]}),
+    })
 
     # -- /fluid/api/search ---------------------------------------------------------------------------
     needles = ["longphrase " * 25 + "longphrase", "longphrase " * 22 + "long", "needle", "NEEDLE", "kelvin", "KELVIN", "so", "SO", "i", "istanbul", "caf", "two  spaces",
@@ -352,6 +440,14 @@ def wire(brain):
     asked("find", "odd arguments", {"q": 5}, {"q": ["x"]}, {"q": True}, {"q": "w", "limit": "3"},
           {"q": "w", "limit": 1.5}, {"q": "w", "limit": -1}, {"q": "w", "limit": True},
           {"q": "w", "limit": 2.0})
+
+    # -- recall: argument-only refusals move before the composition itself -------------------------
+    asked("recall", "refused before composition", {}, {"work": None}, {"work": "  "},
+          {"work": "a durable record", "limit": 0},
+          {"work": "a durable record", "limit": -1})
+    asked("recall", "composition forwarded", {"work": "a durable record"},
+          {"work": "a durable record", "limit": 2}, {"work": 3},
+          {"work": "a durable record", "limit": "2"})
 
     # -- check_rendering -----------------------------------------------------------------------------
     good = BLOCK
@@ -475,4 +571,5 @@ if __name__ == "__main__":
         letters()
     else:
         {"change": change, "wire": wire, "declare": declare, "grow": grow,
+         "grow-unrelated": grow_unrelated,
          "sample": sample, "search-cost": search_cost}[what](*rest)

@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use mentis_ops::window::Window;
 use mentis_record::pyjson;
@@ -52,6 +53,23 @@ fn side(args: &[&str]) -> String {
         String::from_utf8_lossy(&done.stderr)
     );
     String::from_utf8(done.stdout).unwrap()
+}
+
+fn grow_unrelated(root: &Path, count: usize) -> Value {
+    let script = repo_root().join("crates/mentis-server/tests/support/object_reads_side.py");
+    let done = python()
+        .arg(script)
+        .arg("grow-unrelated")
+        .arg(root)
+        .arg(count.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        done.status.success(),
+        "Python: {}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    serde_json::from_slice(&done.stdout).unwrap()
 }
 
 fn scratch(name: &str) -> PathBuf {
@@ -130,6 +148,7 @@ fn steps(ids: &Value) -> Vec<Value> {
         n += 1;
         out.push(json!({"grant": g, "op": op, "args": args, "at": T0 + n as f64,
                         "ids": (0..20).map(|i| format!("id-{n:04}-{i}")).collect::<Vec<_>>()}));
+        n
     };
     let op = "record_discovered_work";
     // Filed under the request's Topics now (not the one ended), kept for the owner to decide.
@@ -315,6 +334,10 @@ fn steps(ids: &Value) -> Vec<Value> {
                           "evidence": ["a", " a ", "b", ""], "authorized_by": "the owner said so",
                           "op_key": "c2"}));
     step(&bare, op, json!({"kind": "proposed-work", "text": "and measure it", "op_key": "c3"}));
+    step(&cli, op, json!({"kind": "finding", "text": "the cache key omits the branch",
+                          "evidence": [c1.clone(), "not a held reference"], "op_key": "c3f"}));
+    step(&bare, op, json!({"kind": "problem", "text": "cold starts exceed the budget",
+                           "op_key": "c3p"}));
     step(&cli, op, json!({"kind": "idea", "text": "x", "op_key": "c4"}));
     step(&cli, op, json!({"kind": "observation", "text": "  ", "op_key": "c5"}));
     step(&cli, op, json!({"kind": "observation", "text": "x", "evidence": 5, "op_key": "c6"}));
@@ -332,6 +355,134 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&bare, op, json!({"kind": "observation", "text": "said by request",
                            "authorized_by": {"source": "request", "request": " opr-123 "},
                            "op_key": "c12"}));
+
+    // `record_material`: the common text-bodied ladder write, including its grounds, Persona
+    // provenance, material act and produced edge in the same keyed transaction.
+    let op = "record_material";
+    let mut material = plain.clone();
+    material["persona"] = json!(s("persona"));
+    step(&material, op, json!({"kind": "note", "body": {"text": "cache measurements"},
+                               "op_key": "m1"}));
+    step(&material, op, json!({"kind": "note", "body": {"text": "cache measurements"},
+                               "op_key": "m1"}));
+    step(&material, op, json!({"kind": "note", "body": {"text": "different"},
+                               "op_key": "m1"}));
+    let lesson_step = step(&material, op, json!({
+        "kind": "lesson", "body": {"text": "warm before measuring"},
+        "basis": [ids["runs"]["r1"]["turn"], c1], "op_key": "m2"
+    }));
+    step(&bare, op, json!({"kind": "note", "body": {"text": "session observation"},
+                           "op_key": "m3"}));
+    let session_lesson_step = step(&bare, op, json!({
+        "kind": "lesson", "body": {"text": "sessions retain measurements"},
+        "basis": [c1.clone()], "op_key": "m3a"
+    }));
+    step(&bare, op, json!({"kind": "outcome",
+                           "body": {"text": "tried the cache", "result": "partial",
+                                    "attempted": true},
+                           "outcome_of": s("workflow"), "in_context": c1, "op_key": "m4"}));
+
+    // `propose_suitability`: validation, held evidence and caller provenance are decided in the
+    // same keyed writer transaction. A proposal never establishes suitability.
+    let op = "propose_suitability";
+    step(&plain, op, json!({
+        "pattern": "gpt-6.*", "runtimes": ["codex", "remote"],
+        "reasoning_max": "deep", "open": true, "insufficient": false,
+        "basis": "observed on the migration", "evidence": [s("plain"), c1.clone()],
+        "supersedes": "legacy-tier:gpt-6-luna", "proposed_by": "owner",
+        "establish": true, "op_key": "su1"
+    }));
+    step(&bare, op, json!({
+        "pattern": "claude-*", "reasoning_max": "substantial",
+        "basis": "session review", "op_key": "su2"
+    }));
+    for (key, args) in [
+        ("su3", json!({"pattern": " ", "reasoning_max": "deep", "basis": "x"})),
+        ("su4", json!({"pattern": "x", "reasoning_max": "extreme", "basis": "x"})),
+        ("su5", json!({"pattern": "x", "reasoning_max": "light", "basis": "x",
+                        "open": "yes"})),
+        ("su6", json!({"pattern": "x", "reasoning_max": "light", "basis": "x",
+                        "evidence": ["opr-no-such"]})),
+    ] {
+        let mut args = args;
+        args["op_key"] = json!(key);
+        step(&plain, op, args);
+    }
+
+    // `propose_material`: the compatibility alias records non-adoptable evidence without opening
+    // an owner adoption request. Adoptable material remains one atomic family with adoption.
+    let op = "propose_material";
+    step(&organising, op, json!({"kind": "note", "body": {"text": "measured variance"},
+                                "because": "worth retaining", "op_key": "pm1"}));
+    step(&bare, op, json!({"kind": "note", "body": {"text": "session evidence"},
+                           "op_key": "pm2"}));
+    step(&organising, op, json!({"kind": "lesson", "body": {"text": "measure after warm-up"},
+        "basis": [c1.clone()], "because": "the measurements agree", "op_key": "pm3"}));
+    step(&bare, op, json!({"kind": "lesson", "body": {"text": "session proposal"},
+        "basis": [c1.clone()], "because": "the session observed it", "op_key": "pm4"}));
+
+    // `request_adoption`: the ordinary already-recorded material path opens the proposal, its
+    // owner-addressed Turn and decision expectation atomically. A second request reuses it.
+    let op = "request_adoption";
+    let lesson = format!("id-{lesson_step:04}-0");
+    step(&organising, op, json!({"entry": lesson, "because": "the measurements agree",
+                                 "op_key": "ra1"}));
+    step(&organising, op, json!({"entry": lesson, "because": "ask again",
+                                 "op_key": "ra2"}));
+    step(&bare, op, json!({"entry": format!("id-{session_lesson_step:04}-0"),
+                            "because": "the session observed it", "op_key": "ra3"}));
+
+    // Explicit predecessors are recorded as inert supersession proposals before the owner ask;
+    // duplicates keep their first position.
+    let op = "record_material";
+    let predecessor_step = step(&material, op, json!({
+        "kind": "lesson", "body": {"text": "measure cold caches"},
+        "basis": [c1.clone()], "op_key": "m5"
+    }));
+    let candidate_step = step(&material, op, json!({
+        "kind": "lesson", "body": {"text": "measure warm caches"},
+        "basis": [c1.clone()], "op_key": "m6"
+    }));
+    let predecessor = format!("id-{predecessor_step:04}-0");
+    let candidate = format!("id-{candidate_step:04}-0");
+    let mut replacement_worker = material.clone();
+    replacement_worker["delivered"] = json!([predecessor.clone()]);
+    step(&replacement_worker, "request_adoption", json!({
+        "entry": candidate, "because": "the warm result supersedes the cold result",
+        "replaces": [predecessor.clone(), predecessor], "op_key": "ra4"
+    }));
+
+    // A revision records a candidate resting on its predecessor, proposes supersession, and opens
+    // the owner ask atomically. The compatibility alias uses the same path.
+    let mut revision_worker = material.clone();
+    revision_worker["delivered"] = json!([lesson.clone()]);
+    step(&revision_worker, "request_adoption", json!({
+        "of": lesson, "body": {"text": "warm twice before measuring"},
+        "because": "the second warm-up removed the remaining variance", "op_key": "ra5"
+    }));
+    let mut revision_alias_worker = material.clone();
+    revision_alias_worker["delivered"] = json!([format!("id-{session_lesson_step:04}-0")]);
+    step(&revision_alias_worker, "propose_revision", json!({
+        "of": format!("id-{session_lesson_step:04}-0"),
+        "body": {"text": "sessions retain calibrated measurements"},
+        "because": "the calibration persists with the session", "op_key": "ra6"
+    }));
+    // `open_conversation`: the established Conversation, opener membership and causal act are
+    // one keyed write, for both carried organising work and a hand-started session.
+    let op = "open_conversation";
+    step(&organising, op, json!({
+        "name": " Cache follow-up ", "about": "measure the fix", "op_key": "cv1"
+    }));
+    let session_conversation_step =
+        step(&bare, op, json!({"name": "Session follow-up", "op_key": "cv2"}));
+
+    // `open_topic`: carried work stays in its dispatched Conversation. A session names the
+    // Conversation it just opened, and that provenance is checked from its execution's acts.
+    let op = "open_topic";
+    step(&organising, op, json!({"name": " Measurements ", "about": "latency",
+                                  "op_key": "tp1"}));
+    step(&bare, op, json!({"conversation": format!("id-{session_conversation_step:04}-0"),
+                            "name": "Session notes", "op_key": "tp2"}));
 
     // `record_request` by a hand-started session: a request of its own, with everything it may
     // say; under one it recorded (the owner's permission inherited, never widened), under another
@@ -520,6 +671,23 @@ fn steps(ids: &Value) -> Vec<Value> {
     under["under"] = json!(s("s_req"));
     step(&cli, op, under);
     step(&bare, op, json!({"expectation": s("s_close"), "result": "done", "outcome": "again"}));
+
+    // A challenge records its own established objection note and evidence on the dispute. It
+    // changes no standing and revokes nothing. These go last because an open challenge is an
+    // intentional compatibility-forward boundary for record_outcome.
+    let op = "challenge";
+    let disputed = json!({"target": ids["runs"]["r1"]["turn"],
+                          "because": "  measurements disagree  ",
+                          "evidence": [ids["runs"]["r1"]["turn"], s("persona"),
+                                       ids["runs"]["r1"]["turn"]], "op_key": "g1"});
+    let challenge_step = step(&material, op, disputed.clone());
+    step(&material, op, disputed);
+    step(&material, op, json!({"target": c1, "because": "different", "op_key": "g1"}));
+    step(&bare, op, json!({"target": c1, "because": "session objection",
+                           "op_key": "g2"}));
+    let op = "withdraw_challenge";
+    step(&material, op, json!({"dispute": format!("id-{challenge_step:04}-2"),
+                               "because": "  the new run agrees  ", "op_key": "g3"}));
     out
 }
 
@@ -631,9 +799,15 @@ fn grant_of(v: &Value) -> Grant {
         runtime: t("runtime"),
         expectation: t("expectation"),
         conversation: t("conversation"),
-        delivered: None,
+        delivered: v["delivered"].as_array().map(|items| {
+            items
+                .iter()
+                .map(|item| item.as_str().unwrap().to_owned())
+                .collect()
+        }),
         operations: v["operations"].as_array().map(|o| o.iter().map(|x| x.as_str().unwrap().to_owned()).collect()),
         run: t("run"),
+        persona: t("persona"),
         host: t("host"),
     }
 }
@@ -673,8 +847,9 @@ fn rows(root: &Path) -> BTreeMap<String, Vec<String>> {
         .arg("-c")
         .arg(
             "import sqlite3, sys, json\nc = sqlite3.connect(sys.argv[1])\nout = {}\n\
+             def enc(x): return {'$bytes': x.hex()} if isinstance(x, bytes) else str(x)\n\
              for (t,) in c.execute(\"SELECT name FROM sqlite_master WHERE type='table'\"):\n\
-             \x20   out[t] = sorted(json.dumps(list(r)) for r in c.execute(f'SELECT * FROM \"{t}\"'))\n\
+             \x20   out[t] = sorted(json.dumps(list(r), default=enc) for r in c.execute(f'SELECT * FROM \"{t}\"'))\n\
              print(json.dumps(out))",
         )
         .arg(root.join("corpus.db"))
@@ -835,6 +1010,347 @@ fn the_rust_door_writes_turns_as_python_s_door_does() {
         assert_eq!(got["body"]["replayed"], json!(true), "{got}");
     }
     same_rows(&a, &b);
+}
+
+#[test]
+fn suitability_evidence_cost_is_independent_of_tenfold_unrelated_history() {
+    let (base, ids) = seeded("suitability-tenfold");
+    let s = |key: &str| ids[key].as_str().unwrap().to_owned();
+    let step = json!({
+        "grant": grant(&s("coach"), "E-suitability", Some(&s("plain")), &s("c1")),
+        "op": "propose_suitability",
+        "args": {"pattern": "gpt-*", "reasoning_max": "deep", "basis": "measured",
+                 "evidence": ["opr-no-such"], "op_key": "suitability-cost"},
+        "at": T0,
+        "ids": (0..8).map(|n| format!("cost-{n}")).collect::<Vec<_>>()
+    });
+    let run = |root: &Path| {
+        let w = window(root);
+        let (writer, task) = Writer::open(root, WriterConfig::default()).unwrap();
+        let mut best = Duration::MAX;
+        let mut answer = None;
+        for _ in 0..5 {
+            let started = Instant::now();
+            let got = rust_answer(&writer, &w, &step);
+            best = best.min(started.elapsed());
+            answer = Some(got);
+        }
+        drop(writer);
+        task.join();
+        (answer.unwrap(), best)
+    };
+
+    let (before, small) = run(&base);
+    let grown = grow_unrelated(&base, 2_000);
+    assert_eq!(grown["turns"], 2_000);
+    let (after, large) = run(&base);
+    assert_eq!(after, before, "unrelated history cannot change the refusal");
+    eprintln!(
+        "suitability evidence over +{} unrelated Turns: {:?} -> {:?}",
+        grown["turns"], small, large
+    );
+    assert!(
+        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+        "tenfold unrelated-history guard: {small:?} -> {large:?}"
+    );
+}
+
+#[test]
+fn adoption_lookup_cost_is_independent_of_tenfold_unrelated_history() {
+    let (base, ids) = seeded("adoption-tenfold");
+    let grant = session_grant(&ids, "S-adoption-cost", None);
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let recorded = rust_answer(&writer, &w, &json!({
+        "grant": grant, "op": "record_material",
+        "args": {"kind": "lesson", "body": {"text": "bounded adoption lookup"},
+                 "basis": [ids["c1"]], "op_key": "adoption-material"},
+        "at": T0, "ids": (0..12).map(|n| format!("am-{n}")).collect::<Vec<_>>()
+    }));
+    assert_eq!(recorded["status"], 200, "{recorded}");
+    let entry = recorded["body"]["entry"].as_str().unwrap().to_owned();
+    let opened = rust_answer(&writer, &w, &json!({
+        "grant": grant, "op": "request_adoption",
+        "args": {"entry": entry, "because": "the evidence held", "op_key": "adoption-open"},
+        "at": T0 + 1.0, "ids": (0..20).map(|n| format!("ao-{n}")).collect::<Vec<_>>()
+    }));
+    assert_eq!(opened["status"], 200, "{opened}");
+    drop(writer);
+    task.join();
+
+    let probe = json!({
+        "grant": grant, "op": "request_adoption",
+        "args": {"entry": entry, "because": "ask again"},
+        "at": T0 + 2.0, "ids": (0..8).map(|n| format!("ap-{n}")).collect::<Vec<_>>()
+    });
+    let run = |root: &Path| {
+        let w = window(root);
+        let (writer, task) = Writer::open(root, WriterConfig::default()).unwrap();
+        let mut best = Duration::MAX;
+        let mut answer = None;
+        for _ in 0..5 {
+            let started = Instant::now();
+            let got = rust_answer(&writer, &w, &probe);
+            best = best.min(started.elapsed());
+            answer = Some(got);
+        }
+        drop(writer);
+        task.join();
+        (answer.unwrap(), best)
+    };
+    let (before, small) = run(&base);
+    let grown = grow_unrelated(&base, 2_000);
+    assert_eq!(grown["turns"], 2_000);
+    let (after, large) = run(&base);
+    assert_eq!(after, before, "unrelated history cannot change the existing request");
+    eprintln!(
+        "adoption lookup over +{} unrelated Turns: {:?} -> {:?}",
+        grown["turns"], small, large
+    );
+    assert!(
+        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+        "tenfold unrelated-history guard: {small:?} -> {large:?}"
+    );
+}
+
+#[test]
+fn propose_material_keeps_its_explicit_replacement_in_the_atomic_request() {
+    let (base, ids) = seeded("replacement-alias");
+    let grant = session_grant(&ids, "S-replacement-alias", None);
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let recorded = rust_answer(&writer, &w, &json!({
+        "grant": grant, "op": "record_material",
+        "args": {"kind": "lesson", "body": {"text": "measure cold caches"},
+                 "basis": [ids["c1"]], "op_key": "replacement-predecessor"},
+        "at": T0, "ids": (0..12).map(|n| format!("rp-{n}")).collect::<Vec<_>>()
+    }));
+    assert_eq!(recorded["status"], 200, "{recorded}");
+    let predecessor = recorded["body"]["entry"].as_str().unwrap().to_owned();
+    let proposed = rust_answer(&writer, &w, &json!({
+        "grant": grant, "op": "propose_material",
+        "args": {"kind": "lesson", "body": {"text": "measure warm caches"},
+                 "basis": [ids["c1"]], "because": "the warm result supersedes the cold one",
+                 "replaces": [predecessor], "op_key": "replacement-candidate"},
+        "at": T0 + 1.0, "ids": (0..20).map(|n| format!("rc-{n}")).collect::<Vec<_>>()
+    }));
+    assert_eq!(proposed["status"], 200, "{proposed}");
+    let candidate = proposed["body"]["entry"].as_str().unwrap();
+    let request = proposed["body"]["request"].as_str().unwrap();
+    drop(writer);
+    task.join();
+
+    let all = rows(&base);
+    let entries = &all["entry"];
+    assert!(entries.iter().any(|row| row.contains("proposes-to-supersede")
+        && row.contains(candidate) && row.contains(&predecessor)),
+        "the inert replacement proposal is recorded");
+    assert!(entries.iter().any(|row| row.contains(request) && row.contains("replaces")
+        && row.contains(&predecessor)), "the owner request carries the same predecessor");
+}
+
+#[test]
+fn replacement_adoption_cost_is_independent_of_tenfold_unrelated_history() {
+    let (base, ids) = seeded("replacement-tenfold");
+    let grant = session_grant(&ids, "S-replacement-cost", None);
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let material = |text: &str, key: &str, prefix: &str| {
+        rust_answer(&writer, &w, &json!({
+            "grant": grant, "op": "record_material",
+            "args": {"kind": "lesson", "body": {"text": text},
+                     "basis": [ids["c1"]], "op_key": key},
+            "at": T0, "ids": (0..12).map(|n| format!("{prefix}-{n}")).collect::<Vec<_>>()
+        }))
+    };
+    let predecessor = material("the cold result", "replacement-cold", "rcold");
+    let candidate = material("the warm result", "replacement-warm", "rwarm");
+    assert_eq!(predecessor["status"], 200, "{predecessor}");
+    assert_eq!(candidate["status"], 200, "{candidate}");
+    let predecessor = predecessor["body"]["entry"].as_str().unwrap().to_owned();
+    let candidate = candidate["body"]["entry"].as_str().unwrap().to_owned();
+    drop(writer);
+    task.join();
+
+    let small_root = base.with_file_name("replacement-small");
+    let large_root = base.with_file_name("replacement-large");
+    copy(&base, &small_root);
+    copy(&base, &large_root);
+    let probe = json!({
+        "grant": grant, "op": "request_adoption",
+        "args": {"entry": candidate, "because": "the warm result supersedes the cold one",
+                 "replaces": [predecessor]},
+        "at": T0 + 1.0, "ids": (0..16).map(|n| format!("rr-{n}")).collect::<Vec<_>>()
+    });
+    let run = |root: &Path| {
+        let w = window(root);
+        let (writer, task) = Writer::open(root, WriterConfig::default()).unwrap();
+        let started = Instant::now();
+        let answer = rust_answer(&writer, &w, &probe);
+        let elapsed = started.elapsed();
+        drop(writer);
+        task.join();
+        (answer, elapsed)
+    };
+    let (before, small) = run(&small_root);
+    assert_eq!(before["status"], 200, "{before}");
+    let grown = grow_unrelated(&large_root, 2_000);
+    assert_eq!(grown["turns"], 2_000);
+    let (after, large) = run(&large_root);
+    assert_eq!(after, before, "unrelated history cannot change the replacement request");
+    eprintln!(
+        "replacement adoption over +{} unrelated Turns: {:?} -> {:?}",
+        grown["turns"], small, large
+    );
+    assert!(
+        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+        "tenfold unrelated-history guard: {small:?} -> {large:?}"
+    );
+}
+
+#[test]
+fn revision_adoption_cost_is_independent_of_tenfold_unrelated_history() {
+    let (base, ids) = seeded("revision-tenfold");
+    let grant = session_grant(&ids, "S-revision-cost", None);
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let predecessor = rust_answer(&writer, &w, &json!({
+        "grant": grant, "op": "record_material",
+        "args": {"kind": "lesson", "body": {"text": "warm once"},
+                 "basis": [ids["c1"]], "op_key": "revision-predecessor"},
+        "at": T0, "ids": (0..12).map(|n| format!("rvp-{n}")).collect::<Vec<_>>()
+    }));
+    assert_eq!(predecessor["status"], 200, "{predecessor}");
+    let predecessor = predecessor["body"]["entry"].as_str().unwrap().to_owned();
+    drop(writer);
+    task.join();
+
+    let small_root = base.with_file_name("revision-small");
+    let large_root = base.with_file_name("revision-large");
+    copy(&base, &small_root);
+    copy(&base, &large_root);
+    let probe = json!({
+        "grant": grant, "op": "request_adoption",
+        "args": {"of": predecessor, "body": {"text": "warm twice"},
+                 "because": "the second pass stabilizes it"},
+        "at": T0 + 1.0, "ids": (0..20).map(|n| format!("rvr-{n}")).collect::<Vec<_>>()
+    });
+    let run = |root: &Path| {
+        let w = window(root);
+        let (writer, task) = Writer::open(root, WriterConfig::default()).unwrap();
+        let started = Instant::now();
+        let answer = rust_answer(&writer, &w, &probe);
+        let elapsed = started.elapsed();
+        drop(writer);
+        task.join();
+        (answer, elapsed)
+    };
+    let (before, small) = run(&small_root);
+    assert_eq!(before["status"], 200, "{before}");
+    let grown = grow_unrelated(&large_root, 2_000);
+    assert_eq!(grown["turns"], 2_000);
+    let (after, large) = run(&large_root);
+    assert_eq!(after, before, "unrelated history cannot change the revision request");
+    eprintln!(
+        "revision adoption over +{} unrelated Turns: {:?} -> {:?}",
+        grown["turns"], small, large
+    );
+    assert!(
+        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+        "tenfold unrelated-history guard: {small:?} -> {large:?}"
+    );
+}
+
+#[test]
+fn conversation_open_authority_cost_is_independent_of_tenfold_unrelated_history() {
+    let (base, ids) = seeded("conversation-open-tenfold");
+    let s = |key: &str| ids[key].as_str().unwrap().to_owned();
+    let mut grant = grant(&s("coach"), "E-open-cost", Some(&s("narrowed")), &s("c1"));
+    grant["scope"] = json!("organising");
+    let probe = json!({
+        "grant": grant, "op": "open_conversation",
+        "args": {"name": "Must remain refused"}, "at": T0,
+        "ids": (0..8).map(|n| format!("co-{n}")).collect::<Vec<_>>()
+    });
+    let small_root = base.with_file_name("conversation-open-small");
+    let large_root = base.with_file_name("conversation-open-large");
+    copy(&base, &small_root);
+    copy(&base, &large_root);
+    let run = |root: &Path| {
+        let w = window(root);
+        let (writer, task) = Writer::open(root, WriterConfig::default()).unwrap();
+        let started = Instant::now();
+        let answer = rust_answer(&writer, &w, &probe);
+        let elapsed = started.elapsed();
+        drop(writer);
+        task.join();
+        (answer, elapsed)
+    };
+    let (before, small) = run(&small_root);
+    assert_eq!(before["status"], 200, "{before}");
+    let grown = grow_unrelated(&large_root, 2_000);
+    assert_eq!(grown["turns"], 2_000);
+    let (after, large) = run(&large_root);
+    assert_eq!(after, before, "unrelated history cannot change current authority");
+    eprintln!(
+        "conversation-open authority over +{} unrelated Turns: {:?} -> {:?}",
+        grown["turns"], small, large
+    );
+    assert!(
+        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+        "tenfold unrelated-history guard: {small:?} -> {large:?}"
+    );
+}
+
+#[test]
+fn session_topic_place_cost_is_independent_of_tenfold_unrelated_history() {
+    let (base, ids) = seeded("topic-place-tenfold");
+    let grant = session_grant(&ids, "S-topic-cost", None);
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let opened = rust_answer(&writer, &w, &json!({
+        "grant": grant, "op": "open_conversation",
+        "args": {"name": "Topic cost home", "op_key": "topic-home"}, "at": T0,
+        "ids": (0..8).map(|n| format!("th-{n}")).collect::<Vec<_>>()
+    }));
+    assert_eq!(opened["status"], 200, "{opened}");
+    let conversation = opened["body"]["conversation"].as_str().unwrap().to_owned();
+    drop(writer);
+    task.join();
+
+    let small_root = base.with_file_name("topic-place-small");
+    let large_root = base.with_file_name("topic-place-large");
+    copy(&base, &small_root);
+    copy(&base, &large_root);
+    let probe = json!({
+        "grant": grant, "op": "open_topic",
+        "args": {"conversation": conversation, "name": "Bounded topic"}, "at": T0 + 1.0,
+        "ids": (0..8).map(|n| format!("tp-{n}")).collect::<Vec<_>>()
+    });
+    let run = |root: &Path| {
+        let w = window(root);
+        let (writer, task) = Writer::open(root, WriterConfig::default()).unwrap();
+        let started = Instant::now();
+        let answer = rust_answer(&writer, &w, &probe);
+        let elapsed = started.elapsed();
+        drop(writer);
+        task.join();
+        (answer, elapsed)
+    };
+    let (before, small) = run(&small_root);
+    assert_eq!(before["status"], 200, "{before}");
+    let grown = grow_unrelated(&large_root, 2_000);
+    assert_eq!(grown["turns"], 2_000);
+    let (after, large) = run(&large_root);
+    assert_eq!(after, before, "unrelated history cannot change the session's place");
+    eprintln!(
+        "session Topic place over +{} unrelated Turns: {:?} -> {:?}",
+        grown["turns"], small, large
+    );
+    assert!(
+        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+        "tenfold unrelated-history guard: {small:?} -> {large:?}"
+    );
 }
 
 #[test]
@@ -1145,14 +1661,53 @@ fn what_rust_forwards_it_leaves_unwritten() {
     ] {
         cases.push((g, args));
     }
-    // `contribute`: governed material, `regarding`, a session's `under`.
+    // `contribute`: `regarding`, a session's `under`, and an artifact cite whose byte checks are
+    // still Python's.
     let cli = session_grant(&ids, "S-33333333-cccc", Some("devbox"));
     for args in [
-        json!({"kind": "finding", "text": "found", "op_key": "i1"}),
         json!({"kind": "observation", "text": "x", "regarding": [c1.clone()], "op_key": "i2"}),
         json!({"kind": "observation", "text": "x", "under": "opr-x", "op_key": "i3"}),
+        json!({"kind": "finding", "text": "x",
+               "evidence": ["adm-000000000001@0123456789ab[0:1]"], "op_key": "i4"}),
     ] {
         cases.push((cli.clone(), args));
+    }
+    // `record_material`: richer bodies, contextual outcomes and byte-range citations remain
+    // Python's until their validators and artifact checks move together.
+    for args in [
+        json!({"kind": "note", "body": {"text": "x", "extra": true}, "op_key": "im1"}),
+        json!({"kind": "outcome", "body": {"result": "x", "attempted": true},
+               "outcome_of": c1, "in_context": s("plain"), "op_key": "im2"}),
+        json!({"kind": "lesson", "body": {"text": "x"},
+               "basis": ["adm-000000000001@0123456789ab[0:1]"], "op_key": "im3"}),
+    ] {
+        cases.push((plain.clone(), args));
+    }
+    cases.push((plain.clone(), json!({"kind": "lesson", "body": {"text": "x"},
+        "basis": [c1.clone()], "because": "adopt this", "replaces": [c1.clone()],
+        "op_key": "ipm1"})));
+    let mut revision = plain.clone();
+    revision["delivered"] = json!([s("workflow")]);
+    cases.push((revision, json!({"of": s("workflow"), "body": {"name": "richer"},
+        "because": "revise it", "op_key": "ir1"})));
+    for args in [
+        json!({"dispute": "", "because": "x", "op_key": "ig5"}),
+        json!({"dispute": s("workflow"), "because": "x", "op_key": "ig6"}),
+        json!({"dispute": s("doubt"), "because": "x", "op_key": "ig7"}),
+        json!({"dispute": s("doubt"), "because": " ", "op_key": "ig8"}),
+    ] {
+        cases.push((plain.clone(), args));
+    }
+    // `challenge`: contextual links and diagnostics not owned here forward before the objection
+    // note or keyed act is written.
+    for args in [
+        json!({"target": s("workflow"), "because": "x", "regarding": [c1.clone()],
+               "op_key": "ig1"}),
+        json!({"because": "x", "op_key": "ig2"}),
+        json!({"target": s("workflow"), "because": "x", "evidence": [5], "op_key": "ig3"}),
+        json!({"target": s("workflow"), "because": "   ", "op_key": "ig4"}),
+    ] {
+        cases.push((plain.clone(), args));
     }
     // `record_request`: words `str()` spells that `repr` can't quote.
     cases.push((
@@ -1200,7 +1755,18 @@ fn what_rust_forwards_it_leaves_unwritten() {
         cases.push((cli.clone(), args));
     }
     let op_of = |args: &Value| {
-        if args.get("outcome").is_some() {
+        if args.get("dispute").is_some() {
+            "withdraw_challenge"
+        } else if args.get("target").is_some()
+                || args.get("op_key").and_then(Value::as_str).is_some_and(|key| key.starts_with("ig")) {
+            "challenge"
+        } else if args.get("op_key").and_then(Value::as_str).is_some_and(|key| key.starts_with("ipm")) {
+            "propose_material"
+        } else if args.get("of").is_some() {
+            "propose_revision"
+        } else if args.get("body").is_some() && args.get("kind").is_some() {
+            "record_material"
+        } else if args.get("outcome").is_some() {
             "record_outcome"
         } else if args.get("set").is_some() || args.get("block").is_some() {
             "request_input"

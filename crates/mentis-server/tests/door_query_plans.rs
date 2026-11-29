@@ -21,19 +21,17 @@ use serde_json::{Map, Value, json};
 const CHAINED: [&str; 3] = ["entry", "operational", "delivery"];
 
 /// Statements known to scan, each with why, and the increment that removes it.
-const ALLOWED: &[(&str, &str)] = &[
-    (
-        // `history` with no Conversation, Turn or participant: Python's answer counts every act
-        // (`total`), so reading them all is its definition, not an accident. Removal: when
-        // `history` gets the working-view cursor (M4/M5), or drops the unfiltered form.
-        concat!(
-            "SELECT id, act, at, actor, conversation, turn, execution, runtime, because, ",
-            "caused_by, about, detail, json_valid(about) AND json_valid(detail) FROM operational ",
-            "ORDER BY seq DESC"
-        ),
-        "history, unfiltered",
+const ALLOWED: &[(&str, &str)] = &[(
+    // `history` with no Conversation, Turn or participant: Python's answer counts every act
+    // (`total`), so reading them all is its definition, not an accident. Removal: when
+    // `history` gets the working-view cursor (M4/M5), or drops the unfiltered form.
+    concat!(
+        "SELECT id, act, at, actor, conversation, turn, execution, runtime, because, ",
+        "caused_by, about, detail, json_valid(about) AND json_valid(detail) FROM operational ",
+        "ORDER BY seq DESC"
     ),
-];
+    "history, unfiltered",
+)];
 
 fn brain() -> PathBuf {
     let from = std::env::var_os("MENTIS_PLAN_BRAIN")
@@ -50,7 +48,8 @@ fn brain() -> PathBuf {
     std::fs::create_dir_all(&to).unwrap();
     // The record is copied through SQLite, as every Brain copy is (AGENTS.md): the backup API
     // from a read-only connection. The corpus file beside it is not the database.
-    let exe = std::env::var_os("MENTIS_PARITY_PYTHON").expect("MENTIS_PARITY_PYTHON names the oracle");
+    let exe =
+        std::env::var_os("MENTIS_PARITY_PYTHON").expect("MENTIS_PARITY_PYTHON names the oracle");
     let done = std::process::Command::new(&exe)
         .arg("-c")
         .arg(
@@ -64,11 +63,17 @@ fn brain() -> PathBuf {
         .arg(to.join(mentis_record::CORPUS_DB))
         .output()
         .unwrap();
-    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
     let corpus = from.join("mentis-corpus.json");
     if corpus.is_file() {
         std::fs::copy(&corpus, to.join("mentis-corpus.json")).unwrap();
-        let mut perms = std::fs::metadata(to.join("mentis-corpus.json")).unwrap().permissions();
+        let mut perms = std::fs::metadata(to.join("mentis-corpus.json"))
+            .unwrap()
+            .permissions();
         #[allow(clippy::permissions_set_readonly_false)]
         perms.set_readonly(false);
         std::fs::set_permissions(to.join("mentis-corpus.json"), perms).unwrap();
@@ -91,7 +96,11 @@ fn brain() -> PathBuf {
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .output()
         .unwrap();
-    assert!(done.status.success(), "migrating the copy: {}", String::from_utf8_lossy(&done.stderr));
+    assert!(
+        done.status.success(),
+        "migrating the copy: {}",
+        String::from_utf8_lossy(&done.stderr)
+    );
     to
 }
 
@@ -156,7 +165,8 @@ fn highest_numbered(sql: &str) -> usize {
 /// The Conversation with the most Turns, asked of the copy by the oracle's `sqlite3`, so the
 /// question is not in the trace.
 fn largest_conversation(root: &Path) -> String {
-    let exe = std::env::var_os("MENTIS_PARITY_PYTHON").expect("MENTIS_PARITY_PYTHON names the oracle");
+    let exe =
+        std::env::var_os("MENTIS_PARITY_PYTHON").expect("MENTIS_PARITY_PYTHON names the oracle");
     let done = std::process::Command::new(exe)
         .arg("-c")
         .arg(
@@ -168,7 +178,11 @@ fn largest_conversation(root: &Path) -> String {
         .arg(root.join(mentis_record::CORPUS_DB))
         .output()
         .unwrap();
-    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
     String::from_utf8(done.stdout).unwrap().trim().to_owned()
 }
 
@@ -198,6 +212,11 @@ fn window_on(reader: &dyn RecordReader, root: &Path, conversation: &str) {
         );
         let elapsed = started.elapsed();
         let statements = scope.statements() - before;
+        assert!(
+            elapsed < mentis_record::READ_SCOPE_LIMIT,
+            "a migrated Brain's {mode:?} Conversation window took {elapsed:?}, past the {:?} read-scope budget",
+            mentis_record::READ_SCOPE_LIMIT,
+        );
         match got {
             Ok(mut read) => {
                 let row = read.rows.pop().unwrap().0.finish(&window);
@@ -213,8 +232,9 @@ fn window_on(reader: &dyn RecordReader, root: &Path, conversation: &str) {
                 json
             }
             Err(e) => {
-                println!("window {mode:?} on {conversation}: forwarded ({e}), {statements} statements, {elapsed:?}");
-                Value::Null
+                panic!(
+                    "a migrated Brain's {mode:?} Conversation window was not served in Rust: {e} after {statements} statements and {elapsed:?}"
+                )
             }
         }
     };
@@ -306,6 +326,116 @@ fn secondary_on(reader: &dyn RecordReader, window: &Window, conversation: &str) 
     }
 }
 
+/// M5's dedicated instructions piece: active placements and current Kind declarations only.
+fn instructions_on(reader: &dyn RecordReader, conversation: &str) {
+    use mentis_ops::ReadOp;
+    use mentis_ops::conversation_live::ConversationInstructions;
+    let mut scope = reader.read_scope(ReadClass::Foreground).unwrap();
+    let before = scope.statements();
+    let got = ConversationInstructions
+        .read(
+            scope.as_mut(),
+            &mentis_ops::ReadRequest {
+                args: conversation.to_owned(),
+                cursor: None,
+                limit: None,
+                deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            },
+        )
+        .unwrap();
+    let statements = scope.statements() - before;
+    println!(
+        "instructions on {conversation}: {statements} statements, {} bytes",
+        got.rows[0].0.dumps().len()
+    );
+}
+
+/// M5's linked-Turn piece: current memberships, homes and Turn rendering only.
+fn linked_on(reader: &dyn RecordReader, conversation: &str) {
+    use mentis_ops::ReadOp;
+    use mentis_ops::conversation_live::{ConversationLinked, ConversationLinkedArgs};
+    let mut scope = reader.read_scope(ReadClass::Foreground).unwrap();
+    let before = scope.statements();
+    let got = ConversationLinked { window: None }.read(
+        scope.as_mut(),
+        &mentis_ops::ReadRequest {
+            args: ConversationLinkedArgs {
+                conversation: conversation.to_owned(),
+                overlay: mentis_ops::overlay::Overlay::default(),
+            },
+            cursor: None,
+            limit: None,
+            deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        },
+    );
+    let statements = scope.statements() - before;
+    match got {
+        Ok(read) => println!(
+            "linked on {conversation}: {statements} statements, {} bytes",
+            read.rows[0].0.dumps().len()
+        ),
+        Err(error) => {
+            println!("linked on {conversation}: forwarded ({error}), {statements} statements")
+        }
+    }
+}
+
+fn responses_on(reader: &dyn RecordReader, conversation: &str) {
+    use mentis_ops::ReadOp;
+    use mentis_ops::conversation_live::{
+        ConversationResponses, ConversationResponsesArgs, ResponseField,
+    };
+    for field in [ResponseField::Awaiting, ResponseField::Failures] {
+        let mut scope = reader.read_scope(ReadClass::Foreground).unwrap();
+        let before = scope.statements();
+        let got = ConversationResponses.read(
+            scope.as_mut(),
+            &mentis_ops::ReadRequest {
+                args: ConversationResponsesArgs {
+                    conversation: conversation.to_owned(),
+                    field,
+                },
+                cursor: None,
+                limit: None,
+                deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            },
+        );
+        println!(
+            "responses on {conversation}: {} statements, {}",
+            scope.statements() - before,
+            if got.is_ok() { "answered" } else { "forwarded" }
+        );
+    }
+}
+
+fn owed_on(reader: &dyn RecordReader, conversation: &str) {
+    use mentis_ops::ReadOp;
+    use mentis_ops::conversation_live::{ConversationOwed, ConversationOwedArgs};
+    let mut scope = reader.read_scope(ReadClass::Foreground).unwrap();
+    let before = scope.statements();
+    let got = ConversationOwed.read(
+        scope.as_mut(),
+        &mentis_ops::ReadRequest {
+            args: ConversationOwedArgs {
+                conversation: conversation.to_owned(),
+                overlay: mentis_ops::overlay::Overlay::from_decoded_poll_for_server(
+                    Some(std::sync::Arc::new(Vec::new())),
+                    None,
+                    None,
+                ),
+            },
+            cursor: None,
+            limit: None,
+            deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        },
+    );
+    println!(
+        "owed on {conversation}: {} statements, {}",
+        scope.statements() - before,
+        if got.is_ok() { "answered" } else { "forwarded" }
+    );
+}
+
 fn scans_chained(line: &str) -> bool {
     let Some(rest) = line.strip_prefix("SCAN ") else {
         return false;
@@ -390,15 +520,48 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
         let e = answered.entry(op).or_default();
         match got {
             worker_reads::Read::Body(_) => e.0 += 1,
-            worker_reads::Read::NotOwned | worker_reads::Read::Unavailable | worker_reads::Read::Busy => e.1 += 1,
+            worker_reads::Read::NotOwned
+            | worker_reads::Read::Unavailable
+            | worker_reads::Read::Busy => e.1 += 1,
         }
     }
+    // A declared source makes the public `find` forward before its record half. Plan that half
+    // directly as well: R5.2 owns acquired material, while this migration owns indexed entries.
+    let _ = mentis_ops::find::record_hits(
+        &reader,
+        ReadClass::Agent,
+        &mentis_ops::find::FindAsk {
+            q: "release".to_owned(),
+            limit: 40,
+            here: None,
+        },
+    );
 
     // M5's Conversation window, each of its forms, on the copy's largest Conversation: its
     // statements are in the trace, and what it costs there is printed for the record.
     let largest = largest_conversation(&root);
     window_on(&reader, &root, &largest);
     secondary_on(&reader, &window, &largest);
+    let placed = pick(
+        "SELECT l.link_to FROM entry l JOIN entry c ON c.id=l.link_to \
+         WHERE l.link_relation='scoped-to' AND c.family='entry' \
+           AND c.def_name='conversation' AND c.link_relation IS NULL \
+           AND NOT EXISTS (SELECT 1 FROM entry s WHERE s.link_to=l.id \
+                           AND s.link_relation='supersedes') \
+         ORDER BY l.seq DESC LIMIT 1",
+    );
+    instructions_on(&reader, if placed.is_empty() { &largest } else { &placed });
+    let linked = pick(
+        "SELECT l.link_to FROM entry l JOIN entry c ON c.id=l.link_to \
+         WHERE l.link_relation='linked-into' AND c.family='entry' \
+           AND c.def_name='conversation' AND c.link_relation IS NULL \
+           AND NOT EXISTS (SELECT 1 FROM entry s WHERE s.link_to=l.id \
+                           AND s.link_relation='supersedes') \
+         ORDER BY l.seq DESC LIMIT 1",
+    );
+    linked_on(&reader, if linked.is_empty() { &largest } else { &linked });
+    responses_on(&reader, &largest);
+    owed_on(&reader, &largest);
 
     let mut statements = BTreeMap::<String, u32>::new();
     for file in std::fs::read_dir(&trace).unwrap() {
@@ -454,6 +617,10 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_server::turns::OUTCOME_STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }
+    // And the material ladder's challenge resolution and FTS-scoped adoption home lookup.
+    for sql in mentis_server::turns::LADDER_STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
     // And a native Magnet activation's atomic commit: claim and stable-key candidates are bounded
     // by act, an ordinary operation key by actor, and every other read is a point or chain-head look.
     for sql in mentis_server::front::activate::NATIVE_COMMIT_STATEMENTS {
@@ -499,6 +666,7 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
         .or_default();
 
     let mut scans = Vec::new();
+    let mut fts_plans = 0;
     let mut checked = 0;
     for sql in statements.keys() {
         if sql.ends_with(" <cut>") {
@@ -518,6 +686,17 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
                     .join("\n    ")
             ));
         }
+        if sql.contains("entry_fts") && sql.contains(" MATCH ") {
+            assert!(
+                lines.iter().any(|line| {
+                    line.contains("VIRTUAL TABLE INDEX")
+                        && (line.contains("entry_fts") || line.contains("SCAN f"))
+                }),
+                "find's broad retrieval did not select an FTS virtual index:\n{sql}\n    {}",
+                lines.join("\n    ")
+            );
+            fts_plans += 1;
+        }
     }
     println!("ops answered/forwarded: {answered:?}");
     println!(
@@ -529,4 +708,5 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
         "whole-table reads at the door:\n{}",
         scans.join("\n")
     );
+    assert!(fts_plans > 0, "find's FTS statement was traced and planned");
 }

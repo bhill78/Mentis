@@ -1,6 +1,12 @@
 //! R4.2's owner-side durable views.
 
+use mentis_ops::annotations::ConversationOrigin;
+use mentis_ops::conversation_live::{
+    ConversationInstructions, ConversationLinked, ConversationLinkedArgs, ConversationResponses,
+    ConversationResponsesArgs, ResponseField,
+};
 use mentis_ops::conversation_secondary::{self, ConversationSecondary, ConversationSecondaryArgs};
+use mentis_ops::conversation_secondary::{TurnFields, TurnFieldsArgs};
 use mentis_ops::conversation_window::{self, ConversationWindow, ConversationWindowArgs, Mode};
 use mentis_ops::pyjson::{Py, dict};
 use mentis_ops::views::{
@@ -152,15 +158,57 @@ fn turns(context: &Context, ask: &Ask) -> Reply {
     let Some(query) = Query::parse(&ask.query) else {
         return Reply::NotOwned;
     };
-    // `?fields=` (M5) is its own form of this read, and Python's.
-    if !query.all("fields").is_empty() {
-        return Reply::NotOwned;
-    }
     let ids = match turn_ids(&query) {
         Ok(v) => v,
         Err(r) => return r,
     };
     let live = context.snapshots.for_read();
+    if query.first("fields").is_some() || Query::sent_blank(&ask.query, "fields") {
+        let raw = query.all("fields").join(",");
+        let mut fields = Vec::new();
+        for field in raw
+            .split(',')
+            .map(python::strip)
+            .filter(|field| !field.is_empty())
+        {
+            if !fields.iter().any(|seen| seen == field) {
+                fields.push(field.to_owned());
+            }
+        }
+        if fields.is_empty() {
+            return refused("name the fields: ?fields=addressees,expectations,returned_with");
+        }
+        if let Some(unknown) = fields.iter().find(|field| {
+            !matches!(
+                field.as_str(),
+                "addressees" | "expectations" | "returned_with"
+            )
+        }) {
+            let Some(shown) = python::repr(unknown) else {
+                return Reply::NotOwned;
+            };
+            return refused(&format!(
+                "no such field: {shown}; ask for any of addressees, expectations, returned_with"
+            ));
+        }
+        let asked = TurnFieldsArgs {
+            ids,
+            fields,
+            overlay: live.overlay.clone(),
+        };
+        return match read(
+            context,
+            &TurnFields {
+                window: Some(&*context.window),
+            },
+            &asked,
+            None,
+        ) {
+            Ok(mut read) => answer(read.rows.pop().unwrap().0),
+            Err(OpError::NotOwned { .. }) => Reply::NotOwned,
+            Err(error) => failed(error),
+        };
+    }
     let asked = TurnsViewArgs {
         turns: ids,
         overlay: live.overlay.clone(),
@@ -271,6 +319,93 @@ fn conversation_fields(context: &Context, ask: &Ask) -> Reply {
     let Some(rest) = ask.path.strip_prefix("/api/conversations/") else {
         return Reply::NotOwned;
     };
+    if let Some(conversation) = rest.strip_suffix("/origin") {
+        if !plain_id(conversation) {
+            return Reply::NotOwned;
+        }
+        return match read(context, &ConversationOrigin, &conversation.to_owned(), None) {
+            Ok(mut result) => answer(result.rows.pop().unwrap().0),
+            Err(error) => failed(error),
+        };
+    }
+    if let Some(conversation) = rest.strip_suffix("/instructions") {
+        if !plain_id(conversation) {
+            return Reply::NotOwned;
+        }
+        return match read(
+            context,
+            &ConversationInstructions,
+            &conversation.to_owned(),
+            None,
+        ) {
+            Ok(mut result) => answer(result.rows.pop().unwrap().0),
+            Err(OpError::NotFound { .. }) => Reply::NotOwned,
+            Err(error) => failed(error),
+        };
+    }
+    if let Some(conversation) = rest.strip_suffix("/linked") {
+        if !plain_id(conversation) {
+            return Reply::NotOwned;
+        }
+        let live = context.snapshots.for_read();
+        return match read(
+            context,
+            &ConversationLinked {
+                window: Some(&context.window),
+            },
+            &ConversationLinkedArgs {
+                conversation: conversation.to_owned(),
+                overlay: live.overlay.clone(),
+            },
+            None,
+        ) {
+            Ok(mut result) => answer(result.rows.pop().unwrap().0),
+            Err(OpError::NotFound { .. }) => Reply::NotOwned,
+            Err(error) => failed(error),
+        };
+    }
+    if let Some(conversation) = rest.strip_suffix("/owed") {
+        if !plain_id(conversation) {
+            return Reply::NotOwned;
+        }
+        let live = context.snapshots.for_read();
+        return match read(
+            context,
+            &mentis_ops::conversation_live::ConversationOwed,
+            &mentis_ops::conversation_live::ConversationOwedArgs {
+                conversation: conversation.to_owned(),
+                overlay: live.overlay.clone(),
+            },
+            None,
+        ) {
+            Ok(mut result) => answer(result.rows.pop().unwrap().0),
+            Err(OpError::NotFound { .. }) => Reply::NotOwned,
+            Err(error) => failed(error),
+        };
+    }
+    for (suffix, field) in [
+        ("/awaiting", ResponseField::Awaiting),
+        ("/failures", ResponseField::Failures),
+    ] {
+        if let Some(conversation) = rest.strip_suffix(suffix) {
+            if !plain_id(conversation) {
+                return Reply::NotOwned;
+            }
+            return match read(
+                context,
+                &ConversationResponses,
+                &ConversationResponsesArgs {
+                    conversation: conversation.to_owned(),
+                    field,
+                },
+                None,
+            ) {
+                Ok(mut result) => answer(result.rows.pop().unwrap().0),
+                Err(OpError::NotFound { .. }) => Reply::NotOwned,
+                Err(error) => failed(error),
+            };
+        }
+    }
     if !plain_id(rest) {
         return Reply::NotOwned;
     }

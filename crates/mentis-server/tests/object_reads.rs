@@ -204,6 +204,10 @@ fn every_read_is_python_s_bytes_or_forwarded() {
     };
     // A read that always forwards doesn't pass here.
     for (name, sort) in [
+        ("conversation-fields", "instructions"),
+        ("conversation-fields", "linked"),
+        ("conversation-fields", "owed"),
+        ("turns", "fields"),
         ("document", "held"),
         ("document", "no bytes"),
         ("document", "refused"),
@@ -217,6 +221,7 @@ fn every_read_is_python_s_bytes_or_forwarded() {
         ("references", "resolve"),
         ("references", "find"),
         ("find", "find"),
+        ("recall", "refused before composition"),
         ("check_rendering", "checked"),
         ("check_rendering", "too long"),
         ("check_rendering", "nothing given"),
@@ -229,6 +234,7 @@ fn every_read_is_python_s_bytes_or_forwarded() {
         ("post-search", "garbled"),
         ("references", "odd limit"),
         ("find", "odd arguments"),
+        ("recall", "composition forwarded"),
         ("check_rendering", "forward: a list"),
         ("check_rendering", "forward: syntax"),
         ("check_rendering", "forward: odd"),
@@ -287,6 +293,100 @@ fn every_read_is_python_s_bytes_or_forwarded() {
     }
     // A long list of forwards is a report's number. Printed so it is looked at.
     println!("forwarded: {}", forwarded.len());
+}
+
+#[test]
+fn find_cost_is_independent_of_tenfold_unrelated_history() {
+    let brain = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "find-tenfold");
+    on_brain("change", &brain);
+    let ask = mentis_ops::find::FindAsk {
+        q: "needle".to_owned(),
+        limit: 40,
+        here: None,
+    };
+
+    let run = |brain: &Path| {
+        let record = Brain::open(brain).unwrap();
+        let mut best = Duration::MAX;
+        let mut answer = None;
+        for _ in 0..5 {
+            let started = Instant::now();
+            let got = mentis_ops::find::record_hits(&record, ReadClass::Agent, &ask)
+                .unwrap()
+                .dumps();
+            best = best.min(started.elapsed());
+            answer = Some(got);
+        }
+        (answer.unwrap(), best)
+    };
+
+    let (before, small) = run(&brain);
+    let grown: Value =
+        serde_json::from_str(&side(&["grow-unrelated", brain.to_str().unwrap(), "2000"])).unwrap();
+    assert_eq!(grown["turns"], 2000);
+    let (after, large) = run(&brain);
+    assert_eq!(
+        after, before,
+        "unrelated history cannot change find's answer"
+    );
+    eprintln!(
+        "find over +{} unrelated Turns: {:?} -> {:?}",
+        grown["turns"], small, large
+    );
+    assert!(
+        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+        "tenfold unrelated-history guard: {small:?} -> {large:?}"
+    );
+}
+
+#[test]
+fn turn_fields_cost_is_independent_of_unrelated_history() {
+    let brain = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "turn-fields-tenfold");
+    on_brain("change", &brain);
+    let world: Value =
+        serde_json::from_slice(&std::fs::read(brain.join("r5-1-world.json")).unwrap()).unwrap();
+    let turn = world["plain_post"].as_str().unwrap();
+    let query = format!("ids={turn}&fields=returned_with,addressees,expectations");
+    let small_root = brain.with_file_name("turn-fields-small");
+    let large_root = brain.with_file_name("turn-fields-large");
+    copy_dir(&brain, &small_root);
+    copy_dir(&brain, &large_root);
+
+    let run = |root: &Path| {
+        let context = context(root);
+        let mut best = Duration::MAX;
+        let mut answer = None;
+        for _ in 0..5 {
+            let started = Instant::now();
+            let got = answered("turns", &context, "/api/turns", &query);
+            best = best.min(started.elapsed());
+            answer = Some(match got {
+                Reply::Answer {
+                    status: 200, body, ..
+                } => body,
+                other => panic!("turn fields not answered: {other:?}"),
+            });
+        }
+        (answer.unwrap(), best)
+    };
+    let (before, small) = run(&small_root);
+    let grown: Value = serde_json::from_str(&side(&[
+        "grow-unrelated",
+        large_root.to_str().unwrap(),
+        "2000",
+    ]))
+    .unwrap();
+    assert_eq!(grown["turns"], 2000);
+    let (after, large) = run(&large_root);
+    assert_eq!(after, before, "unrelated history cannot change Turn fields");
+    eprintln!(
+        "Turn fields over +{} unrelated Turns: {:?} -> {:?}",
+        grown["turns"], small, large
+    );
+    assert!(
+        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+        "tenfold unrelated-history guard: {small:?} -> {large:?}"
+    );
 }
 
 fn cut(text: &str) -> String {

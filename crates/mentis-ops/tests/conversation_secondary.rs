@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use mentis_ops::conversation_secondary::{
-    ConversationSecondary, ConversationSecondaryArgs, FIELDS, MOST,
+    ConversationSecondary, ConversationSecondaryArgs, FIELDS, MOST, TurnFields, TurnFieldsArgs,
 };
 use mentis_ops::overlay::{ActiveExecution, Overlay, RunObservations};
 use mentis_ops::window::Window;
@@ -56,6 +56,37 @@ fn world() -> (PathBuf, Value) {
     );
     eprintln!("Python wrote and answered in {:?}", started.elapsed());
     (root, serde_json::from_slice(&done.stdout).unwrap())
+}
+
+fn ask_fields(
+    brain: &dyn RecordReader,
+    window: &Window,
+    live: &Overlay,
+    ids: &[String],
+    fields: &[&str],
+) -> (Value, u32) {
+    let mut scope = brain.read_scope(ReadClass::Foreground).unwrap();
+    let before = scope.statements();
+    let mut got = TurnFields {
+        window: Some(window),
+    }
+    .read(
+        scope.as_mut(),
+        &ReadRequest {
+            args: TurnFieldsArgs {
+                ids: ids.to_vec(),
+                fields: fields.iter().map(|field| (*field).to_owned()).collect(),
+                overlay: live.clone(),
+            },
+            cursor: None,
+            limit: None,
+            deadline: Instant::now() + Duration::from_secs(60),
+        },
+    )
+    .unwrap();
+    let statements = scope.statements() - before;
+    let row = got.rows.pop().unwrap().0;
+    (serde_json::from_str(&row.dumps()).unwrap(), statements)
 }
 
 fn overlay(answer: &Value) -> Overlay {
@@ -228,6 +259,28 @@ fn each_secondary_field_is_pythons_and_its_statements_do_not_follow_the_ids() {
             "{id}: only the fields"
         );
     }
+
+    // Rust owns that fields form when every asked Turn is exact. Requested field order and
+    // selection are preserved, and its cost is constant in the number of ids.
+    let many_ids: Vec<String> = py["many_roots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| id.as_str().unwrap().to_owned())
+        .collect();
+    let selected = ["returned_with", "addressees"];
+    let (fields_form, fields_cost) = ask_fields(&brain, &window, &live, &many_ids, &selected);
+    assert_eq!(fields_form["fields"], serde_json::json!(selected));
+    assert_eq!(fields_form["limit"], MOST);
+    for row in fields_form["turns"].as_array().unwrap() {
+        let id = row["id"].as_str().unwrap();
+        assert_eq!(row["turn"]["id"], id);
+        assert_eq!(row["turn"].as_object().unwrap().len(), 1 + selected.len());
+        for field in selected {
+            assert_eq!(row["turn"][field], py["turns"][id][field], "fields form {id} {field}");
+        }
+    }
+    assert!(fields_cost <= TurnFields::BUDGET.statements);
 
     // Statements: the same for 8 posts as for 64 with the same features (an ask, a reply, a later
     // addressing, a failed delivery, what a run returned), and no more for fewer.

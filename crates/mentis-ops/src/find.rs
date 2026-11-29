@@ -13,8 +13,8 @@
 //! - **What Python raises on:** a Participant, Conversation or Topic with no name that reads as text.
 //! - **A bare number in other digits,** which `int` reads and `isdigit` doesn't always.
 //!
-//! **A step to a scope.** `find` reads every Turn of every Conversation at worst, which no one scope's
-//! limit would hold. Each step's statements are fixed, and the scope goes between steps.
+//! **A step to a scope.** FTS supplies a bounded candidate set; current-version and Conversation-local
+//! validation use scopes of their own. Unrelated history is never read.
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -37,9 +37,6 @@ use crate::{Budget, OpError, ReadAnswer, ReadOp, ReadRequest, python};
 const PHRASE_CHARS: usize = 500;
 /// How much a hit shows of its Turn.
 const SAID_MAX: usize = 160;
-/// How many Turns one step reads at most, while reading on.
-const TURN_BATCH: usize = 100;
-
 const PARTICIPANT: &str = "participant";
 const IN_CONVERSATION_SQL: &str = "SELECT e.id, e.recorded_at FROM entry e \
      WHERE e.id IN (SELECT l.link_from FROM entry l \
@@ -59,15 +56,125 @@ const SUPERSEDING: &str = "SELECT json_extract(body, '$.relation') FROM entry \
      WHERE family = 'definition' AND json_extract(body, '$.substrate_role') = 'supersedes' \
      ORDER BY seq LIMIT 1";
 
-/// `Conversations.topics`, for many: each Topic once under each home, in the order `read` gives them.
-const TOPICS: &str = "SELECT DISTINCT l.link_to, e.id, e.seq FROM entry l \
-     JOIN entry e ON e.id = l.link_from \
-     WHERE l.link_relation = 'topic-of' \
-       AND l.link_to IN (SELECT value FROM json_each(?1)) ORDER BY e.seq";
-
 /// `corpus.links(relation=needle)`.
 const LINKS_OF: &str = "SELECT id, link_from, link_to FROM entry \
      WHERE link_relation IS NOT NULL AND link_relation = ?1 ORDER BY seq";
+
+/// FTS first, current-view validation second. The virtual-table lookup returns only matching rows;
+/// the two correlated tests use the append-time indexes and never walk unrelated history.
+const FTS_CANDIDATES: &str = "WITH RECURSIVE superseding(relation) AS ( \
+       SELECT json_extract(body, '$.relation') FROM entry \
+        WHERE family = 'definition' AND json_extract(body, '$.substrate_role') = 'supersedes' \
+        ORDER BY seq LIMIT 1), \
+     hits(rowid, source, kind, conversation) AS ( \
+       SELECT f.rowid, f.ref, f.kind, f.conversation \
+        FROM entry_fts f WHERE entry_fts MATCH ?1 AND f.family = 'entry' \
+          AND f.kind IN ('participant','conversation','topic','contribution')), \
+     line(rowid, source, ref, kind, conversation, depth) AS ( \
+       SELECT rowid, source, source, kind, conversation, 0 FROM hits \
+       UNION ALL \
+       SELECT n.rowid, n.source, l.link_to, n.kind, n.conversation, n.depth + 1 \
+        FROM line n JOIN entry l ON l.link_from = n.ref JOIN superseding s \
+          ON l.link_relation = s.relation WHERE n.depth < 64), \
+     roots(rowid, ref, kind, conversation) AS ( \
+       SELECT n.rowid, n.ref, n.kind, n.conversation FROM line n \
+        WHERE NOT EXISTS (SELECT 1 FROM entry l, superseding s \
+          WHERE l.link_from = n.ref AND l.link_relation = s.relation)) \
+     SELECT h.ref, h.kind, COALESCE(h.conversation, root.conversation) \
+      FROM roots h LEFT JOIN entry_fts root ON root.ref = h.ref \
+      ORDER BY COALESCE((SELECT seq FROM entry WHERE id = COALESCE(h.conversation, \
+                         root.conversation)), 9223372036854775807), \
+               COALESCE((SELECT seq FROM entry WHERE id = h.ref), h.rowid), h.rowid LIMIT ?2";
+
+const FTS_TRIGRAM_CANDIDATES: &str = "WITH RECURSIVE superseding(relation) AS ( \
+       SELECT json_extract(body, '$.relation') FROM entry \
+        WHERE family = 'definition' AND json_extract(body, '$.substrate_role') = 'supersedes' \
+        ORDER BY seq LIMIT 1), \
+     hits(rowid, source, kind, conversation) AS ( \
+       SELECT f.rowid, f.ref, f.kind, f.conversation \
+        FROM entry_fts_trigram f WHERE entry_fts_trigram MATCH ?1 AND f.family = 'entry' \
+          AND f.kind IN ('participant','conversation','topic','contribution')), \
+     line(rowid, source, ref, kind, conversation, depth) AS ( \
+       SELECT rowid, source, source, kind, conversation, 0 FROM hits \
+       UNION ALL \
+       SELECT n.rowid, n.source, l.link_to, n.kind, n.conversation, n.depth + 1 \
+        FROM line n JOIN entry l ON l.link_from = n.ref JOIN superseding s \
+          ON l.link_relation = s.relation WHERE n.depth < 64), \
+     roots(rowid, ref, kind, conversation) AS ( \
+       SELECT n.rowid, n.ref, n.kind, n.conversation FROM line n \
+        WHERE NOT EXISTS (SELECT 1 FROM entry l, superseding s \
+          WHERE l.link_from = n.ref AND l.link_relation = s.relation)) \
+     SELECT h.ref, h.kind, COALESCE(h.conversation, root.conversation) \
+      FROM roots h LEFT JOIN entry_fts_trigram root ON root.ref = h.ref \
+      ORDER BY COALESCE((SELECT seq FROM entry WHERE id = COALESCE(h.conversation, \
+                         root.conversation)), 9223372036854775807), \
+               COALESCE((SELECT seq FROM entry WHERE id = h.ref), h.rowid), h.rowid LIMIT ?2";
+
+#[derive(Clone, Debug)]
+struct Candidate {
+    id: String,
+    kind: String,
+    conversation: Option<String>,
+}
+
+fn quoted(term: &str) -> String {
+    format!("\"{}\"", term.replace('"', "\"\""))
+}
+
+/// Progressive expansion: exact words in titles, substring titles, then substring prose. The
+/// second stage is what preserves Python's correct title hits (`plan` -> `Planning`); keeping it
+/// ahead of prose also preserves Python's useful names-before-Turns ranking.
+fn fts_queries(needle: &str) -> [(bool, String); 3] {
+    let title = format!("title : {}", quoted(needle));
+    [
+        (false, title.clone()),
+        (true, title),
+        (true, quoted(needle)),
+    ]
+}
+
+fn indexed_candidates(
+    record: &dyn RecordReader,
+    class: ReadClass,
+    needle: &str,
+    _wanted: usize,
+) -> Result<Vec<Candidate>, OpError> {
+    const CAP: i64 = 2000;
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for (trigram, query) in fts_queries(needle) {
+        let stage = step(record, class, |scope| {
+            let mut rows = Vec::new();
+            scope.query(
+                if trigram {
+                    FTS_TRIGRAM_CANDIDATES
+                } else {
+                    FTS_CANDIDATES
+                },
+                &[Param::Text(&query), Param::Integer(CAP)],
+                &mut |row| {
+                    rows.push(Candidate {
+                        id: text(row, 0)?.unwrap_or_default(),
+                        kind: text(row, 1)?.unwrap_or_default(),
+                        conversation: text(row, 2)?,
+                    });
+                    Ok(Flow::Continue)
+                },
+            )?;
+            Ok(rows)
+        })?;
+        for row in stage {
+            if seen.insert(row.id.clone()) {
+                out.push(row);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn progressive_match(lowered: &str, needle: &str) -> bool {
+    lowered.contains(needle)
+}
 
 /// What `find` asks.
 #[derive(Clone, Debug)]
@@ -219,42 +326,6 @@ fn name_of<'a>(body: &'a Py, field: &str) -> Result<(&'a str, String), OpError> 
     let lowered =
         python::lower(name).ok_or_else(|| python_says("a name in letters newer than Python's"))?;
     Ok((name, lowered))
-}
-
-/// `Conversations.topics` for each Conversation: home -> (Topic, body), in `read`'s order.
-fn topics_of(
-    scope: &mut dyn ReadScope,
-    conversations: &[&str],
-) -> Result<HashMap<String, Vec<(String, Py)>>, OpError> {
-    let list = mentis_rules::id_list(conversations.iter().copied());
-    let mut rows: Vec<(String, String)> = Vec::new();
-    scope.query(TOPICS, &[Param::Text(&list)], &mut |row| {
-        rows.push((
-            text(row, 0)?.unwrap_or_default(),
-            text(row, 1)?.unwrap_or_default(),
-        ));
-        Ok(Flow::Continue)
-    })?;
-    let ids: Vec<Id> = {
-        let mut ids: Vec<Id> = rows.iter().map(|(_, topic)| Id(topic.clone())).collect();
-        ids.sort();
-        ids.dedup();
-        ids
-    };
-    let readings = now_reads_walking_only_what_changed(scope, &ids)?;
-    let mut out: HashMap<String, Vec<(String, Py)>> = HashMap::new();
-    for (home, topic) in rows {
-        let reading = readings
-            .get(&Id(topic.clone()))
-            .ok_or_else(|| python_says("a Topic that went between two reads"))?;
-        if reading.python_says {
-            return Err(python_says("a Topic Python has to read"));
-        }
-        let body = pyjson::loads(&reading.body_json)
-            .ok_or_else(|| python_says("a body this can't read"))?;
-        out.entry(home).or_default().push((topic, body));
-    }
-    Ok(out)
 }
 
 /// One Conversation's Turns, in `contributions`' order, with the time they're numbered by.
@@ -582,14 +653,13 @@ pub fn record_hits(
             ("why_not", Py::str("nothing to search for")),
         ]));
     }
-
-    let (participants, conversations) = step(record, class, |scope| {
-        Ok((
-            all_of_kind(scope, PARTICIPANT)?,
-            all_of_kind(scope, CONVERSATION)?,
-        ))
-    })?;
-    let cids: Vec<&str> = conversations.iter().map(|(id, _)| id.as_str()).collect();
+    // FTS5's trigram tokenizer deliberately has no posting for one- and two-character
+    // substrings. The Unicode word index can find whole short tokens but cannot prove Python's
+    // mid-token substring answer (and its case folds differ for e.g. the Kelvin sign), so these
+    // uncommon asks stay on the compatibility path rather than returning an incomplete answer.
+    if needle.chars().count() < 3 && !is_entry_ref(needle) {
+        return Err(python_says("a substring shorter than one trigram"));
+    }
 
     let mut exact: Vec<Py> = Vec::new();
     if is_entry_ref(needle)
@@ -602,50 +672,97 @@ pub fn record_hits(
         return Err(python_says("a number in other digits"));
     }
     if needle.bytes().all(|b| b.is_ascii_digit()) {
+        // A Brain-wide coordinate intentionally asks every Conversation. This is an indexed Kind
+        // read, not broad text retrieval; `here` narrows it to one Conversation.
         let at = match python::int(needle) {
             python::PythonInt::Value(at) => at,
             _ => return Err(python_says("a number past what `int` reads")),
         };
         let scope_ids: Vec<String> = match &ask.here {
             Some(here) if !here.is_empty() => vec![here.clone()],
-            _ => cids.iter().map(|id| (*id).to_owned()).collect(),
+            _ => step(record, class, |scope| all_of_kind(scope, CONVERSATION))?
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect(),
         };
         exact.extend(coordinate(record, class, at, &scope_ids)?);
     }
 
-    let mut found: Vec<Py> = Vec::new();
-    for (id, body) in &participants {
-        let (alias, lowered) = name_of(body, "alias")?;
-        if lowered.contains(needle) {
-            found.push(dict([
-                ("what", Py::str(PARTICIPANT)),
-                ("ref", Py::str(id.as_str())),
-                ("name", Py::str(alias)),
-            ]));
+    let candidates = indexed_candidates(record, class, needle, ask.limit.saturating_mul(3))?;
+    let ids: Vec<Id> = candidates.iter().map(|row| Id(row.id.clone())).collect();
+    let readings = if ids.is_empty() {
+        HashMap::new()
+    } else {
+        step(record, class, |scope| {
+            now_reads_walking_only_what_changed(scope, &ids).map_err(OpError::from)
+        })?
+    };
+    let mut participants = Vec::new();
+    let mut named = Vec::new();
+    let mut turn_candidates = Vec::new();
+    for candidate in candidates {
+        let Some(reading) = readings.get(&Id(candidate.id.clone())) else {
+            continue;
+        };
+        if reading.python_says {
+            return Err(python_says("an indexed entry Python has to read"));
         }
-    }
-    let topics = step(record, class, |scope| topics_of(scope, &cids))?;
-    for (id, body) in &conversations {
-        let (name, lowered) = name_of(body, "name")?;
-        if lowered.contains(needle) {
-            found.push(dict([
-                ("what", Py::str(CONVERSATION)),
-                ("ref", Py::str(id.as_str())),
-                ("name", Py::str(name)),
-            ]));
-        }
-        for (topic, body) in topics.get(id).map_or(&[][..], Vec::as_slice) {
-            let (name, lowered) = name_of(body, "name")?;
-            if lowered.contains(needle) {
-                found.push(dict([
-                    ("what", Py::str("topic")),
-                    ("ref", Py::str(topic.as_str())),
-                    ("name", Py::str(name)),
-                    ("conversation", Py::str(id.as_str())),
-                ]));
+        let body = pyjson::loads(&reading.body_json)
+            .ok_or_else(|| python_says("a body this can't read"))?;
+        match candidate.kind.as_str() {
+            PARTICIPANT => {
+                let (alias, lowered) = name_of(&body, "alias")?;
+                if progressive_match(&lowered, needle) {
+                    participants.push(dict([
+                        ("what", Py::str(PARTICIPANT)),
+                        ("ref", Py::Str(candidate.id)),
+                        ("name", Py::str(alias)),
+                    ]));
+                }
             }
+            CONVERSATION => {
+                let (name, lowered) = name_of(&body, "name")?;
+                if progressive_match(&lowered, needle) {
+                    named.push(dict([
+                        ("what", Py::str(CONVERSATION)),
+                        ("ref", Py::Str(candidate.id)),
+                        ("name", Py::str(name)),
+                    ]));
+                }
+            }
+            "topic" => {
+                let (name, lowered) = name_of(&body, "name")?;
+                if progressive_match(&lowered, needle) {
+                    named.push(dict([
+                        ("what", Py::str("topic")),
+                        ("ref", Py::Str(candidate.id)),
+                        ("name", Py::str(name)),
+                        (
+                            "conversation",
+                            candidate.conversation.map_or(Py::None, Py::Str),
+                        ),
+                    ]));
+                }
+            }
+            "contribution" => {
+                let said = turn_line(reading)?;
+                let lowered =
+                    python::lower(&said).ok_or_else(|| python_says("words in newer letters"))?;
+                if progressive_match(&lowered, needle) {
+                    if has_fill_fence(&said) {
+                        return Err(python_says(
+                            "a matching Turn with a fillable block: the render engine",
+                        ));
+                    }
+                    turn_candidates.push((candidate, said));
+                }
+            }
+            _ => {}
         }
     }
+
+    let mut found = participants;
+    found.extend(named);
     if needle.contains('-') {
         found.extend(step(record, class, |scope| link_rows(scope, needle))?);
     }
@@ -655,63 +772,75 @@ pub fn record_hits(
         .filter_map(|row| row.get("ref").and_then(Py::as_str))
         .map(str::to_owned)
         .collect();
-    let cap = ask.limit.saturating_mul(3);
-    for (cid, body) in &conversations {
-        let conversation_name = name_of(body, "name")?.0;
-        let turns = step(record, class, |scope| turns_of(scope, cid))?;
-        let walking: Vec<&(String, f64)> =
-            turns.iter().filter(|(id, _)| !seen.contains(id)).collect();
-        let mut numbers: Option<HashMap<&str, usize>> = None;
-        let mut at = 0;
-        'walk: while at < walking.len() {
-            // Past the cap only the next Turn of this Conversation is read.
-            let size = if found.len() >= cap { 1 } else { TURN_BATCH };
-            let batch = &walking[at..walking.len().min(at + size)];
-            let ids: Vec<Id> = batch.iter().map(|(id, _)| Id(id.clone())).collect();
-            let readings = step(record, class, |scope| {
-                now_reads_walking_only_what_changed(scope, &ids).map_err(OpError::from)
-            })?;
-            for (id, _) in batch {
-                let reading = readings
-                    .get(&Id(id.clone()))
-                    .ok_or_else(|| python_says("a Turn that went between two reads"))?;
-                if reading.python_says {
-                    return Err(python_says("a Turn Python has to read"));
-                }
-                let said = turn_line(reading)?;
-                let low =
-                    python::lower(&said).ok_or_else(|| python_says("words in newer letters"))?;
-                if low.contains(needle) {
-                    if has_fill_fence(&said) {
-                        return Err(python_says(
-                            "a matching Turn with a fillable block: the render engine",
-                        ));
-                    }
-                    let numbering = numbers.get_or_insert_with(|| {
-                        let mut out = HashMap::with_capacity(turns.len());
-                        for (n, tid) in numbered(&turns).into_iter().enumerate() {
-                            out.entry(tid).or_insert(n + 1);
-                        }
-                        out
-                    });
-                    found.push(dict([
-                        ("what", Py::str("turn")),
-                        ("ref", Py::str(id.as_str())),
-                        ("conversation", Py::str(cid.as_str())),
-                        ("conversation_name", Py::str(conversation_name)),
-                        (
-                            "number",
-                            numbering.get(id.as_str()).map_or(Py::None, |n| Py::int(*n)),
-                        ),
-                        ("said", Py::Str(first_chars(&said, SAID_MAX))),
-                    ]));
-                }
-                at += 1;
-                if found.len() >= cap {
-                    break 'walk;
-                }
+    let homes: Vec<Id> = {
+        let mut homes: Vec<Id> = turn_candidates
+            .iter()
+            .filter_map(|(candidate, _)| candidate.conversation.clone().map(Id))
+            .collect();
+        homes.sort();
+        homes.dedup();
+        homes
+    };
+    let home_readings = if homes.is_empty() {
+        HashMap::new()
+    } else {
+        step(record, class, |scope| {
+            now_reads_walking_only_what_changed(scope, &homes).map_err(OpError::from)
+        })?
+    };
+    let mut numbering: HashMap<String, HashMap<String, usize>> = HashMap::new();
+    for home in &homes {
+        let turns = step(record, class, |scope| turns_of(scope, &home.0))?;
+        numbering.insert(
+            home.0.clone(),
+            numbered(&turns)
+                .into_iter()
+                .enumerate()
+                .map(|(at, id)| (id.to_owned(), at + 1))
+                .collect(),
+        );
+    }
+    let turn_cap = ask.limit.saturating_mul(3);
+    let mut turn_home: Option<String> = None;
+    let mut home_at_cap = false;
+    let mut home_only_first = false;
+    for (candidate, said) in turn_candidates {
+        if seen.contains(&candidate.id) {
+            continue;
+        }
+        let Some(home) = candidate.conversation else {
+            return Err(python_says("an indexed Turn with no Conversation"));
+        };
+        if turn_home.as_deref() != Some(&home) {
+            turn_home = Some(home.clone());
+            home_at_cap = false;
+            home_only_first = found.len() >= turn_cap;
+        }
+        if home_at_cap {
+            continue;
+        }
+        let conversation_name = conversation_name_now(&home_readings, &home)?;
+        let number = numbering
+            .get(&home)
+            .and_then(|numbers| numbers.get(&candidate.id))
+            .map_or(Py::None, |number| Py::int(*number));
+        // Once Python has reached its cap, each later Conversation reads exactly its first Turn
+        // and stops. An indexed candidate past #1 proves that first Turn did not match.
+        if home_only_first {
+            home_at_cap = true;
+            if number != Py::int(1) {
+                continue;
             }
         }
+        found.push(dict([
+            ("what", Py::str("turn")),
+            ("ref", Py::Str(candidate.id)),
+            ("conversation", Py::Str(home)),
+            ("conversation_name", conversation_name),
+            ("number", number),
+            ("said", Py::Str(first_chars(&said, SAID_MAX))),
+        ]));
+        home_at_cap = found.len() >= turn_cap;
     }
 
     // `here` doesn't filter: it only decides what is offered first.
