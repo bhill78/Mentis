@@ -8,6 +8,7 @@
 
 use mentis_record::write::{ActRecord, Appended};
 
+use super::control::Controlled;
 use super::drain::Admitted;
 use super::durable::{DurableEnd, DurableStart};
 use super::{NativeOutcome, NativeSession, PromptSpec};
@@ -33,12 +34,26 @@ pub struct CoordinatedOutcome {
 /// held from before the durable start through the end append and live projection, then released on
 /// every return path.
 pub async fn perform(
-    _admission: Admitted,
+    control: Controlled,
+    admission: Admitted,
     session: NativeSession,
     start: DurableStart,
     prompt: PromptSpec,
     end: EndBuilder,
 ) -> CoordinatedOutcome {
+    let request = start.record.caused_by.as_deref().unwrap_or_default();
+    if !control.matches(&start.record.id, request) || admission.expectation() != Some(request) {
+        let error =
+            "native lifecycle control, drain admission and durable start must name one run/request"
+                .to_owned();
+        let outcome = session.refuse(error.clone(), None).await;
+        return CoordinatedOutcome {
+            outcome,
+            start: None,
+            end: None,
+            record_error: Some(error),
+        };
+    }
     let (prompt, receipt) = match start.prepare(prompt) {
         Ok(prepared) => prepared,
         Err(error) => {

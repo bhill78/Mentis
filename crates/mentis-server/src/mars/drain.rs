@@ -108,6 +108,10 @@ pub struct Admitted {
 }
 
 impl Admitted {
+    pub fn expectation(&self) -> Option<&str> {
+        self.expectation.as_deref()
+    }
+
     pub fn leave(mut self) {
         self.release();
     }
