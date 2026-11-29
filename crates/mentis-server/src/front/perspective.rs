@@ -32,6 +32,10 @@ const LAST_EVENT: &str = "SELECT seq,turn,detail FROM operational \
     INDEXED BY idx_operational_conversation WHERE conversation=?1 AND act='magnet-perspective-event' \
     AND json_extract(detail,'$.magnet')=?2 AND json_extract(detail,'$.perspective') IS ?3 \
     AND json_extract(detail,'$.event')=?4 ORDER BY seq DESC LIMIT 1";
+const LAST_MAGNET_EVENT: &str = "SELECT seq,turn,detail FROM operational \
+    INDEXED BY idx_operational_conversation WHERE conversation=?1 AND act='magnet-perspective-event' \
+    AND json_extract(detail,'$.magnet')=?2 AND json_extract(detail,'$.event')=?3 \
+    ORDER BY seq DESC LIMIT 1";
 const STANDING: &str = "SELECT json_extract(detail,'$.perspective') FROM operational \
     INDEXED BY idx_operational_conversation WHERE conversation=?1 AND act='magnet-perspective-event' \
     AND json_extract(detail,'$.magnet')=?2 AND json_extract(detail,'$.event')='created' \
@@ -39,8 +43,8 @@ const STANDING: &str = "SELECT json_extract(detail,'$.perspective') FROM operati
 const PRIOR_KEY: &str = "SELECT id,detail FROM operational INDEXED BY idx_operational_actor \
     WHERE actor=?1 AND act='operation-keyed' AND json_extract(detail,'$.op')=?2 ORDER BY seq";
 
-pub const STATEMENTS: [&str; 7] = [
-    OWNER, DEFINITION, NODE_KIND, TOPIC_HOME, LAST_EVENT, STANDING, PRIOR_KEY,
+pub const STATEMENTS: [&str; 8] = [
+    OWNER, DEFINITION, NODE_KIND, TOPIC_HOME, LAST_EVENT, LAST_MAGNET_EVENT, STANDING, PRIOR_KEY,
 ];
 
 pub enum Ended {
@@ -230,6 +234,18 @@ fn last_event(
     Ok(found)
 }
 
+fn selected(tx: &mut Txn<'_>, conversation: &str, mid: &str) -> Result<Option<Json>, WriteError> {
+    let mut found = None;
+    tx.query(LAST_MAGNET_EVENT, &[
+        Param::Text(conversation), Param::Text(mid), Param::Text("selected")
+    ], &mut |row| {
+        found = text_col(row, 2).and_then(|raw| serde_json::from_str::<Json>(&raw).ok())
+            .and_then(|detail| detail.get("data")?.get("selected").cloned());
+        Ok(Flow::Stop)
+    })?;
+    Ok(found)
+}
+
 fn topic(tx: &mut Txn<'_>, conversation: &str, mid: &str, topic: &str) -> Result<(), WriteError> {
     if one_text(tx, TOPIC_HOME, &[Param::Text(topic)])?.as_deref() != Some(conversation)
         || last_event(tx, conversation, mid, Some(topic), "created")?.is_none()
@@ -327,8 +343,7 @@ fn operation(
                     if body.get("reason").is_some() { data.insert("reason".into(), reason.clone()); }
                     let row = event(tx, root, at, actor, conversation, mid, Some(topic_id), verb, Json::Object(data), None)?;
                     if matches!(other, Asked::Retire)
-                        && last_event(tx, conversation, mid, None, "selected")?
-                            .and_then(|(_, row)| row.get("data")?.get("selected").cloned()) == Some(Json::String(topic_id.into()))
+                        && selected(tx, conversation, mid)? == Some(Json::String(topic_id.into()))
                     {
                         event(tx, root, at, actor, conversation, mid, None, "selected",
                             serde_json::json!({"selected": null}), None)?;
