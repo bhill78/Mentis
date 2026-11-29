@@ -148,9 +148,10 @@ pub struct OpenRuns {
     open: BTreeMap<u64, OpenStart>,
 }
 
-/// The starts in one conversation after a position, by `idx_operational_conversation`.
+/// The starts in one conversation after a position, by `idx_operational_conversation` (`+act`: never
+/// by 0003's act index, which would read every start there is).
 pub const STARTS_SINCE: &str = "SELECT seq, id, actor, execution, turn, caused_by FROM operational \
-     WHERE conversation = ?1 AND seq > ?2 AND act = 'execution-started' ORDER BY seq";
+     WHERE conversation = ?1 AND seq > ?2 AND +act = 'execution-started' ORDER BY seq";
 /// The ends on one handle after a position, by `idx_operational_execution`.
 pub const ENDS_ON_SINCE: &str = "SELECT seq, caused_by FROM operational \
      WHERE execution = ?1 AND seq > ?2 \

@@ -32,12 +32,13 @@ pub const CARRYING_SINCE: &str = concat!(
     " FROM operational WHERE seq > ?1 \
      AND act IN ('expectation-recorded','expectation-assigned') ORDER BY seq"
 );
-/// These requests, in write order, by the unique `id`.
+/// These requests, in write order, by the unique `id`. (`+act`: never by 0003's act index, which
+/// would read every request there is.)
 pub const EXPECTATIONS_NAMED: &str = concat!(
     "SELECT seq, ",
     crate::act_columns!(),
     " FROM operational WHERE id IN (SELECT value FROM json_each(?1)) \
-     AND act='expectation-recorded' ORDER BY seq"
+     AND +act='expectation-recorded' ORDER BY seq"
 );
 /// These asks' assignments, in write order, through the cause's index: `_read_carriers`.
 const ASSIGNED: &str = concat!(
