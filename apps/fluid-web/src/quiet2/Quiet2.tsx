@@ -66,6 +66,8 @@ import DangerZone from './conversations/DangerZone'
 import ConversationState, { DeletedComposer, TrashedComposer, useConversationRow } from './conversations/ConversationState'
 import { TombstoneView } from './conversations/Tombstone'
 import { cleanupOf, deletedWords } from './conversations/manage'
+import SecurityDialog from './security/Security'
+import { securityOffered } from './security/model'
 import GlobalDock, { DockPanelBody, type DockPanel } from './GlobalDock'
 import SelectionToolbar from './annotate/Selection'
 import Markers from './Markers'
@@ -691,6 +693,10 @@ function Quiet2Page() {
      only when the server says deletion is available and Trash's work check
      passes (`manage.menuFor`) */
   const [danger, setDanger] = useState<Conversation | null>(null)
+  /* SECURITY (auth providers): the Brain menu's one place for devices, nodes and sign-in */
+  const [securityOpen, setSecurityOpen] = useState(false)
+  const [securityShown, setSecurityShown] = useState(false)
+  useEffect(() => { let live = true; void securityOffered().then((on) => { if (live) setSecurityShown(on) }); return () => { live = false } }, [])
   /* bumped to open the conversation list again, focus in it (back from it) */
   const [listSignal, setListSignal] = useState(0)
   /* THE BRAIN BROWSER (Manage Brain, round 2): the rail's Brain icon opens
@@ -2600,6 +2606,7 @@ function Quiet2Page() {
                navigation. Opening it again focuses or brings back the one
                graph (addendum §3). */
             onSpace={isReal ? () => openSpace() : undefined} atSpace={graphShown}
+            onSecurity={isReal && securityShown ? () => setSecurityOpen(true) : undefined}
             /* the development Brain is a copy that keeps DAY-TO-DAY's own name:
                on the development server the logo says which one this is */
             name={BRAIN?.brain === 'dev' ? 'development Brain' : brain.name} />
@@ -2715,6 +2722,7 @@ function Quiet2Page() {
           <span className="q2-edge-act">Restore</span>
         </button>
       )}
+      {securityOpen && <SecurityDialog onClose={() => setSecurityOpen(false)} />}
       {danger && (
         <DangerZone conversation={danger} name={repairText(danger.name) || 'Unnamed conversation'}
           onBack={() => { setDanger(null); setListSignal((n) => n + 1) }}

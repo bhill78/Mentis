@@ -70,6 +70,8 @@ export interface BrandMenuProps {
   switchTo?: { name: 'Fluid' | 'Classic'; run: () => void }
   /** opens on click only, never on hover (Quiet Chat Mark 2) */
   clickOnly?: boolean
+  /** Security: signed-in devices, execution nodes, sign-in methods (auth providers) */
+  onSecurity?: () => void
 }
 
 interface Row {
@@ -95,6 +97,7 @@ export default function BrandMenu({
   atSpace,
   switchTo,
   clickOnly = false,
+  onSecurity,
 }: BrandMenuProps) {
   const [open, setOpen] = useState<null | 'hover' | 'pinned'>(null)
   const opener = useRef<HTMLButtonElement>(null)
@@ -201,6 +204,21 @@ export default function BrandMenu({
                     ? 'the same Brain in Fluid, at this conversation; Classic stays one click back'
                     : 'the same Brain in Classic, at this conversation; Fluid stays one click back',
                 run: switchTo.run,
+              },
+            ],
+          },
+        ]
+      : []),
+    ...(onSecurity
+      ? [
+          {
+            title: 'You',
+            rows: [
+              {
+                key: 'security',
+                name: 'Security',
+                sub: 'signed-in devices, execution nodes, and how you sign in',
+                run: onSecurity,
               },
             ],
           },
