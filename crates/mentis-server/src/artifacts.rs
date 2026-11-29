@@ -326,6 +326,9 @@ pub(crate) struct Rec<'t, 's> {
     /// What every act of this call by its actor also says (`act_annotations`), set by the Turn
     /// writers' job for a hand-started session.
     pub(crate) annotation: Option<crate::turns::Annotation>,
+    /// What an op answers after its key is recorded (`record_outcome`'s learning and rendering:
+    /// its request and its Turn's text), left here for the job.
+    pub(crate) after: Option<(String, String)>,
 }
 
 pub(crate) fn text_col(row: &dyn Row, i: usize) -> Result<Option<String>, RecordError> {
@@ -353,7 +356,17 @@ impl<'t, 's> Rec<'t, 's> {
             held: HashMap::new(),
             now: HashMap::new(),
             annotation: None,
+            after: None,
         }
+    }
+
+    /// Forget what was read, after the job has written: a level's children (and an id looked up
+    /// before it was written) read again from the transaction.
+    pub(crate) fn forget(&mut self) {
+        self.acts.clear();
+        self.children.clear();
+        self.entries.clear();
+        self.now.clear();
     }
 
     /// `versions.presented(corpus, read([id])[0])["body"]`, or `None` for no entry.

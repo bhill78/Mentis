@@ -1,6 +1,6 @@
 """Python's side of `tests/turns.rs`: the agent door's Turn writers (`record_discovered_work`).
 
-    python turns_side.py seed <brain dir>             a Conversation of work; prints its ids
+    python turns_side.py seed <brain dir> [disputed]  a Conversation of work; prints its ids
     python turns_side.py run <brain dir> <steps.json> one answer per step
 
 `seed` builds, through Mentis's own writers, what the Turn writers read: an owner's request filed
@@ -30,7 +30,11 @@ def _pin(ids, at):
     seam._now = lambda: at                          # noqa: E731
 
 
-def seed(root):
+def _id(written):
+    return written if isinstance(written, str) else written["entry"]
+
+
+def seed(root, disputed=False):
     corpus = open_corpus(root)
     surface = worker.Surface(root, corpus=corpus)
     cv = surface.cv
@@ -232,6 +236,42 @@ def seed(root):
                   caused_by=plain, about=[plain, session], because="carry it",
                   detail={"participant": session, "request": plain,
                           "scope": "carry-and-coordinate"})
+    # Work a hand-started session closes (`record_outcome`): a request of its own with nothing
+    # under it, a child of one (its trunk unfinished), one claimed not-met before, one whose
+    # Workflow its carrier changed, one handed more work after a met claim, one to be closed
+    # naming the standing Workflow, and a challenge to that Workflow, withdrawn (an open one to
+    # the Persona only in the `disputed` seed).
+    s_close = session_request(session, "close me")
+    s_child = cv.expect(cv.say(c1, session, [text("a child of the logs")]), of=session,
+                        kind="result", by=session, caused_by=s_req,
+                        detail={"manual_session": True})
+    s_corrected = session_request(session, "tried before")
+    cv.record_act(actor=session, act="outcome-claimed", conversation=c1, caused_by=s_corrected,
+                  about=[s_corrected], because="first try failed",
+                  detail={"result": "not-met", "summary": "first try failed", "evidence": []})
+    s_changed = session_request(session, "its workflow changed")
+    cv.assign(s_changed, session, by=session, because="  the work turned out\nbigger ",
+              detail={"workflow_change": {"to": workflow}})
+    s_after = session_request(session, "met, then more")
+    cv.record_act(actor=session, act="outcome-claimed", conversation=c1, caused_by=s_after,
+                  about=[s_after], detail={"result": "met", "summary": "met once",
+                                           "evidence": []})
+    more = cv.expect(cv.say(c1, coach, [text("and more")]), of=coach, kind="result", by=coach,
+                     caused_by=s_after)
+    cv.assign(more, coach, by=coach)
+    s_named = session_request(session, "names the workflow")
+    t_owned = found(session, s_named, "a finding the owner chose for it")
+    cv.record_act(actor=owner, act="work-pursued", conversation=c1, caused_by=t_owned,
+                  detail={"decision": resolved(t_owned, "pursue")})
+    cv.assign(t_owned, session, by=session)
+    note = corpus.create_and_establish(kind="note", body={"text": "doubt"}, attributed_to=owner)
+    doubt = _id(corpus.write(body={"reason": "doubt"}, attributed_to=owner,
+                             link={"from": note, "to": workflow, "relation": "disputes"}))
+    corpus.write(body={"reason": "taken back", "dispute": doubt}, attributed_to=owner,
+                 link={"from": note, "to": workflow, "relation": "withdraws"})
+    if disputed:
+        corpus.write(body={"reason": "still in doubt"}, attributed_to=owner,
+                     link={"from": note, "to": persona, "relation": "disputes"})
     corpus.close()
     print(json.dumps({
         "owner": owner, "coach": coach, "builder": builder, "c1": c1, "c2": c2, "c3": c3,
@@ -245,7 +285,9 @@ def seed(root):
         "t_dismissed": t_dismissed, "t_awaiting": t_awaiting, "t_deferred": t_deferred,
         "t_withdrawn": t_withdrawn, "t_pursued": t_pursued, "t_carried": t_carried,
         "t_parked": t_parked, "t_elsewhere": t_elsewhere, "t_governed": t_governed,
-        "t_deeper": t_deeper, "block_post": block_post, "cutover": cutover, "each": each},
+        "t_deeper": t_deeper, "block_post": block_post, "cutover": cutover, "each": each,
+        "s_close": s_close, "s_child": s_child, "s_corrected": s_corrected,
+        "s_changed": s_changed, "s_after": s_after, "s_named": s_named},
         default=str))
 
 
@@ -287,5 +329,5 @@ def run(root, steps_file):
 
 
 if __name__ == "__main__":
-    {"seed": lambda: seed(sys.argv[2]),
+    {"seed": lambda: seed(sys.argv[2], disputed=sys.argv[3:] == ["disputed"]),
      "run": lambda: run(sys.argv[2], sys.argv[3])}[sys.argv[1]]()

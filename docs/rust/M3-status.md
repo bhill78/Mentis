@@ -28,7 +28,7 @@ Branch `rust-m3-agent-door` (on `rust-m2-writer`). Frequencies are `observed` ca
 | Composition and retrieval | `brief` (11), `recall` (11) | composition, condensation, ContextCache are Python | M5 |
 | Dispatch and coordination | `delegate` (158), `await_work` (19), `attach_follow_up` (5), `arm_detached` (2), `deep_dive`, `resume_intake`, `workspace_objects` | dispatch to MARS, reassessment, evidence | M4 |
 | Sources | `sources`, `source_history`, `source_links`, `read_source`, `search_sources`, `write_source` | R5.2 unmerged; acquisition is Python | M6 |
-| Hand-started sessions | their bridge is now `mentis-mcp --session` (started by `tools/mcp_bridge.py`); `contribute` **in Rust** behind `MENTIS_RUST_WRITES=contribute` (observation, proposed-work; see below); `record_request` and `take_up` **in Rust** behind `MENTIS_RUST_WRITES=record_request` / `take_up` (see below); `record_outcome` still forwards | the ops are Turn writers (below) | end of M3 / M5 |
+| Hand-started sessions | their bridge is now `mentis-mcp --session` (started by `tools/mcp_bridge.py`); `contribute` **in Rust** behind `MENTIS_RUST_WRITES=contribute` (observation, proposed-work; see below); `record_request`, `take_up` and `record_outcome` **in Rust** behind `MENTIS_RUST_WRITES=record_request` / `take_up` / `record_outcome` (see below) | the ops are Turn writers (below) | end of M3 / M5 |
 | Grants the mirror does not hold | Quick Ask (`transient-read`) and Magnet scopes, for every op | `note_deleted_reads` and `_magnet_confined` (per-target reach) are Python | M3 end (Magnet reach), M5 (Quick Ask) |
 
 **Artifacts: what was a gap, closed (`door.rs`, `tail::answer_committed`, `mirror.py`):**
@@ -227,8 +227,48 @@ this run may act in (`_where`); the `kind="input"` expectation of the owner (or 
 - Parity in `tests/turns.rs` (121 steps): 3 served (with `ready_now`), a replay, 6 refusals; 16
   concurrent sends of one key wait once; 4 forwards write nothing. `door_query_plans.rs`: 61 of 61.
 
-**Remaining, in order:** `record_outcome`, then `request_input`'s set opening and earlier-wait reads (each
-added to `turns::SESSION_SERVED` once ported; `record_outcome`'s learning hook stays forwarded,
-and anything that starts a dispatch until M4), `contribute`'s `finding`/`problem` (M5). After
-those, the claim path
-of `respond` (completion's `claim`/`reconcile`, forwarded until M4 where it can start work).
+**`record_outcome`, built** behind `MENTIS_RUST_WRITES=record_outcome` (`outcomes.rs`), session only:
+the outcome Turn under the request's own post, `manual-session-outcome-recorded` (references,
+runtimes, the `ENTRY_REF` ids in `about`), the session's claim (`completion.claim`'s detail:
+`owner_wait`, evidence by `one_line`, the trusted `result_kind`/`because`), remaining work (its Turn,
+the expectation caused by the outcome act, `work-discovered`), `completion.reconcile` (met, or met
+by another path already), `reconsider_after`, and `learning.after_outcome`'s answer -- all in one
+transaction with the op key. `learning` and `rendering` are added after the key is recorded and are
+not in what a resend gets (`opkeys.writing` records the answer before either, as in Python).
+- *Authority from the record in the job:* `_session_side`, `_taken_up_by`, the owner's
+  `session-coordination-granted` in force (closing and claiming), `may_claim` (recorder, carrier or
+  owner's grant), the owner's stop over remaining work (`parked_over`, `why`'s words).
+- *The learning hook, decided in the job after the writes* (what Python reads after its commit):
+  `_scope` (findings deferred, owner-chosen by their `work-pursued`, within the permission by
+  generation and `follow_up_label`; work recorded by the person the request answers to or after
+  their act; a Workflow change; procedural material moved), `_corrections` (a single correction),
+  in Python's order and words. A signal that fires forwards -- the job rolls back -- because Python
+  opens the evaluation and its `dispatches` after the commit (M4).
+- *Python's character properties* are now Rust's (`mentis_record::pyunicode`: `isprintable`,
+  `isalnum`, `\w`, `\d`, `isspace`, generated from the oracle Python's Unicode 15.1.0 and checked
+  against it whole by `tests/pyunicode.rs`), so `one_line` serves text outside ASCII.
+- *Refused in Python's words, before anything is written:* not a session's work (ownership), a
+  result it doesn't know, no outcome, remaining work under a stop, remaining work with no text,
+  `under`.
+- *Forwarded with nothing written* (transitional): a claim short of met (its `continuation`, and
+  the adopted material `knowledge.considered` reads its words against: M5), `approval`
+  (`decision_approval.bind`), a placement other than the request's own post (the thread's words), a
+  run, delegation, wait, decision, input, awaited or detached work under the request or a review
+  step in its Workflow (`_rules`, which read runs: M4), a finished trunk the owner is asked about or
+  whose offer is returned (`offer_reconsideration`), a learning signal, an open challenge anywhere
+  in the record (`_contested` reads the brief's governance: M5), standing material the claim names
+  where the carrier was ever delivered anything, a failed run, a value `str()` would spell.
+- Parity in `tests/turns.rs` (139 steps): 8 served (met with references, runtimes and `owner_wait`;
+  met by another path; remaining work under an open trunk; no claim for another session; a prior
+  correction; a Workflow change; an owner-chosen finding; text outside ASCII), a resend replayed
+  both ways (the remaining-work outcome), a key reused, 8 refusals; 16 concurrent sends of one key
+  recorded once; 8 forwards write nothing (one, a fired signal, found after the writes), and an
+  open challenge forwards (`an_open_challenge_leaves_the_outcome_to_python`).
+  `door_query_plans.rs`: 64 of 64 (the record's challenges by `idx_entry_definition`, the links
+  closing one, a carrier's deliveries).
+
+**Remaining, in order:** `request_input`'s set opening and earlier-wait reads, `request_decision`'s
+transitional forwards, `record_request`'s, `contribute`'s `finding`/`problem` (M5). After those,
+the claim path of `respond` and `record_outcome`'s claims short of met (completion's
+`continuation`/`reconcile` and `knowledge.considered`), and the learning hook's evaluations and
+`dispatches` (M4).

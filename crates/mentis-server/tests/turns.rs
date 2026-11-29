@@ -5,7 +5,7 @@
 //! included. Then: a resend Python answers of what Rust wrote, concurrent sends of one key, and
 //! what Rust forwards, with nothing written.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -63,6 +63,11 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 fn seeded(name: &str) -> (PathBuf, Value) {
+    seeded_with(name, &[])
+}
+
+/// A seeded Brain, the seed told `extra` (`disputed`: an open challenge to the Persona).
+fn seeded_with(name: &str, extra: &[&str]) -> (PathBuf, Value) {
     let root = scratch(name).join("base");
     let made = python()
         .arg("-c")
@@ -75,7 +80,9 @@ fn seeded(name: &str) -> (PathBuf, Value) {
         "{}",
         String::from_utf8_lossy(&made.stderr)
     );
-    let ids = serde_json::from_str(&side(&["seed", root.to_str().unwrap()])).unwrap();
+    let mut asked = vec!["seed", root.to_str().unwrap()];
+    asked.extend_from_slice(extra);
+    let ids = serde_json::from_str(&side(&asked)).unwrap();
     (root, ids)
 }
 
@@ -122,7 +129,7 @@ fn steps(ids: &Value) -> Vec<Value> {
     let mut step = |g: &Value, op: &str, args: Value| {
         n += 1;
         out.push(json!({"grant": g, "op": op, "args": args, "at": T0 + n as f64,
-                        "ids": (0..8).map(|i| format!("id-{n:04}-{i}")).collect::<Vec<_>>()}));
+                        "ids": (0..20).map(|i| format!("id-{n:04}-{i}")).collect::<Vec<_>>()}));
     };
     let op = "record_discovered_work";
     // Filed under the request's Topics now (not the one ended), kept for the owner to decide.
@@ -386,6 +393,56 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&none, op, json!({"set": s("cutover"), "op_key": "w7"}));
     step(&unrestricted, op, json!({"set": s("cutover"), "under": "opr-x", "op_key": "w8"}));
     step(&widened, op, json!({"set": s("cutover")}));
+
+    // `record_outcome` by a hand-started session: its claim reconciled met where nothing holds it,
+    // remaining work under a trunk still open, no claim for a session that neither recorded nor
+    // carries the work, what the learning hook rules out; refused in Python's words.
+    let op = "record_outcome";
+    let other = json!({"participant": ids["other_session"], "instance": "S-77777777-gggg",
+                       "runtime": "codex", "scope": "manual-session", "operations": null,
+                       "expectation": null, "conversation": null, "host": null, "delivered": []});
+    let close = |exp: &str, key: &str| {
+        json!({"expectation": s(exp), "result": "done", "outcome": "Closed it.", "op_key": key})
+    };
+    let first = json!({"expectation": s("s_close"), "result": "done",
+        "outcome": "  Closed it:\tthe cache   is warm.  ",
+        "references": [{"ref": s("plain"), "text": "the request"}, "a plain note",
+                       {"y": [2], "x": 1}, {"ref": "opr-NOT-HEX"}],
+        "runtimes": [" claude ", "", "codex"], "owner_wait": "  the owner's merge  ",
+        "replies_to": "", "op_key": "o1"});
+    step(&cli, op, first.clone());
+    step(&cli, op, first);
+    step(&cli, op, close("s_close", "o1"));
+    let mut left = close("s_child", "o2");
+    left["remaining"] = json!(["warm the cache", {"work": "measure it",
+        "because": "  numbers first ", "repository": "Mentis", "branch": ""}]);
+    step(&cli, op, left);
+    step(&cli, op, close("s_corrected", "o3"));
+    step(&cli, op, close("s_changed", "o4"));
+    step(&other, op, close("s_req", "o5"));
+    step(&cli, op, close("s_other", "o6"));
+    let mut named = close("s_named", "o7");
+    named["outcome"] = json!(format!("Followed {} throughout \u{2014} done.", s("workflow")));
+    step(&cli, op, named);
+    for (key, exp) in [("o10", s("deep")), ("o11", "opr-ffffffffffff".to_owned()), ("o12", s("c1"))] {
+        step(&cli, op, json!({"expectation": exp, "result": "done", "outcome": "x", "op_key": key}));
+    }
+    let mut bad = close("s_close", "o13");
+    bad["result"] = json!("maybe");
+    step(&cli, op, bad);
+    let mut bad = close("s_close", "o14");
+    bad["outcome"] = json!("   ");
+    step(&cli, op, bad);
+    let mut stopped = close("s_parked", "o15");
+    stopped["remaining"] = json!(["more"]);
+    step(&cli, op, stopped);
+    let mut empty = close("s_close", "o16");
+    empty["remaining"] = json!(["ok", "  "]);
+    step(&cli, op, empty);
+    let mut under = close("s_close", "o17");
+    under["under"] = json!(s("s_req"));
+    step(&cli, op, under);
+    step(&bare, op, json!({"expectation": s("s_close"), "result": "done", "outcome": "again"}));
     out
 }
 
@@ -634,6 +691,34 @@ fn the_rust_door_writes_turns_as_python_s_door_does() {
         said.keys().any(|k| k.contains("problems=") && !k.ends_with("problems=0")),
         "a written Turn the render check found problems in: {said:?}"
     );
+    // `record_outcome`: met where nothing holds it, no claim for another session, remaining work,
+    // and what the learning hook ruled out, each said by both.
+    let outcomes: Vec<&Value> = python_says
+        .iter()
+        .zip(&steps)
+        .filter(|(p, s)| {
+            s["op"] == "record_outcome" && p["status"] == 200 && p["body"]["replayed"].is_null()
+        })
+        .map(|(p, _)| p)
+        .collect();
+    let reasons: BTreeSet<&str> = outcomes
+        .iter()
+        .flat_map(|p| p["body"]["learning"]["ruled_out"].as_array().unwrap())
+        .map(|r| r["reason"].as_str().unwrap())
+        .collect();
+    for want in [
+        "deferred",
+        "within-authorization",
+        "owner-authorized",
+        "single-correction",
+        "adapted-and-recorded",
+    ] {
+        assert!(reasons.contains(want), "an outcome ruled out {want}: {reasons:?}");
+    }
+    assert!(outcomes.iter().any(|p| p["body"]["fulfilled_by"].is_string()), "one recorded met");
+    assert!(outcomes.iter().any(|p| p["body"]["reconciled"]["already"] == json!(true)));
+    assert!(outcomes.iter().any(|p| p["body"].get("claim_why_not").is_some()), "one not claimed");
+    assert!(outcomes.iter().any(|p| p["body"]["remaining"].as_array().is_some_and(|r| r.len() == 2)));
     same_rows(&a, &b);
 
     // What Rust wrote, Python answers again from its key, and the other way round.
@@ -645,9 +730,10 @@ fn the_rust_door_writes_turns_as_python_s_door_does() {
         .iter()
         .chain(&steps[3..4])
         .chain(&steps[d2..d2 + 1])
+        .chain(steps.iter().filter(|s| s["args"]["op_key"] == json!("o2")))
         .cloned()
         .map(|mut s| {
-            s["ids"] = json!(["x-1", "x-2", "x-3", "x-4", "x-5", "x-6", "x-7", "x-8"]);
+            s["ids"] = json!((1..=20).map(|i| format!("x-{i}")).collect::<Vec<_>>());
             s
         })
         .collect();
@@ -866,6 +952,45 @@ fn concurrent_waits_of_one_key_are_recorded_once() {
 }
 
 #[test]
+fn concurrent_outcomes_of_one_key_are_recorded_once() {
+    sixteen_at_once(
+        "concurrent-outcome",
+        |ids| {
+            (
+                session_grant(ids, "S-88888888-hhhh", Some("devbox")),
+                json!({"expectation": ids["s_close"], "result": "done", "outcome": "at once",
+                       "op_key": "same"}),
+            )
+        },
+        "record_outcome",
+        "manual-session-outcome-recorded",
+    );
+}
+
+/// An open challenge anywhere in the record: which governing material a session's brief supplies
+/// is composition's (Python's), so the learning hook's `_contested` is Python's to answer.
+#[test]
+fn an_open_challenge_leaves_the_outcome_to_python() {
+    let (base, ids) = seeded_with("disputed", &["disputed"]);
+    let cli = session_grant(&ids, "S-99999999-iiii", Some("devbox"));
+    let before = rows(&base);
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let step = json!({"grant": cli, "op": "record_outcome",
+        "args": {"expectation": ids["s_close"], "result": "done", "outcome": "closed",
+                 "op_key": "d1"},
+        "at": T0, "ids": (0..20).map(|n| format!("d-{n}")).collect::<Vec<_>>()});
+    let got = rust_answer(&writer, &w, &step);
+    drop(writer);
+    task.join();
+    assert!(
+        got["forwarded"].as_str().is_some_and(|f| f.contains("challenge")),
+        "{got}"
+    );
+    assert_eq!(rows(&base), before, "nothing written");
+}
+
+#[test]
 fn what_rust_forwards_it_leaves_unwritten() {
     let (base, ids) = seeded("forward");
     let s = |k: &str| ids[k].as_str().unwrap().to_owned();
@@ -987,8 +1112,36 @@ fn what_rust_forwards_it_leaves_unwritten() {
     ] {
         cases.push((g, args));
     }
+    // `record_outcome`: a claim short of met, an approval, a placement elsewhere, a learning signal
+    // (found after its writes), a finished trunk the owner is asked about, words `str()` spells.
+    let close = |exp: &str, key: &str| {
+        json!({"expectation": s(exp), "result": "done", "outcome": "closed", "op_key": key})
+    };
+    let mut partial = close("s_close", "p1");
+    partial["result"] = json!("partial");
+    let mut approving = close("s_close", "p2");
+    approving["approval"] = json!({"mode": "existing"});
+    let mut placed = close("s_close", "p3");
+    placed["replies_to"] = other.clone();
+    let mut spelled = close("s_close", "p6");
+    spelled["references"] = json!("a string");
+    let mut runtimes = close("s_close", "p7");
+    runtimes["runtimes"] = json!([5]);
+    for args in [
+        partial,
+        approving,
+        placed,
+        close("s_after", "p4"),
+        close("s_req", "p5"),
+        spelled,
+        runtimes,
+    ] {
+        cases.push((cli.clone(), args));
+    }
     let op_of = |args: &Value| {
-        if args.get("set").is_some() || args.get("block").is_some() {
+        if args.get("outcome").is_some() {
+            "record_outcome"
+        } else if args.get("set").is_some() || args.get("block").is_some() {
             "request_input"
         } else if args.get("expectation").is_some() {
             "take_up"
@@ -1009,7 +1162,7 @@ fn what_rust_forwards_it_leaves_unwritten() {
     let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
     for (i, (g, args)) in cases.iter().enumerate() {
         let step = json!({"grant": g, "op": op_of(args), "args": args, "at": T0,
-                          "ids": (0..8).map(|n| format!("f{i}-{n}")).collect::<Vec<_>>()});
+                          "ids": (0..20).map(|n| format!("f{i}-{n}")).collect::<Vec<_>>()});
         let got = rust_answer(&writer, &w, &step);
         assert!(got.get("forwarded").is_some(), "case {i} forwards: {got}");
         println!("case {i}: {}", got["forwarded"]);

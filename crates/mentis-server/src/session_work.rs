@@ -138,7 +138,7 @@ pub(crate) fn stop_words(rec: &mut Rec<'_, '_>, park: &Park) -> R<String> {
 }
 
 /// The `under` check `_operation` makes before the branch, for an op that takes none.
-fn under_not_taken(args: &Py, op: &str) -> R<Option<Answer>> {
+pub(crate) fn under_not_taken(args: &Py, op: &str) -> R<Option<Answer>> {
     if text_arg(args, "under")?.is_empty() {
         return Ok(None);
     }
@@ -423,7 +423,7 @@ fn carrier_of(a: &Act) -> R<Option<String>> {
 }
 
 /// `_taken_up_by(cv, expectation, actor)`.
-fn taken_up_by(rec: &mut Rec<'_, '_>, exp: &Act, actor: &str) -> R<bool> {
+pub(crate) fn taken_up_by(rec: &mut Rec<'_, '_>, exp: &Act, actor: &str) -> R<bool> {
     let (carrier, assignment) = assigned_carrier(rec, exp)?;
     if !session_side(rec, carrier.as_deref(), actor)? {
         return Ok(false);
@@ -437,7 +437,7 @@ fn taken_up_by(rec: &mut Rec<'_, '_>, exp: &Act, actor: &str) -> R<bool> {
 }
 
 /// `session_grants.granted(cv, request, participant)`: the owner's grant in force, by `at`.
-fn granted(rec: &mut Rec<'_, '_>, request: &str, participant: &str) -> R<bool> {
+pub(crate) fn granted(rec: &mut Rec<'_, '_>, request: &str, participant: &str) -> R<bool> {
     if participant.is_empty() || request.is_empty() {
         return Ok(false);
     }
@@ -576,7 +576,7 @@ fn selection(done: &Act, finding: &str) -> R<Option<Py>> {
 
 /// The offers naming `finding`, in write order: the reference index, and what was written after
 /// its mark.
-fn offers_naming(rec: &mut Rec<'_, '_>, finding: &str) -> R<Vec<Act>> {
+pub(crate) fn offers_naming(rec: &mut Rec<'_, '_>, finding: &str) -> R<Vec<Act>> {
     let mut ids: Vec<String> = Vec::new();
     rec.tx
         .query(OFFERS_NAMING, &[Param::Text(finding)], &mut |row| {
@@ -648,8 +648,8 @@ pub(crate) fn owner_decided(rec: &mut Rec<'_, '_>, finding: &str) -> R<Option<&'
     })
 }
 
-/// `owner_selected(cv, finding)`: the owner's resolved choice to pursue it.
-fn owner_selected(rec: &mut Rec<'_, '_>, finding: &str) -> R<bool> {
+/// `owner_selected(cv, finding)`: the owner's resolved choice to pursue it (its `work-pursued`).
+pub(crate) fn owner_selected(rec: &mut Rec<'_, '_>, finding: &str) -> R<Option<String>> {
     for a in rec.children(finding)? {
         if !a.is(WORK_PURSUED) {
             continue;
@@ -663,10 +663,10 @@ fn owner_selected(rec: &mut Rec<'_, '_>, finding: &str) -> R<bool> {
             && done.actor == a.actor
             && selection(&done, finding)?.as_ref().and_then(Py::as_str) == Some("pursue")
         {
-            return Ok(true);
+            return Ok(Some(a.id.clone()));
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 /// `pursuit_permitted(cv, finding)`: its origin when the owner's permission covers it.
@@ -684,7 +684,7 @@ fn pursuit_permitted(rec: &mut Rec<'_, '_>, finding: &Act) -> R<Option<Option<St
 }
 
 /// `cv.governed_named(expectation)`: the newest assignment that says, else the request's own.
-fn governed_named(rec: &mut Rec<'_, '_>, exp: &Act) -> R<Vec<Py>> {
+pub(crate) fn governed_named(rec: &mut Rec<'_, '_>, exp: &Act) -> R<Vec<Py>> {
     let acts = by_at(rec.children(&exp.id)?)?;
     let listed = |v: &Py| -> R<Vec<Py>> {
         match v {
@@ -798,7 +798,7 @@ pub(crate) fn take_up(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &m
     {
         permitted = None;
     }
-    if permitted.is_none() && !owner_selected(rec, &picked)? {
+    if permitted.is_none() && owner_selected(rec, &picked)?.is_none() {
         let (_, generation) = discovery(rec, &picked)?;
         let r = repr(&picked)?;
         return Ok(structured(

@@ -31,7 +31,7 @@ use crate::artifacts::{
 use crate::leases::{Answer, Forward, plain_refusal, structured};
 
 /// The ops this module answers.
-pub const MOVED: [&str; 7] = [
+pub const MOVED: [&str; 8] = [
     "record_discovered_work",
     "respond",
     "request_decision",
@@ -39,12 +39,13 @@ pub const MOVED: [&str; 7] = [
     "record_request",
     "take_up",
     "request_input",
+    "record_outcome",
 ];
 
 /// The ops this module answers for a hand-started session (`manual-session`) too, with the
 /// session's annotations on every act (`_session_annotations`).
 /// (`request_input` is not among them: `permitted` gives a session no wait of its own.)
-pub const SESSION_SERVED: [&str; 3] = ["contribute", "record_request", "take_up"];
+pub const SESSION_SERVED: [&str; 4] = ["contribute", "record_request", "take_up", "record_outcome"];
 
 /// The ops whose admission the owner's later word can change (`ORGANISES`): the door doesn't
 /// refuse them from the mirror's operations; the job reads the authority in force and forwards
@@ -63,6 +64,7 @@ pub fn family(op: &str) -> Option<&'static str> {
         "record_request" => Some("record_request"),
         "take_up" => Some("take_up"),
         "request_input" => Some("request_input"),
+        "record_outcome" => Some("record_outcome"),
         _ => None,
     }
 }
@@ -105,6 +107,9 @@ pub const STATEMENTS: [&str; 4] = [DEFINITION, LINKS_FROM, OWNER, SEQ_OF];
 
 /// `request_input`'s own (`inputs.rs`).
 pub const INPUT_STATEMENTS: [&str; 1] = crate::inputs::STATEMENTS;
+
+/// `record_outcome`'s own (`outcomes.rs`).
+pub const OUTCOME_STATEMENTS: [&str; 3] = crate::outcomes::STATEMENTS;
 
 // -- the job's world -----------------------------------------------------------------------------
 
@@ -1031,6 +1036,7 @@ fn run(rec: &mut Rec<'_, '_>, op: &str, grant: &Grant, args: &Py, world: &mut Wo
         "record_request" => crate::session_work::record_request(rec, grant, args, world),
         "take_up" => crate::session_work::take_up(rec, grant, args, world),
         "request_input" => crate::inputs::request_input(rec, grant, args, world),
+        "record_outcome" => crate::outcomes::record_outcome(rec, grant, args, world),
         _ => fwd("not a Turn op this answers"),
     }
 }
@@ -1094,6 +1100,7 @@ fn decide(
         extra: key_extra.as_ref(),
     };
     let root = std::path::Path::new("");
+    let mut after: Option<(String, String)> = None;
     let got = opkeys::keyed(tx, &call, &mut || (ids.borrow_mut())("opr"), |tx, plain| {
         let mut next = |p: &str| (ids.borrow_mut())(p);
         let mut inner = World {
@@ -1104,7 +1111,9 @@ fn decide(
         };
         let mut rec = Rec::new(tx, root);
         rec.annotation = annotation.clone();
-        match run(&mut rec, op, grant, plain, &mut inner) {
+        let ran = run(&mut rec, op, grant, plain, &mut inner);
+        after = rec.after.take();
+        match ran {
             Err(Stop::Forward(f)) => {
                 forwarded = Some(Forward(f));
                 Err(WriteError::Refused {
@@ -1129,7 +1138,26 @@ fn decide(
     if let Some(f) = forwarded {
         return Ok(Err(f));
     }
-    match got? {
+    let got = got?;
+    // WHAT AN OP ANSWERS AFTER ITS KEY (`record_outcome`): the learning hook and the Turn's
+    // rendering, read in the same transaction, never part of what a resend is answered with.
+    if let (Keyed::Ran(body), Some((expectation, text))) = (&got, after) {
+        let mut body = body.clone();
+        let mut rec = Rec::new(tx, root);
+        let tail = crate::outcomes::learning(&mut rec, &expectation).and_then(|learned| {
+            body.set("learning", learned);
+            rendering(&mut rec, world, &text)
+        });
+        return match tail {
+            Ok(r) => {
+                body.set("rendering", r);
+                Ok(Ok(Answer { status: 200, body }))
+            }
+            Err(Stop::Forward(f)) => Ok(Err(Forward(f))),
+            Err(Stop::Write(e)) => Err(e),
+        };
+    }
+    match got {
         Keyed::Ran(body) | Keyed::Replayed(body) => Ok(Ok(Answer { status: 200, body })),
         Keyed::OpRefused(body) => Ok(Ok(Answer { status, body })),
         Keyed::Refused(r) => Ok(Ok(structured(
