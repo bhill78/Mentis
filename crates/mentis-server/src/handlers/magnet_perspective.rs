@@ -1,7 +1,7 @@
 //! Read-only Perspective and standing-summary state. Every history read begins with the Magnet's
 //! own Conversation index; freshness uses the same bounded input identities as Python.
 
-use mentis_record::{Flow, Param, ReadClass, ReadScope, Row, Value};
+use mentis_record::{Flow, Param, ReadClass, ReadScope, Row};
 use serde_json::{Map, Value as Json};
 use sha2::{Digest, Sha256};
 
@@ -250,7 +250,7 @@ fn admission_state(scope: &mut dyn ReadScope, root: &std::path::Path, reference:
         family = text(row, 0);
         body = text(row, 1).and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or(Json::Null);
         Ok(Flow::Stop)
-    }).map_err(|error| refused("unreadable", &error))?;
+    }).map_err(|error| refused("unreadable", &error.to_string()))?;
     if family.as_deref() != Some("admission") {
         return Ok((if family.is_none() { "unknown" } else { "not-an-artifact" }.into(), Json::Null));
     }
@@ -259,7 +259,7 @@ fn admission_state(scope: &mut dyn ReadScope, root: &std::path::Path, reference:
     scope.query(PURGED, &[Param::Text(reference)], &mut |_row| {
         purged = true;
         Ok(Flow::Stop)
-    }).map_err(|error| refused("unreadable", &error))?;
+    }).map_err(|error| refused("unreadable", &error.to_string()))?;
     let state = if purged {
         "purged"
     } else if body.get("content").and_then(Json::as_str) != Some("held") {
