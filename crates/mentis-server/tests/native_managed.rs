@@ -10,6 +10,7 @@ use mentis_ops::overlay::ActiveExecution;
 use mentis_record::pyjson::{self, Py};
 use mentis_record::write::{ActRecord, Writer, WriterConfig};
 use mentis_record::{Flow, Param};
+use mentis_server::mars::admission;
 use mentis_server::mars::authority;
 use mentis_server::mars::durable::DurableStart;
 use mentis_server::mars::managed;
@@ -152,6 +153,59 @@ fn reservation_plan(writer: &Writer) -> Vec<String> {
             Ok(plan)
         })
         .unwrap()
+}
+
+#[test]
+fn native_handoff_derives_authored_facts_and_rechecks_them_at_send_one() {
+    let (root, seeded) = seed_brain(None);
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let authored = admission::read(&writer, &root, text(&seeded, "request")).unwrap();
+    assert_eq!(authored.participant, text(&seeded, "agent"));
+    assert_eq!(authored.conversation, text(&seeded, "conversation"));
+    assert_eq!(authored.turn, text(&seeded, "turn"));
+    assert_eq!(authored.work, "Use this exact managed request.");
+    assert_eq!(authored.runtime, None);
+    assert_eq!(authored.requires, Vec::<String>::new());
+    assert_eq!(
+        authored.authority.get("scope").and_then(Py::as_str),
+        Some("worker")
+    );
+
+    let mut proposed = start(
+        &writer,
+        &root,
+        &seeded,
+        "opr-native-authored-admission",
+        "exe-native-authored-admission",
+    );
+    proposed
+        .detail
+        .as_mut()
+        .unwrap()
+        .set("dispatch_admission", authored.projection);
+    let policy = NativeStartPolicy::from_start(&root, &proposed).unwrap();
+    writer
+        .append_act(ActRecord {
+            id: "opr-native-reassigned-before-send".into(),
+            at: 1_796_300_199.0,
+            actor: text(&seeded, "owner"),
+            act: "expectation-assigned".into(),
+            conversation: Some(text(&seeded, "conversation")),
+            turn: Some(text(&seeded, "turn")),
+            caused_by: Some(text(&seeded, "request")),
+            about: Some(Py::List(vec![Py::str(text(&seeded, "owner"))])),
+            detail: Some(Py::Dict(Vec::new())),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    let error = writer
+        .run(move |tx| policy.admit(tx))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("authored dispatch facts changed"), "{error}");
+    drop(writer);
+    task.join();
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 fn perspective_plan(writer: &Writer, sql: &'static str, parameters: usize) -> Vec<String> {

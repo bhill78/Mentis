@@ -42,6 +42,8 @@ pub struct StartDecision {
 
 #[derive(Clone, Debug, Default)]
 pub struct StartContext {
+    /// Record-derived production hand-off facts, checked again in the start transaction.
+    pub admission: Option<Py>,
     pub workspace: Option<String>,
     pub node: Option<String>,
     pub persona: Option<String>,
@@ -174,6 +176,7 @@ pub fn record(
         );
     }
     for (name, value) in [
+        ("dispatch_admission", context.admission),
         ("requires_from", context.requires_from),
         ("field_sources", context.field_sources),
         ("field_binding", context.field_binding),

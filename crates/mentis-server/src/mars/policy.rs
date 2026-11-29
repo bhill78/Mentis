@@ -41,6 +41,7 @@ pub struct NativeStartPolicy {
     conversation: String,
     turn: String,
     authority: Vec<String>,
+    admission: Option<Py>,
     managed: bool,
     consent: Option<Py>,
 }
@@ -61,6 +62,11 @@ impl NativeStartPolicy {
         let turn = required(start.turn.as_deref(), "start.turn")?;
         let detail = object(start.detail.as_ref(), "execution-started detail")?;
         let authority = object(field(detail, "authority"), "execution-started authority")?;
+        let admission = match field(detail, "dispatch_admission") {
+            None | Some(Py::None) => None,
+            Some(value @ Py::Dict(_)) => Some(value.clone()),
+            Some(_) => return Err("execution-started dispatch_admission must be an object".into()),
+        };
         let scope = field(authority, "scope").and_then(Py::as_str);
         let mut organising = strings(field(authority, "organising"), "authority.organising")?;
         if organising.iter().any(|operation| {
@@ -93,6 +99,7 @@ impl NativeStartPolicy {
             conversation: conversation.into(),
             turn: turn.into(),
             authority: organising,
+            admission,
             managed: false,
             consent: None,
         })
@@ -128,6 +135,11 @@ impl NativeStartPolicy {
             return Err(refused(
                 "the native start does not name its request's Conversation and Turn",
             ));
+        }
+        if let Some(expected) = &self.admission {
+            super::admission::verify(rec.tx, &self.root, &self.expectation, expected)?;
+            // The verifier uses its own record view at this same transaction position.
+            rec = Rec::new(tx, &self.root);
         }
 
         // `message_context.accepted` owns this family. Until its full frozen snapshot and audit
