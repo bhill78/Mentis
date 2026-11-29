@@ -80,6 +80,11 @@ fn python_and_rust_owner_credentials_are_interchangeable() {
         eprintln!("skipped: MENTIS_PARITY_PYTHON is not set");
         return;
     };
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
     let file = path("python-parity");
     let credential = Credential::new(file.clone());
     credential
@@ -87,6 +92,7 @@ fn python_and_rust_owner_credentials_are_interchangeable() {
         .unwrap();
     let token = credential.issue("bearer", "Rust").unwrap();
     let check = Command::new(&python)
+        .current_dir(repo)
         .args([
             "-c",
             "import pathlib,sys; from mentis.owner_auth import Credential; c=Credential(pathlib.Path(sys.argv[1])); raise SystemExit(0 if c._verify(sys.argv[2]) and c.check(sys.argv[3]) else 1)",
@@ -98,6 +104,7 @@ fn python_and_rust_owner_credentials_are_interchangeable() {
     assert!(check.success(), "Python refused Rust's credential contract");
 
     let make = Command::new(python)
+        .current_dir(repo)
         .args([
             "-c",
             "import pathlib,sys; from mentis.owner_auth import Credential; c=Credential(pathlib.Path(sys.argv[1])); c.set_passphrase(sys.argv[2]); print(c.issue(kind='bearer')[0])",
