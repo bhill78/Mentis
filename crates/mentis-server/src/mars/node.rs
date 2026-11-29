@@ -19,8 +19,10 @@
 //! dialled again: that is no transient failure, and the node stops saying so. It stops with the
 //! process; nothing else redials, and the server never dials a node.
 //!
-//! **Transport:** `http://` to loopback (an SSH tunnel) or the tailnet (100.64.0.0/10, `*.ts.net`)
-//! only. Native TLS is deferred, so `https://` is refused in words rather than sent in the clear.
+//! **Transport:** `http://` to loopback (an SSH tunnel) or the tailnet only: an address literal
+//! there, or a name (`localhost`, `*.ts.net`, or a bare MagicDNS name such as `brians-pc`) that
+//! **resolves** to loopback, 100.64.0.0/10 or fd7a:115c:a1e0::/48. The resolved address decides, never
+//! the name, and only such an address is dialled. Native TLS is deferred, so `https://` is refused in words rather than sent in the clear.
 
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
@@ -91,7 +93,7 @@ impl Default for Backoff {
     }
 }
 
-/// Whether `ip` is loopback or in the tailnet's 100.64.0.0/10.
+/// Whether `ip` is loopback or in the tailnet: 100.64.0.0/10, or Tailscale's fd7a:115c:a1e0::/48.
 pub fn loopback_or_tailnet(ip: std::net::IpAddr) -> bool {
     let ip = ip.to_canonical();
     if ip.is_loopback() {
@@ -102,8 +104,68 @@ pub fn loopback_or_tailnet(ip: std::net::IpAddr) -> bool {
             let [a, b, ..] = v4.octets();
             a == 100 && (64..128).contains(&b)
         }
-        std::net::IpAddr::V6(_) => false,
+        std::net::IpAddr::V6(v6) => {
+            let s = v6.segments();
+            s[0] == 0xfd7a && s[1] == 0x115c && s[2] == 0xa1e0
+        }
     }
+}
+
+/// Of the addresses `host` resolved to, those a node may dial, or why none. The resolved address
+/// decides: a name resolving outside loopback and the tailnet is refused whatever it is called.
+pub fn dialable(
+    host: &str,
+    resolved: impl IntoIterator<Item = std::net::SocketAddr>,
+) -> Result<Vec<std::net::SocketAddr>, String> {
+    let mut seen = Vec::new();
+    let mut ok = Vec::new();
+    for address in resolved {
+        seen.push(address.ip().to_string());
+        if loopback_or_tailnet(address.ip()) {
+            ok.push(address);
+        }
+    }
+    if ok.is_empty() {
+        return Err(format!(
+            "plain http:// to {host} ({}) is refused: a node links over loopback (an SSH tunnel) or \
+             the tailnet (100.64.0.0/10, fd7a:115c:a1e0::/48) until native TLS lands",
+            if seen.is_empty() {
+                "resolves to nothing".to_owned()
+            } else {
+                seen.join(", ")
+            }
+        ));
+    }
+    Ok(ok)
+}
+
+/// Resolve `host` and keep only what [`dialable`] allows.
+pub async fn resolve(host: &str, port: u16) -> Result<Vec<std::net::SocketAddr>, String> {
+    let resolved = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(|e| format!("cannot resolve {host}: {e}"))?;
+    dialable(host, resolved)
+}
+
+/// Connect to the first dialable address of `host`, within `limit`.
+async fn connect(host: &str, port: u16, limit: Duration) -> Result<TcpStream, String> {
+    let addresses = resolve(host, port).await?;
+    let attempt = async {
+        let mut last = None;
+        for address in &addresses {
+            match TcpStream::connect(address).await {
+                Ok(stream) => return Ok(stream),
+                Err(e) => last = Some(format!("cannot reach {host}:{port} ({address}): {e}")),
+            }
+        }
+        Err(last.unwrap_or_else(|| format!("cannot reach {host}:{port}")))
+    };
+    tokio::time::timeout(limit, attempt).await.map_err(|_| {
+        format!(
+            "no answer from {host}:{port} within {} s",
+            limit.as_secs_f64()
+        )
+    })?
 }
 
 /// The server a node may dial: (host, port), or why not.
@@ -131,15 +193,20 @@ pub fn server_address(url: &str) -> Result<(String, u16), String> {
         _ => (rest, 80),
     };
     let host = host.trim_start_matches('[').trim_end_matches(']');
-    let allowed = host.eq_ignore_ascii_case("localhost")
-        || host.to_ascii_lowercase().ends_with(".ts.net")
-        || host
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(loopback_or_tailnet);
+    // A literal decides here; a name is checked on what it resolves to, when dialled. A dotted name
+    // other than `*.ts.net` is no tailnet name, so it is refused before it is looked up at all.
+    let allowed = match host.parse::<std::net::IpAddr>() {
+        Ok(ip) => loopback_or_tailnet(ip),
+        Err(_) => {
+            let lower = host.to_ascii_lowercase();
+            !lower.is_empty()
+                && (lower == "localhost" || lower.ends_with(".ts.net") || !lower.contains('.'))
+        }
+    };
     if !allowed {
         return Err(format!(
             "plain http:// to {host} is refused: a node links over loopback (an SSH tunnel) or the \
-             tailnet (100.64.0.0/10, *.ts.net) until native TLS lands"
+             tailnet (100.64.0.0/10, fd7a:115c:a1e0::/48, a MagicDNS name) until native TLS lands"
         ));
     }
     Ok((host.to_owned(), port))
@@ -156,6 +223,10 @@ pub struct NodeConfig {
     pub most_redial: Duration,
     /// Dials made so far (each is also logged).
     pub attempts: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// How long one dial may take, to connect and again to be answered ([`DIAL_S`]).
+    pub dial_timeout: Duration,
+    /// When each dial began, for the record of how redials were spaced.
+    pub dialled_at: std::sync::Arc<std::sync::Mutex<Vec<std::time::Instant>>>,
 }
 
 /// Why `serve` stopped.
@@ -175,11 +246,8 @@ enum Dialled {
 /// One dial of the server's link: switched, or its refusal.
 async fn dial(config: &NodeConfig) -> Result<Dialled, String> {
     let (host, port) = server_address(&config.server)?;
-    let connect = TcpStream::connect((host.as_str(), port));
-    let mut stream = tokio::time::timeout(Duration::from_secs(DIAL_S), connect)
-        .await
-        .map_err(|_| format!("no answer from {}:{port} within {DIAL_S} s", host))?
-        .map_err(|e| format!("cannot reach {host}:{port}: {e}"))?;
+    let limit = config.dial_timeout;
+    let mut stream = connect(&host, port, limit).await?;
     let _ = stream.set_nodelay(true);
     let head = format!(
         "POST {LINK_PATH} HTTP/1.1\r\nHost: {host}:{port}\r\nAuthorization: Bearer {}\r\n\
@@ -190,9 +258,14 @@ async fn dial(config: &NodeConfig) -> Result<Dialled, String> {
         .write_all(head.as_bytes())
         .await
         .map_err(|e| format!("the dial failed: {e}"))?;
-    let (status, rest) = tokio::time::timeout(Duration::from_secs(DIAL_S), read_head(&mut stream))
+    let (status, rest) = tokio::time::timeout(limit, read_head(&mut stream))
         .await
-        .map_err(|_| format!("the server did not answer the link within {DIAL_S} s"))??;
+        .map_err(|_| {
+            format!(
+                "the server did not answer the link within {} s",
+                limit.as_secs_f64()
+            )
+        })??;
     if status == 101 {
         return Ok(Dialled::Linked(stream, rest));
     }
@@ -322,6 +395,9 @@ pub async fn serve(config: NodeConfig, mut stop: watch::Receiver<bool>) -> Stopp
             return Stopped::Asked;
         }
         attempt += 1;
+        if let Ok(mut at) = config.dialled_at.lock() {
+            at.push(std::time::Instant::now());
+        }
         config
             .attempts
             .store(attempt, std::sync::atomic::Ordering::Relaxed);
@@ -404,9 +480,7 @@ fn write_private(file: &Path, text: &str) -> Result<(), String> {
 pub async fn join(code: &str, token_file: &Path) -> Result<Value, String> {
     let (origin, secret) = links::read_join_code(code)?;
     let (host, port) = server_address(&origin)?;
-    let mut stream = TcpStream::connect((host.as_str(), port))
-        .await
-        .map_err(|e| format!("cannot reach {origin}: {e}"))?;
+    let mut stream = connect(&host, port, Duration::from_secs(DIAL_S)).await?;
     let body = json!({"code": secret}).to_string();
     let head = format!(
         "POST {PAIR_PATH} HTTP/1.1\r\nHost: {host}:{port}\r\nContent-Type: application/json\r\n\
@@ -561,6 +635,8 @@ pub fn main(args: &[String]) -> ExitCode {
                 first_redial: FIRST_REDIAL,
                 most_redial: MOST_REDIAL,
                 attempts: Default::default(),
+                dial_timeout: Duration::from_secs(DIAL_S),
+                dialled_at: Default::default(),
             };
             // It stops with the process: MARS's stdin is this process's pipe, so MARS sees it end
             // and cleans up after itself, as it does when a link goes.
@@ -585,6 +661,47 @@ mod tests {
         assert_eq!(waits, [1, 2, 4, 8, 16, 32, 60, 60, 60]);
         backoff.reset();
         assert_eq!(backoff.next_delay().as_secs(), 1);
+    }
+
+    #[test]
+    fn a_name_is_judged_by_the_address_it_resolves_to() {
+        let at = |ip: &str| std::net::SocketAddr::new(ip.parse().unwrap(), 9811);
+        // A bare MagicDNS name passes the syntax check, and only its resolution decides.
+        assert_eq!(
+            server_address("http://brians-pc:9811").unwrap(),
+            ("brians-pc".into(), 9811)
+        );
+        assert!(dialable("brians-pc", [at("100.120.152.15")]).is_ok());
+        assert!(dialable("brians-pc", [at("fd7a:115c:a1e0::1234")]).is_ok());
+        let lan = dialable("brians-pc", [at("192.168.7.10")]).unwrap_err();
+        assert!(
+            lan.contains("refused") && lan.contains("192.168.7.10"),
+            "{lan}"
+        );
+        assert_eq!(
+            dialable("brians-pc", [at("192.168.7.10"), at("100.120.152.15")]).unwrap(),
+            [at("100.120.152.15")],
+            "only the tailnet address is dialled"
+        );
+        assert!(
+            dialable("x.ts.net", [at("203.0.113.9")]).is_err(),
+            "a ts.net name too"
+        );
+        assert!(dialable("nothing", []).is_err());
+        assert!(
+            server_address("http://mentis.example.com:9811").is_err(),
+            "not a tailnet name"
+        );
+        assert!(loopback_or_tailnet(
+            "fd7a:115c:a1e0:ab12::1".parse().unwrap()
+        ));
+        assert!(!loopback_or_tailnet("fd7a:115c:a1e1::1".parse().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn localhost_resolves_to_loopback_and_is_dialable() {
+        let got = resolve("localhost", 9).await.unwrap();
+        assert!(got.iter().all(|a| a.ip().is_loopback()));
     }
 
     #[test]

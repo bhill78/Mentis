@@ -162,6 +162,8 @@ fn node_side(
         first_redial: first,
         most_redial: first * 4,
         attempts: Default::default(),
+        dial_timeout: Duration::from_secs(10),
+        dialled_at: Default::default(),
     };
     let (stop, stopped) = watch::channel(false);
     (stop, tokio::spawn(node::serve(config, stopped)))
@@ -508,6 +510,8 @@ async fn redial_backs_off_doubling_to_its_bound() {
         first_redial: Duration::from_millis(100),
         most_redial: Duration::from_millis(400),
         attempts: Default::default(),
+        dial_timeout: Duration::from_secs(10),
+        dialled_at: Default::default(),
     };
     let attempts = config.attempts.clone();
     let (stop, stopped) = watch::channel(false);
@@ -519,4 +523,50 @@ async fn redial_backs_off_doubling_to_its_bound() {
     assert_eq!(side.await.unwrap(), Stopped::Asked);
     let made = attempts.load(std::sync::atomic::Ordering::Relaxed);
     assert!((6..=7).contains(&made), "{made} attempts");
+}
+
+/// A dial that times out (a server that takes the connection and never answers, as a blocked or
+/// black-holed path does) backs off exactly as a refused one: waits of 100, 200, 400, 400 ms
+/// between the end of one attempt and the start of the next.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_timed_out_dial_backs_off_as_a_refused_one_does() {
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let holding = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((stream, _)) = silent.accept().await {
+            held.push(stream); // taken, never answered
+        }
+    });
+    let timeout = Duration::from_millis(250);
+    let config = NodeConfig {
+        server: format!("http://localhost:{port}"),
+        token: "t".into(),
+        mars: vec!["true".into()],
+        workspaces: vec![],
+        first_redial: Duration::from_millis(100),
+        most_redial: Duration::from_millis(400),
+        attempts: Default::default(),
+        dial_timeout: timeout,
+        dialled_at: Default::default(),
+    };
+    let dialled = config.dialled_at.clone();
+    let (stop, stopped) = watch::channel(false);
+    let side = tokio::spawn(node::serve(config, stopped));
+    tokio::time::sleep(Duration::from_millis(2900)).await;
+    stop.send_replace(true);
+    assert_eq!(side.await.unwrap(), Stopped::Asked);
+    holding.abort();
+    let at = dialled.lock().unwrap().clone();
+    assert!(at.len() >= 5, "{} dials", at.len());
+    let waits: Vec<u128> = at
+        .windows(2)
+        .map(|w| (w[1] - w[0]).saturating_sub(timeout).as_millis())
+        .collect();
+    for (wait, want) in waits.iter().zip([100u128, 200, 400, 400]) {
+        assert!(
+            *wait + 30 >= want && *wait <= want + 150,
+            "waits after timed-out dials {waits:?}, wanted 100, 200, 400, 400"
+        );
+    }
 }
