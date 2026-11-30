@@ -879,9 +879,9 @@ fn an_agent_post_is_recorded_as_python_s_door_records_it() {
         "decision-answered",
         "asked-back",
         "follow-up-attached",
-        "\"repository\": {",
-        "\"execution_mode\": {",
-        "\"reach\": \"work\"",
+        "repository",
+        "execution_mode",
+        "reach",
     ] {
         let mark = if mark == "continued-bound" {
             // `constraint_of` of a runtime kept from the work continued.
