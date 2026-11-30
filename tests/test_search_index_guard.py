@@ -45,7 +45,7 @@ def test_what_may_serve_which_brain():
     # a release that declares the index without its upkeep serves nothing
     for broken in (FOUR, FIVE):
         for plan in (None, _plan(3), _plan(6)):
-            assert "never served" in found(broken, plan, True)[0]
+            assert "no release like it is ever served" in found(broken, plan, True)[0]
     # a Brain left at 0004/0005 takes only a release that brings 0006, applying it
     assert found(ALL, _plan(5, 1), True) == [] and found(ALL, _plan(4, 2), True) == []
     assert "would leave it there" in found(ALL, _plan(5, 1), False)[0]
@@ -78,7 +78,7 @@ def _with_migrations(cfg, rid, migrations, schema):
 
 
 @pytest.mark.parametrize("declared,at,refused", [
-    (FIVE, 3, "never served"),
+    (FIVE, 3, "ever served"),
     (OLD, 5, "would leave it there"),
     (OLD, 6, "predates 0006"),
 ])
@@ -109,7 +109,7 @@ def test_the_windows_tool_starts_no_release_that_declares_the_index_without_upke
     monkeypatch.setattr(me, "_answering", lambda env: False)
     started = []
     monkeypatch.setattr(me, "start_env", lambda *a, **k: started.append(a))
-    with pytest.raises(me.Refused, match="never served|0006-entry-fts-upkeep"):
+    with pytest.raises(me.Refused, match="ever served"):
         me.cmd_start(cfg, _Args(environment="test"))
     assert started == []
 
@@ -171,7 +171,7 @@ def test_the_linux_tool_serves_nothing_that_would_expose_the_index(tmp_path, mon
     ml.refuse_unrepaired_index(root, "good", plans["good"], True)
     # the owner's words admit going back, and nothing else
     ml.refuse_unrepaired_index(root, "old", plans["old"], False, "owner says so")
-    with pytest.raises(ml.Refused, match="never served"):
+    with pytest.raises(ml.Refused, match="ever served"):
         ml.refuse_unrepaired_index(root, "five", plans["five"], False, "owner says so")
 
 
