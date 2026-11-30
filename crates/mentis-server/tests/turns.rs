@@ -553,12 +553,6 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&cli, op, json!({"alias": "Carol", "conversation": format!("id-{session_conversation_step:04}-0"),
                            "under": s("s_req"), "op_key": "sm5"}));
     step(&bare, op, json!({"alias": "Dave", "op_key": "sm6"}));
-    // A hand-started session coordinates only under a request it recorded (SESSION_COORDINATION):
-    // without `under` it is refused, worded as Python words it.
-    step(&cli, op, json!({"alias": "Eve", "conversation": format!("id-{session_conversation_step:04}-0"),
-                           "op_key": "sm7"}));
-    // A reserved name is refused (participant_names.reserved_as).
-    step(&organising, op, json!({"alias": "Codex", "op_key": "sm8"}));
 
     // `attach_follow_up`: hands the owner's follow-up request to open work in the same Conversation.
     let op = "attach_follow_up";

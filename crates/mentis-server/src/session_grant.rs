@@ -216,16 +216,8 @@ fn fold(name: &str) -> String {
 
 /// `participant_names.reserved_as(alias) is not None`.
 pub(crate) fn reserved(alias: &str) -> bool {
-    reserved_as(alias).is_some()
-}
-
-/// `participant_names.reserved_as(alias)`: the reserved name this alias matches, or None.
-pub(crate) fn reserved_as(alias: &str) -> Option<&'static str> {
     let f = fold(alias);
-    if f.is_empty() {
-        return None;
-    }
-    RESERVED.iter().find(|n| fold(n) == f).copied()
+    !f.is_empty() && RESERVED.iter().any(|n| fold(n) == f)
 }
 
 /// `session_identity._HOST_OK.sub("-", text)`: every run of anything but ASCII letters, digits,
