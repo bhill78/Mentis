@@ -1833,6 +1833,13 @@ fn the_rust_door_writes_turns_as_python_s_door_does() {
     assert!(refused("aw_withdrawn").contains("was withdrawn and nothing is running under it"));
     assert!(answered("aw_paused")[0]["awaiting"].is_string());
     assert!(answered("aw_running_piece")[0]["awaiting"].is_string());
+    // A hand-started session's discovered work is written under what it carries, and refused in
+    // Python's words under anything else.
+    for written in ["sd1", "sd2"] {
+        assert!(answered(written)[0]["expectation"].is_string(), "{written}");
+    }
+    assert!(refused("sd3-4").contains("not a request a hand-started session recorded"));
+    assert!(refused("sd3-7").contains("this execution carries no request"));
     println!("{} steps equal: {said:?}", rust_says.len());
     for want in ["may_pursue=true", "may_pursue=false", "form questions=2 warnings=true"] {
         assert!(
