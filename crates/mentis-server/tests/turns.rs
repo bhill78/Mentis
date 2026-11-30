@@ -965,6 +965,65 @@ fn steps(ids: &Value) -> Vec<Value> {
     let met = grant(&s("coach"), "E-met", Some(&a("met_req")), &c1);
     step(&met, op, armed(&a("met_post"), "ad_met"));
 
+    // Placement (`_refuse_answer_placement`): an answer goes under the request's own post; any
+    // other post named is refused in words that say where it may go, listed from the thread.
+    let placed = answering(ids, "p1");
+    let op = "respond";
+    for (n, (key, named)) in [
+        ("reply_to", json!(a("stray"))),
+        ("replies_to", json!(a("placed_inside"))),
+        ("in_reply_to", json!(7)),
+        ("reply_turn", json!(["a", 2])),
+        ("replies_to", json!("ent-ffffffffffff")),
+        ("reply_to", json!(false)),
+        ("replies_to", json!(a("elsewhere"))),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut args = json!({"text": "here is the answer", "op_key": format!("pl{n}")});
+        args[key] = named;
+        step(&placed, op, args);
+    }
+    // Naming the request's own post is what happens anyway, and is accepted.
+    step(&placed, op, json!({"text": "under its own post", "op_key": "pl_own",
+                             "replies_to": ids["runs"]["p1"]["turn"], "reply_to": ""}));
+    step(&cli, "record_outcome", json!({"expectation": s("s_close"), "result": "partial",
+        "outcome": "half", "replies_to": a("stray"), "op_key": "pl_session"}));
+    // An outcome of the carried work is recorded against posts of that work's thread
+    // (`_outcome_misplaced`), in its Conversation and no other.
+    let op = "record_material";
+    let placed_material = answering(ids, "p2");
+    let told = |of: &str, place: &str, basis: Value, key: &str| {
+        json!({"kind": "outcome", "body": {"text": "it held", "result": "held", "attempted": true},
+               "outcome_of": of, "in_context": place, "basis": basis, "op_key": key})
+    };
+    step(&placed_material, op, told(&a("stray"), &c1, json!([]), "om1"));
+    step(&placed_material, op, told(&c1, &s("c3"), json!([]), "om2"));
+    step(&placed_material, op, told(&a("p2_inside"), &c1, json!([a("stray")]), "om3"));
+    step(&placed_material, op, told(&a("p2_inside"), &c1, json!([s("c3")]), "om4"));
+    step(&placed_material, "propose_material", told(&a("stray"), &c1, json!([]), "om5"));
+    step(&placed_material, op, told(&a("p2_inside"), &c1, json!([a("p2_inside")]), "om6"));
+    // `under` names carried work only for a hand-started session, and only where it is taken.
+    for (n, (who, op)) in [
+        (&plain, "record_material"),
+        (&plain, "challenge"),
+        (&plain, "open_topic"),
+        (&organising, "open_topic"),
+        (&plain, "record_discovered_work"),
+        (&cli, "record_material"),
+        (&cli, "challenge"),
+        (&cli, "record_outcome"),
+        (&cli, "open_conversation"),
+        (&cli, "anchor"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        step(who, op, json!({"under": s("s_req"), "name": "n", "text": "t", "work": "w",
+                             "op_key": format!("un{n}")}));
+    }
+
     // A challenge records its own established objection note and evidence on the dispute. It
     // changes no standing and revokes nothing. These go last because an open challenge is an
     // intentional compatibility-forward boundary for record_outcome.

@@ -12,7 +12,7 @@
 //! **Forwarded, decided before the job's commit** (the job rolls back, so nothing of it stays):
 //! - a claim short of met (`partial`, `abandoned`, `blocked`, `failed`): its continuation and the
 //!   adopted material `knowledge.considered` finds for its words are Python's (M5);
-//! - `approval` (`decision_approval.bind`), a placement other than the request's own post;
+//! - `approval` (`decision_approval.bind`);
 //! - work the reconciliation rules would hold or annotate: a run, a delegation, a wait on a child,
 //!   a decision, an input, awaited or detached work, a review its Workflow requires, an
 //!   effectiveness evaluation (`_rules`; M4 reads runs);
@@ -67,8 +67,6 @@ const TREE_DEPTH: usize = 3;
 const TREE_NODES: usize = 40;
 /// `learning.CORRECTIONS`.
 const CORRECTIONS: usize = 2;
-/// `worker._PLACEMENT_ARGS`.
-const PLACEMENT_ARGS: [&str; 4] = ["replies_to", "reply_to", "in_reply_to", "reply_turn"];
 
 const NOTE: &str =
     "record findings and lessons with record_material, using this outcome Turn as basis";
@@ -1923,14 +1921,15 @@ pub(crate) fn record_outcome(
         return fwd("a request in no Conversation");
     };
     let own_turn = exp.turn.clone().filter(|t| !t.is_empty());
-    // UNDER THE REQUEST'S OWN POST (`_refuse_answer_placement`): another post is refused in words
-    // that list the work's thread, which are Python's.
-    for key in PLACEMENT_ARGS {
-        match args.get(key) {
-            None | Some(Py::None) => {}
-            Some(Py::Str(s)) if s.is_empty() || Some(s) == own_turn.as_ref() => {}
-            Some(_) => return fwd("a placement record_outcome refuses in its own words"),
-        }
+    // UNDER THE REQUEST'S OWN POST, as `respond` answers.
+    if let Some(refused) = crate::thread_placement::refuse_answer_placement(
+        rec,
+        args,
+        &expectation,
+        own_turn.as_deref(),
+        &actor,
+    )? {
+        return Ok(refused);
     }
     if may_claim && args.get("approval").is_some() {
         return fwd("an approval with the claim (decision_approval.bind)");

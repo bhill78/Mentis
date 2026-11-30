@@ -359,7 +359,12 @@ def seed(root, disputed=False):
                   caused_by=met_req)
     met_post = post("a watcher too late", mt)
     elsewhere = post("a promise in another room", conversation=c3)
-    arm = {"promise": promise, "answered": answered, "delegated": delegated,
+    placed = answerable("p1", "@Coach answer where asked", ops=["respond"])
+    placed_inside = post("a note in the thread", runs["p1"]["turn"])
+    answerable("p2", "@Coach record how it went")
+    p2_inside = post("what was tried", runs["p2"]["turn"])
+    arm = {"placed_inside": placed_inside, "p2_inside": p2_inside,
+           "promise": promise, "answered": answered, "delegated": delegated,
            "named_req": named_req, "named_post": named_post, "stray": stray,
            "follow_reply": follow_reply, "met_req": met_req, "met_post": met_post,
            "elsewhere": elsewhere}

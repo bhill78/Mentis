@@ -791,8 +791,6 @@ const TURN_SAID: &str = "turn-said";
 const DECISION_FORM: &str = "decision-form";
 /// `Conversations.LEGACY_AUTHORITY`.
 const LEGACY_AUTHORITY: [(&str, &str); 1] = [("delegate", "coordinate")];
-/// `_PLACEMENT_ARGS`.
-const PLACEMENT_ARGS: [&str; 4] = ["replies_to", "reply_to", "in_reply_to", "reply_turn"];
 
 fn seq_of(rec: &mut Rec<'_, '_>, id: &str) -> R<Option<i64>> {
     let mut got = None;
@@ -1212,12 +1210,14 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
     if args.get("results").is_some_and(Py::truthy) {
         return fwd("`results` (cited support)");
     }
-    for key in PLACEMENT_ARGS {
-        match args.get(key) {
-            None | Some(Py::None) => {}
-            Some(Py::Str(s)) if s.is_empty() || *s == own_turn => {}
-            Some(_) => return fwd("a placement respond refuses in its own words"),
-        }
+    if let Some(refused) = crate::thread_placement::refuse_answer_placement(
+        rec,
+        args,
+        &parent,
+        Some(&own_turn),
+        &w.actor,
+    )? {
+        return Ok(refused);
     }
     if render_report::could_hold_a_choice(&text) {
         return fwd("a reply that could hold a written choice (prose_decisions)");
@@ -1259,7 +1259,51 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
     })
 }
 
+/// `worker.SESSION_UNDER`: what a hand-started session may call with `under`.
+const SESSION_UNDER: [&str; 9] = [
+    "delegate",
+    "summon_participant",
+    "attach_follow_up",
+    "change_workflow",
+    "resume_intake",
+    "write_source",
+    "record_discovered_work",
+    "take_up",
+    "contribute",
+];
+
+/// `_operation`'s `under` check, before any op's branch: it names carried work only for a
+/// hand-started session, and only for the ops that take it. `None` where the op goes on (and
+/// reads `under` itself). An organising op the authority doesn't admit goes on too: it forwards,
+/// and Python's door words that refusal first.
+fn under_misused(rec: &mut Rec<'_, '_>, op: &str, grant: &Grant, args: &Py) -> R<Option<Answer>> {
+    if text_arg(args, "under")?.is_empty() {
+        return Ok(None);
+    }
+    let session = grant.scope == SESSION_SCOPE;
+    if session && SESSION_UNDER.contains(&op) {
+        return Ok(None);
+    }
+    who(grant)?;
+    if admits_in_job(op) && !admitted(rec, grant, op)? {
+        return Ok(None);
+    }
+    if !session {
+        return under_refused(args, op);
+    }
+    Ok(Some(structured(
+        op,
+        "lineage",
+        format!("`under` is not taken by {op}"),
+        vec![format!("call {op} without `under`")],
+        None,
+    )))
+}
+
 fn run(rec: &mut Rec<'_, '_>, op: &str, grant: &Grant, args: &Py, world: &mut World<'_>) -> R<Answer> {
+    if let Some(refused) = under_misused(rec, op, grant, args)? {
+        return Ok(refused);
+    }
     match op {
         "record_discovered_work" => record_discovered_work(rec, grant, args, world),
         "respond" => respond(rec, grant, args, world),

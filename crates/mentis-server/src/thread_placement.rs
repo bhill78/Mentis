@@ -10,8 +10,9 @@ use std::collections::{HashMap, HashSet};
 use mentis_record::pyjson::Py;
 use mentis_record::{Flow, Param};
 
-use crate::artifacts::{Act, R, Rec, delegation, fwd, text_col};
-use crate::turns::{CONTRIBUTION, EXPECTATION, IN_CONVERSATION, links_from};
+use crate::artifacts::{Act, R, Rec, delegation, fwd, py_repr, py_str, text_col};
+use crate::leases::{Answer, plain_refusal};
+use crate::turns::{CONTRIBUTION, CONVERSATION, EXPECTATION, IN_CONVERSATION, links_from};
 
 const MOST_REQUESTS: usize = 4;
 const MOST_DEPTH: usize = 12;
@@ -572,4 +573,103 @@ pub(crate) fn placement_refusal(
          {what}. You may place it on: {}.",
         place.join("; ")
     )))
+}
+
+/// `worker._PLACEMENT_ARGS`.
+const PLACEMENT_ARGS: [&str; 4] = ["replies_to", "reply_to", "in_reply_to", "reply_turn"];
+
+/// `_refuse_answer_placement`: an answer is placed under the request's own post, and nowhere
+/// else; naming that post is accepted, any other is refused in words that say where it may go.
+pub(crate) fn refuse_answer_placement(
+    rec: &mut Rec<'_, '_>,
+    args: &Py,
+    expectation: &str,
+    own_turn: Option<&str>,
+    actor: &str,
+) -> R<Option<Answer>> {
+    for key in PLACEMENT_ARGS {
+        let named = match args.get(key) {
+            None | Some(Py::None) => continue,
+            Some(Py::Str(s)) if s.is_empty() || Some(s.as_str()) == own_turn => continue,
+            Some(named) => named,
+        };
+        let listed = placement_refusal(
+            rec,
+            expectation,
+            &py_str(named)?,
+            Some(actor),
+            "place an answer there",
+        )?;
+        let said = py_repr(named)?;
+        let tail = match listed {
+            Some(listed) => format!(" For tools that do place a post or record: {listed}"),
+            None => format!(
+                " {said} is within this work's thread: put a decision form there with \
+                 request_decision(on=...), or cite it in the answer's text."
+            ),
+        };
+        let own = own_turn.unwrap_or("None");
+        return Ok(Some(plain_refusal(format!(
+            "an answer to the request you carry ({expectation}) is always placed under its own \
+             post {own}; `{key}` names {said}, which this call does not take. Leave `{key}` \
+             out.{tail}"
+        ))));
+    }
+    Ok(None)
+}
+
+/// `_outcome_misplaced`: an outcome recorded with `record_material` names posts of the thread of
+/// the work carried, and Conversations that work runs in.
+pub(crate) fn outcome_misplaced(
+    rec: &mut Rec<'_, '_>,
+    args: &Py,
+    expectation: &str,
+    actor: &str,
+) -> R<Option<String>> {
+    let mut named = vec![
+        args.get("outcome_of").cloned(),
+        args.get("in_context").cloned(),
+    ];
+    match args.get("basis") {
+        Some(Py::List(items)) => named.extend(items.iter().cloned().map(Some)),
+        // Splatted into single characters, none of which is a reference.
+        Some(Py::Str(_)) => {}
+        Some(v) if v.truthy() => return fwd("a basis shape Python words"),
+        _ => {}
+    }
+    for reference in named.into_iter().flatten() {
+        let Py::Str(reference) = reference else {
+            continue;
+        };
+        if !reference.starts_with("ent-") {
+            continue;
+        }
+        if rec.entry(&reference)?.is_some_and(|e| {
+            e.family.as_deref() == Some("entry") && e.def_name.as_deref() == Some(CONVERSATION)
+        }) {
+            if !conversation_allowed(rec, &reference, expectation)? {
+                let home = rec
+                    .act(Some(expectation))?
+                    .and_then(|a| a.conversation)
+                    .unwrap_or_else(|| "None".into());
+                return Ok(Some(format!(
+                    "{reference} is a Conversation the work you carry ({expectation}) does not \
+                     run in; its outcome is recorded in its own ({home}) or one opened under it \
+                     or work it delegated"
+                )));
+            }
+            continue;
+        }
+        let refused = placement_refusal(
+            rec,
+            expectation,
+            &reference,
+            Some(actor),
+            "record this request's outcome against it",
+        )?;
+        if refused.is_some() {
+            return Ok(refused);
+        }
+    }
+    Ok(None)
 }
