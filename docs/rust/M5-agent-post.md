@@ -1,8 +1,9 @@
 # The post that asks an agent, natively
 
-`POST /fluid/api/posts` with `action: "ask-participant"`, for **new work** or a **reply**, is
-recorded by Rust (`crates/mentis-server/src/agent_post.rs`, `agent_post_reply.rs`) and handed to
-native dispatch once it is durable. Before this, the Python-free core could not record a new owner
+`POST /fluid/api/posts` with `action: "ask-participant"`, for **new work** or a **reply**, or with
+`action: "ask-mentis"` (a request addressed to nobody), is recorded by Rust
+(`crates/mentis-server/src/agent_post.rs`, `agent_post_reply.rs`, `agent_post_intake.rs`) and
+handed to native dispatch once it is durable. Before this, the Python-free core could not record a new owner
 request for an agent (m7offline2 finding 1).
 
 ## When Rust owns it
@@ -36,6 +37,19 @@ yet), `governed` material that isn't standing directive material, the stated req
 material or to something that isn't a Turn, a later version of a Conversation, an author or
 addressee who is not a current Participant, a Topic of another Conversation, conflicting Magnet
 claims, and an answered question whose held claim names a run that recorded no end.
+
+## A request addressed to nobody
+
+`ask-mentis` with no `dispatch` spec: `ask_mentis` (the owner's `reach`, `coordinate`, `consent`,
+`follow_up`, refused in Python's words) and `governed`. As `posting.ask_mentis`: the request is
+recorded first, unassigned, requiring `call_mentis_tools`; then the designated intake carrier joins
+the Conversation if needed, is assigned and is granted the organising set (none where the owner
+declined coordination), and the request is handed to dispatch. With no designation in force,
+several, or one whose Persona doesn't stand, `assignment-unresolved` is recorded and nothing runs.
+
+Forwarded: a reply the record hands straight to one piece of open work (`follow_up_target`: the
+request is attached to it and that work resumed), specs beside an unaddressed request, top-level
+`requires`.
 
 ## What a reply adds
 
@@ -92,11 +106,12 @@ Rust, whoever recorded the post.
 
 ## Verified
 
-- `tests/agent_post.rs`: 52 posts, 25 of them replies, through Python's door and Rust's on two
-  copies of one Brain: same status and answer, same requests dispatched, every row of every table
-  the same (chain hashes included); forwarded shapes write nothing; cost of new work, a
+- `tests/agent_post.rs`: 99 posts (permissions, replies and unaddressed requests among them)
+  through Python's door and Rust's on two copies of one Brain: same status and answer, same
+  requests dispatched, every row of every table the same (chain hashes included); the three ways
+  intake finds nobody; forwarded shapes write nothing; cost of new work, an unaddressed request, a
   continuation and an answered question over 2,000 unrelated Turns.
 - `tests/agent_post_front.rs`: the Python-free front records a post and its request runs to
-  `result-returned` through a real MARS stand-in process, a reply to that result runs too, and the
-  replay starts nothing.
+  `result-returned` through a real MARS stand-in process; the replay starts nothing; a reply to
+  that result and an unaddressed request run too.
 - `tests/door_query_plans.rs`: every statement indexed.
