@@ -14,9 +14,12 @@
 //! `questions` or `options` sent as JSON text by `json.loads` (`pyjson::loads`, where Python could
 //! not hold it otherwise). Unknown keys are listed sorted, as Python now lists them.
 //!
+//! **One form per run**: a later call of a run whose form still waits for its answer post adds
+//! its questions to that form (`_pending_form_of_run`).
+//!
 //! **Forwarded, decided before anything is written** (the job rolls back regardless): an `on`
-//! post that was deleted (`inert_refusal`'s words), a run whose earlier form waits for its answer post
-//! (`_pending_form_of_run` folds into it), JSON text `json.loads` would read but this can't hold (a
+//! post that was deleted (`inert_refusal`'s words), a waiting form a question of which has a
+//! later word (or an approval form), JSON text `json.loads` would read but this can't hold (a
 //! lone surrogate, nesting past `pyjson`'s depth), a request that isn't an expectation, and a
 //! `because` that isn't text.
 
@@ -25,12 +28,13 @@ use mentis_record::pyunicode;
 use mentis_record::write::ActRecord;
 use sha2::{Digest, Sha256};
 
-use crate::artifacts::{Grant, R, Rec, fwd, repr, under_refused};
+use crate::artifacts::{Act, Grant, R, Rec, fwd, repr, under_refused};
 use crate::leases::{Answer, is_py_space, plain_refusal};
 use crate::turns::{CONTRIBUTION, EXPECTATION, World, act, owner, who};
 
 const DECISION_FORM: &str = "decision-form";
 const DECISION_REQUESTED: &str = "decision-requested";
+const DECISION_FORM_ATTACHED: &str = "decision-form-attached";
 /// `DECISION_QUESTIONS_MAX`.
 const QUESTIONS_MAX: usize = 20;
 
@@ -1171,6 +1175,97 @@ fn presentation_status(detail: &Py, because: &str) -> R<Py> {
     ]))
 }
 
+/// A run's decision form still on no post, and its questions as the answer draws them.
+struct Folded {
+    form: String,
+    conversation: String,
+    drawn: Vec<Py>,
+    /// The index the next question takes.
+    next: i64,
+}
+
+/// `_pending_form_of_run`: the latest form this run asked with no `on` that is on no post yet and
+/// not closed (never a permission question). A question anything has been recorded under may be
+/// answered or closed, which Python reads: that forwards.
+fn pending_form_of_run(
+    rec: &mut Rec<'_, '_>,
+    parent: &str,
+    execution: &str,
+) -> R<Option<Folded>> {
+    let asked = rec.of_execution(execution)?;
+    for a in asked.iter().rev() {
+        if !a.is(DECISION_FORM) || a.caused_by.as_deref() != Some(parent) {
+            continue;
+        }
+        if a.turn.as_deref().is_some_and(|t| !t.is_empty())
+            || a.detail_get("permission")?.is_some_and(Py::truthy)
+        {
+            continue;
+        }
+        let attached = rec.children(&a.id)?.into_iter().any(|c| {
+            c.is(DECISION_FORM_ATTACHED) && c.turn.as_deref().is_some_and(|t| !t.is_empty())
+        });
+        if attached {
+            continue;
+        }
+        if a.detail_get("approval_artifacts")?.is_some_and(Py::truthy) {
+            return fwd("a waiting approval form, whose questions Python draws");
+        }
+        let mut found: Vec<(i64, Act)> = Vec::new();
+        for child in rec.children(parent)? {
+            if !child.is(EXPECTATION)
+                || child.detail_get("form")?.and_then(Py::as_str) != Some(&a.id)
+            {
+                continue;
+            }
+            let Some(Py::Int(index)) = child.detail_get("index")? else {
+                return fwd("a form question without a whole-number index");
+            };
+            let Ok(index) = index.parse::<i64>() else {
+                return fwd("a form question without a whole-number index");
+            };
+            found.push((index, child));
+        }
+        found.sort_by_key(|(index, _)| *index);
+        let mut drawn = Vec::new();
+        for (_, question) in &found {
+            if !rec.children(&question.id)?.is_empty() {
+                return fwd("a waiting form whose questions have a later word");
+            }
+            let Some(because) = question.because.clone() else {
+                return fwd("a form question with no `because`");
+            };
+            let detail = &question.detail;
+            let field = |key: &str| detail.get(key).cloned().unwrap_or(Py::None);
+            let mut one = pyjson::dict([
+                ("expectation", Py::str(&question.id)),
+                ("index", field("index")),
+                ("question", field("question")),
+                ("options", field("options")),
+                ("because", Py::str(&because)),
+                ("presentation_status", presentation_status(detail, &because)?),
+            ]);
+            for key in ["unheld", "presentation"] {
+                if let Some(value) = detail.get(key) {
+                    one.set(key, value.clone());
+                }
+            }
+            drawn.push(one);
+        }
+        let Some(conversation) = a.conversation.clone() else {
+            return fwd("a waiting form in no Conversation");
+        };
+        let next = found.last().map_or(0, |(index, _)| index.saturating_add(1));
+        return Ok(Some(Folded {
+            form: a.id.clone(),
+            conversation,
+            drawn,
+            next,
+        }));
+    }
+    Ok(None)
+}
+
 const NO_REQUEST: &str =
     "this execution carries no expectation, so a decision has nothing to be owed under";
 const NOWHERE: &str = "this execution has no Conversation, so a decision form with no `on` has \
@@ -1277,19 +1372,28 @@ pub(crate) fn request_decision(
         .map(Py::Str)
         .unwrap_or_else(|| asked_by.clone());
     // ONE DECISION FORM PER RUN: a form of this run still waiting for its answer post takes these
-    // questions (`_pending_form_of_run`), which is Python's.
-    if let Some(exe) = grant.execution.as_deref().filter(|e| !e.is_empty() && on.is_none()) {
-        for a in rec.of_execution(exe)? {
-            if a.is(DECISION_FORM)
-                && a.caused_by.as_deref() == Some(&parent)
-                && a.turn.as_deref().is_none_or(str::is_empty)
-            {
-                return fwd("a form of this run waiting for its answer post");
-            }
-        }
+    // questions (`_pending_form_of_run`).
+    let folded = match grant.execution.as_deref().filter(|e| !e.is_empty() && on.is_none()) {
+        Some(execution) => pending_form_of_run(rec, &parent, execution)?,
+        None => None,
+    };
+    if let Some(folded) = &folded
+        && folded.drawn.len() + questions.len() > QUESTIONS_MAX
+    {
+        return Ok(plain_refusal(format!(
+            "this run's decision form {} would carry more than {QUESTIONS_MAX} questions; ask \
+             fewer",
+            folded.form
+        )));
     }
+    let here = folded
+        .as_ref()
+        .map_or(here, |folded| folded.conversation.clone());
+    let start = folded.as_ref().map_or(0, |folded| folded.next);
     let run = Some((&grant.execution, &grant.runtime));
-    let form = act(
+    let form = match &folded {
+        Some(folded) => folded.form.clone(),
+        None => act(
         rec,
         world,
         &w.actor,
@@ -1305,10 +1409,12 @@ pub(crate) fn request_decision(
             ("on", Py::opt_str(on.as_deref())),
             ("requester", asked_by.clone()),
         ]),
-    )?;
+        )?,
+    };
     let mut exps: Vec<String> = Vec::new();
     let mut drawn: Vec<Py> = Vec::new();
     for (i, (q, found)) in questions.iter().enumerate() {
+        let i = i64::try_from(i).map_or(start, |i| start.saturating_add(i));
         let because = q
             .get("because")
             .and_then(Py::as_str)
@@ -1373,6 +1479,10 @@ pub(crate) fn request_decision(
     }
     let mut about: Vec<Py> = exps.iter().map(Py::str).collect();
     about.push(Py::str(&form));
+    let mut asked_detail = pyjson::dict([("form", Py::str(&form))]);
+    if folded.is_some() {
+        asked_detail.set("added", Py::Bool(true));
+    }
     act(
         rec,
         world,
@@ -1384,8 +1494,13 @@ pub(crate) fn request_decision(
         Py::None,
         Some(&parent),
         about,
-        pyjson::dict([("form", Py::str(&form))]),
+        asked_detail,
     )?;
+    let added = folded.is_some();
+    let drawn = match folded {
+        Some(folded) => folded.drawn.into_iter().chain(drawn).collect(),
+        None => drawn,
+    };
     let mut body = pyjson::dict([
         ("ok", Py::Bool(true)),
         ("form", Py::str(&form)),
@@ -1400,7 +1515,19 @@ pub(crate) fn request_decision(
             Py::List(exps.iter().map(Py::str).collect()),
         ),
     ]);
+    if added {
+        // Added to the form as it was: it says so, between the requester and the questions.
+        let Py::Dict(fields) = &mut body else {
+            return fwd("a decision answer that isn't an object");
+        };
+        let at = fields
+            .iter()
+            .position(|(key, _)| key == "questions")
+            .unwrap_or(fields.len());
+        fields.insert(at, ("added_to_form".to_owned(), Py::Bool(true)));
+    }
     if let [(q, _)] = questions.as_slice()
+        && !added
         && let Some(o) = q.get("options").filter(|o| o.truthy())
     {
         body.set("options", o.clone());
@@ -1414,7 +1541,15 @@ pub(crate) fn request_decision(
         Some(on) => format!("; one decision form on post {on}"),
         None => NOTE_ON_NO_POST.to_owned(),
     };
-    body.set("note", Py::str(format!("{lead}{placed}{NOTE_TAIL}")));
+    let note = if added {
+        format!(
+            "added to this run's decision form {form}, which goes on your answer post when that \
+             is written: one form per run. Each question is answered on its own"
+        )
+    } else {
+        format!("{lead}{placed}{NOTE_TAIL}")
+    };
+    body.set("note", Py::str(note));
     let mut all: Vec<String> = Vec::new();
     for (_, found) in &questions {
         for x in found {
