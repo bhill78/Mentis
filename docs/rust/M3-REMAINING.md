@@ -238,9 +238,13 @@ Progress after the inventory commit:
   written here. Before anything is written: an unseen follow-up of the owner's is shown
   instead, once, and work waiting on a decision or an input it asked for is refused.
 
-  `_rules` for a live run is `resumption::live_claim_holds` (rules 1 to 3, over the same
-  `waiting_on` reading resumption uses) and `outcomes::review_and_verdict_holds` (rules 4, 5).
-  The verdict read (`review_passed`) is made only where a review is required.
+  `_rules` is `outcomes::claim_reasons`: `resumption::claim_holds` (rules 1 to 3, over the same
+  `waiting_on` reading resumption uses) and rules 4 and 5 beside it, in Python's order. The
+  verdict read (`review_passed`) is made only where a rule asks it. The native run end reads a
+  claim by the same rules (`native_reasons` asks them first; its older reading stands in only
+  for a shape the waiting model leaves unread), so a pending act lists its reasons as Python
+  does: `a_run_s_end_reads_a_claim_by_python_s_rules_in_python_s_order` compares ten ended
+  claims with `completion._rules`.
 
   Fixed with it, in the parser the native run end already used (`mars/outcome.rs`): a block
   naming a result this does not understand said `got "x"` (Rust's quoting) where Python says

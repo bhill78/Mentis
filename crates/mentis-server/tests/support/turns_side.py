@@ -507,6 +507,10 @@ def seed(root, disputed=False):
     # that resumes it, and one handed on with no return that is still running.
     def pieces_out(key):
         work = answerable(key, f"@Coach claim {key} with pieces out", ops=["respond"])
+        pieces_under(work, key)
+        return work
+
+    def pieces_under(work, key):
         for n, (detail, ended, handed) in enumerate((
                 ({"returns_to": coach}, False, {"return_expected": True}),
                 ({"returns_to": coach, "resume_on_return": True}, True, {"return_expected": True}),
@@ -525,6 +529,68 @@ def seed(root, disputed=False):
                               detail={"terminal": "reported_done"})
     pieces_out("cmw")
     pieces_out("cmp")
+    # CLAIMS OF MET WHOSE RUNS HAVE ENDED, as the run's end reconciles them (`completion._rules`):
+    # each is read by Python and by the native run end, and the two must say the same, in order.
+    rule_claims = {}
+    denied = {"terminal": "reported_done", "runtime_evidence": {"denied": [
+        {"action": "shell", "command": "rm  -rf\n/tmp/x"}, {"action": "write"},
+        {"action": "shell", "command": "rm  -rf\n/tmp/x"}, {"command": "nameless"}, "odd"]}}
+
+    def ended_claim(key, end="result-returned", detail=None, because=None, before=None,
+                    after=None, exp=None):
+        exp = exp or answerable(key, f"@Coach finish {key}", ops=["respond"])
+        if before:
+            before(exp)
+        claim = completion.claim(cv, exp, {"result": "met", "summary": f"did {key}"},
+                                 actor=coach, execution=f"E-{key}", runtime="claude",
+                                 via="respond", conversation=c1)
+        cv.record_act(actor=coach, act=end, conversation=c1, execution=f"E-{key}",
+                      runtime="claude", caused_by=runs[key]["run"], because=because,
+                      detail=detail or {"terminal": "reported_done"})
+        if after:
+            after(exp)
+        rule_claims[key] = {"exp": exp, "claim": claim}
+
+    def late_review(exp):
+        t = cv.say(c1, coach, [text("@Reviewer review what was claimed")], addressed_to=[reviewer])
+        child = cv.expect(t, of=reviewer, kind="result", by=coach, caused_by=exp,
+                          detail={"returns_to": coach, "repository": {"review_of": exp}})
+        cv.record_act(actor=coach, act="work-delegated", conversation=c1, turn=t, caused_by=exp,
+                      about=[child], detail={"participant": reviewer, "return_expected": True})
+        run = cv.record_act(actor=reviewer, act="execution-started", conversation=c1, turn=t,
+                            execution="E-late-review", runtime="claude", caused_by=child)
+        cv.record_act(actor=reviewer, act="result-returned", conversation=c1,
+                      execution="E-late-review", runtime="claude", caused_by=run,
+                      detail={"terminal": "reported_done"})
+
+    def late_word(exp):
+        req = cv.expect(cv.say(c1, owner, [text("@Coach one more thing")]),
+                        of=coach, kind="result", by=owner)
+        cv.attach_follow_up(req, exp, by=coach)
+
+    def asks(exp):
+        cv.expect(cv.say(c1, coach, [text("Which way?")], addressed_to=[owner]),
+                  of=owner, kind="decision", by=coach, caused_by=exp)
+
+    ended_claim("rc_plain")
+    ended_claim("rc_failed", end="delivery-failed", because="the runtime crashed")
+    ended_claim("rc_cancel", end="delivery-failed", because="terminal 'cancelled' by the owner")
+    ended_claim("rc_denied_failed", end="delivery-failed", detail=denied, because="refused")
+    ended_claim("rc_denied", detail=denied)
+    ended_claim("rc_later", after=lambda exp: cv.record_act(
+        actor=coach, act="execution-started", conversation=c1, turn=runs["rc_later"]["turn"],
+        execution="E-rc_later-again", runtime="claude", caused_by=exp))
+    ended_claim("rc_pieces", before=lambda exp: pieces_under(exp, "rc_pieces"), after=late_review)
+    ended_claim("rc_word", after=late_word)
+    ended_claim("rc_asks", before=asks)
+    rcg_turn = cv.say(c1, owner, [text("@Coach finish the governed change")])
+    rcg = cv.expect(rcg_turn, of=coach, kind="result", by=owner,
+                    detail={"governed": [review_workflow]})
+    runs["rc_gov"] = {"exp": rcg, "exe": "E-rc_gov", "turn": rcg_turn,
+                      "run": cv.record_act(actor=coach, act="execution-started", conversation=c1,
+                                           turn=rcg_turn, execution="E-rc_gov", runtime="claude",
+                                           caused_by=rcg)}
+    ended_claim("rc_gov", detail=denied, exp=rcg)
     cmg_turn = cv.say(c1, owner, [text("@Coach build the governed change")])
     cmg = cv.expect(cmg_turn, of=coach, kind="result", by=owner,
                     detail={"governed": [review_workflow]})
@@ -586,7 +652,7 @@ def seed(root, disputed=False):
         "fu_done": fu_done, "gone_req": gone_req, "care": care, "maker": maker,
         "build_workflow": build_workflow, "cli_agent": cli_agent, "manual": manual, "declares": declares, "rv_done": rv_done, "rv_dirty": rv_dirty, "ra_first": ra_first, "with_files": with_files, "in_open": in_open, "in_replied": in_replied,
         "in_carried": in_carried, "in_met": in_met, "in_plain": in_plain,
-        "in_open_act": in_open_act, "designation": designation, "sf_attached": sf_attached, "t_a": t_a, "t_b": t_b,
+        "in_open_act": in_open_act, "designation": designation, "sf_attached": sf_attached, "t_a": t_a, "t_b": t_b, "rule_claims": rule_claims,
         "files": [m[0] for m in made],
         "owner": owner, "coach": coach, "builder": builder, "c1": c1, "c2": c2, "c3": c3,
         "plain": plain, "deep": deep, "finding": finding, "free": free, "widened": widened,
@@ -668,6 +734,20 @@ def run(root, steps_file):
     corpus.close()
 
 
+def rules(root, claims_file):
+    """`completion._rules` of each claim named: `{key: [reasons, notes]}`."""
+    from mentis.operational import completion
+    with open(claims_file, encoding="utf-8") as fh:
+        claims = json.load(fh)
+    corpus = open_corpus(root)
+    cv = worker.Surface(root, corpus=corpus).cv
+    out = {key: list(completion._rules(cv, c["exp"], cv._act(c["claim"])))
+           for key, c in claims.items()}
+    print(json.dumps(out))
+    corpus.close()
+
+
 if __name__ == "__main__":
     {"seed": lambda: seed(sys.argv[2], disputed=sys.argv[3:] == ["disputed"]),
-     "run": lambda: run(sys.argv[2], sys.argv[3])}[sys.argv[1]]()
+     "run": lambda: run(sys.argv[2], sys.argv[3]),
+     "rules": lambda: rules(sys.argv[2], sys.argv[3])}[sys.argv[1]]()

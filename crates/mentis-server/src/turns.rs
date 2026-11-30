@@ -974,11 +974,14 @@ fn claim_with_reply(
     if met {
         already_met = crate::outcomes::own_acts(rec, parent)?.iter().any(|a| a.is("expectation-met"));
         if !already_met {
-            (reasons, notes) =
-                crate::resumption::live_claim_holds(rec, request, execution, world.now)?;
-            reasons.extend(crate::outcomes::review_and_verdict_holds(
-                rec, request, actor, execution,
-            )?);
+            (reasons, notes) = crate::outcomes::claim_reasons(
+                rec,
+                request,
+                Some(actor),
+                Some(execution),
+                None,
+                world.now,
+            )?;
         }
     }
     let summary_or = if claimed.summary.is_empty() {

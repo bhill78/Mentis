@@ -1561,18 +1561,73 @@ fn carried_parent(rec: &mut Rec<'_, '_>, exp: &Act) -> R<Option<String>> {
     Ok(Some(parent))
 }
 
-/// `completion._rules` for a claim of met made by a run that is still going, as far as the
-/// waiting model says it (rules 1 to 3): `(reasons that keep it pending, notes that do not)`.
-/// The claim is the newest thing written, so no run started after it and no review of this work
-/// ended after it. A claim whose run already ended is the run end's to reconcile: it forwards.
-pub(crate) fn live_claim_holds(
+/// One thing `completion._rules` says of a claim of met, in its order (rules 1 to 3).
+pub(crate) enum Hold {
+    /// Keeps the claim pending.
+    Reason(String),
+    /// Said beside it, and holds nothing.
+    Note(String),
+    /// What the runtime refused during a run that went on from it: a note where an independent
+    /// review passed, else a reason.
+    Refused(String),
+    /// A review of this work that ended after the claim: a reason unless a review passed.
+    ReviewEnded(String),
+}
+
+/// `completion.refused_in(end)`: what the runtime's own rules refused in the run `end` ended.
+fn refused_in(end: &Act) -> R<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    let denied = match end.detail_get("runtime_evidence")? {
+        Some(evidence @ Py::Dict(_)) => evidence.get("denied").cloned(),
+        _ => None,
+    };
+    let Some(denied) = denied.filter(Py::truthy) else {
+        return Ok(out);
+    };
+    let Py::List(denied) = denied else {
+        return fwd("denied actions that aren't a list");
+    };
+    for d in &denied {
+        if !d.is_dict() {
+            continue;
+        }
+        let action = match d.get("action") {
+            Some(Py::Str(action)) if !action.is_empty() => action,
+            Some(v) if v.truthy() => return fwd("a denied action `str()` would spell"),
+            _ => continue,
+        };
+        let mut words: String = action.chars().take(40).collect();
+        if let Some(Py::Str(command)) = d.get("command")
+            && !command.trim_matches(crate::leases::is_py_space).is_empty()
+        {
+            words.push_str(&format!(" `{}`", crate::outcomes::claim_line(command, 120)));
+        }
+        if !out.contains(&words) {
+            out.push(words);
+        }
+    }
+    out.truncate(10);
+    Ok(out)
+}
+
+/// `completion._rules` rules 1 to 3 for a claim of met by `execution`, in Python's order. `seq`
+/// is the claim's place in the record, or `None` for one about to be written by a run that is
+/// still going: it is then the newest write, and a run that already ended is the run end's to
+/// reconcile, which forwards.
+pub(crate) fn claim_holds(
     rec: &mut Rec<'_, '_>,
     exp: &Act,
-    execution: &str,
+    execution: Option<&str>,
+    seq: Option<i64>,
     now: f64,
-) -> R<(Vec<String>, Vec<String>)> {
-    let (mut reasons, mut notes) = (Vec::new(), Vec::new());
-    let unseen = crate::mars::recovery::unseen_follow_ups(rec, exp, execution)?;
+) -> R<Vec<Hold>> {
+    let at = seq.unwrap_or(i64::MAX);
+    let execution = execution.filter(|e| !e.is_empty());
+    let mut holds = Vec::new();
+    let unseen = match execution {
+        Some(execution) => crate::mars::recovery::unseen_follow_ups(rec, exp, execution)?,
+        None => Vec::new(),
+    };
     let delegated: Vec<Act> = rec
         .children(&exp.id)?
         .into_iter()
@@ -1580,62 +1635,106 @@ pub(crate) fn live_claim_holds(
         .collect();
     let mut r = Reading::new(rec);
     let own = r.own(&exp.id)?;
-    let mine: Vec<&Act> = own
-        .iter()
-        .filter(|a| a.is(STARTED) && a.execution.as_deref() == Some(execution))
-        .collect();
-    let Some(run) = mine.iter().max_by_key(|a| a.seq) else {
-        return fwd("a claim by an execution with no run of this work");
-    };
-    // `cv.run_end(run)`: by the start act, never by the execution id.
-    if r.rec.children(&run.id)?.iter().any(is_end) {
-        return fwd("a claim made after its run ended, which the end reconciles");
-    }
-    reasons.push("its run has not ended yet".to_owned());
-    if !unseen.is_empty() {
-        reasons.push(format!(
-            "an owner follow-up arrived after this run began: {}",
-            unseen.join(", ")
+    // 1. the claimant's own run ended normally, and no run of this work started after the claim.
+    if own.iter().any(|a| a.is(STARTED) && a.seq > at) {
+        holds.push(Hold::Reason(
+            "a later run started after the claim; it must make its own claim".to_owned(),
         ));
     }
+    let mine: Vec<&Act> = own
+        .iter()
+        .filter(|a| {
+            a.is(STARTED) && execution.is_some() && a.execution.as_deref() == execution && a.seq < at
+        })
+        .collect();
+    if seq.is_none() && mine.is_empty() {
+        return fwd("a claim by an execution with no run of this work");
+    }
+    if let Some(run) = mine.iter().max_by_key(|a| a.seq) {
+        // `cv.run_end(run)`: by the start act, never by the execution id; the first written.
+        let end = r
+            .rec
+            .children(&run.id)?
+            .into_iter()
+            .filter(is_end)
+            .min_by_key(|a| a.seq);
+        match end {
+            None => holds.push(Hold::Reason("its run has not ended yet".to_owned())),
+            Some(_) if seq.is_none() => {
+                return fwd("a claim made after its run ended, which the end reconciles");
+            }
+            Some(end) => {
+                let refused = refused_in(&end)?;
+                if end.is(FAILED) {
+                    let cancelled =
+                        end.because.as_deref().is_some_and(|b| b.contains("terminal 'cancelled'"));
+                    holds.push(Hold::Reason(if cancelled {
+                        "its run was cancelled after the claim".to_owned()
+                    } else if !refused.is_empty() {
+                        format!(
+                            "its run ended on a permission refusal after the claim: {}",
+                            refused.join(", ")
+                        )
+                    } else {
+                        "its run failed after the claim".to_owned()
+                    }));
+                } else if !refused.is_empty() {
+                    holds.push(Hold::Refused(refused.join(", ")));
+                }
+            }
+        }
+    }
+    // 1b. an owner follow-up the claimant's run was never given.
+    if !unseen.is_empty() {
+        holds.push(Hold::Reason(format!(
+            "an owner follow-up arrived after this run began: {}",
+            unseen.join(", ")
+        )));
+    }
+    // 2. no decision or input it asked for is open, and no helper is unreported or unread.
     let waiting = r.waiting(&exp.id)?;
     let handed = reports_handed(&own)?;
     for d in &waiting.detached {
         match &d.report {
             // Past its deadline it continues nothing, so it holds nothing.
             None if now > d.deadline => {}
-            None => reasons.push(format!("detached operation {} has no report yet", d.operation)),
+            None => holds.push(Hold::Reason(format!(
+                "detached operation {} has no report yet",
+                d.operation
+            ))),
             Some(report) if !handed.contains(&report.id) => {
                 if !mine.iter().any(|a| a.seq > report.seq) {
-                    reasons.push(format!(
+                    holds.push(Hold::Reason(format!(
                         "detached report {} has not been handed to its carrier",
                         report.id
-                    ));
+                    )));
                 }
             }
             Some(_) => {}
         }
     }
     for d in waiting.decisions.iter().filter(|d| !d.answered) {
-        reasons.push(format!("decision {} is open", d.expectation));
+        holds.push(Hold::Reason(format!("decision {} is open", d.expectation)));
     }
     for i in waiting.inputs.iter().filter(|i| !i.answered) {
-        reasons.push(format!("input {} is awaited", i.expectation));
+        holds.push(Hold::Reason(format!("input {} is awaited", i.expectation)));
     }
+    // 3. no child it waits on is unended, and no work it delegated is still running.
     let mut declared: HashSet<String> = HashSet::new();
     let mut halted: Vec<String> = Vec::new();
     for c in &waiting.required {
         declared.insert(c.expectation.clone());
         if c.moving() {
-            reasons.push(format!("child {} has not ended", c.expectation));
+            holds.push(Hold::Reason(format!("child {} has not ended", c.expectation)));
         } else if c.state == "interrupted" {
             halted.push(c.expectation.clone());
         }
     }
     for w in waiting.awaited.iter().filter(|w| !w.ended) {
-        reasons.push(format!("awaited work {} has not ended", w.expectation));
+        holds.push(Hold::Reason(format!("awaited work {} has not ended", w.expectation)));
     }
     let mut running: Vec<String> = Vec::new();
+    let mut children: Vec<(String, bool, Child)> = Vec::new();
     for a in &delegated {
         let child = match a.about_first()? {
             Some(Py::Str(child)) => child.clone(),
@@ -1644,16 +1743,42 @@ pub(crate) fn live_claim_holds(
         let s = r.child(&child)?;
         if s.moving() {
             if !declared.contains(&child) && !running.contains(&child) {
-                running.push(child);
+                running.push(child.clone());
             }
         } else if s.state == "interrupted" {
-            halted.push(child);
+            halted.push(child.clone());
         } else if s.claimed_met_by.is_empty() {
-            notes.push(format!("child {child} not met"));
+            holds.push(Hold::Note(format!("child {child} not met")));
         }
+        children.push((child, says(a, "return_expected")?, s));
     }
     if !running.is_empty() {
-        reasons.push(format!("delegated work still running: {}", running.join(", ")));
+        holds.push(Hold::Reason(format!(
+            "delegated work still running: {}",
+            running.join(", ")
+        )));
+    }
+    // 3b. a review of this work, returning to its carrier, that ended after the claim.
+    for (child, returns, s) in &children {
+        if !returns || s.moving() {
+            continue;
+        }
+        let Some(ended_by) = &s.ended_by else {
+            continue;
+        };
+        let reviews_this = match r.expectation(child)?.detail_get("repository")? {
+            Some(repo @ Py::Dict(_)) => repo.get("review_of").and_then(Py::as_str) == Some(&exp.id),
+            _ => false,
+        };
+        if !reviews_this {
+            continue;
+        }
+        if r.rec.act(Some(ended_by))?.is_some_and(|end| end.seq > at) {
+            holds.push(Hold::ReviewEnded(format!(
+                "review {child} of this work ended after this claim and recorded no pass: its \
+                 carrier judges the review before the work is met"
+            )));
+        }
     }
     if !halted.is_empty() {
         let mut once: Vec<String> = Vec::new();
@@ -1662,12 +1787,12 @@ pub(crate) fn live_claim_holds(
                 once.push(child);
             }
         }
-        reasons.push(format!(
+        holds.push(Hold::Reason(format!(
             "delegated work stopped for a consent change and not restarted: {}",
             once.join(", ")
-        ));
+        )));
     }
-    Ok((reasons, notes))
+    Ok(holds)
 }
 
 /// Whether handed-out work is still moving: `_child_state(id)["state"]` is running or not ended.
@@ -2073,6 +2198,44 @@ pub fn claim_once(
             }
         })
         .map_err(|error| format!("the resumption claim failed: {error}"))
+}
+
+/// `completion._rules(cv, expectation, claim)` for a claim the record holds, as the native run
+/// end reads it: `(reasons, notes)`, or `Err(why)` for a shape the one waiting model leaves
+/// unread (the run end then falls back to its older reading). Reads only.
+pub fn claim_rules(
+    writer: &Writer,
+    root: &std::path::Path,
+    claim: &str,
+    now: f64,
+) -> Result<Result<(Vec<String>, Vec<String>), String>, String> {
+    let (root, claim) = (root.to_path_buf(), claim.to_owned());
+    writer
+        .run(move |tx| {
+            let mut rec = Rec::new(tx, &root);
+            let read = (|| -> R<(Vec<String>, Vec<String>)> {
+                let Some(claim) = rec.act(Some(&claim))? else {
+                    return fwd("a claim the record does not hold");
+                };
+                let Some(exp) = rec.expectation(claim.caused_by.as_deref())? else {
+                    return fwd("a claim about something that is not a request");
+                };
+                crate::outcomes::claim_reasons(
+                    &mut rec,
+                    &exp,
+                    claim.actor.as_deref(),
+                    claim.execution.as_deref(),
+                    Some(claim.seq),
+                    now,
+                )
+            })();
+            match read {
+                Ok(got) => Ok(Ok(got)),
+                Err(Stop::Forward(why)) => Ok(Err(why.to_owned())),
+                Err(Stop::Write(error)) => Err(error),
+            }
+        })
+        .map_err(|error| format!("the claim's rules could not be read: {error}"))
 }
 
 /// What a run's end resumed, and what it could not read.

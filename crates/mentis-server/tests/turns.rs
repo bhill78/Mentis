@@ -3490,6 +3490,40 @@ fn a_claim_with_a_reply_costs_the_same_over_tenfold_unrelated_history() {
     }
 }
 
+/// What keeps a claim of met pending once its run has ended is what Python's `_rules` says, in
+/// its order: a run that failed, was cancelled or was refused, a later run, pieces still out, a
+/// review that ended after the claim, the owner's late word, an open decision, a required
+/// review. Each is read by the one waiting model, not by the run end's older fallback.
+#[test]
+fn a_run_s_end_reads_a_claim_by_python_s_rules_in_python_s_order() {
+    let (base, ids) = seeded("claim-rules");
+    let claims = &ids["rule_claims"];
+    let file = base.with_file_name("rule-claims.json");
+    std::fs::write(&file, serde_json::to_string(claims).unwrap()).unwrap();
+    let python: Value =
+        serde_json::from_str(&side(&["rules", base.to_str().unwrap(), file.to_str().unwrap()]))
+            .unwrap();
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let mut held = 0;
+    for (key, claim) in claims.as_object().unwrap() {
+        let got = mentis_server::resumption::claim_rules(
+            &writer,
+            &base,
+            claim["claim"].as_str().unwrap(),
+            T0,
+        )
+        .unwrap();
+        let (reasons, notes) = got.unwrap_or_else(|why| panic!("{key} is left unread: {why}"));
+        println!("{key}: {reasons:?} {notes:?}");
+        assert_eq!(json!([reasons, notes]), python[key], "{key}");
+        held += usize::from(!reasons.is_empty());
+    }
+    drop(writer);
+    task.join();
+    assert_eq!(python["rc_plain"], json!([[], []]), "nothing holds a plain finished claim");
+    assert_eq!(held, claims.as_object().unwrap().len() - 1, "every other claim is held");
+}
+
 /// Sixteen resends of one keyed claim are one answer, one claim and one pending act.
 #[test]
 fn concurrent_claims_of_one_key_are_recorded_once() {
