@@ -81,7 +81,6 @@ pub fn compose_timed(
         &authored.participant,
         environment.offers,
     )?;
-    let prompt = prompt::compose(&authored)?;
     let run = fresh_id("opr")?;
     let execution = crate::session_grant::uuid4()
         .map_err(|error| format!("a native execution id could not be made: {error}"))?;
@@ -201,7 +200,8 @@ pub fn compose_timed(
         execution_mode: authored.execution_mode.clone(),
         request_by_owner: authored.by_owner,
         grant,
-        delivered: prompt.delivered.clone(),
+        // What the prompt delivers, filled in once it is composed (after the start's instant).
+        delivered: Vec::new(),
         bridge: environment.bridge.to_owned(),
         corpus: serving_brain(&authored, writer)?,
         record: environment.root.to_string_lossy().into_owned(),
@@ -212,6 +212,7 @@ pub fn compose_timed(
         cleanup_timeout: environment.cleanup_timeout,
         continuity_previous: previous,
         resumed_from: environment.resumed_from.is_some(),
+        after_start_steps: Vec::new(),
     };
     let selection_started = now();
     let selected = match production::select_dispatch(
@@ -234,12 +235,37 @@ pub fn compose_timed(
         steps.push(("offers_read".to_owned(), Py::Float(at)));
     }
     steps.push(("admission_read".to_owned(), Py::Float(admission_read)));
+    let selection_done = now();
+    // THE START'S OWN INSTANT, taken once its decisions are made, as Python marks
+    // `started_recorded` and then records the act (`dispatch._started_act`). The native start is
+    // committed later, at the first-send gate, with this instant.
+    let started_recorded = super::later(selection_done);
+    request.identity.at = super::later(started_recorded);
+    // COMPOSITION, after the start's instant as in Python (`composition_began`, `composed`; the
+    // lifecycle adds `payload_built` once consent is in the payload). It reads only the admitted
+    // request, so its place changes nothing it says. Native composition renders governing
+    // material in the same pass: there is no separate condensation step to time. These steps go
+    // to the end act, as Python's do (they come after its start was recorded).
+    let composition_began = super::later(request.identity.at);
+    let mut after_start = vec![("composition_began".to_owned(), Py::Float(composition_began))];
+    let prompt = match prompt::compose(&authored) {
+        Ok(prompt) => prompt,
+        Err(error) => {
+            let _ = record_before_start_failure(writer, &authored, "selection-or-summon", &error);
+            return Err(error);
+        }
+    };
+    let composed = super::later(composition_began);
+    after_start.push(("composed".to_owned(), Py::Float(composed)));
+    request.delivered = prompt.delivered.clone();
+    request.after_start_steps = after_start;
     request.context.timing = Some(pyjson::dict([
         ("triggered_at", Py::Float(asked.triggered_at.unwrap_or(began))),
         ("dispatch_began", Py::Float(began)),
         ("steps", Py::Dict(steps)),
         ("selection_started", Py::Float(selection_started)),
-        ("selection_done", Py::Float(now())),
+        ("selection_done", Py::Float(selection_done)),
+        ("started_recorded", Py::Float(started_recorded)),
     ]));
     let dispatch = match production::compose_decided(
         environment.offers,

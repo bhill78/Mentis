@@ -1028,6 +1028,7 @@ fn production_completion_posts_one_fallback_answer_and_owns_the_end() {
         acknowledged: true,
         channel_truncated: 0,
         retention_truncated: 0,
+        clock: Default::default(),
     })
     .unwrap();
     assert_eq!(returned.act, "result-returned");
@@ -1526,6 +1527,7 @@ fn production_composition_owns_the_managed_gate_permission_and_delivery_hooks() 
             cleanup_timeout: Duration::from_secs(2),
             continuity_previous: mentis_server::mars::continuity::Previous::default(),
             resumed_from: false,
+            after_start_steps: Vec::new(),
         },
     )
     .unwrap();

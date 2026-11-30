@@ -221,6 +221,20 @@ pub struct DeliveryEvidence {
     pub acknowledged_at: Option<f64>,
 }
 
+/// The instants of a native run's boundary with MARS, named as Python's `MarsExecution` and
+/// `agents_perform` name theirs (`detail.timing`, `runtime_evidence.started_at/finished_at`):
+/// when the execution was asked to perform, when this run's perform began, when the MARS link
+/// was ready, when the session was open, and when the run had finished with MARS (its session
+/// closed or its cleanup given up). Epoch seconds; absent where the run never got there.
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+pub struct OutcomeClock {
+    pub perform_called: Option<f64>,
+    pub started: Option<f64>,
+    pub connected: Option<f64>,
+    pub session_opened: Option<f64>,
+    pub finished: Option<f64>,
+}
+
 /// Evidence retained whether opening, delivery, execution, or cleanup succeeds or fails.
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct NativeOutcome {
@@ -236,6 +250,7 @@ pub struct NativeOutcome {
     pub acknowledged: bool,
     pub channel_truncated: u64,
     pub retention_truncated: u64,
+    pub clock: OutcomeClock,
 }
 
 pub enum NativeOpen {
@@ -438,7 +453,14 @@ impl NativeSession {
         }
     }
 
+    /// Close the session, then stamp when this run had finished with MARS (Python's
+    /// `RunResult.finished_at`, set in `perform`'s `finally` after its session is closed).
     async fn cleanup(&mut self) {
+        self.close_session().await;
+        self.outcome.clock.finished = Some(now());
+    }
+
+    async fn close_session(&mut self) {
         let Some(session) = self.outcome.session.clone() else {
             self.outcome.cleanup_error = Some(native_error(
                 NativeErrorKind::Protocol,
@@ -754,6 +776,18 @@ fn now() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0.0, |since| since.as_secs_f64())
+}
+
+/// The clock now, strictly after `than`. Two instants a dispatch takes one after the other (a
+/// mark and the act it precedes) are recorded in that order even when the clock has not moved
+/// between them; Python's, taken across real work, always differ.
+pub(crate) fn later(than: f64) -> f64 {
+    let at = now();
+    if at > than || !than.is_finite() || than < 0.0 {
+        at
+    } else {
+        f64::from_bits(than.to_bits() + 1)
+    }
 }
 
 /// Where a relay client's message goes.
@@ -1138,6 +1172,8 @@ impl Mars {
 
     /// Open on exactly the selected link generation. Success stops at the durable delivery gate.
     pub async fn open(&self, spec: RunSpec, cancel: Cancellation) -> NativeOpen {
+        let perform_called = now();
+        let started = later(perform_called);
         let mut outcome = NativeOutcome {
             instance: spec.instance.clone(),
             placement: spec.placement.clone(),
@@ -1158,6 +1194,11 @@ impl Mars {
             acknowledged: false,
             channel_truncated: 0,
             retention_truncated: 0,
+            clock: OutcomeClock {
+                perform_called: Some(perform_called),
+                started: Some(started),
+                ..OutcomeClock::default()
+            },
         };
         if cancel.is_cancelled() {
             outcome.error = Some(native_error(
@@ -1226,8 +1267,10 @@ impl Mars {
         };
         if let Err(error) = initialized {
             outcome.error = Some(error);
+            outcome.clock.finished = Some(now());
             return NativeOpen::Ended(outcome);
         }
+        outcome.clock.connected = Some(now());
         let client = self.clients.fetch_add(1, Ordering::Relaxed) + 1;
         let (sender, receiver) = mpsc::unbounded_channel();
         let queued_updates = Arc::new(AtomicUsize::new(0));
@@ -1283,6 +1326,7 @@ impl Mars {
                 return NativeOpen::Ended(outcome);
             }
         };
+        outcome.clock.session_opened = Some(now());
         outcome.opened = Some(opened.clone());
         let session = opened
             .get("result")

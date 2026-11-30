@@ -57,6 +57,10 @@ pub struct EndIdentity {
     timing: Option<Py>,
     returned_artifacts: Vec<String>,
     respond_unclaimed: Option<Py>,
+    /// When the dispatcher had the run's outcome back (`timing.ended`, Python's
+    /// `clock.mark("ended")` after `agents_perform` returns): before the end act's own instant.
+    ended_at: Option<f64>,
+    after_start_steps: Vec<(String, Py)>,
 }
 
 #[derive(Clone, Debug)]
@@ -122,11 +126,23 @@ impl EndIdentity {
             timing,
             returned_artifacts: Vec::new(),
             respond_unclaimed: None,
+            ended_at: None,
+            after_start_steps: Vec::new(),
         })
     }
 
     pub fn with_returned_artifacts(mut self, artifacts: Vec<String>) -> Self {
         self.returned_artifacts = artifacts;
+        self
+    }
+
+    pub fn with_after_start_steps(mut self, steps: Vec<(String, Py)>) -> Self {
+        self.after_start_steps = steps;
+        self
+    }
+
+    pub fn with_ended_at(mut self, ended_at: f64) -> Self {
+        self.ended_at = ended_at.is_finite().then_some(ended_at);
         self
     }
 
@@ -246,7 +262,13 @@ impl EndIdentity {
         }
         detail.set(
             "timing",
-            timing_facts(self.timing.as_ref(), &measured, outcome, boundary.at),
+            timing_facts(
+                self.timing.as_ref(),
+                &self.after_start_steps,
+                &measured,
+                outcome,
+                self.ended_at.unwrap_or(boundary.at),
+            ),
         );
         if let Some(continuity) = continuity {
             for (key, value) in super::continuity::returned_facts(continuity, outcome) {
@@ -482,7 +504,13 @@ impl EndIdentity {
         apply_usage_facts(&mut detail, &usage, &measured);
         detail.set(
             "timing",
-            timing_facts(self.timing.as_ref(), &measured, outcome, boundary.at),
+            timing_facts(
+                self.timing.as_ref(),
+                &self.after_start_steps,
+                &measured,
+                outcome,
+                self.ended_at.unwrap_or(boundary.at),
+            ),
         );
         if let Some(continuity) = continuity {
             for (key, value) in super::continuity::returned_facts(continuity, outcome) {
@@ -582,9 +610,14 @@ impl EndIdentity {
         if let Some(ws) = workspace_of(outcome) {
             evidence.push(("workspace".into(), ws));
         }
-        if let Some(started_at) = self.started_at {
+        // Python's `RunResult.started_at` / `finished_at`: when this run's perform began and when
+        // it had finished with MARS. The start's own instant only where the outcome kept none.
+        if let Some(started_at) = outcome.clock.started.or(self.started_at) {
             evidence.push(("started_at".into(), Py::Float(started_at)));
-            evidence.push(("finished_at".into(), Py::Float(ended_at)));
+            evidence.push((
+                "finished_at".into(),
+                Py::Float(outcome.clock.finished.unwrap_or(ended_at)),
+            ));
         }
         if let Some(seconds) = retry_after_s(outcome) {
             evidence.push(("retry_after_s".into(), Py::Float(seconds)));
@@ -1434,6 +1467,7 @@ fn audit_facts(outcome: &NativeOutcome) -> Option<Py> {
 
 fn timing_facts(
     start_timing: Option<&Py>,
+    after_start_steps: &[(String, Py)],
     measured: &Measured,
     outcome: &NativeOutcome,
     ended_at: f64,
@@ -1442,7 +1476,25 @@ fn timing_facts(
         Some(Py::Dict(fields)) => Py::Dict(fields.clone()),
         _ => Py::Dict(Vec::new()),
     };
+    if !after_start_steps.is_empty() {
+        let mut steps = match timing.get("steps") {
+            Some(Py::Dict(steps)) => steps.clone(),
+            _ => Vec::new(),
+        };
+        steps.extend(after_start_steps.iter().cloned());
+        timing.set("steps", Py::Dict(steps));
+    }
     timing.set("ended", Py::Float(ended_at));
+    // The boundary's instants, as Python's `agents_perform` and `MarsExecution` name them.
+    for (name, at) in [
+        ("perform_called", outcome.clock.perform_called),
+        ("connected", outcome.clock.connected),
+        ("session_opened", outcome.clock.session_opened),
+    ] {
+        if let Some(at) = at {
+            timing.set(name, Py::Float(at));
+        }
+    }
     // MARS's own spans are read where Python reads them: on the session's opening answer.
     let mars_timing = get_meta(&outcome.opened)
         .and_then(|m| m.get("mars/timing"))
@@ -2094,6 +2146,7 @@ mod tests {
             acknowledged: true,
             channel_truncated: 0,
             retention_truncated: 0,
+            clock: Default::default(),
         }
     }
 

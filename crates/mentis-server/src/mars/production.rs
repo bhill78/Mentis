@@ -81,6 +81,9 @@ pub struct Request {
     pub cleanup_timeout: Duration,
     pub continuity_previous: super::continuity::Previous,
     pub resumed_from: bool,
+    /// Steps timed after the start's instant (`timing.steps`, as Python's dispatch clock names
+    /// them). The end act records them; the start, recorded with its own instant, does not.
+    pub after_start_steps: Vec<(String, Py)>,
 }
 
 pub struct PreparedDispatch {
@@ -95,6 +98,7 @@ pub struct PreparedDispatch {
     corpus: String,
     continuity_previous: super::continuity::Previous,
     resumed_from: bool,
+    after_start_steps: Vec<(String, Py)>,
 }
 
 /// Everything the production caller may open and perform. Its prompt has the concrete permission
@@ -105,6 +109,7 @@ pub struct PreparedLifecycle {
     pub prompt: PromptSpec,
     continuation_prompt: Option<String>,
     continuity: super::continuity::Decision,
+    after_start_steps: Vec<(String, Py)>,
 }
 
 pub enum DispatchOutcome {
@@ -204,10 +209,11 @@ impl PreparedLifecycle {
                     };
                     prompt.prompt = continuation;
                 }
-                let end = match super::completion::end_builder(
+                let end = match super::completion::end_builder_after(
                     writer.clone(),
                     &start,
                     Some(self.continuity.clone()),
+                    self.after_start_steps,
                 ) {
                     Ok(end) => end,
                     Err(error) => {
@@ -430,6 +436,9 @@ impl PreparedDispatch {
         }
         let prepared_payloads =
             super::prompt::payload_digests(&request.prompt, request.continuation.as_deref());
+        // THE PAYLOAD AS IT WILL BE SENT (consent added): Python's `payload_built`.
+        self.after_start_steps
+            .push(("payload_built".to_owned(), Py::Float(now())));
         let policy =
             NativeStartPolicy::from_start(&root, &self.start)?.with_consent(consent_projection);
         let active = active_from(&self.start)?;
@@ -515,6 +524,7 @@ impl PreparedDispatch {
             prompt,
             continuation_prompt: request.continuation,
             continuity,
+            after_start_steps: self.after_start_steps,
         })
     }
 }
@@ -727,6 +737,7 @@ pub fn compose_decided(
         corpus: request.corpus,
         continuity_previous: request.continuity_previous,
         resumed_from: request.resumed_from,
+        after_start_steps: request.after_start_steps,
     })
 }
 
@@ -893,6 +904,7 @@ mod tests {
             cleanup_timeout: Duration::from_secs(2),
             continuity_previous: crate::mars::continuity::Previous::default(),
             resumed_from: false,
+            after_start_steps: Vec::new(),
         }
     }
 
