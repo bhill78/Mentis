@@ -570,13 +570,14 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&cli, op, json!({"work": s("plain"), "under": s("s_req"), "op_key": "af6"}));
     step(&none, op, json!({"work": s("plain"), "op_key": "af7"}));
     step(&plain, op, json!({"work": s("s_parked"), "op_key": "af8"}));
-    let mut builder_on_free = free.clone();
+    let free_grant = grant(&s("coach"), "E-free", Some(&s("free")), &c1);
+    let mut builder_on_free = free_grant.clone();
     builder_on_free["participant"] = json!(s("builder"));
     builder_on_free["instance"] = json!("E-builder-free");
     step(&builder_on_free, op, json!({"work": s("plain"), "op_key": "af_coord"}));
-    step(&free, op, json!({"work": s("plain"), "because": "follow-up instruction", "op_key": "af9"}));
-    step(&free, op, json!({"work": s("plain"), "because": "follow-up instruction", "op_key": "af9"}));
-    step(&free, op, json!({"work": s("plain"), "op_key": "af10"}));
+    step(&free_grant, op, json!({"work": s("plain"), "because": "follow-up instruction", "op_key": "af9"}));
+    step(&free_grant, op, json!({"work": s("plain"), "because": "follow-up instruction", "op_key": "af9"}));
+    step(&free_grant, op, json!({"work": s("plain"), "op_key": "af10"}));
 
     // `record_request` by a hand-started session: a request of its own, with everything it may
     // say; under one it recorded (the owner's permission inherited, never widened), under another
