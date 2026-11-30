@@ -305,9 +305,10 @@ Progress after the inventory commit:
   exactly a grant, and holds it for that call: it is never stored or mirrored, so a run's end
   revokes it with no second step (`web._handed_grant`). Retire it with the last forwarded
   operation. Tests: `tests/test_native_grant_handover.py`,
-  `crates/mentis-server/tests/native_grant_handover.rs`. A child delegated by a forwarded call
-  is started by Python's hand-off, which does not say it is child work of this run: while the
-  server drains it is held rather than started.
+  `crates/mentis-server/tests/native_grant_handover.rs`. A child delegated by a forwarded call is started by Python's hand-off (`/private/dispatch`),
+  which names no parent: while the server drains, the front reads from the record what makes it
+  child work, as `_necessary_while_draining` does (`mars::drain::handed_over_children`), so an
+  agent's child of a carried run starts and the owner's own request is still held.
 
 - **`record_outcome` offers a finished trunk's findings (2026-11-30).** The outcome that
   finishes work with findings left writes the offer to the owner in its own job

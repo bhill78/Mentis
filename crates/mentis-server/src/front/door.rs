@@ -247,6 +247,14 @@ pub(super) async fn answer(
             Serve::Forward(why) => return Door::Forward(why),
         },
     };
+    // A MAGNET-SCOPED GRANT IS PYTHON'S, WHOEVER MINTED IT. What it may name is judged per target
+    // against one Magnet's collection scope, at Python's door (`worker._magnet_confined`); nothing
+    // here judges that, so nothing here answers or writes. Python's mirror never carries such a grant
+    // (`mirror.mirrored`); a natively dispatched Magnet run's own does, and is handed over with the
+    // forwarded call (`connection::handed_over`).
+    if rules::magnet_kind(&granted.grant().scope).is_some() {
+        return Door::Forward("a Magnet scope Python confines");
+    }
     // Python resolves the path and words the refusal. Exactly the pull's says the same as it would.
     let brain = shared.mirror.brain().to_string_lossy();
     if corpus.is_some_and(|corpus| corpus != granted.named(&brain)) {
