@@ -31,7 +31,7 @@ use crate::artifacts::{
 use crate::leases::{Answer, Forward, plain_refusal, structured};
 
 /// The ops this module answers.
-pub const MOVED: [&str; 20] = [
+pub const MOVED: [&str; 21] = [
     "record_discovered_work",
     "respond",
     "request_decision",
@@ -52,12 +52,13 @@ pub const MOVED: [&str; 20] = [
     "record_verdict",
     "summon_participant",
     "attach_follow_up",
+    "change_workflow",
 ];
 
 /// The ops this module answers for a hand-started session (`manual-session`) too, with the
 /// session's annotations on every act (`_session_annotations`).
 /// (`request_input` is not among them: `permitted` gives a session no wait of its own.)
-pub const SESSION_SERVED: [&str; 14] = [
+pub const SESSION_SERVED: [&str; 15] = [
     "contribute",
     "record_material",
     "challenge",
@@ -72,13 +73,14 @@ pub const SESSION_SERVED: [&str; 14] = [
     "open_topic",
     "summon_participant",
     "attach_follow_up",
+    "change_workflow",
 ];
 
 /// The ops whose admission the owner's later word can change (`ORGANISES`): the door doesn't
 /// refuse them from the mirror's operations; the job reads the authority in force and forwards
 /// what it doesn't admit, so Python words the refusal.
 pub fn admits_in_job(op: &str) -> bool {
-    matches!(op, "respond" | "open_conversation" | "open_topic" | "summon_participant" | "attach_follow_up")
+    matches!(op, "respond" | "open_conversation" | "open_topic" | "summon_participant" | "attach_follow_up" | "change_workflow")
 }
 
 /// The `MENTIS_RUST_WRITES` family each op is opted into by.
@@ -99,6 +101,7 @@ pub fn family(op: &str) -> Option<&'static str> {
         "record_verdict" => Some("review_evidence"),
         "summon_participant" => Some("summon_participant"),
         "attach_follow_up" => Some("follow_ups"),
+        "change_workflow" => Some("workflow_writes"),
         "record_request" => Some("record_request"),
         "take_up" => Some("take_up"),
         "request_input" => Some("request_input"),
@@ -1265,6 +1268,7 @@ fn run(rec: &mut Rec<'_, '_>, op: &str, grant: &Grant, args: &Py, world: &mut Wo
         "record_verdict" => crate::review_writes::record_verdict(rec, grant, args, world),
         "summon_participant" => crate::summon_participant::summon_participant(rec, grant, args, world),
         "attach_follow_up" => crate::follow_ups::attach_follow_up(rec, grant, args, world),
+        "change_workflow" => crate::change_workflow::change_workflow(rec, grant, args, world),
         _ => fwd("not a Turn op this answers"),
     }
 }

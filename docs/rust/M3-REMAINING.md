@@ -52,9 +52,9 @@ Status has three meanings:
 | `arm_detached` | Still Python | M4 continuation family; native detached completion/evidence. |
 | `await_work` | Still Python | M4 wait/wake family; indexed completion and native continuation. |
 | `record_discovered_work` | Rust-owned | `discovered_work`; close the documented `regarding` and unusual-value forwards. |
-| `change_workflow` | Still Python | Conversation/work mutation family on the M2 writer. |
+| `change_workflow` | Rust-owned | `workflow_writes`; changes the Workflow governing an active request on the M2 writer. |
 | `propose_suitability` | Rust-owned | `ladder_writes`. |
-| `record_verdict` | Still Python | M4 review/evidence family over native completion state. |
+| `record_verdict` | Rust-owned | `review_evidence`; M4 review/evidence family over native completion state. |
 | `return_artifact` | Rust-owned | `artifacts`; close the documented reach/encoding compatibility forwards. |
 | `workspace_objects` | Still Python | M4 evidence read over native managed-context/workspace evidence. |
 | `read_artifact` | Rust-owned | `artifacts`; close the documented reach/encoding compatibility forwards. |
@@ -93,8 +93,13 @@ Progress after the inventory commit:
   requests to open work, verifies request lineage and caller boundaries, performs
   native continuation and recovery reconciliation when target work is waiting, and
   records the follow-up act and links in one keyed M2 transaction.
+- `change_workflow` is Rust-owned by the `workflow_writes` family. It changes the Workflow
+  governing an active request, verifies caller boundaries and dynamic authority
+  (`authority_in_force`), enforces standing workflow validity and project repository
+  admission, and records the expectation-assigned act with authority snapshot in one
+  keyed M2 transaction.
 
-The remaining baseline count is therefore **20 still-Python names**.
+The remaining baseline count is therefore **19 still-Python names**.
 
 ## M4 blockers that are now removed
 
