@@ -30,8 +30,9 @@ anything has the Brain open):
 
 Only the search indexes (derived) and the ledger's migration rows change. A
 second run does the same work and reports the same. `--verify-only` runs step 5
-against the Brain as it is and changes no row; it leaves out the account of
-every byte, which holds only right after a rebuild.
+against the Brain as it is and changes no row: in place of no free page it asks
+that every free page be zero, and it leaves out the account of every byte, which
+holds only right after a rebuild.
 
 WHAT IT CANNOT REACH is said in the report: copies made while the Brain was
 affected (backups, snapshots, exports, test copies) keep what they held.
@@ -289,6 +290,31 @@ def segment_terms(conn, table: str) -> set:
             last = (last[:prefix] if prefix else b"") + block[here:here + size]
             # the first byte says which index: '0' is the whole terms' own
             out.add(last[1:].decode("utf-8", "replace"))
+    return out
+
+
+def _written_free_pages(root: str) -> list:
+    """The database file's free pages that hold anything: a writer with
+    `secure_delete` leaves every one zero, its trunk pages their list only."""
+    out = []
+    with open(os.path.join(root, DB), "rb") as fh:
+        head = fh.read(100)
+        size = int.from_bytes(head[16:18], "big")
+        size = 65536 if size == 1 else size
+        trunk, seen = int.from_bytes(head[32:36], "big"), set()
+        while trunk and trunk not in seen:
+            seen.add(trunk)
+            fh.seek((trunk - 1) * size)
+            page = fh.read(size)
+            count = int.from_bytes(page[4:8], "big")
+            if page[8 + 4 * count:].strip(b"\0"):
+                out.append(trunk)
+            for i in range(count):
+                leaf = int.from_bytes(page[8 + 4 * i:12 + 4 * i], "big")
+                fh.seek((leaf - 1) * size)
+                if fh.read(size).strip(b"\0"):
+                    out.append(leaf)
+            trunk = int.from_bytes(page[:4], "big")
     return out
 
 
@@ -553,7 +579,13 @@ def _checks(store, root: str, where: str, recovered: set,
         checks[name] = {"ok": bool(ok), "found": found}
 
     free = conn.execute("PRAGMA freelist_count").fetchone()[0]
-    check("no free page", free == 0, {"freelist_count": free})
+    if rebuilt:
+        check("no free page", free == 0, {"freelist_count": free})
+    else:
+        written = _written_free_pages(root)
+        check("free pages hold nothing", not written, {
+            "freelist_count": free, "written": len(written),
+            "pages": written[:NAMED]})
     wal = os.path.join(root, DB + "-wal")
     size = os.path.getsize(wal) if os.path.exists(wal) else 0
     check("write-ahead log empty", size == 0, {"wal_bytes": size})
