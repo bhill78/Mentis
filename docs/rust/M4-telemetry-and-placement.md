@@ -99,12 +99,14 @@ closing block. Fixed texts are generated from the Python constants.
 A resumed run is told Python's resumption words and its start says why
 (`resumption/words.rs`, `resume_dispatch`; `tests/resumption.rs` compares every resumption it
 records and a hand-built set of every branch; a shape not read is told as the record's detail, and
-said). Under the task, the post the request replies to; for delegated work, the posts it answers to.
+said). Under the task, the post the request replies to; for delegated work, the posts it answers to;
+after its consent, other live work's leases inside its workspace on its node (a hand-started
+session's lease is told as held).
 
 Still not Python's: the governing material is rendered without Python's composer (no orientation, no
 knowledge channel, no delivery levels, no activity step and so no "Done when", no reasons why material
 holds), and these notes are not composed: referenced objects, offered artifacts, an unconfirmed
-capability, other work's leases, an owed render check. The oracle's `prompt` entry stays open until
+capability, an owed render check. The oracle's `prompt` entry stays open until
 they are.
 
 `mars/managed.rs` writes canonical JSON as `message_context.canonical` does, every character as itself.

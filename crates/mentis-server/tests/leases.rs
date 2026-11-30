@@ -596,3 +596,48 @@ fn one_port_leased_on_two_nodes_does_not_conflict() {
     );
     assert!(claims[1].contains("node-devbox"), "{}", claims[1]);
 }
+
+/// What a dispatched run is told of other live work's leases inside its workspace, native and
+/// Python, over claims held, released, ended with their run and expired.
+#[test]
+fn a_run_is_told_of_leases_as_python_tells_it() {
+    let root = scratch("note").join("base");
+    side(&["note-seed", root.to_str().unwrap()]);
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    let mut told = 0;
+    for workspace in ["/c/srv/work/proj", "/c/srv/work", "/c/srv/elsewhere", "/tmp/none", "relative"] {
+        let python: String = serde_json::from_str(&side(&[
+            "note",
+            root.to_str().unwrap(),
+            workspace,
+            "exe-own",
+        ]))
+        .unwrap();
+        // Python reads no node: its lines are compared with the other node's lease taken out.
+        let python = python
+            .lines()
+            .filter(|line| !line.contains("other-node"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let native = mentis_server::leases::prompt_note(&writer, workspace, "local", "exe-own", now)
+            .unwrap();
+        assert_eq!(native, python, "{workspace}");
+        told += native.lines().filter(|line| line.starts_with("- ")).count();
+    }
+    assert!(told >= 4, "the claims are told: {told}");
+    let there = mentis_server::leases::prompt_note(
+        &writer,
+        "/c/srv/work/proj",
+        "node-1",
+        "exe-own",
+        now,
+    )
+    .unwrap();
+    assert!(there.contains("other-node") && !there.contains("tree --"), "{there}");
+    drop(writer);
+    task.join();
+}
