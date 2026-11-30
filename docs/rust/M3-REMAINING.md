@@ -50,7 +50,7 @@ Status has three meanings:
 | `timer` | Still Python | M4 wait/wake family; durable keyed timer expectation and native continuation. |
 | `answer` | Still Python | M4 wait/wake family; durable keyed answer and native continuation. |
 | `arm_detached` | Rust-owned | `detached`; arms the helper on the M2 writer, token answered once and only its digest recorded. The helper's `POST /api/detached/{op}/report` (a route, not a worker op) is still Python. |
-| `await_work` | Rust-owned in the common case | `waits`; native where the awaited work is claimed met or still moving. Work that was withdrawn or whose runs ended (`awaited_state`) still forwards, and there is no native resumption yet. |
+| `await_work` | Rust-owned | `waits`; the awaited work's state (met, handed back, stopped, withdrawn, still moving) is read natively (`resumption::awaited_now`), and its end resumes the waiter natively. |
 | `record_discovered_work` | Rust-owned | `discovered_work`; close the documented `regarding` and unusual-value forwards. |
 | `change_workflow` | Rust-owned | `workflow_writes`; changes the Workflow governing an active request on the M2 writer. |
 | `propose_suitability` | Rust-owned | `ladder_writes`. |
@@ -67,7 +67,7 @@ Status has three meanings:
 | `anchor` | Rust-owned | `conversation_interactions`; version and text-range anchor writer with grapheme boundary checks. |
 | `react` | Rust-owned | `conversation_interactions`; anchor reaction writer with change tracing and ownership enforcement. |
 | `deep_dive` | Rust-owned | `conversation_interactions`; child conversation opener linked to anchor with opening turn and causal acts. |
-| `attach_follow_up` | Rust-owned | `follow_ups`; hands follow-up requests to open work with native continuation/recovery. |
+| `attach_follow_up` | Rust-owned | `follow_ups`; hands follow-up requests to open work and claims its resumption natively (`resumption::claim`); the door starts the resumed work. A follow-up carrying a Permission Mode still forwards (`consent._after_set`). |
 | `resume_intake` | Still Python | M4 continuation family using native dispatch. |
 | `respond` | Rust-owned | `respond`; close outcome, choice, placement and dispatch variants now that M4 is native. |
 | `record_material` | Rust-owned | `ladder_writes`; close `regarding`/outcome placement compatibility forwards. |
@@ -139,13 +139,35 @@ Progress after the inventory commit:
   form (`_pending_form_of_run`). Still forwarded: a reply that claims an outcome or could hold
   a written choice, and a waiting form a question of which has a later word.
 
-- `await_work` is Rust-owned by the `waits` family where the record alone settles it: every
-  validation refusal, the ancestor and circular-wait refusals, a repeated declaration, and
-  the wait on work still running or not yet ended. To port: `awaited_state` for withdrawn or
-  ended work (stop walk, continuation line, pauses) and `claim_resumption`.
+- `await_work` is Rust-owned by the `waits` family: every validation refusal, the ancestor and
+  circular-wait refusals, a repeated declaration, the wait on work still moving, and the
+  refusals of work claimed met, handed back, stopped or withdrawn (`awaited_state`).
 
-The remaining baseline count is therefore **14 still-Python names** (`await_work` keeps the
-forwarded shapes above).
+- **Native resumption (2026-11-30).** `Conversations.claim_resumption` and
+  `dispatch.resume_if_ready` are native in `resumption.rs`: `waiting_on` (children, decisions,
+  inputs, awaited work, decision forms, a child's forms, detached reports), `_child_state`,
+  `awaited_state` with the stop walk, continuations, the owner's follow-ups, and the recovery and
+  interruption holds. The `work-resumed` act is the guard, appended in the claim's own writer
+  transaction. Native dispatch asks it at the end of every run (`front/dispatch.rs`), after
+  reconciling held claims, and starts each resumed work with that act as its hand-off. This
+  closes the M4 gap in which a native run's end resumed nothing.
+
+  Callers now native: a run's end; `attach_follow_up` (the owner's word resumes ended work);
+  `await_work` reads the awaited state. Still Python's callers of the same claim, each handing
+  the native dispatcher its `resumed_from`: an answered decision form (`posting`), an input
+  marked ready (`web/inputs.py`), a detached helper's report (`POST /api/detached/{op}/report`).
+
+  What the native claim does not read, and says so (nothing written by the claim; a
+  `problem-noticed` act under the work at a run's end, or a forward at the door): an input whose
+  response set holds own words or interpretations (`responses.accounting`), a request with no
+  Turn, awaited work that is a question of a decision form, a form closed by something other
+  than an answer, a withdrawal or a lapse, and walks over 200 requests.
+
+  Not ported at a run's end (Python's `_dispatch_to_its_end` also does them):
+  `learning.after_run`, `reconsider_after` (the trunk's findings offer), and
+  `compiled_runs.restart_if_asked`.
+
+The remaining baseline count is therefore **14 still-Python names**.
 
 ## M4 blockers that are now removed
 

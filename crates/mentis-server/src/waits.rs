@@ -1,25 +1,22 @@
 //! `await_work` on the M2 writer (`Conversations.await_work` and the door's answer): the run's
 //! request waits on other recorded work, which only a `work-awaited` act says.
 //!
-//! **Native where the record alone settles it.** Work that is claimed met is refused; work with a
-//! run open, or whose runs have not ended, is still moving and can be waited on. Whether work
-//! whose runs ended (or that was withdrawn) has stopped, paused or been handed back is
-//! `awaited_state`'s whole reading, which a Python dispatcher's live handles also enter: those
-//! cases forward, decided before anything is written. The cycle walk forwards on the same
-//! condition. Reads are point reads and one request's own acts.
+//! **Read from the record.** Whether awaited work is claimed met, was handed back, has stopped
+//! or is still moving is `awaited_state`'s reading (`resumption::awaited_now`): its runs from
+//! their durable starts and ends, the stop walk over what it waits on, its continuations. The
+//! cycle walk reads handed-out work the same way. Reads are point reads and one request's own
+//! acts.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use mentis_record::pyjson::{self, Py};
 
-use crate::artifacts::{Act, Grant, R, Rec, fwd, is_finding, repr, text_arg};
+use crate::artifacts::{Grant, R, Rec, fwd, is_finding, repr, text_arg};
 use crate::leases::{Answer, plain_refusal};
 use crate::turns::{EXPECTATION, World, act, who};
 
 const WORK_AWAITED: &str = "work-awaited";
 const MET: &str = "expectation-met";
-const STARTED: &str = "execution-started";
-const RUN_ENDS: [&str; 3] = ["result-returned", "delivery-failed", "result-recovered"];
 /// The most requests one cycle walk reads before it leaves the answer to Python.
 const MOST_WALKED: usize = 200;
 
@@ -30,71 +27,6 @@ const NOTE: &str = "this work resumes by itself when a RUN of that work ends hav
      act. If its carrier claims it met outside a run -- a person doing it in the interface -- \
      nothing relays that yet, and this work waits until somebody continues it. End this run with \
      respond, without fulfils; nothing polls";
-
-/// How far one request's own record says it got.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Run {
-    /// A run is open (`closed_starts` leaves one).
-    Running,
-    /// No run has ended, or it was sent to another runtime since the last end.
-    NotEnded,
-    Ended,
-}
-
-/// `_child_state`'s run, from the durable record.
-fn run_state(own: &[Act]) -> Run {
-    let execution = |a: &Act| a.execution.clone().filter(|e| !e.is_empty());
-    let starts: HashMap<&str, &Act> = own
-        .iter()
-        .filter(|a| a.is(STARTED) && execution(a).is_some())
-        .map(|a| (a.id.as_str(), a))
-        .collect();
-    let mut latest: HashMap<String, i64> = HashMap::new();
-    let mut named: HashSet<&str> = HashSet::new();
-    for end in own.iter().filter(|a| RUN_ENDS.contains(&a.act.as_str())) {
-        let Some(instance) = execution(end) else {
-            continue;
-        };
-        let start = end
-            .caused_by
-            .as_deref()
-            .and_then(|cause| starts.get(cause).copied());
-        let mark = start.unwrap_or(end).seq;
-        let held = latest.entry(instance.clone()).or_insert(mark);
-        *held = (*held).max(mark);
-        if let Some(start) = start
-            && execution(start) == Some(instance)
-        {
-            named.insert(start.id.as_str());
-        }
-    }
-    let open = starts.values().any(|start| {
-        let Some(instance) = execution(start) else {
-            return false;
-        };
-        !latest
-            .get(&instance)
-            .is_some_and(|mark| named.contains(start.id.as_str()) || start.seq < *mark)
-    });
-    if open {
-        return Run::Running;
-    }
-    let last = own
-        .iter()
-        .filter(|a| RUN_ENDS.contains(&a.act.as_str()))
-        .map(|a| a.at)
-        .reduce(f64::max);
-    let moved = own
-        .iter()
-        .filter(|a| a.is("work-reassigned"))
-        .map(|a| a.at)
-        .reduce(f64::max);
-    match (last, moved) {
-        (None, _) => Run::NotEnded,
-        (Some(last), Some(moved)) if moved > last => Run::NotEnded,
-        _ => Run::Ended,
-    }
-}
 
 /// `awaits(expectation)`: what it declared it waits on, in declared order.
 fn awaits(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Vec<String>> {
@@ -137,13 +69,9 @@ fn waits_back(
             for child in rec.children(&work)? {
                 if child.is(EXPECTATION)
                     && child.detail_get("returns_to")?.is_some_and(Py::truthy)
+                    && crate::resumption::child_moving(rec, &child.id)?
                 {
-                    match run_state(&crate::outcomes::own_acts(rec, &child.id)?) {
-                        Run::Running | Run::NotEnded => ahead.push(child.id.clone()),
-                        Run::Ended => {
-                            return fwd("handed-out work whose runs ended, which Python reads");
-                        }
-                    }
+                    ahead.push(child.id.clone());
                 }
             }
             if ahead.iter().any(|a| a == expectation) {
@@ -214,24 +142,28 @@ pub(crate) fn await_work(
     let wait = match declared {
         Some(declared) => declared,
         None => {
-            let own = crate::outcomes::own_acts(rec, &awaited)?;
-            let mut met = false;
-            let mut withdrawn = false;
-            for a in own.iter().filter(|a| a.is(MET)) {
-                if a.detail_get("withdrawn")?.is_some_and(Py::truthy) {
-                    withdrawn = true;
-                } else {
-                    met = true;
-                }
-            }
-            if met {
+            let already = crate::resumption::awaited_now(rec, &awaited)?;
+            if already.met {
                 return Ok(plain_refusal(format!(
-                    "{quoted} is already claimed met, so there is nothing to wait for; read what \
-                     answered it and go on"
+                    "{quoted} is already claimed met, so there is nothing to wait for; read what answered it and go on"
                 )));
             }
-            if withdrawn || run_state(&own) == Run::Ended {
-                return fwd("awaited work that may have stopped, which Python reads");
+            if already.stopped && already.withdrawn {
+                return Ok(plain_refusal(format!(
+                    "{quoted} was withdrawn and nothing is running under it, so a wait on it could never end. Read what it left and go on; if more of it is needed, hand that on with delegate"
+                )));
+            }
+            // `{already['returned']}`: how its last run ended, or Python's `None` when none did.
+            let returned = already.returned.as_deref().unwrap_or("None");
+            if already.stopped {
+                return Ok(plain_refusal(format!(
+                    "{quoted} has already stopped: its last run {returned}, nobody claimed it met, and nothing it waits on would start it again, so a wait on it could never end. Read what it left and go on; if more of it is needed, hand that on with delegate"
+                )));
+            }
+            if already.ended {
+                return Ok(plain_refusal(format!(
+                    "{quoted} was delegated work and has already {returned}, so there is nothing to wait for; read what it handed back and go on"
+                )));
             }
             // WHAT THIS WAS RAISED UNDER IS THE WORK IT IS PART OF: the walk up stops at a
             // finding, which is its own work.

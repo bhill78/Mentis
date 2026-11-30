@@ -572,6 +572,15 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&free_grant, op, json!({"work": s("plain"), "because": "follow-up instruction", "op_key": "af9"}));
     step(&free_grant, op, json!({"work": s("plain"), "because": "follow-up instruction", "op_key": "af9"}));
     step(&free_grant, op, json!({"work": s("plain"), "op_key": "af10"}));
+    // To work whose run ended with a piece still out: the owner's word resumes it, and the door
+    // is handed its dispatch; a resend is answered with the first answer and starts nothing.
+    let fu = grant(&s("coach"), "E-fu-req", Some(&s("fu_req")), &c1);
+    let fu_work = ids["runs"]["fuw"]["exp"].clone();
+    step(&fu, op, json!({"work": fu_work, "op_key": "af_res"}));
+    step(&fu, op, json!({"work": fu_work, "op_key": "af_res"}));
+    // To work whose run is still going: handed over when that run ends.
+    let fu2 = grant(&s("coach"), "E-fu-req2", Some(&s("fu_req2")), &c1);
+    step(&fu2, op, json!({"work": ids["runs"]["ful"]["exp"], "op_key": "af_live"}));
 
     // `change_workflow`: changes the Workflow governing an active request on the M2 writer.
     let op = "change_workflow";
@@ -1199,6 +1208,14 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&nobody, op, awaited(on("w2"), "aw_nobody"));
     // Work nobody carries is awaited with no carrier to name.
     step(&waiter, op, json!({"expectation": s("t_free"), "op_key": "aw_unassigned"}));
+    // Work whose runs ended: stopped, handed back already, and withdrawn are refused, each in
+    // its own words; paused on a piece of its own, or a piece still running, is waited on.
+    step(&waiter, op, awaited(on("stw"), "aw_stopped"));
+    step(&waiter, op, awaited(json!(s("reviewed_work")), "aw_reviewed"));
+    step(&waiter, op, awaited(json!(s("fu_done")), "aw_returned"));
+    step(&waiter, op, awaited(json!(s("gone_req")), "aw_withdrawn"));
+    step(&waiter, op, awaited(on("fuw"), "aw_paused"));
+    step(&waiter, op, awaited(json!(s("fu_child")), "aw_running_piece"));
     // What each side pins for an arm: the token it draws and the address the server answers at.
     for (n, s) in out.iter_mut().enumerate() {
         if s["op"] == "arm_detached" {
@@ -1405,6 +1422,30 @@ fn window(root: &Path) -> Arc<Window> {
     Arc::new(Window::new(root, &dist()))
 }
 
+/// What the door starts is taken out of the answer, and only that.
+#[test]
+fn dispatches_are_taken_out_of_the_answer_for_the_door() {
+    let mut body = pyjson::loads(
+        r#"{"ok": true, "resumed": "opr-r", "dispatches": [{"expectation": "opr-w", "resumed_from": "opr-r"}, {"expectation": "opr-x", "resumed_from": null}, {"odd": 1}], "next": "stop"}"#,
+    )
+    .unwrap();
+    let taken = turns::take_dispatches(&mut body);
+    assert_eq!(
+        taken,
+        vec![
+            ("opr-w".to_owned(), Some("opr-r".to_owned())),
+            ("opr-x".to_owned(), None)
+        ]
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&body.dumps()).unwrap(),
+        json!({"ok": true, "resumed": "opr-r", "next": "stop"})
+    );
+    let mut none = pyjson::loads(r#"{"ok": true}"#).unwrap();
+    assert!(turns::take_dispatches(&mut none).is_empty());
+    assert_eq!(none.dumps(), r#"{"ok": true}"#);
+}
+
 #[test]
 fn the_rust_door_writes_turns_as_python_s_door_does() {
     let (base, ids) = seeded("parity");
@@ -1458,6 +1499,36 @@ fn the_rust_door_writes_turns_as_python_s_door_does() {
         *said.entry(what).or_insert(0) += 1;
     }
     assert_eq!(python_says.len(), rust_says.len());
+    // The owner's follow-up to work whose run ended resumes it: the answer names the
+    // `work-resumed` act and hands the door its dispatch; a resend starts nothing; work still
+    // running is told when it will be handed over.
+    let answered = |key: &str| -> Vec<&Value> {
+        steps
+            .iter()
+            .zip(&rust_says)
+            .filter(|(s, _)| s["args"]["op_key"] == json!(key))
+            .map(|(_, r)| &r["body"])
+            .collect()
+    };
+    let resumed = answered("af_res");
+    let act = resumed[0]["resumed"].as_str().expect("the follow-up resumed the work");
+    assert_eq!(
+        resumed[0]["dispatches"],
+        json!([{"expectation": ids["runs"]["fuw"]["exp"], "resumed_from": act}])
+    );
+    assert!(resumed[0].get("when").is_none());
+    assert_eq!(resumed[1]["replayed"], json!(true));
+    assert_eq!(resumed[1]["resumed"], json!(act));
+    assert!(resumed[1].get("dispatches").is_none(), "a resend starts nothing");
+    let live = answered("af_live");
+    assert!(live[0]["resumed"].is_null() && live[0]["when"].is_string());
+    assert_eq!(live[0]["dispatches"], json!([]));
+    let refused = |key: &str| answered(key)[0]["error"].as_str().unwrap_or("").to_owned();
+    assert!(refused("aw_stopped").contains("has already stopped: its last run returned"));
+    assert!(refused("aw_returned").contains("was delegated work and has already returned"));
+    assert!(refused("aw_withdrawn").contains("was withdrawn and nothing is running under it"));
+    assert!(answered("aw_paused")[0]["awaiting"].is_string());
+    assert!(answered("aw_running_piece")[0]["awaiting"].is_string());
     println!("{} steps equal: {said:?}", rust_says.len());
     for want in ["may_pursue=true", "may_pursue=false", "form questions=2 warnings=true"] {
         assert!(
@@ -2887,8 +2958,11 @@ fn concurrent_waits_on_work_of_one_key_are_recorded_once() {
     );
 }
 
+/// Was `a_wait_on_work_whose_runs_ended_is_python_s_to_read_and_writes_nothing`: the awaited
+/// state is read natively now, so the wait is refused here, in Python's words (the `aw_stopped`
+/// oracle step compares them), and nothing is written.
 #[test]
-fn a_wait_on_work_whose_runs_ended_is_python_s_to_read_and_writes_nothing() {
+fn a_wait_on_work_whose_runs_ended_is_refused_natively_and_writes_nothing() {
     let (base, ids) = seeded("await-ended");
     let before = rows(&base);
     let w = window(&base);
@@ -2900,7 +2974,12 @@ fn a_wait_on_work_whose_runs_ended_is_python_s_to_read_and_writes_nothing() {
     }));
     drop(writer);
     task.join();
-    assert!(answer.get("forwarded").is_some(), "{answer}");
+    assert!(answer.get("forwarded").is_none(), "{answer}");
+    assert_eq!(answer["status"], 403, "{answer}");
+    assert!(
+        answer["body"]["error"].as_str().unwrap().contains("has already stopped"),
+        "{answer}"
+    );
     assert_eq!(rows(&base), before, "nothing written");
 }
 
