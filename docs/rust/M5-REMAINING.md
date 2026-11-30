@@ -90,7 +90,7 @@ Every read below is native for the bounded shape; these are the shapes that stil
 | `GET /api/conversations/<id>` legacy form (`batch=`, no `window=`) | the entire legacy aggregate read; it becomes native piecewise as the seams below close | Python `handle_get` legacy branch; Quiet uses `window=` |
 | window (`window=N`, `recent/before/around/after`) | `pending` Turns: a line `presented` can't read, a body without a list of parts or a non-object part, an anchor whose view isn't ported, an artifact whose Admission isn't readable (none on TEST's five largest, 2026-11-29) | `mentis-ops::conversation_window`; pending ids are served through `/api/turns` |
 | secondary (`window=secondary`, and `/api/turns?ids=&fields=`) | an edited or deleted line, a non-Turn id or a body without parts/addressees lists, an ask whose answer may continue authorised work (`continues_work`), an answering reply `presented` can't read, a later addressing/failure observation ambiguity, an unreadable batch member (ask state, decision form, returned artifact) | `mentis-ops::conversation_secondary` |
-| thread (`GET /api/conversations/<id>/thread/<root>`) | **a thread over 64 Turns**, and any member whose Turn view isn't exact (edited/deleted, non-text parts, unported anchor/artifact shapes) | `mentis-ops::views::ThreadView` (`views.rs:1417`) |
+| thread (`GET /api/conversations/<id>/thread/<root>`) | a thread over 512 Turns (was 64), and any member whose Turn view isn't exact (edited/deleted, non-text parts, unported anchor/artifact shapes) | `mentis-ops::views::ThreadView` |
 | `GET /api/conversations/<id>/linked` | more than 64 active links; edited/deleted or non-text linked Turns; Topic filings, parents, anchors, recovery/discovered-work/ask shapes; unreadable returned artifacts | `mentis-ops::conversation_live::ConversationLinked` |
 | `GET /api/conversations/<id>/awaiting`, `/failures` | edited/deleted addressed Turns; ambiguous or unreadable failure evidence | `conversation_live::ConversationResponses` |
 | `GET /api/conversations/<id>/owed` | an obligation state the shared projection cannot read | `conversation_live` owed projection |
@@ -98,7 +98,7 @@ Every read below is native for the bounded shape; these are the shapes that stil
 | window topic focus | `topic=` combined with `window=thread` or `window=ids`; `around=` naming a Turn not of the Topic (Python's named refusal) | `conversation_window` topic path |
 | `GET /api/turns?ids=&fields=` | any pending Turn (Python keeps its per-id exception rows) | `TurnFields` |
 
-Of these, the ordinary shapes — edited/deleted Turns, threads over 64, more-than-64 links, the
+Of these, the ordinary shapes — edited/deleted Turns, more-than-64 links, the
 `continues_work` ask — are mandatory: they occur in normal use of any long-lived Conversation.
 Truly unportable renderings (a Python exception path as the answer) remain Python's own words by
 design and are the narrowest possible residual.
@@ -197,7 +197,7 @@ report", head `38ebeec1`).
 1. **Agent request post** (§1.1 slice 1, with §1.2's door): the Python-free core's missing core
    loop. Behind `MENTIS_RUST_WRITES` (new `posting` family) while Python is attached; the
    no-Python route table gains it with `python_handler: false`.
-2. **Thread/linked/read seams of ordinary shape** (§2: >64 threads, edited/deleted Turns,
+2. **Thread/linked/read seams of ordinary shape** (§2: edited/deleted Turns,
    `continues_work` asks, >64 links, topic+thread/ids).
 3. **Brief live overlay + delegated trees + forms + detailed briefs** (§3), then **recall mixed
    ranks** with maintained ranking statistics (needs its own additive migration).

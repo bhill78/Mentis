@@ -41,6 +41,13 @@ plain_nested = w["cv"].say(cid, people[2], [{"type": "text", "text": "Nested rep
                             replies_to=plain_reply)
 plain_last = w["cv"].say(cid, people[0], [{"type": "text", "text": "Last reply."}],
                           replies_to=plain_root)
+# A long thread: past the old 64-Turn seam, with a deep chain and a wide root.
+long_root = w["cv"].say(cid, people[0], [{"type": "text", "text": "Long thread root."}])
+tip = long_root
+for n in range(180):
+    reply = w["cv"].say(cid, people[n % len(people)], [{"type": "text", "text": f"Reply {n}."}],
+                        replies_to=tip if n % 3 else long_root)
+    tip = reply
 # What Python's writers don't make, and its readers answer: a blank alias shows the reference, and a
 # blank runtime is `auto`. These come from R4.1's rules in `lists`, which the views share.
 blank = w["corpus"].write(kind="participant", body={"alias": ""}, attributed_to=w["who"]["@Nadia"])
@@ -68,6 +75,8 @@ answers = {
     "thread": _routes(st, f"/api/conversations/{cid}/thread/{turn}", {}, {}, "GET"),
     "plain_thread_root": plain_root,
     "plain_thread": _routes(st, f"/api/conversations/{cid}/thread/{plain_root}", {}, {}, "GET"),
+    "long_thread_root": long_root,
+    "long_thread": _routes(st, f"/api/conversations/{cid}/thread/{long_root}", {}, {}, "GET"),
     "decisions": __import__("mentis.fluid", fromlist=["route"]).route(
         st, "/fluid/api/decisions", {"ids": [expectation]}),
     "form_expectation": form_expectation,

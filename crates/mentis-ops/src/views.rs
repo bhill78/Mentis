@@ -1370,7 +1370,7 @@ impl ReadOp for ThreadView {
     type Row = ViewRow;
     const NAME: &'static str = "thread-view";
     const BUDGET: Budget = Budget {
-        statements: 64 * 120,
+        statements: MOST_THREAD as u32 * 120,
     };
     fn read(
         &self,
@@ -1386,6 +1386,9 @@ impl ReadOp for ThreadView {
         })
     }
 }
+
+/// The most Turns one thread is read with; a longer one forwards. Its cost is the thread's own.
+const MOST_THREAD: usize = 512;
 
 /// The thread route, where its refusals are answers.
 fn thread_of(scope: &mut dyn ReadScope, args: &ThreadViewArgs) -> Result<Py, OpError> {
@@ -1433,8 +1436,8 @@ fn thread_of(scope: &mut dyn ReadScope, args: &ThreadViewArgs) -> Result<Py, OpE
         .map(String::as_str)
         .filter(|turn| thread_root(turn, &chain, &order) == root)
         .collect();
-    if members.len() > 64 {
-        return Err(python_says("a thread with more than 64 Turns"));
+    if members.len() > MOST_THREAD {
+        return Err(python_says("a thread with more than 512 Turns"));
     }
     let mut views: HashMap<String, Py> = HashMap::new();
     for turn in &members {
@@ -1447,27 +1450,26 @@ fn thread_of(scope: &mut dyn ReadScope, args: &ThreadViewArgs) -> Result<Py, OpE
 
     // `_subtree` and `_placed`, over only this Conversation's reply graph.  A descendant is any
     // later member whose parent walk reaches this Turn; cycles have already been assigned one
-    // stable root by `thread_root`, and the seen set bounds every walk.
-    for turn in &members {
-        let mut descendants = Vec::new();
-        for candidate in &members {
-            if candidate == turn {
-                continue;
+    // stable root by `thread_root`, and the seen set bounds every walk. Each member walks up once
+    // and is counted under every Turn it reaches, so a long chain costs its length per member.
+    let mut under: HashMap<&str, Vec<&str>> = HashMap::new();
+    for candidate in &members {
+        let mut seen = HashSet::new();
+        let mut reached = HashSet::new();
+        let mut up = *candidate;
+        while let Some(parent) = chain.get(up).map(String::as_str) {
+            if parent != *candidate && reached.insert(parent) {
+                under.entry(parent).or_default().push(candidate);
             }
-            let mut seen = HashSet::new();
-            let mut up = *candidate;
-            while let Some(parent) = chain.get(up).map(String::as_str) {
-                if parent == *turn {
-                    descendants.push(*candidate);
-                    break;
-                }
-                if !order.contains_key(parent) || !seen.insert(up) {
-                    break;
-                }
-                up = parent;
+            if !order.contains_key(parent) || !seen.insert(up) {
+                break;
             }
+            up = parent;
         }
-        descendants.sort_by_key(|id| order.get(id).copied().unwrap_or(usize::MAX));
+    }
+    for turn in &members {
+        // Members are walked in the Conversation's order, so each list is in it already.
+        let descendants = under.remove(turn).unwrap_or_default();
         let mut repliers = Vec::new();
         for descendant in descendants.iter().rev() {
             let author = views
