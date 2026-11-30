@@ -22,7 +22,7 @@ anything has the Brain open):
   5. VERIFIES, and trusts nothing it did: no free page, an empty log, no index
      row saying what no live record says, both index vocabularies equal to
      vocabularies built again from live content, no term in any index segment
-     (read from its pages) that live content lacks, no word in a database file
+     (read from its pages) that no live record says, no word in a database file
      that a reference holding only live content does not account for, no erased
      row's words (as an earlier backup holds them) there, erased files' bytes
      gone, `integrity_check`, the record chain, and every other row and file byte
@@ -175,13 +175,32 @@ def _vocab(conn, schema: str, table: str) -> str:
     return "temp." + name
 
 
+def _scratch_table(conn, table: str, name: str) -> None:
+    """`live.<name>`: an empty index made as `table` is (its tokenizer)."""
+    conn.execute(re.sub(
+        r"(?i)(VIRTUAL\s+TABLE\s+)[\"`\[]?" + table + r"\b[\"`\]]?",
+        r"\g<1>live." + name, _create_sql(conn, table), count=1))
+
+
+def _record_terms(conn, table: str) -> set:
+    """Every term `table`'s tokenizer makes of any live entry's own words,
+    superseded versions' too: what a segment of a healthy index may still
+    hold, a row having been rewritten since it was last merged."""
+    name = "own_" + table
+    _scratch_table(conn, table, name)
+    conn.execute(
+        f"INSERT INTO live.{name} ({_COLUMNS}) SELECT e.seq, e.id, e.family, "
+        f"COALESCE(e.def_name, ''), NULL, {_title('e')}, {_text('e')} FROM "
+        "main.entry e")
+    vocab = _vocab(conn, "live", name)
+    return {r[0] for r in conn.execute(f"SELECT term FROM {vocab}")}
+
+
 def _live_index(conn, table: str) -> None:
     """`live.<table>`: the index as live content alone would build it. A row
     keeps the words the Brain's own row has where a live record says them, and
     its entry's own words otherwise."""
-    sql = re.sub(r"(?i)(VIRTUAL\s+TABLE\s+)[\"`\[]?" + table + r"\b[\"`\]]?",
-                 r"\g<1>live." + table, _create_sql(conn, table), count=1)
-    conn.execute(sql)
+    _scratch_table(conn, table, table)
     sup = _supersedes(conn)
     scope = ("(SELECT h.link_to FROM main.entry h WHERE h.link_from = e.id AND "
              "h.link_relation IN ('in-conversation', 'topic-of') "
@@ -547,7 +566,7 @@ def _checks(store, root: str, where: str, recovered: set,
             _live_index(conn, table)
             vocab[table] = vocabulary_findings(conn, table)
             live = _vocab(conn, "live", table)
-            extra = segment_terms(conn, table) - {
+            extra = segment_terms(conn, table) - _record_terms(conn, table) - {
                 r[0] for r in conn.execute(f"SELECT term FROM {live}")}
             physical[table] = {"count": len(extra),
                                "terms": sorted(extra)[:NAMED]}
