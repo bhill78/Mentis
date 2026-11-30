@@ -1136,6 +1136,30 @@ fn steps(ids: &Value) -> Vec<Value> {
                                              "op_key": "af_answer"}));
     step(&answering(ids, "f7"), "respond", json!({"text": "the seeded form goes on this",
                                                   "op_key": "af_seeded"}));
+    // One decision form per run: what it asks next joins the form waiting for its answer post,
+    // up to the most one form carries; once attached, the next ask opens another.
+    let folding = answering(ids, "p4");
+    step(&folding, "request_decision", one_choice("fo1"));
+    step(&folding, "request_decision", one_choice("fo2"));
+    step(&folding, "request_decision", one_choice("fo2"));
+    // `one_choice` without its key: one whole question of a batch.
+    let question = |words: String| {
+        let mut one = one_choice("unused");
+        one["question"] = json!(words);
+        one.as_object_mut().unwrap().remove("op_key");
+        one
+    };
+    step(&folding, "request_decision", json!({"questions": [
+        question("Ship the index fix too?".into()),
+        question("Open /tmp/report.txt before the cache ships?".into())],
+        "op_key": "fo3"}));
+    let bulk: Vec<Value> = (0..17).map(|n| question(format!("Ship part {n}?"))).collect();
+    // One more than a form carries is refused whole; what fits is added.
+    step(&folding, "request_decision", json!({"questions": bulk, "op_key": "fo_many"}));
+    let fits: Vec<Value> = (0..16).map(|n| question(format!("Ship piece {n}?"))).collect();
+    step(&folding, "request_decision", json!({"questions": fits, "op_key": "fo_full"}));
+    step(&folding, "respond", json!({"text": "all asked", "op_key": "fo_answer"}));
+    step(&folding, "request_decision", one_choice("fo4"));
     // What each side pins for an arm: the token it draws and the address the server answers at.
     for (n, s) in out.iter_mut().enumerate() {
         if s["op"] == "arm_detached" {
@@ -2555,16 +2579,14 @@ fn what_rust_forwards_it_leaves_unwritten() {
     ] {
         cases.push((g, args));
     }
-    // `request_decision`: a run's waiting form, a request that isn't an expectation, JSON text
-    // `json.loads` reads and `pyjson` can't hold (a lone surrogate).
+    // `request_decision`: a request that isn't an expectation, JSON text `json.loads` reads and
+    // `pyjson` can't hold (a lone surrogate). (A run's waiting form takes the questions natively:
+    // the `fo*` oracle steps.)
     let asker = |exe: &str| grant(&s("coach"), exe, Some(&s("plain")), &c1);
-    let f7 = &ids["runs"]["f7"];
-    let waiting = grant(&s("coach"), f7["exe"].as_str().unwrap(), f7["exp"].as_str(), &c1);
     let mut lone = one_choice("h2");
     lone["options"] = json!("[{\"label\": \"\\ud800\", \"consequence\": \"x\"}]");
     for (g, args) in [
         (asker("E-h2"), lone),
-        (waiting, one_choice("h4")),
         (grant(&s("coach"), "E-h7", Some(&c1), &c1), one_choice("h7")),
     ] {
         cases.push((g, args));
