@@ -1054,7 +1054,7 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&material, op, disputed);
     // A challenge to a post governs nothing, whoever's work it is: the outcome stays native, and
     // the learning hook rules it as Python does.
-    step(&cli, "record_outcome", close("s_after", "ch1"));
+    step(&cli, "record_outcome", close("s_retried", "ch1"));
     step(&material, op, json!({"target": c1, "because": "different", "op_key": "g1"}));
     step(&bare, op, json!({"target": c1, "because": "session objection",
                            "op_key": "g2"}));
