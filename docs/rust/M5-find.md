@@ -55,9 +55,13 @@ now name the Kind too (a link's definition name is its Relation). `door_query_pl
 shapes and an FTS5 table read without `MATCH` or `rowid`; `agent_post`'s tenfold guard counts the
 writer's SQLite instructions (`Txn::meter_work`), which a timing bound of ten times did not catch.
 
-Still proportional to history, by what they answer: `kinds`' two counts. Not corrected here: the
-Turn view's delivery read (`views.rs` `TURN_DELIVERIES`, a `LIKE` over every delivery), which belongs
-to the thread family in `M5-REMAINING.md`.
+The Turn and thread views searched every delivery's material for a Turn's id, and they and the
+window's secondary read searched everything each addressee had ever been sent. All three now take
+their candidates from `ref_index` (which every writer keeps for each record id a delivery names), so
+they cost what was delivered about those Turns. An id of no record id's form, which no writer mints,
+still takes Python's own read.
+
+Still proportional to history, by what they answer: `kinds`' two counts.
 
 ## Retrieval and compatibility
 

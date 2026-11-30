@@ -484,7 +484,11 @@ fn walks_history(sql: &str, line: &str) -> bool {
             })
         })
     };
-    (line.contains("idx_entry_family") && (binds("family", "'entry'") || binds("family", "?")))
+    // A delivery's words searched among everything one participant was ever sent.
+    (line.contains("idx_delivery_participant")
+        && (sql.contains("material LIKE") || sql.contains("instr(material")))
+        || (line.contains("idx_entry_family")
+            && (binds("family", "'entry'") || binds("family", "?")))
         || (line.contains("idx_entry_definition (def_name=?)")
             && (binds("def_name", "'contribution'") || binds("def_name", "'in-conversation'")))
 }
@@ -789,6 +793,10 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     // Brief's durable composition and bounded ordinary CurrentWork projection.
     for sql in mentis_ops::brief::STATEMENTS {
         statements.entry((*sql).to_owned()).or_default();
+    }
+    // A Turn view's delivery reads (thread and Turn views).
+    for sql in mentis_ops::views::DELIVERY_STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
     }
     // Model evidence report's indexed operational reads.
     for sql in mentis_ops::evidence::STATEMENTS {
