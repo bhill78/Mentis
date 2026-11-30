@@ -49,7 +49,7 @@ Status has three meanings:
 | `request_input` | Rust-owned | `request_input`; `turns` / `inputs`. |
 | `timer` | Still Python | M4 wait/wake family; durable keyed timer expectation and native continuation. |
 | `answer` | Still Python | M4 wait/wake family; durable keyed answer and native continuation. |
-| `arm_detached` | Still Python | M4 continuation family; native detached completion/evidence. |
+| `arm_detached` | Rust-owned | `detached`; arms the helper on the M2 writer, token answered once and only its digest recorded. The helper's `POST /api/detached/{op}/report` (a route, not a worker op) is still Python. |
 | `await_work` | Still Python | M4 wait/wake family; indexed completion and native continuation. |
 | `record_discovered_work` | Rust-owned | `discovered_work`; close the documented `regarding` and unusual-value forwards. |
 | `change_workflow` | Rust-owned | `workflow_writes`; changes the Workflow governing an active request on the M2 writer. |
@@ -105,7 +105,19 @@ Progress after the inventory commit:
   links, and causal acts), executing keyed writes inside the M2 writer transaction with
   byte-for-byte parity against the Python oracle.
 
-The remaining baseline count is therefore **16 still-Python names**.
+- `arm_detached` is Rust-owned by the `detached` family. The run's current carrier arms a
+  helper from its own promise post within the thread of the request armed. The thread
+  placement rule (`threads.placement_refusal`, its refusal listing included) is native in
+  `thread_placement.rs` for any other writer that needs it. The answer returns the one-time
+  report token; the record holds only its SHA-256 and the operation key keeps the answer
+  without it. The report address is the front's own (`--answers-at` parity). Oracle cases pin
+  the token, clock and address on both sides.
+
+  Still Python around it, to port before Python is retired: the report route
+  `POST /api/detached/{op}/report` and the resumption it claims (`claim_resumption` has no
+  native port).
+
+The remaining baseline count is therefore **15 still-Python names**.
 
 ## M4 blockers that are now removed
 
