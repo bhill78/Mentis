@@ -304,6 +304,20 @@ for home in range(100):
 corpus.close()
 "#;
 
+/// A fixture Brain, whole and at rest: nothing holds it open when it is copied.
+fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
 /// The grouped list reads what the owner is asked and nothing else: 2,000 unrelated Turns and 100
 /// requests of somebody else leave its answer and its cost where they were, once the carriers'
 /// view is built.
@@ -313,13 +327,7 @@ fn grouped_needs_you_items_cost_is_independent_of_unrelated_history() {
     let case = &fixture["scenarios"][0];
     let small = PathBuf::from(case["brain"].as_str().unwrap());
     let large = small.with_file_name("needs-you-items-large");
-    std::fs::create_dir_all(&large).unwrap();
-    // The record alone: nothing this read answers from is held in files beside it.
-    for name in ["corpus.db", "corpus.db-wal", "corpus.db-shm"] {
-        if small.join(name).exists() {
-            std::fs::copy(small.join(name), large.join(name)).unwrap();
-        }
-    }
+    copy_tree(&small, &large);
     let grown = support::python()
         .arg("-c")
         .arg(GROW)
