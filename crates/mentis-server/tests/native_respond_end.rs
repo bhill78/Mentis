@@ -41,7 +41,7 @@ fn seed_brain() -> (PathBuf, Value) {
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .env("PYTHONIOENCODING", "utf-8")
         .arg(repo_root().join("crates/mentis-server/tests/support/resumption_side.py"))
-        .arg("wiring")
+        .arg("wiring-answerable")
         .arg(&root)
         .output()
         .unwrap();

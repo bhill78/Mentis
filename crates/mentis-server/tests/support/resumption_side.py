@@ -372,13 +372,14 @@ def seed(root):
     print(json.dumps(out, default=str))
 
 
-def wiring(root, unstartable=False, armed=False):
+def wiring(root, unstartable=False, armed=False, answerable=False):
     """A Brain for the native dispatcher's own end of a run (`tests/native_resumption.rs`): work
     whose first run ended having handed a piece to another Participant, not yet started.
     `unstartable`: the work records a model that is not text, so its next run cannot be
     composed (`tests/native_resumption_unstarted.rs`). `armed`: nothing is handed out; the
     run armed a detached helper whose report token is `tok-wiring`
-    (`tests/native_detached_report.rs`)."""
+    (`tests/native_detached_report.rs`). `answerable`: both requests grant `respond`
+    (`tests/native_respond_end.rs`)."""
     from mentis.api import brain, create_corpus
     from mentis.fluid.inspect import brain_key
     corpus = create_corpus(root)
@@ -418,6 +419,9 @@ def wiring(root, unstartable=False, armed=False):
                       detail={"returns_to": agent})
     cv.record_act(actor=agent, act="work-delegated", conversation=c, turn=ct, caused_by=parent,
                   about=[child], detail={"participant": helper})
+    if answerable:
+        for request, by in ((parent, owner), (child, agent)):
+            cv.grant_authority(request, ["respond"], by=by, source="explicit", because="asked")
     cv.record_act(actor=agent, act="result-returned", conversation=c, turn=pt,
                   execution="exe-parent-first", runtime="native-stand-in", caused_by=run,
                   detail={"terminal": "reported_done"})
@@ -469,4 +473,5 @@ if __name__ == "__main__":
      "wiring": lambda: wiring(sys.argv[2]),
      "wiring-unstartable": lambda: wiring(sys.argv[2], unstartable=True),
      "wiring-armed": lambda: wiring(sys.argv[2], armed=True),
+     "wiring-answerable": lambda: wiring(sys.argv[2], answerable=True),
      "run": lambda: run(sys.argv[2], sys.argv[3])}[sys.argv[1]]()
