@@ -215,7 +215,14 @@ def _handed_grant(told, presented, corpus: str) -> dict | None:
         if not all(grant[k] is None or (isinstance(grant[k], list)
                    and all(isinstance(v, str) for v in grant[k])) for k in lists):
             return None
-        if not grant["instance"] or not grant["scope"]:
+        # A DISPATCHED RUN'S GRANT AND NO OTHER KIND: it names its execution, who runs
+        # and the request it carries (so the owner's word as it stands now binds it,
+        # `_authority_now`), in a scope a dispatch gives.
+        if not (grant["instance"] and grant["participant"] and grant["expectation"]):
+            return None
+        scope = grant["scope"] or ""
+        if scope not in ("worker", "organising") and not scope.startswith(
+                ("magnet:", "magnet-synthesis:")):
             return None
     except (ValueError, UnicodeError):
         return None

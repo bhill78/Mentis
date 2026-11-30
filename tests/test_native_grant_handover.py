@@ -105,6 +105,11 @@ def test_a_grant_handed_for_another_token_is_nothing(server):
     lambda g: {**g, "scope": ""},
     lambda g: {**g, "operations": "coordinate"},
     lambda g: {**g, "instance": None},
+    lambda g: {**g, "participant": None},
+    lambda g: {**g, "expectation": None},
+    lambda g: {**g, "expectation": ""},
+    lambda g: {**g, "scope": "manual-session"},
+    lambda g: {**g, "scope": "transient-read"},
     lambda g: {**g, "delivered": [1]},
     lambda g: [g],
 ])
