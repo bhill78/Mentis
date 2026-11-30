@@ -36,7 +36,7 @@ struct Row {
     start_detail: Option<Py>,
 }
 
-pub(crate) fn read(tx: &mut Txn<'_>, now: f64) -> Result<Vec<Hold>, WriteError> {
+pub fn read(tx: &mut Txn<'_>, now: f64) -> Result<Vec<Hold>, WriteError> {
     let mut rows = Vec::new();
     tx.query(
         super::quota::READ,
@@ -120,12 +120,7 @@ pub(crate) fn read(tx: &mut Txn<'_>, now: f64) -> Result<Vec<Hold>, WriteError> 
             runtime: row.runtime.clone(),
             until,
             since: row.at,
-            basis: row
-                .detail
-                .get("run")
-                .and_then(Py::as_str)
-                .unwrap_or_default()
-                .to_owned(),
+            basis: row.id.clone(),
             why: format!(
                 "{} on execution node {node} could not authenticate (a recorded delivery failure); \
                  held from automatic selection until {until}",

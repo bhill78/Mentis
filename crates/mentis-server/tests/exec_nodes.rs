@@ -29,8 +29,10 @@ use mentis_server::mars::node::{self, NodeConfig, Stopped};
 use mentis_server::mars::policy::NativeStartPolicy;
 use mentis_server::mars::{
     Cancellation, DeliveryState, LOCAL, Mars, NativeErrorKind, NativeOpen, NativeOutcome,
-    PermissionDecision, Placement, PromptSpec, RunSpec,
+    NodeOffer, PermissionDecision, Placement, PromptSpec, RunSpec,
 };
+use mentis_server::mars::auth;
+use mentis_server::mars::selection::{self, Request};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
@@ -1089,4 +1091,173 @@ async fn a_timed_out_dial_backs_off_as_a_refused_one_does() {
             "waits after timed-out dials {waits:?}, wanted 100, 200, 400, 400"
         );
     }
+}
+
+fn test_node_offer(node: &str, node_order: usize, backends: Value, capacity: Value) -> NodeOffer {
+    NodeOffer {
+        node: node.into(),
+        node_order,
+        backends: serde_json::from_value(backends).unwrap(),
+        capacity: serde_json::from_value(capacity).unwrap(),
+        backends_error: None,
+        capacity_error: None,
+    }
+}
+
+/// A host runtime reporting unauthenticated is skipped, and selection lands on the ready linked node.
+#[test]
+fn node_selection_skips_unauthenticated_host_and_lands_on_ready_linked_node() {
+    let offers = vec![
+        test_node_offer(
+            LOCAL,
+            0,
+            json!([{"id": "claude", "available": true, "authenticated": false}]),
+            json!({"claude": {"state": "available"}}),
+        ),
+        test_node_offer(
+            "node-devbox",
+            1,
+            json!([{"id": "claude", "available": true, "authenticated": true}]),
+            json!({"claude": {"state": "available"}}),
+        ),
+    ];
+    let selected = selection::select(&offers, &Request::default()).unwrap();
+    assert_eq!(selected.placement.node, "node-devbox");
+    assert_eq!(selected.placement.runtime, "claude");
+}
+
+/// When neither host nor linked node is authenticated, selection returns a clear refusal naming each failure.
+#[test]
+fn node_selection_refuses_when_neither_host_nor_node_is_authenticated() {
+    let offers = vec![
+        test_node_offer(
+            LOCAL,
+            0,
+            json!([{"id": "claude", "available": true, "authenticated": false}]),
+            json!({"claude": {"state": "available"}}),
+        ),
+        test_node_offer(
+            "node-devbox",
+            1,
+            json!([{"id": "claude", "available": true, "authenticated": false}]),
+            json!({"claude": {"state": "available"}}),
+        ),
+    ];
+    let err = selection::select(&offers, &Request::default()).unwrap_err();
+    assert!(
+        err.contains("no execution node offers an eligible available runtime"),
+        "{err}"
+    );
+    assert!(
+        err.contains("claude on node local: the runtime is not signed in"),
+        "{err}"
+    );
+    assert!(
+        err.contains("claude on node node-devbox: the runtime is not signed in"),
+        "{err}"
+    );
+}
+
+/// Record-derived auth holds hold a node/runtime for 60m and are cleared by a later reported_done start.
+#[test]
+fn auth_holds_persist_and_clear_on_reported_done() {
+    let root = scratch("auth-holds");
+    disposable_brain(&root);
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+
+    let now = 1_000.0;
+    // start-1 and delivery-failed with auth_required on node-devbox
+    writer
+        .run(|tx| {
+            tx.append_act(&ActRecord {
+                id: "opr-start-1".into(),
+                at: 900.0,
+                actor: "ent-participant".into(),
+                act: "execution-started".into(),
+                runtime: Some("claude".into()),
+                detail: Some(mentis_record::pyjson::dict([("node", Py::str("node-devbox"))])),
+                ..ActRecord::default()
+            })
+        })
+        .unwrap();
+
+    writer
+        .run(|tx| {
+            tx.append_act(&ActRecord {
+                id: "opr-fail-1".into(),
+                at: 910.0,
+                actor: "ent-participant".into(),
+                act: "delivery-failed".into(),
+                runtime: Some("claude".into()),
+                caused_by: Some("opr-start-1".into()),
+                detail: Some(mentis_record::pyjson::dict([
+                    ("run", Py::str("opr-start-1")),
+                    (
+                        "runtime_evidence",
+                        mentis_record::pyjson::dict([
+                            ("error_kind", Py::str("auth_required")),
+                            ("error", Py::str("Authentication required")),
+                        ]),
+                    ),
+                ])),
+                ..ActRecord::default()
+            })
+        })
+        .unwrap();
+
+    let mut holds = Vec::new();
+    writer
+        .run(|tx| {
+            holds = auth::read(tx, now).unwrap();
+            Ok(())
+        })
+        .unwrap();
+
+    assert_eq!(holds.len(), 1);
+    assert_eq!(holds[0].node, "node-devbox");
+    assert_eq!(holds[0].runtime, "claude");
+    assert_eq!(holds[0].basis, "opr-fail-1");
+    assert_eq!(holds[0].until, 910.0 + mentis_server::mars::quota::COOLDOWN);
+
+    // Later successful start & reported_done on node-devbox clears the hold
+    writer
+        .run(|tx| {
+            tx.append_act(&ActRecord {
+                id: "opr-start-2".into(),
+                at: 920.0,
+                actor: "ent-participant".into(),
+                act: "execution-started".into(),
+                runtime: Some("claude".into()),
+                detail: Some(mentis_record::pyjson::dict([("node", Py::str("node-devbox"))])),
+                ..ActRecord::default()
+            })
+        })
+        .unwrap();
+
+    writer
+        .run(|tx| {
+            tx.append_act(&ActRecord {
+                id: "opr-ret-2".into(),
+                at: 930.0,
+                actor: "ent-participant".into(),
+                act: "result-returned".into(),
+                runtime: Some("claude".into()),
+                caused_by: Some("opr-start-2".into()),
+                detail: Some(mentis_record::pyjson::dict([("terminal", Py::str("reported_done"))])),
+                ..ActRecord::default()
+            })
+        })
+        .unwrap();
+
+    writer
+        .run(|tx| {
+            holds = auth::read(tx, 950.0).unwrap();
+            Ok(())
+        })
+        .unwrap();
+
+    assert!(holds.is_empty(), "success on node-devbox cleared the auth hold");
+
+    drop(writer);
+    task.join();
 }
