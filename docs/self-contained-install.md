@@ -77,7 +77,7 @@ there with `sha256sum -c`.
 | Package | Contents | Needs on the target | Licensing |
 |---|---|---|---|
 | `mentis-runtime-offline-*` | Rust MARS, the deterministic `mentis-test` stand-in (not a model), `etc/backends.json`, `etc/runtime.env` | Linux x86_64, Bookworm-compatible glibc | linked crates listed with texts under `share/licenses/rust`; no project license is declared for Mentis or MARS |
-| `mentis-localmodel-offline-*` | relocatable CPython with MARS's local-worker packages, CPU-only Ollama, one model, `etc/local-model.env` | the runtime package; memory for the model and a 32768-token context | model license in `share/licenses/MODEL-LICENSE.txt`; Python distributions listed in `share/licenses/PYTHON-DISTRIBUTIONS.json`; Ollama is MIT |
+| `mentis-localmodel-offline-*` | relocatable CPython with MARS's local-worker packages, CPU-only Ollama, one model, `etc/local-model.env` | the runtime package; memory for the model and a 32768-token context | model license in `share/licenses/MODEL-LICENSE.txt`; Python distributions listed in `share/licenses/PYTHON-DISTRIBUTIONS.json` (the pinned set includes LGPL and MPL ones and one declaring a proprietary license, `lmnr-claude-code-proxy`: review before any redistribution); Ollama is MIT |
 
 Python here is a dependency of the optional local runtime only. To use the packages, start
 `ollama serve` (local model only) and `mentis start` with the variables of those `etc/*.env` files:
