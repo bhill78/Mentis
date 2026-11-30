@@ -88,6 +88,9 @@ fn needs_you(brain: &dyn RecordReader, views: Arc<Registry<OwnerAsks>>) -> Strin
             args: NeedsYouArgs {
                 mode: NeedsYouMode::Items,
                 views,
+                overlay: mentis_ops::overlay::Overlay::from_decoded_poll_for_server(
+                    None, None, None,
+                ),
             },
             cursor: None,
             limit: None,
