@@ -194,14 +194,18 @@ Progress after the inventory commit:
   refused until the call states the solution and the reasoning itself, then recorded with what
   the failed attempt had.
 
+  And `artifacts` handed on with the work: only what this execution may read itself
+  (`artifacts::handed_part`: reach, held, then the part's kind from the bytes), as ordinary
+  parts of the Turn that asks for it.
+
   Forwarded, decided before anything is written: a hand-started session; picked-up discovered
-  work (`expectation`); `execution_mode`; `artifacts`; `reach: "conversation"`; a named
+  work (`expectation`); `execution_mode`; `reach: "conversation"`; a named
   `runtime`, `model` or `effort` and their bases; `topics`; `restricted`; another Conversation;
   a parent that is a finding; a renamed Participant; a Participant with a declared runtime
   default (the MARS catalogue judges it); an unseen follow-up of the owner's (shown instead);
   governing material or a referenced post that is deleted or inert (Python's refusal words). On
-  TEST's last 400 delegations, 158 hand on `artifacts` and 89 name a runtime: those two are the
-  next shapes to port.
+  TEST's last 400 delegations 89 name a runtime: that is the next shape to port, and it needs
+  the MARS catalogue in the job (`_named_runtime_lacks`, the judge, `_default_tier_words`).
 
 The remaining baseline count is therefore **13 still-Python names** (`delegate` keeps the
 forwarded shapes above).

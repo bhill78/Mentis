@@ -1698,6 +1698,60 @@ fn reachable(rec: &mut Rec<'_, '_>, grant: &Grant, r: &str) -> R<Result<Py, Stri
     }
 }
 
+/// What `delegate` asks of an artifact it hands on (`artifacts.reachable`, then
+/// `describe(verify=False)["state"]`, then `artifacts.part(ref, corpus=corpus)`): the Turn part
+/// naming it, or why it is not this execution's to hand on, in Python's words. Only artifacts
+/// this execution may read itself: handing on is not a way to reach bytes one was not given.
+pub(crate) fn handed_part(rec: &mut Rec<'_, '_>, grant: &Grant, r: &str) -> R<Result<Py, String>> {
+    if let Err(why_not) = reachable(rec, grant, r)? {
+        return Ok(Err(format!(
+            "{} is not reachable by this execution ({why_not}), so it cannot hand it on",
+            repr(r)?
+        )));
+    }
+    let body = match rec.held(r)? {
+        Possession::Held(body) => body,
+        other => {
+            return Ok(Err(format!(
+                "{} is {}; there are no bytes to hand on",
+                repr(r)?,
+                other.state()
+            )));
+        }
+    };
+    // Whether the file is there, never hashed; then the part's kind from the bytes themselves,
+    // so a claim cannot make a part an image.
+    let path = rec.blob_path(&body.digest);
+    match std::fs::metadata(&path) {
+        Ok(m) if m.is_file() => {}
+        Ok(_) => return fwd("a held blob that isn't a file"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Err(format!(
+                "{} is held-but-missing; there are no bytes to hand on",
+                repr(r)?
+            )));
+        }
+        Err(_) => return fwd("a held blob this can't stat"),
+    }
+    let kind = match std::fs::read(&path) {
+        Ok(data) if sha256_hex(&data) == body.digest => {
+            if treatment(&data, &body.payload_type)?.1 == "image" {
+                "image"
+            } else {
+                "file"
+            }
+        }
+        Ok(_) => "file",
+        Err(_) => return fwd("a held blob this can't read"),
+    };
+    Ok(Ok(pyjson::dict([
+        ("type", Py::str(kind)),
+        ("ref", Py::str(r)),
+        ("media_type", body.payload_type.clone()),
+        ("alt", body.name.clone()),
+    ])))
+}
+
 /// `quick_ask_reach`, and whether `deleted_from` would mark it (which the banner's in-memory note
 /// needs, so a marked one forwards).
 fn quick_reach(rec: &mut Rec<'_, '_>, r: &str) -> R<Result<Py, String>> {

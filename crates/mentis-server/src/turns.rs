@@ -404,9 +404,65 @@ pub(crate) fn say(
     written_by: &Option<String>,
     addressed_to: Vec<Py>,
 ) -> R<String> {
+    say_parts(
+        rec,
+        world,
+        conversation,
+        author,
+        parts,
+        replies_to,
+        written_by,
+        addressed_to,
+        false,
+    )
+}
+
+/// `say`, for a Turn that also carries parts the job itself made of held artifacts it checked
+/// (`artifacts::handed_part`: a type and a ref). Never for parts a caller sent: those are read
+/// by Python's rules.
+#[allow(clippy::too_many_arguments, reason = "`say`'s own arguments")]
+pub(crate) fn say_handing(
+    rec: &mut Rec<'_, '_>,
+    world: &mut World<'_>,
+    conversation: &str,
+    author: &str,
+    parts: Vec<Py>,
+    replies_to: Option<&str>,
+    written_by: &Option<String>,
+    addressed_to: Vec<Py>,
+) -> R<String> {
+    say_parts(
+        rec,
+        world,
+        conversation,
+        author,
+        parts,
+        replies_to,
+        written_by,
+        addressed_to,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments, reason = "`say`'s own arguments")]
+fn say_parts(
+    rec: &mut Rec<'_, '_>,
+    world: &mut World<'_>,
+    conversation: &str,
+    author: &str,
+    parts: Vec<Py>,
+    replies_to: Option<&str>,
+    written_by: &Option<String>,
+    addressed_to: Vec<Py>,
+    handing: bool,
+) -> R<String> {
     for p in &parts {
         match p.get("type") {
             Some(Py::Str(t)) if t == "text" && matches!(p.get("text"), Some(Py::Str(_))) => {}
+            Some(Py::Str(t))
+                if handing
+                    && matches!(t.as_str(), "file" | "image")
+                    && matches!(p.get("ref"), Some(Py::Str(_))) => {}
             // An anchor part is `anchors.check_parts`', and every other part type is read by its
             // own rules: Python's.
             _ => return fwd("a part that isn't plain text"),
@@ -1467,7 +1523,8 @@ fn decide(
         at: now,
         extra: key_extra.as_ref(),
     };
-    let root = std::path::Path::new("");
+    // The Brain, for what an op reads beside the record (a held artifact's bytes).
+    let root = window.root();
     let mut after: Option<(String, String)> = None;
     let mut rendered_after: Option<String> = None;
     let got = opkeys::keyed(tx, &call, &mut || (ids.borrow_mut())("opr"), |tx, plain| {

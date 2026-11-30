@@ -1328,6 +1328,16 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&again, op, to(json!({"activity": check, "relation": "new"}), "dl_ra6"));
     step(&again, op, to(json!({"activity": check, "relation": "new", "solution": "specified",
         "reasoning": "substantial"}), "dl_ra7"));
+    // Files handed on with the work: an image and a document this run was asked with, named
+    // twice and with a blank; one whose bytes are gone; one this record does not hold; and one
+    // another run was given, which this one cannot reach.
+    let filed = grant(&s("coach"), "E-files", Some(&s("with_files")), &c1);
+    let file = |n: usize| ids["files"][n].clone();
+    step(&filed, op, to(json!({"artifacts": [file(0), file(1), "  ", file(0)]}), "dl_art1"));
+    step(&filed, op, to(json!({"participant": s("reviewer"), "artifacts": [file(2)]}), "dl_art2"));
+    step(&filed, op, to(json!({"artifacts": ["adm-000000000000"]}), "dl_art3"));
+    step(&handing, op, to(json!({"participant": s("reviewer"), "artifacts": [file(1)]}), "dl_art4"));
+    step(&filed, op, to(json!({"participant": s("reviewer"), "artifacts": []}), "dl_art5"));
     step(&none, op, to(json!({}), "dl_none"));
     let parked = grant(&s("coach"), "E-dl-parked", Some(&s("s_parked")), &c1);
     step(&parked, op, to(json!({}), "dl_parked"));
@@ -3167,7 +3177,7 @@ fn what_delegate_forwards_it_leaves_unwritten() {
     let cases = [
         (g.clone(), to(json!({"expectation": s("t_free")}))),
         (g.clone(), to(json!({"execution_mode": "sandboxed"}))),
-        (g.clone(), to(json!({"artifacts": ["adm-000000000001"]}))),
+        (g.clone(), to(json!({"artifacts": "adm-000000000001"}))),
         (g.clone(), to(json!({"runtime": "claude"}))),
         (g.clone(), to(json!({"model": "opus"}))),
         (g.clone(), to(json!({"effort": "high"}))),

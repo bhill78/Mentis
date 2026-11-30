@@ -5,7 +5,7 @@
 //! Workflow activity or not, with its step's Persona and Disciplines, governed material,
 //! references, stated requirements and whether it is handed back). Everything this port does
 //! not read is decided before anything is written and forwards, so Python answers it whole:
-//! a hand-started session, picked-up discovered work, `execution_mode`, `artifacts`,
+//! a hand-started session, picked-up discovered work, `execution_mode`,
 //! a widened `reach`, a named runtime, model or effort (and their
 //! bases), `topics`, `restricted`, another Conversation, a parent that is a finding, a
 //! Participant with a declared runtime default (the MARS catalogue judges it), and an unseen
@@ -18,7 +18,7 @@ use mentis_record::pyjson::{self, Py};
 
 use crate::artifacts::{Grant, R, Rec, fwd, py_repr, repr};
 use crate::leases::{Answer, is_py_space, plain_refusal, structured};
-use crate::turns::{EXPECTATION, World, act, admitted, link, say, who};
+use crate::turns::{EXPECTATION, World, act, admitted, link, say_handing, who};
 use crate::work_routing::{Routing, Work};
 
 /// `worker.MAX_REFERENCES`.
@@ -63,10 +63,9 @@ const DIFFICULTIES: [&str; 6] = [
 const TIERS: [&str; 3] = ["economy", "coding", "frontier"];
 
 /// The arguments this port does not read at all: each forwards, before anything is read.
-const FORWARDED: [(&str, &str); 10] = [
+const FORWARDED: [(&str, &str); 9] = [
     ("expectation", "picked-up discovered work"),
     ("execution_mode", "a stated execution mode"),
-    ("artifacts", "artifacts handed on"),
     ("runtime", "a named runtime"),
     ("model", "a named model"),
     ("effort", "a named effort"),
@@ -852,6 +851,32 @@ pub(crate) fn delegate(
             provenance.push(("disciplines_withheld", Py::List(supplied.withheld.clone())));
         }
     }
+    // Files go with the work as ordinary parts of the Turn that asks for it, so the child's
+    // grant covers them without a second mechanism. Only artifacts this execution may read.
+    let mut artifacts: Vec<String> = Vec::new();
+    match args.get("artifacts") {
+        None => {}
+        Some(v) if !v.truthy() => {}
+        Some(Py::List(items)) => {
+            for item in items {
+                let Py::Str(named) = item else {
+                    return fwd("an artifact named by something that isn't a reference");
+                };
+                let named = strip(named);
+                if !named.is_empty() && !artifacts.iter().any(|h| h == named) {
+                    artifacts.push(named.to_owned());
+                }
+            }
+        }
+        Some(_) => return fwd("artifacts that aren't a list"),
+    }
+    let mut handed_parts: Vec<Py> = Vec::new();
+    for reference in &artifacts {
+        match crate::artifacts::handed_part(rec, grant, reference)? {
+            Ok(part) => handed_parts.push(part),
+            Err(why) => return Ok(plain_refusal(why)),
+        }
+    }
     // The posts the work answers to, by reference.
     let said: Vec<String> = match args.get("references") {
         None | Some(Py::None) => Vec::new(),
@@ -1257,11 +1282,12 @@ pub(crate) fn delegate(
         &w.actor,
         &w.wrote,
     )?;
-    let parts = vec![pyjson::dict([
+    let mut parts = vec![pyjson::dict([
         ("type", Py::str("text")),
         ("text", Py::str(&work)),
     ])];
-    let turn = say(
+    parts.extend(handed_parts);
+    let turn = say_handing(
         rec,
         world,
         &conversation,
@@ -1326,7 +1352,7 @@ pub(crate) fn delegate(
     for (key, value) in &provenance {
         delegated.set(key, value.clone());
     }
-    delegated.set("artifacts", Py::List(Vec::new()));
+    delegated.set("artifacts", strs(&artifacts));
     delegated.set(
         "reach",
         Py::str(if reach.is_empty() { "work" } else { &reach }),
