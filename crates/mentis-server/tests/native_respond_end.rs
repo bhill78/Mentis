@@ -73,17 +73,6 @@ fn caused(reader: &dyn RecordReader, act: &str, cause: &str) -> Vec<(String, Val
     out
 }
 
-/// How many runs of this request have ended.
-fn ended(reader: &dyn RecordReader, request: &str) -> usize {
-    caused(reader, "execution-started", request)
-        .iter()
-        .filter(|(start, _)| {
-            !caused(reader, "result-returned", start).is_empty()
-                || !caused(reader, "delivery-failed", start).is_empty()
-        })
-        .count()
-}
-
 /// (act, actor, because, detail) of every act caused by `request`, in write order.
 fn story(reader: &dyn RecordReader, request: &str) -> Vec<(String, String, String, Value)> {
     let mut scope = reader.read_scope(ReadClass::Foreground).unwrap();
