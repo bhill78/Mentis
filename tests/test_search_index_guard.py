@@ -65,6 +65,18 @@ def test_what_may_serve_which_brain():
     assert found(ALL, None, False) == [] and found(FIVE, None, False)
 
 
+def test_a_manifest_that_lists_no_migrations_is_read_by_its_schema_target():
+    def manifest(target):
+        return {"components": {}, "migration": {"schema_target": target}}
+    # production's older releases: from before the correction, on a Brain that has the index
+    back = me.brain_erasure_findings(me.declared_migrations(manifest(3)), _plan(6, 0, 3), False)
+    assert "predates 0006" in back[0]
+    assert "ever served" in me.release_exposes_unrepaired_index(
+        me.declared_migrations(manifest(5)))
+    assert me.release_exposes_unrepaired_index(me.declared_migrations(manifest(6))) is None
+    assert me.declared_migrations({"components": {"backend": {"migrations": ALL}}}) == ALL
+
+
 def _with_migrations(cfg, rid, migrations, schema):
     top = cfg.release_dir(rid)
     _release(cfg, rid, schema=schema)

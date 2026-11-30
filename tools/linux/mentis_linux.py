@@ -467,8 +467,7 @@ def can_read(root: Root, rid: str, brain: str) -> tuple[bool, str]:
 
 def release_migrations(root: Root, rid: str) -> list:
     """The migrations release `rid` declares, from its manifest."""
-    doc = shared.read_json(root.release(rid) / "RELEASE.json") or {}
-    return ((doc.get("components") or {}).get("backend") or {}).get("migrations") or []
+    return shared.declared_migrations(shared.read_json(root.release(rid) / "RELEASE.json") or {})
 
 
 def refuse_unrepaired_index(root: Root, rid: str, plan: dict, applying: bool,

@@ -274,6 +274,15 @@ Starts the environment's previous release folder. No Git history is rewritten an
 folder is reconstructed. It is refused when the Brain has since been migrated past what the older
 release can read: that needs a forward fix.
 
+**The search index and permanent deletion** (owner, 2026-11-30; `docs/rust/M5-erasure.md`). No
+release that declares `0004-entry-fts` or `0005-entry-fts-plan` without `0006-entry-fts-upkeep` is
+built, deployed, promoted, rolled back to or started, and a Brain left at schema 4 or 5 takes only
+a release that brings 0006 (`--migrate`). Once a Brain has the index, rolling back to a release
+from before 0006 is refused unless `--accept-incomplete-erasure "why"` is added: while it serves, a
+permanent deletion would leave the erased words in the database file, and
+`python -m mentis.brain remediate-erasure <brain>` is owed afterwards. DAY-TO-DAY's first promotion
+past 0003 is such a step: a rollback from it needs those words.
+
 ## Start and stop
 
     mentis_env.py start test        (after a reboot; it outlives the session that ran it)

@@ -135,9 +135,20 @@ def brain_erasure_findings(migrations, plan: dict | None, applying: bool,
     return []
 
 
+def declared_migrations(manifest: dict) -> list:
+    """The migrations a release's manifest declares. A manifest from before they were listed
+    says only its schema target: the list that target implies, as far as these rules read it."""
+    listed = ((manifest.get("components") or {}).get("backend") or {}).get("migrations")
+    if listed:
+        return listed
+    target = (manifest.get("migration") or {}).get("schema_target") or 0
+    named = {1: "0001-adopt", 4: FTS_MIGRATIONS[0], 5: FTS_MIGRATIONS[1], 6: FTS_UPKEEP}
+    return [name for version, name in named.items() if target >= version]
+
+
 def release_migrations(cfg: "Config", rid: str) -> list:
     """The migrations release `rid` declares, from its manifest."""
-    return ((cfg.release(rid).get("components") or {}).get("backend") or {}).get("migrations") or []
+    return declared_migrations(cfg.release(rid))
 
 
 # -- small things -------------------------------------------------------------------
