@@ -120,7 +120,7 @@ impl ReadOp for ConversationOwed {
             let root = thread_root(turn, &chain, &order, &here);
             let path = ancestry(turn, &chain, &here);
             let live = execution_refs(&request.args.overlay, state, scope)?;
-            let mut row = expectation_state_py(state, live, false)?;
+            let mut row = expectation_state_py(state, live)?;
             row.set("root", Py::str(root));
             row.set("path", Py::List(path.into_iter().map(Py::str).collect()));
             row.set(
@@ -164,13 +164,8 @@ fn stored_py(value: &crate::stored::Stored) -> Result<Py, OpError> {
     loads(value.text()).ok_or_else(|| python_says("an expectation value this cannot read"))
 }
 
-/// `expectation_state` in Python's insertion order, `latest_activity` only where asked: the
-/// awaiting list leaves it out.
-pub(crate) fn expectation_state_py(
-    state: &ExpectationState,
-    live: Vec<String>,
-    latest: bool,
-) -> Result<Py, OpError> {
+/// `expectation_state`, omitting only `latest_activity`, in Python's insertion order.
+fn expectation_state_py(state: &ExpectationState, live: Vec<String>) -> Result<Py, OpError> {
     let mut row = dict([
         ("expectation", Py::str(&state.expectation)),
         ("turn", Py::opt_str(state.turn.as_deref())),
@@ -225,9 +220,6 @@ pub(crate) fn expectation_state_py(
         ("delegations", serde_py(&state.delegations)?),
     ] {
         row.set(key, value);
-    }
-    if latest {
-        row.set("latest_activity", serde_py(&state.latest_activity)?);
     }
     if let Some(input) = &state.input {
         row.set("input", serde_py(input)?);
@@ -492,9 +484,7 @@ impl ConversationLinked<'_> {
             .filter(|link| wanted.is_none_or(|wanted| wanted.contains(&link.from)))
             .collect();
         if links.len() > MOST_LINKED {
-            return Err(python_says(
-                "a Conversation with more than 512 linked Turns",
-            ));
+            return Err(python_says("a Conversation with more than 512 linked Turns"));
         }
         let named: Vec<&str> = links.iter().map(|link| link.from.as_str()).collect();
         let homes = reads::homes_of(scope, &named)?;
@@ -517,10 +507,7 @@ impl ConversationLinked<'_> {
                 conversation,
                 self.window,
             )?;
-            view.set(
-                "linked",
-                linked_from(link, home, &home_names, &linker_names),
-            );
+            view.set("linked", linked_from(link, home, &home_names, &linker_names));
             shown.push(view);
         }
         Ok(ReadAnswer {
@@ -786,10 +773,7 @@ impl ConversationLinked<'_> {
                 ("revision", Py::None),
                 ("deleted", Py::None),
             ]);
-            view.set(
-                "linked",
-                linked_from(&link, home, &home_names, &linker_names),
-            );
+            view.set("linked", linked_from(&link, home, &home_names, &linker_names));
             shown.push(view);
         }
         Ok(ReadAnswer {

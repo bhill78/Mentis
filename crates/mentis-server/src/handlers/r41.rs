@@ -213,7 +213,6 @@ fn home_needs_you(context: &Context, ask: &Ask) -> Reply {
         NeedsYouArgs {
             mode,
             views: context.needs_you.clone(),
-            overlay: Default::default(),
         },
         Some(lim),
         true,
@@ -224,18 +223,15 @@ fn needs_you_items(context: &Context, ask: &Ask) -> Reply {
     if Query::parse(&ask.query).is_none() {
         return Reply::NotOwned;
     }
-    let live = context.snapshots.for_read();
-    run_live(
+    run(
         context,
         &NeedsYou,
         NeedsYouArgs {
             mode: NeedsYouMode::Items,
             views: context.needs_you.clone(),
-            overlay: live.overlay.clone(),
         },
         None,
         true,
-        Some(&live),
     )
 }
 
@@ -254,7 +250,6 @@ fn needs_you(context: &Context, ask: &Ask) -> Reply {
             NeedsYouArgs {
                 mode: NeedsYouMode::Asks { ids },
                 views: context.needs_you.clone(),
-                overlay: Default::default(),
             },
             None,
             false,
@@ -271,7 +266,6 @@ fn needs_you(context: &Context, ask: &Ask) -> Reply {
                 post: post.to_owned(),
             },
             views: context.needs_you.clone(),
-            overlay: Default::default(),
         },
         None,
         true,

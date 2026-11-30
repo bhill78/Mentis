@@ -88,7 +88,6 @@ fn needs_you(brain: &dyn RecordReader, views: Arc<Registry<OwnerAsks>>) -> Strin
             args: NeedsYouArgs {
                 mode: NeedsYouMode::Items,
                 views,
-                overlay: Default::default(),
             },
             cursor: None,
             limit: None,

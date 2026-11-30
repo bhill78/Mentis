@@ -77,7 +77,7 @@ fn worker_form_and_turn_reads_preserve_question_identity_metadata_and_answers() 
 }
 
 #[tokio::test]
-async fn the_grouped_list_is_native_and_inspection_keeps_the_python_fallback() {
+async fn grouped_list_and_inspection_keep_the_python_fallback() {
     use mentis_server::front::{self, Config};
     use std::sync::Arc;
     use std::time::Duration;
@@ -90,7 +90,7 @@ async fn the_grouped_list_is_native_and_inspection_keeps_the_python_fallback() {
     let address = upstream.local_addr().unwrap();
     let upstream_task = tokio::spawn(async move {
         let mut requests = Vec::new();
-        while requests.len() < 1 {
+        while requests.len() < 2 {
             let (mut stream, _) = upstream.accept().await.unwrap();
             let mut got = vec![];
             loop {
@@ -133,10 +133,9 @@ async fn the_grouped_list_is_native_and_inspection_keeps_the_python_fallback() {
     .unwrap();
     let address = running.address;
     let server = tokio::spawn(running.serve());
-    for (path, native) in [
-        // Native, its live half marked as this front holds it: there is no MARS here.
-        ("/fluid/api/needs-you/items", true),
-        ("/fluid/api/needs-you/about?ids=opr-unknown", false),
+    for path in [
+        "/fluid/api/needs-you/items",
+        "/fluid/api/needs-you/about?ids=opr-unknown",
     ] {
         let mut stream = TcpStream::connect(address).await.unwrap();
         stream
@@ -151,21 +150,18 @@ async fn the_grouped_list_is_native_and_inspection_keeps_the_python_fallback() {
             .await
             .unwrap()
             .unwrap();
-        let text = String::from_utf8_lossy(&answer);
-        if native {
-            assert!(
-                text.contains("needs-you:items") && text.contains("\"questions\""),
-                "{text}"
-            );
-        } else {
-            assert!(answer.ends_with(b"{\"from\":\"python\"}"), "{text}");
-        }
+        assert!(
+            answer.ends_with(b"{\"from\":\"python\"}"),
+            "{}",
+            String::from_utf8_lossy(&answer)
+        );
     }
     let requests = tokio::time::timeout(Duration::from_secs(10), upstream_task)
         .await
         .unwrap()
         .unwrap();
-    assert!(requests[0].starts_with("GET /fluid/api/needs-you/about?ids=opr-unknown "));
+    assert!(requests[0].starts_with("GET /fluid/api/needs-you/items "));
+    assert!(requests[1].starts_with("GET /fluid/api/needs-you/about?ids=opr-unknown "));
     server.abort();
     assert!(server.await.unwrap_err().is_cancelled());
 }
