@@ -95,7 +95,7 @@ const ACTS_OF_KIND: &str = concat!(
     " FROM operational WHERE act = ?1 ORDER BY seq"
 );
 const ENTRY_BY_ID: &str =
-    "SELECT id, family, def_name, body, attributed_to, written_by FROM entry WHERE id = ?1";
+    "SELECT id, family, def_name, body, attributed_to, written_by, recorded_at FROM entry WHERE id = ?1";
 const LINKS_TO: &str =
     "SELECT id, link_from FROM entry WHERE link_to = ?1 AND link_relation = ?2 ORDER BY seq";
 /// `current_definition(name)`: the highest version, the first written of equals.
@@ -246,6 +246,7 @@ pub(crate) struct Entry {
     pub(crate) body: Py,
     pub(crate) attributed_to: Option<String>,
     pub(crate) written_by: Option<String>,
+    pub(crate) recorded_at: f64,
 }
 
 /// What `describe(ref, verify=False)` says of a ref, short of whether the file is there.
@@ -332,6 +333,7 @@ pub(crate) struct Now {
     pub(crate) deleted: bool,
     /// `Some(edited_by)` when there is more than one version.
     pub(crate) edited_by: Option<Option<String>>,
+    pub(crate) current: String,
 }
 
 /// The record, read through the transaction, each question asked once per job.
@@ -526,12 +528,18 @@ impl<'t, 's> Rec<'t, 's> {
                 odd = true;
                 return Ok(Flow::Stop);
             };
+            let recorded_at = match row.value(6)? {
+                Value::Real(x) => x,
+                Value::Integer(n) => n as f64,
+                _ => 0.0,
+            };
             got = Some(Entry {
                 family: text_col(row, 1)?,
                 def_name: text_col(row, 2)?,
                 body,
                 attributed_to: text_col(row, 4)?,
                 written_by: text_col(row, 5)?,
+                recorded_at,
             });
             Ok(Flow::Stop)
         })?;
@@ -624,6 +632,10 @@ impl<'t, 's> Rec<'t, 's> {
                         .revision
                         .as_ref()
                         .map(|v| v.edited_by.as_ref().map(|i| i.0.clone())),
+                    current: r
+                        .revision
+                        .as_ref()
+                        .map_or_else(|| id.to_owned(), |v| v.current.0.clone()),
                 })
             }
         };

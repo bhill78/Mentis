@@ -29,6 +29,7 @@ pub mod suitability_writes;
 mod summon_participant;
 mod follow_ups;
 pub mod change_workflow;
+pub mod conversation_interactions;
 pub mod source_acquisition;
 pub mod source_bindings;
 pub mod source_capability;

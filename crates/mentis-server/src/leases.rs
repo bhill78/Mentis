@@ -328,10 +328,21 @@ pub(crate) fn structured(
     who: Option<String>,
 ) -> Answer {
     let text = words(&why, &recovery, who.as_deref());
+    structured_with_message(op, boundary, why, recovery, who, text)
+}
+
+pub(crate) fn structured_with_message(
+    op: &str,
+    boundary: &str,
+    why: String,
+    recovery: Vec<String>,
+    who: Option<String>,
+    message: String,
+) -> Answer {
     Answer {
         status: 403,
         body: pyjson::dict([
-            ("error", Py::str(text)),
+            ("error", Py::str(message)),
             ("kind", Py::str("PermissionError")),
             (
                 "refusal",

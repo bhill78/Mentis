@@ -606,6 +606,69 @@ fn steps(ids: &Value) -> Vec<Value> {
     // Session replay:
     step(&cli, op, json!({"expectation": s("s_req"), "workflow": s("workflow"), "because": "learned from finding", "evidence": [s("finding")], "op_key": "cw12"}));
 
+    // `anchor`: creates or resolves an anchor in a Turn.
+    let op = "anchor";
+    let bp = s("block_post");
+    let v_step = step(&plain, op, json!({"version": bp, "type": "version", "op_key": "an1"}));
+    // Replay of an1: identical answer with replayed: true
+    step(&plain, op, json!({"version": bp, "type": "version", "op_key": "an1"}));
+    // Anchor whole version again with different key: returns created: false, same anchor
+    step(&plain, op, json!({"version": bp, "type": "version", "op_key": "an2"}));
+    // Anchor nonexistent version: refused
+    step(&plain, op, json!({"version": "ent-ffffffffffff", "type": "version", "op_key": "an_none"}));
+    // Anchor non-contribution entry: refused
+    step(&plain, op, json!({"version": s("workflow"), "type": "version", "op_key": "an_not_turn"}));
+    // Anchor reserved type: refused
+    step(&plain, op, json!({"version": bp, "type": "region", "op_key": "an_res"}));
+    // Anchor invalid type: refused
+    step(&plain, op, json!({"version": bp, "type": "invalid", "op_key": "an_inv"}));
+    // Anchor text-range:
+    step(&plain, op, json!({"version": bp, "type": "text-range", "part": 0, "start": 0, "end": 4, "unit": "codepoint", "expected_excerpt": "Fill", "op_key": "an3"}));
+    // Replay of an3: identical answer with replayed: true
+    step(&plain, op, json!({"version": bp, "type": "text-range", "part": 0, "start": 0, "end": 4, "unit": "codepoint", "expected_excerpt": "Fill", "op_key": "an3"}));
+    // Anchor text-range again with different key: returns created: false, same anchor
+    step(&plain, op, json!({"version": bp, "type": "text-range", "part": 0, "start": 0, "end": 4, "unit": "codepoint", "expected_excerpt": "Fill", "op_key": "an4"}));
+    // Anchor text-range with wrong excerpt: refused
+    step(&plain, op, json!({"version": bp, "type": "text-range", "part": 0, "start": 0, "end": 4, "unit": "codepoint", "expected_excerpt": "Wrong", "op_key": "an_bad_ex"}));
+    // Anchor text-range with invalid part: refused
+    step(&plain, op, json!({"version": bp, "type": "text-range", "part": 99, "start": 0, "end": 4, "unit": "codepoint", "op_key": "an_bad_part"}));
+    // Anchor text-range with invalid bounds (start >= end): refused
+    step(&plain, op, json!({"version": bp, "type": "text-range", "part": 0, "start": 10, "end": 5, "unit": "codepoint", "op_key": "an_bad_bounds"}));
+    // Anchor text-range with invalid unit: refused
+    step(&plain, op, json!({"version": bp, "type": "text-range", "part": 0, "start": 0, "end": 4, "unit": "invalid", "op_key": "an_bad_unit"}));
+    // Anchor text-range with utf16 unit:
+    step(&plain, op, json!({"version": bp, "type": "text-range", "part": 0, "start": 0, "end": 4, "unit": "utf16", "expected_excerpt": "Fill", "op_key": "an_utf16"}));
+    // Session anchoring in conversation it didn't open: refused
+    step(&cli, op, json!({"version": bp, "type": "version", "op_key": "an_session_refused"}));
+
+    // `react`: reacts to an anchor with a short token, optionally superseding an earlier reaction.
+    let op = "react";
+    let anchor_id = format!("id-{v_step:04}-0");
+    let r1_step = step(&plain, op, json!({"anchor": anchor_id, "token": "+1", "op_key": "re1"}));
+    // Replay of re1:
+    step(&plain, op, json!({"anchor": anchor_id, "token": "+1", "op_key": "re1"}));
+    // React to nonexistent anchor: refused
+    step(&plain, op, json!({"anchor": "ent-ffffffffffff", "token": "+1", "op_key": "re_none"}));
+    // React with empty token: refused
+    step(&plain, op, json!({"anchor": anchor_id, "token": "   ", "op_key": "re_empty"}));
+    // React with newline in token: refused
+    step(&plain, op, json!({"anchor": anchor_id, "token": "a\nb", "op_key": "re_nl"}));
+    // React with token too long: refused
+    step(&plain, op, json!({"anchor": anchor_id, "token": "x".repeat(33), "op_key": "re_long"}));
+    // Change reaction (supersedes re1):
+    let r1_id = format!("id-{r1_step:04}-0");
+    step(&plain, op, json!({"anchor": anchor_id, "token": "rocket", "changes": r1_id, "because": "upgraded", "op_key": "re2"}));
+    // Changing already changed reaction: refused
+    step(&plain, op, json!({"anchor": anchor_id, "token": "eyes", "changes": r1_id, "op_key": "re_already_changed"}));
+    // Another actor reacting to the same anchor:
+    let other_react = grant(&s("coach"), "E-other-react", Some(&s("plain")), &c1);
+    let r3_step = step(&other_react, op, json!({"anchor": anchor_id, "token": "heart", "op_key": "re3"}));
+    // Actor attempting to change someone else's reaction: refused
+    let r3_id = format!("id-{r3_step:04}-0");
+    step(&plain, op, json!({"anchor": anchor_id, "token": "eyes", "changes": r3_id, "op_key": "re_someone_else"}));
+    // Session reacting in conversation it didn't open: refused
+    step(&cli, op, json!({"anchor": anchor_id, "token": "+1", "op_key": "re_session_refused"}));
+
     // `record_request` by a hand-started session: a request of its own, with everything it may
     // say; under one it recorded (the owner's permission inherited, never widened), under another
     // session's, and refused under the owner's stop, another's work, or nothing.
@@ -1697,6 +1760,73 @@ fn concurrent_workflow_changes_of_one_key_are_recorded_once() {
         },
         "change_workflow",
         "expectation-assigned",
+    );
+}
+
+#[test]
+fn anchor_cost_is_independent_of_tenfold_unrelated_history() {
+    let (base, ids) = seeded("an-tenfold");
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let g = grant(&s("coach"), "E-an-tenfold", Some(&s("plain")), &s("c1"));
+    let probe = json!({
+        "grant": g,
+        "op": "anchor",
+        "args": {
+            "version": s("block_post"),
+            "type": "version",
+            "op_key": "an-probe"
+        },
+        "at": T0,
+        "ids": (0..8).map(|n| format!("an-{n}")).collect::<Vec<_>>()
+    });
+    let small_root = base.with_file_name("an-small");
+    let large_root = base.with_file_name("an-large");
+    copy(&base, &small_root);
+    copy(&base, &large_root);
+    let run = |root: &Path| {
+        let w = window(root);
+        let (writer, task) = Writer::open(root, WriterConfig::default()).unwrap();
+        let started = Instant::now();
+        let answer = rust_answer(&writer, &w, &probe);
+        let elapsed = started.elapsed();
+        drop(writer);
+        task.join();
+        (answer, elapsed)
+    };
+    let (before, small) = run(&small_root);
+    assert_eq!(before["status"], 200, "{before}");
+    let grown = grow_unrelated(&large_root, 2_000);
+    assert_eq!(grown["turns"], 2_000);
+    let (after, large) = run(&large_root);
+    assert_eq!(after, before, "unrelated history cannot change anchor behavior");
+    eprintln!(
+        "anchor over +{} unrelated Turns: {:?} -> {:?}",
+        grown["turns"], small, large
+    );
+    assert!(
+        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+        "tenfold unrelated-history guard: {small:?} -> {large:?}"
+    );
+}
+
+#[test]
+fn concurrent_anchors_of_one_key_are_recorded_once() {
+    sixteen_at_once(
+        "concurrent-anchor",
+        |ids| {
+            let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+            let g = grant(&s("coach"), "E-conc-an", Some(&s("plain")), &s("c1"));
+            (
+                g,
+                json!({
+                    "version": ids["block_post"],
+                    "type": "version",
+                    "op_key": "same-anchor",
+                }),
+            )
+        },
+        "anchor",
+        "anchor-created",
     );
 }
 
