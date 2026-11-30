@@ -1,17 +1,19 @@
-//! A post that asks an agent for work (`posting.post`, actions `ask-participant` and
-//! `ask-mentis`, the latter in `crate::agent_post_intake`) on the one writer:
+//! A post (`posting.post`, actions `record-only`, `ask-participant` and `ask-mentis`, the last in
+//! `crate::agent_post_intake`) on the one writer:
 //! the Turn, its reply link and Topic filings, `turn-said`, what each addressed Participant now
 //! owes (`owe`), the coordination it grants, a claim an answered question was holding, and the
 //! author's operation key, in one transaction. The caller hands each recorded request to native
 //! dispatch only after it commits; nothing is dispatched from here.
 //!
-//! **Owned shape** (everything else is forwarded, nothing written): new work, or a reply that may
-//! continue work (`crate::agent_post_reply`). Plain text parts; one or more dispatch specs naming a
+//! **Owned shape** (everything else is forwarded, nothing written): plain text and inline
+//! references (Topic, Turn, Conversation, acquired source) as parts. For `ask-participant`: new
+//! work, or a reply that may continue work (`crate::agent_post_reply`); one or more dispatch specs naming a
 //! current Participant, each with an optional named runtime, model, effort, Persona (or `none`),
 //! `coordinate`, `authority`, `follow_up`, `consent` and `governed`; `replies_to` a Turn that
 //! stands, `addressed_to`, `topics` of this Conversation, `because` and `op`; for `ask-mentis`
-//! no spec, with `ask_mentis` and `governed`. No answer chosen, execution mode, repository,
-//! reach, stated requirements, artifact or reference parts.
+//! no spec, with `ask_mentis` and `governed`; for `record-only`, what a post that only records
+//! ignores. No answer chosen, execution mode, repository, reach, stated requirements, staged
+//! artifact, object or anchor parts.
 //!
 //! **Authority and facts are read from the record inside the job.** The only outside fact is the
 //! MARS catalogue, asked for only when a Participant's declared default runtime must be judged
@@ -34,6 +36,7 @@ use crate::mars::{NodeOffer, admission, auth, model, quota, selection};
 use crate::turns::{CONTRIBUTION, IN_CONVERSATION, definition, links_from, owner};
 
 pub const ACTION: &str = "ask-participant";
+pub const RECORD_ONLY: &str = "record-only";
 const UNATTRIBUTED: &str = "unattributed-local-request";
 const KEYED: &str = "operation-keyed";
 const ABOUT_TOPIC: &str = "about-topic";
@@ -118,11 +121,19 @@ pub struct Asked {
     topics: Vec<String>,
     because: Option<String>,
     specs: Vec<Spec>,
-    /// An `ask-mentis` post's own words; `None` for `ask-participant`.
-    ask_mentis: Option<Intake>,
+    action: Action,
     op: Option<String>,
     /// What the operation key's digest covers (`keyed_request`).
     request: Py,
+}
+
+/// What the author asked the post to do.
+#[derive(Clone, Debug)]
+enum Action {
+    AskParticipant,
+    AskMentis(Intake),
+    /// A post that only records, and the keys it was sent that it never acts on.
+    RecordOnly(Vec<&'static str>),
 }
 
 /// What an `ask-mentis` post says of its request: the permissions, as sent, and what governs it.
@@ -134,10 +145,10 @@ struct Intake {
 
 impl Asked {
     fn action(&self) -> &'static str {
-        if self.ask_mentis.is_some() {
-            intake::ACTION
-        } else {
-            ACTION
+        match self.action {
+            Action::AskParticipant => ACTION,
+            Action::AskMentis(_) => intake::ACTION,
+            Action::RecordOnly(_) => RECORD_ONLY,
         }
     }
 }
@@ -300,6 +311,29 @@ fn strings(value: Option<&Json>) -> Option<Vec<String>> {
     }
 }
 
+/// The inline references a part may be, beside text.
+const REFERENCES: [&str; 4] = ["topic", "turn", "conversation", "acquired"];
+
+/// One content part this module records as sent: text, or an inline reference by id. Staged bytes,
+/// objects and anchors are Python's to check.
+fn part(value: &Json) -> Option<Py> {
+    let object = value.as_object()?;
+    let kind = object.get("type")?.as_str()?;
+    let text = object.get("text")?.as_str()?;
+    if kind == "text" {
+        return (object.len() == 2)
+            .then(|| dict([("type", Py::str("text")), ("text", Py::str(text))]));
+    }
+    let reference = object.get("ref")?.as_str()?;
+    (REFERENCES.contains(&kind) && object.len() == 3 && !reference.starts_with("staged:")).then(|| {
+        dict([
+            ("type", Py::str(kind)),
+            ("ref", Py::str(reference)),
+            ("text", Py::str(text)),
+        ])
+    })
+}
+
 /// The body of a post, when it is the shape this module owns.
 pub fn asked(body: &Json) -> Option<Asked> {
     const ALLOWED: [&str; 13] = [
@@ -318,7 +352,9 @@ pub fn asked(body: &Json) -> Option<Asked> {
         "replies_to",
     ];
     let object = body.as_object()?;
-    if !addresses_an_agent(body) || object.keys().any(|key| !ALLOWED.contains(&key.as_str())) {
+    let action = object.get("action")?.as_str()?;
+    let known = [ACTION, intake::ACTION, RECORD_ONLY].contains(&action);
+    if !known || object.keys().any(|key| !ALLOWED.contains(&key.as_str())) {
         return None;
     }
     let replies_to = non_empty(object, "replies_to").ok()?;
@@ -337,50 +373,55 @@ pub fn asked(body: &Json) -> Option<Asked> {
         };
         vec![dict([("type", Py::str("text")), ("text", Py::str(text))])]
     } else {
-        parts
-            .iter()
-            .map(|part| {
-                let part = part.as_object()?;
-                (part.len() == 2 && part.get("type")?.as_str()? == "text").then_some(())?;
-                Some(dict([
-                    ("type", Py::str("text")),
-                    ("text", Py::str(part.get("text")?.as_str()?)),
-                ]))
-            })
-            .collect::<Option<Vec<_>>>()?
+        parts.iter().map(part).collect::<Option<Vec<_>>>()?
     };
     // Work with no words is refused at admission; Python's words for it are its own.
-    if parts
-        .iter()
-        .all(|part| part.get("text").and_then(Py::as_str).is_none_or(|t| t.trim().is_empty()))
+    if action != RECORD_ONLY
+        && parts
+            .iter()
+            .all(|part| part.get("text").and_then(Py::as_str).is_none_or(|t| t.trim().is_empty()))
     {
         return None;
     }
     let present = |key: &str| object.get(key).is_some_and(|v| !v.is_null());
-    let (specs, ask_mentis) = if object.get("action")?.as_str()? == ACTION {
-        if present("ask_mentis") || present("governed") {
-            return None;
+    let dispatched = match object.get("dispatch") {
+        None | Some(Json::Null) => &[][..],
+        Some(Json::Array(specs)) => specs.as_slice(),
+        _ => return None,
+    };
+    let (specs, action) = match action {
+        ACTION => {
+            if present("ask_mentis") || present("governed") || dispatched.is_empty() {
+                return None;
+            }
+            let specs = dispatched.iter().map(spec).collect::<Option<Vec<_>>>()?;
+            (specs, Action::AskParticipant)
         }
-        let specs = object
-            .get("dispatch")?
-            .as_array()?
-            .iter()
-            .map(spec)
-            .collect::<Option<Vec<_>>>()?;
-        if specs.is_empty() {
-            return None;
+        RECORD_ONLY => {
+            // Permissions on a post that asks nobody are refused in Python's words.
+            if present("ask_mentis") {
+                return None;
+            }
+            let mut ignored = Vec::new();
+            if !dispatched.is_empty() {
+                ignored.push("dispatch");
+            }
+            if present("governed") {
+                ignored.push("governed");
+            }
+            (Vec::new(), Action::RecordOnly(ignored))
         }
-        (specs, None)
-    } else {
         // Specs beside an unaddressed request are Python's.
-        if present("dispatch") && !object.get("dispatch")?.as_array()?.is_empty() {
-            return None;
+        _ => {
+            if !dispatched.is_empty() {
+                return None;
+            }
+            let asked = Intake {
+                permissions: said(object.get("ask_mentis"))?,
+                governed: texts(object.get("governed"))?,
+            };
+            (Vec::new(), Action::AskMentis(asked))
         }
-        let asked = Intake {
-            permissions: said(object.get("ask_mentis"))?,
-            governed: texts(object.get("governed"))?,
-        };
-        (Vec::new(), Some(asked))
     };
     let op = match object.get("op") {
         None | Some(Json::Null) => None,
@@ -420,7 +461,7 @@ pub fn asked(body: &Json) -> Option<Asked> {
         author,
         parts,
         specs,
-        ask_mentis,
+        action,
         op,
         request: json_py(&Json::Object(keyed))?,
     })
@@ -1542,12 +1583,21 @@ fn decide(rec: &mut Rec<'_, '_>, asked: &Asked, world: &mut World<'_>) -> R<Deci
             return fwd("a reply to deleted material");
         }
     }
-    let unaddressed = match &asked.ask_mentis {
-        Some(said) => match intake_plan(rec, asked, said)? {
+    // Nothing new is built on a deleted Turn: referring to one is new use of it.
+    for part in &asked.parts {
+        if part.get("type").and_then(Py::as_str) == Some("turn")
+            && let Some(to) = part.get("ref").and_then(Py::as_str)
+            && rec.presented(to)?.is_some_and(|now| now.deleted)
+        {
+            return fwd("a reference to deleted material");
+        }
+    }
+    let unaddressed = match &asked.action {
+        Action::AskMentis(said) => match intake_plan(rec, asked, said)? {
             Ok(plan) => Some(plan),
             Err(body) => return Ok(refusal(body)),
         },
-        None => None,
+        _ => None,
     };
     // What each spec continues and requires, judged before anything is written: one refusal
     // refuses the whole post.
@@ -1648,8 +1698,20 @@ fn decide(rec: &mut Rec<'_, '_>, asked: &Asked, world: &mut World<'_>) -> R<Deci
             "expectations",
             Py::List(owed.iter().map(Py::str).collect()),
         ),
-        ("authority", Py::Dict(authority)),
     ]);
+    if let Action::RecordOnly(ignored) = &asked.action {
+        // Recording stops here, explicitly: a note is never an instruction.
+        operation.set("nothing_is_owed", Py::Bool(true));
+        if !ignored.is_empty() {
+            operation.set(
+                "refused",
+                Py::List(ignored.iter().map(|key| Py::str(*key)).collect()),
+            );
+            operation.set("why", Py::str("record only records; it never dispatches"));
+        }
+    } else {
+        operation.set("authority", Py::Dict(authority));
+    }
     if !warnings.is_empty() {
         operation.set(
             "requirement_warnings",

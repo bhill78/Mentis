@@ -20,8 +20,7 @@ No forward may be declared optional to avoid porting a record feature.
 ## 1. Posting — MANDATORY CORE
 
 The native posting door is `POST /fluid/api/posts` (`crates/mentis-server/src/front/post.rs`), for
-three shapes: the plain `record-only` post (`text`, optional `replies_to` and `op`),
-`ask-participant` for new work or a reply that may continue work, and `ask-mentis`
+`record-only`, `ask-participant` (new work or a reply that may continue work) and `ask-mentis`
 (`crates/mentis-server/src/agent_post*.rs`, `M5-agent-post.md`). Everything else about posting
 forwards.
 
@@ -51,6 +50,12 @@ Native target shapes, in order (each richer element stays a compat forward until
    resumption, resume the carrier), and `resume_intake` (M4).
 5. `chose` (decision answers, withdrawals, reconsiderations) on posts.
 
+**Dependency: native resumption (`claim_resumption`).** Answering a decision form
+(`resume_closed_form`), handing a reply to open work (`attach_at_posting`) and the `answer` op on
+an owner form all end in resuming work. The M3 lane built it natively on 2026-11-30
+(`rust-m3-rest` `614b25b3`, `resumption.rs`); item 5 here and the follow-up hand-over of item 4
+follow once that is integrated. Until then they forward.
+
 ### 1.2 The production posting door (mandatory)
 
 `POST /api/conversations/<id>/turns` has no Rust route at all; every post through it forwards.
@@ -59,11 +64,13 @@ work.
 
 ### 1.3 Richer post bodies (mandatory)
 
-`parts` beyond one plain-text part, `addressed_to` without dispatch, `topics` filing, `because`,
-staged artifact submissions (`artifacts.staged_parts`/`submit_staged`), anchor parts
-(`anchors.check_parts`), object references (`objectref.refusal`) and the inert/deleted-reference
-refusals (`inert_refusal`) all forward today. Anchors and inert/version refusals are record reads
-that exist in Rust for the read side; staged submissions attach to the artifacts family.
+Text and inline references by id (`topic`, `turn`, `conversation`, `acquired`), `addressed_to`,
+`topics` and `because` are native. Still forwarding: staged artifact submissions
+(`artifacts.staged_parts`/`submit_staged`), anchor parts (`anchors.check_parts`), object
+references (`objectref.refusal`), a reply or reference to deleted material (Python's refusal
+words), and a post carrying a worker grant (Python observes which run wrote it). Anchors and
+inert/version refusals are record reads that exist in Rust for the read side; staged submissions
+attach to the artifacts family.
 
 ### 1.4 Fluid post commands (mandatory)
 

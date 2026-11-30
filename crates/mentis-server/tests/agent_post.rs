@@ -361,7 +361,73 @@ fn steps(ids: &Value) -> Vec<Value> {
     replies(ids, &mut out);
     permissions(ids, &mut out);
     unaddressed(ids, &mut out);
+    recorded(ids, &mut out);
     numbered(out)
+}
+
+/// The composer's body for a post that only records, `extra` over it.
+fn note(conversation: &str, author: &str, op: &str, extra: Value) -> Value {
+    let words = format!("noted {op}");
+    let mut body = json!({"author": author, "parts": [{"type": "text", "text": words.clone()}],
+        "text": words, "addressed_to": [], "topics": [], "because": null,
+        "action": "record-only", "dispatch": [], "conversation": conversation, "op": op});
+    for (key, value) in extra.as_object().unwrap() {
+        body[key] = value.clone();
+    }
+    body
+}
+
+/// Posts that only record: references among their words, what they ignore, and an answer to a
+/// question asked under work.
+fn recorded(ids: &Value, out: &mut Vec<(Value, Value)>) {
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let (owner, c1, c4) = (s("owner"), s("c1"), s("c4"));
+    let referred = json!([
+        {"type": "text", "text": "see "},
+        {"type": "topic", "ref": s("t1"), "text": "#Caching"},
+        {"type": "turn", "ref": s("done_result"), "text": "#9"},
+        {"type": "conversation", "ref": c4.clone(), "text": "#Browser"},
+        {"type": "acquired", "ref": "adm-0123456789ab", "text": "a file"},
+        {"type": "text", "text": " and #Caching"}
+    ]);
+    let steps = [
+        ("n1", &c1, &owner, json!({})),
+        (
+            "n2",
+            &c1,
+            &owner,
+            json!({"parts": referred.clone(), "topics": [s("t1")], "addressed_to": [s("coach")],
+                   "because": "worth keeping"}),
+        ),
+        (
+            "n3",
+            &c1,
+            &owner,
+            json!({"dispatch": [who(&s("coach"), json!({}))], "governed": []}),
+        ),
+        ("n4", &c1, &owner, json!({"governed": [s("discipline")]})),
+        ("n5", &c1, &owner, json!({"parts": [], "text": ""})),
+        ("n6", &c1, &s("coach"), json!({"replies_to": s("away_turn")})),
+        ("n7", &c1, &owner, json!({"replies_to": s("question2"), "text": "yes"})),
+        ("n8", &c4, &owner, json!({"dispatch": null})),
+        ("n2", &c1, &owner, json!({"parts": referred, "topics": [s("t1")],
+             "addressed_to": [s("coach")], "because": "worth keeping"})),
+    ];
+    for (op, conversation, author, extra) in steps {
+        out.push((note(conversation, author, op, extra), json!({})));
+    }
+    // The plain shape, and references in a post that asks for work.
+    out.push((
+        json!({"conversation": c1.clone(), "author": owner.clone(), "text": "plainly",
+               "action": "record-only", "op": "n9"}),
+        json!({}),
+    ));
+    let mut referring = post(&c1, &owner, "unused", json!([who(&s("coach"), json!({}))]), "n10");
+    referring["parts"] = json!([
+        {"type": "text", "text": "carry on from "},
+        {"type": "turn", "ref": s("done_result"), "text": "#9"}
+    ]);
+    out.push((referring, json!({})));
 }
 
 /// Each step with its moment and the ids it may mint.
@@ -606,6 +672,7 @@ fn an_agent_post_is_recorded_as_python_s_door_records_it() {
         "in_reply_to",
         "inherited_tier",
         "reconciled_from",
+        "record-only",
     ] {
         let mark = if mark == "continued-bound" {
             // `constraint_of` of a runtime kept from the work continued.
@@ -618,6 +685,13 @@ fn an_agent_post_is_recorded_as_python_s_door_records_it() {
             "a reply recorded {mark}"
         );
     }
+    assert_eq!(
+        acts.iter()
+            .filter(|row| row.contains("\"expectation-met\"") && row.contains("reconciled_from"))
+            .count(),
+        2,
+        "both answered questions let the claim they held be recorded met"
+    );
     assert!(
         python_says
             .iter()
@@ -711,6 +785,19 @@ fn what_an_agent_post_forwards_writes_nothing() {
         ("governed", json!("none")),
     ] {
         let mut body = ask_mentis(&c1, &owner, "f5", json!({}));
+        body[key] = value;
+        assert!(agent_post::asked(&body).is_none(), "{key}: {body}");
+    }
+    for (key, value) in [
+        ("ask_mentis", json!({"coordinate": true})),
+        ("chose", json!({"expectation": "opr-1"})),
+        ("dispatch", json!("coach")),
+        ("parts", json!([{"type": "artifact", "ref": "staged:sha256:00", "text": "x"}])),
+        ("parts", json!([{"type": "turn", "ref": "staged:sha256:00", "text": "x"}])),
+        ("parts", json!([{"type": "object", "ref": s("silent"), "key": "k", "exact": {}}])),
+        ("parts", json!([{"type": "anchor", "ref": s("silent"), "text": "x"}])),
+    ] {
+        let mut body = note(&c1, &owner, "f6", json!({}));
         body[key] = value;
         assert!(agent_post::asked(&body).is_none(), "{key}: {body}");
     }

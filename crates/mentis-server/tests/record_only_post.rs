@@ -229,6 +229,19 @@ async fn plain_record_only_post_reply_and_replay_need_no_python() {
     assert_eq!(status, 200, "{renamed}");
     assert_eq!(renamed["home_name"], "New name");
 
+    // The composer's own record-only body: references, Topics and addressees, no Python either.
+    let composed = serde_json::json!({
+        "conversation": ids["c1"], "author": ids["owner"], "text": "As composed.",
+        "parts": [{"type": "text", "text": "As "},
+                  {"type": "turn", "ref": post, "text": "composed."}],
+        "addressed_to": [ids["coach"]], "topics": [], "because": null, "dispatch": [],
+        "action": "record-only", "op": "rust-record-only-composed"
+    });
+    let (status, composed) = ask(address, "POST", "/fluid/api/posts", Some(&composed), &brain).await;
+    assert_eq!(status, 200, "{composed}");
+    assert_eq!(composed["operation"]["nothing_is_owed"], true);
+    assert_eq!(composed["dispatched"], 0);
+
     let richer = serde_json::json!({
         "conversation": ids["c1"], "author": ids["owner"], "text": "work",
         "action": "ask-mentis", "op": "not-record-only"

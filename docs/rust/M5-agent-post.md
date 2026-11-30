@@ -1,18 +1,20 @@
-# The post that asks an agent, natively
+# Posts, natively
 
-`POST /fluid/api/posts` with `action: "ask-participant"`, for **new work** or a **reply**, or with
-`action: "ask-mentis"` (a request addressed to nobody), is recorded by Rust
-(`crates/mentis-server/src/agent_post.rs`, `agent_post_reply.rs`, `agent_post_intake.rs`) and
-handed to native dispatch once it is durable. Before this, the Python-free core could not record a new owner
+`POST /fluid/api/posts` is recorded by Rust (`crates/mentis-server/src/agent_post.rs`,
+`agent_post_reply.rs`, `agent_post_intake.rs`) for `action: "record-only"`, `"ask-participant"`
+(**new work** or a **reply**) and `"ask-mentis"` (a request addressed to nobody); requests are
+handed to native dispatch once durable. Before this, the Python-free core could not record a new owner
 request for an agent (m7offline2 finding 1).
 
 ## When Rust owns it
 
 All of:
 
-- native dispatch owns runs (`MENTIS_DISPATCH=rust`);
+- for a post that asks an agent, native dispatch owns runs (`MENTIS_DISPATCH=rust`);
 - the core route table (`record-only-post`), or, with Python attached
-  (`record-only-post-compat`), `MENTIS_RUST_WRITES` names `posting`;
+  (`record-only-post-compat`), `MENTIS_RUST_WRITES` names `posting` -- except the plain
+  record-only post (`conversation`, `author`, `text`, `action`, `replies_to`, `op`), which the
+  door has recorded without a flag since M2;
 - no worker grant on the request (Python observes which run wrote a post);
 - the body is the owned shape below.
 
@@ -22,7 +24,8 @@ a request nothing could ever start is not recorded as asked.
 
 ## Owned shape
 
-Plain text parts (or `text`); `replies_to` a Turn that stands; `addressed_to`; `topics` of this
+Parts that are text or inline references by id (`topic`, `turn`, `conversation`, `acquired`),
+or `text` alone; `replies_to` a Turn that stands; `addressed_to`; `topics` of this
 Conversation; `because`; `op`; and one or more `dispatch` specs, each naming a current Participant
 with optional `runtime`, `model`, `effort`, `persona` (an id or `none`), `new_instance`,
 `coordinate`, `authority`, `follow_up`, `consent` and `governed` (the composer's permission and
@@ -36,7 +39,16 @@ yet), `governed` material that isn't standing directive material, the stated req
 `reasoning`, `relation`, `difficulty`, …), artifact/reference/anchor parts, a reply to deleted
 material or to something that isn't a Turn, a later version of a Conversation, an author or
 addressee who is not a current Participant, a Topic of another Conversation, conflicting Magnet
-claims, and an answered question whose held claim names a run that recorded no end.
+claims, a reference to a deleted Turn, any post with a worker grant, and an answered question
+whose held claim names a run that recorded no end.
+
+## A post that only records
+
+The Turn, its reply link, Topic filings, `turn-said`, the claim an answered question was holding
+and the operation key: nothing is owed and nothing runs, and a `dispatch` or `governed` sent with
+it is named in `refused`. This also corrects the earlier plain door, which recorded a reply
+without reconciling a claim its question held, wrote it even under a worker's grant, and refused
+(in its own words) a reply across Conversations that Python records.
 
 ## A request addressed to nobody
 
