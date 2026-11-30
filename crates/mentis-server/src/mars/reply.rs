@@ -25,6 +25,16 @@ pub struct NativeReply {
     pub text: String,
     /// What actually typed it, e.g. `codex/session`.
     pub written_by: String,
+    /// WHICH CHARACTERS OF THE REPLY MENTIS ADDED (Python's `turn-said` `said_span` /
+    /// `appended`): the code-point span of the outcome claim's rendering, after the run's own text.
+    pub appended: Option<Appended>,
+}
+
+/// A span of the reply's single text part Mentis wrote, in code points as Python counts them.
+#[derive(Clone, Copy, Debug)]
+pub struct Appended {
+    pub start: usize,
+    pub end: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -41,6 +51,7 @@ impl NativeReply {
         let at = self.at;
         let text = self.text;
         let written_by = self.written_by;
+        let appended = self.appended;
         self.writer
             .run(move |tx| {
                 let began = exact_start(tx, &start)?;
@@ -122,11 +133,27 @@ impl NativeReply {
                     caused_by: Some(request.clone()),
                     because: Some("this execution's answer to the request it carries".into()),
                     about: Some(Py::List(Vec::new())),
-                    detail: Some(dict([
-                        ("run", Py::str(&start.id)),
-                        ("answers_request", Py::str(request)),
-                        ("answers_turn", Py::str(request_turn)),
-                    ])),
+                    detail: Some({
+                        let mut detail = dict([
+                            ("run", Py::str(&start.id)),
+                            ("answers_request", Py::str(request)),
+                            ("answers_turn", Py::str(request_turn)),
+                        ]);
+                        if let Some(appended) = appended {
+                            let span = |start: usize, end: usize| {
+                                dict([
+                                    ("part", Py::int(0)),
+                                    ("start", Py::int(start)),
+                                    ("end", Py::int(end)),
+                                ])
+                            };
+                            detail.set("said_span", span(0, appended.start));
+                            let mut added = span(appended.start, appended.end);
+                            added.set("what", Py::str("outcome-claim"));
+                            detail.set("appended", Py::List(vec![added]));
+                        }
+                        detail
+                    }),
                 })?;
                 Ok(PostedReply {
                     turn: ids.turn,

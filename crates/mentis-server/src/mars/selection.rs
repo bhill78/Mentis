@@ -37,7 +37,7 @@ const KNOWN_CAPABILITIES: [&str; 18] = [
 /// Python's two requirements that may be tried when MARS has established neither support nor lack.
 const TRIABLE: [&str; 2] = ["build_ui", "drive_browser"];
 /// A runtime in this set participates only when the request names it.
-const NAMED_ONLY: [&str; 1] = ["gemini"];
+pub(crate) const NAMED_ONLY: [&str; 1] = ["gemini"];
 
 #[derive(Clone, Debug, Default)]
 pub struct Request {

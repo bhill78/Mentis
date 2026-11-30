@@ -14,6 +14,7 @@ in it: session `_meta` (timing, resume token, tooling), thought and message chun
 from __future__ import annotations
 
 import asyncio
+import os
 import pathlib
 import sys
 from typing import Any
@@ -88,6 +89,11 @@ class TelemetryAgent(NativeDispatchAgent):
 
     async def prompt(self, session_id: str, prompt: list[Any], **kwargs: Any) -> PromptResponse:
         assert session_id in self.sessions
+        # WHAT THE RUN WAS TOLD, for the oracle to compare (`MENTIS_STAND_IN_PROMPT` names a file).
+        told = os.environ.get("MENTIS_STAND_IN_PROMPT")
+        if told:
+            pathlib.Path(told).write_text(
+                "".join(getattr(block, "text", "") or "" for block in prompt), encoding="utf-8")
         if self.case == "auth_required":
             raise acp.RequestError.auth_required({"authMethods": ["stand-in-login"]})
         await self._say(
