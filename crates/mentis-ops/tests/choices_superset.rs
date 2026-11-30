@@ -5,6 +5,7 @@
 #[path = "../../mentis-rules/tests/support/mod.rs"]
 mod support;
 
+use mentis_ops::choices;
 use mentis_ops::render_report::could_hold_a_choice;
 
 const FIND: &str = r#"
@@ -110,19 +111,8 @@ fn what_python_finds_a_choice_in_the_native_reading_never_says_holds_none() {
     assert!(cleared * 5 > none, "the native reading clears {cleared} of {none} texts with no choice");
 }
 
-const LEAVE: &str = r#"
-import json, sys
-from mentis.web import prose_decisions
-texts = json.loads(sys.stdin.buffer.read().decode("utf-8"))
-sys.stdout.write(json.dumps([int(prose_decisions.leave_asked(t) is not None) for t in texts]))
-"#;
-
-/// The question a reply ends on, asking leave: what Python finds, the native reading never
-/// says is none.
-#[test]
-fn a_reply_python_reads_as_ending_on_a_question_of_leave_is_never_said_to_end_on_none() {
-    use std::io::Write;
-    use std::process::Stdio;
+/// Every combination of what precedes a question, how it asks leave and how it ends.
+fn leave_texts() -> Vec<String> {
     let starts = [
         "Should I", "should  i", "SHOULD I", "Shall I", "Do you want me to", "Want me to",
         "want\tme to", "Would you like me to", "OK to", "Okay to", "ok to", "Is it OK if I",
@@ -146,6 +136,23 @@ fn a_reply_python_reads_as_ending_on_a_question_of_leave_is_never_said_to_end_on
             }
         }
     }
+    texts
+}
+
+const LEAVE: &str = r#"
+import json, sys
+from mentis.web import prose_decisions
+texts = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+sys.stdout.write(json.dumps([int(prose_decisions.leave_asked(t) is not None) for t in texts]))
+"#;
+
+/// The question a reply ends on, asking leave: what Python finds, the native reading never
+/// says is none.
+#[test]
+fn a_reply_python_reads_as_ending_on_a_question_of_leave_is_never_said_to_end_on_none() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let texts = leave_texts();
     let mut child = support::python()
         .arg("-c")
         .arg(LEAVE)
@@ -193,4 +200,151 @@ fn a_reply_that_lists_what_was_done_holds_no_choice() {
         assert_eq!(found, 0, "Python finds no choice in {text:?}");
         assert!(!could_hold_a_choice(text), "nor does the native reading: {text:?}");
     }
+}
+
+const EXACT: &str = r#"
+import json, sys
+from mentis.conversation import choices
+from mentis.web import prose_decisions as P
+out = []
+for t in json.loads(sys.stdin.buffer.read().decode("utf-8")):
+    try:
+        found = [[c["line"], c["kind"], c["items"], c["lead"]] for c in choices.find(t)]
+        asked = [[q["question"], [o["label"] for o in q.get("options") or []], q["because"]]
+                 for q in P.questions_in([(None, t)])]
+    except TypeError:
+        found = asked = None
+    out.append([found, asked, P.leave_asked(t), P.asks_reader(t)])
+sys.stdout.buffer.write(json.dumps(out).encode("utf-8"))
+"#;
+
+type Exact = (
+    Option<Vec<(usize, String, Vec<String>, String)>>,
+    Option<Vec<(String, Vec<String>, String)>>,
+    Option<String>,
+    bool,
+);
+
+/// Texts of pieces joined at random: markers, cues, letters Python folds, fences and breaks.
+fn random_texts() -> Vec<String> {
+    let pieces = [
+        "- ", "* ", "+ ", "1. ", "2) ", "12. ", "123. ", "[ ] ", "[x] ", "[X]", "[ ]", "A) ", "(b) ",
+        "c: ", "i. ", "**", "__", "_", "*", "`", "```", "````", "~~~", "checklist", " title=",
+        "title=\"\"", "\"", "=", "\n", "\n", "\n", "\n\n", " ", " ", " ", "  ", "    ", "\t", "\r",
+        "\u{a0}", "\u{2003}", "\u{1c}", "\u{85}", "choose", "Pick", "select", "prefer", "decide",
+        "which", "one", "ones", "option", "Option", "options", "of", "these", "them", "the",
+        "those", "would", "you", "like", "rather", "do", "want", "let", "me", "know", "whether",
+        "your", "call", "decision", "choice", "should", "shall", "i", "I", "we", "either", "or",
+        "need", "needs", "to", "for", "please", "tell", "between", "from", "among", "a", "an",
+        "what", "is", "it", "ok", "okay", "if", "merge", "now", "x", "word", "3", "\u{663}", "?",
+        "?", ".", "!", ":", ";", ",", ")", "(", "|", ">", "\u{e9}", "\u{130}", "\u{131}",
+        "\u{17f}", "\u{212a}", "\u{df}", "\u{4e2d}",
+    ];
+    let mut seed: u64 = 0x5eed_c401_ce50_0001;
+    let mut next = move || {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) as usize
+    };
+    let mut out = Vec::new();
+    for _ in 0..30_000 {
+        let n = 1 + next() % 30;
+        out.push((0..n).map(|_| pieces[next() % pieces.len()]).collect::<String>());
+    }
+    // Words with spaces between them, so phrases form, laid out as lead, list and trail.
+    let words = [
+        "choose", "pick", "which", "one", "of", "these", "would", "you", "like", "do", "want",
+        "me", "to", "let", "know", "whether", "your", "call", "should", "I", "we", "either", "or",
+        "need", "please", "tell", "decide", "select", "options", ":", "?", ".", "for", "an",
+        "option", "between", "what", "ok", "okay", "is", "it", "if", "shall", "merge", "Which",
+    ];
+    for _ in 0..20_000 {
+        let mut line = |most: usize| {
+            let n = next() % most;
+            let mut line = String::new();
+            for _ in 0..n {
+                line.push_str(words[next() % words.len()]);
+                line.push_str([" ", " ", " ", "", "  ", "\u{a0}"][next() % 6]);
+            }
+            line
+        };
+        let (lead, a, b, tail) = (line(8), line(4), line(4), line(6));
+        let marker = ["- ", "1. ", "- [ ] ", "* ", "- A) ", ""][next() % 6];
+        let gap = ["\n", "\n\n", "\n \n", " "][next() % 4];
+        out.push(format!("{lead}{gap}{marker}x{a}\n{marker}{b}{gap}{tail}"));
+        out.push(format!("{lead}{gap}{tail}"));
+    }
+    // The question of leave at its length bounds.
+    for n in [0, 1, 2, 3, 298, 299, 300, 301, 302] {
+        let body = "y".repeat(n);
+        out.push(format!("Done. Should I{body}?"));
+        out.push(format!("Done. Should I {body}?"));
+        out.push(format!("ok to{body}?"));
+        out.push(format!("ok to {body}?"));
+    }
+    out.push("```checklist title=\"\"\n- a\n- b\n```".into());
+    out.push("Pick one:\n```checklist title=\"\"\n- a\n- b\n```".into());
+    out.push("```checklist title=\"\"\n- a\n```".into());
+    out.push("```checklist title=\"Pick one\n- a\n- b\n```".into());
+    out.push("Which one?\n```checklist\n- A\n- b".into());
+    out
+}
+
+/// The native port is Python's reading, text for text: what `find`, `questions_in`,
+/// `leave_asked` and `asks_reader` say.
+#[test]
+fn the_native_choice_reading_is_pythons() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut texts = texts();
+    texts.extend(leave_texts());
+    texts.extend(random_texts());
+    let mut child = support::python()
+        .arg("-c")
+        .arg(EXACT)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let sent = serde_json::to_string(&texts).unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let writer = std::thread::spawn(move || stdin.write_all(sent.as_bytes()).unwrap());
+    let done = child.wait_with_output().unwrap();
+    writer.join().unwrap();
+    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    let said: Vec<Exact> = serde_json::from_slice(&done.stdout).unwrap();
+    assert_eq!(said.len(), texts.len());
+    let (mut choices_found, mut questions, mut leaves, mut readers, mut raised) = (0, 0, 0, 0, 0);
+    for (text, (found, asked, leave, reader)) in texts.iter().zip(said) {
+        let native = choices::find(text).ok().map(|found| {
+            found
+                .into_iter()
+                .map(|c| (c.line, c.kind.to_owned(), c.items, c.lead))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(native, found, "choices.find({text:?})");
+        let native = choices::questions_in(&[text.as_str()]).ok().map(|asked| {
+            asked
+                .into_iter()
+                .map(|q| (q.question, q.options, q.because.to_owned()))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(native, asked, "questions_in({text:?})");
+        assert_eq!(choices::leave_asked(text), leave, "leave_asked({text:?})");
+        assert_eq!(choices::asks_reader(text), reader, "asks_reader({text:?})");
+        choices_found += found.as_ref().map_or(0, Vec::len);
+        questions += asked.as_ref().map_or(0, Vec::len);
+        leaves += usize::from(leave.is_some());
+        readers += usize::from(reader);
+        raised += usize::from(found.is_none());
+    }
+    println!(
+        "{} texts: {choices_found} choices, {questions} questions, {leaves} of leave, \
+         {readers} asking the reader, {raised} raising",
+        texts.len()
+    );
+    assert!(choices_found > 2_000 && questions > 1_000 && leaves > 20 && readers > 1_000);
+    assert!(raised >= 2);
 }
