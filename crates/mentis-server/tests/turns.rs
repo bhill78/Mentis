@@ -1081,6 +1081,25 @@ fn steps(ids: &Value) -> Vec<Value> {
         "regarding": [run_act], "op_key": "rgd0"}));
     step(&material, "challenge", json!({"target": s("persona"), "because": "seen otherwise",
         "regarding": [s("plain"), turn_ref], "op_key": "rgd1"}));
+    // A session's `under` (`_session_carries`): what it names is the work the contribution
+    // comes out of; work no session carries is refused.
+    for (n, (under, kind)) in [
+        (s("s_req"), "observation"),
+        (s("s_req"), "finding"),
+        (s("s_req"), "proposed-work"),
+        (s("plain"), "observation"),
+        (s("s_other"), "problem"),
+        ("opr-ffffffffffff".to_owned(), "observation"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        step(&cli, "contribute", json!({"kind": kind, "text": format!("under {n}"),
+            "under": under, "op_key": format!("cu{n}")}));
+    }
+    step(&cli, "contribute", json!({"kind": "observation", "text": "for that request",
+        "under": s("s_req"), "authorized_by": {"source": "request", "request": s("s_req")},
+        "op_key": "cu_auth"}));
     // What each side pins for an arm: the token it draws and the address the server answers at.
     for (n, s) in out.iter_mut().enumerate() {
         if s["op"] == "arm_detached" {
@@ -2517,11 +2536,9 @@ fn what_rust_forwards_it_leaves_unwritten() {
     ] {
         cases.push((g, args));
     }
-    // `contribute`: a session's `under`, and an artifact cite whose byte checks are still
-    // Python's.
+    // `contribute`: an artifact cite whose byte checks are still Python's.
     let cli = session_grant(&ids, "S-33333333-cccc", Some("devbox"));
     for args in [
-        json!({"kind": "observation", "text": "x", "under": "opr-x", "op_key": "i3"}),
         json!({"kind": "finding", "text": "x",
                "evidence": ["adm-000000000001@0123456789ab[0:1]"], "op_key": "i4"}),
     ] {

@@ -128,6 +128,9 @@ Progress after the inventory commit:
   `propose_material`, `challenge` and `contribute` (`regarding.rs`: `check_regarding`,
   `link_regarding`, the `regards` Relation defined on first use).
 
+- A session's `contribute` under a request it carries (`_session_carries`) is native; a
+  contributed finding or problem is caused by that request, as Python records it.
+
 The remaining baseline count is therefore **15 still-Python names**.
 
 ## M4 blockers that are now removed

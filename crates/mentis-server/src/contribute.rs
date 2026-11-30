@@ -7,8 +7,7 @@
 //! stands for nothing and dispatches nobody.
 //!
 //! **Forwarded before anything is written:** artifact byte-range
-//! citations (their held-file checks remain Python's), a session's `under`
-//! (`_session_carries`), and a Brain whose Contributions Conversation isn't opened yet (opening it
+//! citations (their held-file checks remain Python's), and a Brain whose Contributions Conversation isn't opened yet (opening it
 //! is once per Brain). Every refusal is said in Python's words.
 
 use mentis_record::pyjson::{self, Py};
@@ -230,6 +229,7 @@ fn material(
     actor: &str,
     written_by: &Option<String>,
     conversation: &str,
+    carried: Option<&str>,
 ) -> R<(String, Vec<String>, String, bool)> {
     let Some((version, declared)) = crate::turns::definition(rec, kind)? else {
         return fwd("a material Kind the record doesn't define");
@@ -297,12 +297,12 @@ fn material(
         Some(turn),
         Some((&grant.execution, &grant.runtime)),
         Py::None,
-        grant.expectation.as_deref(),
+        carried,
         vec![Py::str(&entry)],
         pyjson::dict([
             ("kind", Py::str(kind)),
             ("links", Py::List(links.iter().map(Py::str).collect())),
-            ("persona", Py::None),
+            ("persona", Py::opt_str(grant.persona.as_deref())),
         ]),
     )?;
     let produced = match rec.relation_version(PRODUCED)? {
@@ -331,16 +331,24 @@ pub(crate) fn contribute(
     args: &Py,
     world: &mut World<'_>,
 ) -> R<Answer> {
-    let w = who(grant)?;
+    let mut w = who(grant)?;
     let session = grant.scope == "manual-session";
+    // The request a session names in `under` is the work this contribution comes out of.
+    let mut under = None;
     if session {
-        if !text_arg(args, "under")?.is_empty() {
-            return fwd("a session's `under` (_session_carries)");
+        match crate::session_work::carried(rec, args, "contribute", &w.actor)? {
+            Ok(Some((carried, conversation))) => {
+                w.parent = Some(carried.clone());
+                w.here = conversation;
+                under = Some(carried);
+            }
+            Ok(None) => {}
+            Err(refusal) => return Ok(refusal),
         }
     } else if let Some(refused) = under_refused(args, "contribute")? {
         return Ok(refused);
     }
-    let said = match authorization(args.get("authorized_by"), None)? {
+    let said = match authorization(args.get("authorized_by"), under.as_deref())? {
         Ok(said) => said,
         Err(why) => return Ok(refused(why)),
     };
@@ -450,6 +458,7 @@ pub(crate) fn contribute(
     let material = if matches!(kind.as_str(), "finding" | "problem") {
         Some(material(
             rec, grant, world, &kind, &text, &turn, &evidence, &w.actor, &w.wrote, &cid,
+            w.parent.as_deref(),
         )?)
     } else {
         None
