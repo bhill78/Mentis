@@ -1096,6 +1096,42 @@ fn steps(ids: &Value) -> Vec<Value> {
         "regarding": [run_act], "op_key": "rgd0"}));
     step(&material, "challenge", json!({"target": s("persona"), "because": "seen otherwise",
         "regarding": [s("plain"), turn_ref], "op_key": "rgd1"}));
+    // A session's discovered work: only under a request it carries, written with the session's
+    // own annotations; every other shape refused in Python's words.
+    let found_by_session = |under: Value, work: &str, key: &str| {
+        json!({"work": work, "under": under, "op_key": key})
+    };
+    let first = found_by_session(json!(s("s_req")), "the logs rotate twice", "sd1");
+    step(&cli, "record_discovered_work", first.clone());
+    step(&cli, "record_discovered_work", first);
+    step(&cli, "record_discovered_work", json!({"work": "  and the index is stale ",
+        "because": " seen while tidying ", "under": format!("  {}  ", s("s_req")),
+        "authorized_by": {"source": "request", "request": s("s_req")},
+        "regarding": [s("plain")], "op_key": "sd2"}));
+    for (n, under) in [
+        json!(s("s_other")),
+        json!(s("s_parked")),
+        json!(s("t_free")),
+        json!(s("t_carried")),
+        json!(s("plain")),
+        json!(s("c1")),
+        json!("opr-ffffffffffff"),
+        json!(""),
+        Value::Null,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        step(&cli, "record_discovered_work",
+             found_by_session(under, &format!("shape {n}"), &format!("sd3-{n}")));
+    }
+    step(&cli, "record_discovered_work",
+         found_by_session(json!(s("s_req")), "   ", "sd4"));
+    step(&cli, "record_discovered_work", json!({"work": "x", "under": s("s_req"),
+        "authorized_by": {"source": "nobody"}, "op_key": "sd5"}));
+    step(&cli, "record_discovered_work", json!({"work": "x", "under": s("s_req"),
+        "regarding": ["opr-ffffffffffff"], "op_key": "sd6"}));
+
     // A session's `under` (`_session_carries`): what it names is the work the contribution
     // comes out of; work no session carries is refused.
     for (n, (under, kind)) in [
@@ -2933,8 +2969,7 @@ fn what_rust_forwards_it_leaves_unwritten() {
     let renamed = grant(&s("coach"), "E-ren", Some(&s("renamed_req")), &s("renamed"));
     let mut magnet = plain.clone();
     magnet["scope"] = json!("magnet:ent-000000000000");
-    let mut session = plain.clone();
-    session["scope"] = json!("manual-session");
+    // (A hand-started session's discovered work is answered natively: `sd*` in the parity script.)
     let cases = [
         (binned, json!({"work": "in Trash", "op_key": "f1"})),
         (renamed, json!({"work": "a version", "op_key": "f2"})),
@@ -2945,7 +2980,6 @@ fn what_rust_forwards_it_leaves_unwritten() {
         ),
         (plain.clone(), json!({"work": "a NUL \u{0} here", "op_key": "f6"})),
         (magnet, json!({"work": "magnet", "op_key": "f7"})),
-        (session, json!({"work": "session", "op_key": "f8"})),
     ];
     let mut cases: Vec<(Value, Value)> = cases.into_iter().collect();
     let r = |k: &str| answering(&ids, k);

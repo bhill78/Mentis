@@ -65,7 +65,8 @@ pub const MOVED: [&str; 28] = [
 /// The ops this module answers for a hand-started session (`manual-session`) too, with the
 /// session's annotations on every act (`_session_annotations`).
 /// (`request_input` is not among them: `permitted` gives a session no wait of its own.)
-pub const SESSION_SERVED: [&str; 18] = [
+pub const SESSION_SERVED: [&str; 19] = [
+    "record_discovered_work",
     "contribute",
     "record_material",
     "challenge",
@@ -1366,8 +1367,20 @@ fn record_discovered_work(
     args: &Py,
     world: &mut World<'_>,
 ) -> R<Answer> {
-    let w = who(grant)?;
-    if let Some(refused) = under_refused(args, "record_discovered_work")? {
+    let mut w = who(grant)?;
+    if grant.scope == SESSION_SCOPE {
+        // A hand-started session carries nothing of its own: `under` names the request it
+        // recorded (or carries), which supplies both parent and place.
+        let under = "record_discovered_work";
+        match crate::session_work::carried(rec, args, under, &w.actor)? {
+            Err(refused) => return Ok(refused),
+            Ok(Some((parent, conversation))) => {
+                w.parent = Some(parent);
+                w.here = conversation.filter(|c| !c.is_empty());
+            }
+            Ok(None) => {}
+        }
+    } else if let Some(refused) = under_refused(args, "record_discovered_work")? {
         return Ok(refused);
     }
     let work = text_arg(args, "work")?;
