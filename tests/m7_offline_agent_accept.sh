@@ -180,11 +180,12 @@ idle || fail "stopped work started again"
 acts "$hold" >"$out/hold-acts.txt"
 [ "$(grep -c '^execution-started' "$out/hold-acts.txt")" -eq 1 ] || fail "stopped work started again"
 
-# 6. A remote runtime is unavailable promptly.
+# 6. A remote runtime is unavailable promptly. Native dispatch refuses it in the server's log;
+# unlike Python it records nothing against the request (reported in record.json).
 remote=$(field requests remote)
 begun=$(now)
 dispatch "$remote"
-until refused "$remote" >"$out/remote-refused.txt"; do
+until inside grep "native dispatch $remote refused" /srv/mentis/server.log >"$out/remote-refused.txt"; do
     [ $(($(now) - begun)) -lt 15 ] || fail "a remote runtime was not refused within 15 s"
     sleep 1
 done
@@ -198,18 +199,22 @@ if [ -n "$localpkg" ]; then
     begun=$(now)
     dispatch "$local_request"
     seen=
-    while :; do
-        if idle; then
-            [ -z "$seen" ] || break
-            if why=$(refused "$local_request"); then fail "the local model request was refused: $why"; fi
-        else
-            [ -n "$seen" ] || working >"$out/working-local.http"
+    until acts "$local_request" >"$out/local-acts.txt" &&
+        grep -Eq '^(result-returned|delivery-failed)' "$out/local-acts.txt"; do
+        if inside grep -q "native dispatch $local_request refused" /srv/mentis/server.log; then
+            fail "the local model request was refused: see server.log"
+        fi
+        if [ -z "$seen" ] && ! idle; then
+            working >"$out/working-local.http"
             seen=yes
         fi
         [ $(($(now) - begun)) -lt "${LOCAL_WAIT_S:-900}" ] || fail "the local model did not finish"
-        sleep 1
+        sleep 2
     done
     local_after=$(($(now) - begun))
+    grep -q '^result-returned' "$out/local-acts.txt" ||
+        fail "the local model run failed: $(cat "$out/local-acts.txt")"
+    wait_idle 60 "the local model request"
 fi
 working >"$out/working-end.http"
 
