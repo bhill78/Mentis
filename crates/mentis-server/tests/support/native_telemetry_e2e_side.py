@@ -69,9 +69,7 @@ ACCEPTED["end.detail.timing.steps.start_committed"] = (
 #: OPEN: native does not yet record what the Python dispatcher records. Each is a parity defect M4
 #: still owes; listed so the test pins everything else and a new difference cannot hide among
 #: them. Remove an entry when its fix lands (the test says when one no longer differs).
-OPEN = {
-    "end.detail.rendering": "the reply's render check (web.render_check) is not ported",
-}
+OPEN = {}
 # WHAT THE RUN IS TOLD. The native prompt (`mars/prompt.rs` and `mars/tooling.rs`) is not yet
 # Python's payload: see m4select-STATUS "Native prompt" for what still differs.
 OPEN["prompt"] = "native prompt composition is not Python's payload"

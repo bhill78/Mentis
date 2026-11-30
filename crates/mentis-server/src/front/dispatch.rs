@@ -34,6 +34,8 @@ struct ReleaseLaunch {
     bridge: String,
     via: String,
     process: String,
+    /// The server's Window, for the render check of a reply a run's end writes.
+    window: std::sync::Arc<mentis_ops::window::Window>,
 }
 
 impl ReleaseLaunch {
@@ -49,6 +51,7 @@ impl ReleaseLaunch {
             bridge: shared.native_bridge.clone(),
             via: shared.native_via.clone(),
             process: shared.native_process.clone(),
+            window: shared.context.window.clone(),
         }
     }
 }
@@ -865,6 +868,7 @@ async fn run_once(
         bridge,
         via,
         process,
+        window,
     } = launch;
     let resumed = resumed_from.is_some();
     let offers = mars.offers().await;
@@ -923,7 +927,8 @@ async fn run_once(
         )
     })
     .await
-    .map_err(|error| format!("binding the native lifecycle panicked: {error}"))??;
+    .map_err(|error| format!("binding the native lifecycle panicked: {error}"))??
+    .checking_replies(window.clone());
     let run = lifecycle.start.record.id.clone();
     let outcome = lifecycle
         .dispatch(
@@ -975,6 +980,7 @@ async fn run_once(
                 bridge,
                 via,
                 process,
+                window,
             },
             "passed its bound",
         )

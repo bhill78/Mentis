@@ -80,7 +80,20 @@ pub async fn perform(
         };
     };
 
-    let record = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| end(&outcome))) {
+    // ON A BLOCKING THREAD: building the end reads and writes the record and runs the render
+    // engine over the reply, none of which may hold a thread that answers requests.
+    let built = tokio::task::spawn_blocking(move || {
+        let record = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| end(&outcome)));
+        (record, outcome)
+    })
+    .await;
+    let (record, outcome) = match built {
+        Ok(built) => built,
+        // The builder's own panic is caught above, so the thread itself cannot fail short of the
+        // runtime shutting down.
+        Err(error) => std::panic::resume_unwind(error.into_panic()),
+    };
+    let record = match record {
         Ok(Ok(record)) => record,
         Ok(Err(error)) => {
             return CoordinatedOutcome {

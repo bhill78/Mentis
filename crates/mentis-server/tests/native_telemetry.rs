@@ -247,6 +247,9 @@ async fn native_run_end_acts_match_the_python_dispatcher_over_the_same_mars_tran
             )
         };
         let python_seed = native_seed.clone();
+        // THE SAME UI BUILD FOR BOTH: the front served the Brain's own `dist`, which has no render
+        // check, and each side says where it looked.
+        unsafe { std::env::set_var("MENTIS_FLUID_DIST", python_root.join("dist")) };
         oracle(
             "native_telemetry_e2e_side.py",
             &["dispatch", python_root.to_str().unwrap(), case],
