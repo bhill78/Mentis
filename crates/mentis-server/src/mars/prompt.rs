@@ -67,6 +67,10 @@ pub fn compose(authored: &Authored) -> Result<Composition, String> {
     if let Some(note) = authored.follow_up_note.as_deref() {
         situation.push_str(note);
     }
+    // A CHANGED WORKFLOW IS SAID WITH WHAT IT DID NOT CHANGE, beside the governance.
+    if let Some(changed) = authored.workflow_line.as_ref() {
+        governance.push(changed.clone());
+    }
     let notes = unruled(&format!("{}{situation}", governance.join("\n\n")));
     let closing = closing_block(work, None);
     let mut sections = vec![task.clone()];
@@ -84,7 +88,10 @@ pub fn compose(authored: &Authored) -> Result<Composition, String> {
         let mut current = vec![
             RESUME_NOTICE.to_owned(),
             task.clone(),
-            authority_text(&authored.authority),
+            match authored.workflow_line.as_deref() {
+                Some(changed) => format!("{}\n\n{changed}", authority_text(&authored.authority)),
+                None => authority_text(&authored.authority),
+            },
         ];
         let told = unruled(&situation);
         if !told.trim().is_empty() {
@@ -550,6 +557,8 @@ mod tests {
             exploratory: false,
             standing: Vec::new(),
             follow_up_note: None,
+            workflow_widened: None,
+            workflow_line: None,
             quota_holds: Vec::new(),
             auth_holds: Vec::new(),
             authority: Py::Dict(Vec::new()),

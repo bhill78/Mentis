@@ -100,6 +100,10 @@ pub struct Authored {
     pub authority: Py,
     /// The follow-up permission in force for this work, as the run is told it.
     pub follow_up_note: Option<String>,
+    /// Why a run must not start: a changed Workflow would let the work do more than it could.
+    pub workflow_widened: Option<String>,
+    /// What a run of a request whose Workflow changed is told about it.
+    pub workflow_line: Option<String>,
     /// Exact non-secret record projection installed on the proposed start and re-read at send 1.
     pub projection: Py,
 }
@@ -268,6 +272,16 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
     }
     let authority = authority_for_start(&mut rec, expectation).map_err(policy_read)?;
     let follow_up_note = follow_up_note(&mut rec, expectation)?;
+    // A WORKFLOW CHANGE NEVER WIDENS WHAT WORK MAY DO: a comparison that cannot be made refuses.
+    let workflow_widened = match super::workflow::authority_widened(&mut rec, expectation) {
+        Ok(widened) => widened,
+        Err(Stop::Write(error)) => return Err(error),
+        Err(Stop::Forward(why)) => Some(format!(
+            "what this work may do could not be compared with what it could do when its Workflow changed: {why}"
+        )),
+    };
+    let workflow_line =
+        super::workflow::authority_line(&mut rec, expectation).map_err(policy_read)?;
     let managed = managed_context(&mut rec, &turn)?;
     let managed_opens = match managed.as_ref() {
         Some(context) => authorized(&mut rec, context, owner.as_deref())?,
@@ -310,6 +324,7 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         &auth_holds,
         &authority,
     );
+    projection.set("workflow_line", Py::opt_str(workflow_line.as_deref()));
     if let Some(restarted) = restarted.as_ref() {
         projection.set("restarted", Py::str(&restarted.because));
     }
@@ -352,6 +367,8 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         auth_holds,
         authority,
         follow_up_note,
+        workflow_widened,
+        workflow_line,
         projection,
     })
 }

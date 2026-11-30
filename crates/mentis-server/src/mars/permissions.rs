@@ -777,18 +777,50 @@ impl LivePolicy {
             }
         };
         let operation = classify(request, self.workspace.as_deref(), &self.root, &consent);
-        let verdict = live_verdict(request, &operation, &consent);
+        // A CARRIER'S WORKFLOW CHANGE AUTHORISES NO IMPLEMENTATION: while one is pending the
+        // run's implicit allowance to edit in its own workspace does not apply.
+        let standing_edit = operation.kind != "edit" || !operation.within || !self.carrier_change();
+        let verdict = live_verdict(request, &operation, &consent, standing_edit);
         match verdict {
             Verdict::Allow => self.recorded(
                 request,
                 &operation,
                 "allowed",
-                authority(&operation, &consent),
+                authority(&operation, &consent, standing_edit),
                 None,
             ),
             Verdict::Deny => self.recorded(request, &operation, "refused", "deny", None),
             Verdict::Ask => self.ask_owner(request, &operation, &consent),
         }
+    }
+
+    /// Whether the carrier's Workflow change is pending on this run's work
+    /// (`pending_carrier_change`). Unreadable is read as pending: it fails closed.
+    fn carrier_change(&self) -> bool {
+        let run = self.run.run.clone();
+        self.writer
+            .run(move |tx| {
+                let mut rec = crate::artifacts::Rec::new(tx, std::path::Path::new(""));
+                let read = |stop: crate::artifacts::Stop| match stop {
+                    crate::artifacts::Stop::Write(error) => error,
+                    crate::artifacts::Stop::Forward(why) => {
+                        WriteError::Refused { detail: why.into() }
+                    }
+                };
+                let request = rec
+                    .act(Some(&run))
+                    .map_err(read)?
+                    .and_then(|start| start.caused_by);
+                match request {
+                    Some(request) => {
+                        Ok(super::workflow::pending_carrier_change(&mut rec, &request)
+                            .map_err(read)?
+                            .is_some())
+                    }
+                    None => Ok(false),
+                }
+            })
+            .unwrap_or(true)
     }
 
     pub(super) fn consent_now(&self) -> Result<Consent, String> {
@@ -2993,7 +3025,12 @@ fn simple_command_words(command: &str) -> Option<Vec<String>> {
     Some(words)
 }
 
-fn live_verdict(request: &Value, operation: &OperationEvidence, consent: &Consent) -> Verdict {
+fn live_verdict(
+    request: &Value,
+    operation: &OperationEvidence,
+    consent: &Consent,
+    standing_edit: bool,
+) -> Verdict {
     if option(request, "allow_once").is_some()
         && (operation.category == "mentis"
             || operation.category == "read"
@@ -3001,7 +3038,7 @@ fn live_verdict(request: &Value, operation: &OperationEvidence, consent: &Consen
                     .outside
                     .iter()
                     .any(|why| why.contains("protected location"))
-            || operation.kind == "edit" && operation.within)
+            || standing_edit && operation.kind == "edit" && operation.within)
     {
         return Verdict::Allow;
     }
@@ -3032,14 +3069,18 @@ fn live_verdict(request: &Value, operation: &OperationEvidence, consent: &Consen
     }
 }
 
-fn authority(operation: &OperationEvidence, consent: &Consent) -> &'static str {
+fn authority(
+    operation: &OperationEvidence,
+    consent: &Consent,
+    standing_edit: bool,
+) -> &'static str {
     if operation.category == "mentis"
         || operation.category == "read"
             && !operation
                 .outside
                 .iter()
                 .any(|why| why.contains("protected location"))
-        || operation.kind == "edit" && operation.within
+        || standing_edit && operation.kind == "edit" && operation.within
     {
         "grant"
     } else if operation.category == "research" && consent.research {
@@ -3687,20 +3728,20 @@ mod tests {
         let git = classify(&shell("git status"), Some(workspace), brain, &ask);
         assert_eq!(git.category, "read");
         assert_eq!(
-            live_verdict(&shell("git status"), &git, &ask),
+            live_verdict(&shell("git status"), &git, &ask, true),
             Verdict::Allow
         );
 
         let test = classify(&shell("cargo test"), Some(workspace), brain, &ask);
         assert_eq!(test.category, "test");
         assert_eq!(
-            live_verdict(&shell("cargo test"), &test, &ask),
+            live_verdict(&shell("cargo test"), &test, &ask, true),
             Verdict::Ask
         );
         let mut task = ask.clone();
         task.mode = TASK.into();
         assert_eq!(
-            live_verdict(&shell("cargo test"), &test, &task),
+            live_verdict(&shell("cargo test"), &test, &task, true),
             Verdict::Allow
         );
 
@@ -3712,7 +3753,7 @@ mod tests {
                 .any(|why| why.contains("protected"))
         );
         assert_eq!(
-            live_verdict(&shell("cat .env"), &protected, &ask),
+            live_verdict(&shell("cat .env"), &protected, &ask, true),
             Verdict::Ask
         );
         let compound = classify(

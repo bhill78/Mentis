@@ -783,6 +783,99 @@ fn production_callback_records_grant_and_protected_path_refusal_before_answering
     let _ = std::fs::remove_dir_all(workspace);
 }
 
+/// A carrier's Workflow change authorises no implementation: while it is pending the run's
+/// implicit allowance to edit in its own workspace does not apply, until the owner says what the
+/// work may do.
+#[test]
+fn a_pending_carrier_change_takes_the_implicit_edit_allowance_until_the_owner_speaks() {
+    let root = brain();
+    let workspace = root.with_file_name(format!(
+        "native-permission-carrier-workspace-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&workspace).unwrap();
+    let owner = establish_owner(&root);
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let run = run();
+    committed_run(&writer, &run, &owner, &workspace, None);
+    let mut policy = LivePolicy::new(
+        writer.clone(),
+        &root,
+        run.clone(),
+        Some(&workspace),
+        Duration::from_millis(300),
+    )
+    .unwrap();
+    let source = workspace.join("src").join("lib.rs");
+    let edit = permission_request("edit", &source.to_string_lossy());
+    assert_eq!(
+        policy.handle(&edit).result["outcome"]["optionId"],
+        "allow-it"
+    );
+
+    let record = |id: &str, at: f64, actor: &str, act: &str, detail: Py| ActRecord {
+        id: id.into(),
+        at,
+        actor: actor.into(),
+        act: act.into(),
+        conversation: Some("ent-conversation".into()),
+        turn: Some("ent-turn".into()),
+        caused_by: Some("opr-request".into()),
+        detail: Some(detail),
+        ..ActRecord::default()
+    };
+    writer
+        .append_act(record(
+            "opr-carrier-change",
+            run.at + 1.0,
+            "ent-agent",
+            "expectation-assigned",
+            mentis_record::pyjson::dict([(
+                "workflow_change",
+                mentis_record::pyjson::dict([("role", Py::str("carrier"))]),
+            )]),
+        ))
+        .unwrap();
+    // Asked of the owner instead of allowed by the grant; unanswered here, so refused.
+    assert_eq!(
+        policy.handle(&edit).result["outcome"]["optionId"],
+        "reject-it"
+    );
+    // A read is untouched.
+    assert_eq!(
+        policy
+            .handle(&permission_request("read", &source.to_string_lossy()))
+            .result["outcome"]["optionId"],
+        "allow-it"
+    );
+    writer
+        .append_act(record(
+            "opr-owner-consent",
+            run.at + 2.0,
+            &owner,
+            "consent-set",
+            mentis_record::pyjson::dict([
+                ("scope", Py::str("task")),
+                ("run", Py::str("opr-native-run")),
+                (
+                    "consent",
+                    mentis_record::pyjson::dict([("mode", Py::str("ask"))]),
+                ),
+            ]),
+        ))
+        .unwrap();
+    assert_eq!(
+        policy.handle(&edit).result["outcome"]["optionId"],
+        "allow-it"
+    );
+
+    drop(policy);
+    drop(writer);
+    drop(task);
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(workspace);
+}
+
 #[test]
 fn production_callback_waits_for_the_existing_needs_you_answer_and_audits_it() {
     let root = brain();

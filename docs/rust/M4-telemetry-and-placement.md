@@ -74,10 +74,10 @@ context's managed digest; the reply's `said_span`/`appended`, claim line by alia
 `expectation-met`'s shape; the managed audit's `prepared` stage.
 
 Open, in short: the PROMPT (see "What a run is told" below for what still differs), the reply's render
-check, the session's Workflow-line signature (native has no Workflow-change handling), the managed
-audit's details, and Python's selection candidate account.
+check, the managed audit's details, and Python's selection candidate account.
 
-Closed since: Mentis's tooling record (`runtime_evidence.tooling`, 20 fields).
+Closed since: Mentis's tooling record (`runtime_evidence.tooling`, 20 fields) and the session's
+Workflow-line signature (see "A changed Workflow").
 
 Not covered by the transcript yet: `audit` (compiled permission rules), `terminated_by` with a matching
 process name, `continuity` on a resumed run, a respond-owned end (`final_text`,
@@ -95,7 +95,7 @@ closing block. Fixed texts are generated from the Python constants.
 
 Still not Python's: the governing material is rendered without Python's composer (no orientation, no
 knowledge channel, no delivery levels, no activity step and so no "Done when", no reasons why material
-holds, no Workflow-change line), and these notes are not composed: the post replied to, referenced
+holds), and these notes are not composed: the post replied to, referenced
 objects and posts, offered artifacts, an unconfirmed capability, other work's leases, an owed render
 check. The oracle's `prompt` entry stays open until they are.
 
@@ -123,6 +123,19 @@ It escaped non-ASCII before, so a managed request containing any was refused nat
   told, and records, what the node refused. A node says it can do this in its hello (`secret_deny`);
   for a node that does not, a run that needs the deny is refused before it starts, with the reason
   recorded. An already-linked node must run a build with this before such a runtime is used on it.
+
+## A changed Workflow
+
+`mars/workflow.rs` ports `conversation/workflow_change.py`: a run of a request whose Workflow changed is
+refused before selection (`delivery-failed`, stage `workflow-authority`) when it would be allowed more
+than the work could do at the first change since the owner last said what it may do; it is told the
+change and what it did not authorise, in the prompt and in the resumed session's authority; the
+session's continuity signs that line, as Python's does; and while a carrier's change is pending the
+run's implicit allowance to edit in its own workspace does not apply (`mars/permissions.rs`; an
+unreadable record counts as pending). `change_workflow` records the same authority snapshot dispatch
+compares with (its earlier native copy read consent without narrowing, follow-ups or research words).
+`tests/native_workflow.rs` compares all four readings with Python over nine cases. Not carried: the
+sentence Python adds to the owner's permission question saying why the edit is asked.
 
 ## Naming where a request runs
 

@@ -260,6 +260,11 @@ pub fn compose_timed(
     // to the end act, as Python's do (they come after its start was recorded).
     let composition_began = super::later(request.identity.at);
     let mut after_start = vec![("composition_began".to_owned(), Py::Float(composition_began))];
+    if let Some(widened) = authored.workflow_widened.as_deref() {
+        let because = format!("PermissionError: {widened}");
+        let _ = record_before_start_failure(writer, &authored, "workflow-authority", &because);
+        return Err(because);
+    }
     let prompt = match prompt::compose(&authored) {
         Ok(prompt) => prompt,
         Err(error) => {

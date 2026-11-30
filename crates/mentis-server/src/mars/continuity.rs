@@ -417,7 +417,13 @@ fn basis(
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
-    let workflow = admission.get("governed").cloned().unwrap_or(Py::None);
+    // The Workflow-change line the run was told, "" for a Workflow that never changed.
+    let workflow = Py::str(
+        admission
+            .get("workflow_line")
+            .and_then(Py::as_str)
+            .unwrap_or(""),
+    );
     // `address.context`, with a managed request's context digest appended as Python's dispatch
     // appends it (`address.context + "#" + managed["context_digest"]`).
     let mut context = format!("{conversation}#{governing}");
