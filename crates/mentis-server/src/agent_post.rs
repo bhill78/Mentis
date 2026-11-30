@@ -1153,6 +1153,12 @@ fn governed_refusal(rec: &mut Rec<'_, '_>, named: &[String]) -> R<Option<Py>> {
     Ok(None)
 }
 
+enum PlannedResult {
+    Ok(Planned),
+    Refused(Py),
+    NeedsOffers,
+}
+
 /// `continuation`, the permissions said and `spec_requirements` of one spec, in Python's order;
 /// `Err` is its refusal body.
 fn planned(
@@ -1161,17 +1167,18 @@ fn planned(
     asked: &Asked,
     spec: &Spec,
     by_owner: bool,
-) -> R<Result<Planned, Py>> {
+) -> R<PlannedResult> {
+    let refused = |p: Py| Ok(PlannedResult::Refused(p));
     let replying_to = asked.replies_to.as_deref();
     if let Some(reach_raw) = &spec.reach {
         match reach_raw {
             Py::Str(r) if r == "work" || r == "conversation" => {}
             _ => {
                 let quoted = py_repr(reach_raw)?;
-                return Ok(Err(dict([(
+                return refused(dict([(
                     "error",
                     Py::str(format!("reach is 'work' or 'conversation', not {quoted}")),
-                )])));
+                )]));
             }
         }
     }
@@ -1181,27 +1188,27 @@ fn planned(
             Py::Str(tier) if TIERS.contains(&tier.as_str()) => {}
             _ => {
                 let quoted = py_repr(tier_raw)?;
-                return Ok(Err(dict([(
+                return refused(dict([(
                     "error",
                     Py::str(format!(
                         "advisory_tier is one of ['economy', 'coding', 'frontier'], not {quoted}"
                     )),
-                )])));
+                )]));
             }
         }
     }
     if let Some(auth_raw) = &spec.authority_sensitive {
         if !matches!(auth_raw, Py::Bool(_)) {
-            return Ok(Err(dict([(
+            return refused(dict([(
                 "error",
                 Py::str("authority_sensitive is true or false"),
-            )])));
+            )]));
         }
     }
     if let Some(named) = &spec.governed
         && let Some(refusal) = governed_refusal(rec, named)?
     {
-        return Ok(Err(refusal));
+        return refused(refusal);
     }
     let plan = match reply::plan(
         rec,
@@ -1215,7 +1222,7 @@ fn planned(
         replying_to,
     )? {
         Ok(plan) => plan,
-        Err(refusal) => return Ok(Err(refusal)),
+        Err(refusal) => return refused(refusal),
     };
     let planned_repo = if let Some(repo_raw) = &spec.repository {
         match repo_raw {
@@ -1225,43 +1232,43 @@ fn planned(
                 if let Some(path) = path.filter(|p| !p.trim().is_empty()) {
                     let trimmed = path.trim();
                     if !is_abs_path(trimmed) {
-                        return Ok(Err(dict([(
+                        return refused(dict([(
                             "error",
                             Py::str("a repository is an absolute directory: {\"repository\": {\"path\": \"<directory>\"}}"),
-                        )])));
+                        )]));
                     }
                     Some(dict([("path", Py::str(normpath(trimmed)))]))
                 } else if let Some(base) = base.filter(|b| !b.trim().is_empty()) {
                     Some(dict([("base", Py::str(base.trim()))]))
                 } else {
-                    return Ok(Err(dict([(
+                    return refused(dict([(
                         "error",
                         Py::str("a repository request names its directory: {\"repository\": {\"path\": \"<directory>\"}}"),
-                    )])));
+                    )]));
                 }
             }
             Py::Str(path) if !path.trim().is_empty() => {
                 let trimmed = path.trim();
                 if !is_abs_path(trimmed) {
-                    return Ok(Err(dict([(
+                    return refused(dict([(
                         "error",
                         Py::str("a repository is an absolute directory: {\"repository\": {\"path\": \"<directory>\"}}"),
-                    )])));
+                    )]));
                 }
                 Some(dict([("path", Py::str(normpath(trimmed)))]))
             }
             _ => {
-                return Ok(Err(dict([(
+                return refused(dict([(
                     "error",
                     Py::str("a repository request names its directory: {\"repository\": {\"path\": \"<directory>\"}}"),
-                )])));
+                )]));
             }
         }
     } else {
         None
     };
     let follow_up = match spec.follow_up.as_ref().map(follow_up_value) {
-        Some(Err(words)) => return Ok(Err(dict([("error", Py::str(words))]))),
+        Some(Err(words)) => return refused(dict([("error", Py::str(words))])),
         Some(Ok(value)) => Some(value),
         None => None,
     };
@@ -1287,7 +1294,7 @@ fn planned(
                 Py::Str(m) if MODES.contains(&m.as_str()) => m.as_str(),
                 _ => {
                     let quoted = py_repr(mode_raw)?;
-                    return Ok(Err(dict([
+                    return refused(dict([
                         (
                             "error",
                             Py::str(format!(
@@ -1296,11 +1303,11 @@ fn planned(
                         ),
                         ("kind", Py::str("ExecutionModeUnsupported")),
                         ("why", Py::str("unknown execution mode")),
-                    ])));
+                    ]));
                 }
             };
             if !by_owner && mode != "sandboxed" {
-                return Ok(Err(dict([
+                return refused(dict([
                     (
                         "error",
                         Py::str(format!(
@@ -1309,34 +1316,34 @@ fn planned(
                     ),
                     ("kind", Py::str("ExecutionModeNotPermitted")),
                     ("why", Py::str("an agent cannot widen its own execution")),
-                ])));
+                ]));
             }
             if mode == "unrestricted-host" {
                 let ack = spec.execution_mode_ack.as_ref().and_then(Py::as_str);
                 if ack != Some("unrestricted-host/v1") {
-                    return Ok(Err(dict([
+                    return refused(dict([
                         (
                             "error",
                             Py::str("unrestricted host execution needs the owner's acknowledgement of the current notice (unrestricted-host/v1)"),
                         ),
                         ("kind", Py::str("ExecutionModeNotAcknowledged")),
                         ("why", Py::str("execution_mode_ack must be 'unrestricted-host/v1'")),
-                    ])));
+                    ]));
                 }
             }
             if mode == "container" {
-                return Ok(Err(dict([
+                return refused(dict([
                     (
                         "error",
                         Py::str("execution mode container is not available"),
                     ),
                     ("kind", Py::str("ExecutionModeUnsupported")),
                     ("why", Py::str("MARS cannot assign a container yet")),
-                ])));
+                ]));
             }
             if let Some(named_rt) = &spec.runtime {
                 let Some(offers) = world.offers else {
-                    return Err(Stop::NeedsOffers);
+                    return Ok(PlannedResult::NeedsOffers);
                 };
                 let backend = offers
                     .iter()
@@ -1386,7 +1393,7 @@ fn planned(
                     if let Some(st) = state.filter(|st| STATES.contains(st)) {
                         err_dict.set("state", Py::str(st));
                     }
-                    return Ok(Err(err_dict));
+                    return refused(err_dict);
                 }
             }
             Some(dict([
@@ -1435,9 +1442,9 @@ fn planned(
     };
     let required = match crate::work_routing::work_requirements(rec, &asked_req, &work)? {
         Ok(required) => required,
-        Err(why) => return Ok(Err(dict([("error", Py::str(why))]))),
+        Err(why) => return refused(dict([("error", Py::str(why))])),
     };
-    Ok(Ok(Planned {
+    Ok(PlannedResult::Ok(Planned {
         plan,
         follow_up,
         consent,
@@ -2127,8 +2134,9 @@ fn decide(rec: &mut Rec<'_, '_>, asked: &Asked, world: &mut World<'_>) -> R<Deci
     let mut plans = Vec::new();
     for spec in &asked.specs {
         match planned(rec, world, asked, spec, by_owner)? {
-            Ok(planned) => plans.push(planned),
-            Err(body) => return Ok(refusal(body)),
+            PlannedResult::Ok(planned) => plans.push(planned),
+            PlannedResult::Refused(body) => return Ok(refusal(body)),
+            PlannedResult::NeedsOffers => return Ok(Decision::NeedsOffers),
         }
     }
     let choice = match &asked.chose {
