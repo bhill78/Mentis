@@ -646,33 +646,6 @@ fn addressed_persona(
     }
 }
 
-/// `_persona_name(cv, persona)`, lowered: whether the work is review is read from it.
-fn wears_review(rec: &mut Rec<'_, '_>, persona: Option<&str>) -> R<bool> {
-    let Some(persona) = persona else {
-        return Ok(false);
-    };
-    let Some(entry) = rec.entry(persona)? else {
-        return Ok(false);
-    };
-    match entry.body.get("name") {
-        None | Some(Py::None) => Ok(false),
-        Some(Py::Str(name)) if name.is_ascii() => Ok(name.to_ascii_lowercase().contains("review")),
-        _ => fwd("a Persona name Python reads"),
-    }
-}
-
-/// `routing_inputs` for new work that states no requirements: review is the only thing the
-/// structured fields say, and it needs the frontier tier.
-fn routing(review: bool) -> Option<Py> {
-    review.then(|| {
-        dict([
-            ("required_tier", Py::str("frontier")),
-            ("target_effort", Py::str("high")),
-            ("tier_sources", Py::List(vec![Py::str("review")])),
-            ("review", Py::Bool(true)),
-        ])
-    })
-}
 
 /// What `resolve_runtime` binds new work to.
 struct Binding {
@@ -1265,7 +1238,6 @@ fn owe(
         Some(named) => named.iter().filter(|id| !id.is_empty()).cloned().collect(),
         None => carried.clone(),
     };
-    let review = wears_review(rec, persona.as_deref())?;
     let advisory_tier = spec.advisory_tier.as_ref().and_then(Py::as_str);
     let authority_sensitive = matches!(spec.authority_sensitive.as_ref(), Some(Py::Bool(true)));
     let routed = crate::work_routing::routing_inputs(

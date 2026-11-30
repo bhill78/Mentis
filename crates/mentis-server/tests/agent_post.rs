@@ -740,27 +740,27 @@ fn requirements(ids: &Value, out: &mut Vec<(Value, Value)>) {
     let (owner, c1) = (s("owner"), s("c1"));
     let lacks = json!({"lacks": {"claude": ["build_ui", "drive_browser"]}});
     let said = [
-        ("r1", None, "coach", json!({"requires": ["drive_browser"]})),
-        ("r2", None, "coach", json!({"difficulty": "mechanical"})),
-        ("r3", None, "coach", json!({"difficulty": "complex"})),
-        ("r4", None, "coach", json!({"advisory_tier": "economy"})),
-        ("r5", None, "coach", json!({"advisory_tier": "frontier"})),
-        ("r6", None, "coach", json!({"advisory_tier": "invalid"})),
-        ("r7", None, "coach", json!({"authority_sensitive": true})),
-        ("r8", None, "coach", json!({"authority_sensitive": "not_a_bool"})),
+        ("req1", None, "coach", json!({"requires": ["drive_browser"]})),
+        ("req2", None, "coach", json!({"difficulty": "mechanical"})),
+        ("req3", None, "coach", json!({"difficulty": "complex"})),
+        ("req4", None, "coach", json!({"advisory_tier": "economy"})),
+        ("req5", None, "coach", json!({"advisory_tier": "frontier"})),
+        ("req6", None, "coach", json!({"advisory_tier": "invalid"})),
+        ("req7", None, "coach", json!({"authority_sensitive": true})),
+        ("req8", None, "coach", json!({"authority_sensitive": "not_a_bool"})),
         (
-            "r9",
+            "req9",
             None,
             "coach",
             json!({"solution": "clean", "reasoning": "deep", "relation": "new"}),
         ),
-        ("r10", None, "coach", json!({"exploratory": true, "done_when": "found"})),
-        ("r11", None, "coach", json!({"solution": "magic"})),
-        ("r12", None, "coach", json!({"relation_ref": ["ent-000000000000"]})),
-        ("r13", Some("ordinary_turn"), "coach", json!({"difficulty": "routine"})),
-        ("r14", Some("ordinary_turn"), "coach", json!({"relation": "continues"})),
-        ("r15", Some("ordinary_turn"), "coach", json!({"requires": ["build_ui"]})),
-        ("r16", Some("ordinary_turn"), "builder", json!({"advisory_tier": "coding"})),
+        ("req10", None, "coach", json!({"exploratory": true, "done_when": "found"})),
+        ("req11", None, "coach", json!({"solution": "magic"})),
+        ("req12", None, "coach", json!({"relation_ref": ["ent-000000000000"]})),
+        ("req13", Some("ordinary_turn"), "coach", json!({"difficulty": "routine"})),
+        ("req14", Some("ordinary_turn"), "coach", json!({"relation": "continues"})),
+        ("req15", Some("ordinary_turn"), "coach", json!({"requires": ["build_ui"]})),
+        ("req16", Some("ordinary_turn"), "builder", json!({"advisory_tier": "coding"})),
     ];
     for (op, to, carrier, extra) in said {
         let dispatch = json!([who(&s(carrier), extra)]);
