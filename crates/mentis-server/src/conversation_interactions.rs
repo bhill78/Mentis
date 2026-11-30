@@ -10,7 +10,7 @@ use mentis_record::write::EntryRecord;
 use mentis_record::{Flow, Param, Value};
 
 use crate::artifacts::{Entry, Grant, R, Rec, fwd, repr};
-use crate::leases::{Answer, is_py_space, plain_refusal, structured};
+use crate::leases::{Answer, is_py_space, plain_refusal, structured_with_message};
 use crate::session_grant::SESSION_SCOPE;
 use crate::turns::{
     CONVERSATION, SUPERSEDES, Who, World, act, admitted, definition, link, links_from, who,
@@ -685,13 +685,16 @@ fn check_where(
         return Ok(Ok(()));
     }
 
-    let _here_desc = match w.here.as_deref() {
+    let here_desc = match w.here.as_deref() {
         Some(h) => repr(h)?,
         None => "None".to_owned(),
     };
     let repr_asked = repr(asked)?;
     let why = format!("{repr_asked} is not a Conversation this execution was dispatched into or opened itself");
-    Ok(Err(structured(
+    let message = format!(
+        "this execution was dispatched into {here_desc} and may act there, or in a Conversation it opened itself under this request. {repr_asked} is neither. Open one, or return the need."
+    );
+    Ok(Err(structured_with_message(
         op,
         "place",
         why,
@@ -701,5 +704,6 @@ fn check_where(
             "return the need in your answer".to_owned(),
         ],
         Some("whoever may act in that Conversation, by doing it themselves or handing you work there".to_owned()),
+        message,
     )))
 }
