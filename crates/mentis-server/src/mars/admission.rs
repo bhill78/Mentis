@@ -269,13 +269,7 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         .map_err(policy_read)?
         .cloned()
         .filter(Py::truthy);
-    let persona = latest_persona(&children).or_else(|| {
-        exp.detail_get("persona")
-            .ok()
-            .flatten()
-            .and_then(text)
-            .map(str::to_owned)
-    });
+    let persona = run_persona(&mut rec, &exp, &children, &participant)?;
     let model = optional_field(constraints.as_ref(), "model")?;
     let effort = optional_field(constraints.as_ref(), "effort")?;
     let node = optional_field(constraints.as_ref(), "node")?;
@@ -445,14 +439,74 @@ fn picked_scope<'a>(children: &'a [Act]) -> Option<&'a Act> {
     })
 }
 
-fn latest_persona(children: &[Act]) -> Option<String> {
-    children
-        .iter()
-        .filter(|act| act.is(ASSIGNED))
-        .max_by(|left, right| left.at.total_cmp(&right.at).then(left.seq.cmp(&right.seq)))
-        .and_then(|act| act.detail_get("persona").ok().flatten())
+/// THE PERSONA A RUN OF THIS REQUEST WEARS, from the record, in the order the Python dispatcher's
+/// callers read it for it: the newest assignment that names one; the delegation that handed the
+/// work out (a delegated child's Persona is on its `work-delegated` act and nowhere else); the
+/// request's own; and the one this carrier's latest run of it was started with (a Persona chosen
+/// when posting is recorded on the start alone).
+fn run_persona(
+    rec: &mut Rec<'_, '_>,
+    exp: &Act,
+    children: &[Act],
+    carrier: &str,
+) -> Result<Option<String>, WriteError> {
+    if let Some(assigned) = newest_persona(children.iter().filter(|act| act.is(ASSIGNED))) {
+        return Ok(Some(assigned));
+    }
+    // `delegated_persona`: under the request that caused it, and under any that picked it up.
+    let mut under: Vec<String> = exp.caused_by.clone().into_iter().collect();
+    for act in children.iter().filter(|act| act.is(ASSIGNED)) {
+        if let Some(picked) = act
+            .detail_get("picked_up_under")
+            .map_err(policy_read)?
+            .and_then(text)
+        {
+            under.push(picked.to_owned());
+        }
+    }
+    let mut delegations: Vec<Act> = Vec::new();
+    let mut read: Vec<&String> = Vec::new();
+    for parent in under.iter().filter(|parent| !parent.is_empty()) {
+        if read.contains(&parent) {
+            continue;
+        }
+        read.push(parent);
+        for act in rec.children(parent).map_err(policy_read)? {
+            if act.is("work-delegated") && act.about_has(&exp.id).map_err(policy_read)? {
+                delegations.push(act);
+            }
+        }
+    }
+    if let Some(delegated) = newest_persona(delegations.iter()) {
+        return Ok(Some(delegated));
+    }
+    if let Some(own) = exp
+        .detail_get("persona")
+        .map_err(policy_read)?
         .and_then(text)
-        .map(str::to_owned)
+    {
+        return Ok(Some(own.to_owned()));
+    }
+    Ok(newest_persona(children.iter().filter(|act| {
+        act.is("execution-started") && act.actor.as_deref() == Some(carrier)
+    })))
+}
+
+/// The Persona named by the newest of these acts that names one.
+fn newest_persona<'a>(acts: impl Iterator<Item = &'a Act>) -> Option<String> {
+    let mut newest: Option<(f64, i64, String)> = None;
+    for act in acts {
+        let Some(persona) = act.detail_get("persona").ok().flatten().and_then(text) else {
+            continue;
+        };
+        if newest
+            .as_ref()
+            .is_none_or(|(at, seq, _)| act.at.total_cmp(at).then(act.seq.cmp(seq)).is_gt())
+        {
+            newest = Some((act.at, act.seq, persona.to_owned()));
+        }
+    }
+    newest.map(|(_, _, persona)| persona)
 }
 
 /// Python's `review_signal_of`: review is declared by the established Persona name or by a
