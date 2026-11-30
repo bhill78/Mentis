@@ -1,0 +1,252 @@
+//! The agent follow-up write (`attach_follow_up`) on the M2 writer.
+//!
+//! Hands an owner follow-up request to the open work it is about.
+//! Authority and coordination boundaries are checked at the door (`admitted`),
+//! and the `follow-up-attached` act and `expectation-met` act commit in one transaction
+//! with the operation key.
+
+use mentis_record::pyjson::{self, Py};
+
+use crate::artifacts::{Grant, R, Rec, fwd, repr};
+use crate::leases::{Answer, is_py_space, plain_refusal, structured};
+use crate::turns::{EXPECTATION, World, act, admitted, who};
+
+pub(crate) fn attach_follow_up(
+    rec: &mut Rec<'_, '_>,
+    grant: &Grant,
+    args: &Py,
+    world: &mut World<'_>,
+) -> R<Answer> {
+    if !admitted(rec, grant, "attach_follow_up")? {
+        return fwd("attach_follow_up not admitted by the authority in force");
+    }
+    let w = who(grant)?;
+    let session = grant.scope == crate::session_grant::SESSION_SCOPE;
+
+    let parent: Option<String>;
+    let _here: Option<String>;
+    if session {
+        let carried = match crate::session_work::carried(rec, args, "attach_follow_up", &w.actor)? {
+            Ok(c) => c,
+            Err(refusal) => return Ok(refusal),
+        };
+        let Some((c_parent, c_conv)) = carried else {
+            return Ok(structured(
+                "attach_follow_up",
+                "coordination",
+                "attach_follow_up coordinates work, and a hand-started session coordinates only under a request it recorded; this call names none in `under`".into(),
+                vec![
+                    "record_request(conversation, text, authorized_by) for the work you were asked to do, then call attach_follow_up(..., under=<its expectation>)".into(),
+                    "contribute(kind=\"proposed-work\", text) to propose the work to the owner instead".into(),
+                ],
+                Some("the owner, by asking for the work (a recorded request carries `coordinate` for this session)".into()),
+            ));
+        };
+        parent = Some(c_parent);
+        _here = c_conv;
+    } else {
+        parent = w.parent;
+        _here = w.here;
+    }
+
+    let Some(parent_id) = parent.as_deref().filter(|s| !s.is_empty()) else {
+        return Ok(structured(
+            "attach_follow_up",
+            "lineage",
+            "this execution carries no request to hand on".into(),
+            vec!["say which work it is about in your reply".into()],
+            None,
+        ));
+    };
+
+    let work_string = match args.get("work") {
+        None | Some(Py::None) => String::new(),
+        Some(Py::Str(s)) => s.trim_matches(is_py_space).to_owned(),
+        Some(Py::Int(i)) => i.to_string(),
+        Some(other) => pyjson::dump(other),
+    };
+
+    let parent_repr = repr(parent_id)?;
+    let Some(req) = rec.act(Some(parent_id))? else {
+        return Ok(plain_refusal(format!("{parent_repr} is not a request")));
+    };
+    if !req.is(EXPECTATION) {
+        return Ok(plain_refusal(format!("{parent_repr} is not a request")));
+    }
+
+    let work_repr = repr(&work_string)?;
+    let Some(wk) = rec.act(Some(&work_string))? else {
+        return Ok(plain_refusal(format!("{work_repr} is not a request")));
+    };
+    if !wk.is(EXPECTATION) {
+        return Ok(plain_refusal(format!("{work_repr} is not a request")));
+    }
+
+    if parent_id == work_string {
+        return Ok(plain_refusal("a request is not a follow-up to itself".into()));
+    }
+
+    for side in [parent_id, &work_string] {
+        if let Some(held) = crate::session_work::parked_over(rec, side)? {
+            let why = crate::session_work::stop_words(rec, &held)?;
+            return Ok(plain_refusal(format!("{why}; a follow-up is not handed to or from it")));
+        }
+    }
+
+    if req.caused_by.is_some() || wk.caused_by.is_some() {
+        return Ok(plain_refusal(
+            "only a request somebody asked for can be handed to one, not work delegated under it".into(),
+        ));
+    }
+
+    if req.conversation != wk.conversation || req.actor != wk.actor {
+        return Ok(plain_refusal(
+            "a follow-up is handed to work the same person asked for in the same Conversation".into(),
+        ));
+    }
+
+    let ws_own = crate::outcomes::own_acts(rec, &work_string)?;
+    if ws_own.iter().any(|a| a.is("expectation-met")) {
+        return Ok(plain_refusal(
+            "that work is already claimed met or withdrawn, so there is nothing carrying it to hand this to: carry it as its own".into(),
+        ));
+    }
+
+    let (carrier, _) = crate::session_work::assigned_carrier(rec, &wk)?;
+    let Some(carrier) = carrier else {
+        return Ok(plain_refusal("nobody carries that work, so there is nobody to hand this to".into()));
+    };
+
+    let coordinates = grant
+        .operations
+        .as_ref()
+        .map_or(false, |ops| ops.iter().any(|op| op == "coordinate"));
+    if !coordinates && carrier != w.actor {
+        return Ok(structured(
+            "attach_follow_up",
+            "coordination",
+            "that work is carried by another Participant, and handing a follow-up to another carrier's work is coordinating; this run's request was not granted `coordinate`".into(),
+            vec![
+                "carry it as its own".into(),
+                "say which work it is about in your reply".into(),
+            ],
+            Some("the owner, by granting `coordinate` on the request".into()),
+        ));
+    }
+
+    let rs_own = crate::outcomes::own_acts(rec, parent_id)?;
+    if rs_own.iter().any(|a| a.is("expectation-met")) {
+        return Ok(plain_refusal("this request is already claimed met or withdrawn".into()));
+    }
+
+    let parent_children = rec.children(parent_id)?;
+    let has_follow_ups = parent_children.iter().any(|a| a.is("follow-up-attached"));
+    let has_work = parent_children.iter().any(|a| a.is(EXPECTATION) || a.is("work-awaited"));
+    if has_follow_ups || has_work {
+        return Ok(plain_refusal(
+            "this request already has work of its own under way -- follow-ups, work handed out, questions or waits -- so it is carried as its own; say in its reply which work it is about".into(),
+        ));
+    }
+
+    let had_start = ws_own.iter().any(|a| a.is("execution-started"));
+    let has_live = ws_own.iter().any(|a| {
+        a.is("execution-started")
+            && !ws_own.iter().any(|end| {
+                matches!(
+                    end.act.as_str(),
+                    "result-returned" | "result-recovered" | "execution-failed" | "execution-interrupted"
+                ) && end.seq > a.seq
+            })
+    });
+    if had_start && !has_live {
+        return fwd("claim_resumption on ended run with waiting_on state");
+    }
+
+    let because_text = match args.get("because") {
+        Some(Py::Str(s)) if !s.trim_matches(is_py_space).is_empty() => s.as_str(),
+        _ => "the owner's follow-up about work already being carried",
+    };
+
+    let req_turn_py = req.turn.as_deref().map_or(Py::None, Py::str);
+    let attached_about = vec![Py::str(parent_id), req_turn_py.clone()];
+    let attached_detail = pyjson::dict([
+        ("request", Py::str(parent_id)),
+        ("turn", req_turn_py),
+        ("work", Py::str(&work_string)),
+        ("carrier", Py::str(&carrier)),
+    ]);
+
+    let attached_id = act(
+        rec,
+        world,
+        &w.actor,
+        "follow-up-attached",
+        req.conversation.as_deref(),
+        req.turn.as_deref(),
+        Some((&grant.execution, &grant.runtime)),
+        Py::str(because_text),
+        Some(&work_string),
+        attached_about,
+        attached_detail,
+    )?;
+
+    let met_detail = pyjson::dict([
+        ("carried_under", Py::str(&work_string)),
+        ("attached", Py::str(&attached_id)),
+        ("result_kind", Py::str("follow-up")),
+    ]);
+
+    let met_id = act(
+        rec,
+        world,
+        &w.actor,
+        "expectation-met",
+        req.conversation.as_deref(),
+        req.turn.as_deref(),
+        Some((&grant.execution, &grant.runtime)),
+        Py::str("handed to the work it follows up, whose carrier carries it"),
+        Some(parent_id),
+        vec![Py::str(&work_string)],
+        met_detail,
+    )?;
+
+    let all_p = crate::session_grant::participants(rec)?;
+    let carrier_alias = all_p
+        .iter()
+        .find(|p| p.id == carrier)
+        .map(|p| p.alias.clone())
+        .unwrap_or_else(|| carrier.clone());
+
+    let (resumed, dispatches, when) = (
+        Py::None,
+        Py::List(Vec::new()),
+        Some(Py::str(
+            "its carrier is running or about to run now, so the follow-up is shown to that run if it hands work on, and handed over when it ends",
+        )),
+    );
+
+    let mut body_pairs = vec![
+        ("ok", Py::Bool(true)),
+        ("attached", Py::str(&attached_id)),
+        ("met", Py::str(&met_id)),
+        ("work", Py::str(&work_string)),
+        ("carrier", Py::str(&carrier)),
+        ("carrier_alias", Py::str(&carrier_alias)),
+        ("resumed", resumed),
+    ];
+    if let Some(w) = when {
+        body_pairs.push(("when", w));
+    }
+    body_pairs.push(("dispatches", dispatches));
+    body_pairs.push(("next", Py::str("stop here: the work's carrier coordinates it")));
+
+    Ok(Answer {
+        status: 200,
+        body: Py::Dict(
+            body_pairs
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v))
+                .collect(),
+        ),
+    })
+}
