@@ -146,7 +146,9 @@ def test_remediation_applies_0006_removes_the_words_and_verifies(test_shaped, tm
     # looked at only: it says what is wrong and writes no record
     looked = R.remediate(root, verify_only=True, evidence_backups=[ids["evidence"]])
     assert not looked["ok"]
-    assert not looked["checks"]["no removed word in a database file"]["ok"], looked["checks"]
+    for name in ("no word in a database file that live content does not account for",
+                 "no erased row's words, as an earlier backup holds them, in a database file"):
+        assert not looked["checks"][name]["ok"], looked["checks"]
     assert world.records(root) == before
     assert M.status_of(root).version == 5
     owner = root + ".owner-auth.json"
@@ -155,8 +157,9 @@ def test_remediation_applies_0006_removes_the_words_and_verifies(test_shaped, tm
     report = R.remediate(root, evidence_backups=[ids["evidence"]])
     assert report["ok"], json.dumps(report["checks"], indent=1)
     assert report["migrations_applied"] == ["0006-entry-fts-upkeep"]
-    assert report["removed_words"]["from_evidence_backups"] > 0
-    assert report["removed_words"]["in_database_files_before"]
+    assert report["erased_words_from_evidence_backups"] > 0
+    assert report["before"]["words_live_content_does_not_account_for"] > 0
+    assert report["before"]["of_them_erased_words_an_evidence_backup_shows"] > 0
     assert report["found_in_other_files"]["files"] == {}, report["found_in_other_files"]
     assert report["checks"]["files, credentials and sessions unchanged"]["found"]["compared"]
     world.assert_gone(root, gone)
@@ -183,8 +186,8 @@ def test_remediation_applies_0006_removes_the_words_and_verifies(test_shaped, tm
     world.sound(root)
 
 
-@pytest.mark.parametrize("step", ["migrated", "rebuilt:entry_fts", "before-commit", "rebuilt",
-                                  "checkpointed", "vacuumed"])
+@pytest.mark.parametrize("step", ["measured", "migrated", "rebuilt:entry_fts", "before-commit",
+                                  "rebuilt", "checkpointed", "vacuumed"])
 def test_a_killed_remediation_is_run_again(test_shaped, tmp_path, step):
     ids = test_shaped
     root = world.copy(ids["root"], str(tmp_path / "brain"))
@@ -215,10 +218,13 @@ def test_remediation_refuses_what_it_must_not_touch(tmp_path, production_shaped,
 
 
 def test_the_check_finds_content_planted_in_the_index(tmp_path):
-    """`--verify-only` fails on a Brain whose index says what no record says."""
-    root = str(tmp_path / "brain")
-    world.build(root)
-    assert R.remediate(root, verify_only=True)["ok"]
+    """`--verify-only` passes a sound Brain and fails one whose index says what no record
+    says."""
+    built = str(tmp_path / "built" / "brain")
+    world.build(built)
+    root = world.copy(built, str(tmp_path / "copy" / "brain"))   # no process holds this one
+    sound = R.remediate(root, verify_only=True)
+    assert sound["ok"], json.dumps(sound["checks"], indent=1)
     conn = sqlite3.connect(os.path.join(root, "corpus.db"))
     conn.execute("UPDATE entry_fts SET text = 'zqplantedword' WHERE rowid = "
                  "(SELECT MAX(rowid) FROM entry_fts)")
