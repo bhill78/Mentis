@@ -486,6 +486,9 @@ def seed(root, disputed=False):
     cv.record_act(actor=owner, act="expectation-met", conversation=c1, turn=in_met_turn,
                   caused_by=in_met)
     in_plain, _, _ = unassigned("no coordinating, please", {"coordinate": False})
+    # Left for `"all"`, which no step names alone.
+    unassigned("sweep this one up")
+    unassigned("and this one", {"coordinate": False})
     intake_persona = cv.define_persona("Intake", "Carry what is addressed to nobody.")
     designation = cv.designate_intake_carrier(coach, intake_persona, attributed_to=owner)
     # Work whose run began before the owner handed it a follow-up: the run is shown it, once,
