@@ -173,10 +173,21 @@ impl DoorGrant {
             Self::Mirrored(g) => &g.grant,
         }
     }
-    fn corpus(&self) -> &str {
+    /// What a request names this front's Brain by. A mirrored grant's pull says it. A native
+    /// run's bridge was started with the Brain's path (`NativeGrants::mcp`'s `record`), while its
+    /// grant's `corpus` is the Brain's identity, which managed delivery reads.
+    fn named<'a>(&'a self, brain: &'a str) -> &'a str {
         match self {
-            Self::Native(g) => &g.grant.corpus,
+            Self::Native(_) => brain,
             Self::Mirrored(g) => &g.corpus,
+        }
+    }
+    /// Whether the grant is for the Brain this front serves. A native grant was made by this
+    /// front, for it.
+    fn of_this_brain(&self) -> bool {
+        match self {
+            Self::Native(_) => true,
+            Self::Mirrored(g) => g.grant.corpus == g.corpus,
         }
     }
 }
@@ -235,7 +246,8 @@ pub(super) async fn answer(
         },
     };
     // Python resolves the path and words the refusal. Exactly the pull's says the same as it would.
-    if corpus.is_some_and(|corpus| corpus != granted.corpus()) {
+    let brain = shared.mirror.brain().to_string_lossy();
+    if corpus.is_some_and(|corpus| corpus != granted.named(&brain)) {
         return Door::Forward("corpus");
     }
     // Quick Ask's grant is mirrored for its `read_artifact` only: its other reads note deleted
@@ -252,7 +264,7 @@ pub(super) async fn answer(
     let writes = (artifacts::MOVED.contains(&op.as_str()) && shared.writes("artifacts"))
         || (leases::MOVED.contains(&op.as_str()) && op != "resources" && shared.writes("leases"))
         || turn_writes(shared, &op);
-    if writes && granted.grant().corpus == granted.corpus() {
+    if writes && granted.of_this_brain() {
         if let Err(why) = check_grant(&granted, shared) {
             return Door::Forward(why);
         }
@@ -260,7 +272,7 @@ pub(super) async fn answer(
     if !rules::repr_is_simple(&granted.grant().scope) || !rules::repr_is_simple(&op) {
         return Door::Forward("repr");
     }
-    let (status, body) = if granted.grant().corpus != granted.corpus() {
+    let (status, body) = if !granted.of_this_brain() {
         (403, rules::refused_body(rules::OTHER_CORPUS_WORDS))
     } else {
         let allowed = rules::permitted(

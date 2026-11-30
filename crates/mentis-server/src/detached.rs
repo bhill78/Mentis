@@ -4,14 +4,20 @@
 //! once and never persisted**: only its SHA-256 is in the record, and the operation key keeps the
 //! answer without it (`opkeys::kept`). Nothing here starts, monitors or checks a process.
 
+use std::path::Path;
+
 use mentis_record::pyjson::{self, Py};
+use mentis_record::write::{Txn, WriteError};
 use sha2::{Digest, Sha256};
 
-use crate::artifacts::{Grant, R, Rec, fwd};
-use crate::leases::{Answer, is_py_space, plain_refusal};
-use crate::turns::{CONTRIBUTION, EXPECTATION, World, act, who};
+use crate::artifacts::{Grant, R, Rec, Stop, fwd};
+use crate::leases::{Answer, Forward, is_py_space, plain_refusal};
+use crate::turns::{CONTRIBUTION, Dispatch, EXPECTATION, World, act, say, who};
 
 const ARMED: &str = "detached-armed";
+const REPORTED: &str = "detached-reported";
+/// `detached.RESULTS`.
+const RESULTS: [&str; 4] = ["succeeded", "failed", "rolled_back", "unknown"];
 /// `detached.DEADLINE_MOST_S`: the longest a helper is waited for.
 const DEADLINE_MOST_S: i32 = 6 * 3600;
 
@@ -35,7 +41,8 @@ pub(crate) fn arm_detached(
     world: &mut World<'_>,
 ) -> R<Answer> {
     let w = who(grant)?;
-    let carrier_needed = || plain_refusal("arm_detached needs this request's current carrier".into());
+    let carrier_needed =
+        || plain_refusal("arm_detached needs this request's current carrier".into());
     let Some(parent) = w.parent.clone().filter(|p| !p.is_empty()) else {
         return Ok(carrier_needed());
     };
@@ -82,9 +89,7 @@ pub(crate) fn arm_detached(
         .filter(|at| !at.is_empty())
         .map(|at| at.trim_end_matches('/').to_owned());
     let promise_refused = || {
-        plain_refusal(
-            "arming_post must be your promise post in this request's conversation".into(),
-        )
+        plain_refusal("arming_post must be your promise post in this request's conversation".into())
     };
     let Some(Py::Str(post)) = args.get("arming_post") else {
         return Ok(promise_refused());
@@ -178,4 +183,186 @@ pub(crate) fn arm_detached(
         status: 200,
         body: Py::Dict(body.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()),
     })
+}
+
+/// What a helper's report did: its answer, and the resumed work the door starts once it is
+/// durable.
+pub struct Reported {
+    pub answer: Answer,
+    pub dispatch: Option<Dispatch>,
+}
+
+/// `detached.report`, the route `POST /api/detached/{op}/report`: one token, one verdict, one
+/// reply, and the resumption it claims in the same transaction, so a restart cannot leave a spent
+/// token without its resumption decision. The token is the whole of the caller's authority. A
+/// forward is the job's error, so nothing of it is written.
+pub fn report(
+    tx: &mut Txn<'_>,
+    root: &Path,
+    operation: &str,
+    body: &Py,
+    world: &mut World<'_>,
+) -> Result<Reported, WriteError> {
+    let mut dispatch = None;
+    let decided = {
+        let mut rec = Rec::new(tx, root);
+        match reported(&mut rec, operation, body, world, &mut dispatch) {
+            Ok(answer) => Ok(Ok(answer)),
+            Err(Stop::Forward(why)) => Ok(Err(Forward(why))),
+            Err(Stop::Write(error)) => Err(error),
+        }
+    };
+    let answer = crate::leases::rolled_back(decided)?;
+    Ok(Reported { answer, dispatch })
+}
+
+/// A `ValueError` of the route, on a POST.
+fn invalid(text: &str) -> Answer {
+    Answer {
+        status: 400,
+        body: pyjson::dict([("error", Py::str(text)), ("kind", Py::str("ValueError"))]),
+    }
+}
+
+fn reported(
+    rec: &mut Rec<'_, '_>,
+    operation: &str,
+    body: &Py,
+    world: &mut World<'_>,
+    dispatch: &mut Option<Dispatch>,
+) -> R<Answer> {
+    if !body.is_dict() {
+        return fwd("a report that isn't an object");
+    }
+    let no_operation = || plain_refusal("no armed operation with this report token".into());
+    let Some(arm) = rec.act(Some(operation))?.filter(|a| a.is(ARMED)) else {
+        return Ok(no_operation());
+    };
+    let Some(Py::Str(token)) = body.get("token") else {
+        return Ok(no_operation());
+    };
+    let Some(held) = arm.detail_get("token_hash")?.and_then(Py::as_str) else {
+        return fwd("an armed operation with no token digest");
+    };
+    let digest: String = Sha256::digest(token.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    if !same(held.as_bytes(), digest.as_bytes()) {
+        return Ok(no_operation());
+    }
+    let (Some(parent), Some(conversation), Some(actor), Some(post)) = (
+        arm.caused_by.clone(),
+        arm.conversation.clone(),
+        arm.actor.clone(),
+        arm.turn.clone(),
+    ) else {
+        return fwd("an armed operation this can't place");
+    };
+    for a in rec.children(&parent)? {
+        if a.is(REPORTED) && a.detail_get("operation")?.and_then(Py::as_str) == Some(operation) {
+            return Ok(plain_refusal(
+                "this operation has already reported; the token is spent".into(),
+            ));
+        }
+    }
+    let result = body
+        .get("result")
+        .and_then(Py::as_str)
+        .filter(|result| RESULTS.contains(result));
+    let summary = said(body, "summary");
+    let (Some(result), Some(summary)) = (result, summary) else {
+        return Ok(invalid(
+            "report result is succeeded|failed|rolled_back|unknown, with a summary",
+        ));
+    };
+    let evidence: Option<Vec<String>> = match body.get("evidence") {
+        None => Some(Vec::new()),
+        Some(Py::List(items)) => items
+            .iter()
+            .map(|item| item.as_str().map(str::to_owned))
+            .collect(),
+        Some(_) => None,
+    };
+    let Some(evidence) = evidence else {
+        return Ok(invalid(
+            "evidence is a list of paths, commits or record ids",
+        ));
+    };
+    let words = format!(
+        "Detached operation {operation} on request {parent}: {result}
+
+{summary}
+
+{}",
+        evidence.join(
+            "
+"
+        )
+    );
+    let turn = say(
+        rec,
+        world,
+        &conversation,
+        &actor,
+        vec![pyjson::dict([
+            ("type", Py::str("text")),
+            ("text", Py::str(words)),
+        ])],
+        Some(&post),
+        &Some("detached-report".to_owned()),
+        Vec::new(),
+    )?;
+    let detail = pyjson::dict([
+        ("operation", Py::str(operation)),
+        ("result", Py::str(result)),
+        ("summary", Py::str(summary)),
+        ("evidence", Py::List(evidence.iter().map(Py::str).collect())),
+        ("arming_post", Py::str(&post)),
+        ("expectation", Py::str(&parent)),
+        ("reported_by", Py::str("operation-token")),
+    ]);
+    let report = act(
+        rec,
+        world,
+        &actor,
+        REPORTED,
+        Some(&conversation),
+        Some(&turn),
+        None,
+        Py::str(summary),
+        Some(&parent),
+        vec![Py::str(operation), Py::str(&parent), Py::str(&post)],
+        detail,
+    )?;
+    rec.forget();
+    let event = pyjson::dict([
+        ("kind", Py::str(REPORTED)),
+        ("operation", Py::str(operation)),
+        ("report", Py::str(&report)),
+        ("arming_post", Py::str(&post)),
+        ("expectation", Py::str(&parent)),
+    ]);
+    let resumed = crate::resumption::claim(rec, &parent, event, world.now, &mut *world.new_id)?;
+    *dispatch = resumed.as_ref().map(|act| Dispatch {
+        expectation: parent.clone(),
+        resumed_from: Some(act.clone()),
+        child_of: None,
+    });
+    Ok(Answer {
+        status: 200,
+        body: pyjson::dict([
+            ("ok", Py::Bool(true)),
+            ("operation", Py::str(operation)),
+            ("report", Py::str(&report)),
+            ("turn", Py::str(&turn)),
+            ("expectation", Py::str(&parent)),
+            ("resumed", Py::opt_str(resumed.as_deref())),
+        ]),
+    })
+}
+
+/// `hmac.compare_digest`: every byte is read whatever differs.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |all, (x, y)| all | (x ^ y)) == 0
 }

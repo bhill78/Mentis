@@ -81,6 +81,11 @@ pub struct Request {
     pub cleanup_timeout: Duration,
     pub continuity_previous: super::continuity::Previous,
     pub resumed_from: bool,
+    /// Steps timed after the start's instant (`timing.steps`, as Python's dispatch clock names
+    /// them). The end act records them; the start, recorded with its own instant, does not.
+    pub after_start_steps: Vec<(String, Py)>,
+    /// What the request said about its fields, with the owner check read (`field_provenance`).
+    pub provenance: super::provenance::Said,
 }
 
 pub struct PreparedDispatch {
@@ -95,6 +100,10 @@ pub struct PreparedDispatch {
     corpus: String,
     continuity_previous: super::continuity::Previous,
     resumed_from: bool,
+    after_start_steps: Vec<(String, Py)>,
+    /// The facts the run's tooling block and consent options are read from; its consent is
+    /// read when the lifecycle is bound.
+    tooling: super::tooling::Facts,
 }
 
 /// Everything the production caller may open and perform. Its prompt has the concrete permission
@@ -105,6 +114,8 @@ pub struct PreparedLifecycle {
     pub prompt: PromptSpec,
     continuation_prompt: Option<String>,
     continuity: super::continuity::Decision,
+    after_start_steps: Vec<(String, Py)>,
+    tooling: (super::tooling::Facts, super::tooling::ConsentOptions),
 }
 
 pub enum DispatchOutcome {
@@ -196,6 +207,7 @@ impl PreparedLifecycle {
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
                 let mut prompt = self.prompt;
+                let mut session = session;
                 if resumed {
                     let Some(continuation) = self.continuation_prompt else {
                         let error = "MARS resumed a runtime session but native composition has no continuation payload".to_owned();
@@ -204,10 +216,27 @@ impl PreparedLifecycle {
                     };
                     prompt.prompt = continuation;
                 }
-                let end = match super::completion::end_builder(
+                // THE RUN'S TOOLING, now that MARS has said what the session can reach: told
+                // once, after the shared prompt, and recorded.
+                let (facts, options) = self.tooling;
+                let reported = super::tooling::reported(
+                    session
+                        .evidence()
+                        .opened
+                        .as_ref()
+                        .and_then(|opened| opened.pointer("/result/_meta")),
+                );
+                let effective = super::tooling::effective(reported.as_ref(), &facts, &options);
+                prompt.prompt = super::tooling::with_tooling(
+                    &prompt.prompt,
+                    &super::tooling::render(&effective, &facts),
+                );
+                session.set_tooling(effective);
+                let end = match super::completion::end_builder_after(
                     writer.clone(),
                     &start,
                     Some(self.continuity.clone()),
+                    self.after_start_steps,
                 ) {
                     Ok(end) => end,
                     Err(error) => {
@@ -228,10 +257,21 @@ impl PreparedLifecycle {
                 .await;
                 if coordinated.record_error.is_none()
                     && let Some(end) = coordinated.end.as_ref()
-                    && let Err(error) =
-                        super::completion::claim_after_end(&writer, &start, &end.appended)
                 {
-                    coordinated.record_error = Some(error);
+                    match super::completion::claim_after_end(&writer, &start, &end.appended) {
+                        // No claim in the run's closing words: one it made through `respond` is
+                        // reconciled against how it ended. A failure here never fails the run's
+                        // own record.
+                        Ok(None) => {
+                            if let Err(error) =
+                                super::completion::reconcile_at_end(&writer, &start)
+                            {
+                                eprintln!("{error}");
+                            }
+                        }
+                        Ok(Some(_)) => {}
+                        Err(error) => coordinated.record_error = Some(error),
+                    }
                 }
                 coordinated
             }
@@ -355,6 +395,12 @@ fn before_start_outcome(
 }
 
 impl PreparedDispatch {
+    /// The Disciplines this run is delivered, whose tools its tooling block places.
+    pub fn with_disciplines(mut self, disciplines: Vec<super::tooling::Discipline>) -> Self {
+        self.tooling.disciplines = disciplines;
+        self
+    }
+
     /// Construct the only production permission callback from this exact decided start.
     fn permissions(
         &self,
@@ -424,12 +470,31 @@ impl PreparedDispatch {
                 &self.placement.runtime,
             ),
         );
-        super::prompt::add_consent(&mut request.prompt, &consent, &self.workspace);
+        // WHAT MARS IS TOLD FOR THIS CONSENT (`permissions.runtime_options`), and the
+        // consent the run is told of its tooling.
+        let consent_said = consent_projection.clone();
+        let mut facts = self.tooling;
+        facts.consent = serde_json::from_str(&consent_projection.dumps())
+            .map_err(|error| format!("the run's consent is not readable: {error}"))?;
+        let consent_options = super::tooling::consent_options(&facts);
+        if let Some(options) = self
+            .run
+            .meta
+            .get_mut("mars/options")
+            .and_then(Value::as_object_mut)
+        {
+            options.extend(consent_options.options.clone());
+        }
+        let notes = super::prompt::consent_notes(&consent_said, facts.unasked());
+        super::prompt::add_consent(&mut request.prompt, &notes);
         if let Some(continuation) = request.continuation.as_mut() {
-            super::prompt::add_consent(continuation, &consent, &self.workspace);
+            super::prompt::add_consent(continuation, &notes);
         }
         let prepared_payloads =
             super::prompt::payload_digests(&request.prompt, request.continuation.as_deref());
+        // THE PAYLOAD AS IT WILL BE SENT (consent added): Python's `payload_built`.
+        self.after_start_steps
+            .push(("payload_built".to_owned(), Py::Float(now())));
         let policy =
             NativeStartPolicy::from_start(&root, &self.start)?.with_consent(consent_projection);
         let active = active_from(&self.start)?;
@@ -515,6 +580,8 @@ impl PreparedDispatch {
             prompt,
             continuation_prompt: request.continuation,
             continuity,
+            after_start_steps: self.after_start_steps,
+            tooling: (facts, consent_options),
         })
     }
 }
@@ -646,6 +713,68 @@ pub fn compose_decided(
         None
     };
     request.decision.model_chosen_by_caller = request.selection.model.is_some();
+    // WHAT SELECTION DECIDED OF THE WORK'S ROUTING (Python's `routed_record`).
+    if let Some(routed) = request.context.routing.take() {
+        let informed = informed(offers, &selected, &request.selection)?;
+        let floor = selected
+            .model
+            .as_ref()
+            .is_some_and(|model| model.effort_floor_unverified);
+        request.context.routing = Some(super::provenance::decided(
+            routed,
+            informed,
+            floor,
+            request.selection.effort.is_some(),
+        ));
+    }
+    // WHERE EACH FIELD CAME FROM AND HOW IT BINDS (`dispatch.field_provenance`). The binding is
+    // `resolve_runtime`'s: one the record already holds (`recorded_runtime`) cites no
+    // declaration; a Participant's default applied now cites its declaration.
+    let bound = if request.selection.runtime.is_some() {
+        super::provenance::Binding {
+            runtime: request.selection.runtime.clone(),
+            source: request.decision.runtime_source.clone(),
+            act: request.decision.runtime_binding.clone(),
+            declaration: None,
+        }
+    } else if selected.preferred_used {
+        super::provenance::Binding {
+            runtime: Some(selected.placement.runtime.clone()),
+            source: request.decision.runtime_source.clone(),
+            act: request.decision.runtime_binding.clone(),
+            declaration: request
+                .selection
+                .preference_existing_binding
+                .is_none()
+                .then(|| request.selection.preference_basis.clone())
+                .flatten(),
+        }
+    } else {
+        super::provenance::Binding::default()
+    };
+    let field_binding = super::provenance::record(
+        &request.provenance,
+        &bound,
+        request.decision.requested_model.as_deref(),
+        request.decision.requested_effort.as_deref(),
+        &super::provenance::Filled {
+            runtime: Some(selected.placement.runtime.clone()),
+            model: selected
+                .model
+                .as_ref()
+                .and_then(|model| model.model.clone()),
+            effort: selected
+                .model
+                .as_ref()
+                .and_then(|model| model.effort.clone()),
+            // Native selection places no tier tuple (`routingModels`): nothing is ever
+            // `selected_tier`, so a runtime it chose is `automatic`.
+            tier_met: false,
+        },
+        request.context.routing.as_ref(),
+    );
+    request.context.field_sources = Some(super::provenance::sources(&field_binding));
+    request.context.field_binding = Some(field_binding);
     request.decision.selection_inputs = to_py(&selected)?;
     request.decision.selection_because = selected.because.join("; ");
     request.context.workspace = Some(workspace.clone());
@@ -715,7 +844,34 @@ pub fn compose_decided(
         open_timeout: request.open_timeout,
         cleanup_timeout: request.cleanup_timeout,
     };
+    let tooling = super::tooling::Facts {
+        backend: selected.placement.runtime.clone(),
+        workspace: workspace.clone(),
+        mcp_servers: run.mcp_servers.clone(),
+        requested_model: run
+            .meta
+            .get("mars/options")
+            .and_then(|options| options.get("model"))
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        consent: Value::Null,
+        contract: backend.get("contract").cloned(),
+        execution_mode: mode.record.clone(),
+        disciplines: Vec::new(),
+        local: selected.placement.node == super::LOCAL,
+        windows: if selected.placement.node == super::LOCAL {
+            cfg!(windows)
+        } else {
+            offer
+                .facts
+                .as_ref()
+                .and_then(|facts| facts.get("flavour"))
+                .and_then(Value::as_str)
+                == Some("windows")
+        },
+    };
     Ok(PreparedDispatch {
+        tooling,
         start,
         binding,
         placement: selected.placement.clone(),
@@ -727,7 +883,46 @@ pub fn compose_decided(
         corpus: request.corpus,
         continuity_previous: request.continuity_previous,
         resumed_from: request.resumed_from,
+        after_start_steps: request.after_start_steps,
     })
+}
+
+/// Python's `active` (`service.select`): whether a standing statement speaks of any model a
+/// capability-eligible runtime offers (`_informed`), or, for exploratory work, whether one lists a
+/// model to explore. Eligible: every runtime native selection did not exclude, the named-only
+/// ones aside.
+fn informed(
+    offers: &[NodeOffer],
+    selected: &selection::Decision,
+    request: &selection::Request,
+) -> Result<bool, String> {
+    let Some(need) = request.need.as_ref() else {
+        return Ok(false);
+    };
+    for considered in &selected.considered {
+        if considered.outcome == "excluded"
+            || selection::NAMED_ONLY.contains(&considered.runtime.as_str())
+        {
+            continue;
+        }
+        let Some(backend) = offers
+            .iter()
+            .filter(|offer| offer.node == considered.node)
+            .flat_map(|offer| offer.backends.iter())
+            .find(|backend| {
+                backend.get("id").and_then(Value::as_str) == Some(considered.runtime.as_str())
+            })
+        else {
+            continue;
+        };
+        let rows = super::model::judged(backend, &request.standing, need, None, None)?;
+        if rows.iter().any(|row| row.by.is_some())
+            || (request.exploratory && rows.iter().any(|row| row.candidate.model.is_some()))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn runtime_binding(
@@ -893,6 +1088,8 @@ mod tests {
             cleanup_timeout: Duration::from_secs(2),
             continuity_previous: crate::mars::continuity::Previous::default(),
             resumed_from: false,
+            after_start_steps: Vec::new(),
+            provenance: Default::default(),
         }
     }
 

@@ -122,6 +122,7 @@ fn fallback_reply_commits_once_as_one_plain_answer() {
         at: 1_796_000_499.0,
         text: "Must not reuse a record id.".into(),
         written_by: "codex/session-native".into(),
+        appended: None,
     }
     .commit()
     .unwrap_err();
@@ -136,6 +137,7 @@ fn fallback_reply_commits_once_as_one_plain_answer() {
         at: 1_796_000_500.25,
         text: "The native answer.".into(),
         written_by: "codex/session-native".into(),
+        appended: None,
     }
     .commit()
     .unwrap();
@@ -255,6 +257,7 @@ fn fallback_reply_commits_once_as_one_plain_answer() {
         at: 1_796_000_501.0,
         text: "Must not be posted.".into(),
         written_by: "codex/session-native".into(),
+        appended: None,
     }
     .commit()
     .unwrap_err();
@@ -279,6 +282,7 @@ fn fallback_reply_commits_once_as_one_plain_answer() {
         at: 1_796_000_501.75,
         text: "This later run owns a new answer.".into(),
         written_by: "codex/session-native".into(),
+        appended: None,
     }
     .commit()
     .unwrap();
@@ -296,6 +300,7 @@ fn fallback_reply_commits_once_as_one_plain_answer() {
         at: 1_796_000_501.8,
         text: "This exact run must not answer twice.".into(),
         written_by: "codex/session-native".into(),
+        appended: None,
     }
     .commit()
     .unwrap_err();
@@ -314,6 +319,7 @@ fn fallback_reply_commits_once_as_one_plain_answer() {
         at: 1_796_000_502.0,
         text: "Must not be posted either.".into(),
         written_by: "codex/session-native".into(),
+        appended: None,
     }
     .commit()
     .unwrap_err();

@@ -754,12 +754,25 @@ pub struct Routing<'a> {
     pub persona: Option<&'a str>,
     pub repository: Option<&'a Py>,
     pub requirements: Option<&'a Py>,
+    /// What the request recorded of its Workflow step's tier (`workflow_default_tier`); read
+    /// before the activity's current signals (`routing_now`).
+    pub workflow_tier: Option<&'a str>,
+    /// The tier inherited from the work this continues, and the requests it was read from, as
+    /// the request recorded them (`routing_now`).
+    pub inherited_tier: Option<&'a str>,
+    pub inherited_from: Option<&'a Py>,
 }
 
 /// `routing_inputs(cv, ...)`: the tier this work needs and everything that decided it, in the
 /// shape a request records; `None` when nothing says anything.
 pub(crate) fn routing_inputs(rec: &mut Rec<'_, '_>, asked: &Routing<'_>) -> R<Option<Py>> {
-    let (workflow, activity_sensitive) = activity_signals(rec, asked.activity)?;
+    let (signalled, activity_sensitive) = activity_signals(rec, asked.activity)?;
+    // `workflow_tier or signals.get("default_tier")`.
+    let workflow = asked
+        .workflow_tier
+        .filter(|tier| !tier.is_empty())
+        .map(str::to_owned)
+        .or(signalled);
     let authority = asked.authority_sensitive || activity_sensitive;
     let reviewed = asked
         .repository
@@ -771,7 +784,16 @@ pub(crate) fn routing_inputs(rec: &mut Rec<'_, '_>, asked: &Routing<'_>) -> R<Op
     let named = asked.difficulty.filter(|d| difficulty_tier(Some(d)).is_some());
     let advisory = asked.advisory_tier.filter(|t| !t.is_empty());
     let requirements = asked.requirements.filter(|r| r.is_dict());
-    let (mut inherited_tier, mut inherited_from): (Option<String>, Vec<Py>) = (None, Vec::new());
+    let (mut inherited_tier, mut inherited_from): (Option<String>, Vec<Py>) = (
+        asked
+            .inherited_tier
+            .filter(|tier| !tier.is_empty())
+            .map(str::to_owned),
+        match asked.inherited_from {
+            Some(Py::List(from)) => from.clone(),
+            _ => Vec::new(),
+        },
+    );
     let (tier, sources): (Option<String>, Vec<String>) = match requirements {
         Some(req) => {
             let mut forced = Vec::new();
@@ -791,10 +813,11 @@ pub(crate) fn routing_inputs(rec: &mut Rec<'_, '_>, asked: &Routing<'_>) -> R<Op
             );
             // The old field for what was inherited, for readers that know only it.
             let took = |name: &str| req.get(name).filter(|f| f.truthy());
-            if [took("solution"), took("reasoning")]
-                .iter()
-                .flatten()
-                .any(|f| f.get("source").and_then(Py::as_str) == Some("inherited"))
+            if inherited_tier.is_none()
+                && [took("solution"), took("reasoning")]
+                    .iter()
+                    .flatten()
+                    .any(|f| f.get("source").and_then(Py::as_str) == Some("inherited"))
             {
                 let fields = pyjson::dict([
                     ("solution", req.get("solution").cloned().unwrap_or(Py::None)),
@@ -859,6 +882,12 @@ pub(crate) fn routing_inputs(rec: &mut Rec<'_, '_>, asked: &Routing<'_>) -> R<Op
                 )
             } else if let Some(tier) = difficulty_tier(asked.difficulty) {
                 (Some(tier.to_owned()), vec!["difficulty".to_owned()])
+            } else if let Some(tier) = inherited_tier
+                .as_deref()
+                .filter(|tier| TIERS.contains(tier))
+            {
+                // The tier inherited from the work this continues, only when nothing at all said.
+                (Some(tier.to_owned()), vec!["inherited".to_owned()])
             } else {
                 (None, Vec::new())
             }
@@ -978,6 +1007,7 @@ pub fn read(
                 persona: ask.persona.as_deref(),
                 repository: ask.repository.as_ref(),
                 requirements: required.requirements.as_ref(),
+                ..Routing::default()
             },
         )?;
         Ok(Ok(pyjson::dict([

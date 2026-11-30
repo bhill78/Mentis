@@ -113,9 +113,7 @@ Progress after the inventory commit:
   without it. The report address is the front's own (`--answers-at` parity). Oracle cases pin
   the token, clock and address on both sides.
 
-  Still Python around it, to port before Python is retired: the report route
-  `POST /api/detached/{op}/report` and the resumption it claims (`claim_resumption` has no
-  native port).
+  The helper's report route and the resumption it claims are native too (both below).
 
 - Compatibility closures (2026-11-30): `respond` and `record_outcome` refuse a placement
   other than the request's own post natively, with Python's thread listing. Two boundary
@@ -254,6 +252,51 @@ Progress after the inventory commit:
   `extra` (several, for a block), a `because`/`result_kind` that is not text, a result that
   is deleted or not held material, a
   block beside characters Python's tables clip, and a claim made after its run's end.
+
+- **Replies with lists stay native (2026-11-30).** `respond` (and `check_rendering` of a draft)
+  forwarded every text with two lines that could start list items, because a list can be a
+  written choice (`conversation.choices.find`, which `prose_decisions` raises as a decision
+  form). On TEST that was 196 of the last 600 replies; Python's detector finds a choice in 2 of
+  them. `render_report::could_hold_a_choice` now also needs what `choices.find` needs: the
+  list's own lead-in asking for a choice (`CUE`, in whole words, read generously wherever a
+  letter outside ASCII could decide), the question right after it (`TRAIL`), two items named
+  as options, or a `checklist` block. It stays a superset by construction and by test
+  (`mentis-ops/tests/choices_superset.rs` compares it with `choices.find` over 83,762 texts:
+  never false where Python finds one). By a Python emulation of the same rules over those 600
+  replies, about 11 are still forwarded. `check_rendering` of a draft with a plain list is
+  answered natively too, and compared with Python (`object_reads`, "a list that asks nothing").
+
+  Closed with it, a gap `respond` had: a reply that ENDS asking leave ("Should I merge it
+  now?") is raised by Python as a decision form for the owner (`prose_decisions.leave_asked`);
+  the native path answered it without one. `render_report::could_end_asking_leave` forwards
+  those, by the same kind of superset and test.
+
+- **The detached report route (2026-11-30), the `detached_report` family.** `POST
+  /api/detached/{op}/report` is native where this front dispatches (`front/detached_door.rs`,
+  `detached::report`): the token's digest, the spent token, the report Turn,
+  `detached-reported` and the resumption it claims in one writer job; the resumed work starts
+  natively. Forwarded with nothing written: a request Python would refuse before its route
+  (Host, Origin, no `X-Mentis-Client`, a worker grant, another Brain named, a body that is no
+  JSON object) and a shape the claim leaves unread. Parity: the `report` steps of
+  `tests/resumption.rs`; end to end `tests/native_detached_report.rs`.
+
+- **Two defects in native dispatch, found by `tests/native_respond_end.rs` and fixed
+  (2026-11-30).** (1) The door compared a request's `corpus` with a native grant's `corpus` (the
+  Brain's identity), while `mentis-mcp` sends the Brain's path: every Mentis tool call of a
+  natively dispatched run was forwarded to Python, which holds no native grant. (2) The native
+  reconciler passed over ends whose `response_owner` is not `dispatch-completion`, so a claim
+  made through `respond` was never met: a native run's end now does
+  `dispatch._reconcile_at_end` (`review_writes::reconcile_at_end`).
+
+- **A resumed run that cannot start says so (2026-11-30)**
+  (`mars::failure::unstarted_resumption`), and a before-start failure uses up the hand-off it
+  failed, so a later retry is not refused for naming none (`mars/admission.rs`).
+
+  **Open, and urgent for a native TEST:** a native run's call to an operation Rust does not
+  answer (the still-Python names above, and every forwarded shape, such as `delegate` naming a
+  runtime) reaches a Python that does not hold the run's grant, so by the code it is refused.
+  Closing it is either porting those shapes or giving Python the grant, as session grants are
+  handed over; that choice is the coordinator's.
 
 The remaining baseline count is therefore **12 still-Python names** (`delegate` keeps the
 forwarded shapes above).

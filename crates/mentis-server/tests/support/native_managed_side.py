@@ -24,6 +24,9 @@ def seed(root: str) -> None:
     cv.join(owner, conversation, attributed_to=owner)
     cv.join(agent, conversation, attributed_to=owner)
     words = "Use this exact managed request."
+    if mode == "non-ascii":
+        # A managed message outside ASCII: its digests are of the characters themselves.
+        words = "R\u00e9pondez \u2014 use this exact \u201cmanaged\u201d request \U0001F600."
     parts = [text(words)]
     turn = cv.say(conversation, owner, parts, addressed_to=[agent], written_by=owner)
     governed = None
@@ -447,6 +450,7 @@ def seed(root: str) -> None:
         json.dumps(
             {
                 "brain": brain_key(corpus),
+                "words": words,
                 "owner": owner,
                 "agent": agent,
                 "conversation": conversation,

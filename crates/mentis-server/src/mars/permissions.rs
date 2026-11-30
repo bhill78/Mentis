@@ -53,7 +53,7 @@ const SELF_DECIDED: [&str; 11] = [
     "WebSearch",
 ];
 
-const HARD_SECRET_GLOBS: [&str; 22] = [
+pub(super) const HARD_SECRET_GLOBS: [&str; 22] = [
     ".env",
     ".env.local",
     ".env.development",
