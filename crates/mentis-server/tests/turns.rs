@@ -881,6 +881,90 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&cli, op, under);
     step(&bare, op, json!({"expectation": s("s_close"), "result": "done", "outcome": "again"}));
 
+    // `arm_detached`: the run's carrier arms a detached helper from its own promise post, within
+    // the thread of the request armed; what is refused is refused in Python's words, the listing
+    // of where a run may place its posts included.
+    let op = "arm_detached";
+    let arm = &ids["arm"];
+    let a = |k: &str| arm[k].as_str().unwrap().to_owned();
+    let r1 = answering(ids, "r1");
+    let armed = |post: &str, key: &str| {
+        json!({"what": "  deploy watcher
+", "result_location": " /tmp/deploy.log ",
+               "arming_post": post, "op_key": key})
+    };
+    let mut first = armed(&a("promise"), "ad1");
+    first["pid"] = json!(4242);
+    step(&r1, op, first.clone());
+    // A resend answers the same arm without its token; the key for another call is refused.
+    step(&r1, op, first);
+    step(&r1, op, armed(&a("promise"), "ad1"));
+    // A shorter wait, a fractional one, and a server that says no address.
+    let mut short = armed(&a("promise"), "ad2");
+    short["expires_in"] = json!(60);
+    step(&r1, op, short);
+    let mut part = armed(&a("promise"), "ad3");
+    part["expires_in"] = json!(1.5);
+    part["pid"] = Value::Null;
+    step(&r1, op, part);
+    step(&r1, op, armed(&a("promise"), "ad_noaddr"));
+    let mut most = armed(&a("promise"), "ad4");
+    most["expires_in"] = json!(21600);
+    // Another execution of the same request: no run of its own armed it.
+    let mut other_run = r1.clone();
+    other_run["instance"] = json!("E-unstarted");
+    step(&other_run, op, most);
+    for (n, (field, value)) in [
+        ("what", json!("   ")),
+        ("what", json!(7)),
+        ("result_location", Value::Null),
+        ("pid", json!(0)),
+        ("pid", json!(-3)),
+        ("pid", json!(true)),
+        ("pid", json!("12")),
+        ("pid", json!(1.5)),
+        ("expires_in", json!(0)),
+        ("expires_in", json!(-1)),
+        ("expires_in", json!(21601)),
+        ("expires_in", json!(21600.5)),
+        ("expires_in", json!(true)),
+        ("expires_in", json!("60")),
+        ("arming_post", Value::Null),
+        ("arming_post", json!(7)),
+        ("arming_post", json!("ent-ffffffffffff")),
+        ("arming_post", json!(s("workflow"))),
+        ("arming_post", ids["runs"]["r1"]["turn"].clone()),
+        ("arming_post", json!(a("elsewhere"))),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut args = armed(&a("promise"), &format!("ad_bad{n}"));
+        args[field] = value;
+        step(&r1, op, args);
+    }
+    // Nobody's request, another's, and no request at all.
+    let mut intruder = r1.clone();
+    intruder["participant"] = json!(s("builder"));
+    step(&intruder, op, armed(&a("promise"), "ad_other"));
+    step(&none, op, armed(&a("promise"), "ad_none"));
+    // Within the work: a post answering the request, one replying to work delegated under it,
+    // and one the request's recorded lineage reaches.
+    step(&answering(ids, "r3"), op, armed(&a("answered"), "ad5"));
+    step(&answering(ids, "r2"), op, armed(&a("delegated"), "ad6"));
+    let lineage = grant(&s("coach"), "E-named", Some(&a("named_req")), &c1);
+    step(&lineage, op, armed(&a("named_post"), "ad7"));
+    // Outside it, with the listing of where the run may place its posts.
+    step(&r1, op, armed(&a("stray"), "ad_stray"));
+    step(&r1, op, armed(&a("delegated"), "ad_sibling"));
+    step(&narrowed, op, armed(&a("follow_reply"), "ad_follow"));
+    step(&lineage, op, armed(&a("stray"), "ad_stray_named"));
+    step(&answering(ids, "r2"), op, armed(&a("stray"), "ad_stray_delegator"));
+    // An arm's own post is part of the work from then on; a met request arms nothing.
+    step(&r1, op, armed(&a("promise"), "ad8"));
+    let met = grant(&s("coach"), "E-met", Some(&a("met_req")), &c1);
+    step(&met, op, armed(&a("met_post"), "ad_met"));
+
     // A challenge records its own established objection note and evidence on the dispute. It
     // changes no standing and revokes nothing. These go last because an open challenge is an
     // intentional compatibility-forward boundary for record_outcome.
@@ -897,6 +981,17 @@ fn steps(ids: &Value) -> Vec<Value> {
     let op = "withdraw_challenge";
     step(&material, op, json!({"dispute": format!("id-{challenge_step:04}-2"),
                                "because": "  the new run agrees  ", "op_key": "g3"}));
+    // What each side pins for an arm: the token it draws and the address the server answers at.
+    for (n, s) in out.iter_mut().enumerate() {
+        if s["op"] == "arm_detached" {
+            s["token"] = json!(format!("token-{n:04}-{}", "x".repeat(32)));
+            s["answers_at"] = if s["args"]["op_key"] == json!("ad_noaddr") {
+                json!("  ")
+            } else {
+                json!(" http://127.0.0.1:8780/ ")
+            };
+        }
+    }
     out
 }
 
@@ -1033,11 +1128,15 @@ fn rust_answer(w: &Writer, window: &Arc<Window>, s: &Value) -> Value {
             .map(|i| i.as_str().unwrap().to_owned())
             .collect();
         let mut next = |_: &str| ids.remove(0);
+        // As the Python side pins `secrets.token_urlsafe` and the server's address for a step.
+        let token = || s["token"].as_str().map(str::to_owned);
         let mut world = World {
             now: s["at"].as_f64().unwrap(),
             new_id: &mut next,
             window: &window,
             bundle: &bundle,
+            report_at: s["answers_at"].as_str(),
+            token: &token,
         };
         let args = pyjson::loads(&s["args"].to_string()).unwrap();
         let g = grant_of(&s["grant"]);

@@ -542,17 +542,21 @@ async fn turn_answer(
         host: identity.host.clone(),
     };
     let op = op.to_owned();
+    let report_at = shared.native_via.clone();
     let ran = tokio::task::spawn_blocking(move || {
         writer.run(move |tx| {
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0.0, |since| since.as_secs_f64());
             let mut next = new_id;
+            let token = || crate::session_grant::token().ok();
             let mut world = turns::World {
                 now,
                 new_id: &mut next,
                 window: &window,
                 bundle: &bundle,
+                report_at: Some(&report_at),
+                token: &token,
             };
             turns::job(tx, &op, &grant, &parsed, &mut world)
         })
