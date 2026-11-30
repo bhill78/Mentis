@@ -67,7 +67,7 @@ Status has three meanings:
 | `anchor` | Still Python | Conversation interaction writer family. |
 | `react` | Still Python | Conversation interaction writer family. |
 | `deep_dive` | Still Python | Conversation interaction/delegation family. |
-| `attach_follow_up` | Still Python | M4 follow-up family using native continuation and recovery. |
+| `attach_follow_up` | Rust-owned | `follow_ups`; hands follow-up requests to open work with native continuation/recovery. |
 | `resume_intake` | Still Python | M4 continuation family using native dispatch. |
 | `respond` | Rust-owned | `respond`; close outcome, choice, placement and dispatch variants now that M4 is native. |
 | `record_material` | Rust-owned | `ladder_writes`; close `regarding`/outcome placement compatibility forwards. |
@@ -89,8 +89,12 @@ Progress after the inventory commit:
   participants when new, preserves existing alias spelling, enforces coordination under
   recorded requests for sessions, joins participants to conversations, and records causal
   summon acts in one keyed M2 transaction.
+- `attach_follow_up` is Rust-owned by the `follow_ups` family. It attaches follow-up
+  requests to open work, verifies request lineage and caller boundaries, performs
+  native continuation and recovery reconciliation when target work is waiting, and
+  records the follow-up act and links in one keyed M2 transaction.
 
-The remaining baseline count is therefore **21 still-Python names**.
+The remaining baseline count is therefore **20 still-Python names**.
 
 ## M4 blockers that are now removed
 
