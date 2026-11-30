@@ -560,6 +560,24 @@ fn steps(ids: &Value) -> Vec<Value> {
     // A reserved name is refused (participant_names.reserved_as).
     step(&organising, op, json!({"alias": "Codex", "op_key": "sm8"}));
 
+    // `attach_follow_up`: hands the owner's follow-up request to open work in the same Conversation.
+    let op = "attach_follow_up";
+    step(&plain, op, json!({"work": s("plain"), "op_key": "af1"}));
+    step(&plain, op, json!({"work": "opr-nothing", "op_key": "af2"}));
+    step(&deep, op, json!({"work": s("plain"), "op_key": "af3"}));
+    step(&plain, op, json!({"work": s("binned"), "op_key": "af4"}));
+    step(&cli, op, json!({"work": s("plain"), "op_key": "af5"}));
+    step(&cli, op, json!({"work": s("plain"), "under": s("s_req"), "op_key": "af6"}));
+    step(&none, op, json!({"work": s("plain"), "op_key": "af7"}));
+    step(&plain, op, json!({"work": s("s_parked"), "op_key": "af8"}));
+    let mut builder_on_free = free.clone();
+    builder_on_free["participant"] = json!(s("builder"));
+    builder_on_free["instance"] = json!("E-builder-free");
+    step(&builder_on_free, op, json!({"work": s("plain"), "op_key": "af_coord"}));
+    step(&free, op, json!({"work": s("plain"), "because": "follow-up instruction", "op_key": "af9"}));
+    step(&free, op, json!({"work": s("plain"), "because": "follow-up instruction", "op_key": "af9"}));
+    step(&free, op, json!({"work": s("plain"), "op_key": "af10"}));
+
     // `record_request` by a hand-started session: a request of its own, with everything it may
     // say; under one it recorded (the owner's permission inherited, never widened), under another
     // session's, and refused under the owner's stop, another's work, or nothing.
