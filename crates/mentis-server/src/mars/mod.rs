@@ -631,20 +631,18 @@ fn checked_deadline(
 }
 
 fn error_from_answer(phase: &'static str, answer: Value) -> NativeError {
-    let kind = match answer
-        .pointer("/error/data/mars/kind")
-        .and_then(Value::as_str)
-    {
-        Some("interrupted") => NativeErrorKind::Interrupted,
-        Some("backend_unavailable") => NativeErrorKind::BackendUnavailable,
-        Some("rate_limited") => NativeErrorKind::RateLimited,
-        Some(kind) if kind.contains("admission") => NativeErrorKind::AdmissionRefused,
-        // ACP's own -32000 is auth (Python's `_error_from_exception`: `auth_required`), checked
-        // by code so it is found however the backend words it.
-        _ if answer.pointer("/error/code").and_then(Value::as_i64) == Some(-32000) => {
-            NativeErrorKind::AuthRequired
+    // ACP's own -32000 is auth, decided FIRST and by code, as Python's `_error_from_exception` does
+    // (`auth_required` before MARS's `kind` is read), so it is found however the backend words it.
+    let kind = if answer.pointer("/error/code").and_then(Value::as_i64) == Some(-32000) {
+        NativeErrorKind::AuthRequired
+    } else {
+        match answer.pointer("/error/data/mars/kind").and_then(Value::as_str) {
+            Some("interrupted") => NativeErrorKind::Interrupted,
+            Some("backend_unavailable") => NativeErrorKind::BackendUnavailable,
+            Some("rate_limited") => NativeErrorKind::RateLimited,
+            Some(kind) if kind.contains("admission") => NativeErrorKind::AdmissionRefused,
+            _ => NativeErrorKind::Protocol,
         }
-        _ => NativeErrorKind::Protocol,
     };
     let message = answer
         .pointer("/error/message")
@@ -2617,6 +2615,13 @@ mod tests {
             assert_eq!(error.phase, "open");
             assert_eq!(error.raw.unwrap()["error"]["data"]["mars"]["kind"], raw);
         }
+        // A -32000 carrying a MARS kind is still auth: Python decides by code first.
+        let auth_with_kind = error_from_answer(
+            "prompt",
+            json!({"error": {"code": -32000, "message": "Authentication required",
+                             "data": {"mars": {"kind": "rate_limited"}}}}),
+        );
+        assert_eq!(auth_with_kind.kind, NativeErrorKind::AuthRequired);
         // ACP's own -32000 is auth however the backend words it (Python's `auth_required`).
         let auth = error_from_answer(
             "prompt",
