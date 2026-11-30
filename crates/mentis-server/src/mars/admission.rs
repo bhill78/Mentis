@@ -77,6 +77,9 @@ pub struct Authored {
     pub repository: Option<Py>,
     pub execution_mode: Option<mode::Selection>,
     pub managed: Option<Py>,
+    /// What the owner opened for this one managed exchange, each as the run is told it
+    /// (`message_context.authorized`).
+    pub managed_opens: Vec<String>,
     pub need: model::Need,
     pub exploratory: bool,
     pub standing: Vec<Value>,
@@ -249,6 +252,10 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
     let authority = authority_for_start(&mut rec, expectation).map_err(policy_read)?;
     let follow_up_note = follow_up_note(&mut rec, expectation)?;
     let managed = managed_context(&mut rec, &turn)?;
+    let managed_opens = match managed.as_ref() {
+        Some(context) => authorized(&mut rec, context, owner.as_deref())?,
+        None => Vec::new(),
+    };
     let execution_mode = execution_mode(&mut rec, expectation, owner.as_deref())?;
     let governing = governing_components(&mut rec, &conversation, persona.as_deref(), &governed)?;
     let standing = model::standing(rec.tx)?;
@@ -316,6 +323,7 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         repository,
         execution_mode,
         managed,
+        managed_opens,
         need,
         exploratory,
         standing,
@@ -1013,6 +1021,87 @@ fn managed_context(rec: &mut Rec<'_, '_>, turn: &str) -> Result<Option<Py>, Writ
             "the native request Turn has more than one routed managed snapshot",
         )),
     }
+}
+
+/// `magnet.scope.authorization` as the prompt says it: the owner's own act on the asking Turn,
+/// never for a synthesis exchange, among the newest four for this Magnet. The door decides what
+/// may be read; this only tells the run.
+fn authorized(
+    rec: &mut Rec<'_, '_>,
+    context: &Py,
+    owner: Option<&str>,
+) -> Result<Vec<String>, WriteError> {
+    let text = |key: &str| {
+        context
+            .get(key)
+            .and_then(Py::as_str)
+            .filter(|value| !value.is_empty())
+    };
+    let synthesis = context
+        .get("selector")
+        .and_then(|selector| selector.get("perspective"))
+        .is_some_and(Py::truthy);
+    let (Some(magnet), Some(turn), Some(owner), false) =
+        (text("magnet"), text("turn"), owner, synthesis)
+    else {
+        return Ok(Vec::new());
+    };
+    let mut newest = 0;
+    for act in rec.on_turn(turn).map_err(policy_read)?.into_iter().rev() {
+        if !act.is("magnet-exchange-authorized")
+            || act.detail_get("magnet").ok().flatten().and_then(Py::as_str) != Some(magnet)
+        {
+            continue;
+        }
+        newest += 1;
+        if newest > 4 {
+            break;
+        }
+        if act.execution.as_deref().is_some_and(|e| !e.is_empty())
+            || act.actor.as_deref() != Some(owner)
+            || act.detail_get("turn").ok().flatten().and_then(Py::as_str) != Some(turn)
+        {
+            continue;
+        }
+        if let Some(opens) = act.detail_get("opens").ok().flatten().and_then(opened) {
+            return Ok(opens);
+        }
+    }
+    Ok(Vec::new())
+}
+
+/// `scope._opens`: what an authorization opens, validated, in the words the run is told.
+fn opened(value: &Py) -> Option<Vec<String>> {
+    let list = value
+        .as_list()
+        .filter(|list| (1..=4).contains(&list.len()))?;
+    let mut said = Vec::new();
+    for one in list {
+        let Py::Dict(fields) = one else {
+            return None;
+        };
+        let only = |allowed: &[&str]| {
+            fields
+                .iter()
+                .all(|(key, _)| allowed.contains(&key.as_str()))
+        };
+        let words = match one.get("kind").and_then(Py::as_str)? {
+            "collection" => {
+                let collection = one.get("collection").and_then(Py::as_str)?.trim();
+                if collection.is_empty() || !only(&["kind", "collection"]) {
+                    return None;
+                }
+                format!("collection {collection}")
+            }
+            "runtime-web-search" if only(&["kind"]) => "your runtime's own web search".to_owned(),
+            _ => return None,
+        };
+        if said.contains(&words) {
+            return None;
+        }
+        said.push(words);
+    }
+    Some(said)
 }
 
 pub(crate) fn model_need(routing: Option<&Py>) -> Result<model::Need, WriteError> {

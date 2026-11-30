@@ -1376,14 +1376,16 @@ fn text_digest(text: &str) -> String {
     sha256_hex(text.as_bytes())
 }
 
-fn canonical(value: &Py) -> String {
+/// `message_context.canonical`: sorted keys, no spaces, and every character written as itself
+/// (`ensure_ascii=False`): the managed digests are of these bytes.
+pub(super) fn canonical(value: &Py) -> String {
     match value {
         Py::None => "null".into(),
         Py::Bool(true) => "true".into(),
         Py::Bool(false) => "false".into(),
         Py::Int(n) => n.clone(),
         Py::Float(n) => n.to_string(),
-        Py::Str(_) => value.dumps(),
+        Py::Str(_) => pyjson::dump(value),
         Py::List(items) => format!(
             "[{}]",
             items.iter().map(canonical).collect::<Vec<_>>().join(",")
@@ -1395,7 +1397,9 @@ fn canonical(value: &Py) -> String {
                 "{{{}}}",
                 items
                     .into_iter()
-                    .map(|(key, value)| format!("{}:{}", Py::str(key).dumps(), canonical(value)))
+                    .map(|(key, value)| {
+                        format!("{}:{}", pyjson::dump(&Py::str(key)), canonical(value))
+                    })
                     .collect::<Vec<_>>()
                     .join(",")
             )
@@ -1475,4 +1479,32 @@ fn now() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0.0, |since| since.as_secs_f64())
+}
+
+#[cfg(test)]
+mod canonical_tests {
+    use super::*;
+
+    /// The bytes and digest `mentis.fluid.message_context.canonical` / `digest` give for the same
+    /// value: a Magnet request outside ASCII is verified, not refused.
+    #[test]
+    fn managed_digests_are_python_s_outside_ascii() {
+        let said =
+            "R\u{e9}pondez \u{201c}ici\u{201d} \u{1f600} \u{2028}\u{7f}\u{1}\u{8}\u{c}\n\r\t\"\\";
+        let value = pyjson::dict([
+            ("z", Py::List(vec![Py::str(said)])),
+            (
+                "\u{e9}",
+                pyjson::dict([("b", Py::int(1)), ("a", Py::None), ("A", Py::Bool(true))]),
+            ),
+        ]);
+        assert_eq!(
+            canonical(&value),
+            "{\"z\":[\"R\u{e9}pondez \u{201c}ici\u{201d} \u{1f600} \u{2028}\u{7f}\\u0001\\b\\f\\n\\r\\t\\\"\\\\\"],\"\u{e9}\":{\"A\":true,\"a\":null,\"b\":1}}"
+        );
+        assert_eq!(
+            digest(&value),
+            "7fc505773cd1038819db729f5a071090385401b838db88378dbbec440f074bd6"
+        );
+    }
 }

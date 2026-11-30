@@ -49,14 +49,23 @@ fn oracle(script: &str, args: &[&str], stdin: &str) -> Value {
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .env("PYTHONIOENCODING", "utf-8")
         .env_remove("MENTIS_DISPATCH")
-        .arg(repo_root().join("crates/mentis-server/tests/support").join(script))
+        .arg(
+            repo_root()
+                .join("crates/mentis-server/tests/support")
+                .join(script),
+        )
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin.as_bytes())
+        .unwrap();
     let done = child.wait_with_output().unwrap();
     assert!(
         done.status.success(),
@@ -64,7 +73,11 @@ fn oracle(script: &str, args: &[&str], stdin: &str) -> Value {
         String::from_utf8_lossy(&done.stderr)
     );
     let out = String::from_utf8_lossy(&done.stdout);
-    let last = out.lines().rev().find(|line| line.starts_with('{')).unwrap_or("null");
+    let last = out
+        .lines()
+        .rev()
+        .find(|line| line.starts_with('{'))
+        .unwrap_or("null");
     serde_json::from_str(last).unwrap()
 }
 
@@ -74,7 +87,11 @@ fn seed(name: &str) -> (PathBuf, Value) {
     let tmp = std::fs::canonicalize(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let root = tmp.join(format!("native-telemetry-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
-    let seeded = oracle("native_managed_side.py", &[root.to_str().unwrap()], "");
+    let seeded = oracle(
+        "native_managed_side.py",
+        &[root.to_str().unwrap(), "non-ascii"],
+        "",
+    );
     (root, seeded)
 }
 
@@ -248,7 +265,10 @@ async fn native_run_end_acts_match_the_python_dispatcher_over_the_same_mars_tran
             "case {case}: accepted {} | still open {}",
             compared["accepted"], compared["open"]
         );
-        let differences = compared["differences"].as_array().cloned().unwrap_or_default();
+        let differences = compared["differences"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
         if !differences.is_empty() {
             failures.push(format!(
                 "case {case}: {} difference(s)\n{}",

@@ -145,7 +145,7 @@ def _dispatch(root: str, case: str) -> None:
             conversation=seeded["conversation"],
             turn=seeded["turn"],
             participant=seeded["agent"],
-            work="Use this exact managed request.",
+            work=seeded["words"],
             expectation=seeded["request"],
         )
     finally:
@@ -410,8 +410,9 @@ def _compare(native_root: str, python_root: str) -> None:
         n_path, p_path = told.split(os.pathsep)
         n_text = pathlib.Path(n_path).read_text(encoding="utf-8") if pathlib.Path(n_path).exists() else None
         p_text = pathlib.Path(p_path).read_text(encoding="utf-8") if pathlib.Path(p_path).exists() else None
-        n_lines = nn(n_text).splitlines() if n_text is not None else None
-        p_lines = pn(p_text).splitlines() if p_text is not None else None
+        # Named afresh: an id no record holds is numbered by its place in the prompt itself.
+        n_lines = _Norm(native["roles"])(n_text).splitlines() if n_text is not None else None
+        p_lines = _Norm(python["roles"])(p_text).splitlines() if p_text is not None else None
         if dump and n_lines is not None and p_lines is not None:
             case = pathlib.Path(native_root).name
             for side, lines in (("native", n_lines), ("python", p_lines)):

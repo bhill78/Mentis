@@ -863,7 +863,7 @@ fn production_handoff_composes_selection_and_start_only_from_the_request() {
         dispatch,
     } = prepared;
     assert_eq!(authored.work, "Use this exact managed request.");
-    assert!(prompt.full.contains("# Managed request context"));
+    assert!(prompt.full.contains("# Magnet request context"));
     let lifecycle = dispatch
         .lifecycle(
             writer.clone(),
