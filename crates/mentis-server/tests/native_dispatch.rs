@@ -307,6 +307,14 @@ async fn launch_selected_native_dispatch_drains_releases_and_completes_through_l
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
     assert!(answer.starts_with("native stand-in answer\n\n```outcome"));
+    // The claim and its reconciliation are committed after the end act, each on its own.
+    while act_count(reader.as_ref(), "expectation-met") == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the run's claim was not reconciled"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
     assert_eq!(act_count(reader.as_ref(), "outcome-claimed"), 1);
     assert_eq!(act_count(reader.as_ref(), "expectation-met"), 1);
 
