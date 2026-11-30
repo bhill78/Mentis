@@ -259,10 +259,14 @@ Progress after the inventory commit:
   forwarded every text with two lines that could start list items, because a list can be a
   written choice (`conversation.choices.find`, which `prose_decisions` raises as a decision
   form). On TEST that was 196 of the last 600 replies; Python's detector finds a choice in 2 of
-  them. `render_report::could_hold_a_choice` now also needs what `choices.find` needs: a line
-  near the list that could ask for a choice, two items named as options, or a `checklist`
-  block. It stays a superset by construction and by test (`mentis-ops/tests/choices_superset.rs`
-  compares it with `choices.find` over 83,762 texts: never false where Python finds one).
+  them. `render_report::could_hold_a_choice` now also needs what `choices.find` needs: the
+  list's own lead-in asking for a choice (`CUE`, in whole words, read generously wherever a
+  letter outside ASCII could decide), the question right after it (`TRAIL`), two items named
+  as options, or a `checklist` block. It stays a superset by construction and by test
+  (`mentis-ops/tests/choices_superset.rs` compares it with `choices.find` over 83,762 texts:
+  never false where Python finds one). By a Python emulation of the same rules over those 600
+  replies, about 11 are still forwarded. `check_rendering` of a draft with a plain list is
+  answered natively too, and compared with Python (`object_reads`, "a list that asks nothing").
 
   Closed with it, a gap `respond` had: a reply that ENDS asking leave ("Should I merge it
   now?") is raised by Python as a decision form for the owner (`prose_decisions.leave_asked`);
