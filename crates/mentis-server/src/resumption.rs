@@ -379,6 +379,28 @@ struct Waiting {
     detached: Vec<Detached>,
 }
 
+/// Where one request stands, as far as running it again asks.
+pub(crate) struct Standing {
+    pub(crate) met: bool,
+    /// Withdrawn by anybody (`dispatch.withdrawal_of`).
+    pub(crate) withdrawn: bool,
+    pub(crate) live: bool,
+}
+
+pub(crate) fn standing_of_work(rec: &mut Rec<'_, '_>, id: &str) -> R<Standing> {
+    let state = Reading::new(rec).state(id)?;
+    let withdrawn = state
+        .mine
+        .iter()
+        .filter(|act| act.is(MET))
+        .try_fold(false, |held, act| Ok::<_, Stop>(held || says(act, "withdrawn")?))?;
+    Ok(Standing {
+        met: !state.satisfied_by.is_empty(),
+        withdrawn,
+        live: !state.live.is_empty(),
+    })
+}
+
 /// `authority_of`, as far as resuming reads it.
 struct Authority {
     operations: Vec<String>,

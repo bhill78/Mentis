@@ -791,7 +791,7 @@ impl LivePolicy {
         }
     }
 
-    fn consent_now(&self) -> Result<Consent, String> {
+    pub(super) fn consent_now(&self) -> Result<Consent, String> {
         const START: &str = concat!(
             "SELECT ",
             mentis_ops::act_columns!(),

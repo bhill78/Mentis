@@ -44,6 +44,17 @@ pub struct PreviousReply {
     pub text: String,
 }
 
+/// A fresh run of work whose session was stopped for a narrowed consent (`work-restarted`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Restarted {
+    /// What the run is told first.
+    pub notice: String,
+    /// The owner's follow-ups shown to the stopped session while it worked, as lines.
+    pub shown: Vec<String>,
+    /// Why the start says it was dispatched.
+    pub because: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Authored {
     pub expectation: String,
@@ -53,6 +64,7 @@ pub struct Authored {
     /// The newest unconsumed `work-resumed`, when this hand-off is a continuation.
     pub resumed_from: Option<String>,
     pub resume_detail: Option<Py>,
+    pub restarted: Option<Restarted>,
     pub previous_reply: Option<PreviousReply>,
     pub by_owner: bool,
     pub work: String,
@@ -169,12 +181,17 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
             resumed_from = Some(act.id.clone());
         }
     }
-    let resume_detail = resumed_from.as_ref().and_then(|id| {
+    let mut resume_detail = resumed_from.as_ref().and_then(|id| {
         children
             .iter()
             .find(|act| &act.id == id)
             .map(|act| act.detail.clone())
     });
+    let restarted = if resumed_from.is_none() {
+        restarted(&mut rec, &children, &mut resume_detail)?
+    } else {
+        None
+    };
     let previous_reply = if resumed_from.is_some() {
         previous_reply(&mut rec, &children, &participant)?
     } else {
@@ -261,7 +278,7 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
     let standing = model::standing(rec.tx)?;
     let quota_holds = quota::read(rec.tx, now())?;
     let auth_holds = super::auth::read(rec.tx, now())?;
-    let projection = projection(
+    let mut projection = projection(
         expectation,
         &conversation,
         &turn,
@@ -293,6 +310,9 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         &auth_holds,
         &authority,
     );
+    if let Some(restarted) = restarted.as_ref() {
+        projection.set("restarted", Py::str(&restarted.because));
+    }
     Ok(Authored {
         expectation: expectation.to_owned(),
         conversation,
@@ -300,6 +320,7 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         participant,
         resumed_from,
         resume_detail,
+        restarted,
         previous_reply,
         by_owner,
         work,
@@ -702,6 +723,95 @@ fn entries_of_kind(rec: &mut Rec<'_, '_>, kind: &str) -> Result<Vec<String>, Wri
             Ok(Flow::Continue)
         })?;
     Ok(ids)
+}
+
+/// The restart this hand-off is, when the newest `work-restarted` has had no run or refusal since
+/// (`compiled_runs.restart_if_asked`): the same context the stopped run was given, in a fresh
+/// session. A stopped resumption is told its resume facts again.
+fn restarted(
+    rec: &mut Rec<'_, '_>,
+    children: &[Act],
+    resume_detail: &mut Option<Py>,
+) -> Result<Option<Restarted>, WriteError> {
+    let Some(act) = children
+        .iter()
+        .filter(|act| act.is(super::stale::RESTARTED))
+        .max_by_key(|act| act.seq)
+    else {
+        return Ok(None);
+    };
+    if children.iter().any(|later| {
+        later.seq > act.seq && (later.is("execution-started") || later.is("delivery-failed"))
+    }) {
+        return Ok(None);
+    }
+    let text = |act: &Act, key: &str| {
+        act.detail_get(key)
+            .ok()
+            .flatten()
+            .and_then(Py::as_str)
+            .map(str::to_owned)
+    };
+    let halted = match text(act, "run") {
+        Some(run) => children.iter().find(|start| start.id == run),
+        None => None,
+    };
+    let mut shown = Vec::new();
+    if let Some(halted) = halted {
+        if let Some(resumed) = halted
+            .detail_get("dispatch_admission")
+            .map_err(policy_read)?
+            .and_then(|admission| admission.get("resumed_from"))
+            .and_then(Py::as_str)
+        {
+            *resume_detail = children
+                .iter()
+                .find(|act| act.id == resumed)
+                .map(|act| act.detail.clone());
+        }
+        for told in children.iter().filter(|told| {
+            told.is("follow-up-shown") && told.execution == halted.execution && told.at >= halted.at
+        }) {
+            let follow_ups = told
+                .detail_get("follow_ups")
+                .map_err(policy_read)?
+                .and_then(Py::as_list)
+                .unwrap_or_default()
+                .to_vec();
+            for id in follow_ups.iter().filter_map(Py::as_str) {
+                let request = rec
+                    .act(Some(id))
+                    .map_err(policy_read)?
+                    .and_then(|follow_up| text(&follow_up, "request"));
+                let words = match request.as_deref() {
+                    Some(request) => match rec
+                        .act(Some(request))
+                        .map_err(policy_read)?
+                        .and_then(|asked| asked.turn)
+                    {
+                        Some(turn) => rec
+                            .presented_flow_text(&turn)
+                            .map_err(policy_read)?
+                            .unwrap_or_default(),
+                        None => String::new(),
+                    },
+                    None => String::new(),
+                };
+                shown.push(format!(
+                    "- the owner's follow-up ({}): {words}",
+                    request.as_deref().unwrap_or(id)
+                ));
+            }
+        }
+    }
+    Ok(Some(Restarted {
+        notice: super::stale::notice(&act.id),
+        shown,
+        because: format!(
+            "restarted fresh after consent narrowed ({})",
+            text(act, "asked").unwrap_or_default()
+        ),
+    }))
 }
 
 /// The latest earlier run of this work that returned, and what it replied as Mentis shows it
