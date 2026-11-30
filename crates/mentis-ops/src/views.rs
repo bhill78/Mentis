@@ -32,7 +32,7 @@ impl serde::Serialize for ViewRow {
     }
 }
 
-const PERSONAS: &str = "SELECT id, body FROM entry WHERE family = 'entry' AND def_name = 'persona' \
+const PERSONAS: &str = "SELECT id, body FROM entry WHERE +family = 'entry' AND def_name = 'persona' \
     AND link_relation IS NULL ORDER BY seq";
 const ROOT_KIND: &str = "SELECT def_name FROM entry WHERE id = ?1 LIMIT 1";
 const LINKS_TO: &str = "SELECT id, link_from FROM entry WHERE link_relation = ?1 AND link_to = ?2 \
@@ -326,10 +326,21 @@ const TURN_LINKS_FROM: &str = "SELECT id, link_to, link_relation, attributed_to,
     WHERE link_from = ?1 AND link_relation IS NOT NULL ORDER BY seq";
 const TURN_LINKS_TO: &str = "SELECT id, link_from, link_relation, attributed_to, recorded_at FROM entry \
     WHERE link_to = ?1 AND link_relation IS NOT NULL ORDER BY seq";
+/// The deliveries whose material names `?2`, by the reference index every writer keeps; the unary
+/// `+` leaves the id list, not the whole delivery stream, driving the read.
 const TURN_DELIVERIES: &str = "SELECT id, execution, conversation, participant, runtime, mechanism, \
-    at, material, behavioural_sources, operation_ok FROM delivery WHERE material LIKE ?1 ORDER BY seq";
-const DELIVERED_TO: &str = "SELECT material FROM delivery WHERE participant = ?1 AND material LIKE ?2 \
+    at, material, behavioural_sources, operation_ok FROM delivery WHERE id IN (SELECT src FROM \
+    ref_index WHERE target = ?2 AND kind = 'material') AND material LIKE ?1 ORDER BY +seq";
+const DELIVERED_TO: &str = "SELECT material FROM delivery WHERE id IN (SELECT src FROM ref_index \
+    WHERE target = ?3 AND kind = 'material') AND +participant = ?1 AND material LIKE ?2 ORDER BY +seq";
+/// For an id the reference index never holds (not one of the record's own): Python's own read.
+const TURN_DELIVERIES_UNINDEXED: &str = "SELECT id, execution, conversation, participant, runtime, \
+    mechanism, at, material, behavioural_sources, operation_ok FROM delivery WHERE material LIKE ?1 \
     ORDER BY seq";
+const DELIVERED_TO_UNINDEXED: &str = "SELECT material FROM delivery WHERE participant = ?1 \
+    AND material LIKE ?2 ORDER BY seq";
+/// A Turn's reads of what was delivered, registered with the door's EXPLAIN-plan guard.
+pub const DELIVERY_STATEMENTS: [&str; 2] = [TURN_DELIVERIES, DELIVERED_TO];
 const CONVERSATION_TURNS: &str = "SELECT DISTINCT e.id, e.recorded_at, e.seq FROM entry l JOIN entry e \
     ON e.id = l.link_from WHERE l.link_relation = 'in-conversation' AND l.link_to = ?1 \
     AND e.family = 'entry' AND e.def_name = 'contribution' AND e.link_relation IS NULL \
@@ -999,7 +1010,12 @@ fn turn_view(
 fn deliveries(scope: &mut dyn ReadScope, turn: &str) -> Result<Vec<Py>, OpError> {
     let mut out = Vec::new();
     let like = format!("%{turn}%");
-    scope.query(TURN_DELIVERIES, &[Param::Text(&like)], &mut |row| {
+    let (sql, params) = if crate::in_reference_index(turn) {
+        (TURN_DELIVERIES, vec![Param::Text(&like), Param::Text(turn)])
+    } else {
+        (TURN_DELIVERIES_UNINDEXED, vec![Param::Text(&like)])
+    };
+    scope.query(sql, &params, &mut |row| {
         let material = reads::text(row, 7)?
             .and_then(|raw| loads(&raw))
             .ok_or_else(|| mentis_record::RecordError::Sqlite {
@@ -1044,31 +1060,34 @@ fn deliveries(scope: &mut dyn ReadScope, turn: &str) -> Result<Vec<Py>, OpError>
 fn delivered_to(scope: &mut dyn ReadScope, turn: &str, who: &str) -> Result<bool, OpError> {
     let like = format!("%{turn}%");
     let mut delivered = false;
-    scope.query(
-        DELIVERED_TO,
-        &[Param::Text(who), Param::Text(&like)],
-        &mut |row| {
-            let material = reads::text(row, 0)?.and_then(|raw| loads(&raw));
-            delivered = material
-                .as_ref()
-                .and_then(Py::as_list)
-                .is_some_and(|items| {
-                    items
-                        .iter()
-                        .any(|item| item.get("entry").and_then(Py::as_str) == Some(turn))
-                });
-            Ok(if delivered {
-                Flow::Stop
-            } else {
-                Flow::Continue
-            })
-        },
-    )?;
+    let mut params = vec![Param::Text(who), Param::Text(&like)];
+    let sql = if crate::in_reference_index(turn) {
+        params.push(Param::Text(turn));
+        DELIVERED_TO
+    } else {
+        DELIVERED_TO_UNINDEXED
+    };
+    scope.query(sql, &params, &mut |row| {
+        let material = reads::text(row, 0)?.and_then(|raw| loads(&raw));
+        delivered = material
+            .as_ref()
+            .and_then(Py::as_list)
+            .is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|item| item.get("entry").and_then(Py::as_str) == Some(turn))
+            });
+        Ok(if delivered {
+            Flow::Stop
+        } else {
+            Flow::Continue
+        })
+    })?;
     Ok(delivered)
 }
 
 const INTAKE_LINKS: &str = "SELECT id, link_from, link_to, attributed_to, written_by, recorded_at \
-    FROM entry WHERE link_relation = 'carries-intake' ORDER BY seq";
+    FROM entry WHERE def_name = 'carries-intake' AND link_relation = 'carries-intake' ORDER BY seq";
 const UNRESOLVED: &str = "SELECT caused_by, actor FROM operational WHERE act = \
     'assignment-unresolved' ORDER BY at, seq";
 const REPLIES_TO: &str = "SELECT e.attributed_to FROM entry l JOIN entry e ON e.id = l.link_from \

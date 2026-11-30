@@ -670,8 +670,17 @@ fn spawn(
     resumed_from: Option<String>,
     logged: String,
 ) {
+    let triggered_at = epoch();
     tokio::spawn(async move {
-        let result = perform(writer, expectation, launch, child_of, resumed_from).await;
+        let result = perform(
+            writer,
+            expectation,
+            launch,
+            child_of,
+            resumed_from,
+            triggered_at,
+        )
+        .await;
         if let Err(error) = result {
             say(&format!("native dispatch {logged} refused: {error}"));
         }
@@ -689,6 +698,7 @@ async fn perform(
     launch: ReleaseLaunch,
     child_of: Vec<String>,
     resumed_from: Option<String>,
+    triggered_at: f64,
 ) -> Result<(), String> {
     let ended = run_once(
         writer.clone(),
@@ -696,6 +706,7 @@ async fn perform(
         launch.clone(),
         child_of,
         resumed_from,
+        triggered_at,
     )
     .await;
     if !matches!(ended, Ok(true)) {
@@ -751,7 +762,9 @@ async fn run_once(
     launch: ReleaseLaunch,
     child_of: Vec<String>,
     resumed_from: Option<String>,
+    triggered_at: f64,
 ) -> Result<bool, String> {
+    let dispatch_began = epoch();
     if launch.drain.read().1.is_some() {
         release_held_with(writer.clone(), launch.clone(), "passed its bound").await?;
     }
@@ -769,7 +782,12 @@ async fn run_once(
     } = launch;
     let resumed = resumed_from.is_some();
     let offers = mars.offers().await;
-    let prepared = handoff::compose(
+    let asked = handoff::Asked {
+        triggered_at: Some(triggered_at),
+        dispatch_began: Some(dispatch_began),
+        offers_read: Some(epoch()),
+    };
+    let prepared = handoff::compose_timed(
         &writer,
         expectation,
         handoff::Environment {
@@ -786,6 +804,7 @@ async fn run_once(
             cleanup_timeout: CLEANUP_TIMEOUT,
             resumed_from: resumed_from.as_deref(),
         },
+        asked,
     )?;
     let handoff::Prepared {
         authored,

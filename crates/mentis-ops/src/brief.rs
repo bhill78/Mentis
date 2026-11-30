@@ -20,18 +20,18 @@ use crate::{OpError, ReadOp, ReadRequest, python};
 
 const CONVERSATION: &str = "SELECT body FROM entry WHERE id = ?1 AND family = 'entry' \
      AND def_name = 'conversation' AND link_relation IS NULL LIMIT 1";
-const WHOLE_BRAIN: &str = "SELECT id FROM entry WHERE family = 'entry' \
+const WHOLE_BRAIN: &str = "SELECT id FROM entry WHERE +family = 'entry' \
      AND def_name = 'whole-brain' AND link_relation IS NULL ORDER BY seq";
 const PARTICIPANTS: &str = "SELECT id,link_from FROM entry WHERE link_relation = 'participates-in' \
      AND link_to = ?1 ORDER BY seq LIMIT 65";
-const PARTICIPANT_BODIES: &str = "SELECT id,body FROM entry WHERE family = 'entry' \
+const PARTICIPANT_BODIES: &str = "SELECT id,body FROM entry WHERE +family = 'entry' \
      AND link_relation IS NULL AND id IN (SELECT value FROM json_each(?1)) ORDER BY seq";
 const PARTICIPANT_EXECUTIONS: &str = "SELECT actor,detail FROM operational WHERE conversation = ?1 \
      AND act = 'execution-started' AND actor IN (SELECT value FROM json_each(?2)) ORDER BY seq";
 const PLACEMENTS: &str = "SELECT id,link_from,link_to,body,recorded_at FROM entry \
      WHERE link_relation = 'scoped-to' AND link_to IN (SELECT value FROM json_each(?1)) \
      ORDER BY seq LIMIT 65";
-const MATERIAL: &str = "SELECT id,def_name,body,recorded_at FROM entry WHERE family = 'entry' \
+const MATERIAL: &str = "SELECT id,def_name,body,recorded_at FROM entry WHERE +family = 'entry' \
      AND link_relation IS NULL AND id IN (SELECT value FROM json_each(?1)) ORDER BY recorded_at,seq";
 const RECENT: &str = "SELECT e.id,e.body FROM entry l JOIN entry e ON e.id = l.link_from \
      WHERE l.link_relation = 'in-conversation' AND l.link_to = ?1 AND e.family = 'entry' \
@@ -49,8 +49,8 @@ const GOVERNING_EVIDENCE: &str = "SELECT 1 FROM entry WHERE \
        AND (link_relation IN ('outcome-of','disputes') OR \
          (link_relation = 'supports' AND NOT COALESCE(json_extract(body,'$.sets_aside'),0)))) \
      LIMIT 1";
-const WORK_TURNS: &str = "SELECT id,body FROM entry WHERE family='entry' \
-     AND def_name='contribution' AND link_relation IS NULL \
+const WORK_TURNS: &str = "SELECT id,body FROM entry WHERE +family='entry' \
+     AND +def_name='contribution' AND link_relation IS NULL \
      AND id IN (SELECT value FROM json_each(?1)) ORDER BY seq";
 const WORK_TURN_CHANGES: &str = "SELECT link_to,link_relation FROM entry \
      WHERE link_to IN (SELECT value FROM json_each(?1)) \

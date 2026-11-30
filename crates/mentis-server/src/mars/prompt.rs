@@ -279,6 +279,7 @@ mod tests {
             review_default_yields: false,
             runtime_default: None,
             runtime: None,
+            node: None,
             runtime_source: Some("auto".into()),
             runtime_binding: None,
             runtime_declaration: None,

@@ -2,7 +2,8 @@
 //! reference index upkeep and its erasure, statement for statement.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OptionalExtension, params, types::ValueRef};
@@ -426,6 +427,27 @@ impl Row for Live<'_, '_> {
 impl Txn<'_> {
     fn conn(&self) -> &Connection {
         self.state.conn()
+    }
+
+    /// For the history guards: from now on, `counter` rises with the SQLite instructions the
+    /// writer's connection runs, its triggers' and the search index's own statements included.
+    /// A write whose count grows with unrelated history is walking that history. It changes no
+    /// answer and no row.
+    #[doc(hidden)]
+    pub fn meter_work(&mut self, counter: Arc<AtomicU64>) -> Result<(), WriteError> {
+        const EVERY: i32 = 10;
+        self.state
+            .conn
+            .as_mut()
+            .expect("open")
+            .progress_handler(
+                EVERY,
+                Some(move || {
+                    counter.fetch_add(u64::from(EVERY.unsigned_abs()), Ordering::Relaxed);
+                    false
+                }),
+            )
+            .map_err(sql)
     }
 
     /// A read inside the transaction, seeing its own appends: how a job makes its check where it
@@ -1111,12 +1133,43 @@ impl Txn<'_> {
         rec.detail = Some(detail);
         let act = self.append_act(&rec)?;
         let rows = self.write_erasure_rows(aid, &mark, &planned)?;
+        self.optimize_search()?;
         Ok(Erased {
             act,
             rows,
             digest,
             planned,
         })
+    }
+
+    /// The search indexes keep a rewritten row's old words until their segments merge: each is
+    /// merged whole, in the erasure's transaction, so what was erased is in none of them. Its cost
+    /// grows with the Brain; only the owner's permanent deletion pays it.
+    fn optimize_search(&mut self) -> Result<(), WriteError> {
+        for (name, optimize) in [
+            (
+                "entry_fts",
+                "INSERT INTO entry_fts(entry_fts) VALUES('optimize')",
+            ),
+            (
+                "entry_fts_trigram",
+                "INSERT INTO entry_fts_trigram(entry_fts_trigram) VALUES('optimize')",
+            ),
+        ] {
+            let held: bool = self
+                .conn()
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' \
+                     AND name = ?1)",
+                    [name],
+                    |row| row.get(0),
+                )
+                .map_err(sql)?;
+            if held {
+                self.conn().execute_batch(optimize).map_err(sql)?;
+            }
+        }
+        Ok(())
     }
 
     /// `erasure.write_rows`.

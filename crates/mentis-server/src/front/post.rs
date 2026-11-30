@@ -1,9 +1,9 @@
 //! The post door without Python: the ordinary plain-text Record-only post, and the post that asks
-//! an agent for new work (`crate::agent_post`), which is handed to native dispatch once it is
-//! durable.
+//! an agent for new work or replies to continue it (`crate::agent_post`), which is handed to native
+//! dispatch once it is durable.
 //!
-//! These are deliberately exact post shapes. Rich parts, choices, continuations and the other
-//! work actions remain with the compatibility owner until their complete transactions move. A
+//! These are deliberately exact post shapes. Rich parts, choices and the other work actions remain
+//! with the compatibility owner until their complete transactions move. A
 //! no-Python build reports those shapes as an unavailable capability; it never sends them to a
 //! dead upstream. An agent is asked here only where native dispatch owns the run, and, while
 //! Python is attached, only when `MENTIS_RUST_WRITES` names `posting`.

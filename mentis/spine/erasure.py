@@ -482,6 +482,12 @@ def write_rows(conn, deletion: str, planned) -> int:
             n += cur.rowcount
     if n != len(planned):
         raise RuntimeError(f"erasure updated {n} rows, {len(planned)} planned")
+    # the search indexes keep a rewritten row's old words until their segments
+    # merge: merge them all now, so what was erased is in none of them
+    for (name,) in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN "
+            "('entry_fts', 'entry_fts_trigram') ORDER BY name").fetchall():
+        conn.execute(f"INSERT INTO {name}({name}) VALUES('optimize')")
     # the reference index follows: what an erased body, detail or material
     # named it names no more (structure -- links, `about` -- stays)
     if has_index(conn):

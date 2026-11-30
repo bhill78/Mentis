@@ -1,13 +1,15 @@
 //! A post that asks an agent for work (`posting.post`, action `ask-participant`) on the one writer:
-//! the Turn, its Topic filings, `turn-said`, what each addressed Participant now owes (`owe`), the
-//! coordination it grants and the author's operation key, in one transaction. The caller hands each
-//! recorded request to native dispatch only after it commits; nothing is dispatched from here.
+//! the Turn, its reply link and Topic filings, `turn-said`, what each addressed Participant now
+//! owes (`owe`), the coordination it grants, a claim an answered question was holding, and the
+//! author's operation key, in one transaction. The caller hands each recorded request to native
+//! dispatch only after it commits; nothing is dispatched from here.
 //!
-//! **Owned shape** (everything else is forwarded, nothing written): new work. Plain text parts; one
-//! or more dispatch specs naming a current Participant, each with an optional named runtime, model,
-//! effort, Persona (or `none`) and `coordinate`; `addressed_to`, `topics` of this Conversation,
-//! `because` and `op`. No reply (a reply may continue work), no governed material, follow-up,
-//! consent, execution mode, repository, reach, artifact or reference parts.
+//! **Owned shape** (everything else is forwarded, nothing written): new work, or a reply that may
+//! continue work (`crate::agent_post_reply`). Plain text parts; one or more dispatch specs naming a
+//! current Participant, each with an optional named runtime, model, effort, Persona (or `none`),
+//! `coordinate`, `authority`, `follow_up`, `consent` and `governed`; `replies_to` a Turn that
+//! stands, `addressed_to`, `topics` of this Conversation, `because` and `op`. No answer chosen,
+//! execution mode, repository, reach, stated requirements, artifact or reference parts.
 //!
 //! **Authority and facts are read from the record inside the job.** The only outside fact is the
 //! MARS catalogue, asked for only when a Participant's declared default runtime must be judged
@@ -23,7 +25,8 @@ use mentis_record::write::{ActRecord, EntryRecord, Txn, WriteError, Writer};
 use mentis_record::{Flow, Param};
 use serde_json::{Map, Value as Json};
 
-use crate::artifacts::{R, Rec, Stop, fwd, standings, text_col};
+use crate::agent_post_reply::{self as reply, Plan, Requirements, Said};
+use crate::artifacts::{R, Rec, Stop, fwd, py_repr, standings, text_col};
 use crate::mars::{NodeOffer, admission, auth, model, quota, selection};
 use crate::turns::{CONTRIBUTION, IN_CONVERSATION, definition, links_from, owner};
 
@@ -33,17 +36,8 @@ const KEYED: &str = "operation-keyed";
 const ABOUT_TOPIC: &str = "about-topic";
 const TOPIC_OF: &str = "topic-of";
 const DESIGNATED_AS: &str = "designated-as";
+const REPLIES_TO: &str = "replies-to";
 const NO_PERSONA: &str = "none";
-/// `worker.AUTHORITY`: the organising operations and `coordinate`.
-const AUTHORITY: [&str; 7] = [
-    "coordinate",
-    "open_conversation",
-    "open_topic",
-    "propose_material",
-    "respond",
-    "summon_participant",
-    "write_source",
-];
 
 const PRIOR_KEY: &str = "SELECT id, detail FROM operational INDEXED BY idx_operational_actor \
     WHERE actor = ?1 AND act = 'operation-keyed' AND json_extract(detail, '$.op') = ?2 ORDER BY seq";
@@ -73,7 +67,7 @@ const NUMBER: &str = "WITH members AS (SELECT DISTINCT e.id, e.recorded_at, e.se
 /// Every newest live `scoped-to` placement of one entry (`placement_delivery`).
 const PLACEMENTS: &str = "SELECT id, link_to, body, recorded_at FROM entry \
     WHERE link_from = ?1 AND link_relation = 'scoped-to' ORDER BY seq";
-const WHOLE_BRAIN: &str = "SELECT id FROM entry WHERE family = 'entry' \
+const WHOLE_BRAIN: &str = "SELECT id FROM entry WHERE +family = 'entry' \
     AND def_name = 'whole-brain' ORDER BY seq";
 /// Every read this module runs itself, registered with the door's EXPLAIN-plan guard. The rest are
 /// `artifacts`', `turns`', `mentis-rules`' and the native dispatch reads.
@@ -95,10 +89,19 @@ pub const STATEMENTS: [&str; 10] = [
 pub struct Spec {
     participant: String,
     runtime: Option<String>,
+    /// The execution node the author named: that node or a refusal, never another.
+    node: Option<String>,
     model: Option<String>,
     effort: Option<String>,
     persona: Option<String>,
     coordinate: bool,
+    authority: Option<Vec<String>>,
+    /// What the author said may follow, and which operations need no asking, as said: judged
+    /// in the job, in Python's order.
+    follow_up: Option<Py>,
+    consent: Option<Py>,
+    /// The governing material the author named; `[]` says nothing governs this work.
+    governed: Option<Vec<String>>,
 }
 
 /// The request as the author sent it, in the one shape this module owns.
@@ -108,6 +111,7 @@ pub struct Asked {
     author: String,
     parts: Vec<Py>,
     addressed_to: Vec<Py>,
+    replies_to: Option<String>,
     topics: Vec<String>,
     because: Option<String>,
     specs: Vec<Spec>,
@@ -181,14 +185,19 @@ fn optional_bool(object: &Map<String, Json>, key: &str) -> Result<bool, ()> {
 }
 
 fn spec(value: &Json) -> Option<Spec> {
-    const ALLOWED: [&str; 7] = [
+    const ALLOWED: [&str; 12] = [
         "participant",
+        "node",
         "runtime",
         "model",
         "effort",
         "persona",
         "new_instance",
         "coordinate",
+        "authority",
+        "follow_up",
+        "consent",
+        "governed",
     ];
     let object = value.as_object()?;
     if object.keys().any(|key| !ALLOWED.contains(&key.as_str())) {
@@ -203,12 +212,57 @@ fn spec(value: &Json) -> Option<Spec> {
     Some(Spec {
         participant: non_empty(object, "participant").ok()??,
         runtime: non_empty(object, "runtime").ok()?,
+        node: non_empty(object, "node").ok()?,
         model: non_empty(object, "model").ok()?,
         effort: non_empty(object, "effort").ok()?,
         persona,
         coordinate: optional_bool(object, "coordinate").ok()?,
+        authority: texts(object.get("authority"))?,
+        follow_up: said(object.get("follow_up"))?,
+        consent: said(object.get("consent"))?,
+        governed: texts(object.get("governed"))?,
     })
 }
+
+/// A field absent (or null), or a list of text. `None` for anything else.
+fn texts(value: Option<&Json>) -> Option<Option<Vec<String>>> {
+    match value {
+        None | Some(Json::Null) => Some(None),
+        Some(Json::Array(items)) => items
+            .iter()
+            .map(|item| item.as_str().map(str::to_owned))
+            .collect::<Option<Vec<_>>>()
+            .map(Some),
+        _ => None,
+    }
+}
+
+/// A field absent (or null), or whatever was said.
+fn said(value: Option<&Json>) -> Option<Option<Py>> {
+    match value {
+        None | Some(Json::Null) => Some(None),
+        Some(value) => json_py(value).map(Some),
+    }
+}
+
+/// `operational.follow_up_value`, or Python's words refusing it.
+fn follow_up_value(raw: &Py) -> Result<Py, &'static str> {
+    match raw {
+        Py::Str(word) if word == "ask" || word == "unrestricted" => Ok(raw.clone()),
+        Py::Dict(_) => match raw.get("depth") {
+            Some(Py::Int(depth))
+                if !depth.starts_with('-') && depth.chars().any(|c| c != '0') =>
+            {
+                Ok(dict([("depth", Py::Int(depth.clone()))]))
+            }
+            _ => Err(FOLLOW_UP_WORDS),
+        },
+        _ => Err(FOLLOW_UP_WORDS),
+    }
+}
+
+const FOLLOW_UP_WORDS: &str = "follow_up is \"ask\", \"unrestricted\", or {\"depth\": N} with N a \
+     whole number of 1 or more";
 
 fn strings(value: Option<&Json>) -> Option<Vec<String>> {
     match value {
@@ -237,12 +291,10 @@ pub fn asked(body: &Json) -> Option<Asked> {
         "replies_to",
     ];
     let object = body.as_object()?;
-    if !addresses_an_agent(body)
-        || object.keys().any(|key| !ALLOWED.contains(&key.as_str()))
-        || !matches!(object.get("replies_to"), None | Some(Json::Null))
-    {
+    if !addresses_an_agent(body) || object.keys().any(|key| !ALLOWED.contains(&key.as_str())) {
         return None;
     }
+    let replies_to = non_empty(object, "replies_to").ok()?;
     let conversation = non_empty(object, "conversation").ok()??;
     let author = non_empty(object, "author").ok()??;
     let parts = match object.get("parts") {
@@ -317,6 +369,7 @@ pub fn asked(body: &Json) -> Option<Asked> {
             .into_iter()
             .map(Py::Str)
             .collect(),
+        replies_to,
         topics: strings(object.get("topics"))?,
         because: optional_text(object, "because").ok()?,
         conversation,
@@ -483,6 +536,8 @@ struct Binding {
     runtime: Option<String>,
     source: &'static str,
     declaration: Option<String>,
+    /// The request whose runtime this one keeps.
+    continues: Option<String>,
 }
 
 // -- what a declared default is judged by ----------------------------------------------------------
@@ -533,7 +588,7 @@ fn delivery_at(
 }
 
 /// This Kind's fields whose current `form` declares one of `input`.
-fn fields_with_input(rec: &mut Rec<'_, '_>, kind: &str, input: &str) -> R<Vec<String>> {
+pub(crate) fn fields_with_input(rec: &mut Rec<'_, '_>, kind: &str, input: &str) -> R<Vec<String>> {
     let Some((_, body)) = definition(rec, kind)? else {
         return Ok(Vec::new());
     };
@@ -555,8 +610,9 @@ fn material_requirements(
     rec: &mut Rec<'_, '_>,
     conversation: &str,
     persona: Option<&str>,
+    named: &[String],
 ) -> R<Vec<String>> {
-    let governing = admission::governing_components(rec, conversation, persona, &[])?;
+    let governing = admission::governing_components(rec, conversation, persona, named)?;
     let carried = match persona {
         Some(persona) => admission::placed_at(rec, persona)?,
         None => Vec::new(),
@@ -573,7 +629,7 @@ fn material_requirements(
         if !item.governs || Some(item.id.as_str()) == persona {
             continue;
         }
-        if !carried.contains(&item.id) {
+        if !carried.contains(&item.id) && !named.contains(&item.id) {
             let here = vec![conversation.to_owned()];
             let (placed, local) = delivery_at(rec, &item.id, &here)?;
             let (_, everywhere) = delivery_at(rec, &item.id, &brain)?;
@@ -584,7 +640,7 @@ fn material_requirements(
         }
         held.push((item.id, item.kind, item.body));
     }
-    let mut named = Vec::new();
+    let mut activities = Vec::new();
     for (_, kind, body) in &held {
         for field in fields_with_input(rec, kind, "activities")? {
             let Some(Py::List(rows)) = body.get(&field) else {
@@ -600,16 +656,16 @@ fn material_requirements(
                 for discipline in disciplines.iter().filter_map(Py::as_str) {
                     let current = crate::change_workflow::current_entry(rec, discipline)?;
                     if !held.iter().any(|item| item.0 == current)
-                        && !named.contains(&current)
+                        && !activities.contains(&current)
                         && stands(rec, &current)?
                     {
-                        named.push(current);
+                        activities.push(current);
                     }
                 }
             }
         }
     }
-    for id in named {
+    for id in activities {
         if let Some(entry) = rec.entry(&id)? {
             held.push((id, entry.def_name.unwrap_or_default(), entry.body));
         }
@@ -638,11 +694,13 @@ enum Judged {
 
 /// `runtime_judge`: whether a declared default could take this work now. A judgement that cannot
 /// be made (no catalogue answered) is not a refusal: the default stands.
+#[allow(clippy::too_many_arguments, reason = "what `runtime_judge` is given")]
 fn judge(
     rec: &mut Rec<'_, '_>,
     world: &World<'_>,
     conversation: &str,
     persona: Option<&str>,
+    governed: &[String],
     runtime: &str,
     asked_model: Option<&str>,
     routed: Option<&Py>,
@@ -653,13 +711,27 @@ fn judge(
     if offers.iter().all(|offer| offer.backends_error.is_some()) {
         return Ok(Judged::Binds);
     }
+    // The judge is given the tier the work needs (`tier=`); requirements that need none bind
+    // nothing.
     let need = match routed {
+        Some(routed) if routed.get("requirements").is_some() => {
+            match routed.get("required_tier").and_then(Py::as_str) {
+                Some(tier) => Some(admission::model_need(Some(&dict([
+                    ("required_tier", Py::str(tier)),
+                    (
+                        "tier_sources",
+                        routed.get("tier_sources").cloned().unwrap_or(Py::None),
+                    ),
+                ])))?),
+                None => None,
+            }
+        }
         Some(routed) => Some(admission::model_need(Some(routed))?),
         None => None,
     };
     let request = selection::Request {
         preferred_runtime: Some(runtime.to_owned()),
-        requires: material_requirements(rec, conversation, persona)?,
+        requires: material_requirements(rec, conversation, persona, governed)?,
         model: asked_model.map(str::to_owned),
         need,
         standing: model::standing(rec.tx)?,
@@ -675,7 +747,11 @@ fn judge(
 
 /// `constraint_of`: what the request records about its runtime, model and effort.
 fn constraints(binding: &Binding, spec: &Spec, author: &str, turn: &str) -> Option<Py> {
-    if binding.runtime.is_none() && spec.model.is_none() && spec.effort.is_none() {
+    if binding.runtime.is_none()
+        && spec.model.is_none()
+        && spec.effort.is_none()
+        && spec.node.is_none()
+    {
         return None;
     }
     let mut sources = Vec::new();
@@ -687,6 +763,9 @@ fn constraints(binding: &Binding, spec: &Spec, author: &str, turn: &str) -> Opti
     }
     if spec.effort.is_some() {
         sources.push(("effort".to_owned(), Py::str("named")));
+    }
+    if spec.node.is_some() {
+        sources.push(("node".to_owned(), Py::str("named")));
     }
     let bases: Vec<(String, Py)> = sources
         .iter()
@@ -707,6 +786,12 @@ fn constraints(binding: &Binding, spec: &Spec, author: &str, turn: &str) -> Opti
     ]);
     if let Some(declaration) = &binding.declaration {
         out.set("declaration", Py::str(declaration));
+    }
+    if let Some(node) = &spec.node {
+        out.set("node", Py::str(node));
+    }
+    if let Some(continues) = &binding.continues {
+        out.set("continues", Py::str(continues));
     }
     Some(out)
 }
@@ -781,6 +866,20 @@ pub(crate) fn home_name(rec: &mut Rec<'_, '_>, conversation: &str) -> R<String> 
         .unwrap_or_default())
 }
 
+/// `cv.turn_number`: a Turn's place among `conversation`'s, in `(recorded_at, seq)` order.
+pub(crate) fn number_in(rec: &mut Rec<'_, '_>, conversation: &str, turn: &str) -> R<Option<i64>> {
+    let mut number = None;
+    rec.tx.query(
+        NUMBER,
+        &[Param::Text(conversation), Param::Text(turn)],
+        &mut |row| {
+            number = row.value(0)?.integer();
+            Ok(Flow::Stop)
+        },
+    )?;
+    Ok(number)
+}
+
 fn replay(rec: &mut Rec<'_, '_>, asked: &Asked, digest: &str) -> R<Option<Result<Py, Py>>> {
     let Some(op) = asked.op.as_deref() else {
         return Ok(None);
@@ -824,28 +923,176 @@ fn replay(rec: &mut Rec<'_, '_>, asked: &Asked, digest: &str) -> R<Option<Result
     Ok(Some(Ok(result)))
 }
 
+/// What one spec's work continues and requires, judged before anything is written.
+struct Planned {
+    plan: Plan,
+    follow_up: Option<Py>,
+    consent: Option<Py>,
+    requirements: Requirements,
+}
+
+impl Planned {
+    /// The plan as the post's answer says it, with the permissions said.
+    fn answered(&self) -> Py {
+        let mut out = self.plan.py();
+        if let Some(follow_up) = &self.follow_up {
+            out.set("follow_up", follow_up.clone());
+        }
+        if let Some(consent) = &self.consent {
+            out.set("consent", consent.clone());
+        }
+        out
+    }
+}
+
+/// What `post` refuses of one spec's `governed` before anything is written: references the
+/// record doesn't hold. Anything but standing-or-not directive material is Python's to word.
+fn governed_refusal(rec: &mut Rec<'_, '_>, named: &[String]) -> R<Option<Py>> {
+    let named: Vec<&String> = named.iter().filter(|id| !id.is_empty()).collect();
+    let mut unheld = Vec::new();
+    for id in &named {
+        if rec.entry(id)?.is_none() {
+            unheld.push(Py::str(id.as_str()));
+        }
+    }
+    if !unheld.is_empty() {
+        let words = format!(
+            "{} name nothing this record holds, so they could not govern the work",
+            py_repr(&Py::List(unheld.clone()))?
+        );
+        return Ok(Some(dict([
+            ("error", Py::str(words)),
+            ("governed", Py::List(unheld)),
+        ])));
+    }
+    for id in named {
+        let kind = rec.entry(id)?.and_then(|e| e.def_name).unwrap_or_default();
+        let directs = definition(rec, &kind)?
+            .is_some_and(|(_, body)| body.get("knowing").and_then(Py::as_str) == Some("how"));
+        if !directs || rec.presented(id)?.is_none_or(|now| now.deleted) {
+            return fwd("governed material Python judges");
+        }
+    }
+    Ok(None)
+}
+
+/// `continuation`, the permissions said and `spec_requirements` of one spec, in Python's order;
+/// `Err` is its refusal body.
+fn planned(rec: &mut Rec<'_, '_>, asked: &Asked, spec: &Spec) -> R<Result<Planned, Py>> {
+    let replying_to = asked.replies_to.as_deref();
+    if let Some(named) = &spec.governed
+        && let Some(refusal) = governed_refusal(rec, named)?
+    {
+        return Ok(Err(refusal));
+    }
+    let plan = match reply::plan(
+        rec,
+        &spec.participant,
+        Said {
+            coordinate: spec.coordinate,
+            authority: spec.authority.as_deref(),
+            permissions: spec.consent.is_some() || spec.follow_up.is_some(),
+        },
+        &asked.author,
+        replying_to,
+    )? {
+        Ok(plan) => plan,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    let follow_up = match spec.follow_up.as_ref().map(follow_up_value) {
+        Some(Err(words)) => return Ok(Err(dict([("error", Py::str(words))]))),
+        Some(Ok(value)) => Some(value),
+        None => None,
+    };
+    let consent = match &spec.consent {
+        Some(raw) => match mentis_ops::consent::stated(raw) {
+            Ok(Some(consent)) => Some(consent),
+            _ => return fwd("a consent Python words or judges"),
+        },
+        None => None,
+    };
+    // A continuation that says what the work may do reaches the runs still carrying it, which
+    // are rechecked after the commit; that recheck is not native yet.
+    if consent.is_some()
+        && let Some(continues) = &plan.continues
+        && reply::has_open_run(rec, continues)?
+    {
+        return fwd("a consent for work with a run open");
+    }
+    let requirements = match replying_to {
+        Some(to) => {
+            let mut continues: Vec<String> = plan.continues.iter().cloned().collect();
+            continues.extend(reply::continued_request(rec, to, &spec.participant)?);
+            reply::requirements(rec, &continues, to, &asked.conversation)?
+        }
+        None => Requirements {
+            req: None,
+            warnings: Vec::new(),
+        },
+    };
+    Ok(Ok(Planned {
+        plan,
+        follow_up,
+        consent,
+        requirements,
+    }))
+}
+
 fn owe(
     rec: &mut Rec<'_, '_>,
     world: &mut World<'_>,
     asked: &Asked,
     spec: &Spec,
+    planned: &Planned,
     turn: &str,
     by_owner: bool,
-) -> R<Result<(String, Py), ()>> {
+) -> R<Result<String, ()>> {
+    // What this job has written since it last read is read again.
+    rec.forget();
     let worn = addressed_persona(rec, spec, by_owner)?;
     let persona = worn
         .iter()
         .find(|(key, _)| *key == "persona")
         .and_then(|(_, value)| value.as_str())
         .map(str::to_owned);
-    let routed = routing(wears_review(rec, persona.as_deref())?);
-    let binding = match &spec.runtime {
-        Some(runtime) => Binding {
+    let continued = match (&planned.plan.continues, asked.replies_to.as_deref()) {
+        (Some(continues), _) => Some(continues.clone()),
+        (None, Some(to)) => reply::continued_request(rec, to, &spec.participant)?,
+        (None, None) => None,
+    };
+    // What the author named governs; saying nothing on a continuation carries the Workflow the
+    // continued request was selected with.
+    let carried = match (&spec.governed, &continued) {
+        (None, Some(continued)) => reply::carried_workflows(rec, continued)?,
+        _ => Vec::new(),
+    };
+    let governed: Vec<String> = match &spec.governed {
+        Some(named) => named.iter().filter(|id| !id.is_empty()).cloned().collect(),
+        None => carried.clone(),
+    };
+    let review = wears_review(rec, persona.as_deref())?;
+    let routed = match &planned.requirements.req {
+        Some(requirements) => Some(reply::routing(review, requirements.clone())?),
+        None => routing(review),
+    };
+    let kept = match (&spec.runtime, &continued) {
+        (None, Some(continued)) => admission::recorded_runtime(rec, continued)?,
+        _ => None,
+    };
+    let binding = match (&spec.runtime, kept) {
+        (Some(runtime), _) => Binding {
             runtime: Some(runtime.clone()),
             source: "named",
             declaration: None,
+            continues: None,
         },
-        None => match admission::runtime_default(rec, &spec.participant)? {
+        (None, Some(runtime)) => Binding {
+            runtime: Some(runtime),
+            source: "continued",
+            declaration: None,
+            continues: continued.clone(),
+        },
+        (None, None) => match admission::runtime_default(rec, &spec.participant)? {
             Some(declared) => match declared.runtime {
                 Some(runtime) => {
                     match judge(
@@ -853,6 +1100,7 @@ fn owe(
                         world,
                         &asked.conversation,
                         persona.as_deref(),
+                        &governed,
                         &runtime,
                         spec.model.as_deref(),
                         routed.as_ref(),
@@ -861,11 +1109,13 @@ fn owe(
                             runtime: Some(runtime),
                             source: "participant-default",
                             declaration: Some(declared.declaration),
+                            continues: None,
                         },
                         Judged::Declines => Binding {
                             runtime: None,
                             source: "auto",
                             declaration: Some(declared.declaration),
+                            continues: None,
                         },
                         Judged::Unasked => return Ok(Err(())),
                     }
@@ -874,26 +1124,55 @@ fn owe(
                     runtime: None,
                     source: "declared-auto",
                     declaration: Some(declared.declaration),
+                    continues: None,
                 },
             },
             None => Binding {
                 runtime: None,
                 source: "auto",
                 declaration: None,
+                continues: None,
             },
         },
+    };
+    let replied = match asked.replies_to.as_deref() {
+        Some(to) => reply::in_reply_to(rec, to)?,
+        None => None,
     };
     let mut detail: Vec<(String, Py)> = worn
         .into_iter()
         .map(|(key, value)| (key.to_owned(), value))
         .collect();
+    // "ask" said on a continuation is kept: it narrows what the continued work allowed.
+    if let Some(follow_up) = &planned.follow_up
+        && (follow_up.as_str() != Some("ask") || planned.plan.continues.is_some())
+    {
+        detail.push(("follow_up".into(), follow_up.clone()));
+    }
+    if let Some(consent) = &planned.consent {
+        detail.push(("consent".into(), consent.clone()));
+    }
     if let Some(constraints) = constraints(&binding, spec, &asked.author, turn) {
         detail.push(("constraints".into(), constraints));
     }
     if let Some(routed) = routed {
         detail.push(("routing".into(), routed));
     }
+    if spec.governed.is_some() || !carried.is_empty() {
+        detail.push((
+            "governed".into(),
+            Py::List(governed.iter().map(Py::str).collect()),
+        ));
+    }
+    if let Some(continued) = continued.as_ref().filter(|_| !carried.is_empty()) {
+        detail.push(("governed_from".into(), Py::str("continued")));
+        detail.push(("governed_continues".into(), Py::str(continued)));
+    }
+    if let Some(replied) = replied {
+        detail.push(("in_reply_to".into(), replied));
+    }
     detail.push(("expects".into(), Py::str("result")));
+    let plan = &planned.plan;
     let expectation = act(
         rec,
         world,
@@ -901,43 +1180,31 @@ fn owe(
         turn,
         "expectation-recorded",
         asked.because.clone(),
-        None,
+        plan.continues.as_deref(),
         vec![Py::str(&spec.participant)],
         Py::Dict(detail),
     )?;
-    let plan = if spec.coordinate {
-        let operations = Py::List(AUTHORITY.iter().map(|op| Py::str(*op)).collect());
-        let because = "the author granted this work coordination";
+    if let Some(operations) = &plan.operations {
         act(
             rec,
             world,
             asked,
             turn,
             "authority-granted",
-            Some(because.into()),
+            Some(plan.because.clone()),
             Some(&expectation),
-            Vec::new(),
+            plan.continues.iter().map(Py::str).collect(),
             dict([
-                ("operations", operations.clone()),
-                ("source", Py::str("explicit")),
-                ("origin", Py::None),
+                (
+                    "operations",
+                    Py::List(operations.iter().map(Py::str).collect()),
+                ),
+                ("source", Py::opt_str(plan.source)),
+                ("origin", Py::opt_str(plan.continues.as_deref())),
             ]),
         )?;
-        dict([
-            ("continues", Py::None),
-            ("operations", operations),
-            ("source", Py::str("explicit")),
-            ("because", Py::str(because)),
-        ])
-    } else {
-        dict([
-            ("continues", Py::None),
-            ("operations", Py::None),
-            ("source", Py::None),
-            ("because", Py::str("no authorised work is being continued")),
-        ])
-    };
-    Ok(Ok((expectation, plan)))
+    }
+    Ok(Ok(expectation))
 }
 
 fn decide(rec: &mut Rec<'_, '_>, asked: &Asked, world: &mut World<'_>) -> R<Decision> {
@@ -1011,7 +1278,32 @@ fn decide(rec: &mut Rec<'_, '_>, asked: &Asked, world: &mut World<'_>) -> R<Deci
         }
         Some(_) => return fwd("a Kind's fields this can't read"),
     }
-    rec.tx.ensure_writable(&[cid])?;
+    if let Some(to) = asked.replies_to.as_deref() {
+        let turn = rec.entry(to)?.is_some_and(|e| {
+            e.family.as_deref() == Some("entry") && e.def_name.as_deref() == Some(CONTRIBUTION)
+        });
+        if !turn {
+            return fwd("a reply to something that isn't a Turn");
+        }
+        if rec.presented(to)?.is_none_or(|now| now.deleted) {
+            return fwd("a reply to deleted material");
+        }
+    }
+    // What each spec continues and requires, judged before anything is written: one refusal
+    // refuses the whole post.
+    let mut plans = Vec::new();
+    for spec in &asked.specs {
+        match planned(rec, asked, spec)? {
+            Ok(planned) => plans.push(planned),
+            Err(mut body) => {
+                body.set("refused", Py::Bool(true));
+                return Ok(Decision::Refused { status: 422, body });
+            }
+        }
+    }
+    let mut writable = vec![cid];
+    writable.extend(asked.replies_to.as_deref());
+    rec.tx.ensure_writable(&writable)?;
     let by_owner = owner(rec)?.as_deref() == Some(asked.author.as_str());
     let turn = (world.new_id)("ent");
     rec.tx.append_entry(&EntryRecord {
@@ -1042,6 +1334,18 @@ fn decide(rec: &mut Rec<'_, '_>, asked: &Asked, world: &mut World<'_>) -> R<Deci
         &asked.author,
         Some(UNATTRIBUTED),
     )?;
+    if let Some(to) = asked.replies_to.as_deref() {
+        link(
+            rec,
+            world,
+            &turn,
+            to,
+            REPLIES_TO,
+            "answers",
+            &asked.author,
+            Some(UNATTRIBUTED),
+        )?;
+    }
     let mut filed: Vec<&str> = Vec::new();
     for topic in &asked.topics {
         // `assign_topic` files once: a Topic named twice is one filing.
@@ -1063,23 +1367,22 @@ fn decide(rec: &mut Rec<'_, '_>, asked: &Asked, world: &mut World<'_>) -> R<Deci
     )?;
     let mut owed = Vec::new();
     let mut authority = Vec::new();
-    for spec in &asked.specs {
-        let Ok((expectation, plan)) = owe(rec, world, asked, spec, &turn, by_owner)? else {
+    let mut warnings: Vec<&str> = Vec::new();
+    for (spec, planned) in asked.specs.iter().zip(&plans) {
+        let Ok(expectation) = owe(rec, world, asked, spec, planned, &turn, by_owner)? else {
             return Ok(Decision::NeedsOffers);
         };
-        authority.push((expectation.clone(), plan));
+        for warning in &planned.requirements.warnings {
+            if !warnings.contains(&warning.as_str()) {
+                warnings.push(warning);
+            }
+        }
+        authority.push((expectation.clone(), planned.answered()));
         owed.push(expectation);
     }
-    let mut number = 0;
-    rec.tx.query(
-        NUMBER,
-        &[Param::Text(cid), Param::Text(&turn)],
-        &mut |row| {
-            number = row.value(0)?.integer().unwrap_or(0);
-            Ok(Flow::Stop)
-        },
-    )?;
-    let operation = dict([
+    rec.forget();
+    let number = number_in(rec, cid, &turn)?.unwrap_or(0);
+    let mut operation = dict([
         ("turn", Py::str(&turn)),
         ("number", Py::int(number)),
         ("action", Py::str(ACTION)),
@@ -1090,6 +1393,15 @@ fn decide(rec: &mut Rec<'_, '_>, asked: &Asked, world: &mut World<'_>) -> R<Deci
         ),
         ("authority", Py::Dict(authority)),
     ]);
+    if !warnings.is_empty() {
+        operation.set(
+            "requirement_warnings",
+            Py::List(warnings.into_iter().map(Py::str).collect()),
+        );
+    }
+    if let Some(to) = asked.replies_to.as_deref() {
+        reply::reconcile_answered(rec, to, world.now, &mut *world.new_id)?;
+    }
     if let Some(op) = asked.op.as_deref() {
         // `anchors.record_outcome`: on no Turn, about the record ids the answer names.
         let about = match &operation {

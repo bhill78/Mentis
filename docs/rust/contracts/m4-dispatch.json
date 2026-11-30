@@ -16,7 +16,9 @@
       "capabilities": "matches task requirements and model",
       "connectivity": "node linked and runtime answering",
       "preserve_explicit_selections": true,
-      "refusal_with_per_runtime_reasons": true
+      "refusal_with_per_runtime_reasons": true,
+      "named_node": "the request's constraints.node (a node id, or the label the node gave when it linked): that node or a recorded refusal, never another; an unlinked or ambiguous name is refused saying what is linked",
+      "auth_hold": "a (node, runtime) whose last run ended on MARS's own authentication failure is not eligible, named or not, until a later run there reports done, the cooldown passes, or the runtime reports itself signed in (authenticated: true)"
     }
   },
   "durable_run": {
@@ -46,10 +48,12 @@
         "tool_calls_observable", "timing", "observed_model", "observed_model_how",
         "observed_model_why_not", "observed_effort", "observed_effort_why_not",
         "session_ref", "observed_provider", "observed_provider_how", "reply_turn",
-        "response_owner", "collected_text"
+        "response_owner", "collected_text", "run", "request", "request_turn",
+        "collected_text_format", "collected_text_chars", "terminal", "exit_code",
+        "timed_out", "error", "notes", "returned_artifacts"
       ],
       "when_applicable": [
-        "outcome_unclaimed", "process_stopped", "incomplete", "returned_incomplete",
+        "outcome_unclaimed", "exit_outcome_unapplied", "process_stopped", "incomplete", "returned_incomplete",
         "final_text", "final_text_why", "rendering", "audit", "runtime_evidence",
         "runtime_session", "continuity", "cost", "tokens", "tokens_cover",
         "tokens_by_model", "context_used", "context_size", "native_workers"
@@ -57,16 +61,17 @@
     },
     "delivery_failed_detail_fields": {
       "always": [
-        "stage", "requested_model", "requested_effort", "observed_model",
-        "observed_model_how", "observed_model_why_not", "observed_effort",
-        "observed_effort_why_not", "observed_provider", "observed_provider_how",
-        "timing"
+        "run", "request", "request_turn", "reply_turn", "response_owner",
+        "collected_text", "collected_text_format", "collected_text_chars",
+        "terminal", "exit_code", "timed_out", "error", "notes", "returned_artifacts",
+        "requested_effort", "reasoning_items", "selected", "field_sources", "timing"
       ],
       "when_applicable": [
-        "selected", "failure_classification", "terminated_by",
-        "runtime_evidence", "runtime_session", "continuity", "tokens",
-        "tokens_cover", "tokens_by_model", "cost", "context_used",
-        "context_size", "tool_calls", "tool_calls_observable", "native_workers"
+        "stage", "before_execution_started", "requested", "withdrawal", "traceback",
+        "outcome_unclaimed", "exit_outcome_unapplied", "routing", "failure_classification",
+        "terminated_by", "audit", "runtime_evidence", "runtime_session", "continuity",
+        "tokens", "tokens_cover", "tokens_by_model", "cost", "context_used",
+        "context_size", "tool_calls", "native_workers"
       ]
     },
     "public_dispatch_answer_fields": ["ok", "instance", "reply", "runtime", "terminal"]

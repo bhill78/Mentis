@@ -45,8 +45,11 @@ pub use checkpoint::{Bounds as CheckpointBounds, Policy as CheckpointPolicy};
 pub use txn::Txn;
 
 /// The settings `Store.__init__` and `_configure` give a writable connection.
+/// `secure_delete`: the search index rewrites rows in place, and what an erasure must remove may
+/// not linger in the space that frees.
 const WRITE_PRAGMAS: &str = "PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; \
-    PRAGMA recursive_triggers=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;";
+    PRAGMA recursive_triggers=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; \
+    PRAGMA secure_delete=ON;";
 
 /// How the write connection is opened: read-write, never created.
 const WRITE_FLAGS: OpenFlags = OpenFlags::SQLITE_OPEN_READ_WRITE

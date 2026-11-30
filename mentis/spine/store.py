@@ -351,6 +351,10 @@ class Store:
                 # A connection setting on a Brain that already is WAL, so not
                 # a schema change; a restored or copied file may not be.
                 self._conn.execute("PRAGMA journal_mode=WAL")
+                # Freed cells and pages are zeroed. The record is append-only,
+                # but its search index rewrites rows in place, and words an
+                # erasure must remove may not linger in what that frees.
+                self._conn.execute("PRAGMA secure_delete=ON")
                 # NORMAL is the WAL-safe setting: durable across process
                 # crash, and can lose only the last transactions in an
                 # OS/power loss. The migration runner asks for FULL, because

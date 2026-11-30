@@ -111,9 +111,10 @@ const LAST_RUNTIMES: &str = "SELECT w.value,(SELECT runtime FROM (SELECT runtime
  AND runtime<>'' ORDER BY seq DESC LIMIT 1) FROM json_each(?1) w";
 const PARTICIPANT_LINKS: &str = "SELECT id,link_from,link_to,link_relation,recorded_at FROM entry WHERE \
  link_from IN (SELECT value FROM json_each(?1)) AND link_relation IN ('pictured-by','designated-as') ORDER BY +seq";
-/// `intake_designations`: of anybody, listed or not. A relation alone has no index.
+/// `intake_designations`: of anybody, listed or not. A relation alone has no index; a link's
+/// definition name is its Relation, which has one.
 const INTAKE_LINKS: &str = "SELECT id,link_from,link_to,link_relation,recorded_at FROM entry WHERE \
- link_relation='carries-intake' ORDER BY seq";
+ def_name='carries-intake' AND link_relation='carries-intake' ORDER BY seq";
 const RUNTIME_DEFAULTS: &str = "SELECT id,body,recorded_at FROM entry WHERE +family='entry' \
  AND def_name='runtime-default' AND link_relation IS NULL ORDER BY +seq";
 

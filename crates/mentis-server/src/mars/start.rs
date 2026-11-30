@@ -46,6 +46,8 @@ pub struct StartContext {
     pub admission: Option<Py>,
     pub workspace: Option<String>,
     pub node: Option<String>,
+    /// The node the request named, as it named it (an id or a label). Absent when it named none.
+    pub requested_node: Option<String>,
     pub persona: Option<String>,
     pub requires: Vec<String>,
     pub requires_from: Option<Py>,
@@ -165,6 +167,7 @@ pub fn record(
     {
         detail.set("node", Py::str(node));
     }
+    optional_text(&mut detail, "requested_node", context.requested_node)?;
     optional_text(&mut detail, "persona", context.persona)?;
     if !context.requires.is_empty() {
         if context.requires.iter().any(String::is_empty) {

@@ -15,12 +15,13 @@ use crate::{CORPUS_DB, LEDGER, RESTORING, Value, canonical, row_hash};
 const SCHEMA: &str = include_str!("new_brain.sql");
 const MIRROR_BASE: i64 = 1_000_000;
 
-const MIGRATIONS: [(&str, i64, i64, &str, i64); 5] = [
+const MIGRATIONS: [(&str, i64, i64, &str, i64); 6] = [
     ("0001-adopt", 0, 1, "additive", 1),
     ("0002-erasure", 1, 2, "additive", 2),
     ("0003-operational-act-index", 2, 3, "additive", 2),
     ("0004-entry-fts", 3, 4, "additive", 2),
     ("0005-entry-fts-plan", 4, 5, "additive", 2),
+    ("0006-entry-fts-upkeep", 5, 6, "additive", 2),
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]

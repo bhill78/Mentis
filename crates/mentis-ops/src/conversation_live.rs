@@ -19,10 +19,10 @@ use crate::{Budget, OpError, ReadAnswer, ReadOp, ReadRequest};
 const SCOPED_TO: &str = "scoped-to";
 const KIND: &str = "SELECT family,def_name,link_relation FROM entry WHERE id=?1";
 const MATERIAL: &str = "SELECT id,def_name,body FROM entry \
-    WHERE family='entry' AND link_relation IS NULL \
+    WHERE +family='entry' AND link_relation IS NULL \
       AND id IN (SELECT value FROM json_each(?1)) ORDER BY seq";
 const LINKED_TURNS: &str = "SELECT id,body,attributed_to,written_by,recorded_at FROM entry \
-    WHERE family='entry' AND def_name='contribution' AND link_relation IS NULL \
+    WHERE +family='entry' AND +def_name='contribution' AND link_relation IS NULL \
       AND id IN (SELECT value FROM json_each(?1)) ORDER BY seq";
 const CONVERSATION_TURNS: &str = "SELECT DISTINCT e.id FROM entry l JOIN entry e ON e.id=l.link_from \
     WHERE l.link_relation='in-conversation' AND l.link_to=?1 AND e.family='entry' \

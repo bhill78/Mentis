@@ -23,10 +23,11 @@ pub struct ReconciledPending {
     pub updated: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Answered {
     turn: String,
     owner: &'static str,
+    unclaimed: Option<Py>,
 }
 
 pub fn end_builder(
@@ -35,13 +36,21 @@ pub fn end_builder(
     continuity: Option<super::continuity::Decision>,
 ) -> Result<EndBuilder, String> {
     let start = start.clone();
-    let identity = EndIdentity::from_start(&start)?;
+    let base_identity = EndIdentity::from_start(&start)?;
     Ok(Box::new(move |outcome| {
         let boundary = Boundary {
             id: fresh("opr"),
             at: now(),
         };
         let answered = answer_for(&writer, &start)?;
+        let identity = base_identity
+            .clone()
+            .with_returned_artifacts(returned_artifacts_for(&writer, &start)?)
+            .with_respond_unclaimed(
+                answered
+                    .as_ref()
+                    .and_then(|answered| answered.unclaimed.clone()),
+            );
         if outcome.delivery.state != DeliveryState::Supplied || outcome.error.is_some() {
             return match answered {
                 Some(answered) => identity.failed_answered(
@@ -690,7 +699,7 @@ fn answer_for(writer: &Writer, start: &ActRecord) -> Result<Option<Answered>, St
         .run(move |tx| {
             let mut answer = None;
             tx.query(
-                "SELECT a.turn FROM operational a JOIN operational s ON s.id = ?1 \
+                "SELECT a.turn, a.detail FROM operational a JOIN operational s ON s.id = ?1 \
                  WHERE s.act = 'execution-started' AND a.seq > s.seq \
                  AND a.act = 'turn-said' AND a.execution = ?2 AND a.caused_by = ?3 \
                  AND json_extract(a.detail, '$.run') = ?1 \
@@ -704,6 +713,14 @@ fn answer_for(writer: &Writer, start: &ActRecord) -> Result<Option<Answered>, St
                     mentis_record::Param::Text(&request_turn),
                 ],
                 &mut |row| {
+                    let unclaimed = row
+                        .value(1)?
+                        .text()
+                        .and_then(pyjson::loads)
+                        .as_ref()
+                        .and_then(|detail| detail.get("outcome_unclaimed"))
+                        .filter(|value| matches!(value, Py::Dict(_)))
+                        .cloned();
                     answer = row
                         .value(0)?
                         .text()
@@ -711,6 +728,7 @@ fn answer_for(writer: &Writer, start: &ActRecord) -> Result<Option<Answered>, St
                         .map(|turn| Answered {
                             turn: turn.to_owned(),
                             owner: "respond",
+                            unclaimed,
                         });
                     Ok(Flow::Stop)
                 },
@@ -720,25 +738,40 @@ fn answer_for(writer: &Writer, start: &ActRecord) -> Result<Option<Answered>, St
         .map_err(|error| format!("the native answer owner could not be read: {error}"))
 }
 
+fn returned_artifacts_for(writer: &Writer, start: &ActRecord) -> Result<Vec<String>, String> {
+    let run = start.id.clone();
+    let execution = start.execution.clone().unwrap_or_default();
+    let request = start.caused_by.clone().unwrap_or_default();
+    writer
+        .run(move |tx| {
+            let mut returned = Vec::new();
+            tx.query(
+                "SELECT a.about FROM operational a JOIN operational s ON s.id = ?1 \
+                 WHERE s.act = 'execution-started' AND a.seq > s.seq \
+                 AND a.act = 'artifact-returned' AND a.execution = ?2 AND a.caused_by = ?3 \
+                 ORDER BY a.seq",
+                &[
+                    mentis_record::Param::Text(&run),
+                    mentis_record::Param::Text(&execution),
+                    mentis_record::Param::Text(&request),
+                ],
+                &mut |row| {
+                    if let Some(Py::List(items)) = row.value(0)?.text().and_then(pyjson::loads)
+                        && let Some(first) = items.first().and_then(Py::as_str)
+                        && !first.is_empty()
+                    {
+                        returned.push(first.to_owned());
+                    }
+                    Ok(Flow::Continue)
+                },
+            )?;
+            Ok(returned)
+        })
+        .map_err(|error| format!("the native returned artifacts could not be read: {error}"))
+}
+
 fn collected_text(outcome: &NativeOutcome) -> String {
-    let mut text = String::new();
-    for update in &outcome.updates {
-        let payload = update
-            .message
-            .pointer("/params/update")
-            .unwrap_or(&update.message);
-        if payload
-            .get("sessionUpdate")
-            .and_then(serde_json::Value::as_str)
-            == Some("agent_message_chunk")
-            && let Some(chunk) = payload
-                .pointer("/content/text")
-                .and_then(serde_json::Value::as_str)
-        {
-            text.push_str(chunk);
-        }
-    }
-    text
+    super::evidence::collected_text(outcome)
 }
 
 fn wrote_it(start: &ActRecord, outcome: &NativeOutcome) -> String {

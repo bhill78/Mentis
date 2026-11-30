@@ -316,10 +316,11 @@ def test_the_migration_is_declared_and_its_triggers_are_required(world):
     from mentis.spine import migrations as M
     st = M.status_of(world["root"])
     # The indexes and FTS corrections follow it compatibly, raising no reader.
-    assert st.state == M.OPEN and st.version == 5 and st.min_reader == 2
+    assert st.state == M.OPEN and st.version == 6 and st.min_reader == 2
     assert [r["id"] for r in st.ledger] == ["0001-adopt", "0002-erasure",
                                             "0003-operational-act-index",
-                                            "0004-entry-fts", "0005-entry-fts-plan"]
+                                            "0004-entry-fts", "0005-entry-fts-plan",
+                                         "0006-entry-fts-upkeep"]
     assert "erasure_attested" in M.required_triggers(st.ledger)
     # a migration may not drop an append-only trigger it does not re-create
     assert M.forbidden("DROP TRIGGER entry_no_update")
@@ -336,7 +337,8 @@ def test_a_version_1_brain_upgrades_and_its_index_is_the_rebuild(tmp_path):
     assert c._store.status.state == M.NEEDS_MIGRATE
     c.close()
     assert M.apply(root)["applied"] == ["0002-erasure", "0003-operational-act-index",
-                                         "0004-entry-fts", "0005-entry-fts-plan"]
+                                         "0004-entry-fts", "0005-entry-fts-plan",
+                                         "0006-entry-fts-upkeep"]
     c = api.open_corpus(root)
     cv = api.brain(c).conversations
     p = cv.resolve_participant("@o", about="the owner")
@@ -476,6 +478,11 @@ def test_seeded_content_is_gone_from_the_database_files(world):
     assert got["physical_cleanup"]["database"]["verified"]
     after = raw_bytes(root)
     left = [s for s in seeded if s in after]
+    assert left == [], left
+    # nor in the case-folded forms the search indexes keep (each seed's tail
+    # has a letter no hex identifier holds)
+    tails = [s.split(b"-")[1][1:].lower() for s in seeded]
+    left = [t for t in tails if t in after.lower()]
     assert left == [], left
     # the exclusive file's bytes are gone from the store (unlinked)
     assert not held.path(root, world["files"]["x"][2]).exists()

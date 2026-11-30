@@ -279,6 +279,60 @@ fn capacity_windows(reading: Option<&Value>) -> Capacity {
     }
 }
 
+/// The linked node a request named: its id, or the one node whose label is that name.
+fn named_node(offers: &[NodeOffer], named: &str) -> Result<String, String> {
+    if offers.iter().any(|offer| offer.node == named) {
+        return Ok(named.to_owned());
+    }
+    let labelled: Vec<&NodeOffer> = offers
+        .iter()
+        .filter(|offer| {
+            offer
+                .facts
+                .as_ref()
+                .and_then(|facts| facts.get("label"))
+                .and_then(Value::as_str)
+                == Some(named)
+        })
+        .collect();
+    match labelled.as_slice() {
+        [one] => Ok(one.node.clone()),
+        [] => {
+            let linked: Vec<String> = offers
+                .iter()
+                .map(|offer| {
+                    match offer
+                        .facts
+                        .as_ref()
+                        .and_then(|facts| facts.get("label"))
+                        .and_then(Value::as_str)
+                    {
+                        Some(label) => format!("{} ({label})", offer.node),
+                        None => offer.node.clone(),
+                    }
+                })
+                .collect();
+            Err(format!(
+                "execution node {named} is not linked to this server now (linked: {})",
+                if linked.is_empty() {
+                    "none".to_owned()
+                } else {
+                    linked.join(", ")
+                }
+            ))
+        }
+        several => Err(format!(
+            "execution node name {named} is the label of {} linked nodes ({}); name one by its id",
+            several.len(),
+            several
+                .iter()
+                .map(|offer| offer.node.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
 fn key(candidate: &Candidate) -> String {
     format!("{}\0{}", candidate.node, candidate.runtime)
 }
@@ -297,9 +351,15 @@ fn same_placement(candidate: &Candidate, placement: &Placement) -> bool {
 pub fn select(offers: &[NodeOffer], request: &Request) -> Result<Decision, String> {
     let mut considered = Vec::new();
     let mut candidates = Vec::new();
+    // A NAMED NODE IS THAT NODE OR A REFUSAL: resolved once, by its id or by the label it gave when
+    // it linked, and never widened to another node afterwards.
+    let fixed_node = request
+        .node
+        .as_deref()
+        .map(|named| named_node(offers, named))
+        .transpose()?;
     for (node_order, offer) in offers.iter().enumerate() {
-        if request
-            .node
+        if fixed_node
             .as_deref()
             .is_some_and(|node| node != offer.node)
         {
@@ -351,11 +411,15 @@ pub fn select(offers: &[NodeOffer], request: &Request) -> Result<Decision, Strin
                 })
             {
                 exclude = Some("a recorded quota failure holds this runtime or named model".into());
-            } else if request.runtime.is_none()
+            } else if backend.get("authenticated") != Some(&Value::Bool(true))
                 && request.auth_holds.iter().any(|hold| {
                     hold.node == offer.node && hold.runtime == runtime
                 })
             {
+                // HELD UNTIL READINESS CHANGES, NAMED OR NOT: the last run here ended on MARS's
+                // own authentication failure. A named runtime is refused with this reason, never
+                // started to fail the same way and never replaced by another. The hold ends with a
+                // later success, its cooldown, or the runtime reporting itself signed in.
                 exclude = Some(format!(
                     "a recorded authentication failure holds this runtime on node {}",
                     offer.node
@@ -447,7 +511,7 @@ pub fn select(offers: &[NodeOffer], request: &Request) -> Result<Decision, Strin
     }
 
     if candidates.is_empty() {
-        let base = match (&request.node, &request.runtime) {
+        let base = match (&fixed_node, &request.runtime) {
             (Some(node), Some(runtime)) => {
                 format!("execution node {node} offers no eligible available runtime {runtime}")
             }
@@ -1163,34 +1227,43 @@ mod tests {
         assert!(err.contains("codex on node node-devbox: MARS lists it unavailable: process stopped"));
     }
 
-    #[test]
-    fn auth_hold_is_node_keyed_and_allows_other_node() {
-        let held = super::super::auth::Hold {
-            node: "local".into(),
-            runtime: "claude".into(),
+    fn auth_hold(node: &str, runtime: &str) -> super::super::auth::Hold {
+        super::super::auth::Hold {
+            node: node.into(),
+            runtime: runtime.into(),
             until: f64::MAX,
             since: 1.0,
             basis: "opr-fail".into(),
             why: "held".into(),
-        };
+        }
+    }
+
+    fn labelled(mut offer: NodeOffer, label: &str) -> NodeOffer {
+        offer.facts = Some(json!({"label": label, "flavour": "posix"}));
+        offer
+    }
+
+    #[test]
+    fn auth_hold_is_node_keyed_and_allows_other_node() {
+        // The real shape: an ACP runtime's sign-in is not known before a prompt (no report).
         let offers = vec![
             offer(
                 "local",
                 1,
-                json!([{"id": "claude", "available": true, "authenticated": true}]),
+                json!([{"id": "claude", "available": true}]),
                 json!({"claude": {"state": "available"}}),
             ),
             offer(
                 "node-devbox",
                 2,
-                json!([{"id": "claude", "available": true, "authenticated": true}]),
+                json!([{"id": "claude", "available": true}]),
                 json!({"claude": {"state": "available"}}),
             ),
         ];
         let got = select(
             &offers,
             &Request {
-                auth_holds: vec![held],
+                auth_holds: vec![auth_hold("local", "claude")],
                 ..Request::default()
             },
         )
@@ -1199,32 +1272,193 @@ mod tests {
         assert_eq!(got.placement.runtime, "claude");
     }
 
+    /// Replaces `auth_hold_does_not_override_explicit_named_runtime` (owner, 2026-11-30): a named
+    /// runtime that is held after MARS's own authentication failure is refused with the reason.
+    /// It is not started to fail the same way, and nothing else is run in its place.
     #[test]
-    fn auth_hold_does_not_override_explicit_named_runtime() {
-        let held = super::super::auth::Hold {
-            node: "local".into(),
-            runtime: "claude".into(),
-            until: f64::MAX,
-            since: 1.0,
-            basis: "opr-fail".into(),
-            why: "held".into(),
-        };
+    fn auth_hold_refuses_an_explicitly_named_runtime_with_the_reason() {
+        let offers = vec![
+            offer(
+                "local",
+                1,
+                json!([{"id": "claude", "available": true}, {"id": "codex", "available": true}]),
+                json!({"claude": {"state": "available"}, "codex": {"state": "available"}}),
+            ),
+            offer(
+                "node-devbox",
+                2,
+                json!([{"id": "local", "available": true}]),
+                json!({"local": {"state": "available"}}),
+            ),
+        ];
+        let error = select(
+            &offers,
+            &Request {
+                node: Some("local".into()),
+                runtime: Some("claude".into()),
+                auth_holds: vec![auth_hold("local", "claude")],
+                ..Request::default()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            error,
+            "execution node local offers no eligible available runtime claude: claude on node \
+             local: a recorded authentication failure holds this runtime on node local"
+        );
+        // Named without a node, the same runtime on a node that is not held is still that runtime.
+        let elsewhere = select(
+            &[
+                offers[0].clone(),
+                offer(
+                    "node-b",
+                    3,
+                    json!([{"id": "claude", "available": true}]),
+                    json!({"claude": {"state": "available"}}),
+                ),
+            ],
+            &Request {
+                runtime: Some("claude".into()),
+                auth_holds: vec![auth_hold("local", "claude")],
+                ..Request::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(elsewhere.placement.node, "node-b");
+        assert_eq!(elsewhere.placement.runtime, "claude");
+    }
+
+    #[test]
+    fn a_runtime_reporting_itself_signed_in_lifts_its_auth_hold() {
         let offers = vec![offer(
             "local",
             1,
             json!([{"id": "claude", "available": true, "authenticated": true}]),
             json!({"claude": {"state": "available"}}),
         )];
+        for runtime in [None, Some("claude".to_owned())] {
+            let got = select(
+                &offers,
+                &Request {
+                    runtime,
+                    auth_holds: vec![auth_hold("local", "claude")],
+                    ..Request::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(got.placement.node, "local");
+            assert_eq!(got.placement.runtime, "claude");
+        }
+    }
+
+    #[test]
+    fn a_named_node_and_runtime_run_exactly_there_by_id_or_by_label() {
+        let offers = vec![
+            offer(
+                "local",
+                1,
+                json!([{"id": "codex", "available": true}, {"id": "local", "available": true}]),
+                json!({"codex": {"state": "available"}, "local": {"state": "available"}}),
+            ),
+            labelled(
+                offer(
+                    "node-509b7768075a",
+                    2,
+                    json!([{"id": "local", "available": true}]),
+                    json!({"local": {"state": "unknown"}}),
+                ),
+                "devbox",
+            ),
+        ];
+        for named in ["devbox", "node-509b7768075a"] {
+            let got = select(
+                &offers,
+                &Request {
+                    node: Some(named.into()),
+                    runtime: Some("local".into()),
+                    ..Request::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(got.placement.node, "node-509b7768075a", "named {named}");
+            assert_eq!(got.placement.runtime, "local");
+            assert_eq!(got.placement.generation, 2);
+        }
+        // The node alone: one of ITS runtimes, never the server's own.
         let got = select(
             &offers,
             &Request {
-                runtime: Some("claude".into()),
-                auth_holds: vec![held],
+                node: Some("devbox".into()),
                 ..Request::default()
             },
         )
         .unwrap();
-        assert_eq!(got.placement.node, "local");
-        assert_eq!(got.placement.runtime, "claude");
+        assert_eq!(got.placement.node, "node-509b7768075a");
+        // A runtime the named node does not offer is refused, though the server offers it.
+        let error = select(
+            &offers,
+            &Request {
+                node: Some("devbox".into()),
+                runtime: Some("codex".into()),
+                ..Request::default()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            error,
+            "execution node node-509b7768075a offers no eligible available runtime codex"
+        );
+    }
+
+    #[test]
+    fn a_named_node_that_is_not_linked_is_refused_saying_what_is() {
+        let offers = vec![
+            offer(
+                "local",
+                1,
+                json!([{"id": "codex", "available": true}]),
+                json!({"codex": {"state": "available"}}),
+            ),
+            labelled(
+                offer(
+                    "node-509b7768075a",
+                    2,
+                    json!([{"id": "local", "available": true}]),
+                    json!({}),
+                ),
+                "devbox",
+            ),
+        ];
+        let error = select(
+            &offers,
+            &Request {
+                node: Some("laptop".into()),
+                runtime: Some("codex".into()),
+                ..Request::default()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            error,
+            "execution node laptop is not linked to this server now (linked: local, \
+             node-509b7768075a (devbox))"
+        );
+        let twins = vec![
+            labelled(offer("node-a", 1, json!([]), json!({})), "devbox"),
+            labelled(offer("node-b", 2, json!([]), json!({})), "devbox"),
+        ];
+        let error = select(
+            &twins,
+            &Request {
+                node: Some("devbox".into()),
+                ..Request::default()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            error,
+            "execution node name devbox is the label of 2 linked nodes (node-a, node-b); name one \
+             by its id"
+        );
     }
 }
