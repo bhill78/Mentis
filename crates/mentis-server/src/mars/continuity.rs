@@ -418,14 +418,22 @@ fn basis(
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
     let workflow = admission.get("governed").cloned().unwrap_or(Py::None);
+    // `address.context`, with a managed request's context digest appended as Python's dispatch
+    // appends it (`address.context + "#" + managed["context_digest"]`).
+    let mut context = format!("{conversation}#{governing}");
+    if let Some(digest) = managed
+        .as_ref()
+        .and_then(|managed| managed.get("context_digest"))
+        .and_then(Py::as_str)
+    {
+        context.push('#');
+        context.push_str(digest);
+    }
     let mut fields = vec![
         ("participant".into(), Py::str(participant)),
         ("backend".into(), Py::opt_str(backend)),
         ("model".into(), model),
-        (
-            "context".into(),
-            Py::str(format!("{conversation}#{governing}")),
-        ),
+        ("context".into(), Py::str(context)),
         ("workspace".into(), Py::str(normalized(workspace))),
         ("directories".into(), Py::List(directories)),
         ("authority".into(), Py::str(signature(&authority))),

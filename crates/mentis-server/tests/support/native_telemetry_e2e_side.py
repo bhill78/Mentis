@@ -72,8 +72,11 @@ ACCEPTED["end.detail.timing.steps.start_committed"] = (
 OPEN = {
     "end.detail.rendering": "the reply's render check (web.render_check) is not ported",
     # WHAT THE SESSION WAS OPENED UNDER (`web.continuity.basis`), kept beside its resume token.
-    "end.detail.runtime_session.context": "native context lacks the managed-context digest segment",
-    "end.detail.runtime_session.workflow": "native Workflow-line signature differs",
+    # Python signs the Workflow-change authority line (`workflow_change.authority_line`, "" when the
+    # Workflow never changed); native signs the admitted `governed` list. Native has no counterpart
+    # of the Workflow-change handling at all (authority_widened, authority_line, pending carrier
+    # change): see m4select-STATUS "Found: Workflow change".
+    "end.detail.runtime_session.workflow": "native signs another input than the Workflow-change line",
     # Not telemetry: the managed request's delivery audit. Python records prepared, reserved, sent
     # and supplied; native records three stages (`mars/managed.rs`).
     "after.magnet-context-execution": "managed delivery audit has one fewer stage natively",
