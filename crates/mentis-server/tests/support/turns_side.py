@@ -494,6 +494,45 @@ def seed(root, disputed=False):
     sf_req = cv.expect(cv.say(c1, owner, [text("@Coach actually stop after the first step")]),
                        of=coach, kind="result", by=owner)
     sf_attached = cv.attach_follow_up(sf_req, runs["sf"]["exp"], by=coach)["attached"]
+    # Runs that claim an outcome with their answer (`completion`): plain work, work with a late
+    # follow-up of the owner's, and work a review step governs.
+    for key in ("cm1", "cm2", "cm3", "cm4", "cm5", "cm6", "cm7", "cm8", "cm9", "cm10", "cm11",
+                "cm12", "cmd", "cmi"):
+        answerable(key, f"@Coach claim {key}", ops=["respond"])
+    answerable("cmf", "@Coach claim it, with a late word", ops=["respond"])
+    cmf_req = cv.expect(cv.say(c1, owner, [text("@Coach and keep the old flag")]),
+                        of=coach, kind="result", by=owner)
+    cv.attach_follow_up(cmf_req, runs["cmf"]["exp"], by=coach)
+    # Work with pieces out, claimed by its run: one piece it waits on still running, one back
+    # that resumes it, and one handed on with no return that is still running.
+    def pieces_out(key):
+        work = answerable(key, f"@Coach claim {key} with pieces out", ops=["respond"])
+        for n, (detail, ended, handed) in enumerate((
+                ({"returns_to": coach}, False, {"return_expected": True}),
+                ({"returns_to": coach, "resume_on_return": True}, True, {"return_expected": True}),
+                ({"returns_to": None}, False, {}))):
+            t = cv.say(c1, coach, [text(f"@Builder piece {n} of {key}")], addressed_to=[builder])
+            child = cv.expect(t, of=builder, kind="result", by=coach, caused_by=work,
+                              detail=detail)
+            cv.record_act(actor=coach, act="work-delegated", conversation=c1, turn=t,
+                          caused_by=work, about=[child],
+                          detail={"participant": builder, **handed})
+            run = cv.record_act(actor=builder, act="execution-started", conversation=c1, turn=t,
+                                execution=f"E-{key}-{n}", runtime="claude", caused_by=child)
+            if ended:
+                cv.record_act(actor=builder, act="result-returned", conversation=c1,
+                              execution=f"E-{key}-{n}", runtime="claude", caused_by=run,
+                              detail={"terminal": "reported_done"})
+    pieces_out("cmw")
+    pieces_out("cmp")
+    cmg_turn = cv.say(c1, owner, [text("@Coach build the governed change")])
+    cmg = cv.expect(cmg_turn, of=coach, kind="result", by=owner,
+                    detail={"governed": [review_workflow]})
+    cv.grant_authority(cmg, ["respond"], by=owner, source="explicit", because="asked")
+    runs["cmg"] = {"exp": cmg, "exe": "E-cmg", "turn": cmg_turn,
+                   "run": cv.record_act(actor=coach, act="execution-started", conversation=c1,
+                                        turn=cmg_turn, execution="E-cmg", runtime="claude",
+                                        caused_by=cmg)}
     from mentis import session_identity
     cli_agent = _id(corpus.write(
         kind="participant", body={"alias": "@cli-real",

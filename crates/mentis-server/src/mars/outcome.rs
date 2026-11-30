@@ -89,7 +89,11 @@ pub fn inspect(text: &str) -> Inspection {
     if let Some(at) = normalized.iter().position(Option::is_none) {
         return no(
             "bad-result",
-            Some(format!("got {:?}", one_line(&values[at], 40))),
+            // `{one_line(bad, 40)!r}`: Python's own quoting, never Rust's.
+            Some(format!("got {}", {
+                let said = one_line(&values[at], 40);
+                pyjson::repr(&said).unwrap_or_else(|| format!("'{said}'"))
+            })),
         );
     }
     let known = normalized

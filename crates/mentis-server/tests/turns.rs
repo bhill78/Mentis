@@ -1367,6 +1367,67 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&filed, "delegate", json!({"participant": s("reviewer"), "work": "a filed piece",
         "topics": [s("t_a"), "ent-ffffffffffff", s("care"), s("t_b"), s("t_a")],
         "op_key": "dl_topics"}));
+    // `respond` WITH A CLAIM (`completion.claim`, then `reconcile`): the run is still going, so
+    // a claim of met is pending and is reconciled again when the run ends.
+    let op = "respond";
+    let claims = |k: &str| answering(ids, k);
+    step(&claims("cm1"), op, json!({"text": "All done.", "fulfils": true, "op_key": "cm1"}));
+    step(&claims("cm1"), op, json!({"text": "All done.", "fulfils": true, "op_key": "cm1"}));
+    step(&claims("cm2"), op, json!({"text": "Built and tested.", "op_key": "cm2",
+        "outcome": {"result": " Done. # really", "summary": "built  the\ncache `fast`",
+                    "evidence": ["commit abc123", "  ", "tests: 12 passed"]},
+        "because": "the cache is rebuilt", "result_kind": "change"}));
+    // Short of met: partly with nothing recorded to continue it, partly with the owner's own
+    // action named, and not met.
+    step(&claims("cm3"), op, json!({"text": "Half of it.", "op_key": "cm3",
+        "outcome": {"result": "partial", "summary": "half", "evidence": "one file"}}));
+    step(&claims("cm4"), op, json!({"text": "Waiting on you.", "op_key": "cm4",
+        "outcome": {"result": "partly_met", "owner_wait": "merge  the branch"}}));
+    step(&claims("cm5"), op, json!({"text": "Could not.", "op_key": "cm5",
+        "outcome": {"result": "BLOCKED", "summary": ""}}));
+    // Refused before anything is written: no result this understands, and `fulfils` beside one
+    // short of met. The run then answers.
+    step(&claims("cm6"), op, json!({"text": "x", "outcome": {}, "op_key": "cm6a"}));
+    step(&claims("cm6"), op, json!({"text": "x", "outcome": {"result": "maybe"}, "op_key": "cm6b"}));
+    step(&claims("cm6"), op, json!({"text": "x", "fulfils": true, "op_key": "cm6c",
+        "outcome": {"result": "partly"}}));
+    step(&claims("cm6"), op, json!({"text": "x", "outcome": "met", "fulfils": 1, "op_key": "cm6d"}));
+    // An outcome block ending the reply is the claim, replaced by its attributed line; one that
+    // is not last, or names no result this understands, is posted as written and claims nothing.
+    step(&claims("cm7"), op, json!({"op_key": "cm7", "text":
+        "The cache is rebuilt.\n\n```outcome\nresult: met\nsummary: rebuilt the *cache*\nevidence:\n- commit abc123\n- tests passed\n```\n"}));
+    step(&claims("cm8"), op, json!({"op_key": "cm8", "text":
+        "```outcome\nresult: partly\nsummary: only the index\n```"}));
+    step(&claims("cm9"), op, json!({"op_key": "cm9", "text":
+        "```outcome\nresult: met\n```\nand then more words"}));
+    step(&claims("cm10"), op, json!({"op_key": "cm10", "text":
+        "Done.\n```outcome\nresult: perhaps\n```"}));
+    step(&claims("cm11"), op, json!({"op_key": "cm11", "text":
+        "As an example:\n\n````\n```outcome\nresult: met\n```\n````\n"}));
+    step(&claims("cm12"), op, json!({"op_key": "cm12", "text":
+        "Nothing came of it.\n\n~~~outcome\nresult: not met\nsummary: the API is gone\n~~~"}));
+    // A block whose approval is malformed claims nothing either, and says why.
+    step(&claims("f2"), op, json!({"text": "done\n\n```outcome\nresult: met\nsummary: tidy\napproval: {\"mode\": \"existing\", \"form\": \"opr-x\", \"questions\": [\"q1\"]}\n```", "op_key": "cm_badapp"}));
+    // The owner's later word comes first: shown instead of the claim, once; then it is claimed.
+    step(&claims("cmf"), op, json!({"text": "Done as first asked.", "fulfils": true,
+        "op_key": "cmf1"}));
+    step(&claims("cmf"), op, json!({"text": "Done, flag kept.", "fulfils": true,
+        "op_key": "cmf2"}));
+    // Work waiting on a decision it asked for is not answered work; said without the claim, it
+    // is. Short of met, the open decision is what continues it.
+    step(&claims("cmd"), "request_decision", one_choice("cmd_ask"));
+    step(&claims("cmd"), op, json!({"text": "Asked, and done.", "fulfils": true,
+        "op_key": "cmd1"}));
+    step(&claims("cmd"), op, json!({"text": "Asked; the rest waits on it.", "op_key": "cmd2",
+        "outcome": {"result": "partly", "summary": "waits on the choice"}}));
+    // Work with pieces out: the children it waits on and what it handed on keep the claim.
+    step(&claims("cmw"), op, json!({"text": "The pieces are out; mine is done.", "fulfils": true,
+        "op_key": "cm_out"}));
+    step(&claims("cmp"), op, json!({"text": "Part of it is back.", "op_key": "cm_part",
+        "outcome": {"result": "partly", "summary": "one piece back"}}));
+    // Work a review step governs: its claim of met waits for the review.
+    step(&claims("cmg"), op, json!({"text": "Built; ready for review.", "fulfils": true,
+        "op_key": "cmg1"}));
     // `resume_intake`: a coordinating run carries a request intake could not assign, as itself.
     let op = "resume_intake";
     let mut coordinating = grant(&s("coach"), "E-coord", Some(&s("coord_req")), &c1);
@@ -2851,12 +2912,19 @@ fn what_rust_forwards_it_leaves_unwritten() {
     let r = |k: &str| answering(&ids, k);
     let mut unrun = r("f8");
     unrun["run"] = Value::Null;
-    // `respond`: what is a claim, a choice, a placement or a form, or isn't admitted, forwards.
+    // `respond`: a claim presenting work for approval or saying more than this reads, a choice,
+    // a placement or a form, or what isn't admitted, forwards. (A claim is made natively now:
+    // `cm*` in the parity script.)
     for (g, args) in [
-        (r("f1"), json!({"text": "done", "fulfils": true, "op_key": "g1"})),
+        (r("f1"), json!({"text": "done", "fulfils": true, "op_key": "g1",
+            "outcome": {"result": "met", "approval": {"mode": "existing", "form": "opr-x"}}})),
+        (r("f1"), json!({"text": "done", "op_key": "g1b",
+            "outcome": {"result": "met", "confidence": "high"}})),
+        (r("f1"), json!({"text": "done", "op_key": "g1c", "outcome": {"result": 1}})),
+        (r("f1"), json!({"text": "done", "op_key": "g1d", "fulfils": true, "because": 7})),
         (
             r("f2"),
-            json!({"text": "done\n\n```outcome\nresult: met\nsummary: tidy\n```", "op_key": "g2"}),
+            json!({"text": "done \u{200b}\n\n```outcome\nresult: met\n```", "op_key": "g2b"}),
         ),
         (r("f3"), json!({"text": "Which?\n\n- one\n- two", "op_key": "g3"})),
         (
@@ -3356,6 +3424,76 @@ fn delegate_cost_is_independent_of_tenfold_unrelated_history() {
     assert!(
         large <= small.saturating_mul(10).max(Duration::from_millis(50)),
         "tenfold unrelated-history guard: {small:?} -> {large:?}"
+    );
+}
+
+/// A claim made with a reply reads its own work only: the pieces it has out, what it waits on,
+/// and the Workflow that governs it. Unrelated history changes neither the answer nor the cost.
+#[test]
+fn a_claim_with_a_reply_costs_the_same_over_tenfold_unrelated_history() {
+    let (base, ids) = seeded("claim-tenfold");
+    for (name, key, pending) in [
+        ("cw", "cmw", "its run has not ended yet"),
+        ("cg", "cmg", "its run has not ended yet"),
+    ] {
+        let probe = json!({
+            "grant": answering(&ids, key), "op": "respond",
+            "args": {"text": "Done, as far as it is mine.", "fulfils": true, "op_key": "cost"},
+            "at": T0, "ids": (0..12).map(|n| format!("{name}-{n}")).collect::<Vec<_>>()
+        });
+        let small_root = base.with_file_name(format!("{name}-small"));
+        let large_root = base.with_file_name(format!("{name}-large"));
+        copy(&base, &small_root);
+        copy(&base, &large_root);
+        let run = |root: &Path| {
+            let w = window(root);
+            let (writer, task) = Writer::open(root, WriterConfig::default()).unwrap();
+            let started = Instant::now();
+            let answer = rust_answer(&writer, &w, &probe);
+            let elapsed = started.elapsed();
+            drop(writer);
+            task.join();
+            (answer, elapsed)
+        };
+        let (before, small) = run(&small_root);
+        assert_eq!(before["status"], 200, "{before}");
+        assert_eq!(before["body"]["reconciled"]["recorded"], "pending", "{before}");
+        assert_eq!(before["body"]["reconciled"]["reasons"][0], pending, "{before}");
+        assert!(before["body"]["fulfilled_by"].is_null(), "{before}");
+        let reasons = before["body"]["reconciled"]["reasons"].as_array().unwrap();
+        if key == "cmg" {
+            assert!(reasons.contains(&json!("review required")), "{before}");
+        } else {
+            assert!(reasons.len() >= 3, "the pieces out hold it: {before}");
+        }
+        let grown = grow_unrelated(&large_root, 2_000);
+        assert_eq!(grown["turns"], 2_000);
+        let (after, large) = run(&large_root);
+        assert_eq!(after, before, "unrelated history cannot change a claim");
+        eprintln!(
+            "respond with a claim ({key}) over +{} unrelated Turns: {:?} -> {:?}",
+            grown["turns"], small, large
+        );
+        assert!(
+            large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+            "tenfold unrelated-history guard: {small:?} -> {large:?}"
+        );
+    }
+}
+
+/// Sixteen resends of one keyed claim are one answer, one claim and one pending act.
+#[test]
+fn concurrent_claims_of_one_key_are_recorded_once() {
+    sixteen_at_once(
+        "concurrent-claim",
+        |ids| {
+            (
+                answering(ids, "cm1"),
+                json!({"text": "All done.", "fulfils": true, "op_key": "same"}),
+            )
+        },
+        "respond",
+        "outcome-claimed",
     );
 }
 
