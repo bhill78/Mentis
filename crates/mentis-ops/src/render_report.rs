@@ -39,12 +39,106 @@ fn could_be_an_item(line: &str) -> bool {
         .is_some_and(|c| matches!(c, '-' | '*' | '+') || c.is_numeric())
 }
 
-/// Whether `choices.find` could find anything in this text: both its readings take two items.
+/// Characters outside ASCII that Python's `re.IGNORECASE` matches with an ASCII letter of a cue
+/// (`K` with k, `\u{17f}` with s, the dotted and dotless i): a line holding one is read by Python.
+fn folds_to_ascii(c: char) -> bool {
+    matches!(c, '\u{212a}' | '\u{17f}' | '\u{130}' | '\u{131}')
+}
+
+/// Whether this line could be a lead-in or a trailing question that asks for a choice: a
+/// superset of `choices.CUE` and `choices.TRAIL`, by the words each of their readings needs.
+fn could_ask(line: &str) -> bool {
+    if line.chars().any(folds_to_ascii) {
+        return true;
+    }
+    let said = line.to_lowercase();
+    let has = |word: &str| said.contains(word);
+    ["choose", "pick", "select", "prefer", "decide", "which", "option", "should", "shall", "either"]
+        .iter()
+        .any(|word| has(word))
+        // would you like/rather/prefer; do you want; i need you to
+        || (has("you") && (has("would") || has("want") || has("need")))
+        // let me know which/whether; your call
+        || (has("let") && has("know"))
+        || (has("your") && has("call"))
+}
+
+/// Whether this line, if it is a list item, could be named as an option (`choices.LETTERED`):
+/// "A) ..", "(b) ..", "Option 2: ..", with or without emphasis. Read generously.
+fn could_be_lettered(line: &str) -> bool {
+    let rest = line.trim_start_matches(python::is_space);
+    // Past the marker: a bullet, or a number and its point.
+    let rest = match rest.chars().next() {
+        Some('-' | '*' | '+') => &rest[1..],
+        _ => rest
+            .trim_start_matches(char::is_numeric)
+            .trim_start_matches(['.', ')']),
+    };
+    let mut rest = rest.trim_start_matches(python::is_space);
+    // Past a tick box.
+    if rest.starts_with('[')
+        && let Some(close) = rest.find(']')
+    {
+        rest = rest[close + 1..].trim_start_matches(python::is_space);
+    }
+    let rest = rest
+        .strip_prefix("**")
+        .or_else(|| rest.strip_prefix("__"))
+        .unwrap_or(rest);
+    let head: String = rest.chars().take(8).collect();
+    if head.chars().any(folds_to_ascii) || head.to_lowercase().starts_with("option") {
+        return true;
+    }
+    let rest = rest.strip_prefix('(').unwrap_or(rest);
+    let mut chars = rest.chars();
+    matches!(chars.next(), Some('a'..='h' | 'A'..='H')) && matches!(chars.next(), Some('.' | ')' | ':'))
+}
+
+/// Whether `choices.find` could find anything in this text. NEVER FALSE FOR A TEXT IT FINDS A
+/// CHOICE IN (the oracle test compares the two); true for more, and what is true is read by
+/// Python. Both of its readings take two items. Beyond that a list is a choice only where a
+/// line near it asks for one -- its lead-in, at most two lines above, or a question at most two
+/// lines below -- or where two of its items are named as options; and a `checklist` block is
+/// read by its title too, so any text naming one is Python's.
 pub fn could_hold_a_choice(text: &str) -> bool {
-    text.split('\n')
-        .filter(|line| could_be_an_item(line))
-        .count()
-        >= 2
+    let lines: Vec<&str> = text.split('\n').collect();
+    let items: Vec<bool> = lines.iter().map(|line| could_be_an_item(line)).collect();
+    if items.iter().filter(|item| **item).count() < 2 {
+        return false;
+    }
+    if text.contains("checklist") {
+        return true;
+    }
+    let lettered = lines
+        .iter()
+        .zip(&items)
+        .filter(|(line, item)| **item && could_be_lettered(line))
+        .count();
+    if lettered >= 2 {
+        return true;
+    }
+    lines.iter().enumerate().any(|(i, line)| {
+        let near = (i.saturating_sub(2)..=(i + 2).min(lines.len() - 1)).any(|k| items[k]);
+        near && could_ask(line)
+    })
+}
+
+/// Whether `prose_decisions.leave_asked` could find the yes/no question a reply ENDS on
+/// ("Should I merge it now?", "Want me to ..?", "OK to ..?"): Mentis raises that as a decision
+/// form for the owner, which is Python's to do. NEVER FALSE FOR A TEXT IT FINDS ONE IN: such a
+/// text ends, after whitespace, with a question mark, and names one of the words its readings
+/// start with.
+pub fn could_end_asking_leave(text: &str) -> bool {
+    if !text.trim_end_matches(python::is_space).ends_with('?') {
+        return false;
+    }
+    if text.chars().any(folds_to_ascii) {
+        return true;
+    }
+    let said = text.to_lowercase();
+    ["should", "shall", "want", "would", "ok"]
+        .iter()
+        .any(|word| said.contains(word))
 }
 
 fn is_int(value: Option<&Py>) -> bool {
@@ -471,14 +565,28 @@ pub fn check_rendering(
 mod tests {
     use super::*;
 
+    /// Was `a_choice_takes_two_lines_that_could_start_items`: two lines that could start items
+    /// are still needed, in every script and spacing Python reads; they are a choice only
+    /// where something asks for one, names them as options, or a checklist block is there.
+    /// (`tests/choices_superset.rs` compares this with `choices.find` itself.)
     #[test]
-    fn a_choice_takes_two_lines_that_could_start_items() {
+    fn a_choice_takes_two_lines_that_could_start_items_and_something_that_asks() {
         assert!(!could_hold_a_choice("plain\ntext"));
         assert!(!could_hold_a_choice("- one item only\nand words"));
-        assert!(could_hold_a_choice("- a\n- b"));
-        assert!(could_hold_a_choice("  1. a\n\u{a0}* b"));
-        assert!(could_hold_a_choice("\u{663}) a\n+ b"));
+        assert!(!could_hold_a_choice("Which one?\n- one item only\nand words"));
+        // Two items, asked for: by a lead-in, by a question after them, by their lettering.
+        assert!(could_hold_a_choice("Pick one:\n- a\n- b"));
+        assert!(could_hold_a_choice("Which do you prefer?\n\n  1. a\n\u{a0}* b"));
+        assert!(could_hold_a_choice("\u{663}) a\n+ b\n\nWhich should I do?"));
+        assert!(could_hold_a_choice("- A) a\n- B) b"));
+        assert!(could_hold_a_choice("1. **Option 1**: a\n2. **Option 2**: b"));
         assert!(could_hold_a_choice("```checklist\n- [ ] a\n- [ ] b\n```"));
+        // A letter Python's IGNORECASE reads as ASCII is Python's to read.
+        assert!(could_hold_a_choice("wh\u{131}ch?\n- a\n- b"));
+        // A list of things done says none of these.
+        assert!(!could_hold_a_choice("- a\n- b"));
+        assert!(!could_hold_a_choice("Done:\n\n- built the cache\n- ran the tests\n\nAll green."));
+        assert!(!could_hold_a_choice("Which one?\n\n\n\n- a\n- b"));
     }
 
     fn report(text: &str) -> Py {

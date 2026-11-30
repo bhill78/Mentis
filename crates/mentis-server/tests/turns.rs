@@ -1413,6 +1413,10 @@ fn steps(ids: &Value) -> Vec<Value> {
         "op_key": "cm13"}));
     step(&claims("cm14"), op, json!({"text": "See these.", "op_key": "cm14",
         "results": [ids["runs"]["cm14"]["turn"]]}));
+    // A reply that lists what was done holds no choice, and ends on no question: it is answered
+    // here, and Python's own check of it says the same (no decision form is raised from it).
+    step(&claims("cm14b"), op, json!({"op_key": "cm14b", "text":
+        "Done. Summary:\n\n- rebuilt the cache\n- ran the suite (212 passed)\n\n1. first\n2. second\n\nIs anything else pending? No."}));
     // A block whose approval is malformed claims nothing either, and says why.
     step(&claims("f2"), op, json!({"text": "done\n\n```outcome\nresult: met\nsummary: tidy\napproval: {\"mode\": \"existing\", \"form\": \"opr-x\", \"questions\": [\"q1\"]}\n```", "op_key": "cm_badapp"}));
     // The owner's later word comes first: shown instead of the claim, once; then it is claimed.
@@ -2934,6 +2938,8 @@ fn what_rust_forwards_it_leaves_unwritten() {
             json!({"text": "done \u{200b}\n\n```outcome\nresult: met\n```", "op_key": "g2b"}),
         ),
         (r("f3"), json!({"text": "Which?\n\n- one\n- two", "op_key": "g3"})),
+        (r("f3"), json!({"text": "- A) one\n- B) two", "op_key": "g3b"})),
+        (r("f3"), json!({"text": "All set.\n\nShould I merge it now?", "op_key": "g3c"})),
         (
             r("f4"),
             json!({"parts": [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}],
