@@ -72,6 +72,8 @@ pub struct Authored {
     pub replying: String,
     /// The posts delegated work answers to, as a note of the prompt (`posts_lines`), or empty.
     pub posts: String,
+    /// The artifacts it may read, as a note of the prompt (`_offer`), or empty.
+    pub offered: String,
     pub restarted: Option<Restarted>,
     pub previous_reply: Option<PreviousReply>,
     pub by_owner: bool,
@@ -368,6 +370,21 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
     if let Some(restarted) = restarted.as_ref() {
         projection.set("restarted", Py::str(&restarted.because));
     }
+    // WHAT THIS RUN WAS GIVEN, OFFERED BY REFERENCE: exactly what the door admits, by the same
+    // function, for the request and the governing material it is told.
+    let told: Vec<String> = governing
+        .iter()
+        .filter(|component| component.governs)
+        .map(|component| component.id.clone())
+        .collect();
+    let offered = match crate::artifacts::offer_note(&mut rec, expectation, told) {
+        Ok(note) => note,
+        Err(crate::artifacts::Stop::Forward(why)) => {
+            eprintln!("the artifacts {expectation} may read are not listed: {why}");
+            String::new()
+        }
+        Err(crate::artifacts::Stop::Write(error)) => return Err(error),
+    };
     Ok(Authored {
         expectation: expectation.to_owned(),
         conversation,
@@ -378,6 +395,7 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         resume_words,
         replying,
         posts,
+        offered,
         restarted,
         previous_reply,
         by_owner,
