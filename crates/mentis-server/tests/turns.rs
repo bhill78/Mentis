@@ -1838,7 +1838,7 @@ fn the_rust_door_writes_turns_as_python_s_door_does() {
     for written in ["sd1", "sd2"] {
         assert!(answered(written)[0]["expectation"].is_string(), "{written}");
     }
-    assert!(refused("sd3-4").contains("not a request a hand-started session recorded"));
+    assert!(refused("sd3-5").contains("not a request a hand-started session recorded"));
     assert!(refused("sd3-7").contains("this execution carries no request"));
     println!("{} steps equal: {said:?}", rust_says.len());
     for want in ["may_pursue=true", "may_pursue=false", "form questions=2 warnings=true"] {
