@@ -136,6 +136,16 @@ def seed(root: str) -> None:
             "ack": "unrestricted-host/v1",
             "selected_by": owner,
         }
+    if mode in {"named-node-local", "named-node-unlinked"}:
+        # THE REQUEST NAMES ITS EXECUTION NODE AND RUNTIME, recorded exactly as a post records them.
+        from mentis.web.dispatch import constraint_of
+
+        request_detail["constraints"] = constraint_of(
+            {"runtime": "native-stand-in", "source": "named"},
+            supplied_by=owner,
+            basis=turn,
+            node="local" if mode == "named-node-local" else "laptop",
+        )
     if mode == "remote":
         if len(sys.argv) < 4:
             raise ValueError("remote mode needs the execution node workspace")

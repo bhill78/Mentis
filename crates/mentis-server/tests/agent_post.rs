@@ -252,6 +252,12 @@ fn steps(ids: &Value) -> Vec<Value> {
         ),
         json!({}),
     ));
+    // A request that names its execution node, with a runtime and alone: recorded as it was said.
+    out.push((
+        ask("checker", json!({"runtime": "codex", "node": "devbox"}), "kn1"),
+        json!({}),
+    ));
+    out.push((ask("coach", json!({"node": "devbox"}), "kn2"), json!({})));
     out.push((
         ask("coach", json!({"persona": "none", "model": "opus"}), "k3"),
         json!({}),

@@ -92,6 +92,8 @@ pub const STATEMENTS: [&str; 10] = [
 pub struct Spec {
     participant: String,
     runtime: Option<String>,
+    /// The execution node the author named: that node or a refusal, never another.
+    node: Option<String>,
     model: Option<String>,
     effort: Option<String>,
     persona: Option<String>,
@@ -208,8 +210,9 @@ fn optional_bool(object: &Map<String, Json>, key: &str) -> Result<bool, ()> {
 }
 
 fn spec(value: &Json) -> Option<Spec> {
-    const ALLOWED: [&str; 11] = [
+    const ALLOWED: [&str; 12] = [
         "participant",
+        "node",
         "runtime",
         "model",
         "effort",
@@ -234,6 +237,7 @@ fn spec(value: &Json) -> Option<Spec> {
     Some(Spec {
         participant: non_empty(object, "participant").ok()??,
         runtime: non_empty(object, "runtime").ok()?,
+        node: non_empty(object, "node").ok()?,
         model: non_empty(object, "model").ok()?,
         effort: non_empty(object, "effort").ok()?,
         persona,
@@ -788,7 +792,11 @@ fn judge(
 
 /// `constraint_of`: what the request records about its runtime, model and effort.
 fn constraints(binding: &Binding, spec: &Spec, author: &str, turn: &str) -> Option<Py> {
-    if binding.runtime.is_none() && spec.model.is_none() && spec.effort.is_none() {
+    if binding.runtime.is_none()
+        && spec.model.is_none()
+        && spec.effort.is_none()
+        && spec.node.is_none()
+    {
         return None;
     }
     let mut sources = Vec::new();
@@ -800,6 +808,9 @@ fn constraints(binding: &Binding, spec: &Spec, author: &str, turn: &str) -> Opti
     }
     if spec.effort.is_some() {
         sources.push(("effort".to_owned(), Py::str("named")));
+    }
+    if spec.node.is_some() {
+        sources.push(("node".to_owned(), Py::str("named")));
     }
     let bases: Vec<(String, Py)> = sources
         .iter()
@@ -823,6 +834,9 @@ fn constraints(binding: &Binding, spec: &Spec, author: &str, turn: &str) -> Opti
     }
     if let Some(continues) = &binding.continues {
         out.set("continues", Py::str(continues));
+    }
+    if let Some(node) = &spec.node {
+        out.set("node", Py::str(node));
     }
     Some(out)
 }

@@ -1,0 +1,195 @@
+//! A request that names its execution node gets that node or a recorded refusal, through the
+//! production hand-off: the request's recorded `constraints.node` reaches native selection.
+//!
+//! The linked-node placements themselves (by id, by label, a runtime the node lacks, a held
+//! runtime) are `mars::selection`'s unit tests; this proves the record-to-selection wiring.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use mentis_record::{Flow, Param, ReadClass, RecordReader};
+use mentis_server::front::{self, Config};
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+const SECRET: &str = "native-named-node-test-secret";
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
+}
+
+fn python() -> PathBuf {
+    std::env::var_os("MENTIS_PARITY_PYTHON")
+        .map(PathBuf::from)
+        .expect("MENTIS_PARITY_PYTHON names the oracle")
+}
+
+fn seed(mode: &str) -> (PathBuf, Value) {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("native-{mode}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let made = Command::new(python())
+        .current_dir(repo_root())
+        .env("PYTHONPATH", repo_root())
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .env("PYTHONIOENCODING", "utf-8")
+        .arg(repo_root().join("crates/mentis-server/tests/support/native_managed_side.py"))
+        .arg(&root)
+        .arg(mode)
+        .output()
+        .unwrap();
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    (root, serde_json::from_slice(&made.stdout).unwrap())
+}
+
+/// The acts recorded under the request or under its run: `(act, because, detail)`.
+fn acts(reader: &dyn RecordReader, request: &str) -> Vec<(String, String, Value)> {
+    let mut scope = reader.read_scope(ReadClass::Foreground).unwrap();
+    let mut out = Vec::new();
+    scope
+        .query(
+            "SELECT o.act, o.because, o.detail FROM operational o \
+             WHERE o.caused_by = ?1 OR o.caused_by IN \
+               (SELECT id FROM operational WHERE act = 'execution-started' AND caused_by = ?1) \
+             ORDER BY o.seq",
+            &[Param::Text(request)],
+            &mut |row| {
+                out.push((
+                    row.value(0)?.text().unwrap_or_default().to_owned(),
+                    row.value(1)?.text().unwrap_or_default().to_owned(),
+                    row.value(2)?
+                        .text()
+                        .and_then(|detail| serde_json::from_str(detail).ok())
+                        .unwrap_or(Value::Null),
+                ));
+                Ok(Flow::Continue)
+            },
+        )
+        .unwrap();
+    out
+}
+
+async fn dispatched(mode: &str) -> Vec<(String, String, Value)> {
+    let (root, seeded) = seed(mode);
+    let request = seeded["request"].as_str().unwrap().to_owned();
+    let dist = root.join("dist");
+    std::fs::create_dir_all(&dist).unwrap();
+    std::fs::write(dist.join("index.html"), "<index>").unwrap();
+    let credential = root.parent().unwrap().join(format!(
+        "{}.owner-auth.json",
+        root.file_name().unwrap().to_string_lossy()
+    ));
+    std::fs::write(&credential, r#"{"format":1,"mode":"trusted-local"}"#).unwrap();
+    let reader = front::brain::open::<front::brain::Opener>(&root).unwrap();
+    let running = front::start_with(
+        Config {
+            brain: root.clone(),
+            workspace: root.clone(),
+            host: "127.0.0.1".into(),
+            port: 0,
+            upstream: "127.0.0.1:9".parse().unwrap(),
+            dist,
+            route_table: None,
+            secret: SECRET.into(),
+            drain_limit: Duration::from_secs(2),
+            mars: vec![
+                python().to_string_lossy().into_owned(),
+                repo_root()
+                    .join("tests/fakes/mars_native_dispatch_stand_in.py")
+                    .to_string_lossy()
+                    .into_owned(),
+            ],
+            lanes: None,
+            public_origin: None,
+        },
+        reader.clone(),
+    )
+    .await
+    .unwrap();
+    let address = running.address;
+    let serving = tokio::spawn(running.serve());
+    let body = json!({"expectation": request}).to_string();
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    stream
+        .write_all(
+            format!(
+                "POST /private/dispatch HTTP/1.1\r\nHost: 127.0.0.1\r\n\
+                 X-Mentis-Boot-Secret: {SECRET}\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await.unwrap();
+    assert!(
+        String::from_utf8_lossy(&response).starts_with("HTTP/1.1 202"),
+        "{}",
+        String::from_utf8_lossy(&response)
+    );
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let recorded = loop {
+        let recorded = acts(reader.as_ref(), &request);
+        if recorded
+            .iter()
+            .any(|(act, _, _)| act == "result-returned" || act == "delivery-failed")
+        {
+            break recorded;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{mode}: the request recorded neither an end nor a refusal: {recorded:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    serving.abort();
+    drop(reader);
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_file(credential);
+    recorded
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_naming_its_node_runs_there_or_is_refused_in_the_record() {
+    // This integration-test binary contains one test, so its launch setting cannot race another.
+    unsafe { std::env::set_var("MENTIS_DISPATCH", "rust") };
+
+    // Named node and runtime that exist: exactly that placement, and the start says what was asked.
+    let ran = dispatched("named-node-local").await;
+    let start = ran
+        .iter()
+        .find(|(act, _, _)| act == "execution-started")
+        .expect("the named placement started");
+    assert_eq!(start.2["requested_node"], "local");
+    assert_eq!(start.2["requested_runtime"], "native-stand-in");
+    assert_eq!(start.2["selected_runtime"], "native-stand-in");
+    assert_eq!(start.2["selection"]["placement"]["node"], "local");
+    assert!(ran.iter().any(|(act, _, _)| act == "result-returned"));
+
+    // A node that is not linked: no run is started anywhere; the refusal is recorded with why.
+    let refused = dispatched("named-node-unlinked").await;
+    assert!(
+        refused.iter().all(|(act, _, _)| act != "execution-started"),
+        "a named node that is not linked must not be substituted: {refused:?}"
+    );
+    let failure = refused
+        .iter()
+        .find(|(act, _, _)| act == "delivery-failed")
+        .unwrap();
+    assert_eq!(
+        failure.1,
+        "execution node laptop is not linked to this server now (linked: local)"
+    );
+    assert_eq!(failure.2["before_execution_started"], true);
+    assert_eq!(failure.2["stage"], "selection-or-summon");
+    assert_eq!(failure.2["requested"]["node"], "laptop");
+    assert_eq!(failure.2["requested"]["runtime"], "native-stand-in");
+}
