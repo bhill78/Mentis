@@ -295,6 +295,10 @@ pub fn compose_timed(
             return Err(error);
         }
     };
+    if let Some(refusal) = dispatch.node_refusal(writer)? {
+        let _ = record_before_start_failure(writer, &authored, "selection-or-summon", &refusal);
+        return Err(refusal);
+    }
     Ok(Prepared {
         authored,
         prompt,

@@ -544,6 +544,122 @@ fn native_handoff_separates_review_from_the_recorded_author_runtime() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// A runtime refused secret files by exact path runs on another node only when that node can
+/// compute the deny for itself: otherwise the request records why, and nothing starts.
+#[test]
+fn native_handoff_never_starts_a_node_run_without_its_secret_read_deny() {
+    let (root, seeded) = seed_brain(None);
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let grants = NativeGrants::default();
+    let compose = |facts: Value| {
+        let offer = NodeOffer {
+            node: "node-remote".into(),
+            generation: 7,
+            facts: Some(facts),
+            backends: vec![
+                json!({"id": "agy", "available": true, "contract": {"capabilities": {
+                "permission_enforcement": {"state": "supported", "kind": "pre-turn",
+                    "secret_read_deny": {"option": "deny_read"}}}}}),
+            ],
+            capacity: json!({"agy": {"state": "available"}}),
+            backends_error: None,
+            capacity_error: None,
+        };
+        handoff::compose(
+            &writer,
+            text(&seeded, "request"),
+            handoff::Environment {
+                root: &root,
+                workspace: &root,
+                offers: &[offer],
+                history: None,
+                grants: &grants,
+                bridge: "mentis-mcp",
+                via: "http://127.0.0.1:8760",
+                project: None,
+                meta: Map::new(),
+                open_timeout: Duration::from_secs(20),
+                cleanup_timeout: Duration::from_secs(2),
+                resumed_from: None,
+            },
+        )
+    };
+    let refused = compose(json!({"flavour": "posix", "workspaces": ["/srv/work"]}))
+        .err()
+        .expect("a node that cannot compute the deny is not used");
+    assert!(
+        refused.contains("was not started without the protection"),
+        "{refused}"
+    );
+    let recorded = writer
+        .run({
+            let request = text(&seeded, "request");
+            move |tx| {
+                let mut held = Vec::new();
+                tx.query(
+                    "SELECT act, because FROM operational WHERE caused_by = ?1 ORDER BY seq",
+                    &[Param::Text(&request)],
+                    &mut |row| {
+                        held.push((
+                            row.value(0)?.text().unwrap_or_default().to_owned(),
+                            row.value(1)?.text().unwrap_or_default().to_owned(),
+                        ));
+                        Ok(Flow::Continue)
+                    },
+                )?;
+                Ok(held)
+            }
+        })
+        .unwrap();
+    assert!(recorded.iter().all(|(act, _)| act != "execution-started"));
+    assert!(
+        recorded
+            .iter()
+            .any(|(act, because)| act == "delivery-failed" && because == &refused),
+        "{recorded:?}"
+    );
+
+    let prepared =
+        compose(json!({"flavour": "posix", "workspaces": ["/srv/work"], "secret_deny": true}))
+            .unwrap();
+    let lifecycle = prepared
+        .dispatch
+        .lifecycle(
+            writer.clone(),
+            Arc::new(Runs::new()),
+            &root,
+            Duration::from_secs(30),
+            production::PromptRequest {
+                prompt: prepared.prompt.full,
+                continuation: prepared.prompt.continuation,
+                turn_timeout: None,
+                admission: production::PromptAdmission::Managed {
+                    reservation_id: None,
+                },
+                on_update: Box::new(|_| {}),
+            },
+        )
+        .unwrap();
+    let asked = &lifecycle.run.meta["mentis/secret_deny"];
+    assert_eq!(asked["option"], "deny_read");
+    assert!(
+        asked["roots"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("/srv/work")),
+        "{asked}"
+    );
+    assert!(
+        lifecycle.run.meta["mars/options"]
+            .get("deny_read")
+            .is_none()
+    );
+    drop(lifecycle);
+    drop(writer);
+    task.join();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn native_handoff_binds_an_usable_participant_default_in_the_start_transaction() {
     let (root, seeded) = seed_brain(Some("runtime-default"));

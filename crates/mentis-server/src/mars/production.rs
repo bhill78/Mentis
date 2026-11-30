@@ -104,6 +104,8 @@ pub struct PreparedDispatch {
     /// The facts the run's tooling block and consent options are read from; its consent is
     /// read when the lifecycle is bound.
     tooling: super::tooling::Facts,
+    /// The chosen node says it applies the secret-file read deny over its own files.
+    node_denies: bool,
 }
 
 /// Everything the production caller may open and perform. Its prompt has the concrete permission
@@ -220,7 +222,19 @@ impl PreparedLifecycle {
                 }
                 // THE RUN'S TOOLING, now that MARS has said what the session can reach: told
                 // once, after the shared prompt, and recorded.
-                let (facts, options) = self.tooling;
+                let (facts, mut options) = self.tooling;
+                // A NODE ASKED TO REFUSE SECRET FILES says what it applied before anything is
+                // sent; without that the prompt does not go.
+                let report = session
+                    .evidence()
+                    .opened
+                    .as_ref()
+                    .and_then(|opened| opened.pointer("/result/_meta"))
+                    .and_then(|meta| meta.get(super::tooling::NODE_DENY_META));
+                if let Err(error) = options.applied_on_node(report) {
+                    let outcome = session.refuse(error.clone(), None).await;
+                    return before_start_outcome(writer, &start, outcome, error);
+                }
                 let reported = super::tooling::reported(
                     session
                         .evidence()
@@ -408,6 +422,22 @@ fn before_start_outcome(
 }
 
 impl PreparedDispatch {
+    /// Why this run may not start where it was placed: its node cannot give it the protection a
+    /// local run has (`tooling::node_cannot_deny`).
+    pub fn node_refusal(&self, writer: &Writer) -> Result<Option<String>, String> {
+        if self.tooling.local || self.node_denies {
+            return Ok(None);
+        }
+        let (_, consent) = permissions::initial_consent(writer, &self.start)?;
+        let consent = serde_json::from_str(&consent.dumps())
+            .map_err(|error| format!("the run's consent is not readable: {error}"))?;
+        Ok(super::tooling::node_cannot_deny(
+            &self.tooling,
+            &consent,
+            self.node_denies,
+        ))
+    }
+
     /// The Disciplines this run is delivered, whose tools its tooling block places.
     pub fn with_disciplines(mut self, disciplines: Vec<super::tooling::Discipline>) -> Self {
         self.tooling.disciplines = disciplines;
@@ -509,6 +539,11 @@ impl PreparedDispatch {
         super::prompt::add_consent(&mut request.prompt, &notes);
         if let Some(continuation) = request.continuation.as_mut() {
             super::prompt::add_consent(continuation, &notes);
+        }
+        if let Some(asked) = consent_options.node_deny.as_ref() {
+            self.run
+                .meta
+                .insert(super::tooling::NODE_DENY_META.into(), asked.clone());
         }
         let prepared_payloads =
             super::prompt::payload_digests(&request.prompt, request.continuation.as_deref());
@@ -891,7 +926,14 @@ pub fn compose_decided(
                 == Some("windows")
         },
     };
+    let node_denies = offer
+        .facts
+        .as_ref()
+        .and_then(|facts| facts.get(super::tooling::NODE_DENY_FACT))
+        .and_then(Value::as_bool)
+        == Some(true);
     Ok(PreparedDispatch {
+        node_denies,
         tooling,
         start,
         binding,
