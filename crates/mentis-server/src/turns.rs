@@ -14,7 +14,7 @@
 //! **Forwarded before anything is written** (the job rolls back, so nothing of it stays): a
 //! Conversation in Trash or deleted (the writer's guard refuses the row; Python words the 409), a
 //! later version of a Conversation (`version_refusal`'s words), a Kind whose `fields` don't hold a
-//! Turn's body, `regarding` (`completion.check_regarding` and `link_regarding`), a Topic of the
+//! Turn's body, a Topic of the
 //! request's Turn that isn't of this Conversation, a value Python would spell with `str()`, and
 //! anything the render engine can't check that Python would word.
 
@@ -729,9 +729,10 @@ fn record_discovered_work(
             Some("nobody needs to: both recoveries are open to this session now".into()),
         ));
     };
-    if args.get("regarding").is_some_and(|r| *r != Py::None) {
-        return fwd("`regarding` (completion's checks and links)");
-    }
+    let regarding = match crate::regarding::check_regarding(rec, args.get("regarding"))? {
+        Ok(ids) => ids,
+        Err(why) => return Ok(plain_refusal(why)),
+    };
     let Some(here) = w.here.clone() else {
         return fwd("a grant naming no Conversation");
     };
@@ -768,20 +769,24 @@ fn record_discovered_work(
         vec![Py::str(&exp)],
         Py::Dict(Vec::new()),
     )?;
+    // LATER FINDINGS ABOUT EARLIER WORK: a neutral link from the finding's Turn.
+    let regards =
+        crate::regarding::link_regarding(rec, world, &turn, &regarding, &w.actor, &w.wrote)?;
     let allowed = pursuit_permitted(rec, &exp)?;
     let rendering = rendering(rec, world, &work)?;
-    Ok(Answer {
-        status: 200,
-        body: pyjson::dict([
-            ("ok", Py::Bool(true)),
-            ("turn", Py::str(&turn)),
-            ("expectation", Py::str(&exp)),
-            ("assigned", Py::None),
-            ("may_pursue", Py::Bool(allowed)),
-            ("note", Py::str(if allowed { MAY_PURSUE_NOTE } else { KEPT_NOTE })),
-            ("rendering", rendering),
-        ]),
-    })
+    let mut body = pyjson::dict([
+        ("ok", Py::Bool(true)),
+        ("turn", Py::str(&turn)),
+        ("expectation", Py::str(&exp)),
+        ("assigned", Py::None),
+        ("may_pursue", Py::Bool(allowed)),
+    ]);
+    if !regards.is_empty() {
+        body.set("regards", Py::List(regards.iter().map(Py::str).collect()));
+    }
+    body.set("note", Py::str(if allowed { MAY_PURSUE_NOTE } else { KEPT_NOTE }));
+    body.set("rendering", rendering);
+    Ok(Answer { status: 200, body })
 }
 
 // -- authority, read from the record in the job ----------------------------------------------------

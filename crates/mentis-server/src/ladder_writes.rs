@@ -2,7 +2,7 @@
 //!
 //! This owns material whose current Kind declares `knowing: that|how`, whose body is exactly one
 //! non-blank `text` field, and whose grounds are plain held references. Contextual outcomes,
-//! artifact byte-range citations, `regarding`, and richer Kind fields still forward before any
+//! artifact byte-range citations and richer Kind fields still forward before any
 //! write. The entry, grounds, operational act, and optional `produced` edge share the op-key
 //! transaction.
 
@@ -119,12 +119,21 @@ fn established_note(rec: &mut Rec<'_, '_>, world: &mut World<'_>, text: &str,
 }
 
 /// `ladder_writes.challenge`: an objection note, the dispute carrying its evidence, and the act.
-/// It revokes nothing. `regarding` stays with Python until completion links move together.
+/// It revokes nothing.
 pub(crate) fn challenge(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py,
                         world: &mut World<'_>) -> R<Answer> {
-    if args.get("regarding").is_some_and(Py::truthy) {
-        return fwd("a challenge with `regarding`");
+    // WHAT A LATER RECORD REGARDS: checked before anything is written, linked once the record
+    // exists.
+    let carried = who(grant)?;
+    if let Some(parent) = carried.parent.as_deref()
+        && rec.expectation(Some(parent))?.is_none()
+    {
+        return fwd("an expectation Python diagnoses");
     }
+    let regarding = match crate::regarding::check_regarding(rec, args.get("regarding"))? {
+        Ok(ids) => ids,
+        Err(why) => return Ok(plain_refusal(why)),
+    };
     let Some(target) = args.get("target").and_then(Py::as_str) else {
         return fwd("a challenge target Python diagnoses");
     };
@@ -179,12 +188,18 @@ pub(crate) fn challenge(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py,
             ("persona", Py::opt_str(grant.persona.as_deref())),
         ]))?;
     rec.forget();
-    Ok(Answer { status: 200, body: pyjson::dict([
+    let mut body = pyjson::dict([
         ("entry", Py::str(target)), ("disputed", Py::str(&disputed)),
         ("objection", Py::str(&note)), ("act", Py::str(challenged)),
         ("evidence", Py::List(evidence.iter().map(Py::str).collect())),
         ("revokes", Py::str("nothing")), ("standing", standing(rec, target)?),
-    ]) })
+    ]);
+    let regards = crate::regarding::link_regarding(
+        rec, world, &disputed, &regarding, &w.actor, &w.wrote)?;
+    if !regards.is_empty() {
+        body.set("regards", Py::List(regards.iter().map(Py::str).collect()));
+    }
+    Ok(Answer { status: 200, body })
 }
 
 /// `ladder_writes.withdraw`: only the challenger may close their still-open objection. The
@@ -277,16 +292,19 @@ pub(crate) fn record_material(
     args: &Py,
     world: &mut World<'_>,
 ) -> R<Answer> {
-    if args.get("regarding").is_some_and(Py::truthy) {
-        return fwd("material with `regarding`");
-    }
     // AN OUTCOME OF THE WORK THIS RUN CARRIES IS RECORDED AGAINST POSTS OF THAT WORK'S THREAD
     // (`_outcome_misplaced`), checked before anything is written.
     let carried = who(grant)?;
+    if let Some(parent) = carried.parent.as_deref()
+        && rec.expectation(Some(parent))?.is_none()
+    {
+        return fwd("an expectation Python diagnoses");
+    }
+    let regarding = match crate::regarding::check_regarding(rec, args.get("regarding"))? {
+        Ok(ids) => ids,
+        Err(why) => return Ok(plain_refusal(why)),
+    };
     if let Some(parent) = carried.parent.as_deref() {
-        if rec.expectation(Some(parent))?.is_none() {
-            return fwd("an expectation Python diagnoses");
-        }
         if text_arg(args, "kind")? == "outcome"
             && let Some(misplaced) =
                 crate::thread_placement::outcome_misplaced(rec, args, parent, &carried.actor)?
@@ -481,6 +499,11 @@ pub(crate) fn record_material(
             "why_not",
             Py::str("this Brain does not define 'produced' as a Relation; it defines it as something else, or not at all"),
         );
+    }
+    let regards =
+        crate::regarding::link_regarding(rec, world, &entry, &regarding, &w.actor, &w.wrote)?;
+    if !regards.is_empty() {
+        answer.set("regards", Py::List(regards.iter().map(Py::str).collect()));
     }
     Ok(Answer {
         status: 200,
