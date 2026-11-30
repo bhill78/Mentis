@@ -507,6 +507,9 @@ pub(crate) fn propose_material(
         Some("that" | "how")
     ) && declared.get("standing_apt") == Some(&Py::Bool(true));
     let mut answer = record_material(rec, grant, args, world)?;
+    if answer.status != 200 {
+        return Ok(answer);
+    }
     if adoptable {
         let entry = answer.body.get("entry").and_then(Py::as_str)
             .ok_or(Stop::Forward("a recorded material answer without its entry"))?

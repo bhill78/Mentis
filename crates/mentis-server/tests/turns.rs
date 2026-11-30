@@ -993,7 +993,9 @@ fn steps(ids: &Value) -> Vec<Value> {
     // An outcome of the carried work is recorded against posts of that work's thread
     // (`_outcome_misplaced`), in its Conversation and no other.
     let op = "record_material";
-    let placed_material = answering(ids, "p2");
+    let mut placed_material = answering(ids, "p2");
+    placed_material["scope"] = json!("worker");
+    placed_material["operations"] = json!([]);
     let told = |of: &str, place: &str, basis: Value, key: &str| {
         json!({"kind": "outcome", "body": {"text": "it held", "result": "held", "attempted": true},
                "outcome_of": of, "in_context": place, "basis": basis, "op_key": key})
@@ -2455,7 +2457,7 @@ fn what_rust_forwards_it_leaves_unwritten() {
             json!({"parts": [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}],
                    "op_key": "g4"}),
         ),
-        (r("f5"), json!({"text": "elsewhere", "replies_to": other, "op_key": "g5"})),
+        // (`replies_to` another post is refused natively now: `pl*` in the parity script.)
         (r("f6"), json!({"text": "cited", "results": ["ent-x"], "op_key": "g6"})),
         (r("f7"), json!({"text": "with a form waiting", "op_key": "g7"})),
         (unrun, json!({"text": "no run", "op_key": "g8"})),
@@ -2547,7 +2549,7 @@ fn what_rust_forwards_it_leaves_unwritten() {
     ] {
         cases.push((g, args));
     }
-    // `record_outcome`: a claim short of met, an approval, a placement elsewhere, a learning signal
+    // `record_outcome`: a claim short of met, an approval, a learning signal
     // (found after its writes), a finished trunk the owner is asked about, words `str()` spells.
     let close = |exp: &str, key: &str| {
         json!({"expectation": s(exp), "result": "done", "outcome": "closed", "op_key": key})
@@ -2556,8 +2558,6 @@ fn what_rust_forwards_it_leaves_unwritten() {
     partial["result"] = json!("partial");
     let mut approving = close("s_close", "p2");
     approving["approval"] = json!({"mode": "existing"});
-    let mut placed = close("s_close", "p3");
-    placed["replies_to"] = other.clone();
     let mut spelled = close("s_close", "p6");
     spelled["references"] = json!("a string");
     let mut runtimes = close("s_close", "p7");
@@ -2565,7 +2565,6 @@ fn what_rust_forwards_it_leaves_unwritten() {
     for args in [
         partial,
         approving,
-        placed,
         close("s_after", "p4"),
         close("s_req", "p5"),
         spelled,
