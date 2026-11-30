@@ -21,6 +21,27 @@ const REACTION_CHANGES: &str =
 
 pub const STATEMENTS: [&str; 1] = [REACTION_CHANGES];
 
+fn py_dict_eq(a: &Py, b: &Py) -> bool {
+    match (a, b) {
+        (Py::Dict(da), Py::Dict(db)) => {
+            if da.len() != db.len() {
+                return false;
+            }
+            for (k, v) in da {
+                match b.get(k) {
+                    Some(bv) if py_dict_eq(v, bv) => continue,
+                    _ => return false,
+                }
+            }
+            true
+        }
+        (Py::List(la), Py::List(lb)) => {
+            la.len() == lb.len() && la.iter().zip(lb).all(|(x, y)| py_dict_eq(x, y))
+        }
+        _ => a == b,
+    }
+}
+
 pub(crate) fn anchor(
     rec: &mut Rec<'_, '_>,
     grant: &Grant,
@@ -219,7 +240,7 @@ pub(crate) fn anchor(
     for (_, from_aid) in rec.links_to(&root, "anchors-in")? {
         if let Some(aid) = from_aid {
             if let Some(a_entry) = rec.entry(&aid)? {
-                if a_entry.body.get("selector") == Some(&sel) {
+                if a_entry.body.get("selector").map_or(false, |s| py_dict_eq(s, &sel)) {
                     existing_aid = Some(aid);
                     existing_entry = Some(a_entry);
                     break;
