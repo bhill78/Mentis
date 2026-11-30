@@ -360,7 +360,8 @@ fn session_steps() -> Vec<Value> {
         // a conflicting claim ends what stopped counting, one lease or several, by record
         step("@S1", "S1", "claim_resource", claim("port", json!(9102), "exclusive", "s12"), 8013.0),
         step("@A", "E1", "claim_resource", claim("path", json!("/srv/a"), "exclusive", "s13"), 8014.0),
-        step("@S1", "S1", "claim_resource", claim("service", json!("DB"), "exclusive", "s14"), 8015.0),
+        // (its own shared lease renewed in the same claim)
+        step("@S2", "S2", "claim_resource", claim("service", json!("DB"), "exclusive", "s14"), 8015.0),
         // the ended session claiming what a live one holds is refused
         step("@S3", "S3", "claim_resource", claim("port", json!(9100), "exclusive", "s15"), 8016.0),
         step("@S1", "S1", "resources", json!({}), 8017.0),
