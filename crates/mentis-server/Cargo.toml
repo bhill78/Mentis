@@ -52,6 +52,8 @@ unicode-normalization = { workspace = true }
 # tests/door_query_plans.rs reads the door's statements from the trace. It traces only when
 # WORKLOAD_TRACE_DIR is set, and no release is built with it.
 mentis-record = { workspace = true, features = ["sql-trace"] }
+# A paused clock, for tests of the front's own waits.
+tokio = { workspace = true, features = ["test-util"] }
 hmac = { workspace = true }
 sha1 = { workspace = true }
 base64 = { workspace = true }

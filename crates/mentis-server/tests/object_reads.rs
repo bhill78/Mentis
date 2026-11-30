@@ -947,6 +947,56 @@ fn turn_fields_cost_is_independent_of_unrelated_history() {
     );
 }
 
+#[test]
+fn model_evidence_cost_is_independent_of_unrelated_history() {
+    let brain = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "evidence-tenfold");
+    on_brain("change", &brain);
+    let world: Value =
+        serde_json::from_slice(&std::fs::read(brain.join("r5-1-world.json")).unwrap()).unwrap();
+    let exp = world["evidence_exp"].as_str().unwrap();
+    let query = format!("expectation={exp}");
+    let small_root = brain.with_file_name("evidence-small");
+    let large_root = brain.with_file_name("evidence-large");
+    copy_dir(&brain, &small_root);
+    copy_dir(&brain, &large_root);
+
+    let run = |root: &Path| {
+        let context = context(root);
+        let mut best = Duration::MAX;
+        let mut answer = None;
+        for _ in 0..5 {
+            let started = Instant::now();
+            let got = answered("model-evidence", &context, "/api/evidence/models", &query);
+            best = best.min(started.elapsed());
+            answer = Some(match got {
+                Reply::Answer {
+                    status: 200, body, ..
+                } => body,
+                other => panic!("model-evidence not answered: {other:?}"),
+            });
+        }
+        (answer.unwrap(), best)
+    };
+    let (before, small) = run(&small_root);
+    let grown: Value = serde_json::from_str(&side(&[
+        "grow-unrelated",
+        large_root.to_str().unwrap(),
+        "2000",
+    ]))
+    .unwrap();
+    assert_eq!(grown["turns"], 2000);
+    let (after, large) = run(&large_root);
+    assert_eq!(after, before, "unrelated history cannot change model evidence");
+    eprintln!(
+        "model evidence over +{} unrelated Turns: {:?} -> {:?}",
+        grown["turns"], small, large
+    );
+    assert!(
+        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+        "tenfold unrelated-history guard: {small:?} -> {large:?}"
+    );
+}
+
 fn cut(text: &str) -> String {
     let mut out: String = text.chars().take(600).collect();
     if out.len() < text.len() {

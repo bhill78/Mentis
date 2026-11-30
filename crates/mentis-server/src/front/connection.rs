@@ -769,6 +769,18 @@ async fn request(
             }
             return (give(client, answer).await, filed);
         }
+        if handler == "model-evidence" && !shared.owner_write.admits_write(&head) {
+            if head.expects_continue() {
+                let _ = client.write_all(CONTINUE).await;
+            }
+            if !head.has_value("Transfer-Encoding") {
+                discard(client, buffer, &head, still_unread).await;
+            }
+            return (
+                give(client, answers::owner_required(false)).await,
+                format!("{filed}:refused"),
+            );
+        }
         let gone = Arc::new(AtomicBool::new(false));
         let ask = Ask {
             gone: gone.clone(),

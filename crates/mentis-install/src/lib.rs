@@ -127,6 +127,10 @@ pub struct Configuration {
     pub server_origin: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service: Option<service::Service>,
+    /// The directory agent runs start in when a request names none, and the one an execution node
+    /// declares. Absent is `<data>/workspace`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<PathBuf>,
 }
 
 impl Configuration {
@@ -174,7 +178,14 @@ impl Configuration {
             public_origin,
             server_origin,
             service: None,
+            workspace: None,
         })
+    }
+
+    pub fn workspace(&self) -> PathBuf {
+        self.workspace
+            .clone()
+            .unwrap_or_else(|| self.layout.data.join("workspace"))
     }
 
     pub fn brain(&self) -> Option<PathBuf> {
@@ -476,6 +487,36 @@ fn free_release_path(releases: &Path, version: &str) -> PathBuf {
 }
 
 pub fn start(config: &Configuration) -> Result<ExitStatus, Refused> {
+    let Launch {
+        mut command,
+        secret,
+    } = prepare_start(config)?;
+    #[cfg(windows)]
+    return service::run_windows(&mut command, config, secret.as_deref());
+    #[cfg(not(windows))]
+    {
+        // The secret reaches the server in its environment alone.
+        drop(secret);
+        if config.mode.has_node() {
+            return command
+                .status()
+                .map_err(|e| refused_io("start execution node", e));
+        }
+        use std::os::unix::process::CommandExt as _;
+        Err(refused_io("start Mentis", command.exec()))
+    }
+}
+
+/// The server process [`start`] runs, ready to be spawned.
+pub struct Launch {
+    pub command: Command,
+    /// The boot secret of a Brain-owning server, also in the command's environment. An execution
+    /// node has none.
+    pub secret: Option<String>,
+}
+
+/// Check the installation and compose its server process, making the workspace it names.
+pub fn prepare_start(config: &Configuration) -> Result<Launch, Refused> {
     let server = config
         .layout
         .application
@@ -485,6 +526,13 @@ pub fn start(config: &Configuration) -> Result<ExitStatus, Refused> {
         return Err(Refused(format!(
             "installed server {} is missing",
             server.display()
+        )));
+    }
+    let workspace = config.workspace();
+    if !workspace.is_absolute() {
+        return Err(Refused(format!(
+            "workspace {} must be an absolute path",
+            workspace.display()
         )));
     }
     if config.mode.has_node() {
@@ -514,17 +562,18 @@ pub fn start(config: &Configuration) -> Result<ExitStatus, Refused> {
                     node.display()
                 ))
             })?;
+        fs::create_dir_all(&workspace).map_err(|e| refused_io("create workspace directory", e))?;
         let mut command = Command::new(server);
         command
             .args(["node", "--server", origin, "--token-file"])
             .arg(node)
-            .args(["--mars", unavailable_mars_command()]);
-        #[cfg(windows)]
-        return service::run_windows(&mut command, config, None);
-        #[cfg(not(windows))]
-        return command
-            .status()
-            .map_err(|e| refused_io("start execution node", e));
+            .args(["--mars", &mars_command()])
+            .arg("--workspace")
+            .arg(&workspace);
+        return Ok(Launch {
+            command,
+            secret: None,
+        });
     }
     let brain = config.brain().expect("Brain mode has a Brain path");
     if !brain.is_dir() {
@@ -539,32 +588,32 @@ pub fn start(config: &Configuration) -> Result<ExitStatus, Refused> {
         .application
         .join("share")
         .join("route-table.json");
+    fs::create_dir_all(&workspace).map_err(|e| refused_io("create workspace directory", e))?;
     // Until the last compatibility routes move, an absent capability host is represented by an
     // unreachable loopback endpoint. Rust-owned routes continue to work; forwarded capabilities
     // answer unavailable rather than preventing the core from starting.
     let mut command = Command::new(server);
-    let secret = boot_secret();
+    let secret = boot_secret()?;
     command
         .arg(brain)
+        .arg("--workspace")
+        .arg(&workspace)
         .args(["--host", &config.host, "--port", &config.port.to_string()])
         .args(["--upstream", "http://127.0.0.1:1"])
         .arg("--dist")
         .arg(dist)
         .arg("--route-table")
         .arg(route_table)
-        .args(["--mars", unavailable_mars_command()])
+        .args(["--mars", &mars_command()])
         .env("MENTIS_BOOT_SECRET", &secret)
         .env("MENTIS_OWNER_AUTH_FILE", config.owner_credential());
     if let Some(origin) = &config.public_origin {
         command.env("MENTIS_PUBLIC_ORIGIN", origin);
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt as _;
-        return Err(refused_io("start Mentis", command.exec()));
-    }
-    #[cfg(not(unix))]
-    service::run_windows(&mut command, config, Some(&secret))
+    Ok(Launch {
+        command,
+        secret: Some(secret),
+    })
 }
 
 fn unavailable_mars_command() -> &'static str {
@@ -578,10 +627,23 @@ fn unavailable_mars_command() -> &'static str {
     }
 }
 
-fn boot_secret() -> String {
-    // This only authenticates the private loopback compatibility endpoint, which is absent here.
-    // It is process-local and deliberately not persisted in configuration.
-    format!("no-python-{:064x}", std::process::id())
+/// The core has no runtime prerequisite, but an operator may separately install MARS and set its
+/// command before starting Mentis.  Keeping this at the process boundary means the application
+/// package and the optional runtime package remain independently transferable.
+fn mars_command() -> String {
+    std::env::var("MENTIS_MARS_COMMAND")
+        .ok()
+        .filter(|command| !command.trim().is_empty())
+        .unwrap_or_else(|| unavailable_mars_command().to_owned())
+}
+
+/// This boot's secret for the private loopback routes, native dispatch among them: from the
+/// operating system's randomness, never persisted in configuration.
+fn boot_secret() -> Result<String, Refused> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes)
+        .map_err(|e| Refused(format!("cannot obtain operating-system randomness: {e}")))?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 fn executable(name: &str) -> String {

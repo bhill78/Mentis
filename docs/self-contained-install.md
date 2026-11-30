@@ -66,6 +66,29 @@ the topology remains entirely in `mentis.json`. Linux replaces the launcher proc
 Windows retains the installer product's per-user, no-administrator boundary. Neither platform
 silently restarts a failed core (`Restart=no` on Linux); a recovery policy remains an owner choice.
 
+## Optional offline runtime packages
+
+Agent execution is optional and travels separately from the application. Neither package below is
+needed to install, start or read a Brain, and neither is part of the core archive.
+`tools/build_offline_runtime_package.py` builds them on a connected machine; both unpack into
+`/opt/mentis-runtime` (`tar --strip-components=1`) and each carries a `*SHA256SUMS` file to check
+there with `sha256sum -c`.
+
+| Package | Contents | Needs on the target | Licensing |
+|---|---|---|---|
+| `mentis-runtime-offline-*` | Rust MARS, the deterministic `mentis-test` stand-in (not a model), `etc/backends.json`, `etc/runtime.env` | Linux x86_64, Bookworm-compatible glibc | linked crates listed with texts under `share/licenses/rust`; no project license is declared for Mentis or MARS |
+| `mentis-localmodel-offline-*` | relocatable CPython with MARS's local-worker packages, CPU-only Ollama, one model, `etc/local-model.env` | the runtime package; memory for the model and a 32768-token context | model license in `share/licenses/MODEL-LICENSE.txt`; Python distributions listed in `share/licenses/PYTHON-DISTRIBUTIONS.json` (the pinned set includes LGPL and MPL ones and one declaring a proprietary license, `lmnr-claude-code-proxy`: review before any redistribution); Ollama is MIT |
+
+Python here is a dependency of the optional local runtime only. To use the packages, start
+`ollama serve` (local model only) and `mentis start` with the variables of those `etc/*.env` files:
+`MENTIS_DISPATCH=rust` selects native dispatch, `MENTIS_MARS_COMMAND` names MARS, and the rest are
+read by MARS and Ollama. Agent runs start in `<data>/workspace` unless `mentis.json` names another
+absolute `workspace`. Without these variables agent-shaped work answers unavailable.
+
+The Python-free core cannot yet record a new owner request for an agent: the owner's post actions
+other than `record-only` still belong to the compatibility host. Native dispatch runs requests a
+Brain already holds. `tests/m7_offline_agent_accept.sh` verifies exactly that, air-gapped.
+
 ## Container
 
 The root `Dockerfile` is the release image. Its build stages contain Cargo and Node; its final stage
