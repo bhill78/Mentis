@@ -63,6 +63,8 @@ INDEXES = ("entry_fts", "entry_fts_trigram")
 DB_FILES = (DB, DB + "-wal", DB + "-shm", DB + "-journal")
 #: shortest word looked for in raw bytes: shorter ones occur by chance
 WORD_LEAST = 6
+#: the most header bytes read as part of a word at either end of it
+STRAY = 3
 _WORD = re.compile(rb"[a-z0-9]{%d,}" % WORD_LEAST)
 _CHUNK = 1 << 22
 _COLUMNS = "rowid, ref, family, kind, conversation, title, text"
@@ -481,18 +483,44 @@ def _raw_words(conn, root: str, where: str) -> tuple:
     return ({w.decode() for w in seen}, {w.decode() for w in reference})
 
 
-def _unaccounted(seen: set, reference: set) -> set:
-    """The words of `seen` the reference does not account for. A value at the end
-    of one cell reads on into the next one's header bytes, which may be letters
-    or digits: a word at most two bytes longer than one the reference holds, at
-    either end, is that."""
-    out = set()
-    for word in seen - reference:
-        if not any(word[a:len(word) - b] in reference
-                   for a in range(3) for b in range(3)
-                   if (a or b) and len(word) - a - b >= WORD_LEAST):
-            out.add(word)
-    return out
+def _read_as_live(word: str, known: set) -> bool:
+    """Whether `word` is what live bytes read as where values meet: words of
+    `known` run together (a row's values are stored side by side), with at most
+    `STRAY` bytes of a record's header, which may be letters or digits, at either
+    end."""
+    for start in range(STRAY + 1):
+        reached = {start}
+        for at in range(start, len(word)):
+            if at not in reached:
+                continue
+            for end in range(at + WORD_LEAST, len(word) + 1):
+                if word[at:end] in known:
+                    if len(word) - end <= STRAY:
+                        return True
+                    reached.add(end)
+    return False
+
+
+def _unaccounted(conn, seen: set, reference: set) -> set:
+    """The words of `seen` that neither the reference nor live values run together
+    account for."""
+    left = seen - reference
+    if not left:
+        return left
+    # the pieces: the reference's own words, and every word of every live value
+    # that a left-over word could be made of
+    parts = {word[a:b] for word in left for a in range(len(word))
+             for b in range(a + WORD_LEAST, len(word) + 1)}
+    known = parts & reference
+    for table in _record_tables(conn):
+        columns = [f"\"{r[1]}\"" for r in conn.execute(
+            f"PRAGMA main.table_info(\"{table}\")")]
+        for row in conn.execute(
+                f"SELECT {', '.join(columns)} FROM main.\"{table}\""):
+            for value in row:
+                if isinstance(value, str):
+                    known |= parts & _words_of(value)
+    return {word for word in left if not _read_as_live(word, known)}
 
 
 def _file_digests(root: str) -> dict:
@@ -612,7 +640,7 @@ def _checks(store, root: str, where: str, recovered: set,
           not any(v["count"] for v in physical.values()), physical)
     seen, reference = _raw_words(conn, root, where)
     if rebuilt:
-        stale = _unaccounted(seen, reference)
+        stale = _unaccounted(conn, seen, reference)
         check("no word in a database file that live content does not account "
               "for", not stale,
               {"count": len(stale), "words": sorted(stale)[:NAMED]})
@@ -731,7 +759,7 @@ def remediate(root: str, *, evidence_backups=(), verify_only: bool = False,
             seen, reference = _raw_words(conn, root, where)
             report["before"] = {
                 "words_live_content_does_not_account_for":
-                    len(_unaccounted(seen, reference)),
+                    len(_unaccounted(conn, seen, reference)),
                 "erased_words_of_an_evidence_backup_in_database_files":
                     len((seen - reference) & recovered)}
             stop("measured")

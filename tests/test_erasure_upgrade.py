@@ -238,6 +238,18 @@ def test_the_check_finds_content_planted_in_the_index(tmp_path):
     world.assert_gone(root, {"zqplantedword"})
 
 
+def test_live_values_read_together_are_accounted_for_and_a_removed_word_is_not():
+    """What a real Brain's bytes read as where a row's values meet (seen on a copy of
+    TEST's), against a word no live value holds."""
+    live = {"82553996484e", "produced", "9fa02248ed80", "e7bd9e1aaf32", "cobblestone"}
+    for read in ("82553996484eproducedly", "9fa02248ed80ag", "e7bd9e1aaf32produced9z",
+                 "kproducedcobblestone"):
+        assert R._read_as_live(read, live), read
+    for gone in ("sonderling", "producedsonderling", "sonderling82553996484e",
+                 "zqposta1x4", "cobblestonesonderling"):
+        assert not R._read_as_live(gone, live), gone
+
+
 def test_the_command_writes_its_report_and_says_how_it_went(test_shaped, tmp_path):
     root = world.copy(test_shaped["root"], str(tmp_path / "brain"))
     report = tmp_path / "report.json"
