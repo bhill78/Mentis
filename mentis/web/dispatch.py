@@ -1772,7 +1772,7 @@ def resolve_runtime(cv, *, participant, expectation=None, named=None,
 
 
 def constraint_of(binding, *, supplied_by, basis=None, model=None,
-                  effort=None, requires=()) -> dict | None:
+                  effort=None, requires=(), node=None) -> dict | None:
     """The `constraints` a request records for this binding, or None when
     nothing is constrained. The same shape `delegate` already writes.
 
@@ -1782,10 +1782,14 @@ def constraint_of(binding, *, supplied_by, basis=None, model=None,
     per-field record (`field_sources`, `constraint_bases`) is the same one
     `delegate` writes, and `basis` cites what named each field, so a default
     resolved here is not read as chosen on this Turn."""
-    if not (binding.get("runtime") or model or effort):
+    if not (binding.get("runtime") or model or effort or node):
         return None
     sources = field_sources_of(binding["source"], runtime=binding.get("runtime"),
                                model=model, effort=effort)
+    # THE EXECUTION NODE THE REQUEST NAMED (native dispatch places it there or
+    # refuses; `mars/selection.rs`): only ever named, like a model.
+    if node:
+        sources["node"] = "named"
     return {"runtime": binding.get("runtime"), "model": model,
             "effort": effort, "requires": list(requires or ()),
             "supplied_by": supplied_by, "basis": basis,
@@ -1796,7 +1800,8 @@ def constraint_of(binding, *, supplied_by, basis=None, model=None,
             **({"declaration": binding["declaration"]}
                if binding.get("declaration") else {}),
             **({"continues": binding["continues"]}
-               if binding.get("continues") else {})}
+               if binding.get("continues") else {}),
+            **({"node": node} if node else {})}
 
 
 class RequestWithdrawn(Exception):

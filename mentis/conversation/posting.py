@@ -1539,7 +1539,8 @@ def owe(cv, *, turn, spec, plan, body, svc=None, work_req=None) -> str:
     constraints = constraint_of(binding, supplied_by=body["author"],
                                 basis=turn, model=spec.get("model"),
                                 effort=spec.get("effort"),
-                                requires=spec.get("requires") or ())
+                                requires=spec.get("requires") or (),
+                                node=spec.get("node") or None)
     # WHAT THE POST ASKING FOR THIS REPLIES TO, AND THE WORK THAT POST BELONGS
     # TO (`threads.in_reply_to`), on the request itself: so every run of it --
     # first, resumed, restarted -- is told exactly which post "this" means.

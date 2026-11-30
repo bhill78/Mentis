@@ -148,9 +148,11 @@ pub fn compose(
             requires: authored.requires.clone(),
             routing: authored.routing.clone(),
             requirements,
+            requested_node: authored.node.clone(),
             ..StartContext::default()
         },
         selection: selection::Request {
+            node: authored.node.clone(),
             runtime: fixed_runtime,
             avoid_runtime: authored.avoid_runtime.clone(),
             preferred_runtime: preference.as_ref().map(|(runtime, _, _)| runtime.clone()),
@@ -241,6 +243,10 @@ fn record_before_start_failure(
             Py::List(authored.requires.iter().cloned().map(Py::str).collect()),
         ),
     ]);
+    let mut requested = requested;
+    if let Some(node) = authored.node.as_deref() {
+        requested.set("node", Py::str(node));
+    }
     let record = super::failure::record(
         super::failure::FailureIdentity {
             id: failure_id,

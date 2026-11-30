@@ -16,7 +16,9 @@
       "capabilities": "matches task requirements and model",
       "connectivity": "node linked and runtime answering",
       "preserve_explicit_selections": true,
-      "refusal_with_per_runtime_reasons": true
+      "refusal_with_per_runtime_reasons": true,
+      "named_node": "the request's constraints.node (a node id, or the label the node gave when it linked): that node or a recorded refusal, never another; an unlinked or ambiguous name is refused saying what is linked",
+      "auth_hold": "a (node, runtime) whose last run ended on MARS's own authentication failure is not eligible, named or not, until a later run there reports done, the cooldown passes, or the runtime reports itself signed in (authenticated: true)"
     }
   },
   "durable_run": {
