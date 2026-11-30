@@ -80,25 +80,24 @@ Magnet requests) is the M6/M4 managed door, not M5.
 
 ## 2. Conversation and Turn reads — MANDATORY CORE seams
 
-Every read below is native for the bounded shape; these are the shapes that still forward:
+Turn and thread views answer a Turn as it now reads, whatever has happened to it
+(`M5-turn-views.md`). Every read below is native for the shape named in that document and the
+window's; these are what still forwards:
 
 | Route | Shapes that forward whole | Where the seam lives |
 |---|---|---|
-| `GET /api/conversations/<id>` legacy form (`batch=`, no `window=`) | the entire legacy aggregate read; it becomes native piecewise as the seams below close | Python `handle_get` legacy branch; Quiet uses `window=` |
+| `GET /api/conversations/<id>` legacy form (`batch=`, no `window=`) | the entire legacy aggregate read; its pieces are native separately, so what is left is putting them together | Python `handle_get` legacy branch; Quiet uses `window=` |
 | window (`window=N`, `recent/before/around/after`) | `pending` Turns: a line `presented` can't read, a body without a list of parts or a non-object part, an anchor whose view isn't ported, an artifact whose Admission isn't readable (none on TEST's five largest, 2026-11-29) | `mentis-ops::conversation_window`; pending ids are served through `/api/turns` |
-| secondary (`window=secondary`, and `/api/turns?ids=&fields=`) | a later version asked by its own id, a non-Turn id or a body without parts/addressees lists, an ask whose answer may continue authorised work (`continues_work`), an answering reply `presented` can't read, a later addressing/failure observation ambiguity, an unreadable batch member (ask state, decision form, returned artifact) | `mentis-ops::conversation_secondary` |
-| thread (`GET /api/conversations/<id>/thread/<root>`) | a thread over 512 Turns (was 64), and any member whose Turn view isn't exact (edited/deleted, non-text parts, unported anchor/artifact shapes) | `mentis-ops::views::ThreadView` |
-| `GET /api/conversations/<id>/linked` | more than 64 active links; edited/deleted or non-text linked Turns; Topic filings, parents, anchors, recovery/discovered-work/ask shapes; unreadable returned artifacts | `mentis-ops::conversation_live::ConversationLinked` |
-| `GET /api/conversations/<id>/awaiting`, `/failures` | edited/deleted addressed Turns; ambiguous or unreadable failure evidence | `conversation_live::ConversationResponses` |
+| secondary (`window=secondary`, and `/api/turns?ids=&fields=`) | a later version asked by its own id, a non-Turn id or a body without parts/addressees lists, a later addressing/failure observation ambiguity, an unreadable batch member (ask state, decision form, continuation, answering reply, returned artifact) | `mentis-ops::conversation_secondary` |
+| `GET /api/turns/<id>`, `?ids=`, thread, `decisions?post=`, `linked` | `M5-turn-views.md`, "Still forwarded": a later version asked by its own id, values Python raises on, an anchor reaction another act superseded, and the 512 bounds (versions, reply depth, thread, links) | `mentis-ops::views`, `turn_parts` |
+| `GET /api/conversations/<id>/awaiting`, `/failures` | ambiguous or unreadable failure evidence | `conversation_live::ConversationResponses` |
 | `GET /api/conversations/<id>/owed` | an obligation state the shared projection cannot read | `conversation_live` owed projection |
 | `GET /api/conversations/<id>/instructions` | an exotic structured declared-field value Rust cannot spell as Python renders it | `conversation_live::ConversationInstructions` |
 | window topic focus | `topic=` combined with `window=thread` or `window=ids`; `around=` naming a Turn not of the Topic (Python's named refusal) | `conversation_window` topic path |
-| `GET /api/turns?ids=&fields=` | any pending Turn (Python keeps its per-id exception rows) | `TurnFields` |
 
-Of these, the ordinary shapes — edited/deleted Turns, more-than-64 links, the
-`continues_work` ask — are mandatory: they occur in normal use of any long-lived Conversation.
-Truly unportable renderings (a Python exception path as the answer) remain Python's own words by
-design and are the narrowest possible residual.
+The remaining residuals are Python exception paths as answers, one anchor-reaction shape and the
+size bounds. Mandatory and still open: the window topic focus combinations and the legacy
+aggregate.
 
 ## 3. Composition: `recall` and `brief` — MANDATORY CORE seams
 
@@ -196,8 +195,8 @@ report", head `38ebeec1`).
    `MENTIS_RUST_WRITES` family `posting` while Python is attached. Left: §1.1's residual forwards
    (execution mode, stated requirements, repository/reach, reconsideration/recovery/permission
    questions, live-run consent recheck) and the production door (§1.2).
-2. **Thread/linked/read seams of ordinary shape** (§2: edited/deleted Turns,
-   `continues_work` asks, >64 links, topic+thread/ids). Threads are native to 512 Turns.
+2. **Mostly done** — Turn, thread, linked and response reads of every ordinary shape (§2). Left:
+   topic+thread/ids and the legacy aggregate.
 3. **Brief live overlay + delegated trees + forms + detailed briefs** (§3), then **recall mixed
    ranks** with maintained ranking statistics (needs its own additive migration).
 4. **Forms family**: `answer`, `timer`, fillable-block `find` hits (§4, §5).

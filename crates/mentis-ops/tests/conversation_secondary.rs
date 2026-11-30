@@ -28,7 +28,7 @@ const N: usize = 14;
 /// Why a Turn may be pending, as the module says it.
 const PENDING: [&str; 4] = [
     "a later version's line",
-    "an ask whose answer may continue work",
+    "an ask whose continuation can't be read",
     "a Turn without lists of parts and addressees",
     "an id that is not a Turn",
 ];
@@ -235,14 +235,8 @@ fn each_secondary_field_is_pythons_and_its_statements_do_not_follow_the_ids() {
         .map(|r| r["state"].as_str().unwrap())
         .collect();
     assert_eq!(states, ["held", "held-but-missing", "unknown"]);
-    assert!(
-        got.json["pending"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|id| id == &case_ids[4]),
-        "a decision form on an agent's post may continue its work: Python's"
-    );
+    let on = by_id(&case_ids[4]).expect("a decision form on an agent's post is Rust's");
+    assert_eq!(on["expectations"], py["turns"][&case_ids[4]]["expectations"]);
 
     // Python's `?fields=` form is its whole view's fields.
     for row in py["fields_form"]["turns"].as_array().unwrap() {

@@ -18,7 +18,9 @@ use crate::overlay::{Overlay, execution_bool};
 use crate::pyjson::{Py, dict, loads};
 use crate::python;
 use crate::stored::python_says;
-use crate::window::{classify, reads};
+use crate::turn_parts;
+use crate::conversation_secondary as secondary;
+use crate::window::{Window, classify, objects, reads};
 use crate::{Budget, OpError, ReadAnswer, ReadOp, ReadRequest};
 
 /// An answer already in Python's JSON shape. Adapters use [`Py::dumps`]; this implementation only
@@ -331,16 +333,12 @@ const TURN_LINKS_TO: &str = "SELECT id, link_from, link_relation, attributed_to,
 const TURN_DELIVERIES: &str = "SELECT id, execution, conversation, participant, runtime, mechanism, \
     at, material, behavioural_sources, operation_ok FROM delivery WHERE id IN (SELECT src FROM \
     ref_index WHERE target = ?2 AND kind = 'material') AND material LIKE ?1 ORDER BY +seq";
-const DELIVERED_TO: &str = "SELECT material FROM delivery WHERE id IN (SELECT src FROM ref_index \
-    WHERE target = ?3 AND kind = 'material') AND +participant = ?1 AND material LIKE ?2 ORDER BY +seq";
 /// For an id the reference index never holds (not one of the record's own): Python's own read.
 const TURN_DELIVERIES_UNINDEXED: &str = "SELECT id, execution, conversation, participant, runtime, \
     mechanism, at, material, behavioural_sources, operation_ok FROM delivery WHERE material LIKE ?1 \
     ORDER BY seq";
-const DELIVERED_TO_UNINDEXED: &str = "SELECT material FROM delivery WHERE participant = ?1 \
-    AND material LIKE ?2 ORDER BY seq";
 /// A Turn's reads of what was delivered, registered with the door's EXPLAIN-plan guard.
-pub const DELIVERY_STATEMENTS: [&str; 2] = [TURN_DELIVERIES, DELIVERED_TO];
+pub const DELIVERY_STATEMENTS: [&str; 1] = [TURN_DELIVERIES];
 const CONVERSATION_TURNS: &str = "SELECT DISTINCT e.id, e.recorded_at, e.seq FROM entry l JOIN entry e \
     ON e.id = l.link_from WHERE l.link_relation = 'in-conversation' AND l.link_to = ?1 \
     AND e.family = 'entry' AND e.def_name = 'contribution' AND e.link_relation IS NULL \
@@ -352,8 +350,12 @@ pub struct TurnViewArgs {
     pub overlay: Overlay,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-pub struct TurnView;
+/// `window` is where a Turn's artifacts are looked for; without one, a Turn that names any
+/// forwards.
+#[derive(Clone, Copy, Default)]
+pub struct TurnView<'w> {
+    pub window: Option<&'w Window>,
+}
 
 struct TurnEntry {
     by: Option<String>,
@@ -362,24 +364,25 @@ struct TurnEntry {
     body: String,
 }
 
-impl ReadOp for TurnView {
+impl ReadOp for TurnView<'_> {
     type Args = TurnViewArgs;
     type Row = ViewRow;
     const NAME: &'static str = "turn-view";
-    const BUDGET: Budget = Budget { statements: 120 };
+    const BUDGET: Budget = Budget {
+        statements: MOST_TURN_STATEMENTS,
+    };
 
     fn read(
         &self,
         scope: &mut dyn ReadScope,
         request: &ReadRequest<Self::Args>,
     ) -> Result<ReadAnswer<ViewRow>, OpError> {
-        let row = turn_view(
-            scope,
-            &request.args.turn,
-            &request.args.overlay,
-            None,
-            false,
-        )?;
+        let shown = Shown {
+            conversation: None,
+            detail: true,
+            window: self.window,
+        };
+        let row = turn_view(scope, &request.args.turn, &request.args.overlay, shown)?;
         Ok(ReadAnswer {
             rows: vec![ViewRow(row)],
             as_of: scope.position(),
@@ -580,11 +583,6 @@ struct AskedOn<'a> {
     author: Option<&'a str>,
 }
 
-/// `continues_work`, where this can prove it false. `continuation_candidates` keeps only expectations
-/// its requester recorded, nobody claimed met and its carrier carries, each found on the Turn or the
-/// one it answers, or one step up `caused_by`. Taken over every such place, with no `steps_up` and no
-/// authority yet read, that is at least what Python would keep: if none is left, Python has none. If
-/// one is, whether it counts is Python's to say.
 fn continues_work(
     scope: &mut dyn ReadScope,
     state: &ExpectationState,
@@ -596,28 +594,7 @@ fn continues_work(
     if entry.author == Some(requester) {
         return Ok(false);
     }
-    let mut turns = vec![entry.turn.to_owned()];
-    for link in reads::links_from(scope, reads::REPLIES_TO, &[entry.turn])? {
-        turns.push(link.to);
-    }
-    let mut candidates = Vec::new();
-    for turn in once(turns) {
-        for act in acts(scope, &turn)? {
-            if act.is("expectation-recorded") {
-                candidates.extend(act.caused_by.clone().filter(|cause| !cause.is_empty()));
-                candidates.push(act.id);
-            }
-        }
-    }
-    let found = expectation_states(scope, once(candidates))?;
-    if found.iter().any(|candidate| {
-        candidate.recorded_by.as_deref() == Some(requester)
-            && candidate.satisfied_by.is_empty()
-            && candidate.expected_of.as_deref() == entry.author
-    }) {
-        return Err(python_says("an ask whose answer may continue work"));
-    }
-    Ok(false)
+    crate::continuation::continues_work(scope, entry.turn, requester, entry.author)
 }
 
 fn expectation_py(
@@ -767,31 +744,55 @@ fn forms_py(forms: &[Form]) -> Result<Py, OpError> {
     Ok(Py::List(out))
 }
 
+/// How a Turn is shown: where, and whether with `_turn_detail`'s versions, filings and inspector
+/// (the thread read shows none of them).
+#[derive(Clone, Copy)]
+struct Shown<'a> {
+    conversation: Option<&'a str>,
+    detail: bool,
+    window: Option<&'a Window>,
+}
+
+/// `_turn_view` of a Turn as another Conversation shows it (a linked Turn).
+pub(crate) fn turn_shown_in(
+    scope: &mut dyn ReadScope,
+    turn: &str,
+    overlay: &Overlay,
+    conversation: &str,
+    window: Option<&Window>,
+) -> Result<Py, OpError> {
+    let shown = Shown {
+        conversation: Some(conversation),
+        detail: false,
+        window,
+    };
+    turn_view(scope, turn, overlay, shown)
+}
+
+/// `_turn_view` of the Turn as it now reads (`presented`), and with `detail` what `_turn_detail`
+/// adds.
 fn turn_view(
     scope: &mut dyn ReadScope,
     turn: &str,
     overlay: &Overlay,
-    shown_in: Option<&str>,
-    allow_reply: bool,
+    shown: Shown<'_>,
 ) -> Result<Py, OpError> {
     let entry = turn_entry(scope, turn)?;
-    if on_an_edited_line(scope, turn)? {
-        return Err(python_says("an edited or deleted Turn's line"));
+    let id = Id(turn.to_owned());
+    let line = lines_of(scope, std::slice::from_ref(&id))?
+        .remove(&id)
+        .ok_or_else(|| OpError::NotFound {
+            what: turn.to_owned(),
+        })?;
+    if line.root != turn {
+        return Err(python_says("a later version asked by its own id"));
     }
-    let body = py_body(&entry.body)?;
-    // `entry["body"]["parts"]` and `["addressed_to"]`, which raise where they are missing.
-    let Some(Py::List(parts)) = body.get("parts") else {
-        return Err(python_says("a Turn without a list of parts"));
-    };
-    let Some(Py::List(addressed_to)) = body.get("addressed_to") else {
+    let stored = py_body(&entry.body)?;
+    // `addressees_of` reads the Turn's own list, whatever it says now; `["addressed_to"]` raises
+    // where it is missing.
+    let Some(Py::List(addressed_to)) = stored.get("addressed_to") else {
         return Err(python_says("a Turn without a list of addressees"));
     };
-    if parts
-        .iter()
-        .any(|p| p.get("type").and_then(Py::as_str) != Some("text"))
-    {
-        return Err(python_says("a Turn with annotated parts"));
-    }
     let mut addressed = Vec::with_capacity(addressed_to.len());
     for who in addressed_to {
         addressed.push(
@@ -800,144 +801,165 @@ fn turn_view(
                 .to_owned(),
         );
     }
-    let addressed = once(addressed);
+    // Edited or deleted: what it now says, and the two facts beside it.
+    let mut revision = None;
+    let mut deleted = None;
+    let mut current = stored.clone();
+    if line.versions.len() > 1 || line.deletion.is_some() {
+        let reading = now_reads(scope, std::slice::from_ref(&id))?
+            .remove(&id)
+            .filter(|reading| !reading.python_says)
+            .ok_or_else(|| python_says("a Turn's line this can't read"))?;
+        current = py_body(&reading.body_json)?;
+        revision = reading.revision;
+        deleted = reading.deleted;
+    }
+    let Some(Py::List(said)) = current.get("parts") else {
+        return Err(python_says("a Turn without a list of parts"));
+    };
 
     let mut home = None;
-    let mut filed = false;
+    let mut filings = Vec::new();
     let mut answering = None;
     scope.query(TURN_LINKS_FROM, &[Param::Text(turn)], &mut |row| {
         match reads::text(row, 2)?.as_deref() {
             Some("in-conversation") if home.is_none() => home = reads::text(row, 1)?,
-            Some("about-topic" | "linked-into") => filed = true,
+            Some(relation @ ("about-topic" | "linked-into")) => {
+                filings.push(turn_parts::Filing {
+                    link: reads::text(row, 0)?.unwrap_or_default(),
+                    relation: relation.to_owned(),
+                    to: reads::text(row, 1)?.unwrap_or_default(),
+                    by: reads::text(row, 3)?,
+                    at: reads::as_f64(&reads::number(row, 4)?),
+                });
+            }
             Some("replies-to") if answering.is_none() => answering = reads::text(row, 1)?,
             _ => {}
         }
         Ok(Flow::Continue)
     })?;
-    if filed {
-        return Err(python_says("a Turn's filing or link history"));
-    }
-    if answering.is_some() && !allow_reply {
-        return Err(python_says("a reply's inherited address and thread root"));
-    }
     let Some(home) = home else {
         return Err(python_says("a Turn in no Conversation"));
     };
     let mut replies = Vec::new();
-    let mut replied_by = Vec::new();
     let mut anchored = false;
-    let mut observed = false;
     scope.query(TURN_LINKS_TO, &[Param::Text(turn)], &mut |row| {
         match reads::text(row, 2)?.as_deref() {
-            Some("replies-to") => {
-                replies.push(reads::text(row, 1)?.unwrap_or_default());
-                replied_by.push(reads::text(row, 3)?);
-            }
+            Some("replies-to") => replies.push(reads::text(row, 1)?.unwrap_or_default()),
             Some("anchors-in") => anchored = true,
-            Some("observes") => observed = true,
             _ => {}
         }
         Ok(Flow::Continue)
     })?;
-    if anchored {
-        return Err(python_says("a Turn with anchors on it"));
-    }
-    // `status_of`'s `failed` reads each observation. With none, it is `None`.
-    if observed && !addressed.is_empty() {
-        return Err(python_says("an addressed Turn with observations"));
-    }
+    let showing = shown.conversation.unwrap_or(&home);
 
     let ops = acts(scope, turn)?;
-    for (act, why) in [
-        ("result-returned", "a run's returned answer"),
-        ("result-recovered", "a run's recovered answer"),
-        ("work-discovered", "a discovered finding"),
-        ("turn-addressed", "a Turn addressed later"),
-    ] {
-        if ops.iter().any(|a| a.is(act)) {
-            return Err(python_says(why));
-        }
+    let ids = [turn.to_owned()];
+    // `addressees` and `expectations` are the secondary read's, which answers these two fields of
+    // `_turn_view` for many Turns; what it would leave pending forwards this whole read.
+    let turns = HashMap::from([(
+        turn.to_owned(),
+        secondary::Turn {
+            author: entry.by.clone(),
+            addressed_to: addressed,
+        },
+    )]);
+    let by_turn = HashMap::from([(turn.to_owned(), ops.clone())]);
+    let mut pending = secondary::Pending::default();
+    let mut addressees = secondary::addressees(scope, &ids, &turns, &by_turn, &mut pending)?;
+    let mut expectations =
+        secondary::expectations(scope, &ids, &turns, &by_turn, overlay, &mut pending)?;
+    if let Some((_, why)) = pending.0.first() {
+        return Err(python_says(why));
     }
     let forms = forms::on_turn(scope, turn)?;
-    let mut expectation_ids: Vec<String> = ops
-        .iter()
-        .filter(|a| a.is("expectation-recorded"))
-        .map(|a| a.id.clone())
-        .collect();
-    for form in &forms {
-        expectation_ids.extend(form.questions.iter().map(|q| q.expectation.clone()));
-    }
-    let states = expectation_states(scope, once(expectation_ids))?;
-    // An answered ask on a Turn stays Python's: `answered_by` is right on `decisions?ids`, where it
-    // was wrong, and this correction does not widen what the Turn route answers.
-    if states.iter().any(|state| state.response_present) {
-        return Err(python_says("a Turn with an answered ask"));
-    }
 
-    let mut who = addressed.clone();
-    who.extend(entry.by.clone());
-    let names = aliases_for_states(scope, &states, &who)?;
-    let on = AskedOn {
-        turn,
-        author: entry.by.as_deref(),
-    };
-    let expectations = states
-        .iter()
-        .map(|s| expectation_py(scope, s, overlay, &names, Some(on)))
-        .collect::<Result<Vec<_>, _>>()?;
+    // A DELETED TURN SHOWS NOTHING AS CURRENTLY USABLE, what its run returned included.
+    let mut returned = Vec::new();
+    if deleted.is_none() {
+        let refs = objects::returned_of(scope, &[turn])?
+            .remove(turn)
+            .unwrap_or_default();
+        if !refs.is_empty() {
+            let Some(window) = shown.window else {
+                return Err(python_says("a returned artifact, with no Brain to look in"));
+            };
+            let described = objects::described_cached(window, scope, &refs)?;
+            for named in &refs {
+                returned.push(
+                    described
+                        .get(named)
+                        .cloned()
+                        .ok_or_else(|| python_says("a returned artifact this can't describe"))?,
+                );
+            }
+        }
+    }
+    let recovered = turn_parts::recovered(scope, &ops)?;
+    let discovered = turn_parts::discovered_under(scope, &ops)?;
+    let filed = turn_parts::filed(scope, &filings, showing, shown.detail)?;
+    let mut anchors = Vec::new();
+    if anchored {
+        let (rows, _) = crate::annotations::anchor_rows(scope, &[turn])?;
+        let Some((_, Py::List(rows))) = rows.into_iter().next() else {
+            return Err(python_says("anchors on a Turn this can't list"));
+        };
+        // `anchors_on` shows everything but each anchor's reaction history.
+        for mut row in rows {
+            if let Py::Dict(items) = &mut row {
+                items.retain(|(key, _)| key != "history");
+            }
+            anchors.push(row);
+        }
+    }
+    let parts = turn_parts::annotated_parts(scope, shown.window, said)?;
+
+    let mut who: Vec<String> = entry.by.iter().cloned().collect();
+    who.extend(
+        deleted
+            .as_ref()
+            .and_then(|d| d.by.as_ref().map(|by| by.0.clone())),
+    );
+    let names = aliases(scope, &who)?;
+    let alias = |id: &str| names.get(id).cloned().unwrap_or_else(|| id.to_owned());
+    let author_alias = entry.by.as_deref().map(alias);
     let number = number_in(scope, turn)?;
-    let shown = shown_in.unwrap_or(&home);
-    let author_alias = entry
-        .by
-        .as_ref()
-        .map(|id| names.get(id).cloned().unwrap_or_else(|| id.clone()));
     let ran = ops.iter().rfind(|a| {
         a.execution.as_deref().is_some_and(|run| !run.is_empty())
             && !a.is("execution-started")
-            && a.conversation.as_deref() == Some(shown)
+            && a.conversation.as_deref() == Some(showing)
     });
-    let mut addressee_rows = Vec::with_capacity(addressed.len());
-    for id in &addressed {
-        addressee_rows.push(dict([
-            ("participant", Py::str(id)),
-            (
-                "alias",
-                Py::str(names.get(id).cloned().unwrap_or_else(|| id.clone())),
-            ),
-            ("addressed", Py::Bool(true)),
-            ("delivered", Py::Bool(delivered_to(scope, turn, id)?)),
-            (
-                "responded",
-                Py::Bool(replied_by.iter().any(|by| by.as_deref() == Some(id))),
-            ),
-            ("failed", Py::None),
-            ("addressed_later", Py::Bool(false)),
-            ("addressed_by", Py::None),
-            ("addressed_because", Py::None),
-        ]));
-    }
     let agent_work = classify::classify(scope, &[turn])?
         .remove(turn)
         .unwrap_or(Py::None);
-    let operational: Vec<Py> = ops.iter().map(act_py).collect::<Result<_, _>>()?;
-    let deliveries = deliveries(scope, turn)?;
-    let standing = standing(scope, &[turn.to_owned()])?.remove(turn).unwrap();
-    let incoming = Py::Dict(
-        standing
-            .incoming
-            .into_iter()
-            .map(|(k, v)| (k, Py::List(v.into_iter().map(|id| Py::str(id.0)).collect())))
-            .collect(),
-    );
-    // The guards above are what make each constant here Python's answer: an owned Turn is unedited,
-    // undeleted, unfiled, unlinked, unanchored, no reply, returned by no run and no finding.
+    let revision = revision.map_or(Py::None, |revision| {
+        dict([
+            ("versions", Py::int(revision.versions)),
+            ("current", Py::str(&revision.current.0)),
+            ("edited_at", Py::Float(revision.edited_at)),
+            (
+                "edited_by",
+                Py::opt_str(revision.edited_by.as_ref().map(|by| by.0.as_str())),
+            ),
+        ])
+    });
+    let deleted = deleted.map_or(Py::None, |deleted| {
+        let by = deleted.by.as_ref().map(|by| by.0.as_str());
+        dict([
+            ("record", Py::str(&deleted.record.0)),
+            ("at", Py::Float(deleted.at)),
+            ("by", Py::opt_str(by)),
+            ("because", Py::opt_str(deleted.because.as_deref())),
+            ("by_alias", by.map_or(Py::None, |by| Py::str(alias(by)))),
+        ])
+    });
     let mut out = dict([
         ("id", Py::str(turn)),
         ("number", number.map_or(Py::None, Py::int)),
-        ("parts", Py::List(parts.clone())),
-        ("anchors", Py::List(vec![])),
-        ("returned_with", Py::List(vec![])),
-        ("recovered", Py::None),
+        ("parts", Py::List(parts)),
+        ("anchors", Py::List(anchors)),
+        ("returned_with", Py::List(returned)),
+        ("recovered", recovered),
         (
             "execution",
             Py::opt_str(ran.and_then(|a| a.execution.as_deref())),
@@ -950,47 +972,63 @@ fn turn_view(
         ("author_alias", Py::opt_str(author_alias.as_deref())),
         ("written_by", Py::opt_str(entry.written_by.as_deref())),
         ("at", Py::Float(entry.at)),
-        ("addressees", Py::List(addressee_rows)),
-        ("topics", Py::List(vec![])),
-        ("linked_into", Py::List(vec![])),
+        (
+            "addressees",
+            addressees.remove(turn).unwrap_or(Py::List(vec![])),
+        ),
+        ("topics", Py::List(filed.topics)),
+        ("linked_into", Py::List(filed.linked_into)),
         ("answering", Py::opt_str(answering.as_deref())),
         (
             "replies",
             Py::List(replies.into_iter().map(Py::str).collect()),
         ),
         ("chose", chose_of(&ops)?),
-        ("expectations", Py::List(expectations)),
+        (
+            "expectations",
+            expectations.remove(turn).unwrap_or(Py::List(vec![])),
+        ),
         ("decision_forms", forms_py(&forms)?),
         ("operational_acts", Py::int(ops.len())),
-        ("discovered_under", Py::None),
+        ("discovered_under", discovered),
         ("agent_work", agent_work),
-        ("revision", Py::None),
-        ("deleted", Py::None),
+        ("revision", revision),
+        ("deleted", deleted),
     ]);
-    // `history_view` of a line with one version.
-    out.set(
-        "versions",
-        dict([
-            ("entry", Py::str(turn)),
-            (
-                "versions",
-                Py::List(vec![dict([
-                    ("entry", Py::str(turn)),
-                    ("version", Py::int(1)),
-                    ("at", Py::Float(entry.at)),
-                    ("by", Py::opt_str(entry.by.as_deref())),
-                    ("by_alias", Py::opt_str(author_alias.as_deref())),
-                    ("written_by", Py::opt_str(entry.written_by.as_deref())),
-                    ("because", Py::None),
-                    ("current", Py::Bool(true)),
-                    ("parts", Py::List(parts.clone())),
-                ])]),
-            ),
-            ("current", Py::str(turn)),
-            ("deleted", Py::None),
-        ]),
+    if !shown.detail {
+        return Ok(out);
+    }
+    let mut versions = turn_parts::history(scope, turn, &line)?;
+    if let Some(Py::List(rows)) = versions.get("versions").cloned() {
+        let mut annotated = Vec::with_capacity(rows.len());
+        for mut row in rows {
+            let Some(Py::List(parts)) = row.get("parts").cloned() else {
+                return Err(python_says("a version without a list of parts"));
+            };
+            let mut shown_parts = Vec::with_capacity(parts.len());
+            for part in &parts {
+                shown_parts.push(turn_parts::artifact_part(scope, shown.window, part)?);
+            }
+            row.set("parts", Py::List(shown_parts));
+            annotated.push(row);
+        }
+        versions.set("versions", Py::List(annotated));
+    }
+    out.set("versions", versions);
+    out.set("filings", Py::List(filed.filings));
+    let operational: Vec<Py> = ops.iter().map(act_py).collect::<Result<_, _>>()?;
+    let deliveries = deliveries(scope, turn)?;
+    let standing = standing(scope, &ids)?
+        .remove(turn)
+        .ok_or_else(|| python_says("a Turn with no standing"))?;
+    let incoming = Py::Dict(
+        standing
+            .incoming
+            .into_iter()
+            .map(|(k, v)| (k, Py::List(v.into_iter().map(|id| Py::str(id.0)).collect())))
+            .collect(),
     );
-    out.set("filings", Py::List(vec![]));
+    let root = turn_parts::thread_root_of(scope, turn, &home)?;
     out.set(
         "inspector",
         dict([
@@ -1000,7 +1038,7 @@ fn turn_view(
             ("operational", Py::List(operational)),
             ("deliveries", Py::List(deliveries)),
             ("conversation", Py::str(&home)),
-            ("root", Py::str(turn)),
+            ("root", Py::str(root)),
             ("number", number.map_or(Py::None, Py::int)),
         ]),
     );
@@ -1053,37 +1091,6 @@ fn deliveries(scope: &mut dyn ReadScope, turn: &str) -> Result<Vec<Py>, OpError>
         Ok(Flow::Continue)
     })?;
     Ok(out)
-}
-
-/// `status_of`'s `delivered`: a delivery to them whose material names this very entry, not one that
-/// only holds its id somewhere.
-fn delivered_to(scope: &mut dyn ReadScope, turn: &str, who: &str) -> Result<bool, OpError> {
-    let like = format!("%{turn}%");
-    let mut delivered = false;
-    let mut params = vec![Param::Text(who), Param::Text(&like)];
-    let sql = if crate::in_reference_index(turn) {
-        params.push(Param::Text(turn));
-        DELIVERED_TO
-    } else {
-        DELIVERED_TO_UNINDEXED
-    };
-    scope.query(sql, &params, &mut |row| {
-        let material = reads::text(row, 0)?.and_then(|raw| loads(&raw));
-        delivered = material
-            .as_ref()
-            .and_then(Py::as_list)
-            .is_some_and(|items| {
-                items
-                    .iter()
-                    .any(|item| item.get("entry").and_then(Py::as_str) == Some(turn))
-            });
-        Ok(if delivered {
-            Flow::Stop
-        } else {
-            Flow::Continue
-        })
-    })?;
-    Ok(delivered)
 }
 
 const INTAKE_LINKS: &str = "SELECT id, link_from, link_to, attributed_to, written_by, recorded_at \
@@ -1317,15 +1324,17 @@ pub struct TurnsViewArgs {
     pub overlay: Overlay,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-pub struct TurnsView;
+#[derive(Clone, Copy, Default)]
+pub struct TurnsView<'w> {
+    pub window: Option<&'w Window>,
+}
 
-impl ReadOp for TurnsView {
+impl ReadOp for TurnsView<'_> {
     type Args = TurnsViewArgs;
     type Row = ViewRow;
     const NAME: &'static str = "turns-view";
     const BUDGET: Budget = Budget {
-        statements: 64 * 120,
+        statements: 64 * MOST_TURN_STATEMENTS,
     };
     fn read(
         &self,
@@ -1333,8 +1342,13 @@ impl ReadOp for TurnsView {
         request: &ReadRequest<Self::Args>,
     ) -> Result<ReadAnswer<ViewRow>, OpError> {
         let mut rows = Vec::new();
+        let shown = Shown {
+            conversation: None,
+            detail: true,
+            window: self.window,
+        };
         for id in &request.args.turns {
-            match turn_view(scope, id, &request.args.overlay, None, false) {
+            match turn_view(scope, id, &request.args.overlay, shown) {
                 Ok(turn) => rows.push(dict([("id", Py::str(id)), ("turn", turn)])),
                 Err(OpError::NotFound { .. }) => rows.push(dict([
                     ("id", Py::str(id)),
@@ -1363,21 +1377,23 @@ pub struct ThreadViewArgs {
     pub root: String,
     pub overlay: Overlay,
 }
-#[derive(Clone, Copy, Debug, Default)]
-pub struct ThreadView;
-impl ReadOp for ThreadView {
+#[derive(Clone, Copy, Default)]
+pub struct ThreadView<'w> {
+    pub window: Option<&'w Window>,
+}
+impl ReadOp for ThreadView<'_> {
     type Args = ThreadViewArgs;
     type Row = ViewRow;
     const NAME: &'static str = "thread-view";
     const BUDGET: Budget = Budget {
-        statements: MOST_THREAD as u32 * 120,
+        statements: MOST_THREAD as u32 * MOST_TURN_STATEMENTS,
     };
     fn read(
         &self,
         scope: &mut dyn ReadScope,
         request: &ReadRequest<Self::Args>,
     ) -> Result<ReadAnswer<ViewRow>, OpError> {
-        let row = thread_of(scope, &request.args)?;
+        let row = thread_of(scope, &request.args, self.window)?;
         Ok(ReadAnswer {
             rows: vec![ViewRow(row)],
             as_of: scope.position(),
@@ -1387,11 +1403,19 @@ impl ReadOp for ThreadView {
     }
 }
 
+/// What one Turn's view may take: its row, line, links, acts, the secondary read's two fields,
+/// forms, returns, filings, anchors, parts and, in detail, its versions and inspector.
+const MOST_TURN_STATEMENTS: u32 = 600;
+
 /// The most Turns one thread is read with; a longer one forwards. Its cost is the thread's own.
 const MOST_THREAD: usize = 512;
 
 /// The thread route, where its refusals are answers.
-fn thread_of(scope: &mut dyn ReadScope, args: &ThreadViewArgs) -> Result<Py, OpError> {
+fn thread_of(
+    scope: &mut dyn ReadScope,
+    args: &ThreadViewArgs,
+    window: Option<&Window>,
+) -> Result<Py, OpError> {
     let root = args.root.as_str();
     let mut turns = Vec::new();
     scope.query(
@@ -1441,10 +1465,12 @@ fn thread_of(scope: &mut dyn ReadScope, args: &ThreadViewArgs) -> Result<Py, OpE
     }
     let mut views: HashMap<String, Py> = HashMap::new();
     for turn in &members {
-        let mut view = turn_view(scope, turn, &args.overlay, Some(&args.conversation), true)?;
-        if let Py::Dict(items) = &mut view {
-            items.retain(|(key, _)| !matches!(key.as_str(), "versions" | "filings" | "inspector"));
-        }
+        let shown = Shown {
+            conversation: Some(&args.conversation),
+            detail: false,
+            window,
+        };
+        let view = turn_view(scope, turn, &args.overlay, shown)?;
         views.insert((*turn).to_owned(), view);
     }
 
@@ -1556,14 +1582,16 @@ pub struct DecisionsViewArgs {
     pub ids: Vec<String>,
     pub overlay: Overlay,
 }
-#[derive(Clone, Copy, Debug, Default)]
-pub struct DecisionsView;
-impl ReadOp for DecisionsView {
+#[derive(Clone, Copy, Default)]
+pub struct DecisionsView<'w> {
+    pub window: Option<&'w Window>,
+}
+impl ReadOp for DecisionsView<'_> {
     type Args = DecisionsViewArgs;
     type Row = ViewRow;
     const NAME: &'static str = "decisions-view";
     const BUDGET: Budget = Budget {
-        statements: 64 * 120,
+        statements: 64 * MOST_TURN_STATEMENTS,
     };
     fn read(
         &self,
@@ -1579,7 +1607,12 @@ impl ReadOp for DecisionsView {
             if !is_post {
                 return Err(OpError::NotFound { what: post.clone() });
             }
-            let view = turn_view(scope, post, &request.args.overlay, None, false)?;
+            let shown = Shown {
+                conversation: None,
+                detail: false,
+                window: self.window,
+            };
+            let view = turn_view(scope, post, &request.args.overlay, shown)?;
             let home = reads::homes_of(scope, &[post.as_str()])?.remove(post);
             let summary = dict([
                 ("id", Py::str(post)),
@@ -1594,7 +1627,10 @@ impl ReadOp for DecisionsView {
                     view.get("topics").cloned().unwrap_or(Py::List(vec![])),
                 ),
                 ("conversation", Py::opt_str(home.as_deref())),
-                ("deleted", Py::Bool(false)),
+                (
+                    "deleted",
+                    Py::Bool(view.get("deleted").is_some_and(Py::truthy)),
+                ),
             ]);
             dict([
                 ("post", summary),

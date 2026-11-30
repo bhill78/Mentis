@@ -162,7 +162,7 @@ fn views_threads_and_needs_you_details_match_additive_python_contract() {
         let reader = Brain::open(std::path::Path::new(case["brain"].as_str().unwrap())).unwrap();
         let ids: Vec<String> = serde_json::from_value(case["ids"].clone()).unwrap();
         let decisions = mentis_ops::run(
-            &DecisionsView,
+            &DecisionsView::default(),
             &reader,
             ReadClass::Foreground,
             &request(DecisionsViewArgs {
@@ -198,7 +198,7 @@ fn views_threads_and_needs_you_details_match_additive_python_contract() {
         }
         if let Some(post) = case["post"].as_str() {
             let turn = mentis_ops::run(
-                &TurnView,
+                &TurnView::default(),
                 &reader,
                 ReadClass::Foreground,
                 &request(TurnViewArgs {
@@ -207,7 +207,7 @@ fn views_threads_and_needs_you_details_match_additive_python_contract() {
                 }),
             );
             let thread = mentis_ops::run(
-                &ThreadView,
+                &ThreadView::default(),
                 &reader,
                 ReadClass::Foreground,
                 &request(ThreadViewArgs {
@@ -216,9 +216,7 @@ fn views_threads_and_needs_you_details_match_additive_python_contract() {
                     overlay: overlay(),
                 }),
             );
-            if case["native"] == true
-                && !matches!(case["name"].as_str(), Some("closed" | "fallback-closed"))
-            {
+            if case["native"] == true {
                 assert_eq!(
                     serde_json::from_str::<Value>(&turn.unwrap().rows[0].0.dumps()).unwrap(),
                     case["turn_view"],

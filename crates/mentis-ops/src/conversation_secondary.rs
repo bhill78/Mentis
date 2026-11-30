@@ -11,8 +11,8 @@
 //! says what its line reads as), a body without lists of parts and addressees,
 //! an id that is no Turn, a later addressing with no actor, a failure observation this can't read or
 //! that two observations could answer, a returned artifact with no Brain to look in, an ask whose
-//! answer might continue authorised work (`continues_work` true is `continuation_candidates`'s, with
-//! its authority, which isn't ported), and an answering reply `presented` can't read. `live_execution`
+//! continuation (`continues_work`) can't be read, and an answering reply `presented` can't read.
+//! `live_execution`
 //! is the overlay's, as on every Rust Turn read; the route says how old it is.
 
 use std::collections::{HashMap, HashSet};
@@ -121,14 +121,14 @@ impl ReadOp for ConversationSecondary<'_> {
 }
 
 /// One Turn as read: its author and its body's two lists.
-struct Turn {
-    author: Option<String>,
-    addressed_to: Vec<String>,
+pub(crate) struct Turn {
+    pub(crate) author: Option<String>,
+    pub(crate) addressed_to: Vec<String>,
 }
 
 /// Why each pending Turn is pending, first reason kept.
 #[derive(Default)]
-struct Pending(Vec<(String, &'static str)>);
+pub(crate) struct Pending(pub(crate) Vec<(String, &'static str)>);
 
 impl Pending {
     fn add(&mut self, id: &str, why: &'static str) {
@@ -142,7 +142,7 @@ impl Pending {
 }
 
 /// `python_says` (a `NotOwned`) for one Turn is that Turn's pending; anything else fails the read.
-fn per_turn<T>(got: Result<T, OpError>) -> Result<Option<T>, OpError> {
+pub(crate) fn per_turn<T>(got: Result<T, OpError>) -> Result<Option<T>, OpError> {
     match got {
         Ok(v) => Ok(Some(v)),
         Err(OpError::NotOwned { .. }) => Ok(None),
@@ -505,7 +505,7 @@ pub(crate) fn turn_acts(
 
 /// `_turn_view`'s `addressees`: for each of `addressees_of(...)["all"]`, `status_of` and the later
 /// addressing.
-fn addressees(
+pub(crate) fn addressees(
     scope: &mut dyn ReadScope,
     ids: &[String],
     turns: &HashMap<String, Turn>,
@@ -747,8 +747,33 @@ pub(crate) fn original_addressee_status(
         })
         .cloned()
         .collect();
-    for id in lines(scope, &addressed, &mut pending)?.changed {
-        pending.add(&id, "an edited or deleted Turn's line");
+    // Python walks each Turn as it now reads: a deleted one addresses nobody, and an edited one
+    // whoever its current version says.
+    let changed: Vec<Id> = lines(scope, &addressed, &mut pending)?
+        .changed
+        .into_iter()
+        .map(Id)
+        .collect();
+    if !changed.is_empty() {
+        for (id, reading) in now_reads(scope, &changed)? {
+            let now = (!reading.python_says)
+                .then(|| loads(&reading.body_json))
+                .flatten();
+            let to: Option<Vec<String>> = now
+                .as_ref()
+                .and_then(|body| body.get("addressed_to"))
+                .and_then(Py::as_list)
+                .and_then(|to| {
+                    to.iter()
+                        .map(|who| who.as_str().map(str::to_owned))
+                        .collect()
+                });
+            match (to, turns.get_mut(&id.0)) {
+                (Some(to), Some(turn)) => turn.addressed_to = to,
+                (None, _) => pending.add(&id.0, "an edited or deleted Turn this can't read"),
+                (Some(_), None) => {}
+            }
+        }
     }
     turns.retain(|id, turn| !turn.addressed_to.is_empty() && !pending.has(id));
     let live: Vec<String> = ids
@@ -776,7 +801,7 @@ pub(crate) fn original_addressee_status(
 
 /// `_turn_view`'s `expectations`: each ask recorded on the Turn, then each question of the decision
 /// forms on it, once, as `_expectation_view` shows it on this Turn.
-fn expectations(
+pub(crate) fn expectations(
     scope: &mut dyn ReadScope,
     ids: &[String],
     turns: &HashMap<String, Turn>,
@@ -894,9 +919,10 @@ fn expectations(
                 continue 'turns;
             };
             let continuing = match continues.get(&(id.clone(), ask.clone())) {
-                Some(Some(false)) | None => false,
-                _ => {
-                    pending.add(id, "an ask whose answer may continue work");
+                Some(Some(continuing)) => *continuing,
+                None => false,
+                Some(None) => {
+                    pending.add(id, "an ask whose continuation can't be read");
                     continue 'turns;
                 }
             };
@@ -1032,8 +1058,8 @@ fn answered_many(
     Ok(out)
 }
 
-/// `continues_work`, by (Turn, ask): `Some(false)` where this proves it false (as `views.rs` does,
-/// for one ask), `None` where it can't.
+/// `continues_work`, by (Turn, ask): the batch proves most false at once, and each one that might
+/// be true is asked in full. `None` where it can't be read here.
 fn continues_many(
     scope: &mut dyn ReadScope,
     ids: &[String],
@@ -1112,10 +1138,14 @@ fn continues_many(
                     && candidate.expected_of.as_deref() == author
             })
         });
-        out.insert(
-            (id.to_owned(), ask.to_owned()),
-            if may { None } else { Some(false) },
-        );
+        // Only where one might be is the whole question asked, with its authority.
+        let answer = match may {
+            false => Some(false),
+            true => per_turn(crate::continuation::continues_work(
+                scope, id, requester, author,
+            ))?,
+        };
+        out.insert((id.to_owned(), ask.to_owned()), answer);
     }
     Ok(out)
 }
