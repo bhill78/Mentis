@@ -379,6 +379,11 @@ struct Waiting {
     detached: Vec<Detached>,
 }
 
+/// Whether one request still waits on anything it declared (`waiting_on`'s `outstanding`).
+pub(crate) fn is_waiting(rec: &mut Rec<'_, '_>, id: &str) -> R<bool> {
+    Ok(!Reading::new(rec).waiting(id)?.outstanding.is_empty())
+}
+
 /// Where one request stands, as far as running it again asks.
 pub(crate) struct Standing {
     pub(crate) met: bool,

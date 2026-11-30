@@ -806,9 +806,18 @@ async fn resume_waiting(
         if let Err(error) = crate::mars::completion::reconcile_pending(&asked_writer) {
             say(&error);
         }
-        crate::resumption::after_run(&asked_writer, &root, &ended, &mut epoch, &mut |prefix| {
-            fresh(prefix)
-        })
+        let resumed =
+            crate::resumption::after_run(&asked_writer, &root, &ended, &mut epoch, &mut |prefix| {
+                fresh(prefix)
+            });
+        // A RUN ENDING IS ALSO WHEN A TRUNK CAN BECOME FINISHED: the owner is then asked,
+        // once, about what was found along the way. Asked after what resumes is claimed.
+        if let Err(error) =
+            crate::reconsider::after_run(&asked_writer, &root, &ended, epoch(), super::door::new_id)
+        {
+            say(&error);
+        }
+        resumed
     })
     .await;
     match asked {
