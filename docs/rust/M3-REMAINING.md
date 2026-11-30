@@ -380,6 +380,11 @@ Progress after the inventory commit:
   `tests/orient_whole.rs`. Fixed with it: native `content_of` left out a field holding `False`
   or `0`, which Python says.
 
+- **`check_rendering` of a draft that writes a choice (2026-11-30).** It forwarded; the draft
+  is now checked and the run warned of each choice it has written and not asked
+  (`render_check.with_choices`, the dry run's wording), read by the native reader. Forwarded:
+  `syntax`, odd arguments, a NUL, and a draft whose choices only Python reads.
+
 The remaining baseline count is therefore **12 still-Python names** (`delegate` keeps the
 forwarded shapes above).
 

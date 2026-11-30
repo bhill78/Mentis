@@ -793,6 +793,10 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_server::leases::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }
+    // Whether the run a draft is checked for has asked a decision (`render_report::STATEMENTS`).
+    for sql in mentis_ops::render_report::STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
     // And the choice `respond` asks from a reply (`mars::run_reply::STATEMENTS`).
     for sql in mentis_server::mars::run_reply::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();

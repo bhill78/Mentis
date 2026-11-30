@@ -346,6 +346,11 @@ pub(super) async fn answer(
                     .identity
                     .as_ref()
                     .and_then(|identity| identity.participant.clone()),
+                execution: granted
+                    .grant()
+                    .identity
+                    .as_ref()
+                    .and_then(|identity| identity.instance.clone()),
             };
             let patience = shared.flights.lanes().read_patience(super::lanes::Lane::Agent);
             let read = tokio::task::spawn_blocking(move || {
