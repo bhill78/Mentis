@@ -29,7 +29,7 @@ use std::process::{ExitCode, Stdio};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::watch;
 
@@ -320,6 +320,7 @@ fn hello(config: &NodeConfig) -> String {
         "workspaces": config.workspaces,
         "mars": config.mars.first(),
         "build": env!("CARGO_PKG_VERSION"),
+        super::tooling::NODE_DENY_FACT: true,
     }})
     .to_string()
 }
@@ -359,14 +360,41 @@ async fn carry(stream: TcpStream, already: Vec<u8>, config: &NodeConfig) -> Stri
     if writer.write_all(line.as_bytes()).await.is_err() {
         return "the link went before the hello".into();
     }
+    // What the node answers on a session it opened with the secret-file deny, by request id.
+    let denied = Denied::default();
+    let asked = denied.clone();
     let up = async move {
-        let mut from_server = std::io::Cursor::new(already).chain(reader);
-        let _ = tokio::io::copy(&mut from_server, &mut to_mars).await;
+        let from_server = std::io::Cursor::new(already).chain(reader);
+        let mut lines = tokio::io::BufReader::new(from_server);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            match lines.read_until(b'\n', &mut line).await {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            let sent = asked.apply(std::mem::take(&mut line)).await;
+            if to_mars.write_all(&sent).await.is_err() || to_mars.flush().await.is_err() {
+                break;
+            }
+        }
         // The server's end: MARS's stdin ends, and MARS closes its sessions.
         drop(to_mars);
     };
     let down = async move {
-        let _ = tokio::io::copy(&mut from_mars, &mut writer).await;
+        let mut lines = tokio::io::BufReader::new(&mut from_mars);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            match lines.read_until(b'\n', &mut line).await {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            let sent = denied.answer(std::mem::take(&mut line));
+            if writer.write_all(&sent).await.is_err() {
+                break;
+            }
+        }
         let _ = writer.shutdown().await;
     };
     tokio::pin!(up, down);
@@ -384,6 +412,100 @@ async fn carry(stream: TcpStream, already: Vec<u8>, config: &NodeConfig) -> Stri
         }
     }
     how.into()
+}
+
+/// The secret-file reads a node refuses for a run, applied to the session it opens for it.
+/// Every other line passes through byte for byte.
+#[derive(Clone, Default)]
+struct Denied {
+    pending: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Value>>>,
+}
+
+/// Whether a line may ask for the deny: the member's name without its slash, which JSON may
+/// write escaped.
+fn marked(line: &[u8]) -> bool {
+    line.windows(11).any(|part| part == b"secret_deny")
+}
+
+impl Denied {
+    /// A line from the server: a `session/new` that asks for the deny gets it, computed here
+    /// over this node's own files. A line that cannot be read goes on without it, and the server
+    /// then sends no prompt, because nothing answers that the deny was applied.
+    async fn apply(&self, line: Vec<u8>) -> Vec<u8> {
+        if !marked(&line) {
+            return line;
+        }
+        let Ok(mut message) = serde_json::from_slice::<Value>(&line) else {
+            return line;
+        };
+        if message.get("method").and_then(Value::as_str) != Some("session/new") {
+            return line;
+        }
+        let Some(mut meta) = message
+            .pointer("/params/_meta")
+            .and_then(Value::as_object)
+            .cloned()
+        else {
+            return line;
+        };
+        // The walk reads the filesystem: not on the thread that carries the link.
+        let applied = tokio::task::spawn_blocking(move || {
+            let report = super::tooling::apply_node_deny(&mut meta);
+            (meta, report)
+        })
+        .await;
+        let Ok((meta, report)) = applied else {
+            return line;
+        };
+        if let (Some(report), Some(id)) = (report, message.get("id")) {
+            self.pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(id.to_string(), report);
+        }
+        message["params"]["_meta"] = Value::Object(meta);
+        let mut sent = message.to_string().into_bytes();
+        sent.push(b'\n');
+        sent
+    }
+
+    /// A line from MARS: the answer to a session opened with the deny says what was applied.
+    fn answer(&self, line: Vec<u8>) -> Vec<u8> {
+        let mut pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if pending.is_empty() {
+            return line;
+        }
+        let Ok(mut message) = serde_json::from_slice::<Value>(&line) else {
+            return line;
+        };
+        if message.get("method").is_some() {
+            return line;
+        }
+        let Some(report) = message
+            .get("id")
+            .and_then(|id| pending.remove(&id.to_string()))
+        else {
+            return line;
+        };
+        let Some(result) = message.get_mut("result").and_then(Value::as_object_mut) else {
+            return line;
+        };
+        let meta = result
+            .entry("_meta")
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
+        if !meta.is_object() {
+            *meta = Value::Object(serde_json::Map::new());
+        }
+        if let Some(meta) = meta.as_object_mut() {
+            meta.insert(super::tooling::NODE_DENY_META.into(), report);
+        }
+        let mut sent = message.to_string().into_bytes();
+        sent.push(b'\n');
+        sent
+    }
 }
 
 /// Dial, carry, and redial as [`Backoff`] says, until `stop` is set or the token is refused.

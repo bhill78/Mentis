@@ -39,6 +39,7 @@ pub mod thread_placement;
 mod regarding;
 pub mod requirements;
 mod resume_intake;
+pub mod reconsider;
 pub mod resumption;
 mod waits;
 pub mod change_workflow;

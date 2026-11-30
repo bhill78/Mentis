@@ -20,6 +20,13 @@ from mars_acp_agent import ScriptedAgent  # noqa: E402
 
 
 class NodeAgent(ScriptedAgent):
+    async def new_session(self, cwd: str, mcp_servers: list[Any] | None = None, **kwargs: Any):
+        # What the node's MARS was handed, said back so a test can read it.
+        opened = await super().new_session(cwd, mcp_servers)
+        opened.field_meta = {"mentis-test/options": kwargs.get("mars/options"),
+                             "mentis-test/asked": "mentis/secret_deny" in kwargs}
+        return opened
+
     async def ext_method(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         if method == "mars/backends":
             return {"backends": [{"id": "mentis-test", "name": "Scripted test backend",

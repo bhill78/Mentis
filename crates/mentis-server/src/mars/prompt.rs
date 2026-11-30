@@ -3,7 +3,7 @@
 use mentis_record::pyjson::{self, Py};
 use sha2::{Digest, Sha256};
 
-use super::admission::{Authored, PreviousReply};
+use super::admission::{Authored, PreviousReply, Restarted};
 use super::managed::canonical;
 use super::prompt_text::{CLOSING_INSTRUCTION, RENDERER_BRIEF, RESUME_NOTICE};
 
@@ -32,6 +32,11 @@ pub fn compose(authored: &Authored) -> Result<Composition, String> {
     if work.is_empty() {
         return Err("native prompt composition needs the request's work".into());
     }
+    let restarted = authored
+        .restarted
+        .as_ref()
+        .map(|restarted| restarted_work(restarted, work));
+    let work = restarted.as_deref().unwrap_or(work);
     let task = task_block(work, None);
     let mut governance = Vec::new();
     let mut delivered = Vec::new();
@@ -62,6 +67,10 @@ pub fn compose(authored: &Authored) -> Result<Composition, String> {
     if let Some(note) = authored.follow_up_note.as_deref() {
         situation.push_str(note);
     }
+    // A CHANGED WORKFLOW IS SAID WITH WHAT IT DID NOT CHANGE, beside the governance.
+    if let Some(changed) = authored.workflow_line.as_ref() {
+        governance.push(changed.clone());
+    }
     let notes = unruled(&format!("{}{situation}", governance.join("\n\n")));
     let closing = closing_block(work, None);
     let mut sections = vec![task.clone()];
@@ -79,7 +88,10 @@ pub fn compose(authored: &Authored) -> Result<Composition, String> {
         let mut current = vec![
             RESUME_NOTICE.to_owned(),
             task.clone(),
-            authority_text(&authored.authority),
+            match authored.workflow_line.as_deref() {
+                Some(changed) => format!("{}\n\n{changed}", authority_text(&authored.authority)),
+                None => authority_text(&authored.authority),
+            },
         ];
         let told = unruled(&situation);
         if !told.trim().is_empty() {
@@ -101,6 +113,17 @@ pub fn compose(authored: &Authored) -> Result<Composition, String> {
             ("continuation", continuation_digest),
         ]),
     })
+}
+
+/// The work of a restarted run: the notice, what the stopped run was given, and the follow-ups
+/// it was shown.
+fn restarted_work(restarted: &Restarted, work: &str) -> String {
+    let mut told = format!("{}\n\n{work}", restarted.notice);
+    if !restarted.shown.is_empty() {
+        told.push_str("\n\nFollow-ups the owner gave while the stopped session worked (already counted as given to this work):\n");
+        told.push_str(&restarted.shown.join("\n"));
+    }
+    told
 }
 
 /// Appended notes without the rule that opens the first of them (`payload.strip("\n")`).
@@ -500,6 +523,7 @@ mod tests {
             participant: "ent-agent".into(),
             resumed_from: None,
             resume_detail: None,
+            restarted: None,
             previous_reply: None,
             by_owner: true,
             work: "Do the exact work.".into(),
@@ -533,6 +557,8 @@ mod tests {
             exploratory: false,
             standing: Vec::new(),
             follow_up_note: None,
+            workflow_widened: None,
+            workflow_line: None,
             quota_holds: Vec::new(),
             auth_holds: Vec::new(),
             authority: Py::Dict(Vec::new()),

@@ -144,7 +144,10 @@ pub fn compose_timed(
             execution,
             runtime: String::new(),
             // Python's own words for a start nobody gave another reason for (`dispatch._started`).
-            because: "this work was dispatched here".into(),
+            because: authored.restarted.as_ref().map_or_else(
+                || "this work was dispatched here".into(),
+                |restarted| restarted.because.clone(),
+            ),
         },
         decision: StartDecision {
             authority: authored.authority.clone(),
@@ -257,6 +260,11 @@ pub fn compose_timed(
     // to the end act, as Python's do (they come after its start was recorded).
     let composition_began = super::later(request.identity.at);
     let mut after_start = vec![("composition_began".to_owned(), Py::Float(composition_began))];
+    if let Some(widened) = authored.workflow_widened.as_deref() {
+        let because = format!("PermissionError: {widened}");
+        let _ = record_before_start_failure(writer, &authored, "workflow-authority", &because);
+        return Err(because);
+    }
     let prompt = match prompt::compose(&authored) {
         Ok(prompt) => prompt,
         Err(error) => {
@@ -292,6 +300,10 @@ pub fn compose_timed(
             return Err(error);
         }
     };
+    if let Some(refusal) = dispatch.node_refusal(writer)? {
+        let _ = record_before_start_failure(writer, &authored, "selection-or-summon", &refusal);
+        return Err(refusal);
+    }
     Ok(Prepared {
         authored,
         prompt,
