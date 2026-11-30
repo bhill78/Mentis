@@ -63,6 +63,7 @@ pub struct Request {
     pub need: Option<model::Need>,
     pub standing: Vec<Value>,
     pub holds: Vec<super::quota::Hold>,
+    pub auth_holds: Vec<super::auth::Hold>,
     pub exploratory: bool,
 }
 
@@ -304,6 +305,16 @@ pub fn select(offers: &[NodeOffer], request: &Request) -> Result<Decision, Strin
         {
             continue;
         }
+        if let Some(error) = &offer.backends_error {
+            considered.push(Considered {
+                node: offer.node.clone(),
+                runtime: "(node)".into(),
+                outcome: "excluded",
+                why: format!("node catalogue unreachable: {error}"),
+                capacity: "unknown",
+            });
+            continue;
+        }
         for (runtime_order, backend) in offer.backends.iter().enumerate() {
             let Some(runtime) = backend.get("id").and_then(Value::as_str) else {
                 continue;
@@ -311,13 +322,19 @@ pub fn select(offers: &[NodeOffer], request: &Request) -> Result<Decision, Strin
             let cap = capacity(offer, runtime);
             let mut exclude = None;
             if backend.get("available") != Some(&Value::Bool(true)) {
-                exclude = Some("MARS lists it unavailable".to_owned());
+                let reason = backend.get("reason").and_then(Value::as_str);
+                exclude = Some(match reason {
+                    Some(r) => format!("MARS lists it unavailable: {r}"),
+                    None => "MARS lists it unavailable".to_owned(),
+                });
             } else if request
                 .runtime
                 .as_deref()
                 .is_some_and(|asked| asked != runtime)
             {
                 exclude = Some("a different runtime was named".to_owned());
+            } else if backend.get("authenticated") == Some(&Value::Bool(false)) {
+                exclude = Some("the runtime is not signed in, by MARS's own report".to_owned());
             } else if request.runtime.is_none()
                 && request.preferred_runtime.as_deref() != Some(runtime)
                 && NAMED_ONLY.contains(&runtime)
@@ -334,6 +351,15 @@ pub fn select(offers: &[NodeOffer], request: &Request) -> Result<Decision, Strin
                 })
             {
                 exclude = Some("a recorded quota failure holds this runtime or named model".into());
+            } else if request.runtime.is_none()
+                && request.auth_holds.iter().any(|hold| {
+                    hold.node == offer.node && hold.runtime == runtime
+                })
+            {
+                exclude = Some(format!(
+                    "a recorded authentication failure holds this runtime on node {}",
+                    offer.node
+                ));
             } else if !eligibility(backend, &request.requires)? {
                 exclude = Some("the runtime does not meet every required capability".to_owned());
             }
@@ -421,7 +447,7 @@ pub fn select(offers: &[NodeOffer], request: &Request) -> Result<Decision, Strin
     }
 
     if candidates.is_empty() {
-        return Err(match (&request.node, &request.runtime) {
+        let base = match (&request.node, &request.runtime) {
             (Some(node), Some(runtime)) => {
                 format!("execution node {node} offers no eligible available runtime {runtime}")
             }
@@ -430,7 +456,24 @@ pub fn select(offers: &[NodeOffer], request: &Request) -> Result<Decision, Strin
                 format!("no execution node offers eligible available runtime {runtime}")
             }
             (None, None) => "no execution node offers an eligible available runtime".into(),
-        });
+        };
+        let mut reasons: Vec<String> = Vec::new();
+        for item in &considered {
+            if item.outcome == "excluded" && !item.why.contains("a different runtime was named") {
+                let note = if item.runtime == "(node)" {
+                    format!("node {}: {}", item.node, item.why)
+                } else {
+                    format!("{} on node {}: {}", item.runtime, item.node, item.why)
+                };
+                if !reasons.contains(&note) {
+                    reasons.push(note);
+                }
+            }
+        }
+        if reasons.is_empty() {
+            return Err(base);
+        }
+        return Err(format!("{base}: {}", reasons.join("; ")));
     }
 
     let mut because = Vec::new();
@@ -1047,5 +1090,141 @@ mod tests {
         .unwrap();
         assert_eq!(got.placement.node, "node-devbox");
         assert_eq!(got.model.unwrap().model.as_deref(), Some("wanted"));
+    }
+
+    #[test]
+    fn unauthenticated_host_and_ready_linked_node_chooses_node() {
+        let offers = vec![
+            offer(
+                "local",
+                1,
+                json!([{"id": "claude", "available": true, "authenticated": false}]),
+                json!({"claude": {"state": "available"}}),
+            ),
+            offer(
+                "node-devbox",
+                2,
+                json!([{"id": "claude", "available": true, "authenticated": true}]),
+                json!({"claude": {"state": "available"}}),
+            ),
+        ];
+        let got = select(&offers, &Request::default()).unwrap();
+        assert_eq!(got.placement.node, "node-devbox");
+        assert_eq!(got.placement.runtime, "claude");
+    }
+
+    #[test]
+    fn unauthenticated_runtime_explicitly_named_is_refused_not_substituted() {
+        let offers = vec![
+            offer(
+                "local",
+                1,
+                json!([{"id": "claude", "available": true, "authenticated": false}]),
+                json!({"claude": {"state": "available"}}),
+            ),
+            offer(
+                "node-devbox",
+                2,
+                json!([{"id": "codex", "available": true, "authenticated": true}]),
+                json!({"codex": {"state": "available"}}),
+            ),
+        ];
+        let err = select(
+            &offers,
+            &Request {
+                runtime: Some("claude".into()),
+                ..Request::default()
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("not signed in"));
+        assert!(err.contains("claude"));
+    }
+
+    #[test]
+    fn no_eligible_runtime_returns_per_runtime_refusal_reasons() {
+        let offers = vec![
+            offer(
+                "local",
+                1,
+                json!([{"id": "claude", "available": true, "authenticated": false}]),
+                json!({"claude": {"state": "available"}}),
+            ),
+            offer(
+                "node-devbox",
+                2,
+                json!([{"id": "codex", "available": false, "reason": "process stopped"}]),
+                json!({"codex": {"state": "available"}}),
+            ),
+        ];
+        let err = select(&offers, &Request::default()).unwrap_err();
+        assert!(err.contains("no execution node offers an eligible available runtime"));
+        assert!(err.contains("claude on node local: the runtime is not signed in"));
+        assert!(err.contains("codex on node node-devbox: MARS lists it unavailable: process stopped"));
+    }
+
+    #[test]
+    fn auth_hold_is_node_keyed_and_allows_other_node() {
+        let held = super::super::auth::Hold {
+            node: "local".into(),
+            runtime: "claude".into(),
+            until: f64::MAX,
+            since: 1.0,
+            basis: "opr-fail".into(),
+            why: "held".into(),
+        };
+        let offers = vec![
+            offer(
+                "local",
+                1,
+                json!([{"id": "claude", "available": true, "authenticated": true}]),
+                json!({"claude": {"state": "available"}}),
+            ),
+            offer(
+                "node-devbox",
+                2,
+                json!([{"id": "claude", "available": true, "authenticated": true}]),
+                json!({"claude": {"state": "available"}}),
+            ),
+        ];
+        let got = select(
+            &offers,
+            &Request {
+                auth_holds: vec![held],
+                ..Request::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(got.placement.node, "node-devbox");
+        assert_eq!(got.placement.runtime, "claude");
+    }
+
+    #[test]
+    fn auth_hold_does_not_override_explicit_named_runtime() {
+        let held = super::super::auth::Hold {
+            node: "local".into(),
+            runtime: "claude".into(),
+            until: f64::MAX,
+            since: 1.0,
+            basis: "opr-fail".into(),
+            why: "held".into(),
+        };
+        let offers = vec![offer(
+            "local",
+            1,
+            json!([{"id": "claude", "available": true, "authenticated": true}]),
+            json!({"claude": {"state": "available"}}),
+        )];
+        let got = select(
+            &offers,
+            &Request {
+                runtime: Some("claude".into()),
+                auth_holds: vec![held],
+                ..Request::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(got.placement.node, "local");
+        assert_eq!(got.placement.runtime, "claude");
     }
 }

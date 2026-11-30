@@ -29,6 +29,7 @@
 //! its own side ([`node`]); the server never dials a node.
 
 pub mod admission;
+pub mod auth;
 pub mod authority;
 pub mod completion;
 pub mod continuity;
@@ -123,8 +124,9 @@ pub struct NodeOffer {
 
 impl NodeOffer {
     /// Choose `runtime` on this already-chosen node. Only a backend explicitly advertised as
-    /// available is eligible. Capacity is selection evidence, not authority to reject an explicit
-    /// node/runtime placement; MARS owns the definitive admission decision.
+    /// available is eligible, and one MARS reports as not signed in is refused rather than
+    /// started to die at delivery. Capacity is selection evidence, not authority to reject an
+    /// explicit node/runtime placement; MARS owns the definitive admission decision.
     pub fn place(&self, runtime: &str) -> Result<Placement, String> {
         let backend = self
             .backends
@@ -134,6 +136,12 @@ impl NodeOffer {
         if backend.get("available") != Some(&Value::Bool(true)) {
             return Err(format!(
                 "runtime {runtime} is not available on execution node {}",
+                self.node
+            ));
+        }
+        if backend.get("authenticated") == Some(&Value::Bool(false)) {
+            return Err(format!(
+                "runtime {runtime} on execution node {} is not signed in, by MARS's own report",
                 self.node
             ));
         }
@@ -170,6 +178,10 @@ pub enum NativeErrorKind {
     Interrupted,
     BackendUnavailable,
     AdmissionRefused,
+    /// The runtime refused at delivery: not signed in (ACP's -32000, Python's `auth_required`).
+    AuthRequired,
+    /// The runtime's own quota refused the turn (MARS `rate_limited`, Python's `rate_limited`).
+    RateLimited,
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -625,7 +637,13 @@ fn error_from_answer(phase: &'static str, answer: Value) -> NativeError {
     {
         Some("interrupted") => NativeErrorKind::Interrupted,
         Some("backend_unavailable") => NativeErrorKind::BackendUnavailable,
+        Some("rate_limited") => NativeErrorKind::RateLimited,
         Some(kind) if kind.contains("admission") => NativeErrorKind::AdmissionRefused,
+        // ACP's own -32000 is auth (Python's `_error_from_exception`: `auth_required`), checked
+        // by code so it is found however the backend words it.
+        _ if answer.pointer("/error/code").and_then(Value::as_i64) == Some(-32000) => {
+            NativeErrorKind::AuthRequired
+        }
         _ => NativeErrorKind::Protocol,
     };
     let message = answer
@@ -2564,6 +2582,18 @@ mod tests {
                 .contains("offers no runtime")
         );
 
+        let signed_out = NodeOffer {
+            backends: vec![json!({"id": "ready", "available": true, "authenticated": false})],
+            ..offer.clone()
+        };
+        assert!(
+            signed_out
+                .place("ready")
+                .unwrap_err()
+                .contains("not signed in"),
+            "a runtime MARS reports unauthenticated is refused, never started"
+        );
+
         let exhausted = NodeOffer {
             backends: vec![json!({"id": "tired", "available": true})],
             ..offer
@@ -2577,6 +2607,7 @@ mod tests {
             ("interrupted", NativeErrorKind::Interrupted),
             ("backend_unavailable", NativeErrorKind::BackendUnavailable),
             ("admission_refused", NativeErrorKind::AdmissionRefused),
+            ("rate_limited", NativeErrorKind::RateLimited),
         ] {
             let error = error_from_answer(
                 "open",
@@ -2586,6 +2617,14 @@ mod tests {
             assert_eq!(error.phase, "open");
             assert_eq!(error.raw.unwrap()["error"]["data"]["mars"]["kind"], raw);
         }
+        // ACP's own -32000 is auth however the backend words it (Python's `auth_required`).
+        let auth = error_from_answer(
+            "prompt",
+            json!({"error": {"code": -32000, "message": "Authentication required",
+                             "data": {"authMethods": []}}}),
+        );
+        assert_eq!(auth.kind, NativeErrorKind::AuthRequired);
+        assert_eq!(auth.message, "Authentication required");
     }
 
     #[tokio::test(start_paused = true)]
