@@ -61,7 +61,7 @@ Status has three meanings:
 | `open_topic` | Rust-owned | `conversation_writes`. |
 | `open_conversation` | Rust-owned | `conversation_writes`. |
 | `summon_participant` | Rust-owned | `summon_participant`; native participant minting and membership link. |
-| `delegate` | Still Python | M4 delegation family using native selection/start. |
+| `delegate` | Rust-owned for the common shape | `delegation`; a new child handed to an agent Participant, by Workflow activity or not, with its step's Persona and Disciplines, governed material, references, stated requirements and routing, in one keyed transaction; the door starts the child. Still forwarded: see the delegation note below. |
 | `propose_material` | Rust-owned | `ladder_writes`. |
 | `propose_revision` | Rust-owned | `ladder_writes`. |
 | `anchor` | Rust-owned | `conversation_interactions`; version and text-range anchor writer with grapheme boundary checks. |
@@ -167,7 +167,37 @@ Progress after the inventory commit:
   `learning.after_run`, `reconsider_after` (the trunk's findings offer), and
   `compiled_runs.restart_if_asked`.
 
-The remaining baseline count is therefore **14 still-Python names**.
+- **`delegate` (2026-11-30), the `delegation` family.** Built on three native pieces, each with
+  its own oracle: `requirements.rs` (`core/requirements.py`: the stated fields, what work requires
+  given what it continues, the need), `work_routing.rs` (`dispatch.work_requirements` and
+  `dispatch.routing_inputs`: what work continues, what it inherits, the owner approvals an
+  `implements` may name, the routing a request records) and `delegate.rs` (the op).
+
+  Native: who may be delegated to (a Participant by reference, not a name, not a CLI-session
+  Participant, not the owner or the person who asked); the `requires` vocabulary and what the
+  brief itself says it needs (`inferred_requires`); the activity label against what the run was
+  delivered, and what its step supplies (Persona and Disciplines at their current standing
+  versions, with what was withheld said); the Persona and governed-material checks; references
+  and the owner's follow-up posts; `reach`, `difficulty`, `advisory_tier`,
+  `authority_sensitive`; requirements and routing; the default-tier warning; and the write --
+  the Participant's place in the Conversation, the Turn, the child request and the
+  `work-delegated` act -- with the render check answered after the key, as Python answers it.
+  The door takes the child's dispatch out of the answer and starts it natively as child work of
+  the run that made it.
+
+  Forwarded, decided before anything is written: a hand-started session; picked-up discovered
+  work (`expectation`); `execution_mode`; `artifacts`; `repository` and `review_of`;
+  `reach: "conversation"`; a named `runtime`, `model` or `effort` and their bases; `topics`;
+  `restricted`; another Conversation; a parent that is a finding; a renamed Participant; a
+  Participant with a declared runtime default (the MARS catalogue judges it); review work
+  (`review_readiness`); work that continues, revises or overrides other work (`_reassessment`
+  reads its evidence); an unseen follow-up of the owner's (shown instead); governing material or
+  a referenced post that is deleted or inert (Python's refusal words). On TEST's last 400
+  delegations that leaves roughly the delegations with no `repository`, `artifacts`, named
+  runtime or review step native; `repository` (303 of 400) is the next shape to port.
+
+The remaining baseline count is therefore **13 still-Python names** (`delegate` keeps the
+forwarded shapes above).
 
 ## M4 blockers that are now removed
 

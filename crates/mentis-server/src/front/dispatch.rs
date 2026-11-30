@@ -661,21 +661,25 @@ pub(super) fn hand_off(shared: &Shared, writer: mentis_record::write::Writer, ex
     );
 }
 
-/// Start work an agent's write resumed (a follow-up handed to it), as `/private/dispatch` starts
-/// one handed to it with `resumed_from`.
-pub(super) fn hand_off_resumed(
+/// Start what an agent's write asked for once it is durable: work a follow-up resumed (with its
+/// `work-resumed` hand-off), or the child a delegation made (child work of the run that made it),
+/// as `/private/dispatch` starts one handed to it.
+pub(super) fn hand_off_asked(
     shared: &Shared,
     writer: mentis_record::write::Writer,
-    expectation: String,
-    resumed_from: Option<String>,
+    asked: crate::turns::Dispatch,
 ) {
-    let logged = format!("resume {expectation}");
+    let logged = match (&asked.resumed_from, &asked.child_of) {
+        (Some(act), _) => format!("resume {} ({act})", asked.expectation),
+        (None, Some(parent)) => format!("delegated {} under {parent}", asked.expectation),
+        (None, None) => asked.expectation.clone(),
+    };
     spawn(
         writer,
-        expectation,
+        asked.expectation,
         ReleaseLaunch::from_shared(shared),
-        Vec::new(),
-        resumed_from,
+        asked.child_of.into_iter().collect(),
+        asked.resumed_from,
         logged,
     );
 }

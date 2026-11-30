@@ -567,16 +567,12 @@ async fn turn_answer(
     // `dispatches` to `dispatch_soon`. A replayed answer carries none.
     let ran = ran.map(|done| {
         done.map(|mut answer| {
-            for (expectation, resumed_from) in turns::take_dispatches(&mut answer.body) {
+            for asked in turns::take_dispatches(&mut answer.body) {
                 match shared.writer() {
-                    Some(writer) => super::dispatch::hand_off_resumed(
-                        shared,
-                        writer,
-                        expectation,
-                        resumed_from,
-                    ),
+                    Some(writer) => super::dispatch::hand_off_asked(shared, writer, asked),
                     None => say(&format!(
-                        "the resumption of {expectation} was recorded but not started: no writer"
+                        "the start of {} was recorded but not made: no writer",
+                        asked.expectation
                     )),
                 }
             }
