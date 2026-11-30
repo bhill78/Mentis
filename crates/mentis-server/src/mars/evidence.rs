@@ -1489,7 +1489,7 @@ struct ToolCallItem {
     locations: Vec<Py>,
     name: Option<String>,
     parent: Option<String>,
-    worker: Option<Map<String, Value>>,
+    worker: Option<Py>,
     worker_done: bool,
     open_at_end: bool,
 }
@@ -1600,7 +1600,7 @@ impl Measured {
                 fields.push(("parent".into(), Py::str(parent)));
             }
             if let Some(worker) = &call.worker {
-                fields.push(("worker".into(), json_to_py(&Value::Object(worker.clone()))));
+                fields.push(("worker".into(), worker.clone()));
             }
             if call.worker_done {
                 fields.push(("worker_done".into(), Py::Bool(true)));
@@ -1613,7 +1613,7 @@ impl Measured {
             }
             tool_calls.push(Py::Dict(fields));
 
-            if let Some(worker) = &call.worker {
+            if let Some(Py::Dict(worker)) = &call.worker {
                 let calls_seen = tool_calls_map
                     .iter()
                     .filter(|c| c.parent.as_deref() == Some(call.id.as_str()))
@@ -1633,7 +1633,7 @@ impl Measured {
                     worker_fields.push(("parent".into(), Py::str(parent)));
                 }
                 for (k, v) in worker {
-                    worker_fields.push((k.clone(), json_to_py(v)));
+                    worker_fields.push((k.clone(), v.clone()));
                 }
                 worker_fields.push(("calls_seen".into(), Py::int(calls_seen)));
                 native_workers.push(Py::Dict(worker_fields));
@@ -1752,12 +1752,12 @@ fn record_tool_update(payload: &Value, tool_calls_map: &mut Vec<ToolCallItem>) {
             call.parent = Some(p);
         }
         if let Some(w) = raw_worker {
-            let existing = call.worker.get_or_insert_with(Map::new);
+            let existing = call.worker.get_or_insert_with(|| Py::Dict(Vec::new()));
             for key in WORKER_FACTS {
                 if let Some(v) = w.get(*key)
                     && matches!(v, Value::String(_) | Value::Number(_))
                 {
-                    existing.insert((*key).to_owned(), v.clone());
+                    existing.set(*key, json_to_py(v));
                 }
             }
         }
@@ -1766,9 +1766,9 @@ fn record_tool_update(payload: &Value, tool_calls_map: &mut Vec<ToolCallItem>) {
     let completed_agent_id = tool_calls_map[pos]
         .worker
         .as_ref()
-        .filter(|w| w.get("event").and_then(Value::as_str) == Some("completed"))
+        .filter(|w| w.get("event").and_then(Py::as_str) == Some("completed"))
         .and_then(|w| w.get("agent_id"))
-        .and_then(Value::as_str)
+        .and_then(Py::as_str)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
 
@@ -1778,12 +1778,12 @@ fn record_tool_update(payload: &Value, tool_calls_map: &mut Vec<ToolCallItem>) {
                 && c.worker
                     .as_ref()
                     .and_then(|w| w.get("event"))
-                    .and_then(Value::as_str)
+                    .and_then(Py::as_str)
                     == Some("started")
                 && c.worker
                     .as_ref()
                     .and_then(|w| w.get("agent_id"))
-                    .and_then(Value::as_str)
+                    .and_then(Py::as_str)
                     == Some(agent_id.as_str())
         });
         if let Some(s_pos) = start_pos {
@@ -1797,7 +1797,7 @@ fn record_tool_update(payload: &Value, tool_calls_map: &mut Vec<ToolCallItem>) {
     }
 
     if let Some(worker) = tool_calls_map[pos].worker.as_ref() {
-        let event = worker.get("event").and_then(Value::as_str);
+        let event = worker.get("event").and_then(Py::as_str);
         if matches!(event, Some("started" | "launched"))
             && tool_calls_map[pos].status.as_deref() != Some("failed")
             && !tool_calls_map[pos].worker_done

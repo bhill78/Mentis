@@ -264,19 +264,21 @@ pub fn returned_facts(decision: &Decision, outcome: &NativeOutcome) -> Vec<(&'st
         && let Some(token) = resume.get("token").and_then(Value::as_str)
     {
         let mut session = decision.basis.clone();
-        if let Some(fields) = resume.as_object() {
-            for (key, value) in fields {
-                if let Some(value) = json_py(value) {
-                    session.set(key, value);
-                }
-            }
-        }
         session.set("token", Py::str(token));
         session.set("backend", Py::str(&outcome.placement.runtime));
         session.set(
             "supported",
             Py::Bool(resume.get("supported").and_then(Value::as_bool) != Some(false)),
         );
+        if let Some(fields) = resume.as_object() {
+            for (key, value) in fields {
+                if !matches!(key.as_str(), "token" | "backend" | "supported")
+                    && let Some(value) = json_py(value)
+                {
+                    session.set(key, value);
+                }
+            }
+        }
         facts.push(("runtime_session", session));
     }
     if decision.continuation {
