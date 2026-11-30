@@ -647,6 +647,20 @@ fn spawn_from_shared(
     );
 }
 
+/// Start the native run of one request the front has just made durable (a post asking an agent),
+/// as `/private/dispatch` starts one handed to it.
+pub(super) fn hand_off(shared: &Shared, writer: mentis_record::write::Writer, expectation: String) {
+    let logged = expectation.clone();
+    spawn(
+        writer,
+        expectation,
+        ReleaseLaunch::from_shared(shared),
+        Vec::new(),
+        None,
+        logged,
+    );
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spawn(
     writer: mentis_record::write::Writer,

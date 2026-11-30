@@ -1,14 +1,18 @@
-//! The ordinary plain-text Record-only post, without Python.
+//! The post door without Python: the ordinary plain-text Record-only post, and the post that asks
+//! an agent for new work (`crate::agent_post`), which is handed to native dispatch once it is
+//! durable.
 //!
-//! This is deliberately one exact post shape. Rich parts, choices, addressing and work actions
-//! remain with the compatibility owner until their complete transactions move. A no-Python build
-//! reports those shapes as an unavailable capability; it never sends them to a dead upstream.
+//! These are deliberately exact post shapes. Rich parts, choices, continuations and the other
+//! work actions remain with the compatibility owner until their complete transactions move. A
+//! no-Python build reports those shapes as an unavailable capability; it never sends them to a
+//! dead upstream. An agent is asked here only where native dispatch owns the run, and, while
+//! Python is attached, only when `MENTIS_RUST_WRITES` names `posting`.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use mentis_ops::window::reads::change_cursor;
 use mentis_record::pyjson::{self, Py, dict};
-use mentis_record::write::{ActRecord, EntryRecord, Txn, WriteError};
+use mentis_record::write::{ActRecord, EntryRecord, Txn, WriteError, Writer};
 use mentis_record::{Flow, Param, Position};
 use serde_json::{Map, Value as Json};
 use tokio::net::TcpStream;
@@ -18,8 +22,12 @@ use super::answers::{self, Written};
 use super::door::{self, read_body};
 use super::grants::BODY_LOOK;
 use super::head::Head;
+use crate::agent_post::{self, Decision};
+use crate::artifacts::Rec;
 
 const PATH: &str = "/fluid/api/posts";
+/// The `MENTIS_RUST_WRITES` family that opts a front with Python attached into agent posts.
+const FAMILY: &str = "posting";
 const UNATTRIBUTED: &str = "unattributed-local-request";
 const KEYED: &str = "operation-keyed";
 const PRIOR_KEY: &str = "SELECT id, detail FROM operational INDEXED BY idx_operational_actor \
@@ -41,7 +49,6 @@ const REPLY_IS_HERE: &str = "SELECT 1 FROM entry e JOIN entry h ON h.link_from =
 const ENTRY_POSITION: &str = "SELECT COALESCE(MAX(seq), 0) FROM entry";
 const OPERATIONAL_POSITION: &str = "SELECT COALESCE(MAX(seq), 0) FROM operational";
 const DELIVERY_POSITION: &str = "SELECT COALESCE(MAX(seq), 0) FROM delivery";
-const HOME_NAME: &str = "SELECT body FROM entry WHERE id = ?1 LIMIT 1";
 const NUMBER: &str = "WITH members AS (SELECT DISTINCT e.id, e.recorded_at, e.seq FROM entry h \
     JOIN entry e ON e.id = h.link_from WHERE h.link_to = ?1 AND h.link_relation = 'in-conversation' \
     AND e.family = 'entry' AND e.def_name = 'contribution' AND e.link_relation IS NULL), \
@@ -49,7 +56,7 @@ const NUMBER: &str = "WITH members AS (SELECT DISTINCT e.id, e.recorded_at, e.se
     SELECT n FROM numbered WHERE id = ?2";
 
 /// Every read in the transaction, registered with the door's EXPLAIN-plan guard.
-pub const STATEMENTS: [&str; 11] = [
+pub const STATEMENTS: [&str; 10] = [
     PRIOR_KEY,
     DEFINITION,
     CURRENT_KIND,
@@ -59,7 +66,6 @@ pub const STATEMENTS: [&str; 11] = [
     ENTRY_POSITION,
     OPERATIONAL_POSITION,
     DELIVERY_POSITION,
-    HOME_NAME,
     NUMBER,
 ];
 
@@ -320,20 +326,6 @@ fn position(tx: &mut Txn<'_>) -> Result<Position, WriteError> {
     })
 }
 
-fn home_name(tx: &mut Txn<'_>, conversation: &str) -> Result<String, WriteError> {
-    let mut name = String::new();
-    tx.query(HOME_NAME, &[Param::Text(conversation)], &mut |row| {
-        name = row
-            .value(0)?
-            .text()
-            .and_then(pyjson::loads)
-            .and_then(|body| body.get("name").and_then(Py::as_str).map(str::to_owned))
-            .unwrap_or_default();
-        Ok(Flow::Stop)
-    })?;
-    Ok(name)
-}
-
 fn number(tx: &mut Txn<'_>, conversation: &str, turn: &str) -> Result<i64, WriteError> {
     let mut value = 0;
     tx.query(
@@ -501,6 +493,7 @@ pub async fn post(
     still_unread: &mut bool,
     shared: &Shared,
     client_closes: bool,
+    core: bool,
 ) -> Ended {
     if target != PATH
         || head.get("Expect").is_some()
@@ -523,9 +516,23 @@ pub async fn post(
         Ok(value) => value,
         Err(_) => return Ended::NotOwned,
     };
-    let Some(asked) = asked(&body) else {
-        return Ended::NotOwned;
+    let agent = if agent_post::addresses_an_agent(&body) {
+        // A worker grant on a post names the run that wrote it, which Python observes; without a
+        // native dispatcher nothing here could start what the post asks for.
+        let owned = shared.native_dispatch()
+            && (core || shared.writes(FAMILY))
+            && head.get("Authorization").is_none();
+        match agent_post::asked(&body) {
+            Some(asked) if owned => Some(asked),
+            _ => return Ended::NotOwned,
+        }
+    } else {
+        None
     };
+    let asked = if agent.is_some() { None } else { asked(&body) };
+    if agent.is_none() && asked.is_none() {
+        return Ended::NotOwned;
+    }
     let Some(writer) = shared.writer() else {
         return Ended::NotOwned;
     };
@@ -553,15 +560,26 @@ pub async fn post(
             );
         }
     }
+    if let Some(agent) = agent {
+        let ended = ask_an_agent(agent, writer, shared, client_closes).await;
+        if !matches!(ended, Ended::NotOwned) {
+            buffer.drain(..length);
+            *still_unread = false;
+        }
+        return ended;
+    }
+    let Some(asked) = asked else {
+        return Ended::NotOwned;
+    };
     let conversation = asked.conversation.clone();
     let transaction_conversation = conversation.clone();
+    let root = shared.mirror.brain().to_path_buf();
     let result = writer.run(move |tx| {
         let operation = operation(tx, &asked, now())?;
-        Ok((
-            operation,
-            home_name(tx, &transaction_conversation)?,
-            position(tx)?,
-        ))
+        // The name the Conversation has now, not the one it was opened under.
+        let name = agent_post::home_name(&mut Rec::new(tx, &root), &transaction_conversation)
+            .map_err(|_| refused("the Conversation's current name can't be read"))?;
+        Ok((operation, name, position(tx)?))
     });
     buffer.drain(..length);
     *still_unread = false;
@@ -588,17 +606,24 @@ pub async fn post(
             ]);
             response(200, &answer, client_closes)
         }
-        Err(WriteError::WriterLockBusy | WriteError::QueueFull) => response(
+        Err(error) => write_refused(error, client_closes),
+    }
+}
+
+/// What a write that did not commit answers.
+fn write_refused(error: WriteError, client_closes: bool) -> Ended {
+    match error {
+        WriteError::WriterLockBusy | WriteError::QueueFull => response(
             503,
             &dict([("error", Py::str("the record is busy"))]),
             client_closes,
         ),
-        Err(WriteError::NotWritable {
+        WriteError::NotWritable {
             code,
             conversation,
             error,
             ..
-        }) => response(
+        } => response(
             409,
             &dict([
                 ("error", Py::str(error)),
@@ -609,7 +634,7 @@ pub async fn post(
             ]),
             client_closes,
         ),
-        Err(error) => response(
+        error => response(
             422,
             &dict([
                 ("error", Py::str(error.to_string())),
@@ -617,5 +642,57 @@ pub async fn post(
             ]),
             client_closes,
         ),
+    }
+}
+
+/// The agent post: one writer job (a second one, given the catalogues, only when a declared
+/// default runtime has to be judged), the answer, and then each recorded request's hand-off.
+async fn ask_an_agent(
+    asked: agent_post::Asked,
+    writer: Writer,
+    shared: &Shared,
+    client_closes: bool,
+) -> Ended {
+    let conversation = asked.conversation.clone();
+    let root = shared.mirror.brain().to_path_buf();
+    let mut offers = None;
+    loop {
+        let judged = offers.is_some();
+        let (writer_job, asked_job, root_job, offered) =
+            (writer.clone(), asked.clone(), root.clone(), offers.take());
+        let ran = tokio::task::spawn_blocking(move || {
+            let decided = agent_post::run(
+                &writer_job,
+                asked_job,
+                root_job,
+                now(),
+                Box::new(door::new_id),
+                offered,
+            )?;
+            let at = writer_job.run(position)?;
+            Ok::<_, WriteError>((decided, at))
+        })
+        .await;
+        let (decided, at) = match ran {
+            Ok(Ok(ran)) => ran,
+            Ok(Err(error)) => return write_refused(error, client_closes),
+            Err(error) => {
+                return write_refused(refused(format!("the post failed: {error}")), client_closes);
+            }
+        };
+        match decided {
+            Decision::NeedsOffers if !judged => offers = Some(shared.mars.offers().await),
+            Decision::NeedsOffers | Decision::Forward(_) => return Ended::NotOwned,
+            Decision::Refused { status, body } => return response(status, &body, client_closes),
+            Decision::Posted(posted) => {
+                let answer = agent_post::answer(&conversation, &posted, Some(change_cursor(at)));
+                // Started only once all of it is durable. The dispatcher records its own
+                // failures, so what is owed is never left without a run or a recorded reason.
+                for expectation in posted.dispatch {
+                    super::dispatch::hand_off(shared, writer.clone(), expectation);
+                }
+                return response(200, &answer, client_closes);
+            }
+        }
     }
 }

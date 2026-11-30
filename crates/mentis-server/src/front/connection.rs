@@ -700,7 +700,7 @@ async fn request(
                     format!("{filed}:refused"));
         }
         match super::post::post(client, &head, &target, buffer, still_unread, shared,
-                                client_closes).await {
+                                client_closes, handler == "record-only-post").await {
             super::post::Ended::Answered(answer) => return (give(client, answer).await, filed),
             super::post::Ended::ClientGone =>
                 return (Next::End, format!("{filed}:client gone")),
