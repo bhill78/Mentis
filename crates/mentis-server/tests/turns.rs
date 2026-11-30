@@ -1004,7 +1004,9 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&placed_material, op, told(&c1, &s("c3"), json!([]), "om2"));
     step(&placed_material, op, told(&a("p2_inside"), &c1, json!([a("stray")]), "om3"));
     step(&placed_material, op, told(&a("p2_inside"), &c1, json!([s("c3")]), "om4"));
-    step(&placed_material, "propose_material", told(&a("stray"), &c1, json!([]), "om5"));
+    let mut proposing = answering(ids, "p2");
+    proposing["operations"] = json!(["propose_material"]);
+    step(&proposing, "propose_material", told(&a("stray"), &c1, json!([]), "om5"));
     step(&placed_material, op, told(&a("p2_inside"), &c1, json!([a("p2_inside")]), "om6"));
     // `under` names carried work only for a hand-started session, and only where it is taken.
     for (n, (who, op)) in [
