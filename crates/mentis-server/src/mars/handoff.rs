@@ -269,20 +269,24 @@ pub fn compose_timed(
     request.delivered = prompt.delivered.clone();
     request.after_start_steps = after_start;
     request.context.timing = Some(pyjson::dict([
-        ("triggered_at", Py::Float(asked.triggered_at.unwrap_or(began))),
+        (
+            "triggered_at",
+            Py::Float(asked.triggered_at.unwrap_or(began)),
+        ),
         ("dispatch_began", Py::Float(began)),
         ("steps", Py::Dict(steps)),
         ("selection_started", Py::Float(selection_started)),
         ("selection_done", Py::Float(selection_done)),
         ("started_recorded", Py::Float(started_recorded)),
     ]));
+    let disciplines = delivered_disciplines(&authored);
     let dispatch = match production::compose_decided(
         environment.offers,
         environment.grants,
         request,
         selected,
     ) {
-        Ok(dispatch) => dispatch,
+        Ok(dispatch) => dispatch.with_disciplines(disciplines),
         Err(error) => {
             let _ = record_before_start_failure(writer, &authored, "selection-or-summon", &error);
             return Err(error);
@@ -293,6 +297,28 @@ pub fn compose_timed(
         prompt,
         dispatch,
     })
+}
+
+/// The Disciplines the run is delivered, with the tools each names (`tooling.for_run`).
+fn delivered_disciplines(authored: &Authored) -> Vec<super::tooling::Discipline> {
+    authored
+        .governing
+        .iter()
+        .filter(|component| component.governs && component.kind == "discipline")
+        .map(|component| {
+            let body: serde_json::Value =
+                serde_json::from_str(&component.body.dumps()).unwrap_or_default();
+            super::tooling::Discipline {
+                id: component.id.clone(),
+                name: body.get("name").cloned().unwrap_or_default(),
+                tools: body
+                    .get("tools")
+                    .and_then(serde_json::Value::as_array)
+                    .cloned()
+                    .unwrap_or_default(),
+            }
+        })
+        .collect()
 }
 
 fn record_before_start_failure(
@@ -307,14 +333,8 @@ fn record_before_start_failure(
             "runtime",
             authored.runtime.clone().map_or(Py::None, Py::str),
         ),
-        (
-            "model",
-            authored.model.clone().map_or(Py::None, Py::str),
-        ),
-        (
-            "effort",
-            authored.effort.clone().map_or(Py::None, Py::str),
-        ),
+        ("model", authored.model.clone().map_or(Py::None, Py::str)),
+        ("effort", authored.effort.clone().map_or(Py::None, Py::str)),
         (
             "requires",
             Py::List(authored.requires.iter().cloned().map(Py::str).collect()),
@@ -339,7 +359,8 @@ fn record_before_start_failure(
         None,
         String::new(),
     )?;
-    super::failure::BeforeStartFailure::new(writer.clone(), authored.expectation.clone(), record).commit()
+    super::failure::BeforeStartFailure::new(writer.clone(), authored.expectation.clone(), record)
+        .commit()
 }
 
 fn serving_brain(authored: &Authored, writer: &Writer) -> Result<String, String> {

@@ -1028,6 +1028,7 @@ fn production_completion_posts_one_fallback_answer_and_owns_the_end() {
         acknowledged: true,
         channel_truncated: 0,
         retention_truncated: 0,
+        tooling: None,
         clock: Default::default(),
     })
     .unwrap();

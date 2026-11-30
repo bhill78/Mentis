@@ -59,6 +59,7 @@ pub mod runs;
 pub mod selection;
 pub mod start;
 pub mod stop;
+pub mod tooling;
 pub mod workspace;
 
 use std::collections::{HashMap, VecDeque};
@@ -252,6 +253,8 @@ pub struct NativeOutcome {
     pub channel_truncated: u64,
     pub retention_truncated: u64,
     pub clock: OutcomeClock,
+    /// What this run was told of its tooling (`tooling::effective`), once its session opened.
+    pub tooling: Option<Value>,
 }
 
 pub enum NativeOpen {
@@ -362,6 +365,11 @@ pub struct NativeSession {
 impl NativeSession {
     pub fn evidence(&self) -> &NativeOutcome {
         &self.outcome
+    }
+
+    /// Keep what this run is told of its tooling with its outcome.
+    pub fn set_tooling(&mut self, tooling: Value) {
+        self.outcome.tooling = Some(tooling);
     }
 
     /// Refuse delivery after the caller's durable gate. No prompt is sent.
@@ -659,7 +667,10 @@ fn error_from_answer(phase: &'static str, answer: Value) -> NativeError {
     let kind = if answer.pointer("/error/code").and_then(Value::as_i64) == Some(-32000) {
         NativeErrorKind::AuthRequired
     } else {
-        match answer.pointer("/error/data/mars/kind").and_then(Value::as_str) {
+        match answer
+            .pointer("/error/data/mars/kind")
+            .and_then(Value::as_str)
+        {
             Some("interrupted") => NativeErrorKind::Interrupted,
             Some("backend_unavailable") => NativeErrorKind::BackendUnavailable,
             Some("rate_limited") => NativeErrorKind::RateLimited,
@@ -1195,6 +1206,7 @@ impl Mars {
             acknowledged: false,
             channel_truncated: 0,
             retention_truncated: 0,
+            tooling: None,
             clock: OutcomeClock {
                 perform_called: Some(perform_called),
                 started: Some(started),

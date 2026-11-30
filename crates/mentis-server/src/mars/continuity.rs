@@ -689,6 +689,7 @@ mod tests {
             acknowledged: true,
             channel_truncated: 0,
             retention_truncated: 0,
+            tooling: None,
             clock: Default::default(),
         };
         let facts = returned_facts(&asked, &outcome);

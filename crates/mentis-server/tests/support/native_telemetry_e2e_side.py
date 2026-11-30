@@ -78,10 +78,8 @@ OPEN = {
     # change): see m4select-STATUS "Found: Workflow change".
     "end.detail.runtime_session.workflow": "native signs another input than the Workflow-change line",
 }
-# WHAT THE RUN IS TOLD. The native prompt (`mars/prompt.rs`) is not Python's payload: it lacks the
-# orientation block, frames the managed context differently, gives a one-line reply format instead
-# of the block rules, omits the tooling section (with its process-safety rule) and most of the
-# claim guidance. See m4select-STATUS "Found: native prompt".
+# WHAT THE RUN IS TOLD. The native prompt (`mars/prompt.rs` and `mars/tooling.rs`) is not yet
+# Python's payload: see m4select-STATUS "Native prompt" for what still differs.
 OPEN["prompt"] = "native prompt composition is not Python's payload"
 # THE MANAGED REQUEST'S DELIVERY AUDIT (`magnet-context-execution`, `mars/managed.rs`), compared act
 # by act now that native records Python's four stages (prepared, reserved, sent/failed, supplied):
@@ -112,15 +110,6 @@ OPEN.update({
     "after.magnet-context-execution[3].because": "native records no reason on a failed delivery report",
     "after.magnet-context-execution[3].detail.acknowledged_at": "native stamps acknowledged_at where Python's prompt was never acknowledged",
 })
-# Mentis's tooling record (`mentis/execution/tooling.py`), which Python keeps under
-# `runtime_evidence.tooling`; native keeps MARS's raw `mars/tooling` there.
-_TOOLING = ("additional_directories", "command_cwd", "consent", "cwd", "disciplines",
-            "escalations_to", "execution_mode", "limitations", "mcp_not_given", "mcp_notes",
-            "mcp_servers", "native_edit", "permission_enforcement", "reported_by_mars", "sandbox",
-            "secrets_refused", "secrets_refused_all", "shell", "tools", "version")
-for _where in ("end.detail.runtime_evidence.tooling", "read.recorded_end.runtime_evidence.tooling"):
-    for _field in _TOOLING:
-        OPEN[f"{_where}.{_field}"] = "Mentis's tooling record (execution.tooling) is not ported"
 # THE SELECTION RECORD. Native keeps its node-then-runtime record (`because`, `considered`,
 # `placement`, `model`, `preferred_*`); Python's candidate account (the need, every model candidate
 # with its suitability verdict, the ranking and its inputs) is not yet recorded beside it.
@@ -423,6 +412,11 @@ def _compare(native_root: str, python_root: str) -> None:
         p_text = pathlib.Path(p_path).read_text(encoding="utf-8") if pathlib.Path(p_path).exists() else None
         n_lines = nn(n_text).splitlines() if n_text is not None else None
         p_lines = pn(p_text).splitlines() if p_text is not None else None
+        if dump and n_lines is not None and p_lines is not None:
+            case = pathlib.Path(native_root).name
+            for side, lines in (("native", n_lines), ("python", p_lines)):
+                (pathlib.Path(dump) / f"{case}.prompt-{side}.txt").write_text(
+                    "".join(f"{line}{chr(10)}" for line in lines), encoding="utf-8")
         if n_lines != p_lines:
             import difflib
             out.append({"path": "prompt", "what": "the prompts differ",

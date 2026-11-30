@@ -98,9 +98,7 @@ impl EndIdentity {
             .unwrap_or_else(|| requested_effort.clone());
         let provider = get(detail, "provider").cloned().unwrap_or(Py::None);
         let field_sources = extract_field_sources(detail);
-        let routing = get(detail, "routing")
-            .filter(|v| v.truthy())
-            .cloned();
+        let routing = get(detail, "routing").filter(|v| v.truthy()).cloned();
         let timing = get(detail, "timing")
             .filter(|v| matches!(v, Py::Dict(_)))
             .cloned();
@@ -309,10 +307,7 @@ impl EndIdentity {
         detail.set("reply_turn", Py::str(&reply_turn));
         detail.set("response_owner", Py::str(&response_owner));
         detail.set("collected_text", collected_py);
-        detail.set(
-            "collected_text_format",
-            Py::str("work-outcome-reported-v1"),
-        );
+        detail.set("collected_text_format", Py::str("work-outcome-reported-v1"));
         detail.set("collected_text_chars", collected_chars);
         detail.set("terminal", Py::str("reported_done"));
         detail.set(
@@ -451,10 +446,7 @@ impl EndIdentity {
                 response_owner.as_deref().map_or(Py::None, Py::str),
             ),
             ("collected_text", collected_py),
-            (
-                "collected_text_format",
-                Py::str("work-outcome-reported-v1"),
-            ),
+            ("collected_text_format", Py::str("work-outcome-reported-v1")),
             ("collected_text_chars", collected_chars),
             ("terminal", Py::str(terminal)),
             ("exit_code", exit_code.map_or(Py::None, Py::int)),
@@ -710,8 +702,8 @@ fn extract_field_sources(detail: &[(String, Py)]) -> Py {
     if let Some(Py::Dict(fields)) = get(detail, "field_sources") {
         return Py::Dict(fields.clone());
     }
-    if let Some(Py::Dict(prov)) = get(detail, "field_provenance")
-        .or_else(|| get(detail, "field_binding"))
+    if let Some(Py::Dict(prov)) =
+        get(detail, "field_provenance").or_else(|| get(detail, "field_binding"))
     {
         let mut sources = Vec::new();
         for (k, v) in prov {
@@ -760,8 +752,7 @@ fn stop_reason_of(outcome: &NativeOutcome) -> Option<&str> {
 }
 
 fn is_timed_out(outcome: &NativeOutcome) -> bool {
-    resolved_error(outcome)
-        .is_some_and(|(kind, _)| kind.contains("timeout"))
+    resolved_error(outcome).is_some_and(|(kind, _)| kind.contains("timeout"))
 }
 
 fn failed_terminal(outcome: &NativeOutcome) -> &str {
@@ -916,17 +907,14 @@ fn rejected_option(outcome: &NativeOutcome) -> Option<(&str, Option<Vec<Py>>)> {
     if !matches!(opt, "model" | "effort") {
         return None;
     }
-    let offered = mars
-        .get("offered")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .map(|v| match v {
-                    Value::String(s) => Py::str(s),
-                    other => Py::str(other.to_string()),
-                })
-                .collect::<Vec<_>>()
-        });
+    let offered = mars.get("offered").and_then(Value::as_array).map(|arr| {
+        arr.iter()
+            .map(|v| match v {
+                Value::String(s) => Py::str(s),
+                other => Py::str(other.to_string()),
+            })
+            .collect::<Vec<_>>()
+    });
     Some((opt, offered))
 }
 
@@ -1039,18 +1027,9 @@ fn workspace_of(outcome: &NativeOutcome) -> Option<Py> {
     (!out.is_empty()).then_some(Py::List(out))
 }
 
+/// Mentis's own tooling record for the run (`result.tooling`): absent until its session opened.
 fn tooling_summary(outcome: &NativeOutcome) -> Option<Py> {
-    let raw = get_meta(&outcome.answer)
-        .and_then(|m| m.get("mars/tooling"))
-        .and_then(Value::as_object)
-        .filter(|r| !r.is_empty())
-        .or_else(|| {
-            get_meta(&outcome.opened)
-                .and_then(|m| m.get("mars/tooling"))
-                .and_then(Value::as_object)
-                .filter(|r| !r.is_empty())
-        })?;
-    Some(json_to_py(&Value::Object(raw.clone())))
+    outcome.tooling.as_ref().map(json_to_py)
 }
 
 fn mcp_summary(outcome: &NativeOutcome) -> Option<Py> {
@@ -1096,7 +1075,10 @@ fn mcp_summary(outcome: &NativeOutcome) -> Option<Py> {
         ),
         (
             "given".into(),
-            rows("given", &["name", "source", "scope", "how", "mentis", "note"]),
+            rows(
+                "given",
+                &["name", "source", "scope", "how", "mentis", "note"],
+            ),
         ),
         (
             "excluded".into(),
@@ -1398,11 +1380,7 @@ fn observed_model_facts(usage: &Map<String, Value>, tooling: Option<&Py>) -> (Py
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
     {
-        return (
-            Py::str(m),
-            Py::str("reported by the provider"),
-            Py::None,
-        );
+        return (Py::str(m), Py::str("reported by the provider"), Py::None);
     }
     if let Some(model_obj) = tooling.and_then(|t| t.get("model"))
         && model_obj.get("by").and_then(Py::as_str) != Some("mentis")
@@ -1459,8 +1437,7 @@ fn audit_facts(outcome: &NativeOutcome) -> Option<Py> {
     let audit = get_meta(&outcome.answer)
         .and_then(|m| m.get("mars/audit").or_else(|| m.get("audit")))
         .or_else(|| {
-            get_meta(&outcome.opened)
-                .and_then(|m| m.get("mars/audit").or_else(|| m.get("audit")))
+            get_meta(&outcome.opened).and_then(|m| m.get("mars/audit").or_else(|| m.get("audit")))
         })?;
     Some(json_to_py(audit))
 }
@@ -1568,9 +1545,8 @@ impl Measured {
                         .and_then(Value::as_str)
                         .is_none_or(|t| t == "text");
                     if is_text
-                        && let Some(chunk) = content
-                            .and_then(|c| c.get("text"))
-                            .and_then(Value::as_str)
+                        && let Some(chunk) =
+                            content.and_then(|c| c.get("text")).and_then(Value::as_str)
                         && !chunk.is_empty()
                     {
                         let message_id = payload
@@ -1625,7 +1601,10 @@ impl Measured {
             let mut fields = vec![
                 ("id".into(), Py::str(&call.id)),
                 ("title".into(), Py::str(&redacted_title)),
-                ("kind".into(), call.kind.as_deref().map_or(Py::None, Py::str)),
+                (
+                    "kind".into(),
+                    call.kind.as_deref().map_or(Py::None, Py::str),
+                ),
                 (
                     "status".into(),
                     call.status.as_deref().map_or(Py::None, Py::str),
@@ -1900,9 +1879,7 @@ fn killed_names(command: &str) -> Vec<String> {
         && !lower.contains("where-object")
         && !lower.contains("? {")
         && !lower.contains("?{")
-        && (lower.contains("stop-process")
-            || lower.contains("spps")
-            || lower.contains(".kill("))
+        && (lower.contains("stop-process") || lower.contains("spps") || lower.contains(".kill("))
     {
         for line in command.lines() {
             let line_lower = line.to_ascii_lowercase();
@@ -1979,10 +1956,7 @@ fn normalize_proc_name(name: &str) -> String {
         .trim()
         .trim_matches(['"', '\'', ')', '('])
         .to_ascii_lowercase();
-    trimmed
-        .strip_suffix(".exe")
-        .unwrap_or(&trimmed)
-        .to_owned()
+    trimmed.strip_suffix(".exe").unwrap_or(&trimmed).to_owned()
 }
 
 fn hits_runtime(names: &[String], runtime: &str) -> Vec<String> {
@@ -2031,9 +2005,11 @@ fn json_to_py(value: &Value) -> Py {
         }
         Value::String(s) => Py::str(s),
         Value::Array(arr) => Py::List(arr.iter().map(json_to_py).collect()),
-        Value::Object(obj) => {
-            Py::Dict(obj.iter().map(|(k, v)| (k.clone(), json_to_py(v))).collect())
-        }
+        Value::Object(obj) => Py::Dict(
+            obj.iter()
+                .map(|(k, v)| (k.clone(), json_to_py(v)))
+                .collect(),
+        ),
     }
 }
 
@@ -2146,6 +2122,7 @@ mod tests {
             acknowledged: true,
             channel_truncated: 0,
             retention_truncated: 0,
+            tooling: None,
             clock: Default::default(),
         }
     }
@@ -2413,14 +2390,8 @@ mod tests {
         );
 
         let session = get(detail, "runtime_session").expect("runtime_session");
-        assert_eq!(
-            session.get("token").and_then(Py::as_str),
-            Some("tok-123")
-        );
-        assert_eq!(
-            session.get("backend").and_then(Py::as_str),
-            Some("codex")
-        );
+        assert_eq!(session.get("token").and_then(Py::as_str), Some("tok-123"));
+        assert_eq!(session.get("backend").and_then(Py::as_str), Some("codex"));
 
         let timing = get(detail, "timing").expect("timing");
         assert_eq!(timing.get("ended"), Some(&Py::Float(14.0)));
@@ -2431,7 +2402,9 @@ mod tests {
             kind: NativeErrorKind::RateLimited,
             phase: "prompt",
             message: "rate limit reached".into(),
-            raw: Some(json!({"error": {"message": "rate limit reached", "data": {"retryAfterSeconds": 45}}})),
+            raw: Some(
+                json!({"error": {"message": "rate limit reached", "data": {"retryAfterSeconds": 45}}}),
+            ),
         });
         let failed = identity
             .failed(
@@ -2445,10 +2418,7 @@ mod tests {
             .unwrap();
         let fail_detail = object(failed.detail.as_ref(), "detail").unwrap();
         let selected = get(fail_detail, "selected").expect("selected");
-        assert_eq!(
-            selected.get("runtime").and_then(Py::as_str),
-            Some("codex")
-        );
+        assert_eq!(selected.get("runtime").and_then(Py::as_str), Some("codex"));
         assert_eq!(get(fail_detail, "context_used"), Some(&Py::int(2048)));
         assert!(get(fail_detail, "tool_calls").is_some());
         assert!(get(fail_detail, "native_workers").is_some());
