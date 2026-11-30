@@ -1333,7 +1333,10 @@ impl<'r, 't, 's> Reading<'r, 't, 's> {
     }
 
     /// `_input_handover(sid)`: the own words and interpretations of an input's set, as a
-    /// `work-resumed` act keeps them. A set holding either is Python's to read (`accounting`).
+    /// `work-resumed` act keeps them (`responses.handed(responses.handover(cv, sid))`): the own
+    /// words no later version replaces, and every interpretation with its state, its reply and the
+    /// answer the reply gave. Whether a pending proposal about the form's fields is out of date is
+    /// read from the form's block, which this does not read: such a set is left unread.
     fn input_handover(&mut self, set: &Py) -> R<(Py, Py)> {
         let empty = (Py::List(Vec::new()), Py::List(Vec::new()));
         if !set.truthy() {
@@ -1348,12 +1351,77 @@ impl<'r, 't, 's> Reading<'r, 't, 's> {
         if !is_set {
             return fwd("an input whose set the record does not hold");
         }
-        for kind in ["own-words", "interpretation"] {
-            if !crate::inputs::members(self.rec, sid, kind)?.is_empty() {
-                return fwd("an input handed over with own words or interpretations");
+        let every = crate::inputs::members(self.rec, sid, "own-words")?;
+        let mut replaced: HashSet<String> = HashSet::new();
+        for (_, body, _, _) in &every {
+            if !matches!(body.get("text"), Some(Py::Str(_))) {
+                return fwd("own words that aren't text");
+            }
+            match body.get("replaces") {
+                None | Some(Py::None) => {}
+                Some(Py::List(ids)) => {
+                    for id in ids {
+                        let Some(id) = id.as_str() else {
+                            return fwd("own words replacing something that isn't an id");
+                        };
+                        replaced.insert(id.to_owned());
+                    }
+                }
+                Some(_) => return fwd("own words replacing something odd"),
             }
         }
-        Ok(empty)
+        let words: Vec<Py> = every
+            .iter()
+            .filter(|(id, ..)| !replaced.contains(id))
+            .map(|(id, ..)| Py::str(id))
+            .collect();
+        // The first reply to each interpretation is the only one that counts.
+        let mut replies: HashMap<String, (String, Py)> = HashMap::new();
+        for (id, body, _, _) in crate::inputs::members(self.rec, sid, "interpretation-reply")? {
+            let Some(to) = body.get("interpretation").and_then(Py::as_str).map(str::to_owned)
+            else {
+                return fwd("a reply to no interpretation");
+            };
+            replies.entry(to).or_insert((id, body));
+        }
+        let mut proposals = Vec::new();
+        for (id, body, _, _) in crate::inputs::members(self.rec, sid, "interpretation")? {
+            let read_from = body.get("words").and_then(Py::as_str);
+            if !every.iter().any(|(word, ..)| Some(word.as_str()) == read_from) {
+                return fwd("an interpretation of words the set does not hold");
+            }
+            let (state, reply, answer) = match replies.get(&id) {
+                Some((reply, said)) => {
+                    let Some(outcome) = said.get("outcome") else {
+                        return fwd("an interpretation reply with no outcome");
+                    };
+                    (
+                        outcome.clone(),
+                        Py::str(reply),
+                        said.get("answer").cloned().unwrap_or(Py::None),
+                    )
+                }
+                // A proposed row is never out of date.
+                None if body
+                    .get("proposes")
+                    .and_then(|p| p.get("type"))
+                    .and_then(Py::as_str)
+                    == Some("add-row") =>
+                {
+                    (Py::str("pending"), Py::None, Py::None)
+                }
+                None => {
+                    return fwd("a pending interpretation read against the form's fields");
+                }
+            };
+            proposals.push(pyjson::dict([
+                ("interpretation", Py::str(&id)),
+                ("state", state),
+                ("reply", reply),
+                ("answer", answer),
+            ]));
+        }
+        Ok((Py::List(words), Py::List(proposals)))
     }
 
     /// `recovery_hold(parent)`: is this work held on a recovered result?

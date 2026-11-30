@@ -215,6 +215,8 @@ fn steps(ids: &Value) -> Vec<Value> {
         ("aw_form", "aw_form_f_q0"),
         ("aw_form_open", "aw_form_f_q1"),
         ("long_0", "long_1"),
+        ("input_words", "input_words_q"),
+        ("input_read", "input_read_q"),
         ("aw_met", "aw_met_o"),
         ("aw_child", "aw_child_o"),
         ("aw_stop", "aw_stop_o"),
@@ -561,12 +563,17 @@ fn rust_resumes_work_as_python_does() {
     same_rows(&a, &b);
 }
 
-/// An input whose set holds the owner's own words is Python's to hand over (`accounting`):
-/// nothing is written by the claim, and the end of a run says so in the record.
+/// An input whose set holds a pending proposal about a field of its form is Python's to hand over
+/// (`accounting` reads the form's block): nothing is written by the claim, and the end of a run
+/// says so in the record.
 #[test]
 fn what_rust_does_not_read_it_says() {
     let (base, ids) = seeded("unread");
-    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    // The input whose set holds a pending proposal about a field of its form.
+    let s = |k: &str| {
+        let k = k.replace("input_words", "input_pending");
+        ids[k.as_str()].as_str().unwrap().to_owned()
+    };
     let before = rows(&base);
     let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
     let event = py(&json!({"kind": "own-run-ended", "expectation": s("input_words")}));

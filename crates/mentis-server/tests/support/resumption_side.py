@@ -329,6 +329,38 @@ def seed(root):
     responses.answer(cv, words_set, field="how", value="by hand", by=owner)
     responses.mark_ready(cv, words_set, by=owner)
 
+    # Own words and what was read into them: a replaced version, a proposal confirmed and one
+    # declined, a proposed row still pending. And one whose pending proposal is about a field,
+    # which Rust leaves to Python.
+    forms = cv.say(c1, coach, [text(
+        "Say it.\n\n```form version=1 name=read\nwhen: text \"When?\" required\n```\n\n"
+        "```form version=1 name=pending\nwhen: text \"When?\" required\n```")],
+        addressed_to=[owner])
+    for key, block in (("input_read", "read"), ("input_pending", "pending")):
+        sid = responses.open_set(cv, forms, block=block, mode="each", by=owner)["set"]
+        work(key)
+        out[key + "_q"] = cv.expect(forms, of=owner, kind="input", by=coach,
+                                    caused_by=out[key],
+                                    detail={"response_set": sid, "block": block, "part": 0,
+                                            "ready_before": []})
+        first = responses.write_words(cv, sid, text="tonight, maybe", by=owner)["words"]
+        said = responses.write_words(cv, sid, text="tonight at nine", replaces=[first],
+                                     by=owner)["words"]
+
+        def read(proposes, start, end):
+            return responses.interpret(cv, sid, words=said, by=coach, proposes=proposes,
+                                       passage={"start": start, "end": end})["interpretation"]
+
+        if key == "input_read":
+            yes = read({"type": "set-field", "field": "when", "value": "21:00"}, 8, 15)
+            responses.reply(cv, yes, outcome="confirmed", by=owner)
+            no = read({"type": "set-field", "field": "when", "value": "20:00"}, 0, 7)
+            responses.reply(cv, no, outcome="declined", by=owner, reason="not eight")
+            read({"type": "add-row", "row": {"when": "21:00"}}, 0, 15)
+        else:
+            read({"type": "set-field", "field": "when", "value": "21:00"}, 8, 15)
+        responses.mark_ready(cv, sid, by=owner)
+
     # A detached helper that reported; one armed by a run the owner stopped.
     def detached(key, *, stopped=False):
         promise = cv.say(c1, coach, [text(f"I will report on {key}")],
