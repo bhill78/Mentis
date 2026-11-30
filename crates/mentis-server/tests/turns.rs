@@ -2065,3 +2065,26 @@ fn what_rust_forwards_it_leaves_unwritten() {
     task.join();
     assert_eq!(rows(&base), before, "nothing written");
 }
+
+/// A reserved or former alias is refused by Python with what to do instead (`participant_alias_refusal`:
+/// former aliases from Participant lineage, reserved names from the live runtime registry). Rust forwards
+/// that refusal rather than word it from a static list, and writes nothing.
+#[test]
+fn a_reserved_summon_forwards_and_writes_nothing() {
+    let (base, ids) = seeded("summon-reserved");
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let mut g = grant(&s("coach"), "E-plain", Some(&s("plain")), &s("c1"));
+    g["scope"] = json!("organising");
+    let before = rows(&base);
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    for (i, alias) in ["Codex", "@gemini", "Claude"].iter().enumerate() {
+        let step = json!({"grant": g, "op": "summon_participant", "args": {"alias": alias, "op_key": format!("rs{i}")},
+                          "at": T0, "ids": (0..20).map(|n| format!("rs{i}-{n}")).collect::<Vec<_>>()});
+        let got = rust_answer(&writer, &w, &step);
+        assert!(got.get("forwarded").is_some(), "{alias} forwards: {got}");
+    }
+    drop(writer);
+    task.join();
+    assert_eq!(rows(&base), before, "nothing written");
+}
