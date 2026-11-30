@@ -30,6 +30,11 @@ const CASES: &[&str] = &[
     "option_rejected",
     "permission_denied",
     "turn_timeout",
+    "returned@need",
+    "rate_limited@need",
+    // Refused before anything starts.
+    "returned@quota",
+    "returned@capability",
 ];
 
 fn repo_root() -> PathBuf {
@@ -81,6 +86,21 @@ fn oracle(script: &str, args: &[&str], stdin: &str) -> Value {
     serde_json::from_str(last).unwrap()
 }
 
+/// A case is the stand-in's script, and after `@` what the request is seeded with.
+fn script(case: &str) -> &str {
+    case.split('@').next().unwrap()
+}
+
+fn seed_mode(case: &str) -> &'static str {
+    match case.split_once('@') {
+        Some((_, "need")) => "non-ascii-need",
+        Some((_, "quota")) => "non-ascii-quota",
+        Some((_, "capability")) => "non-ascii-capability",
+        Some((_, other)) => panic!("no seed for {other}"),
+        None => "non-ascii",
+    }
+}
+
 fn seed(name: &str) -> (PathBuf, Value) {
     // The resolved directory: Python resolves the workspace it is given, and a build folder may be
     // a link (devbox's is).
@@ -89,7 +109,7 @@ fn seed(name: &str) -> (PathBuf, Value) {
     let _ = std::fs::remove_dir_all(&root);
     let seeded = oracle(
         "native_managed_side.py",
-        &[root.to_str().unwrap(), "non-ascii"],
+        &[root.to_str().unwrap(), seed_mode(name)],
         "",
     );
     (root, seeded)
@@ -115,7 +135,9 @@ fn ended(reader: &dyn RecordReader, request: &str) -> bool {
         .query(
             "SELECT 1 FROM operational s JOIN operational r ON r.caused_by = s.id \
              WHERE s.act = 'execution-started' AND s.caused_by = ?1 \
-               AND r.act IN ('result-returned', 'delivery-failed') LIMIT 1",
+               AND r.act IN ('result-returned', 'delivery-failed') \
+             UNION ALL SELECT 1 FROM operational WHERE caused_by = ?1 \
+               AND act = 'delivery-failed' LIMIT 1",
             &[Param::Text(request)],
             &mut |_| {
                 found = true;
@@ -170,7 +192,7 @@ async fn native_run(case: &str) -> (PathBuf, PathBuf, Value) {
                     .to_string_lossy()
                     .into_owned(),
                 "--case".into(),
-                case.into(),
+                script(case).into(),
             ],
             lanes: None,
             public_origin: None,
@@ -252,7 +274,7 @@ async fn native_run_end_acts_match_the_python_dispatcher_over_the_same_mars_tran
         unsafe { std::env::set_var("MENTIS_FLUID_DIST", python_root.join("dist")) };
         oracle(
             "native_telemetry_e2e_side.py",
-            &["dispatch", python_root.to_str().unwrap(), case],
+            &["dispatch", python_root.to_str().unwrap(), script(case)],
             &python_seed.to_string(),
         );
         let compared = oracle(

@@ -333,6 +333,22 @@ fn named_node(offers: &[NodeOffer], named: &str) -> Result<String, String> {
     }
 }
 
+/// The quota hold that keeps `runtime` out of an automatic selection: one on the whole runtime,
+/// or on the model named. A named runtime is run as named.
+fn quota_hold<'a>(request: &'a Request, runtime: &str) -> Option<&'a super::quota::Hold> {
+    if request.runtime.is_some() {
+        return None;
+    }
+    request.holds.iter().find(|hold| {
+        hold.runtime == runtime
+            && (hold.model.is_none()
+                || request
+                    .model
+                    .as_ref()
+                    .is_some_and(|model| hold.model.as_ref() == Some(model)))
+    })
+}
+
 fn key(candidate: &Candidate) -> String {
     format!("{}\0{}", candidate.node, candidate.runtime)
 }
@@ -400,17 +416,11 @@ pub fn select(offers: &[NodeOffer], request: &Request) -> Result<Decision, Strin
                 && NAMED_ONLY.contains(&runtime)
             {
                 exclude = Some("this runtime runs only when named".to_owned());
-            } else if request.runtime.is_none()
-                && request.holds.iter().any(|hold| {
-                    hold.runtime == runtime
-                        && (hold.model.is_none()
-                            || request
-                                .model
-                                .as_ref()
-                                .is_some_and(|model| hold.model.as_ref() == Some(model)))
-                })
-            {
-                exclude = Some("a recorded quota failure holds this runtime or named model".into());
+            } else if let Some(hold) = quota_hold(request, runtime) {
+                exclude = Some(format!(
+                    "a recorded quota failure holds this runtime or named model: {}",
+                    hold.why
+                ));
             } else if backend.get("authenticated") != Some(&Value::Bool(true))
                 && request.auth_holds.iter().any(|hold| {
                     hold.node == offer.node && hold.runtime == runtime

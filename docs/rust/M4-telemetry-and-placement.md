@@ -119,6 +119,15 @@ difference: an engine failure is worded natively (Python names its own exception
 own transaction, as in Python the post stands whatever its check says. The run's end is built on a
 blocking thread. `respond` still forwards a reply that could hold a choice (M3).
 
+## The learning evaluation at a run's end (a bridge)
+
+`learning.after_run` is still Python's: its readings use the governance composer and word recall,
+which are not native yet. The front asks for it once, after what resumes is claimed, however a run
+ended (`POST /private/learning` with the request and the run's start; not for a held start or a
+halted or restarted run). Python answers at once, reads on its own thread, and an evaluation it opens
+is dispatched natively. Retire the route when the reading is Rust's. Tests:
+`tests/native_dispatch.rs`, `tests/test_learning_bridge.py`.
+
 ## Consent a runtime enforces
 
 - **Options sent to MARS** (`permissions.runtime_options`), decided by the runtime's declared
