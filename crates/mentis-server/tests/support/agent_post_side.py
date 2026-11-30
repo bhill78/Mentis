@@ -16,6 +16,7 @@ service: the runtimes it says can't take work, and the capabilities each one lac
 from __future__ import annotations
 
 import json
+import os
 import sys
 from types import SimpleNamespace
 
@@ -101,11 +102,130 @@ def seed(root):
     cv.change_conversation_state(c2, "trash", by=owner)
     renamed = cv.rename_conversation(c3, "New name", by=owner)["version"]
     cv.say(c1, owner, [{"type": "text", "text": "an earlier post"}])
+    earlier = _earlier_work(cv, corpus, owner, people, c1, c4, review_p)
+    # A directory a task may be given, beside the Brain.
+    workspace = os.path.join(os.path.dirname(os.path.abspath(root)), "workspace")
+    os.makedirs(workspace, exist_ok=True)
+    earlier["workspace"] = workspace
     corpus.close()
     print(json.dumps({"owner": owner, **people, "coach_p": coach_p, "review_p": review_p,
                       "chosen_p": chosen_p, "c1": c1, "c2": c2, "c3": c3, "c4": c4, "c5": c5,
                       "c6": c6, "t1": t1, "t2": t2, "elsewhere": elsewhere, "renamed": renamed,
-                      "discipline": discipline}))
+                      "discipline": discipline, **earlier}))
+
+
+def _earlier_work(cv, corpus, owner, people, c1, c4, review_p):
+    """The work the replies answer, each shape a reply reads: requests with and without
+    authority, results and their runs, a question asked under work whose claim of met waits on
+    it, a delegation, requirements and a Workflow to inherit, a moved runtime."""
+    from mentis.operational import completion as C
+    coach, checker, builder, auto = (people[n] for n in ("coach", "checker", "builder", "auto"))
+    out = {}
+
+    def say(who, words, cid=c1, to=(), replies_to=None):
+        return cv.say(cid, who, [{"type": "text", "text": words}], addressed_to=list(to),
+                      replies_to=replies_to)
+
+    def work(name, carrier, cid=c1, *, detail=None, authority=None, by=owner, caused_by=None):
+        turn = say(by, f"please do {name}", cid, [carrier])
+        exp = cv.expect(turn, of=carrier, kind="result", by=by, detail=detail or {},
+                        caused_by=caused_by)
+        if authority is not None:
+            cv.grant_authority(exp, authority, by=by, source="explicit",
+                               because="the author said what this work may organise")
+        out[f"{name}_turn"], out[name] = turn, exp
+        return turn, exp
+
+    def run(name, exp, who, execution, cid=c1, *, runtime="codex", ended=True):
+        start = cv.record_act(actor=who, act="execution-started", conversation=cid,
+                              execution=execution, runtime=runtime, caused_by=exp)
+        if ended:
+            reply = say(who, f"{name} is returned", cid, replies_to=out[f"{name}_turn"])
+            cv.record_act(actor=who, act="result-returned", conversation=cid, turn=reply,
+                          execution=execution, runtime=runtime, caused_by=start,
+                          detail={"terminal": "reported_done"})
+            out[f"{name}_result"] = reply
+        return start
+
+    work("ordinary", coach)
+    _, authorised = work("authorised", coach, authority=["open_topic", "coordinate"])
+    done_turn, done = work("done", coach, detail={
+        "constraints": {"runtime": "codex", "model": "gpt-x", "source": "named",
+                        "supplied_by": owner},
+        "routing": {"difficulty": "complex", "required_tier": "frontier",
+                    "tier_sources": ["difficulty"]}})
+    run("done", done, coach, "exe-0000000000000001")
+    follow = say(owner, "a follow on to that result", replies_to=out["done_result"])
+    out["follow"] = follow
+
+    workflow = corpus.create_and_establish(
+        kind="workflow",
+        body={"name": "Checked build", "about": "x", "text": "build",
+              "activities": [{"key": "implement", "what": "make it",
+                              "who": {"role": "a worker"}, "done_when": "committed"}],
+              "decisions": [], "done_when": "built", "requires": ["build_ui"]},
+        attributed_to=owner)
+    out["workflow"] = workflow
+    _, governed = work("governed", builder, detail={
+        "governed": [workflow, workflow],
+        "routing": {"advisory_tier": "economy"}})
+    run("governed", governed, builder, "exe-0000000000000002", runtime="claude")
+    _, loose = work("loose", builder, detail={"governed": [workflow]})
+    run("loose", loose, builder, "exe-0000000000000003")
+    _, stated = work("stated", auto, detail={"routing": {"requirements": {
+        "solution": {"value": "specified", "source": "stated", "from": []},
+        "reasoning": {"value": "light", "source": "stated", "from": []},
+        "relation": {"value": "new", "ref": [], "source": "default"}}}})
+    cv.record_act(actor=owner, act="work-reassigned", conversation=c1, caused_by=stated,
+                  detail={"to_runtime": "gemini"})
+
+    # A question the work asked, with the claim of met that waits on its answer.
+    _, asking = work("asking", coach, authority=["coordinate"])
+    start = run("asking", asking, coach, "exe-0000000000000004", ended=False)
+    question = say(coach, "which way should this go?", to=[owner])
+    out["decision"] = cv.expect(question, of=owner, kind="decision", by=coach,
+                                caused_by=asking)
+    out["question"] = question
+    claim = C.claim(cv, asking, {"result": "met", "summary": "did it", "evidence": ["abc"]},
+                    actor=coach, execution="exe-0000000000000004", runtime="codex",
+                    via="reply", conversation=c1)
+    cv.record_act(actor=coach, act="result-returned", conversation=c1,
+                  execution="exe-0000000000000004", runtime="codex", caused_by=start,
+                  detail={"terminal": "reported_done"})
+    assert C.reconcile(cv, asking, claim)["recorded"] == "pending"
+
+    # Two authorised requests on one post.
+    both = say(owner, "two pieces", to=[checker])
+    for name in ("first", "second"):
+        out[name] = cv.expect(both, of=checker, kind="result", by=owner)
+        cv.grant_authority(out[name], ["coordinate"], by=owner, source="explicit",
+                           because="the author said what this work may organise")
+    out["both"] = both
+    _, running = work("running", coach, authority=["coordinate"])
+    run("running", running, coach, "exe-0000000000000005", ended=False)
+    out["silent"] = say(owner, "a note that asks nothing")
+
+    # Ordinary work that asked a question: answering it continues the work, authority or not.
+    _, wondering = work("wondering", coach)
+    plain_question = say(coach, "keep the old name?", to=[owner])
+    cv.expect(plain_question, of=owner, kind="decision", by=coach, caused_by=wondering)
+    out["plain_question"] = plain_question
+
+    # Work handed on under other work.
+    _, parent = work("parent", coach, authority=["coordinate"])
+    handed = say(coach, "part of it", to=[checker], replies_to=out["parent_turn"])
+    child = cv.expect(handed, of=checker, kind="result", by=coach, caused_by=parent,
+                      detail={"returns_to": coach})
+    cv.record_act(actor=coach, act="work-delegated", conversation=c1, turn=handed,
+                  caused_by=parent, about=[child],
+                  detail={"participant": checker, "return_expected": True})
+    out["handed"], out["child"] = handed, child
+
+    # Work in another Conversation, answered from here.
+    work("away", coach, c4, authority=["coordinate"])
+    work("review", checker, detail={"persona": review_p,
+                                    "routing": {"review": True, "required_tier": "frontier"}})
+    return out
 
 
 class Judge:

@@ -44,6 +44,14 @@ pub const LEDGER: &[(&str, &str)] = &[
         "0005-entry-fts-plan",
         "32c4820270f176da24597309714e4eca8de6998a499c15cf8a21d533063c8b70",
     ),
+    // 0004's insert trigger addressed index rows by an unindexed column, so each link appended
+    // read the whole index; it now addresses them by rowid. Both indexes are optimized once, so
+    // no erased words wait in them, and a partial index on definition rows keeps a vocabulary lookup off the entries of
+    // the same name. No record row changes.
+    (
+        "0006-entry-fts-upkeep",
+        "de77713520b8dc7b82ef7544d67af0e3642ac0940da5fbed4c9da98b26a3f072",
+    ),
 ];
 
 /// The schema version this build reads to: the last of [`LEDGER`]. A Brain at a later version is

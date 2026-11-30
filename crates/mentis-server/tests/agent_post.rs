@@ -7,6 +7,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use mentis_record::write::{WriteError, Writer, WriterConfig};
@@ -30,7 +32,10 @@ fn python() -> Command {
         .env("PYTHONPATH", repo_root())
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .env("PYTHONIOENCODING", "utf-8")
-        .env("MENTIS_FLUID_DIST", fixtures.join("py-b8e324c/apps/fluid-web/dist"));
+        .env(
+            "MENTIS_FLUID_DIST",
+            fixtures.join("py-b8e324c/apps/fluid-web/dist"),
+        );
     c
 }
 
@@ -113,7 +118,10 @@ fn offers(judge: &Value) -> Vec<NodeOffer> {
             let unavailable = judge["unavailable"]
                 .as_array()
                 .is_some_and(|names| names.iter().any(|n| n == runtime));
-            let lacks = judge["lacks"][runtime].as_array().cloned().unwrap_or_default();
+            let lacks = judge["lacks"][runtime]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
             json!({"id": runtime, "available": !unavailable, "capabilities": ["invoke_headless"],
                    "lacks": lacks, "supports": {"mcp": ["stdio"]}})
         })
@@ -138,7 +146,12 @@ fn ids_of(step: &Value) -> Vec<String> {
         .collect()
 }
 
-fn decide(writer: &Writer, root: &Path, step: &Value, given: Option<Vec<NodeOffer>>) -> Result<Decision, WriteError> {
+fn decide(
+    writer: &Writer,
+    root: &Path,
+    step: &Value,
+    given: Option<Vec<NodeOffer>>,
+) -> Result<Decision, WriteError> {
     let asked = agent_post::asked(&step["body"])
         .unwrap_or_else(|| panic!("a shape the module owns: {}", step["body"]));
     let mut ids = ids_of(step).into_iter();
@@ -239,29 +252,51 @@ fn steps(ids: &Value) -> Vec<Value> {
         json!({}),
     ));
     out.push((ask("coach", json!({"node": "devbox"}), "kn2"), json!({})));
-    out.push((ask("coach", json!({"persona": "none", "model": "opus"}), "k3"), json!({})));
     out.push((
-        ask("coach", json!({"persona": format!("  {} ", s("chosen_p")), "effort": "low"}), "k4"),
+        ask("coach", json!({"persona": "none", "model": "opus"}), "k3"),
         json!({}),
     ));
-    out.push((ask("coach", json!({"persona": s("review_p")}), "k5"), json!({})));
+    out.push((
+        ask(
+            "coach",
+            json!({"persona": format!("  {} ", s("chosen_p")), "effort": "low"}),
+            "k4",
+        ),
+        json!({}),
+    ));
+    out.push((
+        ask("coach", json!({"persona": s("review_p")}), "k5"),
+        json!({}),
+    ));
     out.push((
         post(
             &c1,
             &owner,
             "two of you",
-            json!([who(&s("plain"), json!({})), who(&s("intake"), json!({"coordinate": true}))]),
+            json!([
+                who(&s("plain"), json!({})),
+                who(&s("intake"), json!({"coordinate": true}))
+            ]),
             "k6",
         ),
         json!({}),
     ));
     // Somebody other than the owner: no Persona they didn't name.
     out.push((
-        post(&c1, &s("coach"), "please check", one("checker", json!({})), "k7"),
+        post(
+            &c1,
+            &s("coach"),
+            "please check",
+            one("checker", json!({})),
+            "k7",
+        ),
         json!({}),
     ));
     out.push((ask("builder", json!({}), "k8"), json!({})));
-    out.push((ask("builder", json!({}), "k9"), json!({"unavailable": ["claude"]})));
+    out.push((
+        ask("builder", json!({}), "k9"),
+        json!({"unavailable": ["claude"]}),
+    ));
     out.push((
         ask("builder", json!({"model": "opus"}), "k10"),
         json!({"unavailable": ["claude"]}),
@@ -276,16 +311,39 @@ fn steps(ids: &Value) -> Vec<Value> {
         post(conversation, &owner, "check the page", one(who_, extra), op)
     };
     let lacks = json!({"lacks": {"claude": ["drive_browser"]}});
-    out.push((here(&s("c4"), "builder", json!({"model": "m"}), "k16"), lacks.clone()));
-    out.push((here(&s("c4"), "builder", json!({"model": "m"}), "k17"), json!({})));
-    out.push((here(&s("c6"), "builder", json!({"model": "m"}), "k18"), lacks.clone()));
+    out.push((
+        here(&s("c4"), "builder", json!({"model": "m"}), "k16"),
+        lacks.clone(),
+    ));
+    out.push((
+        here(&s("c4"), "builder", json!({"model": "m"}), "k17"),
+        json!({}),
+    ));
+    out.push((
+        here(&s("c6"), "builder", json!({"model": "m"}), "k18"),
+        lacks.clone(),
+    ));
     // What the Persona carries requires, and nothing when the Persona isn't worn.
     let build = json!({"lacks": {"claude": ["build_ui"]}});
-    out.push((here(&c1, "carried", json!({"model": "m"}), "k19"), build.clone()));
-    out.push((here(&c1, "carried", json!({"model": "m", "persona": "none"}), "k20"), build));
+    out.push((
+        here(&c1, "carried", json!({"model": "m"}), "k19"),
+        build.clone(),
+    ));
+    out.push((
+        here(
+            &c1,
+            "carried",
+            json!({"model": "m", "persona": "none"}),
+            "k20",
+        ),
+        build,
+    ));
     out.push((here(&s("c5"), "coach", json!({}), "k21"), json!({})));
     out.push((here(&s("c2"), "coach", json!({}), "k22"), json!({})));
-    out.push((here("ent-000000000000", "coach", json!({}), "k23"), json!({})));
+    out.push((
+        here("ent-000000000000", "coach", json!({}), "k23"),
+        json!({}),
+    ));
     let mut bare = here(&c1, "gem", json!({}), "k24");
     bare.as_object_mut().unwrap().remove("parts");
     bare["because"] = json!("said why");
@@ -294,6 +352,8 @@ fn steps(ids: &Value) -> Vec<Value> {
     unkeyed.as_object_mut().unwrap().remove("op");
     unkeyed.as_object_mut().unwrap().remove("topics");
     out.push((unkeyed, json!({})));
+    replies(ids, &mut out);
+    permissions(ids, &mut out);
     out.into_iter()
         .enumerate()
         .map(|(n, (body, judge))| {
@@ -301,6 +361,144 @@ fn steps(ids: &Value) -> Vec<Value> {
                    "ids": (0..24).map(|i| format!("id-{n:04}-{i}")).collect::<Vec<_>>()})
         })
         .collect()
+}
+
+/// One reply asking for work: the composer's body with the post it answers.
+fn reply(
+    conversation: &str,
+    author: &str,
+    to: &str,
+    dispatch: Value,
+    op: &str,
+) -> Value {
+    let mut body = post(conversation, author, &format!("then {op}"), dispatch, op);
+    body["replies_to"] = json!(to);
+    body
+}
+
+/// The replies: each way a reply continues work, or doesn't.
+fn replies(ids: &Value, out: &mut Vec<(Value, Value)>) {
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let (owner, c1) = (s("owner"), s("c1"));
+    let mut ask = |to: &str, specs: &[(&str, Value)], op: &str, judge: Value| {
+        let dispatch: Vec<Value> = specs
+            .iter()
+            .map(|(name, extra)| who(&s(name), extra.clone()))
+            .collect();
+        out.push((
+            reply(&c1, &owner, &s(to), Value::from(dispatch), op),
+            judge,
+        ));
+    };
+    let plain = || json!({});
+    let organise = || json!({"coordinate": true});
+    ask("ordinary_turn", &[("coach", plain())], "r1", plain());
+    ask("ordinary_turn", &[("coach", organise())], "r2", plain());
+    ask("authorised_turn", &[("coach", plain())], "r3", plain());
+    ask("done_result", &[("coach", plain())], "r4", plain());
+    ask("follow", &[("coach", plain())], "r5", plain());
+    ask("done_result", &[("checker", plain())], "r6", plain());
+    let lacks = json!({"lacks": {"claude": ["build_ui"]}});
+    ask("governed_result", &[("builder", plain())], "r7", lacks.clone());
+    ask("governed_result", &[("builder", plain())], "r8", plain());
+    ask("loose_result", &[("builder", plain())], "r9", lacks);
+    ask("stated_turn", &[("auto", plain())], "r10", plain());
+    ask("question", &[("coach", plain())], "r11", plain());
+    ask("question", &[("coach", plain())], "r12", plain());
+    ask("both", &[("checker", plain())], "r13", plain());
+    ask("both", &[("coach", plain()), ("checker", plain())], "r14", plain());
+    ask("both", &[("checker", organise())], "r15", plain());
+    ask("handed", &[("checker", plain())], "r16", plain());
+    ask("handed", &[("coach", plain())], "r17", plain());
+    ask("away_turn", &[("coach", plain())], "r18", plain());
+    ask("review_turn", &[("checker", plain())], "r19", plain());
+    ask("done_result", &[("checker", json!({"runtime": "codex"}))], "r20", plain());
+    ask(
+        "authorised_turn",
+        &[("coach", organise()), ("builder", json!({"effort": "high"}))],
+        "r21",
+        plain(),
+    );
+    ask("plain_question", &[("coach", plain())], "r24", plain());
+    // The same reply again is the same post.
+    let again = out.iter().find(|(body, _)| body["op"] == "r4").unwrap().clone();
+    out.push(again);
+    // Somebody other than the owner, and a reply to a post that asked nothing.
+    out.push((
+        reply(
+            &c1,
+            &s("coach"),
+            &s("ordinary_turn"),
+            json!([who(&s("checker"), json!({}))]),
+            "r22",
+        ),
+        json!({}),
+    ));
+    out.push((
+        reply(
+            &c1,
+            &owner,
+            &s("silent"),
+            json!([who(&s("coach"), json!({}))]),
+            "r23",
+        ),
+        json!({}),
+    ));
+}
+
+/// What an author says the work may do, on new work and on replies: authority, follow-up,
+/// consent and governing material, accepted and refused.
+fn permissions(ids: &Value, out: &mut Vec<(Value, Value)>) {
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let (owner, c1) = (s("owner"), s("c1"));
+    let lacks = json!({"lacks": {"claude": ["build_ui", "drive_browser"]}});
+    let task = json!({"mode": "task", "workspaces": [s("workspace"), s("workspace")]});
+    let said = [
+        ("p1", None, "coach", json!({"follow_up": "ask"})),
+        ("p2", None, "coach", json!({"follow_up": "unrestricted"})),
+        ("p3", None, "coach", json!({"follow_up": {"depth": 2, "more": true}})),
+        ("p4", None, "coach", json!({"follow_up": {"depth": 0}})),
+        ("p5", None, "coach", json!({"follow_up": "sometimes"})),
+        ("p6", None, "coach", json!({"consent": "ask"})),
+        ("p7", None, "coach", json!({"consent": {"mode": "all"}})),
+        ("p8", None, "coach", json!({"consent": task})),
+        (
+            "p9",
+            None,
+            "coach",
+            json!({"consent": {"mode": "deny", "categories": ["git", "read", "git"]}}),
+        ),
+        (
+            "p10",
+            None,
+            "coach",
+            json!({"authority": ["write_source", "coordinate", "write_source"]}),
+        ),
+        ("p11", None, "coach", json!({"authority": [], "coordinate": true})),
+        ("p12", None, "coach", json!({"authority": ["delegate", "respond"]})),
+        ("p13", None, "coach", json!({"authority": ["rule"]})),
+        ("p14", None, "builder", json!({"model": "m", "governed": [s("discipline"), ""]})),
+        ("p15", None, "builder", json!({"model": "m", "governed": []})),
+        ("p16", None, "coach", json!({"governed": ["ent-000000000000"]})),
+        // On a reply: each word reaches the continued work, and silence inherits.
+        ("p17", Some("authorised_turn"), "coach", json!({"authority": []})),
+        ("p18", Some("ordinary_turn"), "coach", json!({"follow_up": "ask"})),
+        ("p19", Some("ordinary_turn"), "coach", json!({"consent": "ask"})),
+        ("p20", Some("loose_result"), "builder", json!({"governed": []})),
+        ("p21", Some("governed_result"), "builder", json!({"governed": [s("discipline")]})),
+        ("p22", Some("both"), "checker", json!({"authority": ["coordinate"]})),
+        ("p23", Some("both"), "checker", json!({"follow_up": "unrestricted"})),
+        ("p24", Some("parent_turn"), "coach", json!({"authority": ["respond"], "coordinate": true})),
+    ];
+    for (op, to, carrier, extra) in said {
+        let dispatch = json!([who(&s(carrier), extra)]);
+        let body = match to {
+            Some(to) => reply(&c1, &owner, &s(to), dispatch, op),
+            None => post(&c1, &owner, &format!("work {op}"), dispatch, op),
+        };
+        let judge = if carrier == "builder" { lacks.clone() } else { json!({}) };
+        out.push((body, judge));
+    }
 }
 
 #[test]
@@ -332,6 +530,35 @@ fn an_agent_post_is_recorded_as_python_s_door_records_it() {
     task.join();
     assert!(judged >= 6, "the declared defaults were judged: {judged}");
     same_rows(&a, &b);
+    // The replies took every path they are here for, in the record both doors wrote alike.
+    let written = rows(&b);
+    let acts = &written["operational"];
+    for mark in [
+        "continues the author's authorised request",
+        "continues the author's request",
+        "governed_continues",
+        "continued-bound",
+        "in_reply_to",
+        "inherited_tier",
+        "reconciled_from",
+    ] {
+        let mark = if mark == "continued-bound" {
+            // `constraint_of` of a runtime kept from the work continued.
+            "\\\"continues\\\": \\\"opr-"
+        } else {
+            mark
+        };
+        assert!(
+            acts.iter().any(|row| row.contains(mark)),
+            "a reply recorded {mark}"
+        );
+    }
+    assert!(
+        python_says
+            .iter()
+            .any(|said| said["answer"]["operation"]["requirement_warnings"].is_array()),
+        "a reply was warned of what it keeps"
+    );
 }
 
 #[test]
@@ -339,10 +566,16 @@ fn what_an_agent_post_forwards_writes_nothing() {
     let (base, ids) = seeded("forwards");
     let s = |k: &str| ids[k].as_str().unwrap().to_owned();
     let (owner, c1) = (s("owner"), s("c1"));
-    let plain = post(&c1, &owner, "work", json!([who(&s("coach"), json!({}))]), "f1");
+    let plain = post(
+        &c1,
+        &owner,
+        "work",
+        json!([who(&s("coach"), json!({}))]),
+        "f1",
+    );
     // Shapes the module doesn't own are refused before the record is touched.
     for (key, value) in [
-        ("replies_to", json!(s("c1"))),
+        ("replies_to", json!("")),
         ("chose", json!({"expectation": "opr-1"})),
         ("governed", json!([s("discipline")])),
         ("requires", json!(["drive_browser"])),
@@ -350,11 +583,26 @@ fn what_an_agent_post_forwards_writes_nothing() {
         ("parts", json!([{"type": "turn", "ref": s("c1")}])),
         ("topics", Value::Null),
         ("dispatch", json!([])),
-        ("dispatch", json!([who(&s("coach"), json!({"consent": {"mode": "all"}}))])),
-        ("dispatch", json!([who(&s("coach"), json!({"follow_up": "unrestricted"}))])),
-        ("dispatch", json!([who(&s("coach"), json!({"execution_mode": "sandboxed"}))])),
-        ("dispatch", json!([who(&s("coach"), json!({"governed": []}))])),
-        ("dispatch", json!([who(&s("coach"), json!({"authority": []}))])),
+        (
+            "dispatch",
+            json!([who(&s("coach"), json!({"requires": ["drive_browser"]}))]),
+        ),
+        (
+            "dispatch",
+            json!([who(&s("coach"), json!({"reach": "work"}))]),
+        ),
+        (
+            "dispatch",
+            json!([who(&s("coach"), json!({"execution_mode": "sandboxed"}))]),
+        ),
+        (
+            "dispatch",
+            json!([who(&s("coach"), json!({"governed": "none"}))]),
+        ),
+        (
+            "dispatch",
+            json!([who(&s("coach"), json!({"authority": [1]}))]),
+        ),
     ] {
         let mut body = plain.clone();
         body[key] = value;
@@ -364,6 +612,21 @@ fn what_an_agent_post_forwards_writes_nothing() {
     let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
     let before = rows(&base);
     for (key, value) in [
+        ("replies_to", json!(c1)),
+        ("replies_to", json!("ent-000000000000")),
+        // A workspace that holds secrets, one that isn't there, an unknown mode: Python's words.
+        (
+            "dispatch",
+            json!([who(&s("coach"), json!({"consent": {"mode": "task", "workspaces": ["/nowhere/at/all"]}}))]),
+        ),
+        (
+            "dispatch",
+            json!([who(&s("coach"), json!({"consent": {"mode": "always"}}))]),
+        ),
+        (
+            "dispatch",
+            json!([who(&s("coach"), json!({"governed": [s("t1")]}))]),
+        ),
         ("conversation", json!(s("renamed"))),
         ("author", json!(c1)),
         ("topics", json!([s("elsewhere")])),
@@ -375,10 +638,29 @@ fn what_an_agent_post_forwards_writes_nothing() {
         let said = decide(&writer, &base, &step, None).unwrap();
         assert!(matches!(said, Decision::Forward(_)), "{key}: {said:?}");
     }
+    let open = reply(
+        &c1,
+        &owner,
+        &s("running_turn"),
+        json!([who(&s("coach"), json!({"consent": {"mode": "all"}}))]),
+        "f3",
+    );
+    let step = json!({"body": open, "at": T0, "ids": (0..12).map(|i| format!("o-{i}")).collect::<Vec<_>>()});
+    let said = decide(&writer, &base, &step, None).unwrap();
+    assert!(matches!(said, Decision::Forward(_)), "an open run: {said:?}");
     // A declared default that must be judged writes nothing until it is.
-    let body = post(&c1, &owner, "work", json!([who(&s("coach"), json!({})), who(&s("builder"), json!({}))]), "f2");
+    let body = post(
+        &c1,
+        &owner,
+        "work",
+        json!([who(&s("coach"), json!({})), who(&s("builder"), json!({}))]),
+        "f2",
+    );
     let step = json!({"body": body, "at": T0, "ids": (0..24).map(|i| format!("j-{i}")).collect::<Vec<_>>()});
-    assert!(matches!(decide(&writer, &base, &step, None).unwrap(), Decision::NeedsOffers));
+    assert!(matches!(
+        decide(&writer, &base, &step, None).unwrap(),
+        Decision::NeedsOffers
+    ));
     drop(writer);
     task.join();
     assert_eq!(before, rows(&base), "nothing was written");
@@ -390,6 +672,12 @@ fn agent_post_cost_is_independent_of_tenfold_unrelated_history() {
     let s = |k: &str| ids[k].as_str().unwrap().to_owned();
     let time = |phase: &str| {
         let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+        // The writer's SQLite instructions, triggers and the search index's included: a count
+        // that a walk of unrelated history raises, however fast the machine.
+        let steps = Arc::new(AtomicU64::new(0));
+        let counter = steps.clone();
+        writer.run(move |tx| tx.meter_work(counter)).unwrap();
+        let mut least = u64::MAX;
         let mut best = Duration::MAX;
         for attempt in 0..5 {
             let key = format!("{phase}-{attempt}");
@@ -397,21 +685,44 @@ fn agent_post_cost_is_independent_of_tenfold_unrelated_history() {
                 &s("c4"),
                 &s("owner"),
                 "history cost",
-                json!([who(&s("builder"), json!({})), who(&s("plain"), json!({"coordinate": true}))]),
+                json!([
+                    who(&s("builder"), json!({})),
+                    who(&s("plain"), json!({"coordinate": true}))
+                ]),
                 &key,
             );
-            let step = json!({"body": body, "judge": {}, "at": T0 + f64::from(attempt),
-                "ids": (0..24).map(|i| format!("{key}-{i}")).collect::<Vec<_>>()});
-            let started = Instant::now();
-            let said = decide(&writer, &base, &step, Some(offers(&step["judge"]))).unwrap();
-            best = best.min(started.elapsed());
-            assert!(matches!(said, Decision::Posted(_)), "{said:?}");
+            // A reply that continues work, and one that answers a question asked under work.
+            let replying = [("c1", "done_result", "coach"), ("c1", "question", "coach")]
+                .map(|(home, to, carrier)| {
+                    reply(
+                        &s(home),
+                        &s("owner"),
+                        &s(to),
+                        json!([who(&s(carrier), json!({}))]),
+                        &format!("{key}-{to}"),
+                    )
+                });
+            let mut spent = 0;
+            let mut took = Duration::ZERO;
+            for (n, body) in [body].into_iter().chain(replying).enumerate() {
+                let step = json!({"body": body, "judge": {}, "at": T0 + f64::from(attempt),
+                    "ids": (0..24).map(|i| format!("{key}-{n}-{i}")).collect::<Vec<_>>()});
+                let before = steps.load(Ordering::Relaxed);
+                let started = Instant::now();
+                let said = decide(&writer, &base, &step, Some(offers(&step["judge"]))).unwrap();
+                took += started.elapsed();
+                spent += steps.load(Ordering::Relaxed) - before;
+                assert!(matches!(said, Decision::Posted(_)), "{said:?}");
+            }
+            best = best.min(took);
+            // The least of five: the index merges its segments in some writes and not others.
+            least = least.min(spent);
         }
         drop(writer);
         task.join();
-        best
+        (best, least)
     };
-    let small = time("small");
+    let (small, small_steps) = time("small");
     let mut grow = python();
     grow.arg(repo_root().join("crates/mentis-server/tests/support/object_reads_side.py"))
         .arg("grow-unrelated")
@@ -419,8 +730,14 @@ fn agent_post_cost_is_independent_of_tenfold_unrelated_history() {
         .arg("2000");
     let grown: Value = serde_json::from_str(&ran(grow)).unwrap();
     assert_eq!(grown["turns"], 2_000);
-    let large = time("large");
-    eprintln!("agent post over +2000 unrelated Turns: {small:?} -> {large:?}");
+    let (large, large_steps) = time("large");
+    eprintln!(
+        "agent post over +2000 unrelated Turns: {small:?} -> {large:?},          {small_steps} -> {large_steps} instructions"
+    );
+    assert!(
+        large_steps <= small_steps + small_steps / 4,
+        "a post's work grew with unrelated history: {small_steps} -> {large_steps} instructions"
+    );
     assert!(
         large <= small.saturating_mul(10).max(Duration::from_millis(50)),
         "tenfold unrelated-history guard: {small:?} -> {large:?}"

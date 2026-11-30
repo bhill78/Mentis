@@ -59,9 +59,16 @@ const OBSERVERS: &str = "SELECT l.link_to, e.id, e.family, e.def_name, e.body \
      WHERE l.link_relation = 'observes' AND l.link_to IN (SELECT value FROM json_each(?1)) \
      ORDER BY e.seq";
 
-/// Deliveries to these participants whose material holds one of these ids somewhere: `status_of`'s
-/// `delivered` decodes each and asks for an item naming the Turn.
+/// Deliveries to these participants whose material names one of these ids, by the reference index
+/// every writer keeps: `status_of`'s `delivered` decodes each and asks for an item naming the Turn.
+/// The unary `+` keeps a participant's whole delivery history from driving the read.
 const DELIVERED: &str = "SELECT participant, material FROM delivery \
+     WHERE id IN (SELECT r.src FROM ref_index r \
+       WHERE r.target IN (SELECT value FROM json_each(?2)) AND r.kind = 'material') \
+       AND +participant IN (SELECT value FROM json_each(?1)) \
+     ORDER BY +seq";
+/// Where an id is not one the reference index holds: the same question, read from the deliveries.
+const DELIVERED_UNINDEXED: &str = "SELECT participant, material FROM delivery \
      WHERE participant IN (SELECT value FROM json_each(?1)) \
        AND EXISTS (SELECT 1 FROM json_each(?2) t WHERE instr(material, t.value) > 0) \
      ORDER BY seq";
@@ -597,8 +604,13 @@ fn addressees(
     let wanted: HashSet<&str> = with.iter().copied().collect();
     let mut delivered: HashSet<(String, String)> = HashSet::new();
     let mut undecodable = false;
+    let delivered_read = if with.iter().all(|id| crate::in_reference_index(id)) {
+        DELIVERED
+    } else {
+        DELIVERED_UNINDEXED
+    };
     scope.query(
-        DELIVERED,
+        delivered_read,
         &[
             Param::Text(&id_list(people.iter().map(String::as_str))),
             Param::Text(&list),

@@ -298,6 +298,19 @@ pub fn run<O: ReadOp>(
     answer
 }
 
+/// Whether `id` is one the record's own ids look like (`ent-`, `adm-`, `opr-`, `dlv-` or `exe-` and
+/// 8 to 32 lower-case hex digits): the reference index (`ref_index`) holds every row naming such an
+/// id, and no other.
+pub(crate) fn in_reference_index(id: &str) -> bool {
+    ["ent-", "adm-", "opr-", "dlv-", "exe-"]
+        .iter()
+        .find_map(|prefix| id.strip_prefix(prefix))
+        .is_some_and(|hex| {
+            (8..=32).contains(&hex.len())
+                && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -8,7 +8,7 @@ use mentis_record::pyjson::{self, Py};
 
 use crate::artifacts::{Act, Grant, R, Rec, py_repr, py_str, spelled_arg};
 use crate::leases::{Answer, plain_refusal};
-use crate::turns::{World, act};
+use crate::turns::{World, act, act_at};
 
 const CAPABILITIES: [&str; 18] = [
     "build_ui",
@@ -118,10 +118,53 @@ fn run_end(rec: &mut Rec<'_, '_>, own: &[Act], claim: &Act) -> R<Option<Act>> {
         .max_by_key(|act| act.seq))
 }
 
+/// `completion.reconcile_if_pending` for a path that cleared something the work waited on (an
+/// owner's reply to a question it asked). A pending claim whose run recorded no end is Python's:
+/// its rules also say the run has not ended, which the verdict path below never needs to.
+pub(crate) fn reconcile_held(
+    rec: &mut Rec<'_, '_>,
+    expectation: &str,
+    now: f64,
+    new_id: &mut dyn FnMut(&str) -> String,
+) -> R<()> {
+    let own = crate::outcomes::own_acts(rec, expectation)?;
+    if own.iter().any(|act| act.is("expectation-met")) {
+        return Ok(());
+    }
+    let Some(claim) = own
+        .iter()
+        .filter(|act| act.is("outcome-claimed") && act.caused_by.as_deref() == Some(expectation))
+        .max_by_key(|act| act.seq)
+    else {
+        return Ok(());
+    };
+    let pending = claim.detail_get("result")?.and_then(Py::as_str) == Some("met")
+        && own.iter().any(|act| {
+            act.is("outcome-pending")
+                && act.detail_get("claim").ok().flatten().and_then(Py::as_str) == Some(&claim.id)
+        });
+    if !pending {
+        return Ok(());
+    }
+    if own.iter().any(|act| act.is("work-resumed") && act.seq > claim.seq) {
+        return Ok(());
+    }
+    if run_end(rec, &own, claim)?.is_none() {
+        return crate::artifacts::fwd("a pending claim whose run recorded no end");
+    }
+    reconcile_if_pending(rec, expectation, &mut Clock { now, new_id })
+}
+
+/// What a reconciliation writes with: the clock and fresh ids.
+struct Clock<'a> {
+    now: f64,
+    new_id: &'a mut dyn FnMut(&str) -> String,
+}
+
 /// `completion.reconcile_if_pending`, for one work item a pass verdict can clear.  The candidate
 /// is scoped by `caused_by`; no unrelated history is read.  IDs and time come from this worker
 /// call's world so differential tests and the operation key cover every write.
-fn reconcile_if_pending(rec: &mut Rec<'_, '_>, expectation: &str, world: &mut World<'_>) -> R<()> {
+fn reconcile_if_pending(rec: &mut Rec<'_, '_>, expectation: &str, clock: &mut Clock<'_>) -> R<()> {
     let own = crate::outcomes::own_acts(rec, expectation)?;
     if own.iter().any(|act| act.is("expectation-met")) {
         return Ok(());
@@ -212,9 +255,10 @@ fn reconcile_if_pending(rec: &mut Rec<'_, '_>, expectation: &str, world: &mut Wo
                 said
             }
         };
-        act(
+        act_at(
             rec,
-            world,
+            clock.now,
+            &mut *clock.new_id,
             claim.actor.as_deref().unwrap_or_default(),
             "expectation-met",
             claim.conversation.as_deref(),
@@ -243,9 +287,10 @@ fn reconcile_if_pending(rec: &mut Rec<'_, '_>, expectation: &str, world: &mut Wo
     if !notes.is_empty() {
         detail.set("notes", Py::List(notes.iter().map(Py::str).collect()));
     }
-    act(
+    act_at(
         rec,
-        world,
+        clock.now,
+        &mut *clock.new_id,
         "mentis",
         "outcome-pending",
         claim.conversation.as_deref(),
@@ -356,7 +401,11 @@ pub(crate) fn record_verdict(
     if !targets.is_empty() {
         rec.forget();
         for target in targets {
-            reconcile_if_pending(rec, &target, world)?;
+            let mut clock = Clock {
+                now: world.now,
+                new_id: &mut *world.new_id,
+            };
+            reconcile_if_pending(rec, &target, &mut clock)?;
             rec.forget();
         }
     }

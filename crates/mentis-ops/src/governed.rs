@@ -21,11 +21,11 @@ use crate::{Budget, Cursor, OpError, ReadAnswer, ReadOp, ReadRequest, act_column
 
 const NODES: &str = "SELECT id, def_name, def_version, body, attributed_to, recorded_at FROM entry \
      WHERE def_name IN (SELECT value FROM json_each(?1)) \
-       AND family = 'entry' AND link_relation IS NULL ORDER BY seq";
+       AND +family = 'entry' AND link_relation IS NULL ORDER BY seq";
 
 /// `whole_brain_ids` and the Personas, which are asked of the same index.
 const DESTINATIONS: &str = "SELECT id, def_name FROM entry \
-     WHERE def_name IN ('whole-brain', 'persona') AND family = 'entry' \
+     WHERE def_name IN ('whole-brain', 'persona') AND +family = 'entry' \
        AND link_relation IS NULL ORDER BY seq";
 
 /// The placements of the rows, none that any superseding link names.

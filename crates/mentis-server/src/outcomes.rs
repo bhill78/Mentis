@@ -27,11 +27,14 @@
 //! after its commit. Its answer (`learning`) and the Turn's `rendering` are not part of the key's
 //! stored result, as in Python (`opkeys.writing` records the answer before either).
 
+use mentis_ops::expectation_states::{ExpectationStates, ExpectationStatesArgs};
+use mentis_ops::{ReadOp, ReadRequest};
 use mentis_record::pyjson::{self, Py};
 use mentis_record::pyunicode;
 use mentis_record::{Flow, Param};
 
 use crate::artifacts::{
+    InTxn,
     Act, Grant, R, Rec, fwd, is_finding, json_col, repr, standings, text_arg, text_col,
 };
 use crate::leases::{Answer, is_py_space, plain_refusal, structured};
@@ -1006,13 +1009,26 @@ pub(crate) fn enclosing_work(rec: &mut Rec<'_, '_>, exp: &Act) -> R<Option<Strin
     Ok(None)
 }
 
+/// `expectation_state(expectation)["response_present"]`, as `waiting_on` asks it: met or
+/// withdrawn, a reply from whoever it was asked of (a form question: their recorded answer), or
+/// an awaited input marked ready.
 fn expectation_answered(rec: &mut Rec<'_, '_>, expectation: &str) -> R<bool> {
-    Ok(own_acts(rec, expectation)?.iter().any(|act| {
-        matches!(
-            act.act.as_str(),
-            "decision-answered" | "input-provided" | "expectation-met" | "expectation-withdrawn"
-        )
-    }))
+    let asked = ReadRequest {
+        args: ExpectationStatesArgs {
+            ids: vec![expectation.to_owned()],
+        },
+        cursor: None,
+        limit: None,
+        deadline: std::time::Instant::now() + std::time::Duration::from_secs(5),
+    };
+    let mut scope = InTxn {
+        tx: &mut *rec.tx,
+        n: 0,
+    };
+    let Ok(read) = ExpectationStates.read(&mut scope, &asked) else {
+        return fwd("an expectation state Python words");
+    };
+    Ok(read.rows.first().is_some_and(|state| state.response_present))
 }
 
 fn native_child_state(rec: &mut Rec<'_, '_>, expectation: &str) -> R<(String, Option<Act>)> {

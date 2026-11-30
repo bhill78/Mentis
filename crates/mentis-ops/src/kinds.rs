@@ -24,7 +24,7 @@ const LINK_COUNTS: &str = "SELECT link_relation, COUNT(*) FROM entry \
 /// `entries_of_kind` of every Kind at once.
 const NODES: &str = "SELECT id, def_name FROM entry \
      WHERE def_name IN (SELECT value FROM json_each(?1)) \
-       AND family = 'entry' AND link_relation IS NULL ORDER BY seq";
+       AND +family = 'entry' AND link_relation IS NULL ORDER BY seq";
 
 /// Kinds.
 #[derive(Clone, Copy, Debug, Default)]
