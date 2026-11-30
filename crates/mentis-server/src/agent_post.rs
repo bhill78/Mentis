@@ -1267,11 +1267,7 @@ fn owe(
     };
     let review = wears_review(rec, persona.as_deref())?;
     let advisory_tier = spec.advisory_tier.as_ref().and_then(Py::as_str);
-    let authority_sensitive = spec
-        .authority_sensitive
-        .as_ref()
-        .and_then(Py::as_bool)
-        .unwrap_or(false);
+    let authority_sensitive = matches!(spec.authority_sensitive.as_ref(), Some(Py::Bool(true)));
     let routed = crate::work_routing::routing_inputs(
         rec,
         &crate::work_routing::Routing {
