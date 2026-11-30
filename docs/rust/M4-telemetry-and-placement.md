@@ -73,15 +73,69 @@ the end act; field provenance (`mars/provenance.rs`); tier routing (`routing_now
 context's managed digest; the reply's `said_span`/`appended`, claim line by alias and `written_by`;
 `expectation-met`'s shape; the managed audit's `prepared` stage.
 
-Open, in short: the PROMPT (native `mars/prompt.rs` is far shorter than Python's payload), Mentis's
-tooling record, the reply's render check, the session's Workflow-line signature (native has no
-Workflow-change handling), the managed audit's details, and Python's selection candidate account.
+Open, in short: the PROMPT (see "What a run is told" below for what still differs), the reply's render
+check, the managed audit's details, and Python's selection candidate account.
+
+Closed since: Mentis's tooling record (`runtime_evidence.tooling`, 20 fields) and the session's
+Workflow-line signature (see "A changed Workflow").
 
 Not covered by the transcript yet: `audit` (compiled permission rules), `terminated_by` with a matching
 process name, `continuity` on a resumed run, a respond-owned end (`final_text`,
 `exit_outcome_unapplied`), `incomplete` (`mars/background`, `mars/workspace`), `consent_applied`, a
 reported `mars/mcp`. The native code for each exists (`mars/evidence.rs`) and is unit-tested against
 hand-written expectations only.
+
+## What a run is told
+
+`mars/prompt.rs` composes the prompt in Python's order and words: the task, a restored account of the
+earlier run, the notes (governing material, the Magnet context, follow-up permission, consent and web
+research), the reply format and the closing claim block; a resumed session is sent Python's
+continuation. `mars/tooling.rs` adds the tooling section once the session has opened, before the
+closing block. Fixed texts are generated from the Python constants.
+
+Still not Python's: the governing material is rendered without Python's composer (no orientation, no
+knowledge channel, no delivery levels, no activity step and so no "Done when", no reasons why material
+holds), and these notes are not composed: the post replied to, referenced
+objects and posts, offered artifacts, an unconfirmed capability, other work's leases, an owed render
+check. The oracle's `prompt` entry stays open until they are.
+
+`mars/managed.rs` writes canonical JSON as `message_context.canonical` does, every character as itself.
+It escaped non-ASCII before, so a managed request containing any was refused natively.
+
+## Consent a runtime enforces
+
+- **Options sent to MARS** (`permissions.runtime_options`), decided by the runtime's declared
+  contract: the exact secret-file read deny, the sandbox escalation review route, the pre-turn shell
+  rule. None is sent under unrestricted host execution.
+- **A narrowed consent** (`mars/stale.rs`, `web/compiled_runs.py`): a run whose applied compiled rules
+  allow more than Mentis's own tools is watched while it runs (after each writer commit, and at most
+  every half second; the watch ends with the run). When the consent in force no longer allows what they
+  did, the run is cancelled, `execution-restart-asked` recorded, and once it has ended the request is
+  dispatched again, fresh, with `work-restarted` (at most three an hour, then `restart-held`). A halted
+  or held ending resumes nothing. Differences from Python, both stricter: a narrowing between the
+  rules being compiled and the session opening halts and restarts where Python recompiles; and the
+  watch is not told of requests, so a permission request arriving in the same instant is decided by the
+  consent then in force rather than refused outright.
+- **The secret-file deny on another node.** The server cannot list a linked node's files. It asks on
+  `session/new` (`_meta["mentis/secret_deny"]`: the option and the roots); the node walks its own
+  directories with the same bounded walk, adds the paths to `mars/options`, removes the request and
+  answers on the result what it applied. The server sends no prompt without that answer, and the run is
+  told, and records, what the node refused. A node says it can do this in its hello (`secret_deny`);
+  for a node that does not, a run that needs the deny is refused before it starts, with the reason
+  recorded. An already-linked node must run a build with this before such a runtime is used on it.
+
+## A changed Workflow
+
+`mars/workflow.rs` ports `conversation/workflow_change.py`: a run of a request whose Workflow changed is
+refused before selection (`delivery-failed`, stage `workflow-authority`) when it would be allowed more
+than the work could do at the first change since the owner last said what it may do; it is told the
+change and what it did not authorise, in the prompt and in the resumed session's authority; the
+session's continuity signs that line, as Python's does; and while a carrier's change is pending the
+run's implicit allowance to edit in its own workspace does not apply (`mars/permissions.rs`; an
+unreadable record counts as pending). `change_workflow` records the same authority snapshot dispatch
+compares with (its earlier native copy read consent without narrowing, follow-ups or research words).
+`tests/native_workflow.rs` compares all four readings with Python over nine cases. Not carried: the
+sentence Python adds to the owner's permission question saying why the edit is asked.
 
 ## Naming where a request runs
 

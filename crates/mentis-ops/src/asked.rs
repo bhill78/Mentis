@@ -348,6 +348,13 @@ pub(crate) fn follow_up_for(
     Ok(eff)
 }
 
+/// `consent.of_request(cv, expectation)`: the consent one request's work stands under.
+pub fn request_consent(scope: &mut dyn ReadScope, expectation: &str) -> Result<Py, OpError> {
+    let lineage = lineage(scope, expectation)?;
+    let owner = crate::window::classify::owner_of(scope)?;
+    crate::consent::of_request_dict(scope, &mut Kids::default(), &lineage, owner.as_deref())
+}
+
 /// `asked_with(cv, start)`: the run's Persona, Task Gravity and consent, from the record. `start`
 /// is the run's start act.
 pub fn asked_with(scope: &mut dyn ReadScope, start: &Act) -> Result<Py, OpError> {

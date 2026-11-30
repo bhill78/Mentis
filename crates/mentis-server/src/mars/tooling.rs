@@ -9,6 +9,12 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
+/// Asked of an execution node on `session/new` (the files the run's secret-file read deny must
+/// name are the node's own), and answered by it on the same request's result.
+pub const NODE_DENY_META: &str = "mentis/secret_deny";
+/// The member of a node's hello that says it computes and applies that deny.
+pub const NODE_DENY_FACT: &str = "secret_deny";
+
 const DECLARED: &str = "declared";
 const NOT_REPORTED: &str = "not-reported";
 const UNRESTRICTED_HOST: &str = "unrestricted-host";
@@ -73,6 +79,9 @@ pub struct Facts {
 pub struct ConsentOptions {
     /// Members added to `mars/options`.
     pub options: Map<String, Value>,
+    /// For a run on another node that needs the secret-file read deny: what the node is asked
+    /// (`NODE_DENY_META`).
+    pub node_deny: Option<Value>,
     escalations_to_client: bool,
     secrets_refused: usize,
     secrets_refused_all: bool,
@@ -187,7 +196,11 @@ pub fn consent_options(facts: &Facts) -> ConsentOptions {
                 out.options.insert(key.to_owned(), json!(paths));
             }
         } else {
-            // Another node's files cannot be listed from here: nothing is claimed refused.
+            // THE NODE'S OWN FILES: it walks them and adds the deny to the options it hands
+            // its MARS, before the session opens. Until it says so nothing is claimed refused.
+            let mut roots = vec![facts.workspace.clone()];
+            roots.extend(strings(consent, "workspaces"));
+            out.node_deny = Some(json!({"option": key, "roots": roots}));
             out.secrets_refused_all = false;
         }
     }
@@ -210,6 +223,45 @@ pub fn consent_options(facts: &Facts) -> ConsentOptions {
         out.options.insert("allow".into(), json!(["command(*)"]));
     }
     out
+}
+
+impl ConsentOptions {
+    /// What the node reports it applied (`NODE_DENY_META` on the opened session). A node that was
+    /// asked and says nothing has not applied it: the run must not be sent its prompt.
+    pub fn applied_on_node(&mut self, report: Option<&Value>) -> Result<(), String> {
+        let Some(asked) = self.node_deny.as_ref() else {
+            return Ok(());
+        };
+        let applied = report.and_then(|report| {
+            (report.get("option") == asked.get("option")).then_some(())?;
+            Some((
+                report.get("refused")?.as_u64()?,
+                report.get("complete")?.as_bool()?,
+            ))
+        });
+        let Some((refused, complete)) = applied else {
+            return Err(
+                "the execution node did not say it applied the secret-file read deny this run needs; nothing was sent to it"
+                    .into(),
+            );
+        };
+        self.secrets_refused = refused as usize;
+        self.secrets_refused_all = complete;
+        Ok(())
+    }
+}
+
+/// Why this run may not start on its node: it needs the secret-file read deny and the node does
+/// not say it can apply it. A run on another node never has weaker protection than a local one.
+pub fn node_cannot_deny(facts: &Facts, consent: &Value, node_denies: bool) -> Option<String> {
+    let mut facts = facts.clone();
+    facts.consent = consent.clone();
+    (!facts.local && !node_denies && consent_options(&facts).node_deny.is_some()).then(|| {
+        format!(
+            "runtime {} is refused secret files by exact path on this server, and the chosen execution node cannot compute that deny for its own workspace (its Mentis build predates it); the run was not started without the protection",
+            facts.backend
+        )
+    })
 }
 
 fn not_reported(why: &str) -> Value {
@@ -862,6 +914,29 @@ fn hard_secret(name: &str) -> bool {
     })
 }
 
+/// What a node does with `NODE_DENY_META` of a `session/new`: the exact secret paths under the
+/// roots that are its own directories, added to `mars/options`, and the report it answers with.
+pub fn apply_node_deny(meta: &mut Map<String, Value>) -> Option<Value> {
+    let asked = meta.remove(NODE_DENY_META)?;
+    let option = asked
+        .get("option")
+        .and_then(Value::as_str)
+        .filter(|key| !key.is_empty())?
+        .to_owned();
+    let (paths, complete) = exact_secret_deny(&strings(&asked, "roots"), MAX_ENTRIES);
+    let refused = paths.len();
+    if refused > 0 {
+        let options = meta
+            .entry("mars/options")
+            .or_insert_with(|| Value::Object(Map::new()));
+        // Options that are not an object cannot take the deny: it is not reported applied.
+        options
+            .as_object_mut()?
+            .insert(option.clone(), json!(paths));
+    }
+    Some(json!({"option": option, "refused": refused, "complete": complete}))
+}
+
 /// `exact_secret_deny`: the hard secrets by name under these directories that a runtime can be
 /// told to refuse by exact path, and whether that covers every one a complete walk found.
 fn exact_secret_deny(roots: &[String], limit: usize) -> (Vec<String>, bool) {
@@ -1030,11 +1105,52 @@ mod tests {
         assert!(told.contains("Not every such file could be listed"));
         let all = facts(contract.clone(), consent("all", &[]));
         assert!(!consent_options(&all).options.contains_key("deny_read"));
+        // On another node nothing is walked here: the node is asked, over the same roots.
         let mut elsewhere = here.clone();
         elsewhere.local = false;
-        let options = consent_options(&elsewhere);
+        let mut options = consent_options(&elsewhere);
         assert!(!options.options.contains_key("deny_read"));
         assert_eq!(options.secrets_refused, 0);
+        let asked = options.node_deny.clone().unwrap();
+        assert_eq!(asked["option"], "deny_read");
+        assert_eq!(asked["roots"], json!([here.workspace]));
+        // The node computes the same deny a local run gets, and the run is told what it applied.
+        let mut meta = json!({"mars/options": {"model": "m"}, "mentis/secret_deny": asked})
+            .as_object()
+            .unwrap()
+            .clone();
+        let report = apply_node_deny(&mut meta).unwrap();
+        assert!(!meta.contains_key(NODE_DENY_META));
+        assert_eq!(meta["mars/options"]["model"], "m");
+        assert_eq!(
+            meta["mars/options"]["deny_read"],
+            consent_options(&here).options["deny_read"]
+        );
+        assert_eq!(
+            report,
+            json!({"option": "deny_read", "refused": 3, "complete": false})
+        );
+        assert!(options.applied_on_node(None).is_err());
+        assert!(
+            options
+                .applied_on_node(Some(
+                    &json!({"option": "other", "refused": 0, "complete": true})
+                ))
+                .is_err()
+        );
+        options.applied_on_node(Some(&report)).unwrap();
+        let told = render(&effective(None, &elsewhere, &options), &elsewhere);
+        assert!(told.contains("3 file(s) in your workspaces named as secrets"));
+        // A node that cannot compute it is refused; Approve All carries no deny anywhere.
+        let ask = json!({"mode": "ask", "source": "none", "workspaces": []});
+        assert!(
+            node_cannot_deny(&elsewhere, &ask, false)
+                .unwrap()
+                .contains("was not started without the protection")
+        );
+        assert!(node_cannot_deny(&elsewhere, &ask, true).is_none());
+        assert!(node_cannot_deny(&here, &ask, false).is_none());
+        assert!(node_cannot_deny(&elsewhere, &consent("all", &[]), false).is_none());
         std::fs::remove_dir_all(&root).unwrap();
     }
 

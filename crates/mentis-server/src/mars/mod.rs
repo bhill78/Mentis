@@ -58,9 +58,11 @@ pub mod recovery;
 pub mod reply;
 pub mod runs;
 pub mod selection;
+pub mod stale;
 pub mod start;
 pub mod stop;
 pub mod tooling;
+pub mod workflow;
 pub mod workspace;
 
 use std::collections::{HashMap, VecDeque};

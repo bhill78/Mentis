@@ -11,7 +11,7 @@ use mentis_record::{Flow, Param};
 use crate::artifacts::{Act, Grant, R, Rec, fwd, json_col, repr, text_col};
 use crate::leases::{Answer, is_py_space, plain_refusal, structured};
 use crate::session_work::session_carries;
-use crate::turns::{FollowUp, World, act, admitted, follow_up_for, line_up, owner, who};
+use crate::turns::{World, act, admitted, who};
 
 /// Statements run by `change_workflow` on the M2 writer.
 const WORKFLOWS_BY_NAME: &str =
@@ -253,130 +253,6 @@ fn repository_admitted(projects: Option<&Py>, repository: &str) -> bool {
         .next()
         .unwrap_or(&repo_clean);
     names.contains(&repo_clean) || names.contains(&base.to_owned())
-}
-
-/// Snapshot of authority, consent and follow-up permission at this moment.
-fn authority_snapshot(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Py> {
-    // 1. operations from authority_of
-    let mut operations = Vec::new();
-    if let Some(exp) = rec.act(Some(expectation))? {
-        let acts = rec
-            .children(expectation)?
-            .into_iter()
-            .filter(|a| a.is("authority-granted") && a.actor == exp.actor)
-            .collect::<Vec<_>>();
-        if acts.len() == 1 {
-            if let Some(Py::List(items)) = acts[0].detail.get("operations") {
-                for it in items {
-                    if let Some(s) = it.as_str() {
-                        let op = if s == "delegate" { "coordinate" } else { s };
-                        if !operations.contains(&op.to_owned()) {
-                            operations.push(op.to_owned());
-                        }
-                    }
-                }
-                operations.sort();
-            }
-        }
-    }
-
-    // 2. consent
-    let owner_id = owner(rec)?;
-    let levels = line_up(rec, expectation)?;
-    let mut eff_mode = "ask".to_string();
-    let mut eff_workspaces: Vec<String> = Vec::new();
-    let mut eff_categories: Vec<String> = vec![
-        "build".into(),
-        "edit".into(),
-        "git".into(),
-        "read".into(),
-        "run".into(),
-        "test".into(),
-    ];
-    let mut research_authorized = false;
-    let mut granted_at: Option<String> = None;
-
-    for level in levels.iter().rev() {
-        let children = rec.children(&level.id)?;
-        let owner_sets = children
-            .into_iter()
-            .filter(|a| {
-                a.is("consent-set")
-                    && owner_id.as_ref().is_some_and(|o| a.actor.as_ref() == Some(o))
-                    && a.detail.get("consent").is_some()
-            })
-            .collect::<Vec<_>>();
-
-        if let Some(last_set) = owner_sets.last() {
-            if let Some(Py::Dict(c)) = last_set.detail.get("consent") {
-                if let Some(m) = c.iter().find(|(k, _)| k == "mode").and_then(|(_, v)| v.as_str()) {
-                    eff_mode = m.to_owned();
-                }
-                if let Some(Py::List(ws)) = c.iter().find(|(k, _)| k == "workspaces").map(|(_, v)| v) {
-                    eff_workspaces = ws.iter().filter_map(Py::as_str).map(ToOwned::to_owned).collect();
-                }
-                if let Some(Py::List(cats)) = c.iter().find(|(k, _)| k == "categories").map(|(_, v)| v) {
-                    eff_categories = cats.iter().filter_map(Py::as_str).map(ToOwned::to_owned).collect();
-                }
-            }
-            if let Some(Py::Bool(r)) = last_set.detail.get("research") {
-                research_authorized = *r;
-            }
-            granted_at = Some(level.id.clone());
-        } else if owner_id.as_ref().is_some_and(|o| level.actor.as_ref() == Some(o)) {
-            if let Some(Py::Dict(c)) = level.detail.get("consent") {
-                if let Some(m) = c.iter().find(|(k, _)| k == "mode").and_then(|(_, v)| v.as_str()) {
-                    eff_mode = m.to_owned();
-                }
-                if let Some(Py::List(ws)) = c.iter().find(|(k, _)| k == "workspaces").map(|(_, v)| v) {
-                    eff_workspaces = ws.iter().filter_map(Py::as_str).map(ToOwned::to_owned).collect();
-                }
-                if let Some(Py::List(cats)) = c.iter().find(|(k, _)| k == "categories").map(|(_, v)| v) {
-                    eff_categories = cats.iter().filter_map(Py::as_str).map(ToOwned::to_owned).collect();
-                }
-                granted_at = Some(level.id.clone());
-            }
-        }
-        if granted_at.as_deref() == Some(&level.id) {
-            if let Some(repo) = declared_repository(rec, &level.id)? {
-                if !eff_workspaces.contains(&repo) {
-                    eff_workspaces.push(repo);
-                }
-            }
-        }
-    }
-    eff_categories.sort();
-    eff_workspaces.sort();
-
-    let consent_dict = pyjson::dict([
-        (
-            "categories",
-            Py::List(eff_categories.into_iter().map(Py::str).collect()),
-        ),
-        ("mode", Py::str(&eff_mode)),
-        ("research", Py::Bool(research_authorized)),
-        (
-            "workspaces",
-            Py::List(eff_workspaces.into_iter().map(Py::str).collect()),
-        ),
-    ]);
-
-    // 3. follow_up
-    let follow = follow_up_for(rec, expectation)?;
-    let follow_py = match follow {
-        FollowUp::Ask => Py::str("ask"),
-        FollowUp::Unrestricted => Py::str("unrestricted"),
-        FollowUp::Depth(d) => pyjson::dict([("depth", Py::Int((d as i64).to_string()))]),
-    };
-
-    Ok(pyjson::dict([
-        ("consent", consent_dict),
-        ("follow_up", follow_py),
-        (
-            "operations",
-            Py::List(operations.into_iter().map(Py::str).collect()),
-        ),
-    ]))
 }
 
 /// The `change_workflow` operation.
@@ -650,7 +526,7 @@ pub(crate) fn change_workflow(
     new_governed.push(target_wf.clone());
 
     // Authority snapshot
-    let snapshot = authority_snapshot(rec, &target)?;
+    let snapshot = crate::mars::workflow::authority_snapshot(rec, &target)?;
 
     let change_detail = pyjson::dict([
         (
