@@ -47,6 +47,8 @@ use crate::turns::{EXPECTATION, FollowUp, World, act, follow_up_for, say, who};
 const OUTCOME_RECORDED: &str = "manual-session-outcome-recorded";
 const CLAIMED: &str = "outcome-claimed";
 pub(crate) const PENDING: &str = "outcome-pending";
+/// Why `review_quiet` forwards where the Workflow governing a request has a review step.
+const REVIEW_STEP: &str = "a Workflow with a review step (review_required)";
 const MET: &str = "expectation-met";
 const DISCOVERED: &str = "work-discovered";
 const ASSIGNED: &str = "expectation-assigned";
@@ -621,7 +623,7 @@ fn review_quiet(rec: &mut Rec<'_, '_>, exp: &Act) -> R<()> {
                 let what = row.get("what").cloned().unwrap_or(Py::None);
                 let key = row.get("key").cloned().unwrap_or(Py::None);
                 if is_review([&what, &key], &persona)? {
-                    return fwd("a Workflow with a review step (review_required)");
+                    return fwd(REVIEW_STEP);
                 }
             }
         }
@@ -638,6 +640,32 @@ pub(crate) fn native_reasons(
     claim: &Act,
     end: &Act,
 ) -> R<(Vec<String>, Vec<String>)> {
+    // Python's rules, in Python's order, wherever the one waiting model reads the work; the
+    // older reading below stands in for the shapes that model leaves unread, so a run's end
+    // always reconciles.
+    let exact = (|| -> R<(Vec<String>, Vec<String>)> {
+        let mut reasons = Vec::new();
+        if let Some(bad) = claim.detail_get("outcome_unclaimed")?.filter(|bad| bad.truthy()) {
+            match bad.get("why") {
+                Some(Py::Str(why)) => reasons.push(format!("approval refused: {why}")),
+                _ => return fwd("a refused approval whose reason isn't text"),
+            }
+        }
+        let (held, notes) = claim_reasons(
+            rec,
+            exp,
+            claim.actor.as_deref(),
+            claim.execution.as_deref(),
+            Some(claim.seq),
+            epoch_now(),
+        )?;
+        reasons.extend(held);
+        Ok((reasons, notes))
+    })();
+    match exact {
+        Err(crate::artifacts::Stop::Forward(_)) => {}
+        other => return other,
+    }
     let mut reasons = Vec::new();
     let mut notes = Vec::new();
     let review_passed = native_review_passed(rec, exp, claim)?;
@@ -883,6 +911,85 @@ pub(crate) fn native_reasons(
 }
 
 fn native_review_passed(rec: &mut Rec<'_, '_>, work: &Act, claim: &Act) -> R<bool> {
+    review_passed_beside(rec, work, claim.actor.as_deref(), claim.execution.as_deref())
+}
+
+/// `completion._rules` for a claim of met by `actor` in `execution`, in Python's order:
+/// `(reasons that keep it pending, notes that do not)`. `seq` is the claim's place in the
+/// record, or `None` for one a run still going is about to write (`resumption::claim_holds`).
+/// The verdicts are read only where a rule asks whether a review passed.
+pub(crate) fn claim_reasons(
+    rec: &mut Rec<'_, '_>,
+    work: &Act,
+    actor: Option<&str>,
+    execution: Option<&str>,
+    seq: Option<i64>,
+    now: f64,
+) -> R<(Vec<String>, Vec<String>)> {
+    use crate::resumption::Hold;
+    let (mut reasons, mut notes) = (Vec::new(), Vec::new());
+    let mut passed: Option<bool> = None;
+    let mut review_passed = |rec: &mut Rec<'_, '_>| -> R<bool> {
+        if let Some(passed) = passed {
+            return Ok(passed);
+        }
+        let got = review_passed_beside(rec, work, actor, execution)?;
+        passed = Some(got);
+        Ok(got)
+    };
+    for hold in crate::resumption::claim_holds(rec, work, execution, seq, now)? {
+        match hold {
+            Hold::Reason(reason) => reasons.push(reason),
+            Hold::Note(note) => notes.push(note),
+            Hold::Refused(what) => {
+                if review_passed(rec)? {
+                    notes.push(format!("the runtime refused during its run: {what}"));
+                } else {
+                    reasons.push(format!(
+                        "the runtime refused during its run: {what}; an independent review must \
+                         pass first"
+                    ));
+                }
+            }
+            Hold::ReviewEnded(reason) => {
+                if !review_passed(rec)? {
+                    reasons.push(reason);
+                }
+            }
+        }
+    }
+    // 4. review before completion, where its Workflow requires it.
+    let required = match review_quiet(rec, work) {
+        Ok(()) => false,
+        Err(crate::artifacts::Stop::Forward(REVIEW_STEP)) => !native_review_request(rec, work)?,
+        Err(other) => return Err(other),
+    };
+    if required && !review_passed(rec)? {
+        reasons.push("review required".to_owned());
+    }
+    // 5. an effectiveness evaluation has recorded its verdict on every adopted item.
+    let missing = effectiveness_verdicts_missing(rec, work)?;
+    if !missing.is_empty() {
+        reasons.push(format!(
+            "effectiveness verdict not recorded: an outcome of {} (result worked|failed|inconclusive)",
+            missing.join(", ")
+        ));
+    }
+    Ok((reasons, notes))
+}
+
+/// `completion.one_line(value, limit)`, for a claim's words.
+pub(crate) fn claim_line(text: &str, limit: usize) -> String {
+    one_line(text, limit)
+}
+
+/// `completion.review_passed`, with a claimant the record may not hold yet.
+fn review_passed_beside(
+    rec: &mut Rec<'_, '_>,
+    work: &Act,
+    actor: Option<&str>,
+    execution: Option<&str>,
+) -> R<bool> {
     let own = own_acts(rec, &work.id)?;
     let mut claimants = Vec::new();
     let mut runs = Vec::new();
@@ -905,8 +1012,8 @@ fn native_review_passed(rec: &mut Rec<'_, '_>, work: &Act, claim: &Act) -> R<boo
             runs.extend(act.execution.clone());
         }
     }
-    claimants.extend(claim.actor.clone());
-    runs.extend(claim.execution.clone());
+    claimants.extend(actor.map(str::to_owned));
+    runs.extend(execution.map(str::to_owned));
     let mut newest: Option<Act> = None;
     for verdict in rec.of_kind("review-verdict")? {
         if verdict
