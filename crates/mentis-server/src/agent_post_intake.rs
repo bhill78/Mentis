@@ -1,7 +1,6 @@
 //! A post addressed to nobody (`ask-mentis`): what the author may say of it
-//! (`ask_mentis_permissions`), the request recorded unassigned, and who carries it
-//! (`ask_mentis`, `intake_carrier`, `carry_unaddressed`). A reply the record hands straight to
-//! open work (`follow_up_target`) is Python's.
+//! (`ask_mentis_permissions`), the one piece of open work the record hands a reply straight to
+//! (`follow_up_target`), and who carries it otherwise (`intake_carrier`).
 
 use mentis_record::pyjson::{Py, dict};
 use mentis_record::Flow;
@@ -91,20 +90,20 @@ pub(crate) fn permissions(raw: &Py) -> R<Result<Vec<(&'static str, Py)>, String>
     Ok(Ok(out))
 }
 
-/// `follow_up_target`: whether the record hands this reply straight to one piece of open work.
-/// `requests` are the replied-to post's (`in_reply_to`), `request` is not yet recorded.
-pub(crate) fn follows_open_work(
+/// `follow_up_target`: the one piece of open work the record hands this reply straight to, with
+/// its carrier. `requests` are the replied-to post's (`in_reply_to`).
+pub(crate) fn follow_up_target(
     rec: &mut Rec<'_, '_>,
     requests: &[Py],
     conversation: &str,
     author: &str,
-) -> R<bool> {
-    let mut kept: Vec<String> = Vec::new();
+) -> R<Option<(String, String)>> {
+    let mut kept: Vec<(String, String)> = Vec::new();
     for request in requests {
         let Some(request) = request.as_str() else {
             return fwd("a replied-to request that isn't an id");
         };
-        if kept.iter().any(|held| held == request) {
+        if kept.iter().any(|(held, _)| held == request) {
             continue;
         }
         let Some(a) = rec.expectation(Some(request))? else {
@@ -124,14 +123,18 @@ pub(crate) fn follows_open_work(
         if crate::outcomes::own_acts(rec, request)?
             .iter()
             .any(|act| act.is("expectation-met"))
-            || assigned_carrier(rec, &a)?.0.is_none_or(|c| c.is_empty())
-            || parked_over(rec, request)?.is_some()
         {
             continue;
         }
-        kept.push(request.to_owned());
+        let Some(carrier) = assigned_carrier(rec, &a)?.0.filter(|c| !c.is_empty()) else {
+            continue;
+        };
+        if parked_over(rec, request)?.is_some() {
+            continue;
+        }
+        kept.push((request.to_owned(), carrier));
     }
-    Ok(kept.len() == 1)
+    Ok(if kept.len() == 1 { kept.pop() } else { None })
 }
 
 /// `intake_carrier()`: who carries a request addressed to nobody, or why nobody does.

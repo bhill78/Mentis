@@ -70,9 +70,12 @@ the Conversation if needed, is assigned and is granted the organising set (none 
 declined coordination), and the request is handed to dispatch. With no designation in force,
 several, or one whose Persona doesn't stand, `assignment-unresolved` is recorded and nothing runs.
 
-Forwarded: a reply the record hands straight to one piece of open work (`follow_up_target`: the
-request is attached to it and that work resumed), specs beside an unaddressed request, top-level
-`requires`.
+A reply the record hands straight to one piece of open work (`follow_up_target`) is attached to
+it instead (`attach_at_posting`: `follow-up-attached`, the request met as carried under it) and
+that work resumed through the native claim, or left to be shown to its run.
+
+Forwarded: such a hand-over carrying a Permission Mode (live runs are rechecked against it), specs
+beside an unaddressed request, top-level `requires`.
 
 ## What a reply adds
 

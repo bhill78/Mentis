@@ -45,9 +45,9 @@ Native target shapes, in order (each richer element stays a compat forward until
    `repository`, `reach`, `yield_to_review`'s `review_of` inputs; Python's refusal words for an
    invalid consent; and a consent on a continuation whose work has a run open, which needs the
    native recheck of live runs (`consent._after_set`, an M4 seam).
-4. **Done:** `ask-mentis` intake and its permission object. Still forwarded (mandatory): a reply
-   `follow_up_target` hands straight to open work (`attach_at_posting`: attach, claim the
-   resumption, resume the carrier), and `resume_intake` (M4).
+4. **Done:** `ask-mentis` intake, its permission object, and the reply `follow_up_target` hands
+   straight to open work. Still forwarded (mandatory): such a hand-over carrying a Permission Mode
+   (live-run recheck, M4), and `resume_intake` (M4).
 5. **Done:** `chose` — answers, withdrawals and the resumption a closed form starts
    (`agent_post_chose.rs`, on the native claim). Still forwarded (mandatory): reconsideration and
    recovery questions (they dispatch pursued findings or retries), and answers to a run's

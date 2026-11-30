@@ -1389,15 +1389,104 @@ fn chose(
     Ok(Some(recorded))
 }
 
-/// `ask_mentis`: what is owed first, unassigned, then who carries it. Returns what the answer
-/// gains and the request to hand to dispatch.
+/// What an unaddressed request came to: what the answer gains, and what is then started.
+#[derive(Default)]
+struct Carried {
+    said: Vec<(&'static str, Py)>,
+    /// The request, to be dispatched to the carrier just assigned.
+    dispatch: Option<String>,
+    /// The open work it was handed to, resumed with it.
+    resumed: Option<(String, String)>,
+}
+
+/// `attach_at_posting`: hand the request to the open work it follows up, as its carrier would
+/// with `attach_follow_up`, and resume that carrier with it -- or, while it runs or has yet to,
+/// leave it to be shown to that run.
+fn hand_to_open_work(
+    rec: &mut Rec<'_, '_>,
+    world: &mut World<'_>,
+    asked: &Asked,
+    turn: &str,
+    request: &str,
+    work: &str,
+    carrier: &str,
+) -> R<Carried> {
+    let conversation = Some(asked.conversation.clone());
+    let attached = (world.new_id)("opr");
+    rec.tx.append_act(&ActRecord {
+        id: attached.clone(),
+        at: world.now,
+        actor: "mentis".into(),
+        act: "follow-up-attached".into(),
+        conversation: conversation.clone(),
+        turn: Some(turn.into()),
+        because: Some(
+            "the owner's reply to the post of open work they asked for, handed to that work's \
+             carrier when posted"
+                .into(),
+        ),
+        caused_by: Some(work.into()),
+        about: Some(Py::List(vec![Py::str(request), Py::str(turn)])),
+        detail: Some(dict([
+            ("request", Py::str(request)),
+            ("turn", Py::str(turn)),
+            ("work", Py::str(work)),
+            ("carrier", Py::str(carrier)),
+        ])),
+        ..ActRecord::default()
+    })?;
+    let met = (world.new_id)("opr");
+    rec.tx.append_act(&ActRecord {
+        id: met.clone(),
+        at: world.now,
+        actor: "mentis".into(),
+        act: "expectation-met".into(),
+        conversation,
+        turn: Some(turn.into()),
+        because: Some("handed to the work it follows up, whose carrier carries it".into()),
+        caused_by: Some(request.into()),
+        about: Some(Py::List(vec![Py::str(work)])),
+        detail: Some(dict([
+            ("carried_under", Py::str(work)),
+            ("attached", Py::str(&attached)),
+            ("result_kind", Py::str("follow-up")),
+        ])),
+        ..ActRecord::default()
+    })?;
+    rec.forget();
+    let event = dict([
+        ("kind", Py::str("follow-up")),
+        ("request", Py::str(request)),
+        ("attached", Py::str(&attached)),
+    ]);
+    let resumed = resumption::claim(rec, work, event, world.now, &mut *world.new_id)?;
+    let said = vec![
+        ("expectation", Py::str(request)),
+        ("expectations", Py::List(vec![Py::str(request)])),
+        ("assigned", Py::Bool(false)),
+        ("attached_to", Py::str(work)),
+        ("attached", Py::str(&attached)),
+        ("met", Py::str(&met)),
+        ("carrier", Py::str(carrier)),
+        ("alias", Py::str(crate::contribute::alias(rec, carrier)?)),
+        ("resumed", Py::opt_str(resumed.as_deref())),
+    ];
+    Ok(Carried {
+        said,
+        dispatch: None,
+        resumed: resumed.map(|act| (work.to_owned(), act)),
+    })
+}
+
+/// `ask_mentis`: what is owed first, unassigned; then handed to the open work it follows up, or
+/// to whoever carries requests addressed to nobody.
 fn ask_mentis(
     rec: &mut Rec<'_, '_>,
     world: &mut World<'_>,
     asked: &Asked,
     plan: &IntakePlan,
     turn: &str,
-) -> R<(Vec<(&'static str, Py)>, Option<String>)> {
+) -> R<Carried> {
     let cid = asked.conversation.as_str();
     rec.forget();
     let replied = match asked.replies_to.as_deref() {
@@ -1435,11 +1524,16 @@ fn ask_mentis(
             .permissions
             .iter()
             .any(|(key, _)| matches!(*key, "reach" | "coordinate"));
-    if !own_word
-        && let Some(Py::List(requests)) = replied.as_ref().and_then(|r| r.get("requests"))
-        && intake::follows_open_work(rec, requests, cid, &asked.author)?
-    {
-        return fwd("a reply handed straight to open work");
+    let target = match replied.as_ref().and_then(|r| r.get("requests")) {
+        Some(Py::List(requests)) if !own_word => {
+            intake::follow_up_target(rec, requests, cid, &asked.author)?
+        }
+        _ => None,
+    };
+    // The owner's Permission Mode on a follow-up governs the work from then on, and live runs of
+    // it are rechecked against it (`consent._after_set`): not native yet.
+    if target.is_some() && plan.permissions.iter().any(|(key, _)| *key == "consent") {
+        return fwd("a follow-up carrying a Permission Mode");
     }
     let expectation = act(
         rec,
@@ -1452,6 +1546,9 @@ fn ask_mentis(
         Vec::new(),
         Py::Dict(detail),
     )?;
+    if let Some((work, carrier)) = target {
+        return hand_to_open_work(rec, world, asked, turn, &expectation, &work, &carrier);
+    }
     let mut out = vec![
         ("expectation", Py::str(&expectation)),
         ("expectations", Py::List(vec![Py::str(&expectation)])),
@@ -1480,7 +1577,10 @@ fn ask_mentis(
                 ("act", Py::str(&recorded)),
                 ("unresolved", Py::Bool(true)),
             ]);
-            return Ok((out, None));
+            return Ok(Carried {
+                said: out,
+                ..Carried::default()
+            });
         }
         Designated::Carries {
             designation,
@@ -1555,7 +1655,11 @@ fn ask_mentis(
         ("designation", Py::str(&designation)),
         ("assignment", Py::str(&assignment)),
     ]);
-    Ok((out, Some(expectation)))
+    Ok(Carried {
+        said: out,
+        dispatch: Some(expectation),
+        resumed: None,
+    })
 }
 
 fn decide(rec: &mut Rec<'_, '_>, asked: &Asked, world: &mut World<'_>) -> R<Decision> {
@@ -1815,14 +1919,15 @@ fn decide(rec: &mut Rec<'_, '_>, asked: &Asked, world: &mut World<'_>) -> R<Deci
             Py::List(warnings.into_iter().map(Py::str).collect()),
         );
     }
+    let mut resumed = Vec::new();
     if let Some(plan) = &unaddressed {
-        let (said, request) = ask_mentis(rec, world, asked, plan, &turn)?;
-        for (key, value) in said {
+        let carried = ask_mentis(rec, world, asked, plan, &turn)?;
+        for (key, value) in carried.said {
             operation.set(key, value);
         }
-        owed.extend(request);
+        owed.extend(carried.dispatch);
+        resumed.extend(carried.resumed);
     }
-    let mut resumed = Vec::new();
     if let (Some(choice), Some(recorded)) = (&choice, chosen) {
         let key = if choice.withdraws.is_some() {
             "withdrawn"

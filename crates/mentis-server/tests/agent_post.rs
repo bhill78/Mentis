@@ -577,6 +577,16 @@ fn unaddressed(ids: &Value, out: &mut Vec<(Value, Value)>) {
         ("a20", &c1, &owner, json!({"replies_to": s("question")})),
         ("a21", &c1, &owner, json!({"replies_to": s("done_result"), "governed": []})),
         ("a22", &c1, &owner, json!({"topics": [s("t1")], "because": "why"})),
+        // A reply the record hands straight to open work: resumed with it, or left for a run
+        // that has yet to start.
+        ("a23", &c1, &owner, json!({"replies_to": s("done_result")})),
+        ("a24", &c1, &owner, json!({"replies_to": s("ordinary_turn")})),
+        (
+            "a25",
+            &c1,
+            &owner,
+            json!({"replies_to": s("wondering_turn"), "ask_mentis": {"follow_up": "unrestricted"}}),
+        ),
         ("a1", &c1, &owner, json!({})),
     ];
     for (op, conversation, author, extra) in steps {
@@ -766,6 +776,7 @@ fn an_agent_post_is_recorded_as_python_s_door_records_it() {
         "work-resumed",
         "decision-answered",
         "asked-back",
+        "follow-up-attached",
     ] {
         let mark = if mark == "continued-bound" {
             // `constraint_of` of a runtime kept from the work continued.
@@ -787,10 +798,15 @@ fn an_agent_post_is_recorded_as_python_s_door_records_it() {
     );
     assert_eq!(
         acts.iter()
-            .filter(|row| row.contains("\"work-resumed\""))
+            .filter(|row| row.contains("\"work-resumed\"") && row.contains("decision-form-closed"))
             .count(),
         4,
         "each closed form resumed its work once"
+    );
+    assert!(
+        acts.iter()
+            .any(|row| row.contains("\"work-resumed\"") && row.contains("follow-up")),
+        "a handed reply resumed the work it follows up"
     );
     assert!(
         python_says
@@ -939,7 +955,12 @@ fn what_an_agent_post_forwards_writes_nothing() {
     let step = json!({"body": open, "at": T0, "ids": (0..12).map(|i| format!("o-{i}")).collect::<Vec<_>>()});
     let said = decide(&writer, &base, &step, None).unwrap();
     assert!(matches!(said, Decision::Forward(_)), "an open run: {said:?}");
-    let handed = ask_mentis(&c1, &owner, "f4", json!({"replies_to": s("ordinary_turn")}));
+    let handed = ask_mentis(
+        &c1,
+        &owner,
+        "f4",
+        json!({"replies_to": s("ordinary_turn"), "ask_mentis": {"consent": {"mode": "all"}}}),
+    );
     let step = json!({"body": handed, "at": T0, "ids": (0..12).map(|i| format!("h-{i}")).collect::<Vec<_>>()});
     let said = decide(&writer, &base, &step, None).unwrap();
     assert!(matches!(said, Decision::Forward(_)), "a handed reply: {said:?}");
