@@ -56,7 +56,7 @@ grep -q -- '--package' /var/tmp/online-update.out || fail 'online update did not
 
 systemctl stop mentis-offline.service
 "$root/app/bin/mentis" update --package /var/tmp/m7-update --config "$config"
-grep -q '3807ced2.update' "$root/app/MENTIS-PACKAGE.json"
+[ "$(jq -r .version "$root/app/MENTIS-PACKAGE.json")" = "$(jq -r .version /var/tmp/m7-update/MENTIS-PACKAGE.json)" ]
 systemd-run --unit=mentis-offline-after-update --property=WorkingDirectory="$root/app" \
     "$root/app/bin/mentis" start --config "$config" >/dev/null
 n=0
