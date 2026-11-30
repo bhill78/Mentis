@@ -7,6 +7,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use mentis_record::write::{WriteError, Writer, WriterConfig};
@@ -30,7 +32,10 @@ fn python() -> Command {
         .env("PYTHONPATH", repo_root())
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .env("PYTHONIOENCODING", "utf-8")
-        .env("MENTIS_FLUID_DIST", fixtures.join("py-b8e324c/apps/fluid-web/dist"));
+        .env(
+            "MENTIS_FLUID_DIST",
+            fixtures.join("py-b8e324c/apps/fluid-web/dist"),
+        );
     c
 }
 
@@ -113,7 +118,10 @@ fn offers(judge: &Value) -> Vec<NodeOffer> {
             let unavailable = judge["unavailable"]
                 .as_array()
                 .is_some_and(|names| names.iter().any(|n| n == runtime));
-            let lacks = judge["lacks"][runtime].as_array().cloned().unwrap_or_default();
+            let lacks = judge["lacks"][runtime]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
             json!({"id": runtime, "available": !unavailable, "capabilities": ["invoke_headless"],
                    "lacks": lacks, "supports": {"mcp": ["stdio"]}})
         })
@@ -138,7 +146,12 @@ fn ids_of(step: &Value) -> Vec<String> {
         .collect()
 }
 
-fn decide(writer: &Writer, root: &Path, step: &Value, given: Option<Vec<NodeOffer>>) -> Result<Decision, WriteError> {
+fn decide(
+    writer: &Writer,
+    root: &Path,
+    step: &Value,
+    given: Option<Vec<NodeOffer>>,
+) -> Result<Decision, WriteError> {
     let asked = agent_post::asked(&step["body"])
         .unwrap_or_else(|| panic!("a shape the module owns: {}", step["body"]));
     let mut ids = ids_of(step).into_iter();
@@ -233,29 +246,51 @@ fn steps(ids: &Value) -> Vec<Value> {
         ),
         json!({}),
     ));
-    out.push((ask("coach", json!({"persona": "none", "model": "opus"}), "k3"), json!({})));
     out.push((
-        ask("coach", json!({"persona": format!("  {} ", s("chosen_p")), "effort": "low"}), "k4"),
+        ask("coach", json!({"persona": "none", "model": "opus"}), "k3"),
         json!({}),
     ));
-    out.push((ask("coach", json!({"persona": s("review_p")}), "k5"), json!({})));
+    out.push((
+        ask(
+            "coach",
+            json!({"persona": format!("  {} ", s("chosen_p")), "effort": "low"}),
+            "k4",
+        ),
+        json!({}),
+    ));
+    out.push((
+        ask("coach", json!({"persona": s("review_p")}), "k5"),
+        json!({}),
+    ));
     out.push((
         post(
             &c1,
             &owner,
             "two of you",
-            json!([who(&s("plain"), json!({})), who(&s("intake"), json!({"coordinate": true}))]),
+            json!([
+                who(&s("plain"), json!({})),
+                who(&s("intake"), json!({"coordinate": true}))
+            ]),
             "k6",
         ),
         json!({}),
     ));
     // Somebody other than the owner: no Persona they didn't name.
     out.push((
-        post(&c1, &s("coach"), "please check", one("checker", json!({})), "k7"),
+        post(
+            &c1,
+            &s("coach"),
+            "please check",
+            one("checker", json!({})),
+            "k7",
+        ),
         json!({}),
     ));
     out.push((ask("builder", json!({}), "k8"), json!({})));
-    out.push((ask("builder", json!({}), "k9"), json!({"unavailable": ["claude"]})));
+    out.push((
+        ask("builder", json!({}), "k9"),
+        json!({"unavailable": ["claude"]}),
+    ));
     out.push((
         ask("builder", json!({"model": "opus"}), "k10"),
         json!({"unavailable": ["claude"]}),
@@ -270,16 +305,39 @@ fn steps(ids: &Value) -> Vec<Value> {
         post(conversation, &owner, "check the page", one(who_, extra), op)
     };
     let lacks = json!({"lacks": {"claude": ["drive_browser"]}});
-    out.push((here(&s("c4"), "builder", json!({"model": "m"}), "k16"), lacks.clone()));
-    out.push((here(&s("c4"), "builder", json!({"model": "m"}), "k17"), json!({})));
-    out.push((here(&s("c6"), "builder", json!({"model": "m"}), "k18"), lacks.clone()));
+    out.push((
+        here(&s("c4"), "builder", json!({"model": "m"}), "k16"),
+        lacks.clone(),
+    ));
+    out.push((
+        here(&s("c4"), "builder", json!({"model": "m"}), "k17"),
+        json!({}),
+    ));
+    out.push((
+        here(&s("c6"), "builder", json!({"model": "m"}), "k18"),
+        lacks.clone(),
+    ));
     // What the Persona carries requires, and nothing when the Persona isn't worn.
     let build = json!({"lacks": {"claude": ["build_ui"]}});
-    out.push((here(&c1, "carried", json!({"model": "m"}), "k19"), build.clone()));
-    out.push((here(&c1, "carried", json!({"model": "m", "persona": "none"}), "k20"), build));
+    out.push((
+        here(&c1, "carried", json!({"model": "m"}), "k19"),
+        build.clone(),
+    ));
+    out.push((
+        here(
+            &c1,
+            "carried",
+            json!({"model": "m", "persona": "none"}),
+            "k20",
+        ),
+        build,
+    ));
     out.push((here(&s("c5"), "coach", json!({}), "k21"), json!({})));
     out.push((here(&s("c2"), "coach", json!({}), "k22"), json!({})));
-    out.push((here("ent-000000000000", "coach", json!({}), "k23"), json!({})));
+    out.push((
+        here("ent-000000000000", "coach", json!({}), "k23"),
+        json!({}),
+    ));
     let mut bare = here(&c1, "gem", json!({}), "k24");
     bare.as_object_mut().unwrap().remove("parts");
     bare["because"] = json!("said why");
@@ -333,7 +391,13 @@ fn what_an_agent_post_forwards_writes_nothing() {
     let (base, ids) = seeded("forwards");
     let s = |k: &str| ids[k].as_str().unwrap().to_owned();
     let (owner, c1) = (s("owner"), s("c1"));
-    let plain = post(&c1, &owner, "work", json!([who(&s("coach"), json!({}))]), "f1");
+    let plain = post(
+        &c1,
+        &owner,
+        "work",
+        json!([who(&s("coach"), json!({}))]),
+        "f1",
+    );
     // Shapes the module doesn't own are refused before the record is touched.
     for (key, value) in [
         ("replies_to", json!(s("c1"))),
@@ -344,11 +408,26 @@ fn what_an_agent_post_forwards_writes_nothing() {
         ("parts", json!([{"type": "turn", "ref": s("c1")}])),
         ("topics", Value::Null),
         ("dispatch", json!([])),
-        ("dispatch", json!([who(&s("coach"), json!({"consent": {"mode": "all"}}))])),
-        ("dispatch", json!([who(&s("coach"), json!({"follow_up": "unrestricted"}))])),
-        ("dispatch", json!([who(&s("coach"), json!({"execution_mode": "sandboxed"}))])),
-        ("dispatch", json!([who(&s("coach"), json!({"governed": []}))])),
-        ("dispatch", json!([who(&s("coach"), json!({"authority": []}))])),
+        (
+            "dispatch",
+            json!([who(&s("coach"), json!({"consent": {"mode": "all"}}))]),
+        ),
+        (
+            "dispatch",
+            json!([who(&s("coach"), json!({"follow_up": "unrestricted"}))]),
+        ),
+        (
+            "dispatch",
+            json!([who(&s("coach"), json!({"execution_mode": "sandboxed"}))]),
+        ),
+        (
+            "dispatch",
+            json!([who(&s("coach"), json!({"governed": []}))]),
+        ),
+        (
+            "dispatch",
+            json!([who(&s("coach"), json!({"authority": []}))]),
+        ),
     ] {
         let mut body = plain.clone();
         body[key] = value;
@@ -370,9 +449,18 @@ fn what_an_agent_post_forwards_writes_nothing() {
         assert!(matches!(said, Decision::Forward(_)), "{key}: {said:?}");
     }
     // A declared default that must be judged writes nothing until it is.
-    let body = post(&c1, &owner, "work", json!([who(&s("coach"), json!({})), who(&s("builder"), json!({}))]), "f2");
+    let body = post(
+        &c1,
+        &owner,
+        "work",
+        json!([who(&s("coach"), json!({})), who(&s("builder"), json!({}))]),
+        "f2",
+    );
     let step = json!({"body": body, "at": T0, "ids": (0..24).map(|i| format!("j-{i}")).collect::<Vec<_>>()});
-    assert!(matches!(decide(&writer, &base, &step, None).unwrap(), Decision::NeedsOffers));
+    assert!(matches!(
+        decide(&writer, &base, &step, None).unwrap(),
+        Decision::NeedsOffers
+    ));
     drop(writer);
     task.join();
     assert_eq!(before, rows(&base), "nothing was written");
@@ -384,6 +472,12 @@ fn agent_post_cost_is_independent_of_tenfold_unrelated_history() {
     let s = |k: &str| ids[k].as_str().unwrap().to_owned();
     let time = |phase: &str| {
         let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+        // The writer's SQLite instructions, triggers and the search index's included: a count
+        // that a walk of unrelated history raises, however fast the machine.
+        let steps = Arc::new(AtomicU64::new(0));
+        let counter = steps.clone();
+        writer.run(move |tx| tx.meter_work(counter)).unwrap();
+        let mut least = u64::MAX;
         let mut best = Duration::MAX;
         for attempt in 0..5 {
             let key = format!("{phase}-{attempt}");
@@ -391,21 +485,27 @@ fn agent_post_cost_is_independent_of_tenfold_unrelated_history() {
                 &s("c4"),
                 &s("owner"),
                 "history cost",
-                json!([who(&s("builder"), json!({})), who(&s("plain"), json!({"coordinate": true}))]),
+                json!([
+                    who(&s("builder"), json!({})),
+                    who(&s("plain"), json!({"coordinate": true}))
+                ]),
                 &key,
             );
             let step = json!({"body": body, "judge": {}, "at": T0 + f64::from(attempt),
                 "ids": (0..24).map(|i| format!("{key}-{i}")).collect::<Vec<_>>()});
+            let before = steps.load(Ordering::Relaxed);
             let started = Instant::now();
             let said = decide(&writer, &base, &step, Some(offers(&step["judge"]))).unwrap();
             best = best.min(started.elapsed());
+            // The least of five: the index merges its segments in some writes and not others.
+            least = least.min(steps.load(Ordering::Relaxed) - before);
             assert!(matches!(said, Decision::Posted(_)), "{said:?}");
         }
         drop(writer);
         task.join();
-        best
+        (best, least)
     };
-    let small = time("small");
+    let (small, small_steps) = time("small");
     let mut grow = python();
     grow.arg(repo_root().join("crates/mentis-server/tests/support/object_reads_side.py"))
         .arg("grow-unrelated")
@@ -413,8 +513,14 @@ fn agent_post_cost_is_independent_of_tenfold_unrelated_history() {
         .arg("2000");
     let grown: Value = serde_json::from_str(&ran(grow)).unwrap();
     assert_eq!(grown["turns"], 2_000);
-    let large = time("large");
-    eprintln!("agent post over +2000 unrelated Turns: {small:?} -> {large:?}");
+    let (large, large_steps) = time("large");
+    eprintln!(
+        "agent post over +2000 unrelated Turns: {small:?} -> {large:?},          {small_steps} -> {large_steps} instructions"
+    );
+    assert!(
+        large_steps <= small_steps + small_steps / 4,
+        "a post's work grew with unrelated history: {small_steps} -> {large_steps} instructions"
+    );
     assert!(
         large <= small.saturating_mul(10).max(Duration::from_millis(50)),
         "tenfold unrelated-history guard: {small:?} -> {large:?}"
