@@ -635,6 +635,10 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_server::turns::REVIEW_STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }
+    // And thread placement's one read, scoped to the target's Conversation.
+    for sql in mentis_server::turns::PLACEMENT_STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
     // And the material ladder's challenge resolution and FTS-scoped adoption home lookup.
     for sql in mentis_server::turns::LADDER_STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
@@ -668,6 +672,20 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     // The plain Record-only post transaction: points, indexed chains, positions, and the one
     // Conversation-local numbering query.
     for sql in mentis_server::front::post::STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
+    // The agent post's own reads, and the dispatch reads it shares: the declared runtime default,
+    // the whole-Brain destination, quota and sign-in holds, and the standing suitability a judged
+    // default is selected against.
+    for sql in mentis_server::agent_post::STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
+    for sql in [
+        mentis_server::mars::admission::RUNTIME_DEFAULTS_READ,
+        mentis_server::mars::admission::ENTRIES_OF_KIND,
+        mentis_server::mars::quota::READ,
+        mentis_server::mars::model::STANDING_READ,
+    ] {
         statements.entry(sql.to_owned()).or_default();
     }
     // A binding's connector comes only from this collection's indexed declaration candidates.

@@ -14,7 +14,7 @@
 //! **Forwarded before anything is written** (the job rolls back, so nothing of it stays): a
 //! Conversation in Trash or deleted (the writer's guard refuses the row; Python words the 409), a
 //! later version of a Conversation (`version_refusal`'s words), a Kind whose `fields` don't hold a
-//! Turn's body, `regarding` (`completion.check_regarding` and `link_regarding`), a Topic of the
+//! Turn's body, a Topic of the
 //! request's Turn that isn't of this Conversation, a value Python would spell with `str()`, and
 //! anything the render engine can't check that Python would word.
 
@@ -31,7 +31,7 @@ use crate::artifacts::{
 use crate::leases::{Answer, Forward, plain_refusal, structured};
 
 /// The ops this module answers.
-pub const MOVED: [&str; 23] = [
+pub const MOVED: [&str; 26] = [
     "record_discovered_work",
     "respond",
     "request_decision",
@@ -55,12 +55,15 @@ pub const MOVED: [&str; 23] = [
     "change_workflow",
     "anchor",
     "react",
+    "deep_dive",
+    "arm_detached",
+    "await_work",
 ];
 
 /// The ops this module answers for a hand-started session (`manual-session`) too, with the
 /// session's annotations on every act (`_session_annotations`).
 /// (`request_input` is not among them: `permitted` gives a session no wait of its own.)
-pub const SESSION_SERVED: [&str; 17] = [
+pub const SESSION_SERVED: [&str; 18] = [
     "contribute",
     "record_material",
     "challenge",
@@ -78,13 +81,14 @@ pub const SESSION_SERVED: [&str; 17] = [
     "change_workflow",
     "anchor",
     "react",
+    "deep_dive",
 ];
 
 /// The ops whose admission the owner's later word can change (`ORGANISES`): the door doesn't
 /// refuse them from the mirror's operations; the job reads the authority in force and forwards
 /// what it doesn't admit, so Python words the refusal.
 pub fn admits_in_job(op: &str) -> bool {
-    matches!(op, "respond" | "open_conversation" | "open_topic" | "summon_participant" | "attach_follow_up" | "change_workflow")
+    matches!(op, "respond" | "open_conversation" | "open_topic" | "summon_participant" | "attach_follow_up" | "change_workflow" | "deep_dive")
 }
 
 /// The `MENTIS_RUST_WRITES` family each op is opted into by.
@@ -105,8 +109,10 @@ pub fn family(op: &str) -> Option<&'static str> {
         "record_verdict" => Some("review_evidence"),
         "summon_participant" => Some("summon_participant"),
         "attach_follow_up" => Some("follow_ups"),
+        "arm_detached" => Some("detached"),
+        "await_work" => Some("waits"),
         "change_workflow" => Some("workflow_writes"),
-        "anchor" | "react" => Some("conversation_interactions"),
+        "anchor" | "react" | "deep_dive" => Some("conversation_interactions"),
         "record_request" => Some("record_request"),
         "take_up" => Some("take_up"),
         "request_input" => Some("request_input"),
@@ -115,7 +121,7 @@ pub fn family(op: &str) -> Option<&'static str> {
     }
 }
 
-const CONTRIBUTION: &str = "contribution";
+pub(crate) const CONTRIBUTION: &str = "contribution";
 pub(crate) const CONVERSATION: &str = "conversation";
 pub(crate) const IN_CONVERSATION: &str = "in-conversation";
 const REPLIES_TO: &str = "replies-to";
@@ -126,6 +132,7 @@ pub(crate) const SUPERSEDES: &str = "supersedes";
 pub(crate) const EXPECTATION: &str = "expectation-recorded";
 const DISCOVERED: &str = "work-discovered";
 const FOLLOW_UP_ATTACHED: &str = "follow-up-attached";
+const DECISION_FORM_ATTACHED: &str = "decision-form-attached";
 
 const MAY_PURSUE_NOTE: &str = "kept and unassigned. The owner's follow-up permission covers it: it \
      can be picked up with delegate(expectation=...) without asking; nothing starts unless it is";
@@ -160,6 +167,8 @@ pub const OUTCOME_STATEMENTS: [&str; 4] = crate::outcomes::STATEMENTS;
 pub const REVIEW_STATEMENTS: [&str; 4] = crate::outcomes::STATEMENTS;
 /// Material-ladder reads that run in the writer transaction.
 pub const LADDER_STATEMENTS: [&str; 3] = crate::ladder_writes::STATEMENTS;
+/// Thread placement's own (`thread_placement.rs`).
+pub const PLACEMENT_STATEMENTS: [&str; 1] = crate::thread_placement::STATEMENTS;
 
 // -- the job's world -----------------------------------------------------------------------------
 
@@ -171,6 +180,10 @@ pub struct World<'a> {
     pub window: &'a Window,
     /// The render bundle, read before the job (a bundle that can't be read forwards first).
     pub bundle: &'a mentis_extract::Bundle,
+    /// Where this server answers, as agents are told it: where a detached helper reports.
+    pub report_at: Option<&'a str>,
+    /// `secrets.token_urlsafe(32)`, or `None` where the OS gives no randomness.
+    pub token: &'a dyn Fn() -> Option<String>,
 }
 
 pub(crate) fn definition(rec: &mut Rec<'_, '_>, name: &str) -> R<Option<(i64, Py)>> {
@@ -719,9 +732,10 @@ fn record_discovered_work(
             Some("nobody needs to: both recoveries are open to this session now".into()),
         ));
     };
-    if args.get("regarding").is_some_and(|r| *r != Py::None) {
-        return fwd("`regarding` (completion's checks and links)");
-    }
+    let regarding = match crate::regarding::check_regarding(rec, args.get("regarding"))? {
+        Ok(ids) => ids,
+        Err(why) => return Ok(plain_refusal(why)),
+    };
     let Some(here) = w.here.clone() else {
         return fwd("a grant naming no Conversation");
     };
@@ -758,20 +772,24 @@ fn record_discovered_work(
         vec![Py::str(&exp)],
         Py::Dict(Vec::new()),
     )?;
+    // LATER FINDINGS ABOUT EARLIER WORK: a neutral link from the finding's Turn.
+    let regards =
+        crate::regarding::link_regarding(rec, world, &turn, &regarding, &w.actor, &w.wrote)?;
     let allowed = pursuit_permitted(rec, &exp)?;
     let rendering = rendering(rec, world, &work)?;
-    Ok(Answer {
-        status: 200,
-        body: pyjson::dict([
-            ("ok", Py::Bool(true)),
-            ("turn", Py::str(&turn)),
-            ("expectation", Py::str(&exp)),
-            ("assigned", Py::None),
-            ("may_pursue", Py::Bool(allowed)),
-            ("note", Py::str(if allowed { MAY_PURSUE_NOTE } else { KEPT_NOTE })),
-            ("rendering", rendering),
-        ]),
-    })
+    let mut body = pyjson::dict([
+        ("ok", Py::Bool(true)),
+        ("turn", Py::str(&turn)),
+        ("expectation", Py::str(&exp)),
+        ("assigned", Py::None),
+        ("may_pursue", Py::Bool(allowed)),
+    ]);
+    if !regards.is_empty() {
+        body.set("regards", Py::List(regards.iter().map(Py::str).collect()));
+    }
+    body.set("note", Py::str(if allowed { MAY_PURSUE_NOTE } else { KEPT_NOTE }));
+    body.set("rendering", rendering);
+    Ok(Answer { status: 200, body })
 }
 
 // -- authority, read from the record in the job ----------------------------------------------------
@@ -781,8 +799,6 @@ const TURN_SAID: &str = "turn-said";
 const DECISION_FORM: &str = "decision-form";
 /// `Conversations.LEGACY_AUTHORITY`.
 const LEGACY_AUTHORITY: [(&str, &str); 1] = [("delegate", "coordinate")];
-/// `_PLACEMENT_ARGS`.
-const PLACEMENT_ARGS: [&str; 4] = ["replies_to", "reply_to", "in_reply_to", "reply_turn"];
 
 fn seq_of(rec: &mut Rec<'_, '_>, id: &str) -> R<Option<i64>> {
     let mut got = None;
@@ -1097,10 +1113,10 @@ fn could_claim(text: &str) -> bool {
 
 /// The `respond` branch, for a reply that claims nothing and writes no choice: the run's identity
 /// checked against the record, one answer per run, the reply under the request's own post, its
-/// `turn-said`, and `_operate`'s rendering. A claim (`outcome`, `fulfils`, an outcome block) is
-/// completion's reconciliation and can start work, so it forwards, decided before anything is
-/// written; so does a written choice (`prose_decisions` raises a decision form from it) and a
-/// form waiting for this run's answer post.
+/// `turn-said`, any decision form of the run waiting for this post attached to it, and
+/// `_operate`'s rendering. A claim (`outcome`, `fulfils`, an outcome block) is completion's
+/// reconciliation and can start work, so it forwards, decided before anything is written; so does
+/// a written choice (`prose_decisions` raises a decision form from it).
 fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_>) -> R<Answer> {
     // The door's admission comes first, as Python's door asks it before `_operate`.
     if !admitted(rec, grant, "respond")? {
@@ -1202,20 +1218,17 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
     if args.get("results").is_some_and(Py::truthy) {
         return fwd("`results` (cited support)");
     }
-    for key in PLACEMENT_ARGS {
-        match args.get(key) {
-            None | Some(Py::None) => {}
-            Some(Py::Str(s)) if s.is_empty() || *s == own_turn => {}
-            Some(_) => return fwd("a placement respond refuses in its own words"),
-        }
+    if let Some(refused) = crate::thread_placement::refuse_answer_placement(
+        rec,
+        args,
+        &parent,
+        Some(&own_turn),
+        &w.actor,
+    )? {
+        return Ok(refused);
     }
     if render_report::could_hold_a_choice(&text) {
         return fwd("a reply that could hold a written choice (prose_decisions)");
-    }
-    for a in rec.of_execution(&execution)? {
-        if a.is(DECISION_FORM) && a.turn.as_deref().is_none_or(str::is_empty) {
-            return fwd("a decision form waiting for this run's answer post");
-        }
     }
     let turn = say(rec, world, &here, &w.actor, parts, Some(&own_turn), &w.wrote, Vec::new())?;
     let said_act = act(
@@ -1235,21 +1248,110 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
             ("answers_turn", Py::str(&own_turn)),
         ]),
     )?;
+    // THIS IS THE RUN'S ANSWER POST, so a decision form it asked with no `on` goes on it now.
+    let attached = attach_pending_forms(rec, world, &execution, &turn, &w.actor)?;
     let rendering = rendering(rec, world, &text)?;
-    Ok(Answer {
-        status: 200,
-        body: pyjson::dict([
-            ("ok", Py::Bool(true)),
-            ("turn", Py::str(&turn)),
-            ("expectation", Py::str(&parent)),
-            ("said_act", Py::str(said_act)),
-            ("note", Py::str(RESPOND_NOTE)),
-            ("rendering", rendering),
-        ]),
-    })
+    let mut body = pyjson::dict([
+        ("ok", Py::Bool(true)),
+        ("turn", Py::str(&turn)),
+        ("expectation", Py::str(&parent)),
+        ("said_act", Py::str(said_act)),
+    ]);
+    if !attached.is_empty() {
+        body.set(
+            "decision_forms",
+            Py::List(attached.iter().map(Py::str).collect()),
+        );
+    }
+    body.set("note", Py::str(RESPOND_NOTE));
+    body.set("rendering", rendering);
+    Ok(Answer { status: 200, body })
+}
+
+/// `attach_pending_forms`: every decision form this execution asked with no `on`, and that is on
+/// no post yet, goes on `turn`, once: a form already on a post is never moved.
+fn attach_pending_forms(
+    rec: &mut Rec<'_, '_>,
+    world: &mut World<'_>,
+    execution: &str,
+    turn: &str,
+    actor: &str,
+) -> R<Vec<String>> {
+    let mut made = Vec::new();
+    for a in rec.of_execution(execution)? {
+        if !a.is(DECISION_FORM) || a.turn.as_deref().is_some_and(|t| !t.is_empty()) {
+            continue;
+        }
+        let already = rec.children(&a.id)?.into_iter().any(|c| {
+            c.is(DECISION_FORM_ATTACHED) && c.turn.as_deref().is_some_and(|t| !t.is_empty())
+        });
+        if already {
+            continue;
+        }
+        let conversation = crate::thread_placement::conversation_of(rec, turn)?;
+        act(
+            rec,
+            world,
+            actor,
+            DECISION_FORM_ATTACHED,
+            conversation.as_deref(),
+            Some(turn),
+            Some((&Some(execution.to_owned()), &None)),
+            Py::str("the run that asked it wrote its answer post"),
+            Some(&a.id),
+            Vec::new(),
+            pyjson::dict([("form", Py::str(&a.id)), ("post", Py::str(turn))]),
+        )?;
+        made.push(a.id);
+    }
+    Ok(made)
+}
+
+/// `worker.SESSION_UNDER`: what a hand-started session may call with `under`.
+const SESSION_UNDER: [&str; 9] = [
+    "delegate",
+    "summon_participant",
+    "attach_follow_up",
+    "change_workflow",
+    "resume_intake",
+    "write_source",
+    "record_discovered_work",
+    "take_up",
+    "contribute",
+];
+
+/// `_operation`'s `under` check, before any op's branch: it names carried work only for a
+/// hand-started session, and only for the ops that take it. `None` where the op goes on (and
+/// reads `under` itself). An organising op the authority doesn't admit goes on too: it forwards,
+/// and Python's door words that refusal first.
+fn under_misused(rec: &mut Rec<'_, '_>, op: &str, grant: &Grant, args: &Py) -> R<Option<Answer>> {
+    if text_arg(args, "under")?.is_empty() {
+        return Ok(None);
+    }
+    let session = grant.scope == SESSION_SCOPE;
+    if session && SESSION_UNDER.contains(&op) {
+        return Ok(None);
+    }
+    who(grant)?;
+    if admits_in_job(op) && !admitted(rec, grant, op)? {
+        return Ok(None);
+    }
+    if !session {
+        return under_refused(args, op);
+    }
+    Ok(Some(structured(
+        op,
+        "lineage",
+        format!("`under` is not taken by {op}"),
+        vec![format!("call {op} without `under`")],
+        None,
+    )))
 }
 
 fn run(rec: &mut Rec<'_, '_>, op: &str, grant: &Grant, args: &Py, world: &mut World<'_>) -> R<Answer> {
+    if let Some(refused) = under_misused(rec, op, grant, args)? {
+        return Ok(refused);
+    }
     match op {
         "record_discovered_work" => record_discovered_work(rec, grant, args, world),
         "respond" => respond(rec, grant, args, world),
@@ -1276,6 +1378,9 @@ fn run(rec: &mut Rec<'_, '_>, op: &str, grant: &Grant, args: &Py, world: &mut Wo
         "change_workflow" => crate::change_workflow::change_workflow(rec, grant, args, world),
         "anchor" => crate::conversation_interactions::anchor(rec, grant, args, world),
         "react" => crate::conversation_interactions::react(rec, grant, args, world),
+        "deep_dive" => crate::conversation_interactions::deep_dive(rec, grant, args, world),
+        "arm_detached" => crate::detached::arm_detached(rec, grant, args, world),
+        "await_work" => crate::waits::await_work(rec, grant, args, world),
         _ => fwd("not a Turn op this answers"),
     }
 }
@@ -1321,6 +1426,7 @@ fn decide(
         .map(|an| Py::Dict(an.extra.clone()));
     let now = world.now;
     let (window, bundle) = (world.window, world.bundle);
+    let (report_at, token) = (world.report_at, world.token);
     let ids = std::cell::RefCell::new(&mut *world.new_id);
     let mut forwarded: Option<Forward> = None;
     let mut status = 200;
@@ -1347,6 +1453,8 @@ fn decide(
             new_id: &mut next,
             window,
             bundle,
+            report_at,
+            token,
         };
         let mut rec = Rec::new(tx, root);
         rec.annotation = annotation.clone();

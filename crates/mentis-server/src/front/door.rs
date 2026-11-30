@@ -497,7 +497,7 @@ fn forward_or_busy(why: &'static str) -> Door {
 
 /// Whether `op` is a Turn op whose family `MENTIS_RUST_WRITES` names.
 fn turn_writes(shared: &Shared, op: &str) -> bool {
-    turns::family(op).is_some_and(|f| shared.writes(f))
+    turns::family(op).is_some_and(|f| shared.writes(f) || shared.writes(op))
 }
 
 /// A Turn op through the M2 writer, as [`artifact_answer`] does an artifact op: the grant's
@@ -542,17 +542,21 @@ async fn turn_answer(
         host: identity.host.clone(),
     };
     let op = op.to_owned();
+    let report_at = shared.native_via.clone();
     let ran = tokio::task::spawn_blocking(move || {
         writer.run(move |tx| {
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0.0, |since| since.as_secs_f64());
             let mut next = new_id;
+            let token = || crate::session_grant::token().ok();
             let mut world = turns::World {
                 now,
                 new_id: &mut next,
                 window: &window,
                 bundle: &bundle,
+                report_at: Some(&report_at),
+                token: &token,
             };
             turns::job(tx, &op, &grant, &parsed, &mut world)
         })

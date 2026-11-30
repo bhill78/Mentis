@@ -889,7 +889,7 @@ fn pick_ups(rec: &mut Rec<'_, '_>, exp: &Act) -> R<Vec<Act>> {
 }
 
 /// `_delegation`: `Some(reach)` when another execution handed this work out.
-fn delegation(rec: &mut Rec<'_, '_>, exp: &Act) -> R<Option<Option<Py>>> {
+pub(crate) fn delegation(rec: &mut Rec<'_, '_>, exp: &Act) -> R<Option<Option<Py>>> {
     if delegated_on_its_turn(rec, exp)? {
         return Ok(Some(exp.detail_get("reach")?.cloned()));
     }

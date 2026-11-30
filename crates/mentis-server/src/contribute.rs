@@ -6,9 +6,8 @@
 //! resting on the Turn and every held evidence reference, and the `contribution-recorded` act. It
 //! stands for nothing and dispatches nobody.
 //!
-//! **Forwarded before anything is written:** `regarding` (`link_regarding`), artifact byte-range
-//! citations (their held-file checks remain Python's), a session's `under`
-//! (`_session_carries`), and a Brain whose Contributions Conversation isn't opened yet (opening it
+//! **Forwarded before anything is written:** artifact byte-range
+//! citations (their held-file checks remain Python's), and a Brain whose Contributions Conversation isn't opened yet (opening it
 //! is once per Brain). Every refusal is said in Python's words.
 
 use mentis_record::pyjson::{self, Py};
@@ -230,6 +229,7 @@ fn material(
     actor: &str,
     written_by: &Option<String>,
     conversation: &str,
+    carried: Option<&str>,
 ) -> R<(String, Vec<String>, String, bool)> {
     let Some((version, declared)) = crate::turns::definition(rec, kind)? else {
         return fwd("a material Kind the record doesn't define");
@@ -297,12 +297,12 @@ fn material(
         Some(turn),
         Some((&grant.execution, &grant.runtime)),
         Py::None,
-        grant.expectation.as_deref(),
+        carried,
         vec![Py::str(&entry)],
         pyjson::dict([
             ("kind", Py::str(kind)),
             ("links", Py::List(links.iter().map(Py::str).collect())),
-            ("persona", Py::None),
+            ("persona", Py::opt_str(grant.persona.as_deref())),
         ]),
     )?;
     let produced = match rec.relation_version(PRODUCED)? {
@@ -331,16 +331,24 @@ pub(crate) fn contribute(
     args: &Py,
     world: &mut World<'_>,
 ) -> R<Answer> {
-    let w = who(grant)?;
+    let mut w = who(grant)?;
     let session = grant.scope == "manual-session";
+    // The request a session names in `under` is the work this contribution comes out of.
+    let mut under = None;
     if session {
-        if !text_arg(args, "under")?.is_empty() {
-            return fwd("a session's `under` (_session_carries)");
+        match crate::session_work::carried(rec, args, "contribute", &w.actor)? {
+            Ok(Some((carried, conversation))) => {
+                w.parent = Some(carried.clone());
+                w.here = conversation;
+                under = Some(carried);
+            }
+            Ok(None) => {}
+            Err(refusal) => return Ok(refusal),
         }
     } else if let Some(refused) = under_refused(args, "contribute")? {
         return Ok(refused);
     }
-    let said = match authorization(args.get("authorized_by"), None)? {
+    let said = match authorization(args.get("authorized_by"), under.as_deref())? {
         Ok(said) => said,
         Err(why) => return Ok(refused(why)),
     };
@@ -364,8 +372,19 @@ pub(crate) fn contribute(
         Ok(r) => r,
         Err(why) => return Ok(refused(why)),
     };
-    if !regarding.is_empty() {
-        return fwd("`regarding` (held references and link_regarding)");
+    for reference in &regarding {
+        if rec.act(Some(reference))?.is_none() && rec.entry(reference)?.is_none() {
+            return Ok(refused(format!(
+                "regarding names {}, which this record does not hold",
+                crate::artifacts::repr(reference)?
+            )));
+        }
+    }
+    // What the `regards` links refuse (an act that is no expectation or claim) is refused with
+    // nothing written, as Python's transaction rolls the contribution back.
+    let named = Py::List(regarding.iter().map(Py::str).collect());
+    if let Err(why) = crate::regarding::check_regarding(rec, Some(&named))? {
+        return Ok(refused(why));
     }
     let alias = alias(rec, &w.actor)?;
     let word = match kind.as_str() {
@@ -381,6 +400,9 @@ pub(crate) fn contribute(
     if !evidence.is_empty() {
         let listed: Vec<String> = evidence.iter().map(|e| format!("- {e}")).collect();
         lines.push(format!("Evidence:\n{}", listed.join("\n")));
+    }
+    if !regarding.is_empty() {
+        lines.push(format!("Regarding: {}", regarding.join(", ")));
     }
     if let Some(a) = &said {
         let source = a.get("source").and_then(Py::as_str).unwrap_or("");
@@ -436,6 +458,7 @@ pub(crate) fn contribute(
     let material = if matches!(kind.as_str(), "finding" | "problem") {
         Some(material(
             rec, grant, world, &kind, &text, &turn, &evidence, &w.actor, &w.wrote, &cid,
+            w.parent.as_deref(),
         )?)
     } else {
         None
@@ -451,6 +474,9 @@ pub(crate) fn contribute(
         ]);
         if !evidence.is_empty() {
             detail.set("evidence", evidence_py.clone());
+        }
+        if !regarding.is_empty() {
+            detail.set("regarding", named.clone());
         }
         proposed = Some(act(
             rec,
@@ -476,7 +502,7 @@ pub(crate) fn contribute(
     let mut detail = pyjson::dict([
         ("kind", Py::str(&kind)),
         ("evidence", evidence_py),
-        ("regarding", Py::List(Vec::new())),
+        ("regarding", named.clone()),
         ("stands", Py::Bool(false)),
         (
             "material",
@@ -510,6 +536,8 @@ pub(crate) fn contribute(
         about,
         detail,
     )?;
+    let linked =
+        crate::regarding::link_regarding(rec, world, &recorded, &regarding, &w.actor, &None)?;
     let mut body = pyjson::dict([
         ("ok", Py::Bool(true)),
         ("kind", Py::str(&kind)),
@@ -524,8 +552,8 @@ pub(crate) fn contribute(
                 .as_ref()
                 .map_or(Py::None, |(entry, _, _, _)| Py::str(entry)),
         ),
-        ("regarding", Py::List(Vec::new())),
-        ("regards_links", Py::List(Vec::new())),
+        ("regarding", named),
+        ("regards_links", Py::List(linked.iter().map(Py::str).collect())),
         ("note", Py::str(NOTE)),
     ]);
     if let Some(p) = proposed {

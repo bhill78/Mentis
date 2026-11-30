@@ -49,8 +49,8 @@ Status has three meanings:
 | `request_input` | Rust-owned | `request_input`; `turns` / `inputs`. |
 | `timer` | Still Python | M4 wait/wake family; durable keyed timer expectation and native continuation. |
 | `answer` | Still Python | M4 wait/wake family; durable keyed answer and native continuation. |
-| `arm_detached` | Still Python | M4 continuation family; native detached completion/evidence. |
-| `await_work` | Still Python | M4 wait/wake family; indexed completion and native continuation. |
+| `arm_detached` | Rust-owned | `detached`; arms the helper on the M2 writer, token answered once and only its digest recorded. The helper's `POST /api/detached/{op}/report` (a route, not a worker op) is still Python. |
+| `await_work` | Rust-owned in the common case | `waits`; native where the awaited work is claimed met or still moving. Work that was withdrawn or whose runs ended (`awaited_state`) still forwards, and there is no native resumption yet. |
 | `record_discovered_work` | Rust-owned | `discovered_work`; close the documented `regarding` and unusual-value forwards. |
 | `change_workflow` | Rust-owned | `workflow_writes`; changes the Workflow governing an active request on the M2 writer. |
 | `propose_suitability` | Rust-owned | `ladder_writes`. |
@@ -66,7 +66,7 @@ Status has three meanings:
 | `propose_revision` | Rust-owned | `ladder_writes`. |
 | `anchor` | Rust-owned | `conversation_interactions`; version and text-range anchor writer with grapheme boundary checks. |
 | `react` | Rust-owned | `conversation_interactions`; anchor reaction writer with change tracing and ownership enforcement. |
-| `deep_dive` | Still Python | Conversation interaction/delegation family. |
+| `deep_dive` | Rust-owned | `conversation_interactions`; child conversation opener linked to anchor with opening turn and causal acts. |
 | `attach_follow_up` | Rust-owned | `follow_ups`; hands follow-up requests to open work with native continuation/recovery. |
 | `resume_intake` | Still Python | M4 continuation family using native dispatch. |
 | `respond` | Rust-owned | `respond`; close outcome, choice, placement and dispatch variants now that M4 is native. |
@@ -98,13 +98,54 @@ Progress after the inventory commit:
   (`authority_in_force`), enforces standing workflow validity and project repository
   admission, and records the expectation-assigned act with authority snapshot in one
   keyed M2 transaction.
-- `anchor` and `react` are Rust-owned by the `conversation_interactions` family. They provide
+- `anchor`, `react` and `deep_dive` are Rust-owned by the `conversation_interactions` family. They provide
   place/version anchoring (both full-version and text-range grapheme boundary validation
-  with UTF-16 offset support) and short token reactions (with change history and caller
-  ownership enforcement), executing keyed writes inside the M2 writer transaction with
+  with UTF-16 offset support), short token reactions (with change history and caller
+  ownership enforcement), and deep dive child conversation creation (with opening turn,
+  links, and causal acts), executing keyed writes inside the M2 writer transaction with
   byte-for-byte parity against the Python oracle.
 
-The remaining baseline count is therefore **17 still-Python names**.
+- `arm_detached` is Rust-owned by the `detached` family. The run's current carrier arms a
+  helper from its own promise post within the thread of the request armed. The thread
+  placement rule (`threads.placement_refusal`, its refusal listing included) is native in
+  `thread_placement.rs` for any other writer that needs it. The answer returns the one-time
+  report token; the record holds only its SHA-256 and the operation key keeps the answer
+  without it. The report address is the front's own (`--answers-at` parity). Oracle cases pin
+  the token, clock and address on both sides.
+
+  Still Python around it, to port before Python is retired: the report route
+  `POST /api/detached/{op}/report` and the resumption it claims (`claim_resumption` has no
+  native port).
+
+- Compatibility closures (2026-11-30): `respond` and `record_outcome` refuse a placement
+  other than the request's own post natively, with Python's thread listing. Two boundary
+  gaps in the Rust door were closed on the way: `record_material` / `propose_material` of an
+  `outcome` now refuse posts outside the carried work's thread and Conversations it does not
+  run in (`_outcome_misplaced`; Rust had recorded them), and `under` is refused for every
+  Turn op where Python's preamble refuses it (Rust had ignored it on several).
+
+- `regarding` is native for `record_discovered_work`, `record_material` /
+  `propose_material`, `challenge` and `contribute` (`regarding.rs`: `check_regarding`,
+  `link_regarding`, the `regards` Relation defined on first use).
+
+- A session's `contribute` under a request it carries (`_session_carries`) is native; a
+  contributed finding or problem is caused by that request, as Python records it.
+
+- `request_decision` with `on` is native: the post must be a Turn in a Conversation, within
+  the carried work's thread and where the execution may act; a deleted post still forwards.
+
+- `respond` attaches the run's waiting decision forms to its answer post natively
+  (`attach_pending_forms`), and a later `request_decision` of the same run joins its waiting
+  form (`_pending_form_of_run`). Still forwarded: a reply that claims an outcome or could hold
+  a written choice, and a waiting form a question of which has a later word.
+
+- `await_work` is Rust-owned by the `waits` family where the record alone settles it: every
+  validation refusal, the ancestor and circular-wait refusals, a repeated declaration, and
+  the wait on work still running or not yet ended. To port: `awaited_state` for withdrawn or
+  ended work (stop walk, continuation line, pauses) and `claim_resumption`.
+
+The remaining baseline count is therefore **14 still-Python names** (`await_work` keeps the
+forwarded shapes above).
 
 ## M4 blockers that are now removed
 

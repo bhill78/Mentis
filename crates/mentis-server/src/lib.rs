@@ -1,6 +1,7 @@
 //! The Rust front. It owns the public port, answers what the route table gives it and forwards
 //! everything else to Python. `docs/rust/README.md` says who builds what.
 
+pub mod agent_post;
 pub mod artifacts;
 pub mod capability_host;
 mod contribute;
@@ -28,6 +29,10 @@ pub mod session_work;
 pub mod suitability_writes;
 mod summon_participant;
 mod follow_ups;
+mod detached;
+pub mod thread_placement;
+mod regarding;
+mod waits;
 pub mod change_workflow;
 pub mod conversation_interactions;
 pub mod source_acquisition;

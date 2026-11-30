@@ -13,7 +13,7 @@ use crate::artifacts::{Entry, Grant, R, Rec, fwd, repr};
 use crate::leases::{Answer, is_py_space, plain_refusal, structured_with_message};
 use crate::session_grant::SESSION_SCOPE;
 use crate::turns::{
-    CONVERSATION, SUPERSEDES, Who, World, act, admitted, definition, link, links_from, who,
+    CONVERSATION, CONTRIBUTION, SUPERSEDES, Who, World, act, admitted, definition, link, links_from, rendering, who,
 };
 
 const REACTION_CHANGES: &str =
@@ -565,6 +565,235 @@ pub(crate) fn react(
     })
 }
 
+pub(crate) fn deep_dive(
+    rec: &mut Rec<'_, '_>,
+    grant: &Grant,
+    args: &Py,
+    world: &mut World<'_>,
+) -> R<Answer> {
+    if !admitted(rec, grant, "deep_dive")? {
+        return fwd("deep_dive not admitted by the authority in force");
+    }
+    let w = who(grant)?;
+    let session = grant.scope == SESSION_SCOPE;
+
+    let Some(aid) = args.get("anchor").and_then(Py::as_str) else {
+        return Ok(plain_refusal("the record holds no such anchor".into()));
+    };
+    if aid.is_empty() {
+        return Ok(plain_refusal("the record holds no such anchor".into()));
+    }
+
+    let Some(anchor_entry) = rec.entry(aid)? else {
+        return Ok(plain_refusal("the record holds no such anchor".into()));
+    };
+    if anchor_entry.family.as_deref() != Some("entry") {
+        return Ok(plain_refusal("the record holds no such anchor".into()));
+    }
+    if anchor_entry.def_name.as_deref() != Some("anchor") {
+        return Ok(plain_refusal(format!("{aid} is not an anchor")));
+    }
+
+    let root_links = links_from(rec, aid, "anchors-in")?;
+    let Some((_, root)) = root_links.into_iter().next() else {
+        return Ok(plain_refusal("that anchor is in no Turn".into()));
+    };
+
+    let parent = links_from(rec, &root, "in-conversation")?
+        .into_iter()
+        .next()
+        .map(|(_, to)| to);
+
+    if let Err(refusal) = check_where(rec, grant, parent.as_deref(), session, &w, "deep_dive")? {
+        return Ok(refusal);
+    }
+
+    if let Some(now_root) = rec.presented(&root)? {
+        if now_root.deleted {
+            return Ok(plain_refusal("the item this link or act names was deleted".into()));
+        }
+    }
+
+    let Some(why_raw) = args.get("why").and_then(Py::as_str) else {
+        return Ok(plain_refusal("a deep dive says why separate exploration is being opened".into()));
+    };
+    let why = why_raw.trim_matches(is_py_space);
+    if why.is_empty() {
+        return Ok(plain_refusal("a deep dive says why separate exploration is being opened".into()));
+    }
+
+    let custom_name = args
+        .get("name")
+        .and_then(Py::as_str)
+        .map(|s| s.trim_matches(is_py_space))
+        .filter(|s| !s.is_empty());
+    let name = match custom_name {
+        Some(n) => n.to_string(),
+        None => {
+            let char_count = why.chars().count();
+            if char_count <= 60 {
+                format!("Deep dive: {why}")
+            } else {
+                let prefix: String = why.chars().take(59).collect();
+                format!("Deep dive: {prefix}\u{2026}")
+            }
+        }
+    };
+
+    let Some((conv_version, _)) = definition(rec, CONVERSATION)? else {
+        return fwd("a Brain without the Conversation Kind");
+    };
+
+    let child = (world.new_id)("ent");
+    rec.tx.append_entry(&EntryRecord {
+        id: child.clone(),
+        family: "entry".into(),
+        def_name: Some(CONVERSATION.into()),
+        def_version: Some(conv_version),
+        body: pyjson::dict([
+            ("name", Py::str(&name)),
+            ("about", Py::str(why)),
+        ]),
+        attributed_to: w.actor.clone(),
+        written_by: w.wrote.clone(),
+        recorded_at: world.now,
+        origin: Some("human".into()),
+        link_from: None,
+        link_to: None,
+        link_relation: None,
+        link_relation_version: None,
+    })?;
+
+    link(
+        rec,
+        world,
+        &child,
+        &child,
+        "establishes",
+        "created directly",
+        &w.actor,
+        &w.wrote,
+    )?;
+
+    link(
+        rec,
+        world,
+        &w.actor,
+        &child,
+        "participates-in",
+        "takes part",
+        &w.actor,
+        &w.wrote,
+    )?;
+
+    link(
+        rec,
+        world,
+        &child,
+        aid,
+        "opened-from",
+        why,
+        &w.actor,
+        &w.wrote,
+    )?;
+
+    let Some((contrib_version, _)) = definition(rec, CONTRIBUTION)? else {
+        return fwd("a Brain without the Contribution Kind");
+    };
+
+    let opening = (world.new_id)("ent");
+    let parts = vec![
+        pyjson::dict([
+            ("type", Py::str("anchor")),
+            ("ref", Py::str(aid)),
+        ]),
+        pyjson::dict([
+            ("type", Py::str("text")),
+            ("text", Py::str(why)),
+        ]),
+    ];
+
+    rec.tx.append_entry(&EntryRecord {
+        id: opening.clone(),
+        family: "entry".into(),
+        def_name: Some(CONTRIBUTION.into()),
+        def_version: Some(contrib_version),
+        body: pyjson::dict([
+            ("parts", Py::List(parts)),
+            ("addressed_to", Py::List(Vec::new())),
+        ]),
+        attributed_to: w.actor.clone(),
+        written_by: w.wrote.clone(),
+        recorded_at: world.now,
+        origin: None,
+        link_from: None,
+        link_to: None,
+        link_relation: None,
+        link_relation_version: None,
+    })?;
+
+    link(
+        rec,
+        world,
+        &opening,
+        &child,
+        "in-conversation",
+        "said here",
+        &w.actor,
+        &w.wrote,
+    )?;
+
+    let parent_py = parent.as_deref().map(Py::str).unwrap_or(Py::None);
+    act(
+        rec,
+        world,
+        &w.actor,
+        "conversation-opened",
+        Some(&child),
+        Some(&opening),
+        Some((&grant.execution, &grant.runtime)),
+        Py::str(why),
+        w.parent.as_deref(),
+        vec![parent_py.clone(), Py::str(aid)],
+        pyjson::dict([
+            ("opened_from", Py::str(aid)),
+            ("parent", parent_py.clone()),
+        ]),
+    )?;
+
+    act(
+        rec,
+        world,
+        &w.actor,
+        "turn-said",
+        Some(&child),
+        Some(&opening),
+        Some((&grant.execution, &None)),
+        Py::str("the reason this deep dive was opened"),
+        w.parent.as_deref(),
+        Vec::new(),
+        Py::Dict(Vec::new()),
+    )?;
+
+    let rendering = rendering(rec, world, why)?;
+
+    Ok(Answer {
+        status: 200,
+        body: pyjson::dict([
+            ("ok", Py::Bool(true)),
+            ("conversation", Py::str(&child)),
+            ("opening_turn", Py::str(&opening)),
+            ("anchor", Py::str(aid)),
+            ("parent", parent_py),
+            ("name", Py::str(&name)),
+            ("note", Py::str(
+                "a fresh Conversation: nothing of the one the anchor is in was carried into it. Its origin is the anchor and your reason.",
+            )),
+            ("rendering", rendering),
+        ]),
+    })
+}
+
 fn reaction_changes(rec: &mut Rec<'_, '_>, actor: &str) -> R<std::collections::HashMap<String, String>> {
     let mut out = std::collections::HashMap::new();
     rec.tx.query(REACTION_CHANGES, &[Param::Text(actor)], &mut |row| {
@@ -642,7 +871,7 @@ fn check_grapheme_boundaries(text: &str, start: usize, end: usize) -> R<bool> {
     Ok(true)
 }
 
-fn check_where(
+pub(crate) fn check_where(
     rec: &mut Rec<'_, '_>,
     grant: &Grant,
     conv: Option<&str>,
