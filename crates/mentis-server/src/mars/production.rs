@@ -257,10 +257,21 @@ impl PreparedLifecycle {
                 .await;
                 if coordinated.record_error.is_none()
                     && let Some(end) = coordinated.end.as_ref()
-                    && let Err(error) =
-                        super::completion::claim_after_end(&writer, &start, &end.appended)
                 {
-                    coordinated.record_error = Some(error);
+                    match super::completion::claim_after_end(&writer, &start, &end.appended) {
+                        // No claim in the run's closing words: one it made through `respond` is
+                        // reconciled against how it ended. A failure here never fails the run's
+                        // own record.
+                        Ok(None) => {
+                            if let Err(error) =
+                                super::completion::reconcile_at_end(&writer, &start)
+                            {
+                                eprintln!("{error}");
+                            }
+                        }
+                        Ok(Some(_)) => {}
+                        Err(error) => coordinated.record_error = Some(error),
+                    }
                 }
                 coordinated
             }

@@ -498,6 +498,60 @@ async fn request(
             }
         };
     }
+    // A DETACHED HELPER'S REPORT: its one-time token is its authority. Taken here only where this
+    // front starts what it resumes.
+    if method == "POST"
+        && shared.writes("detached_report")
+        && shared.native_dispatch()
+        && let Some(operation) = super::detached_door::operation_of(&path)
+    {
+        let ended = super::detached_door::answer(
+            client,
+            &head,
+            &target,
+            operation,
+            buffer,
+            still_unread,
+            shared,
+            client_closes,
+        )
+        .await;
+        return match ended {
+            Door::Answered { closes } => (
+                if closes { Next::End } else { Next::Another },
+                "detached_report:answered".to_owned(),
+            ),
+            Door::ClientGone => (Next::End, "detached_report:client gone".to_owned()),
+            Door::Aborted(aborted) => {
+                (Next::Aborted(aborted), "detached_report:aborted".to_owned())
+            }
+            Door::Busy(why) => {
+                shared.forwards.busy(Lane::Agent);
+                discard(client, buffer, &head, still_unread).await;
+                let answer = answers::busy_writing(flights::RETRY_AFTER_S);
+                (
+                    give(client, answer).await,
+                    format!("detached_report:busy:rust:{why}"),
+                )
+            }
+            Door::Forward(why) => {
+                let class = forwards::of_door(why);
+                shared.forwards.forwarded(class);
+                probe::trace(0, &format!("detached-report-forward:{why}"));
+                let next = send_on(
+                    client,
+                    peer,
+                    &head,
+                    buffer,
+                    shared,
+                    client_closes,
+                    still_unread,
+                )
+                .await;
+                (next, format!("{filed}:{}:{why}", class.label()))
+            }
+        };
+    }
     if let Decision::Rust { handler: "worker" } = decision
         && method == "POST"
         && path == "/api/worker"

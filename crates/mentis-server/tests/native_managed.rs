@@ -13,6 +13,7 @@ use mentis_record::{Flow, Param};
 use mentis_server::mars::admission;
 use mentis_server::mars::authority;
 use mentis_server::mars::durable::DurableStart;
+use mentis_server::mars::failure;
 use mentis_server::mars::handoff;
 use mentis_server::mars::managed;
 use mentis_server::mars::policy::NativeStartPolicy;
@@ -335,6 +336,140 @@ fn an_intake_resumption_is_a_first_run_not_a_continuation() {
         authored.resumed_from.as_deref(),
         Some("opr-native-claimed-resume")
     );
+    drop(writer);
+    task.join();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A resumed run that failed with nothing recorded says so under the work, once, and the
+/// resumption is spent: the next dispatch of the request (a retry carries no `resumed_from`) is
+/// not refused for naming no hand-off. Nothing is written where the record already says what
+/// became of that hand-off.
+#[test]
+fn a_resumption_that_never_started_is_recorded_once_and_spent() {
+    let (root, seeded) = seed_brain(None);
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let request = text(&seeded, "request");
+    let append = |id: &str, at: f64, act: &str, about: Vec<&str>| {
+        writer
+            .append_act(ActRecord {
+                id: id.into(),
+                at,
+                actor: "mentis".into(),
+                act: act.into(),
+                conversation: Some(text(&seeded, "conversation")),
+                turn: Some(text(&seeded, "turn")),
+                caused_by: Some(request.clone()),
+                about: Some(Py::List(about.into_iter().map(Py::str).collect())),
+                detail: Some(Py::Dict(Vec::new())),
+                ..ActRecord::default()
+            })
+            .unwrap();
+    };
+    let unstarted = |resumed: &str, id: &str| {
+        failure::unstarted_resumption(
+            &writer,
+            &root,
+            &request,
+            resumed,
+            id.into(),
+            1_796_100_300.0,
+            "the request's model is not text",
+        )
+        .unwrap()
+        .is_some()
+    };
+    append(
+        "opr-resumed-1",
+        1_796_100_200.0,
+        "work-resumed",
+        vec![&request],
+    );
+    assert!(!unstarted("opr-no-such-act", "opr-unstarted-0"));
+    assert!(unstarted("opr-resumed-1", "opr-unstarted-1"));
+    assert!(!unstarted("opr-resumed-1", "opr-unstarted-again"));
+    let said = {
+        let request = request.clone();
+        writer
+            .run(move |tx| {
+                let mut rows: Vec<Vec<String>> = Vec::new();
+                tx.query(
+                    "SELECT id, actor, because, detail FROM operational \
+                     WHERE caused_by = ?1 AND act = 'delivery-failed'",
+                    &[Param::Text(&request)],
+                    &mut |row| {
+                        let mut out = Vec::new();
+                        for at in 0..4 {
+                            out.push(row.value(at)?.text().unwrap_or("").to_owned());
+                        }
+                        rows.push(out);
+                        Ok(Flow::Continue)
+                    },
+                )?;
+                Ok(rows)
+            })
+            .unwrap()
+    };
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0][0], "opr-unstarted-1");
+    assert_eq!(said[0][1], text(&seeded, "agent"));
+    assert_eq!(said[0][2], "the request's model is not text");
+    let detail: Value = serde_json::from_str(&said[0][3]).unwrap();
+    assert_eq!(detail["stage"], "handoff");
+    assert_eq!(detail["before_execution_started"], true);
+    let authored = admission::read(&writer, &root, request.clone()).unwrap();
+    assert_eq!(authored.resumed_from, None);
+
+    // A newer resumption owns the work; the older hand-off says nothing about it.
+    append(
+        "opr-resumed-2",
+        1_796_100_201.0,
+        "work-resumed",
+        vec![&request],
+    );
+    append(
+        "opr-resumed-3",
+        1_796_100_202.0,
+        "work-resumed",
+        vec![&request],
+    );
+    assert!(!unstarted("opr-resumed-2", "opr-unstarted-2"));
+    // Held for a deployment: still owed a start, until its release has been tried.
+    append(
+        "opr-held-3",
+        1_796_100_203.0,
+        "dispatch-held",
+        vec![&request],
+    );
+    assert!(!unstarted("opr-resumed-3", "opr-unstarted-3"));
+    assert_eq!(
+        admission::read(&writer, &root, request.clone())
+            .unwrap()
+            .resumed_from
+            .as_deref(),
+        Some("opr-resumed-3")
+    );
+    append(
+        "opr-released-3",
+        1_796_100_204.0,
+        "dispatch-released",
+        vec![&request, "opr-held-3"],
+    );
+    assert!(unstarted("opr-resumed-3", "opr-unstarted-3"));
+    // A hand-off that started has its run to say what happened.
+    append(
+        "opr-resumed-4",
+        1_796_100_205.0,
+        "work-resumed",
+        vec![&request],
+    );
+    append(
+        "opr-started-4",
+        1_796_100_206.0,
+        "execution-started",
+        vec![&request],
+    );
+    assert!(!unstarted("opr-resumed-4", "opr-unstarted-4"));
     drop(writer);
     task.join();
     std::fs::remove_dir_all(root).unwrap();
