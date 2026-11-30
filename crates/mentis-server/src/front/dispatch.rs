@@ -479,12 +479,24 @@ pub(super) async fn answer(
         return refuse(503, "the native dispatcher could not open the Brain writer");
     };
 
+    // While draining, necessary child work still starts: the hand-over names no parent, so the
+    // record says which requests would make it one.
+    let child_of = if shared.native_drain.read().0.draining.is_some() {
+        let (reading, asked) = (writer.clone(), expectation.clone());
+        tokio::task::spawn_blocking(move || {
+            crate::mars::drain::handed_over_children(&reading, &asked)
+        })
+        .await
+        .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let logged = expectation.clone();
     spawn(
         writer,
         expectation,
         ReleaseLaunch::from_shared(shared),
-        Vec::new(),
+        child_of,
         resumed_from,
         logged,
     );
