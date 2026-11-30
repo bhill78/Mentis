@@ -518,7 +518,7 @@ pub fn start(config: &Configuration) -> Result<ExitStatus, Refused> {
         command
             .args(["node", "--server", origin, "--token-file"])
             .arg(node)
-            .args(["--mars", unavailable_mars_command()]);
+            .args(["--mars", &mars_command()]);
         #[cfg(windows)]
         return service::run_windows(&mut command, config, None);
         #[cfg(not(windows))]
@@ -552,7 +552,7 @@ pub fn start(config: &Configuration) -> Result<ExitStatus, Refused> {
         .arg(dist)
         .arg("--route-table")
         .arg(route_table)
-        .args(["--mars", unavailable_mars_command()])
+        .args(["--mars", &mars_command()])
         .env("MENTIS_BOOT_SECRET", &secret)
         .env("MENTIS_OWNER_AUTH_FILE", config.owner_credential());
     if let Some(origin) = &config.public_origin {
@@ -576,6 +576,16 @@ fn unavailable_mars_command() -> &'static str {
     {
         "/bin/false"
     }
+}
+
+/// The core has no runtime prerequisite, but an operator may separately install MARS and set its
+/// command before starting Mentis.  Keeping this at the process boundary means the application
+/// package and the optional runtime package remain independently transferable.
+fn mars_command() -> String {
+    std::env::var("MENTIS_MARS_COMMAND")
+        .ok()
+        .filter(|command| !command.trim().is_empty())
+        .unwrap_or_else(|| unavailable_mars_command().to_owned())
 }
 
 fn boot_secret() -> String {
