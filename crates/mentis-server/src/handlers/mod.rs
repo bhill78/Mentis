@@ -40,6 +40,7 @@ pub const ROUTES: &[Route] = &[
     worker::ROUTE,
     record_post::ROUTE,
     record_post::COMPAT,
+    record_post::CONVERSATION_TURNS,
     static_files::ROUTE,
     window::POSTS,
     window::CONVERSATION,

@@ -43,6 +43,7 @@
     {"id": "response-set-accounting", "method": "GET", "path": "/fluid/api/response-sets/{}/accounting", "owner": "rust"},
     {"id": "personas", "method": "GET", "path": "/api/personas", "owner": "rust"},
     {"id": "conversation-fields", "method": "GET", "path": "/api/conversations/{}", "owner": "rust"},
+    {"id": "conversation-turns", "method": "POST", "path": "/api/conversations/{}/turns", "owner": "rust"},
     {"id": "turn-view", "method": "GET", "path": "/api/turns/{}", "owner": "rust"},
     {"id": "intake", "method": "GET", "path": "/api/intake", "owner": "rust"},
     {"id": "turns", "method": "GET", "path": "/api/turns", "owner": "rust"},

@@ -681,11 +681,16 @@ async fn request(
         }
     }
     if let Decision::Rust { handler } = decision
-        && matches!(handler, "record-only-post" | "record-only-post-compat")
+        && matches!(handler, "record-only-post" | "record-only-post-compat" | "conversation-turns")
         && method == "POST"
-        && path == "/fluid/api/posts"
+        && (path == "/fluid/api/posts" || handler == "conversation-turns")
     {
-        if let Some(answer) = door_refuses(handlers::Door::FluidPost, &head, &method, &path,
+        let door = if handler == "conversation-turns" {
+            handlers::Door::Api
+        } else {
+            handlers::Door::FluidPost
+        };
+        if let Some(answer) = door_refuses(door, &head, &method, &path,
                                            body_unread, shared) {
             if head.expects_continue() { let _ = client.write_all(CONTINUE).await; }
             if !head.has_value("Transfer-Encoding") {

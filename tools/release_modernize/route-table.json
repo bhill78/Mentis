@@ -254,6 +254,12 @@
       "owner": "rust"
     },
     {
+      "id": "conversation-turns",
+      "method": "POST",
+      "path": "/api/conversations/{}/turns",
+      "owner": "rust"
+    },
+    {
       "id": "turn-view",
       "method": "GET",
       "path": "/api/turns/{}",

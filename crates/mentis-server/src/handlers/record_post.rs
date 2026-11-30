@@ -18,6 +18,13 @@ pub const COMPAT: Route = Route {
     answer,
 };
 
+/// The production post door: `POST /api/conversations/{}/turns`.
+pub const CONVERSATION_TURNS: Route = Route {
+    name: "conversation-turns",
+    door: Door::Api,
+    answer,
+};
+
 fn answer(_context: &Context, _ask: &Ask) -> Reply {
     Reply::NotOwned
 }
