@@ -223,6 +223,11 @@ fn select_with(
     let mut generations: Vec<u64> = Vec::new();
     // What is excluded before it, as the account lists it.
     let mut unlisted = Vec::new();
+    // Every runtime weighed, offered or not, as the account's `backends` and `capacity_age` list
+    // MARS's whole answers.
+    let mut catalogued = Vec::new();
+    let mut ages = Vec::new();
+    let mut pending = BTreeSet::new();
     // A NAMED NODE IS THAT NODE OR A REFUSAL: resolved once, by its id or by the label it gave when
     // it linked, and never widened to another node afterwards.
     let fixed_node = request
@@ -249,6 +254,14 @@ fn select_with(
                 continue;
             };
             let place = place_of(offer, runtime, backend);
+            catalogued.push(chooser::backend_row(&place));
+            if let Some(report) = place.report.as_ref().filter(|report| report.is_object()) {
+                let age = capacity::Num::read(report.get("ageSeconds"));
+                ages.push((place.key.clone(), age.map_or(Py::None, |age| age.py)));
+                if report.get("pending") == Some(&Value::Bool(true)) {
+                    pending.insert(place.key.clone());
+                }
+            }
             let available = backend.get("available") == Some(&Value::Bool(true));
             // Why it is not offered: as placement says it, and as the account lists it.
             let exclude = if !available {
@@ -403,6 +416,23 @@ fn select_with(
         now,
     )?;
     let mut account = chosen.inputs.clone();
+    account.set("backends", Py::List(catalogued));
+    let held = account
+        .get("capacity_age")
+        .and_then(|age| age.get("held_s"))
+        .cloned()
+        .unwrap_or(Py::None);
+    account.set(
+        "capacity_age",
+        pyjson::dict([
+            ("held_s", held),
+            ("mars_age_s", Py::Dict(ages)),
+            (
+                "pending",
+                Py::List(pending.into_iter().map(Py::Str).collect()),
+            ),
+        ]),
+    );
     account.set(
         "timing",
         pyjson::dict([

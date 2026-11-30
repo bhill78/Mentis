@@ -1797,32 +1797,7 @@ pub fn choose(
             ("evaluated_at", Py::Float(now)),
             (
                 "backends",
-                Py::List(
-                    places
-                        .iter()
-                        .map(|place| {
-                            let mut entry = pyjson::dict([
-                                ("id", Py::str(&place.runtime)),
-                                (
-                                    "available",
-                                    Py::Bool(
-                                        place.backend.get("available") == Some(&Value::Bool(true)),
-                                    ),
-                                ),
-                                (
-                                    "reason",
-                                    Py::opt_str(
-                                        place.backend.get("reason").and_then(Value::as_str),
-                                    ),
-                                ),
-                            ]);
-                            if place.node != super::LOCAL {
-                                entry.set("node", Py::str(&place.node));
-                            }
-                            entry
-                        })
-                        .collect(),
-                ),
+                Py::List(places.iter().map(backend_row).collect()),
             ),
             (
                 "last_selected",
@@ -3193,6 +3168,25 @@ fn fallback_said(row: &Row, what: &str) -> String {
             ""
         }
     )
+}
+
+/// What `selection_inputs.backends` keeps of a runtime.
+pub fn backend_row(place: &Place) -> Py {
+    let mut entry = pyjson::dict([
+        ("id", Py::str(&place.runtime)),
+        (
+            "available",
+            Py::Bool(place.backend.get("available") == Some(&Value::Bool(true))),
+        ),
+        (
+            "reason",
+            Py::opt_str(place.backend.get("reason").and_then(Value::as_str)),
+        ),
+    ]);
+    if place.node != super::LOCAL {
+        entry.set("node", Py::str(&place.node));
+    }
+    entry
 }
 
 /// An excluded `selection.candidates` row for a place judged no further.
