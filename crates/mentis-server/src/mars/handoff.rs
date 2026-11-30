@@ -144,12 +144,15 @@ pub fn compose_timed(
             request: authored.expectation.clone(),
             execution,
             runtime: String::new(),
-            because: "native production accepted the durable request".into(),
+            // Python's own words for a start nobody gave another reason for (`dispatch._started`).
+            because: "this work was dispatched here".into(),
         },
         decision: StartDecision {
             authority: authored.authority.clone(),
             reused: false,
-            continuity: Vec::new(),
+            // A NEW EXECUTION HANDLE, as Python's summon says of one it did not reuse. Whether the
+            // runtime SESSION continues an earlier one is the end act's `continuity`.
+            continuity: vec!["started fresh".into()],
             requested_runtime: fixed_runtime.clone(),
             requested_model: authored.model.clone(),
             selected_model: None,

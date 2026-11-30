@@ -226,10 +226,14 @@ pub fn decide(
     } else {
         None
     };
-    detail.set(
-        "continuity",
-        Py::List(note.into_iter().map(Py::str).collect()),
-    );
+    // AFTER WHAT THE START ALREADY SAYS OF ITS EXECUTION HANDLE (Python: the summon's notes, then
+    // the session's): the session note is added, never put in their place.
+    let mut notes = match detail.get("continuity") {
+        Some(Py::List(held)) => held.clone(),
+        _ => Vec::new(),
+    };
+    notes.extend(note.into_iter().map(Py::str));
+    detail.set("continuity", Py::List(notes));
     Ok(Decision {
         basis,
         continuation: resumed_from,

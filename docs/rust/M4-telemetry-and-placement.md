@@ -72,7 +72,6 @@ The test lists each (`OPEN` in the side script) so that everything else is pinne
 | `end.detail.runtime_evidence.tooling` | native keeps MARS's raw `mars/tooling`; Python records Mentis's tooling record (`execution.tooling`: cwd, consent, execution_mode, mcp_servers, shell, sandbox, ...) |
 | `end.detail.rendering` | the reply's render check (`web.render_check`) is not ported |
 | `end.detail.runtime_session.consent`, `.context`, `.workflow` | the native continuity basis signs these differently (native runs continue each other; a session Python opened is not continued natively) |
-| `start.because`, `start.detail.continuity` | wording; Python says `["started fresh"]` on a first run |
 | `magnet-context-execution` count | not telemetry: the managed delivery audit has one fewer stage natively |
 
 Not covered by the transcript yet: `audit` (compiled permission rules), `terminated_by` with a matching

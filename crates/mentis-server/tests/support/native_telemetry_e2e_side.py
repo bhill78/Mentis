@@ -55,8 +55,6 @@ ACCEPTED = {
 #: M4 still owes; listed so the test pins everything else and a new difference cannot hide among
 #: them. Remove an entry when its fix lands.
 OPEN = {
-    "start.because": "start wording differs",
-    "start.detail.continuity": "Python says ['started fresh'] on a first run",
     "start.detail.field_binding": "field provenance (dispatch.field_provenance) is not ported",
     "start.detail.field_sources": "field provenance (dispatch.field_provenance) is not ported",
     "start.detail.routing": "Python records its tier routing; native only what the request carried",
