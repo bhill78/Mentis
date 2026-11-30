@@ -122,6 +122,7 @@ for s in scenarios:
     # B deliberately keeps the existing detail-row envelope. New fields are on its
     # decision reads and grouped question states, not synthesized on these rows.
     s["asks"] = home.asks(st, s["ids"])
+    s["needs_you_items"] = enrich(home.needs_you_items(st, at=0))
     surface = worker.Surface(s["brain"], corpus=corpus)
     s["worker_answers"] = []
     worker_cases = [("history", {"set": s["form"]})]
