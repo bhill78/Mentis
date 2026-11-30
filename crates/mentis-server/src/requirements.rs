@@ -720,3 +720,77 @@ pub fn strongest(demands: &[(Option<String>, Option<String>)]) -> (Option<String
         top(&LEVELS, demands.iter().filter_map(|d| d.1.as_ref()).collect()),
     )
 }
+
+/// `requirements.from_routing(routing)`: the requirements an older record implies, from its
+/// `routing` fields (`difficulty`, `inherited_tier`), or what it recorded itself. `None` when it
+/// implies nothing.
+pub fn from_routing(routing: Option<&Py>) -> Option<Py> {
+    let routing = routing.filter(|r| r.truthy())?;
+    if let Some(recorded @ Py::Dict(_)) = routing.get("requirements") {
+        return Some(recorded.clone());
+    }
+    let difficulty = routing.get("difficulty").and_then(Py::as_str);
+    let legacy = compat(difficulty);
+    let inherited = routing
+        .get("inherited_tier")
+        .and_then(Py::as_str)
+        .and_then(tier_need);
+    let (pick, source, from): ((Option<&str>, &str), &str, Py) = match (legacy, inherited) {
+        (Some(legacy), _) => (legacy, "compat", Py::List(Vec::new())),
+        (None, Some(inherited)) => (
+            (Some(inherited.0), inherited.1),
+            "inherited",
+            match routing.get("inherited_from") {
+                Some(Py::List(ids)) => Py::List(ids.clone()),
+                _ => Py::List(Vec::new()),
+            },
+        ),
+        (None, None) => return None,
+    };
+    let one = |value: Option<&str>| match value {
+        Some(value) => pyjson::dict([
+            ("value", Py::str(value)),
+            ("source", Py::str(source)),
+            ("from", from.clone()),
+        ]),
+        None => pyjson::dict([
+            ("value", Py::str("unstated")),
+            ("source", Py::str("default")),
+            ("from", Py::List(Vec::new())),
+        ]),
+    };
+    let scope = legacy.and_then(|_| compat_scope(difficulty));
+    Some(pyjson::dict([
+        ("solution", one(pick.0)),
+        ("reasoning", one(Some(pick.1))),
+        (
+            "relation",
+            pyjson::dict([
+                ("value", Py::str("new")),
+                ("ref", Py::List(Vec::new())),
+                ("source", Py::str("default")),
+            ]),
+        ),
+        (
+            "exploratory",
+            pyjson::dict([
+                ("value", Py::Bool(false)),
+                ("done_when", Py::None),
+                ("source", Py::str("default")),
+            ]),
+        ),
+        (
+            "scope",
+            match scope {
+                Some(scope) => {
+                    pyjson::dict([("value", Py::str(scope)), ("source", Py::str("compat"))])
+                }
+                None => pyjson::dict([
+                    ("value", Py::str("unstated")),
+                    ("source", Py::str("default")),
+                ]),
+            },
+        ),
+        ("requires", Py::List(Vec::new())),
+    ]))
+}
