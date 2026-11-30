@@ -31,8 +31,9 @@ def _option(args: list[str], name: str) -> str:
 
 def _respond(record: str, via: str, capability: str, key: str) -> dict[str, Any]:
     body = {"corpus": record, "op": "respond",
-            "args": {"text": "The piece is done.", "outcome": "met",
-                     "because": "done as asked", "op_key": key}}
+            "args": {"text": "The piece is done.",
+                     "outcome": {"result": "met", "summary": "done as asked"},
+                     "op_key": key}}
     request = urllib.request.Request(
         via.rstrip("/") + "/api/worker", method="POST",
         data=json.dumps(body).encode("utf-8"),
