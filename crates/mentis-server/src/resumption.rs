@@ -1429,6 +1429,247 @@ pub(crate) fn awaited_now(rec: &mut Rec<'_, '_>, awaited: &str) -> R<AwaitedNow>
     })
 }
 
+/// The report ids resumptions of this work already handed to its carrier (`handed_reports`).
+fn reports_handed(own: &[Act]) -> R<HashSet<String>> {
+    let mut out = HashSet::new();
+    for a in own.iter().filter(|a| a.is(RESUMED)) {
+        match a.detail_get("detached_reports")? {
+            None => {}
+            Some(Py::List(reports)) => {
+                for report in reports {
+                    match report.get("report").and_then(|r| r.get("id")) {
+                        Some(Py::Str(id)) => {
+                            out.insert(id.clone());
+                        }
+                        _ => return fwd("a handed-over report this can't read"),
+                    }
+                }
+            }
+            Some(_) => return fwd("handed-over reports that aren't a list"),
+        }
+    }
+    Ok(out)
+}
+
+/// The decisions and the inputs this work asked for that nobody has answered
+/// (`waiting_on(parent)["decisions"]` and `["inputs"]`, unanswered), in order.
+pub(crate) fn open_asks(rec: &mut Rec<'_, '_>, parent: &str) -> R<(Vec<String>, Vec<String>)> {
+    let waiting = Reading::new(rec).waiting(parent)?;
+    Ok((
+        waiting
+            .decisions
+            .iter()
+            .filter(|d| !d.answered)
+            .map(|d| d.expectation.clone())
+            .collect(),
+        waiting
+            .inputs
+            .iter()
+            .filter(|i| !i.answered)
+            .map(|i| i.expectation.clone())
+            .collect(),
+    ))
+}
+
+/// `completion.continuation(cv, expectation, owner_wait=..)`: what the record says can continue
+/// this request, without reading prose.
+pub(crate) fn continuation(
+    rec: &mut Rec<'_, '_>,
+    exp: &Act,
+    owner_wait: Option<&str>,
+    now: f64,
+) -> R<Py> {
+    let source = |kind: &str, id: &str| pyjson::dict([("kind", Py::str(kind)), ("ref", Py::str(id))]);
+    let parent = carried_parent(rec, exp)?;
+    let mut r = Reading::new(rec);
+    let waiting = r.waiting(&exp.id)?;
+    let own = r.own(&exp.id)?;
+    let mut sources = Vec::new();
+    for c in waiting.required.iter().filter(|c| c.moving()) {
+        sources.push(source("child", &c.expectation));
+    }
+    // A child that returned with resume_on_return after this work last resumed will resume it
+    // when the run ends.
+    let resumed_at = own
+        .iter()
+        .filter(|a| a.is(RESUMED))
+        .map(|a| a.at)
+        .fold(0.0_f64, f64::max);
+    for c in &waiting.required {
+        if c.state == "returned" && c.resume_on_return && c.ended_at.unwrap_or(0.0) > resumed_at {
+            sources.push(source("child", &c.expectation));
+        }
+    }
+    for w in waiting.awaited.iter().filter(|w| !w.ended) {
+        sources.push(source("work", &w.expectation));
+    }
+    for d in waiting.decisions.iter().filter(|d| !d.answered) {
+        sources.push(source("decision", &d.expectation));
+    }
+    for i in waiting.inputs.iter().filter(|i| !i.answered) {
+        sources.push(source("input", &i.expectation));
+    }
+    // An unreported helper counts only until its deadline.
+    let handed = reports_handed(&own)?;
+    for d in &waiting.detached {
+        let counts = match &d.report {
+            Some(report) => !handed.contains(&report.id),
+            None => now <= d.deadline,
+        };
+        if counts {
+            sources.push(source("detached", &d.operation));
+        }
+    }
+    if let Some(parent) = parent {
+        sources.push(source("parent", &parent));
+    }
+    if let Some(action) = owner_wait.filter(|a| !a.is_empty()) {
+        sources.push(pyjson::dict([
+            ("kind", Py::str("owner-wait")),
+            ("action", Py::str(action)),
+            ("automatic", Py::Bool(false)),
+        ]));
+    }
+    Ok(pyjson::dict([
+        ("recorded", Py::Bool(!sources.is_empty())),
+        ("sources", Py::List(sources)),
+    ]))
+}
+
+/// `completion._carried_parent`: the request this one returns to, while somebody still carries
+/// it and the owner has not stopped it.
+fn carried_parent(rec: &mut Rec<'_, '_>, exp: &Act) -> R<Option<String>> {
+    let Some(parent) = exp.caused_by.clone().filter(|p| !p.is_empty()) else {
+        return Ok(None);
+    };
+    if !says(exp, "returns_to")? {
+        return Ok(None);
+    }
+    if rec.expectation(Some(&parent))?.is_none() {
+        return Ok(None);
+    }
+    let state = Reading::new(rec).state(&parent)?;
+    if !state.satisfied_by.is_empty() || state.withdrawn.truthy() {
+        return Ok(None);
+    }
+    if !state.carrier.as_deref().is_some_and(|c| !c.is_empty()) {
+        return Ok(None);
+    }
+    if crate::session_work::parked_over(rec, &parent)?.is_some() {
+        return Ok(None);
+    }
+    Ok(Some(parent))
+}
+
+/// `completion._rules` for a claim of met made by a run that is still going, as far as the
+/// waiting model says it (rules 1 to 3): `(reasons that keep it pending, notes that do not)`.
+/// The claim is the newest thing written, so no run started after it and no review of this work
+/// ended after it. A claim whose run already ended is the run end's to reconcile: it forwards.
+pub(crate) fn live_claim_holds(
+    rec: &mut Rec<'_, '_>,
+    exp: &Act,
+    execution: &str,
+    now: f64,
+) -> R<(Vec<String>, Vec<String>)> {
+    let (mut reasons, mut notes) = (Vec::new(), Vec::new());
+    let unseen = crate::mars::recovery::unseen_follow_ups(rec, exp, execution)?;
+    let delegated: Vec<Act> = rec
+        .children(&exp.id)?
+        .into_iter()
+        .filter(|a| a.is("work-delegated") && a.about.truthy())
+        .collect();
+    let mut r = Reading::new(rec);
+    let own = r.own(&exp.id)?;
+    let mine: Vec<&Act> = own
+        .iter()
+        .filter(|a| a.is(STARTED) && a.execution.as_deref() == Some(execution))
+        .collect();
+    let Some(run) = mine.iter().max_by_key(|a| a.seq) else {
+        return fwd("a claim by an execution with no run of this work");
+    };
+    // `cv.run_end(run)`: by the start act, never by the execution id.
+    if r.rec.children(&run.id)?.iter().any(is_end) {
+        return fwd("a claim made after its run ended, which the end reconciles");
+    }
+    reasons.push("its run has not ended yet".to_owned());
+    if !unseen.is_empty() {
+        reasons.push(format!(
+            "an owner follow-up arrived after this run began: {}",
+            unseen.join(", ")
+        ));
+    }
+    let waiting = r.waiting(&exp.id)?;
+    let handed = reports_handed(&own)?;
+    for d in &waiting.detached {
+        match &d.report {
+            // Past its deadline it continues nothing, so it holds nothing.
+            None if now > d.deadline => {}
+            None => reasons.push(format!("detached operation {} has no report yet", d.operation)),
+            Some(report) if !handed.contains(&report.id) => {
+                if !mine.iter().any(|a| a.seq > report.seq) {
+                    reasons.push(format!(
+                        "detached report {} has not been handed to its carrier",
+                        report.id
+                    ));
+                }
+            }
+            Some(_) => {}
+        }
+    }
+    for d in waiting.decisions.iter().filter(|d| !d.answered) {
+        reasons.push(format!("decision {} is open", d.expectation));
+    }
+    for i in waiting.inputs.iter().filter(|i| !i.answered) {
+        reasons.push(format!("input {} is awaited", i.expectation));
+    }
+    let mut declared: HashSet<String> = HashSet::new();
+    let mut halted: Vec<String> = Vec::new();
+    for c in &waiting.required {
+        declared.insert(c.expectation.clone());
+        if c.moving() {
+            reasons.push(format!("child {} has not ended", c.expectation));
+        } else if c.state == "interrupted" {
+            halted.push(c.expectation.clone());
+        }
+    }
+    for w in waiting.awaited.iter().filter(|w| !w.ended) {
+        reasons.push(format!("awaited work {} has not ended", w.expectation));
+    }
+    let mut running: Vec<String> = Vec::new();
+    for a in &delegated {
+        let child = match a.about_first()? {
+            Some(Py::Str(child)) => child.clone(),
+            _ => return fwd("a delegation naming something that isn't an id"),
+        };
+        let s = r.child(&child)?;
+        if s.moving() {
+            if !declared.contains(&child) && !running.contains(&child) {
+                running.push(child);
+            }
+        } else if s.state == "interrupted" {
+            halted.push(child);
+        } else if s.claimed_met_by.is_empty() {
+            notes.push(format!("child {child} not met"));
+        }
+    }
+    if !running.is_empty() {
+        reasons.push(format!("delegated work still running: {}", running.join(", ")));
+    }
+    if !halted.is_empty() {
+        let mut once: Vec<String> = Vec::new();
+        for child in halted {
+            if !once.contains(&child) {
+                once.push(child);
+            }
+        }
+        reasons.push(format!(
+            "delegated work stopped for a consent change and not restarted: {}",
+            once.join(", ")
+        ));
+    }
+    Ok((reasons, notes))
+}
+
 /// Whether handed-out work is still moving: `_child_state(id)["state"]` is running or not ended.
 pub(crate) fn child_moving(rec: &mut Rec<'_, '_>, id: &str) -> R<bool> {
     Ok(Reading::new(rec).child(id)?.moving())

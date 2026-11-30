@@ -497,71 +497,18 @@ pub(crate) fn delegate(
     let execution = grant.execution.clone().unwrap_or_default();
     let unseen = crate::mars::recovery::unseen_follow_ups(rec, &asked, &execution)?;
     if !unseen.is_empty() {
-        let mut shown = Vec::new();
-        for attached in &unseen {
-            let request = match rec.act(Some(attached))? {
-                Some(act) => act.detail_get("request")?.cloned().unwrap_or(Py::None),
-                None => return fwd("a follow-up the record does not hold"),
-            };
-            // `dispatch.request_words`: the words of the post it was asked on, as Mentis shows
-            // it now; nothing for a deleted one. A request Fluid routed is worded by Python.
-            let words = match request.as_str().filter(|r| !r.is_empty()) {
-                None => String::new(),
-                Some(request) => match rec.act(Some(request))? {
-                    None => String::new(),
-                    Some(asked_for) => match asked_for.turn.clone().filter(|t| !t.is_empty()) {
-                        None => String::new(),
-                        Some(turn) => {
-                            if rec.on_turn(&turn)?.iter().any(|a| a.is("agent-request-routed")) {
-                                return fwd("a routed follow-up, whose words Python reads");
-                            }
-                            if let Some(conversation) =
-                                asked_for.conversation.as_deref().filter(|c| !c.is_empty())
-                                && crate::agent_post::claimed_by_a_magnet(rec, conversation)?
-                            {
-                                return fwd("a follow-up in a Magnet's Conversation");
-                            }
-                            rec.presented_flow_text(&turn)?.unwrap_or_default()
-                        }
-                    },
-                },
-            };
-            shown.push(pyjson::dict([
-                ("attached", Py::str(attached)),
-                ("request", request),
-                ("words", Py::str(words)),
-            ]));
-        }
-        act(
+        let mut body = crate::turns::show_follow_ups(
             rec,
             world,
+            grant,
             &w.actor,
-            "follow-up-shown",
-            None,
-            None,
-            Some((&grant.execution, &grant.runtime)),
-            Py::None,
-            Some(&parent),
-            unseen.iter().map(Py::str).collect(),
-            pyjson::dict([("follow_ups", strs(&unseen))]),
+            &parent,
+            &unseen,
+            "Nothing was delegated. Read it, reconcile your plan with it, and delegate again \
+             only what it still needs.",
         )?;
-        return Ok(Answer {
-            status: 200,
-            body: pyjson::dict([
-                ("ok", Py::Bool(false)),
-                (
-                    "why",
-                    Py::str(
-                        "the owner gave a follow-up on this work after this run was given its \
-                         instructions; it is their latest word on it. Nothing was delegated. \
-                         Read it, reconcile your plan with it, and delegate again only what it \
-                         still needs.",
-                    ),
-                ),
-                ("follow_ups", Py::List(shown)),
-                ("delegated", Py::Bool(false)),
-            ]),
-        });
+        body.set("delegated", Py::Bool(false));
+        return Ok(Answer { status: 200, body });
     }
     let quoted = repr(&target)?;
     if !crate::session_work::is_kind(rec, &target, "participant")? {

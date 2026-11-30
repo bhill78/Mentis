@@ -47,6 +47,8 @@ use crate::turns::{EXPECTATION, FollowUp, World, act, follow_up_for, say, who};
 const OUTCOME_RECORDED: &str = "manual-session-outcome-recorded";
 const CLAIMED: &str = "outcome-claimed";
 pub(crate) const PENDING: &str = "outcome-pending";
+/// Why `review_quiet` forwards where the Workflow governing a request has a review step.
+const REVIEW_STEP: &str = "a Workflow with a review step (review_required)";
 const MET: &str = "expectation-met";
 const DISCOVERED: &str = "work-discovered";
 const ASSIGNED: &str = "expectation-assigned";
@@ -621,7 +623,7 @@ fn review_quiet(rec: &mut Rec<'_, '_>, exp: &Act) -> R<()> {
                 let what = row.get("what").cloned().unwrap_or(Py::None);
                 let key = row.get("key").cloned().unwrap_or(Py::None);
                 if is_review([&what, &key], &persona)? {
-                    return fwd("a Workflow with a review step (review_required)");
+                    return fwd(REVIEW_STEP);
                 }
             }
         }
@@ -883,6 +885,48 @@ pub(crate) fn native_reasons(
 }
 
 fn native_review_passed(rec: &mut Rec<'_, '_>, work: &Act, claim: &Act) -> R<bool> {
+    review_passed_beside(rec, work, claim.actor.as_deref(), claim.execution.as_deref())
+}
+
+/// `completion._rules` rules 4 and 5 for a claim by `actor` in `execution`: the reasons a review
+/// its Workflow requires, or an effectiveness verdict not recorded, keeps it pending.
+pub(crate) fn review_and_verdict_holds(
+    rec: &mut Rec<'_, '_>,
+    work: &Act,
+    actor: &str,
+    execution: &str,
+) -> R<Vec<String>> {
+    let mut reasons = Vec::new();
+    let required = match review_quiet(rec, work) {
+        Ok(()) => false,
+        Err(crate::artifacts::Stop::Forward(REVIEW_STEP)) => !native_review_request(rec, work)?,
+        Err(other) => return Err(other),
+    };
+    if required && !review_passed_beside(rec, work, Some(actor), Some(execution))? {
+        reasons.push("review required".to_owned());
+    }
+    let missing = effectiveness_verdicts_missing(rec, work)?;
+    if !missing.is_empty() {
+        reasons.push(format!(
+            "effectiveness verdict not recorded: an outcome of {} (result worked|failed|inconclusive)",
+            missing.join(", ")
+        ));
+    }
+    Ok(reasons)
+}
+
+/// `completion.one_line(value, limit)`, for a claim's words.
+pub(crate) fn claim_line(text: &str, limit: usize) -> String {
+    one_line(text, limit)
+}
+
+/// `completion.review_passed`, with a claimant the record may not hold yet.
+fn review_passed_beside(
+    rec: &mut Rec<'_, '_>,
+    work: &Act,
+    actor: Option<&str>,
+    execution: Option<&str>,
+) -> R<bool> {
     let own = own_acts(rec, &work.id)?;
     let mut claimants = Vec::new();
     let mut runs = Vec::new();
@@ -905,8 +949,8 @@ fn native_review_passed(rec: &mut Rec<'_, '_>, work: &Act, claim: &Act) -> R<boo
             runs.extend(act.execution.clone());
         }
     }
-    claimants.extend(claim.actor.clone());
-    runs.extend(claim.execution.clone());
+    claimants.extend(actor.map(str::to_owned));
+    runs.extend(execution.map(str::to_owned));
     let mut newest: Option<Act> = None;
     for verdict in rec.of_kind("review-verdict")? {
         if verdict
