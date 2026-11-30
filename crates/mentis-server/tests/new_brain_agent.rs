@@ -196,32 +196,37 @@ async fn a_brain_made_without_python_takes_an_agent_and_runs_what_it_is_asked() 
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let acts = under(reader.as_ref(), &request);
-        if has(&acts, "result-returned") {
-            assert!(has(&acts, "execution-started"), "{acts:#?}");
+        if has(&acts, "expectation-met") {
+            for act in ["execution-started", "result-returned", "outcome-claimed"] {
+                assert!(has(&acts, act), "{act}: {acts:#?}");
+            }
             break;
         }
         assert!(
             Instant::now() < deadline,
-            "the request never returned a result: {acts:#?}"
+            "the request never completed: {acts:#?}"
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    // activity, the result and the completion, as the owner's screens read them
+    // activity and the result, as the owner's screens read them
     let (status, activity) = send(address, "GET", "/api/activity", None).await;
     assert_eq!(status, 200, "{activity}");
+    assert!(
+        activity.to_string().contains("result-returned"),
+        "{activity}"
+    );
     let (status, thread) = send(
         address,
         "GET",
-        &format!("/fluid/api/collections/conversation?id={welcome}"),
+        &format!("/fluid/api/search?conversation={welcome}&q=native%20stand-in"),
         None,
     )
     .await;
     assert_eq!(status, 200, "{thread}");
-    eprintln!(
-        "acts under the request: {:#?}",
-        under(reader.as_ref(), &request)
+    assert!(
+        thread.to_string().contains("native stand-in answer"),
+        "{thread}"
     );
-    eprintln!("activity: {activity}");
 
     // the owner's own token also records a note
     let note = json!({"conversation": welcome, "author": owner, "text": "Noted.",

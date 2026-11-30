@@ -214,7 +214,8 @@ fn a_version(rec: &mut Rec<'_, '_>, conversation: &str) -> R<Option<Answer>> {
 /// `version_refusal`'s words.
 pub(crate) fn version_words(conversation: &str, root: &str) -> String {
     format!(
-        "{conversation} is a later version of conversation {root} (its name), not a          conversation of its own; name {root} instead"
+        "{conversation} is a later version of conversation {root} (its name), not a \
+         conversation of its own; name {root} instead"
     )
 }
 

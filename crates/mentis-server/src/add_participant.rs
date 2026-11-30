@@ -22,7 +22,7 @@ use mentis_record::pyjson::{self, Py, dict};
 use mentis_record::write::{EntryRecord, Txn, WriteError, Writer, opkeys};
 use mentis_record::{Flow, Param};
 
-use crate::artifacts::{R, Rec, Stop, fwd, repr, text_col};
+use crate::artifacts::{R, Rec, Stop, fwd, text_col};
 use crate::leases::is_py_space;
 use crate::session_grant::{Named, RENAMED, alias_problem, participants, reserved_as};
 use crate::turns::{act_at, definition, link_at};
@@ -177,14 +177,39 @@ fn former(rec: &mut Rec<'_, '_>, all: &[Named], alias: &str) -> R<Option<(String
     Ok(None)
 }
 
+/// `repr(text)` of ASCII text, which every name here is: Python's quote and its escapes.
+fn repr(text: &str) -> String {
+    let quote = if text.contains('\'') && !text.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut out = String::from(quote);
+    for c in text.chars() {
+        match c {
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            c if c == '\\' || c == quote => {
+                out.push('\\');
+                out.push(c);
+            }
+            c if c.is_ascii_control() => out.push_str(&format!("\\x{:02x}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out.push(quote);
+    out
+}
+
 /// `participant_names.alias_problem(alias)`'s words, for an ASCII alias.
-fn problem(alias: &str) -> R<Option<String>> {
+fn problem(alias: &str) -> Option<String> {
     if !alias_problem(alias) {
-        return Ok(None);
+        return None;
     }
     let bare = alias.strip_prefix('@').unwrap_or(alias);
     if bare.is_empty() {
-        return Ok(Some("a Participant needs a name".into()));
+        return Some("a Participant needs a name".into());
     }
     let mut bad: Vec<char> = Vec::new();
     for c in bare.chars() {
@@ -199,7 +224,7 @@ fn problem(alias: &str) -> R<Option<String>> {
         for &c in bad.iter().take(6) {
             shown.push(match c {
                 ' ' => "a space".to_owned(),
-                '!'..='~' => repr(c.encode_utf8(&mut [0; 4]))?,
+                '!'..='~' => repr(c.encode_utf8(&mut [0; 4])),
                 // a control character has no Unicode name
                 c => format!("U+{:04X}", u32::from(c)),
             });
@@ -210,17 +235,17 @@ fn problem(alias: &str) -> R<Option<String>> {
             if bad.len() > 6 { " and more" } else { "" }
         )
     };
-    Ok(Some(format!(
+    Some(format!(
         "{} is not a name a Participant may take: after the leading @, a name may use only \
          {ALLOWED}{said}",
-        repr(alias)?
-    )))
+        repr(alias)
+    ))
 }
 
 /// `participant_alias_refusal(alias)`: why no Participant may newly take this alias.
 fn new_name_refusal(rec: &mut Rec<'_, '_>, all: &[Named], alias: &str) -> R<Option<Py>> {
     let hit = reserved_as(alias);
-    let problem = problem(alias)?;
+    let problem = problem(alias);
     let mut out = if let Some((participant, now)) = former(rec, all, alias)? {
         dict([
             (
@@ -245,8 +270,8 @@ fn new_name_refusal(rec: &mut Rec<'_, '_>, all: &[Named], alias: &str) -> R<Opti
                     "{} reads as {}, which is a runtime or model name; a Participant may not be \
                      called by one, because a name is a label for somebody and never chooses \
                      where work runs. Choose another name",
-                    repr(alias)?,
-                    repr(hit)?
+                    repr(alias),
+                    repr(hit)
                 )),
             ),
             ("alias", Py::str(alias)),
@@ -262,7 +287,7 @@ fn new_name_refusal(rec: &mut Rec<'_, '_>, all: &[Named], alias: &str) -> R<Opti
 }
 
 /// `refuse_reserved(participant)`: an existing Participant no longer addressed by that name.
-fn existing_refusal(participant: &str, alias: &str) -> R<Option<Py>> {
+fn existing_refusal(participant: &str, alias: &str) -> Option<Py> {
     let hit = reserved_as(alias);
     let rename = format!("/api/participants/{participant}/rename");
     if alias_problem(alias) {
@@ -273,7 +298,7 @@ fn existing_refusal(participant: &str, alias: &str) -> R<Option<Py>> {
                     "{} is no longer a name a Participant may be called by: a name may use only \
                      {ALLOWED}. The owner must rename this Participant before it is addressed by \
                      name again",
-                    repr(alias)?
+                    repr(alias)
                 )),
             ),
             ("alias", Py::str(alias)),
@@ -284,25 +309,23 @@ fn existing_refusal(participant: &str, alias: &str) -> R<Option<Py>> {
             out.set("reserved", Py::str(hit));
         }
         out.set("rename", Py::str(rename));
-        return Ok(Some(out));
+        return Some(out);
     }
-    let Some(hit) = hit else {
-        return Ok(None);
-    };
-    Ok(Some(dict([
+    let hit = hit?;
+    Some(dict([
         (
             "error",
             Py::str(format!(
                 "{alias} is named like the runtime or model {}, which a Participant may no \
                  longer be; the owner must rename this Participant before it is addressed again",
-                repr(hit)?
+                repr(hit)
             )),
         ),
         ("alias", Py::str(alias)),
         ("participant", Py::str(participant)),
         ("reserved", Py::str(hit)),
         ("rename", Py::str(rename)),
-    ])))
+    ]))
 }
 
 /// What `bring_in` came to.
@@ -318,7 +341,7 @@ fn bring_in(rec: &mut Rec<'_, '_>, world: &mut World<'_>, asked: &Asked) -> R<Br
     let existed = all.iter().find(|p| p.alias == asked.alias);
     let participant = match existed {
         Some(found) => {
-            if let Some(refusal) = existing_refusal(&found.id, &found.alias)? {
+            if let Some(refusal) = existing_refusal(&found.id, &found.alias) {
                 return Ok(Brought::Answer(refusal));
             }
             found.id.clone()

@@ -316,7 +316,7 @@ fn bringing_a_participant_in_costs_the_same_over_tenfold_unrelated_history() {
             // moves with the record's history and not with how many Participants this test made
             let step = json!({"conversation": c1, "at": T0 + f64::from(attempt),
                 "body": {"alias": "@Ada", "author": owner, "op": format!("{phase}-{attempt}")},
-                "ids": [format!("{phase}-{attempt}-0")]});
+                "ids": (0..4).map(|i| format!("{phase}-{attempt}-{i}")).collect::<Vec<_>>()});
             let before = steps.load(Ordering::Relaxed);
             for _ in 0..2 {
                 assert!(matches!(
