@@ -204,8 +204,8 @@ Progress after the inventory commit:
 
   Forwarded, decided before anything is written: a hand-started session; picked-up discovered
   work (`expectation`); `execution_mode`; a named `runtime`, `model` or `effort` and their
-  bases; `topics`; a parent that is a finding; a renamed Participant; a Participant with a declared runtime
-  default (the MARS catalogue judges it); an unseen follow-up of the owner's (shown instead);
+  bases; a Topic of another Conversation; a parent that is a finding; a renamed Participant; a Participant with a declared runtime
+  default (the MARS catalogue judges it); an unseen follow-up of the owner's whose request Fluid routed;
   governing material or a referenced post that is deleted or inert (Python's refusal words). On
   TEST's last 400 delegations 89 name a runtime: that is the next shape to port, and it needs
   the MARS catalogue in the job (`_named_runtime_lacks`, the judge, `_default_tier_words`).

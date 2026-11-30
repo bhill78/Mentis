@@ -7,9 +7,9 @@
 //! not read is decided before anything is written and forwards, so Python answers it whole:
 //! a hand-started session, picked-up discovered work, `execution_mode`,
 //! a named runtime, model or effort (and their
-//! bases), `topics`, `restricted`, another Conversation, a parent that is a finding, a
+//! bases), a parent that is a finding, a
 //! Participant with a declared runtime default (the MARS catalogue judges it), and an unseen
-//! follow-up of the owner's.
+//! follow-up of the owner's whose request Fluid routed.
 //!
 //! One keyed transaction: the Participant's place in the Conversation, the Turn, the child
 //! request and the `work-delegated` act. The door is handed the child's dispatch and starts it.
@@ -63,7 +63,7 @@ const DIFFICULTIES: [&str; 6] = [
 const TIERS: [&str; 3] = ["economy", "coding", "frontier"];
 
 /// The arguments this port does not read at all: each forwards, before anything is read.
-const FORWARDED: [(&str, &str); 8] = [
+const FORWARDED: [(&str, &str); 7] = [
     ("expectation", "picked-up discovered work"),
     ("execution_mode", "a stated execution mode"),
     ("runtime", "a named runtime"),
@@ -71,7 +71,6 @@ const FORWARDED: [(&str, &str); 8] = [
     ("effort", "a named effort"),
     ("constraint_basis", "a constraint's basis"),
     ("constraint_bases", "a constraint's bases"),
-    ("topics", "Topics to file the delegation under"),
 ];
 
 fn strip(text: &str) -> &str {
@@ -491,10 +490,78 @@ pub(crate) fn delegate(
     let Some(asked) = rec.expectation(Some(&parent))? else {
         return fwd("a run whose request the record does not hold");
     };
-    // The owner's later word comes first: Python shows it instead, and records the showing.
+    // THE OWNER'S LATER WORD COMES FIRST. A follow-up handed to this work since this run was
+    // given its instructions is shown here, once, instead of the delegation; nothing is
+    // delegated, and asking again proceeds (`_show_follow_ups`). Marked seen with the op key, in
+    // one transaction.
     let execution = grant.execution.clone().unwrap_or_default();
-    if !crate::mars::recovery::unseen_follow_ups(rec, &asked, &execution)?.is_empty() {
-        return fwd("an unseen follow-up of the owner's, shown instead of delegating");
+    let unseen = crate::mars::recovery::unseen_follow_ups(rec, &asked, &execution)?;
+    if !unseen.is_empty() {
+        let mut shown = Vec::new();
+        for attached in &unseen {
+            let request = match rec.act(Some(attached))? {
+                Some(act) => act.detail_get("request")?.cloned().unwrap_or(Py::None),
+                None => return fwd("a follow-up the record does not hold"),
+            };
+            // `dispatch.request_words`: the words of the post it was asked on, as Mentis shows
+            // it now; nothing for a deleted one. A request Fluid routed is worded by Python.
+            let words = match request.as_str().filter(|r| !r.is_empty()) {
+                None => String::new(),
+                Some(request) => match rec.act(Some(request))? {
+                    None => String::new(),
+                    Some(asked_for) => match asked_for.turn.clone().filter(|t| !t.is_empty()) {
+                        None => String::new(),
+                        Some(turn) => {
+                            if rec.on_turn(&turn)?.iter().any(|a| a.is("agent-request-routed")) {
+                                return fwd("a routed follow-up, whose words Python reads");
+                            }
+                            if let Some(conversation) =
+                                asked_for.conversation.as_deref().filter(|c| !c.is_empty())
+                                && crate::agent_post::claimed_by_a_magnet(rec, conversation)?
+                            {
+                                return fwd("a follow-up in a Magnet's Conversation");
+                            }
+                            rec.presented_flow_text(&turn)?.unwrap_or_default()
+                        }
+                    },
+                },
+            };
+            shown.push(pyjson::dict([
+                ("attached", Py::str(attached)),
+                ("request", request),
+                ("words", Py::str(words)),
+            ]));
+        }
+        act(
+            rec,
+            world,
+            &w.actor,
+            "follow-up-shown",
+            None,
+            None,
+            Some((&grant.execution, &grant.runtime)),
+            Py::None,
+            Some(&parent),
+            unseen.iter().map(Py::str).collect(),
+            pyjson::dict([("follow_ups", strs(&unseen))]),
+        )?;
+        return Ok(Answer {
+            status: 200,
+            body: pyjson::dict([
+                ("ok", Py::Bool(false)),
+                (
+                    "why",
+                    Py::str(
+                        "the owner gave a follow-up on this work after this run was given its \
+                         instructions; it is their latest word on it. Nothing was delegated. \
+                         Read it, reconcile your plan with it, and delegate again only what it \
+                         still needs.",
+                    ),
+                ),
+                ("follow_ups", Py::List(shown)),
+                ("delegated", Py::Bool(false)),
+            ]),
+        });
     }
     let quoted = repr(&target)?;
     if !crate::session_work::is_kind(rec, &target, "participant")? {
@@ -1332,6 +1399,22 @@ pub(crate) fn delegate(
         Some(Py::Str(kind)) => kind.clone(),
         Some(_) => return fwd("an expectation kind that isn't text"),
     };
+    // The Topics the delegation is filed under, of this Conversation.
+    let topics: Vec<String> = match args.get("topics") {
+        None => Vec::new(),
+        Some(v) if !v.truthy() => Vec::new(),
+        Some(Py::List(items)) => {
+            let mut out = Vec::new();
+            for item in items {
+                match item {
+                    Py::Str(topic) if !topic.is_empty() => out.push(topic.clone()),
+                    _ => return fwd("a Topic named by something that isn't an id"),
+                }
+            }
+            out
+        }
+        Some(_) => return fwd("Topics that aren't a list"),
+    };
     let resume_on_return = args.get("resume_on_return").is_some_and(Py::truthy);
     let returns = resume_on_return || args.get("return_to_me").is_some_and(Py::truthy);
 
@@ -1361,6 +1444,15 @@ pub(crate) fn delegate(
         &w.wrote,
         vec![Py::str(&target)],
     )?;
+    // Filed once at a time: a Topic named twice is one filing.
+    let mut filed_under: Vec<&String> = Vec::new();
+    for topic in &topics {
+        if filed_under.contains(&topic) {
+            continue;
+        }
+        filed_under.push(topic);
+        crate::turns::file_under(rec, world, &turn, topic, &conversation, &w.actor, &w.wrote)?;
+    }
     let mut detail = pyjson::dict([(
         "returns_to",
         if returns { Py::str(&w.actor) } else { Py::None },
