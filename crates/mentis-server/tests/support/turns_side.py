@@ -488,6 +488,12 @@ def seed(root, disputed=False):
     in_plain, _, _ = unassigned("no coordinating, please", {"coordinate": False})
     intake_persona = cv.define_persona("Intake", "Carry what is addressed to nobody.")
     designation = cv.designate_intake_carrier(coach, intake_persona, attributed_to=owner)
+    # Work whose run began before the owner handed it a follow-up: the run is shown it, once,
+    # when it goes to hand work on.
+    answerable("sf", "@Coach a long build with a late word")
+    sf_req = cv.expect(cv.say(c1, owner, [text("@Coach actually stop after the first step")]),
+                       of=coach, kind="result", by=owner)
+    sf_attached = cv.attach_follow_up(sf_req, runs["sf"]["exp"], by=coach)["attached"]
     from mentis import session_identity
     cli_agent = _id(corpus.write(
         kind="participant", body={"alias": "@cli-real",
@@ -541,7 +547,7 @@ def seed(root, disputed=False):
         "fu_done": fu_done, "gone_req": gone_req, "care": care, "maker": maker,
         "build_workflow": build_workflow, "cli_agent": cli_agent, "manual": manual, "declares": declares, "rv_done": rv_done, "rv_dirty": rv_dirty, "ra_first": ra_first, "with_files": with_files, "in_open": in_open, "in_replied": in_replied,
         "in_carried": in_carried, "in_met": in_met, "in_plain": in_plain,
-        "in_open_act": in_open_act, "designation": designation,
+        "in_open_act": in_open_act, "designation": designation, "sf_attached": sf_attached, "t_a": t_a, "t_b": t_b,
         "files": [m[0] for m in made],
         "owner": owner, "coach": coach, "builder": builder, "c1": c1, "c2": c2, "c3": c3,
         "plain": plain, "deep": deep, "finding": finding, "free": free, "widened": widened,

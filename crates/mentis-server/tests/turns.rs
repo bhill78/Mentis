@@ -1353,6 +1353,20 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&none, op, to(json!({}), "dl_none"));
     let parked = grant(&s("coach"), "E-dl-parked", Some(&s("s_parked")), &c1);
     step(&parked, op, to(json!({}), "dl_parked"));
+    // The owner's later word comes first: a run that began before a follow-up was handed to its
+    // work is shown it instead of delegating, once (and its resend is that answer); asking again
+    // proceeds.
+    let late = answering(ids, "sf");
+    step(&late, "delegate", json!({"participant": s("builder"), "work": "the next piece",
+        "op_key": "dl_shown"}));
+    step(&late, "delegate", json!({"participant": s("builder"), "work": "the next piece",
+        "op_key": "dl_shown"}));
+    step(&late, "delegate", json!({"participant": s("builder"), "work": "the next piece",
+        "op_key": "dl_after_shown"}));
+    // Filed under this Conversation's Topics; what is no Topic at all is passed over.
+    step(&filed, "delegate", json!({"participant": s("reviewer"), "work": "a filed piece",
+        "topics": [s("t_a"), "ent-ffffffffffff", s("care"), s("t_b"), s("t_a")],
+        "op_key": "dl_topics"}));
     // `resume_intake`: a coordinating run carries a request intake could not assign, as itself.
     let op = "resume_intake";
     let mut coordinating = grant(&s("coach"), "E-coord", Some(&s("coord_req")), &c1);
@@ -3223,7 +3237,8 @@ fn what_delegate_forwards_it_leaves_unwritten() {
         (g.clone(), to(json!({"model": "opus"}))),
         (g.clone(), to(json!({"effort": "high"}))),
         (g.clone(), to(json!({"constraint_basis": s("c1")}))),
-        (g.clone(), to(json!({"topics": ["ent-000000000000"]}))),
+        (g.clone(), to(json!({"topics": "ent-000000000000"}))),
+        (g.clone(), to(json!({"topics": [7]}))),
         (g.clone(), to(json!({"participant": ["a"]}))),
         (g.clone(), to(json!({"restricted": true, "restricted_because": "   "}))),
         (g.clone(), to(json!({"conversation": 7}))),
