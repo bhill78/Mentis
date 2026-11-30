@@ -204,6 +204,20 @@ def _earlier_work(cv, corpus, owner, people, c1, c4, review_p):
                   detail={"terminal": "reported_done"})
     assert C.reconcile(cv, asking, claim)["recorded"] == "pending"
 
+    # A second question holding a claim of met, answered by a post that only records.
+    _, asking = work("asking2", coach)
+    start = run("asking2", asking, coach, "exe-0000000000000006", ended=False)
+    question = say(coach, "ship it as it is?", to=[owner])
+    cv.expect(question, of=owner, kind="decision", by=coach, caused_by=asking)
+    out["question2"] = question
+    claim = C.claim(cv, asking, {"result": "met", "summary": "did it", "evidence": ["abc"]},
+                    actor=coach, execution="exe-0000000000000006", runtime="codex",
+                    via="reply", conversation=c1)
+    cv.record_act(actor=coach, act="result-returned", conversation=c1,
+                  execution="exe-0000000000000006", runtime="codex", caused_by=start,
+                  detail={"terminal": "reported_done"})
+    assert C.reconcile(cv, asking, claim)["recorded"] == "pending"
+
     # Two authorised requests on one post.
     both = say(owner, "two pieces", to=[checker])
     for name in ("first", "second"):
