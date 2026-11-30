@@ -86,7 +86,7 @@ cv.record_act(actor=nadia, act="result-returned", conversation=c, turn=returned,
               execution="exe-ret", runtime="codex",
               detail={"returned_artifacts": [held_id, gone_id, "ent-nothing-here"]})
 
-# A decision form on an agent's post: its questions may continue the work, which is Python's.
+# A decision form on an agent's post: whether its questions continue the work is asked of each.
 on = cv.say(c, nadia, text("two decisions, please"))
 parent = cv.expect(on, of=nadia, kind="request", by=owner, because="the work", conversation=c)
 form = cv.record_act(actor=nadia, act="decision-form", conversation=c, turn=on,

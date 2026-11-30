@@ -407,15 +407,107 @@ impl ReadOp for ConversationLinked<'_> {
     type Args = ConversationLinkedArgs;
     type Row = ViewRow;
     const NAME: &'static str = "conversation-linked";
-    // Every per-Turn fact is read in a set. Cost follows the at-most-64 linked Turns, never a
-    // statement loop over them or unrelated Conversation history.
-    const BUDGET: Budget = Budget { statements: 120 };
+    // Plain linked Turns, at most 64, are read in sets. Any other shape is read one Turn view at a
+    // time, as Python does, up to [`MOST_LINKED`]. Neither reads unrelated history.
+    const BUDGET: Budget = Budget {
+        statements: 120 + MOST_LINKED as u32 * 600,
+    };
 
     fn read(
         &self,
         scope: &mut dyn ReadScope,
         request: &ReadRequest<Self::Args>,
     ) -> Result<ReadAnswer<Self::Row>, OpError> {
+        match self.plain(scope, request) {
+            Err(OpError::NotOwned { .. }) => self.each(scope, request),
+            answered => answered,
+        }
+    }
+}
+
+/// The most linked Turns one read renders; more forwards.
+const MOST_LINKED: usize = 512;
+
+/// `view["linked"]`: where a linked Turn lives, and who linked it here.
+fn linked_from(
+    link: &reads::Link,
+    home: &str,
+    home_names: &HashMap<String, String>,
+    linker_names: &HashMap<String, String>,
+) -> Py {
+    let by = link.attributed_to.as_deref();
+    dict([
+        ("link", Py::str(&link.id)),
+        ("home", Py::str(home)),
+        (
+            "home_name",
+            Py::str(home_names.get(home).map_or(home, String::as_str)),
+        ),
+        ("by", Py::opt_str(by)),
+        (
+            "by_alias",
+            Py::opt_str(by.map(|id| linker_names.get(id).map_or(id, String::as_str))),
+        ),
+        ("at", link.recorded_at.clone()),
+    ])
+}
+
+impl ConversationLinked<'_> {
+    /// `[_linked_view(st, x, cid) for x in links_here]`: each Turn's whole view, placed here.
+    fn each(
+        &self,
+        scope: &mut dyn ReadScope,
+        request: &ReadRequest<ConversationLinkedArgs>,
+    ) -> Result<ReadAnswer<ViewRow>, OpError> {
+        let conversation = request.args.conversation.as_str();
+        require_conversation(scope, conversation)?;
+        let links = reads::links_to(scope, reads::LINKED_INTO, &[conversation])?;
+        let links = reads::in_force(scope, links)?;
+        if links.len() > MOST_LINKED {
+            return Err(python_says("a Conversation with more than 512 linked Turns"));
+        }
+        let named: Vec<&str> = links.iter().map(|link| link.from.as_str()).collect();
+        let homes = reads::homes_of(scope, &named)?;
+        let home_ids: Vec<&str> = homes.values().map(String::as_str).collect();
+        let home_names = reads::names_of(scope, &home_ids)?;
+        let linker_ids: Vec<Id> = links
+            .iter()
+            .filter_map(|link| link.attributed_to.clone().map(Id))
+            .collect();
+        let linker_names = crate::lists::aliases_of(scope, &linker_ids)?;
+        let mut shown = Vec::with_capacity(links.len());
+        for link in &links {
+            let home = homes
+                .get(&link.from)
+                .ok_or_else(|| python_says("a linked entry that is in no Conversation"))?;
+            let mut view = crate::views::turn_shown_in(
+                scope,
+                &link.from,
+                &request.args.overlay,
+                conversation,
+                self.window,
+            )?;
+            view.set("linked", linked_from(link, home, &home_names, &linker_names));
+            shown.push(view);
+        }
+        Ok(ReadAnswer {
+            rows: vec![ViewRow(dict([
+                ("conversation", Py::str(conversation)),
+                ("linked", Py::List(shown)),
+                ("linked_total", Py::int(links.len())),
+            ]))],
+            as_of: scope.position(),
+            more: None,
+            not_searched: vec![],
+        })
+    }
+
+    /// The set-read path: plain current text Turns, nothing filed, replied or asked.
+    fn plain(
+        &self,
+        scope: &mut dyn ReadScope,
+        request: &ReadRequest<ConversationLinkedArgs>,
+    ) -> Result<ReadAnswer<ViewRow>, OpError> {
         let conversation = request.args.conversation.as_str();
         require_conversation(scope, conversation)?;
         let links = reads::links_to(scope, reads::LINKED_INTO, &[conversation])?;
@@ -661,24 +753,7 @@ impl ReadOp for ConversationLinked<'_> {
                 ("revision", Py::None),
                 ("deleted", Py::None),
             ]);
-            let by = link.attributed_to.as_deref();
-            view.set(
-                "linked",
-                dict([
-                    ("link", Py::str(&link.id)),
-                    ("home", Py::str(home)),
-                    (
-                        "home_name",
-                        Py::str(home_names.get(home).map_or(home.as_str(), String::as_str)),
-                    ),
-                    ("by", Py::opt_str(by)),
-                    (
-                        "by_alias",
-                        Py::opt_str(by.map(|id| linker_names.get(id).map_or(id, String::as_str))),
-                    ),
-                    ("at", link.recorded_at),
-                ]),
-            );
+            view.set("linked", linked_from(&link, home, &home_names, &linker_names));
             shown.push(view);
         }
         Ok(ReadAnswer {

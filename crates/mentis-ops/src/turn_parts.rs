@@ -1,0 +1,598 @@
+//! What `_turn_view` and `_turn_detail` (`mentis/web/__init__.py`) show of a Turn beyond its own
+//! row and acts: its line's versions, its filings and links, the Turn it was discovered under, the
+//! reply a recovery stands for, the thread it is in, and what its parts name.
+//!
+//! Every read here is keyed by the Turn, an entry its own record names, or the reply chain it
+//! stands in, so none grows with unrelated history. What can't be said exactly is
+//! [`python_says`], and the whole read forwards.
+
+use std::collections::{HashMap, HashSet};
+
+use mentis_record::{Flow, Id, Param, ReadScope};
+use mentis_rules::{Line, id_list, now_reads, standing_many};
+
+use crate::acts::Act;
+use crate::pyjson::{Py, dict};
+use crate::stored::python_says;
+use crate::views::{aliases, py_body};
+use crate::window::{Window, objects, reads};
+use crate::{OpError, act_columns};
+
+const WRITERS: &str =
+    "SELECT id, written_by FROM entry WHERE id IN (SELECT value FROM json_each(?1))";
+
+/// `corpus.links(relation=sup, frm=newer, to=older)`'s first, for why a version was written.
+const REASON: &str = "SELECT body FROM entry WHERE link_from = ?1 AND link_to = ?2 \
+     AND link_relation = (SELECT json_extract(body, '$.relation') FROM entry \
+       WHERE family = 'definition' AND json_extract(body, '$.substrate_role') = 'supersedes' \
+       ORDER BY seq LIMIT 1) ORDER BY seq LIMIT 1";
+
+const BY_ID: &str = concat!(
+    "SELECT ",
+    act_columns!(),
+    " FROM operational WHERE id = ?1 ORDER BY seq LIMIT 1"
+);
+
+/// The statements, for the door-wide plan guard.
+pub const STATEMENTS: [&str; 4] = [WRITERS, REASON, BY_ID, ROW];
+
+fn alias_in<'a>(names: &'a HashMap<String, String>, id: &'a str) -> &'a str {
+    names.get(id).map_or(id, String::as_str)
+}
+
+fn shown_alias(names: &HashMap<String, String>, id: Option<&str>) -> Py {
+    id.map_or(Py::None, |id| Py::str(alias_in(names, id)))
+}
+
+fn act_by_id(scope: &mut dyn ReadScope, id: &str) -> Result<Option<Act>, OpError> {
+    let mut found = None;
+    scope.query(BY_ID, &[Param::Text(id)], &mut |row| {
+        found = Some(Act::read(row, 0)?);
+        Ok(Flow::Stop)
+    })?;
+    Ok(found)
+}
+
+fn parts_in(body_json: &str) -> Result<Vec<Py>, OpError> {
+    // `(v.pop("body") or {}).get("parts", [])`.
+    let body = py_body(body_json)?;
+    if !body.truthy() {
+        return Ok(Vec::new());
+    }
+    if !body.is_dict() {
+        return Err(python_says("a version's body that is not an object"));
+    }
+    match body.get("parts") {
+        None => Ok(Vec::new()),
+        Some(Py::List(parts)) => Ok(parts.clone()),
+        Some(_) => Err(python_says("a version's parts that are not a list")),
+    }
+}
+
+/// `line_deletion`: the earliest deletion ending any line that leads on from `root`.
+fn branch_deletion(
+    scope: &mut dyn ReadScope,
+    root: &str,
+) -> Result<Option<(String, f64, Option<String>, String)>, OpError> {
+    let mut seen: HashSet<String> = HashSet::from([root.to_owned()]);
+    let mut todo = vec![root.to_owned()];
+    let mut found: Option<(String, f64, Option<String>, String)> = None;
+    while let Some(current) = todo.pop() {
+        let id = Id(current);
+        let later: Vec<String> = standing_many(scope, std::slice::from_ref(&id), None)?
+            .remove(&id)
+            .map(|state| state.superseded_by.into_iter().map(|id| id.0).collect())
+            .unwrap_or_default();
+        for next in later {
+            if !seen.insert(next.clone()) {
+                continue;
+            }
+            let Some(held) = entry_row(scope, &next)? else {
+                continue;
+            };
+            if held.is_deletion {
+                if found.as_ref().is_none_or(|earlier| held.at < earlier.1) {
+                    found = Some((next, held.at, held.by, held.body));
+                }
+            } else {
+                todo.push(next);
+            }
+        }
+        if seen.len() > 512 {
+            return Err(python_says("a line with more than 512 versions"));
+        }
+    }
+    Ok(found)
+}
+
+const ROW: &str = "SELECT family, def_name, link_relation, attributed_to, recorded_at, body \
+     FROM entry WHERE id = ?1 LIMIT 1";
+
+struct Row {
+    is_deletion: bool,
+    at: f64,
+    by: Option<String>,
+    body: String,
+}
+
+fn entry_row(scope: &mut dyn ReadScope, id: &str) -> Result<Option<Row>, OpError> {
+    let mut found = None;
+    scope.query(ROW, &[Param::Text(id)], &mut |row| {
+        let node = reads::text(row, 0)?.as_deref() == Some("entry")
+            && reads::text(row, 2)?.is_none();
+        found = Some(Row {
+            is_deletion: node && reads::text(row, 1)?.as_deref() == Some("deletion"),
+            at: reads::as_f64(&reads::number(row, 4)?),
+            by: reads::text(row, 3)?,
+            body: reads::text(row, 5)?.unwrap_or_default(),
+        });
+        Ok(Flow::Stop)
+    })?;
+    Ok(found)
+}
+
+/// `(d["body"] or {}).get("reason") or None`.
+fn reason_of(body_json: &str) -> Result<Py, OpError> {
+    let body = py_body(body_json)?;
+    if !body.truthy() {
+        return Ok(Py::None);
+    }
+    if !body.is_dict() {
+        return Err(python_says("a deletion's body that is not an object"));
+    }
+    Ok(body
+        .get("reason")
+        .filter(|reason| reason.truthy())
+        .cloned()
+        .unwrap_or(Py::None))
+}
+
+/// `history_view` of the line `turn` is the root of, its versions' parts still as stored.
+pub(crate) fn history(
+    scope: &mut dyn ReadScope,
+    turn: &str,
+    line: &Line,
+) -> Result<Py, OpError> {
+    let mut deletion = line.deletion.as_ref().map(|d| {
+        (
+            d.id.clone(),
+            d.recorded_at,
+            d.attributed_to.clone(),
+            d.body_json.clone(),
+        )
+    });
+    if deletion.is_none() && !line.versions.is_empty() {
+        deletion = branch_deletion(scope, turn)?;
+    }
+    let ids = id_list(line.versions.iter().map(|v| v.id.as_str()));
+    let mut written: HashMap<String, Option<String>> = HashMap::new();
+    scope.query(WRITERS, &[Param::Text(&ids)], &mut |row| {
+        written.insert(
+            reads::text(row, 0)?.unwrap_or_default(),
+            reads::text(row, 1)?,
+        );
+        Ok(Flow::Continue)
+    })?;
+    let mut who: Vec<String> = line
+        .versions
+        .iter()
+        .filter_map(|v| v.attributed_to.clone())
+        .chain(deletion.iter().filter_map(|d| d.2.clone()))
+        .collect();
+    who.sort();
+    who.dedup();
+    let names = aliases(scope, &who)?;
+    let mut rows = Vec::with_capacity(line.versions.len());
+    for (i, version) in line.versions.iter().enumerate() {
+        let mut because = Py::None;
+        if i > 0 {
+            let older = line.versions[i - 1].id.as_str();
+            let mut link = None;
+            scope.query(
+                REASON,
+                &[Param::Text(&version.id), Param::Text(older)],
+                &mut |row| {
+                    link = reads::text(row, 0)?;
+                    Ok(Flow::Stop)
+                },
+            )?;
+            if let Some(body) = link {
+                let body = py_body(&body)?;
+                if body.truthy() && !body.is_dict() {
+                    return Err(python_says("a link's body that is not an object"));
+                }
+                because = body.get("reason").cloned().unwrap_or(Py::None);
+            }
+        }
+        rows.push(dict([
+            ("entry", Py::str(&version.id)),
+            ("version", Py::int(i + 1)),
+            ("at", Py::Float(version.recorded_at)),
+            ("by", Py::opt_str(version.attributed_to.as_deref())),
+            (
+                "by_alias",
+                shown_alias(&names, version.attributed_to.as_deref()),
+            ),
+            (
+                "written_by",
+                Py::opt_str(written.get(&version.id).and_then(Option::as_deref)),
+            ),
+            ("because", because),
+            (
+                "current",
+                Py::Bool(i + 1 == line.versions.len() && deletion.is_none()),
+            ),
+            ("parts", Py::List(parts_in(&version.body_json)?)),
+        ]));
+    }
+    let deleted = match &deletion {
+        None => Py::None,
+        Some((record, at, by, body)) => dict([
+            ("record", Py::str(record)),
+            ("at", Py::Float(*at)),
+            ("by", Py::opt_str(by.as_deref())),
+            ("by_alias", shown_alias(&names, by.as_deref())),
+            ("because", reason_of(body)?),
+        ]),
+    };
+    Ok(dict([
+        ("entry", Py::str(turn)),
+        ("versions", Py::List(rows)),
+        (
+            "current",
+            Py::opt_str(line.versions.last().map(|v| v.id.as_str())),
+        ),
+        ("deleted", deleted),
+    ]))
+}
+
+/// A filing or link made from a Turn, in the record's order.
+pub(crate) struct Filing {
+    pub(crate) link: String,
+    pub(crate) relation: String,
+    pub(crate) to: String,
+    pub(crate) by: Option<String>,
+    pub(crate) at: f64,
+}
+
+/// What a Turn is filed under and shown in.
+#[derive(Default)]
+pub(crate) struct Filed {
+    /// `topics_of(turn, shown_in)`.
+    pub(crate) topics: Vec<Py>,
+    /// `linked_into(turn)`.
+    pub(crate) linked_into: Vec<Py>,
+    /// `_filing_view` of each of `filings_of(turn)`; empty unless asked for.
+    pub(crate) filings: Vec<Py>,
+}
+
+/// `topics_of`, `linked_into` and, where `history` is asked, `filings_of`.
+pub(crate) fn filed(
+    scope: &mut dyn ReadScope,
+    filings: &[Filing],
+    shown_in: &str,
+    history: bool,
+) -> Result<Filed, OpError> {
+    let mut out = Filed::default();
+    if filings.is_empty() {
+        return Ok(out);
+    }
+    let links: Vec<Id> = filings.iter().map(|f| Id(f.link.clone())).collect();
+    let standing = standing_many(scope, &links, None)?;
+    let ended_by = |link: &str| {
+        standing
+            .get(&Id(link.to_owned()))
+            .map_or(&[][..], |state| state.superseded_by.as_slice())
+    };
+    let topics: Vec<&str> = filings
+        .iter()
+        .filter(|f| f.relation == reads::ABOUT_TOPIC && ended_by(&f.link).is_empty())
+        .map(|f| f.to.as_str())
+        .collect();
+    // `conversation_of_topic`: the first `topic-of` link from each.
+    let homes = reads::first_to(&reads::links_from(scope, reads::TOPIC_OF, &topics)?);
+    out.topics = topics
+        .iter()
+        .filter(|topic| homes.get(**topic).map(String::as_str) == Some(shown_in))
+        .map(|topic| Py::str(*topic))
+        .collect();
+    out.linked_into = filings
+        .iter()
+        .filter(|f| f.relation == reads::LINKED_INTO && ended_by(&f.link).is_empty())
+        .map(|f| Py::str(&f.to))
+        .collect();
+    if !history {
+        return Ok(out);
+    }
+    let targets: Vec<Id> = filings.iter().map(|f| Id(f.to.clone())).collect();
+    let named = now_reads(scope, &targets)?;
+    // The first of each link's superseding entries that is a deletion.
+    let mut endings: Vec<Option<(String, Row)>> = Vec::with_capacity(filings.len());
+    for filing in filings {
+        let mut ending = None;
+        for by in ended_by(&filing.link) {
+            if let Some(held) = entry_row(scope, &by.0)?
+                && held.is_deletion
+            {
+                ending = Some((by.0.clone(), held));
+                break;
+            }
+        }
+        endings.push(ending);
+    }
+    let mut who: Vec<String> = filings
+        .iter()
+        .filter_map(|f| f.by.clone())
+        .chain(endings.iter().flatten().filter_map(|(_, e)| e.by.clone()))
+        .collect();
+    who.sort();
+    who.dedup();
+    let names = aliases(scope, &who)?;
+    for (filing, ending) in filings.iter().zip(endings) {
+        let name = match named.get(&Id(filing.to.clone())) {
+            None => Py::None,
+            Some(reading) if reading.python_says => {
+                return Err(python_says("a filing's destination this can't read"));
+            }
+            Some(reading) => {
+                let body = py_body(&reading.body_json)?;
+                if body.truthy() && !body.is_dict() {
+                    return Err(python_says("a destination's body that is not an object"));
+                }
+                body.get("name").cloned().unwrap_or(Py::None)
+            }
+        };
+        let ended = match ending {
+            None => Py::None,
+            Some((record, held)) => {
+                let body = py_body(&held.body)?;
+                if body.truthy() && !body.is_dict() {
+                    return Err(python_says("a deletion's body that is not an object"));
+                }
+                dict([
+                    ("record", Py::str(record)),
+                    ("at", Py::Float(held.at)),
+                    ("by", Py::opt_str(held.by.as_deref())),
+                    ("because", body.get("reason").cloned().unwrap_or(Py::None)),
+                    ("by_alias", shown_alias(&names, held.by.as_deref())),
+                ])
+            }
+        };
+        out.filings.push(dict([
+            ("link", Py::str(&filing.link)),
+            ("relation", Py::str(&filing.relation)),
+            ("to", Py::str(&filing.to)),
+            ("at", Py::Float(filing.at)),
+            ("by", Py::opt_str(filing.by.as_deref())),
+            ("ended", ended),
+            ("by_alias", shown_alias(&names, filing.by.as_deref())),
+            ("name", name),
+        ]));
+    }
+    Ok(out)
+}
+
+/// `_discovered_under`: which request's Turn a finding was discovered under.
+pub(crate) fn discovered_under(
+    scope: &mut dyn ReadScope,
+    acts: &[Act],
+) -> Result<Py, OpError> {
+    let Some(act) = acts.iter().find(|a| a.is("work-discovered")) else {
+        return Ok(Py::None);
+    };
+    let about = act.about_items()?;
+    let named = match about.first() {
+        None => None,
+        Some(first) => first.string()?,
+    };
+    let expectation = match named.as_deref() {
+        Some(id) if !id.is_empty() => act_by_id(scope, id)?,
+        _ => None,
+    };
+    let parent_id = expectation
+        .and_then(|e| e.caused_by)
+        .filter(|id| !id.is_empty())
+        .or_else(|| act.caused_by.clone());
+    let parent = match parent_id.as_deref() {
+        Some(id) if !id.is_empty() => act_by_id(scope, id)?,
+        _ => None,
+    };
+    let held = parent.is_some();
+    let Some((turn, conversation)) = parent.and_then(|p| {
+        p.turn
+            .filter(|turn| !turn.is_empty())
+            .map(|turn| (turn, p.conversation))
+    }) else {
+        return Ok(dict([
+            ("turn", Py::None),
+            ("number", Py::None),
+            ("conversation", Py::None),
+            ("expectation", Py::opt_str(parent_id.as_deref())),
+            ("source", Py::str("unknown")),
+            (
+                "why",
+                Py::str(if held {
+                    "the request it was discovered under has no Turn"
+                } else {
+                    "the request it was discovered under is not in this record"
+                }),
+            ),
+        ]));
+    };
+    let homes = reads::homes_of(scope, &[turn.as_str()])?;
+    let number = reads::numbers_of(scope, &homes)?.get(&turn).copied();
+    Ok(dict([
+        ("turn", Py::str(&turn)),
+        ("number", number.map_or(Py::None, Py::int)),
+        ("conversation", Py::opt_str(conversation.as_deref())),
+        ("expectation", Py::opt_str(parent_id.as_deref())),
+        ("source", Py::str("computed")),
+        (
+            "why",
+            Py::str("the work-discovered act is caused by the request whose Turn this is"),
+        ),
+    ]))
+}
+
+/// `recovered`: the recovery that stands for a reply nothing in Mentis saw arrive.
+pub(crate) fn recovered(scope: &mut dyn ReadScope, acts: &[Act]) -> Result<Py, OpError> {
+    for act in acts.iter().filter(|a| a.is("result-recovered")) {
+        let detail = py_body(act.detail()?.text())?;
+        if detail.truthy() && !detail.is_dict() {
+            return Err(python_says("a recovery's detail that is not an object"));
+        }
+        if detail.get("response_owner").and_then(Py::as_str) == Some("respond") {
+            continue;
+        }
+        let evidence = detail.get("evidence").filter(|e| e.truthy());
+        if evidence.is_some_and(|e| !e.is_dict()) {
+            return Err(python_says("a recovery's evidence that is not an object"));
+        }
+        let Some(by) = act.actor.as_deref() else {
+            return Err(python_says("a recovery by nobody"));
+        };
+        let names = aliases(scope, &[by.to_owned()])?;
+        return Ok(dict([
+            ("act", Py::str(&act.id)),
+            ("by", Py::str(by)),
+            ("by_alias", Py::str(alias_in(&names, by))),
+            ("at", Py::Float(act.at)),
+            ("because", Py::opt_str(act.because.as_deref())),
+            (
+                "source",
+                evidence
+                    .and_then(|e| e.get("source"))
+                    .cloned()
+                    .unwrap_or(Py::None),
+            ),
+        ]));
+    }
+    Ok(Py::None)
+}
+
+/// The most replies climbed to find a thread's root.
+const MOST_DEPTH: usize = 512;
+
+/// `_root_of_turn`: the thread `turn` is in, climbing only Turns of `home`; of a cycle, the oldest.
+pub(crate) fn thread_root_of(
+    scope: &mut dyn ReadScope,
+    turn: &str,
+    home: &str,
+) -> Result<String, OpError> {
+    let mut walked = vec![turn.to_owned()];
+    let mut up = turn.to_owned();
+    loop {
+        let next = reads::links_from(scope, reads::REPLIES_TO, &[up.as_str()])?
+            .into_iter()
+            .next()
+            .map(|link| link.to);
+        let Some(next) = next else {
+            return Ok(up);
+        };
+        let here = reads::homes_of(scope, &[next.as_str()])?;
+        if here.get(&next).map(String::as_str) != Some(home)
+            || !reads::heads(scope, &[next.as_str()])?
+                .get(&next)
+                .is_some_and(reads::Head::is_post)
+        {
+            return Ok(up);
+        }
+        if walked.contains(&next) {
+            // A cycle: `climb`'s ring is everything walked, and the oldest of it is the root.
+            let ring: Vec<&str> = walked.iter().map(String::as_str).collect();
+            let homes = reads::homes_of(scope, &ring)?;
+            let numbers = reads::numbers_of(scope, &homes)?;
+            return walked
+                .iter()
+                .min_by_key(|id| (numbers.get(*id).copied().unwrap_or(0), (*id).clone()))
+                .cloned()
+                .ok_or_else(|| python_says("a reply cycle with nothing in it"));
+        }
+        if walked.len() >= MOST_DEPTH {
+            return Err(python_says("a reply chain deeper than 512 Turns"));
+        }
+        walked.push(next.clone());
+        up = next;
+    }
+}
+
+/// What `_turn_view` makes of a Turn's parts: an anchor part resolved now, any other part that
+/// names an artifact described.
+pub(crate) fn annotated_parts(
+    scope: &mut dyn ReadScope,
+    window: Option<&Window>,
+    parts: &[Py],
+) -> Result<Vec<Py>, OpError> {
+    let mut anchors = Vec::new();
+    for part in parts {
+        if !part.is_dict() {
+            return Err(python_says("a Turn's part that is not an object"));
+        }
+        if part.get("type").and_then(Py::as_str) == Some("anchor") {
+            let named = part
+                .get("ref")
+                .and_then(Py::as_str)
+                .ok_or_else(|| python_says("an anchor part naming nothing"))?;
+            anchors.push(named);
+        }
+    }
+    let mut views = crate::annotations::anchor_views(scope, &anchors)?;
+    let mut out = Vec::with_capacity(parts.len());
+    for part in parts {
+        if part.get("type").and_then(Py::as_str) != Some("anchor") {
+            out.push(artifact_part(scope, window, part)?);
+            continue;
+        }
+        let named = part.get("ref").and_then(Py::as_str).unwrap_or_default();
+        let keys = match views.get(named) {
+            Some(Ok(keys)) => keys.clone(),
+            _ => {
+                // Taken out so the refusal itself is what is said.
+                return Err(match views.remove(named) {
+                    Some(Err(error)) => error,
+                    _ => python_says("an anchor this can't resolve"),
+                });
+            }
+        };
+        let mut annotated = part.clone();
+        for (key, value) in keys {
+            annotated.set(&key, value);
+        }
+        out.push(annotated);
+    }
+    Ok(out)
+}
+
+/// `artifacts.annotate_part`.
+pub(crate) fn artifact_part(
+    scope: &mut dyn ReadScope,
+    window: Option<&Window>,
+    part: &Py,
+) -> Result<Py, OpError> {
+    if !part.is_dict() {
+        return Ok(part.clone());
+    }
+    if matches!(
+        part.get("type").and_then(Py::as_str),
+        Some("text" | "acquired" | "object")
+    ) {
+        return Ok(part.clone());
+    }
+    // A `ref` that isn't text names nothing the record holds, and the part is left as it is.
+    let Some(named) = part
+        .get("ref")
+        .and_then(Py::as_str)
+        .filter(|r| !r.is_empty())
+    else {
+        return Ok(part.clone());
+    };
+    let Some(window) = window else {
+        return Err(python_says("an artifact part, with no Brain to look in"));
+    };
+    let described = objects::read_described(scope, &[named.to_owned()])?;
+    let mut out = part.clone();
+    if let Some(about) = objects::annotated_artifact(window, &described, named)? {
+        out.set("artifact", about);
+    }
+    Ok(out)
+}

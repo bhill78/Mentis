@@ -338,6 +338,90 @@ fn secondary_on(reader: &dyn RecordReader, window: &Window, conversation: &str) 
     }
 }
 
+/// The Turn view and the thread read on one Turn of each shape this Brain holds: edited or
+/// deleted, anchored, filed, a finding, a recovery, a run's answer, an ask and a reply.
+fn turn_views_on(reader: &dyn RecordReader, window: &Window) {
+    use mentis_ops::ReadOp;
+    use mentis_ops::views::{ThreadView, ThreadViewArgs, TurnView, TurnViewArgs};
+    const SHAPES: [&str; 8] = [
+        "SELECT t.id FROM entry s CROSS JOIN entry t ON t.id = s.link_to WHERE s.link_relation = \n         'supersedes' AND +t.def_name = 'contribution' ORDER BY s.link_to DESC LIMIT 3",
+        "SELECT link_to FROM entry WHERE link_to > '' AND +link_relation = 'anchors-in' ORDER BY link_to DESC LIMIT 3",
+        "SELECT link_from FROM entry WHERE link_to > '' AND +link_relation = 'about-topic' ORDER BY link_to DESC LIMIT 3",
+        "SELECT turn FROM operational WHERE act = 'work-discovered' ORDER BY seq DESC LIMIT 3",
+        "SELECT turn FROM operational WHERE act = 'result-recovered' ORDER BY seq DESC LIMIT 3",
+        "SELECT turn FROM operational WHERE act = 'result-returned' ORDER BY seq DESC LIMIT 3",
+        "SELECT turn FROM operational WHERE act = 'expectation-recorded' ORDER BY seq DESC LIMIT 3",
+        "SELECT link_from FROM entry WHERE link_to > '' AND +link_relation = 'replies-to' ORDER BY link_to DESC LIMIT 3",
+    ];
+    let mut answered = 0;
+    let mut forwarded = Vec::new();
+    for shape in SHAPES {
+        for turn in one(reader, shape) {
+            let overlay = mentis_ops::overlay::Overlay::default().tolerant(std::sync::Arc::new(
+                std::sync::atomic::AtomicBool::new(false),
+            ));
+            let mut scope = reader.read_scope(ReadClass::Foreground).unwrap();
+            let request = mentis_ops::ReadRequest {
+                args: TurnViewArgs {
+                    turn: turn.clone(),
+                    overlay: overlay.clone(),
+                },
+                cursor: None,
+                limit: None,
+                deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            };
+            let view = TurnView {
+                window: Some(window),
+            };
+            let home = match view.read(scope.as_mut(), &request) {
+                Ok(read) => {
+                    answered += 1;
+                    let text = read.rows[0].0.dumps();
+                    let json: Value = serde_json::from_str(&text).unwrap();
+                    Some((
+                        json["inspector"]["conversation"].as_str().unwrap().to_owned(),
+                        json["inspector"]["root"].as_str().unwrap().to_owned(),
+                    ))
+                }
+                Err(mentis_ops::OpError::NotOwned { why }) => {
+                    forwarded.push(why);
+                    None
+                }
+                // An id an act names that is no Turn.
+                Err(error) => {
+                    forwarded.push(error.to_string());
+                    None
+                }
+            };
+            drop(scope);
+            let Some((conversation, root)) = home else {
+                continue;
+            };
+            let mut scope = reader.read_scope(ReadClass::Foreground).unwrap();
+            let thread = ThreadView {
+                window: Some(window),
+            }
+            .read(
+                scope.as_mut(),
+                &mentis_ops::ReadRequest {
+                    args: ThreadViewArgs {
+                        conversation,
+                        root,
+                        overlay,
+                    },
+                    cursor: None,
+                    limit: None,
+                    deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
+                },
+            );
+            if let Err(mentis_ops::OpError::NotOwned { why }) = thread {
+                forwarded.push(why);
+            }
+        }
+    }
+    println!("turn views: {answered} answered, forwarded {forwarded:?}");
+}
+
 /// M5's dedicated instructions piece: active placements and current Kind declarations only.
 fn instructions_on(reader: &dyn RecordReader, conversation: &str) {
     use mentis_ops::ReadOp;
@@ -633,6 +717,7 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     let largest = largest_conversation(&root);
     window_on(&reader, &root, &largest);
     secondary_on(&reader, &window, &largest);
+    turn_views_on(&reader, &window);
     let placed = pick(
         "SELECT l.link_to FROM entry l JOIN entry c ON c.id=l.link_to \
          WHERE l.link_relation='scoped-to' AND c.family='entry' \
@@ -816,6 +901,13 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     // A Turn view's delivery reads (thread and Turn views).
     for sql in mentis_ops::views::DELIVERY_STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
+    }
+    // What a Turn view reads beyond its row and acts, and whether a reply would continue work.
+    for sql in mentis_ops::turn_parts::STATEMENTS
+        .iter()
+        .chain(&mentis_ops::continuation::STATEMENTS)
+    {
+        statements.entry((*sql).to_owned()).or_default();
     }
     // Model evidence report's indexed operational reads.
     for sql in mentis_ops::evidence::STATEMENTS {

@@ -117,20 +117,17 @@ does not inspect the Conversation's Turns, and its statement cost is unchanged b
 older Conversation history.
 
 `linked` is the third independent piece:
-`GET /api/conversations/<cid>/linked`. It reads the current `linked-into` memberships and, in
-set-based statements for at most 64 linked Turns, their current plain text body, home number and
-name, author/linker aliases, replies, active memberships, acts, returned artifacts, addressees and
-agent-work classification. The answer is Python's full-form `linked` and `linked_total` shape; no
-statement is issued once per linked Turn. Edited/deleted or non-text Turns, Topic filings, parents,
-anchors, recovery/discovered-work/expectation shapes, unreadable returned artifacts, and more than
-64 active links forward the whole field so Python retains its complete rendering. Its statement
-cost is unchanged when the target Conversation grows from 300 to 3,000 unrelated Turns.
+`GET /api/conversations/<cid>/linked`, Python's full-form `linked` and `linked_total`. At most 64
+plain linked Turns (current text, nothing filed, replied, anchored or asked) are read in sets, with
+a statement cost unchanged when the target Conversation grows from 300 to 3,000 unrelated Turns.
+Any richer shape, or more links, is read one Turn view per link (`M5-turn-views.md`), to 512.
 
 `GET /api/conversations/<cid>/awaiting` and `/failures` are set-based views of original
 addressees' recorded delivery/reply status. They preserve Python's distinction between descriptive
-"awaiting response" and an obligation, and its exact detail words. Edited/deleted addressed Turns
-or ambiguous/unreadable failure evidence forward whole. Each uses 14 indexed statements on the
-plan Brain; target history growth from 300 to 3,000 Turns leaves statement cost unchanged.
+"awaiting response" and an obligation, and its exact detail words. A deleted Turn addresses nobody
+and an edited one whoever its current version says, as Python walks them. Ambiguous or unreadable
+failure evidence forwards whole. Each uses about 14 indexed statements on the plan Brain; target
+history growth from 300 to 3,000 Turns leaves statement cost unchanged.
 
 `GET /api/conversations/<cid>/owed` is the full form's outstanding-obligation piece. It selects
 `expectation-recorded` acts by the Conversation index, builds every state through the shared
@@ -160,8 +157,8 @@ Ids not filed in this Conversation (home or linked into it) are left out. Statem
 the number of ids (35 for 2..64 posts with every feature, `tests/conversation_secondary.rs`). Pending
 today: a later version asked by its own id (an edited or deleted Turn asked by its own id is
 answered; a deleted one returned nothing), an id that is no Turn or a body without lists of parts and
-addressees, an ask whose answer may continue authorised work (`continues_work` true is
-`continuation_candidates`' with its authority, not ported), an answering reply `presented` can't
+addressees, an ask whose continuation (`continues_work`) can't be read, an answering reply
+`presented` can't
 read, a later addressing or failure observation this can't read or that two observations could
 answer, and anything a batch can't read (an ask's state, a decision form, a returned artifact).
 
@@ -177,12 +174,13 @@ Python's live state that the overlay doesn't carry.
 
 ## Thread
 
-`GET /api/conversations/<cid>/thread/<root>` now owns a plain thread of at most 512 Turns (each
+`GET /api/conversations/<cid>/thread/<root>` owns a thread of at most 512 Turns (each
 Turn costs about 1.5 ms in a release build: 181 Turns in 0.28 s).
 It reads the Conversation's indexed Turn ordering and reply links, assigns cycles the same stable
 oldest root as Python, and projects each Turn with its answering coordinate, parent-in-scope flag,
 whole descendant count and newest three distinct repliers. The root and replies retain Python's
-Conversation order. A reply shape the existing exact Turn view cannot render, or a larger thread,
+Conversation order. Each member is the whole Turn view (`M5-turn-views.md`), so edits, deletions, run answers,
+filings, anchors and attachments are shown here; what that view forwards, or a larger thread,
 forwards the whole response; no partial thread is returned.
 
 The work follows only the requested Conversation and at most 512 members; each member walks up the
