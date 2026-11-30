@@ -309,7 +309,7 @@ pub(crate) fn activity_named(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Opti
 }
 
 /// `dispatch.incomplete_words(incomplete)`: an incomplete return, one line per thing unfinished.
-fn incomplete_words(incomplete: &Py) -> R<Vec<String>> {
+pub(crate) fn incomplete_words(incomplete: &Py) -> R<Vec<String>> {
     let rows = |name: &str| -> R<Vec<Py>> {
         match incomplete.get(name) {
             None => Ok(Vec::new()),

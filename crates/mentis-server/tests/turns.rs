@@ -1043,8 +1043,8 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&cli, "record_outcome", close("s_req", "of2"));
 
     // A challenge records its own established objection note and evidence on the dispute. It
-    // changes no standing and revokes nothing. These go last because an open challenge is an
-    // intentional compatibility-forward boundary for record_outcome.
+    // changes no standing and revokes nothing. These go late because an open challenge to
+    // material that could govern work (the Persona below) forwards every later record_outcome.
     let op = "challenge";
     let disputed = json!({"target": ids["runs"]["r1"]["turn"],
                           "because": "  measurements disagree  ",
@@ -1052,6 +1052,9 @@ fn steps(ids: &Value) -> Vec<Value> {
                                        ids["runs"]["r1"]["turn"]], "op_key": "g1"});
     let challenge_step = step(&material, op, disputed.clone());
     step(&material, op, disputed);
+    // A challenge to a post governs nothing, whoever's work it is: the outcome stays native, and
+    // the learning hook rules it as Python does.
+    step(&cli, "record_outcome", close("s_retried", "ch1"));
     step(&material, op, json!({"target": c1, "because": "different", "op_key": "g1"}));
     step(&bare, op, json!({"target": c1, "because": "session objection",
                            "op_key": "g2"}));
@@ -1096,6 +1099,42 @@ fn steps(ids: &Value) -> Vec<Value> {
         "regarding": [run_act], "op_key": "rgd0"}));
     step(&material, "challenge", json!({"target": s("persona"), "because": "seen otherwise",
         "regarding": [s("plain"), turn_ref], "op_key": "rgd1"}));
+    // A session's discovered work: only under a request it carries, written with the session's
+    // own annotations; every other shape refused in Python's words.
+    let found_by_session = |under: Value, work: &str, key: &str| {
+        json!({"work": work, "under": under, "op_key": key})
+    };
+    let first = found_by_session(json!(s("s_req")), "the logs rotate twice", "sd1");
+    step(&cli, "record_discovered_work", first.clone());
+    step(&cli, "record_discovered_work", first);
+    step(&cli, "record_discovered_work", json!({"work": "  and the index is stale ",
+        "because": " seen while tidying ", "under": format!("  {}  ", s("s_req")),
+        "authorized_by": {"source": "request", "request": s("s_req")},
+        "regarding": [s("plain")], "op_key": "sd2"}));
+    for (n, under) in [
+        json!(s("s_other")),
+        json!(s("s_parked")),
+        json!(s("t_free")),
+        json!(s("t_carried")),
+        json!(s("plain")),
+        json!(s("c1")),
+        json!("opr-ffffffffffff"),
+        json!(""),
+        Value::Null,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        step(&cli, "record_discovered_work",
+             found_by_session(under, &format!("shape {n}"), &format!("sd3-{n}")));
+    }
+    step(&cli, "record_discovered_work",
+         found_by_session(json!(s("s_req")), "   ", "sd4"));
+    step(&cli, "record_discovered_work", json!({"work": "x", "under": s("s_req"),
+        "authorized_by": {"source": "nobody"}, "op_key": "sd5"}));
+    step(&cli, "record_discovered_work", json!({"work": "x", "under": s("s_req"),
+        "regarding": ["opr-ffffffffffff"], "op_key": "sd6"}));
+
     // A session's `under` (`_session_carries`): what it names is the work the contribution
     // comes out of; work no session carries is refused.
     for (n, (under, kind)) in [
@@ -1797,6 +1836,14 @@ fn the_rust_door_writes_turns_as_python_s_door_does() {
     assert!(refused("aw_withdrawn").contains("was withdrawn and nothing is running under it"));
     assert!(answered("aw_paused")[0]["awaiting"].is_string());
     assert!(answered("aw_running_piece")[0]["awaiting"].is_string());
+    // A hand-started session's discovered work is written under what it carries, and refused in
+    // Python's words under anything else.
+    for written in ["sd1", "sd2"] {
+        assert!(answered(written)[0]["expectation"].is_string(), "{written}");
+    }
+    assert!(answered("ch1")[0]["claim"].is_string(), "closed beside a challenged post");
+    assert!(refused("sd3-5").contains("not a request a hand-started session recorded"));
+    assert!(refused("sd3-7").contains("this execution carries no request"));
     println!("{} steps equal: {said:?}", rust_says.len());
     for want in ["may_pursue=true", "may_pursue=false", "form questions=2 warnings=true"] {
         assert!(
@@ -2900,8 +2947,9 @@ fn concurrent_summons_of_one_key_are_recorded_once() {
     );
 }
 
-/// An open challenge anywhere in the record: which governing material a session's brief supplies
-/// is composition's (Python's), so the learning hook's `_contested` is Python's to answer.
+/// An open challenge to material that could govern work (here the Persona): which of it a
+/// session's brief supplies is composition's (Python's), so the learning hook's `_contested` is
+/// Python's to answer. (A challenge to a post is native: `ch1` in the parity script.)
 #[test]
 fn an_open_challenge_leaves_the_outcome_to_python() {
     let (base, ids) = seeded_with("disputed", &["disputed"]);
@@ -2933,8 +2981,7 @@ fn what_rust_forwards_it_leaves_unwritten() {
     let renamed = grant(&s("coach"), "E-ren", Some(&s("renamed_req")), &s("renamed"));
     let mut magnet = plain.clone();
     magnet["scope"] = json!("magnet:ent-000000000000");
-    let mut session = plain.clone();
-    session["scope"] = json!("manual-session");
+    // (A hand-started session's discovered work is answered natively: `sd*` in the parity script.)
     let cases = [
         (binned, json!({"work": "in Trash", "op_key": "f1"})),
         (renamed, json!({"work": "a version", "op_key": "f2"})),
@@ -2945,7 +2992,6 @@ fn what_rust_forwards_it_leaves_unwritten() {
         ),
         (plain.clone(), json!({"work": "a NUL \u{0} here", "op_key": "f6"})),
         (magnet, json!({"work": "magnet", "op_key": "f7"})),
-        (session, json!({"work": "session", "op_key": "f8"})),
     ];
     let mut cases: Vec<(Value, Value)> = cases.into_iter().collect();
     let r = |k: &str| answering(&ids, k);

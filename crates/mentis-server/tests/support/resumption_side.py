@@ -577,8 +577,252 @@ def run(root, steps_file):
     corpus.close()
 
 
+def wording(root):
+    """Hand-built `work-resumed` acts over real records, for every branch of the words."""
+    corpus = open_corpus(root)
+    surface = worker.Surface(root, corpus=corpus)
+    cv = surface.cv
+    owner = cv.create_participant("@Owner", about="the owner")
+    agent = cv.create_participant("@Agent")
+    helper = cv.create_participant("@Helper")
+    c = cv.open_conversation("Wording", attributed_to=owner)
+    for p in (owner, agent, helper):
+        cv.join(p, c, attributed_to=owner)
+
+    def request(words, by=owner, of=agent, caused_by=None, detail=None, replies_to=None):
+        turn = cv.say(c, by, [text(words)], addressed_to=[of], written_by=by,
+                      replies_to=replies_to)
+        extra = {} if caused_by is None else {"caused_by": caused_by}
+        return cv.expect(turn, of=of, kind="result", by=by, detail=detail, **extra), turn
+
+    def act(name, by, caused_by, turn=None, execution=None, about=(), detail=None,
+            because=None):
+        return cv.record_act(actor=by, act=name, conversation=c, turn=turn,
+                             execution=execution, caused_by=caused_by, about=list(about),
+                             detail=detail or {}, because=because)
+
+    parent, parent_turn = request("Do the whole thing.")
+    # A delivered result: delegated, answered, claimed, one artifact returned.
+    child, child_turn = request("Build the part.\nSecond line of it.", by=agent, of=helper,
+                                caused_by=parent, detail={"returns_to": agent})
+    act("work-delegated", agent, parent, turn=child_turn, about=[child],
+        detail={"participant": helper})
+    run = act("execution-started", helper, child, turn=child_turn, execution="exe-child")
+    result = cv.say(c, helper, [text("The part is built. " + "long words " * 40)],
+                    replies_to=child_turn, written_by="claude/x")
+    act("turn-said", helper, child, turn=result, execution="exe-child",
+        detail={"answers_request": child})
+    act("outcome-claimed", helper, child, turn=result, execution="exe-child",
+        detail={"result": "met", "summary": "built", "evidence": ["a", 2, "c", "d", "e", "f", "g"]})
+    act("artifact-returned", helper, child, execution="exe-child", about=["adm-0123456789ab"])
+    act("result-returned", helper, run, turn=result, execution="exe-child",
+        detail={"terminal": "reported_done", "returned_incomplete": True, "incomplete": {
+            "uncommitted": [{"root": "/w/one", "dirty": ["M a", "M b"]},
+                            {"root": "/w/two", "dirty": ["M c"], "truncated": True}],
+            "unverified": [{"root": "/w/three", "why": "timed out"}, {"why": "limit"}],
+            "background": [{"title": "watcher"}, {"backgroundTaskId": "b2"}]}})
+    # A child that failed and could not be sent elsewhere.
+    failed, failed_turn = request("Build the other part.", by=agent, of=helper,
+                                  caused_by=parent, detail={"returns_to": agent})
+    run2 = act("execution-started", helper, failed, turn=failed_turn, execution="exe-failed")
+    end2 = act("delivery-failed", helper, run2, execution="exe-failed",
+               detail={"terminal": "failed"}, because="it broke")
+    act("work-not-reassigned", agent, failed,
+        detail={"ended_by": end2, "line": "blocked: nothing else could take it"})
+    # The owner's follow-ups: one replying to the delivered result, one to a post that holds
+    # no request, one replying to nothing.
+    chat = cv.say(c, helper, [text("A remark.")], written_by="claude/x")
+    handed = []
+    for words, target in (("Approve that.\r\nAnd ship it.", result), ("About this:", chat),
+                          ("Also tidy up.\u2028Next.", None), ("Answer to the ask.", parent_turn)):
+        fid, fturn = request(words, replies_to=target)
+        handed.append(act("follow-up-attached", agent, parent, turn=fturn,
+                          detail={"request": fid}))
+    question = cv.expect(None, of=owner, kind="decision", by=agent, caused_by=parent,
+                         conversation=c, detail={"question": "Ship it 'now' or \"later\"?"})
+    bare = cv.expect(None, of=owner, kind="decision", by=agent, caused_by=parent,
+                     conversation=c, detail={})
+    # Response set entries as the handover reads them.
+    corpus.define_kind("wording-entry", attributed_to=owner, fields=[
+        "field", "value", "text", "words", "passage", "proposes", "changed_to"])
+
+    def entry(body, by=owner):
+        return corpus.write(kind="wording-entry", body=body, attributed_to=by)
+
+    answers = [entry({"field": "colour", "value": "red"}),
+               entry({"field": "count", "value": 3}),
+               entry({"field": "long", "value": "x" * 2100}),
+               entry({"field": "list", "value": ["a", {"b": None, "a": True}]})]
+    own = entry({"text": "Please make it red.\nAnd bigger, if you can.  "})
+    older = entry({"text": "Earlier wording."})
+    readings = [
+        entry({"words": own, "passage": {"start": 7, "end": 18},
+               "proposes": {"type": "set-field", "field": "colour", "value": "red"}}, agent),
+        entry({"words": own, "passage": {"start": 20, "end": 30},
+               "proposes": {"type": "add-row", "row": {"n": 1}}}, agent),
+        entry({"words": older, "passage": {"start": 0, "end": 7},
+               "proposes": {"type": "add-field", "field": {"name": "size"}}}, helper),
+    ]
+    reply = entry({"changed_to": "blue"})
+    required = [
+        {"expectation": child, "carrier": helper, "state": "returned", "because": "ignored",
+         "replies": [result], "returned_artifacts": ["adm-0123456789ab"]},
+        {"expectation": failed, "carrier": helper, "state": "failed", "because": "it broke",
+         "replies": [], "returned_artifacts": []},
+        {"expectation": parent, "carrier": None, "state": "running", "because": None,
+         "replies": [], "returned_artifacts": []},
+    ]
+    child_decisions = [
+        {"expectation": "opr-d1", "carrier": helper, "asked_by": child, "question": "A?",
+         "answer": {"label": "Yes 'quite'", "reply": "ent-r1"}, "withdrawn": None},
+        {"expectation": "opr-d2", "carrier": None, "asked_by": child, "question": "B?",
+         "answer": {"label": None, "reply": "ent-r2"}, "withdrawn": None},
+        {"expectation": "opr-d3", "carrier": helper, "asked_by": child, "question": "C?",
+         "answer": None, "withdrawn": {"because": "no longer needed"}},
+        {"expectation": "opr-d4", "carrier": helper, "asked_by": child, "question": "D?",
+         "answer": None, "withdrawn": {"because": ""}},
+        {"expectation": "opr-d5", "carrier": helper, "asked_by": child, "question": "E?",
+         "answer": None, "withdrawn": None},
+    ]
+    inputs = [
+        {"expectation": "opr-i1", "set": "ent-set1", "withdrawn": {"act": "opr-w"}},
+        {"expectation": "opr-i2", "set": "ent-set2", "marked_ready": "opr-ready",
+         "answers": answers, "words": [own], "withdrawn": None,
+         "proposals": [
+             {"interpretation": readings[0], "state": "changed", "reply": reply,
+              "answer": answers[0]},
+             {"interpretation": readings[1], "state": "pending", "reply": None, "answer": None},
+             {"interpretation": readings[2], "state": "declined", "reply": reply,
+              "answer": None}]},
+        {"expectation": "opr-i3", "set": "ent-set3", "marked_ready": None, "answers": [],
+         "handover_not_read": "not read here", "withdrawn": None},
+    ]
+    awaited = []
+    for n, (met, withdrawn, ended, stopped, paused) in enumerate((
+            (True, False, True, False, []), (False, True, True, False, []),
+            (False, False, True, True, []), (False, False, True, False, ["opr-p1", "opr-p2"]),
+            (False, False, True, False, []), (False, False, False, False, []),
+            (False, True, False, False, []))):
+        awaited.append({"expectation": f"opr-awaited{n}", "claimed_by": [helper] if n % 2 else [],
+                        "met": met, "met_by": ["opr-m"] if met else [], "withdrawn": withdrawn,
+                        "ended": ended, "stopped": stopped, "paused": paused,
+                        "returned": "failed" if n else "returned",
+                        "replies": ["ent-reply"] if n % 3 == 0 else [],
+                        "returned_artifacts": ["adm-aaaaaaaaaaaa"] * (n % 3)})
+    restate = [{"question": question, "why": "withdrawn", "owner_said": "I can't \"do\" it"},
+               {"question": bare, "why": "asked", "owner_said": "what's this?\nreally"}]
+    base = {"carrier": agent, "required": required, "decisions": [
+        {"expectation": "opr-q1", "answered": True, "answers": ["ent-a", "ent-b"]},
+        {"expectation": "opr-q2", "answered": False, "answers": []}]}
+    for told in (False, True):
+        for still in (False, True):
+            for alone in (False, True):
+                for asked in ((), ("opr-q2",), ("opr-q3",)):
+                    decisions = [*base["decisions"], {"expectation": "opr-q3", "answered": False,
+                                                      "answers": [], "form": "opr-noform"}]
+                    act("work-resumed", agent, parent, detail={
+                        **base, "decisions": decisions,
+                        "follow_ups": handed if told else [],
+                        "outstanding": [child] if still else [], "alone": alone,
+                        "open_questions": list(asked)})
+    act("work-resumed", agent, parent, detail={
+        **base, "child_decisions": child_decisions, "inputs": inputs, "awaited": awaited,
+        "event": {"restate": restate}, "forms": ["opr-noform"]})
+    # DELEGATED WORK AND WHAT IT REFERENCES: another Conversation's post, an edited one, a
+    # deleted one, one the record does not hold, a long one, and a finding under the way.
+    other = cv.open_conversation("Elsewhere", attributed_to=owner)
+    cv.join(owner, other, attributed_to=owner)
+    far = cv.say(other, owner, [text("A post held elsewhere, " + "long " * 60)],
+                 written_by=owner)
+    edited = cv.say(c, owner, [text("First wording.")], written_by=owner)
+    from mentis.conversation import versions
+    versions.edit(cv, edited, text="Second wording.", by=owner)
+    gone = cv.say(c, owner, [text("To be deleted.")], written_by=owner)
+    versions.delete(cv, gone, by=owner)
+    middle, middle_turn = request(
+        "A part.", by=agent, of=helper, caused_by=parent,
+        detail={"returns_to": agent, "references": [far, edited, gone, "ent-000000000000"]})
+    act("work-delegated", agent, parent, turn=middle_turn, about=[middle],
+        detail={"participant": helper})
+    leaf, leaf_turn = request("A part of the part.", by=helper, of=agent, caused_by=middle,
+                              detail={"references": [parent_turn, chat]})
+    act("work-delegated", helper, middle, turn=leaf_turn, about=[leaf],
+        detail={"participant": agent})
+    found_turn = cv.say(c, agent, [text("Something found.")])
+    found = cv.expect(found_turn, of=None, kind="result", by=agent, caused_by=leaf)
+    act("work-discovered", agent, leaf, turn=found_turn, about=[found])
+    act("expectation-assigned", agent, found, turn=found_turn, about=[helper],
+        detail={"picked_up_under": leaf, "references": [result]})
+    # HELD ARTIFACTS: one posted with a request, one whose bytes are gone, one referenced.
+    from mentis import artifacts
+    from mentis.spine import held as held_bytes
+
+    def keep(body, name):
+        return artifacts.hold(
+            corpus, cv, body, act=artifacts.SUBMITTED, actor=owner, source="wording",
+            door="wording", claimed_name=name, claimed_media_type="text/markdown")["admission"]
+
+    notes, lost, unnamed = keep(b"# notes", "notes.md"), keep(b"# gone", "gone.md"), keep(
+        b"# bare", None)
+    carrying = cv.say(c, owner, [text("Read these."),
+                                 *[{"type": "file", "ref": r, "media_type": "text/markdown"}
+                                   for r in (notes, lost, unnamed)]],
+                      addressed_to=[agent], written_by=owner)
+    cv.expect(carrying, of=agent, kind="result", by=owner)
+    held_bytes.path(corpus.root, held_bytes.digest_of(
+        corpus.read([lost])[0]["body"]["locator"])).unlink()
+    corpus.close()
+    print("{}")
+
+
+def posts(root):
+    """What every request's run is told of the post it replies to and of the posts it answers
+    to."""
+    from mentis.conversation import threads
+    from mentis.web import dispatch
+    corpus = open_corpus(root)
+    cv = worker.Surface(root, corpus=corpus).cv
+    out = []
+    for act in cv.history(act="expectation-recorded"):
+        from mentis import artifacts
+        offered = [w["ref"] for w in artifacts.available(
+            corpus, cv, {"expectation": act["id"], "delivered": []})]
+        out.append({"request": act["id"],
+                    "offer": dispatch._offer(corpus, offered) if offered else "",
+                    "replying": threads.reply_target_block(cv, act["id"]),
+                    "posts": dispatch.posts_lines(dispatch.referenced_posts(cv, act["id"]))})
+    print(json.dumps(out))
+    corpus.close()
+
+
+def words(root):
+    """`resume_dispatch`'s words for every resumption recorded in the Brain."""
+    corpus = open_corpus(root)
+    surface = worker.Surface(root, corpus=corpus)
+    cv = surface.cv
+    from mentis.web import dispatch
+    out = []
+    for act in cv.history(act="work-resumed"):
+        if "resumes" in (act["detail"] or {}):
+            continue
+        try:
+            made = dispatch.resume_dispatch(cv, act["caused_by"], act["id"])
+            got = made["work"]
+        except Exception as exc:                                  # noqa: BLE001
+            got, why = None, f"{type(exc).__name__}: {exc}"
+            out.append({"act": act["id"], "parent": act["caused_by"], "work": got, "why": why})
+            continue
+        out.append({"act": act["id"], "parent": act["caused_by"], "work": got,
+                    "because": made["because"]})
+    print(json.dumps(out))
+    corpus.close()
+
+
 if __name__ == "__main__":
-    {"seed": lambda: seed(sys.argv[2]),
+    {"words": lambda: words(sys.argv[2]),
+     "posts": lambda: posts(sys.argv[2]),
+     "wording": lambda: wording(sys.argv[2]),
+     "seed": lambda: seed(sys.argv[2]),
      "wiring": lambda: wiring(sys.argv[2]),
      "wiring-unstartable": lambda: wiring(sys.argv[2], unstartable=True),
      "wiring-armed": lambda: wiring(sys.argv[2], armed=True),

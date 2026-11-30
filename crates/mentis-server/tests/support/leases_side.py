@@ -14,9 +14,10 @@ from __future__ import annotations
 
 import json
 import sys
+from types import SimpleNamespace
 
 from mentis import opkeys, refusal, worker
-from mentis.api import open_corpus
+from mentis.api import brain, create_corpus, open_corpus
 from mentis.operational import leases
 from mentis.spine import seam
 
@@ -36,6 +37,8 @@ def seed(root):
     # E3's run has ended: its leases hold no more.
     corpus.record_operational(actor="mentis", act="result-returned", execution="E3",
                               caused_by="opr-5eed00000002")
+    # The hand-started session S3 has ended: neither do its.
+    corpus.record_operational(actor="mentis", act="manual-session-ended", execution="S3")
     corpus.close()
 
 
@@ -60,7 +63,11 @@ def run(root, steps_file):
     for s in steps:
         _pin(s["ids"], s["at"])
         grant = {"participant": s["participant"], "instance": s["execution"],
-                 "runtime": s["runtime"], "scope": "worker", "corpus": root}
+                 "runtime": s["runtime"], "scope": s.get("scope", "worker"), "corpus": root}
+        # `session_grant_held`: the executions a live session grant names at this step.
+        held = frozenset(s.get("held", ()))
+        surface.agents = SimpleNamespace(authority=SimpleNamespace(
+            session_held=lambda execution, _corpus, held=held: execution in held))
         out.append(door(surface, corpus, s["op"], s["args"], grant))
     print(json.dumps(out))
     corpus.close()
@@ -78,7 +85,65 @@ def race(root, port, participant, n):
     corpus.close()
 
 
+def note_seed(root):
+    """Claims inside and outside a workspace: held, released, ended with their run, expired."""
+    import time
+
+    corpus = create_corpus(root)
+    cv = brain(corpus).conversations
+    owner = cv.create_participant("@Owner", about="the owner")
+    agent = cv.create_participant("@Agent")
+    c = cv.open_conversation("Leases", attributed_to=owner)
+
+    def claim(kind, key, execution=None, run=None, **detail):
+        return cv.record_act(actor=agent, act="resource-claimed", conversation=c,
+                             execution=execution,
+                             detail={"kind": kind, "name": key,
+                                     "key": leases.normalize(kind, key), "mode": "exclusive",
+                                     **({"run": run} if run else {}), **detail})
+
+    claim("worktree", "/c/srv/work/proj/tree", execution="exe-aaaaaaaaaaaa",
+          purpose="building")
+    claim("path", "/c/srv/work", mode="shared", ttl_s=900)
+    claim("path", "/c/srv/elsewhere/proj", purpose="not inside")
+    claim("port", "8080")
+    gone = claim("path", "/c/srv/work/proj/released")
+    cv.record_act(actor=agent, act="resource-released", conversation=c, about=[gone],
+                  detail={})
+    started = cv.record_act(actor=agent, act="execution-started", conversation=c,
+                            execution="exe-ended", runtime="codex")
+    claim("path", "/c/srv/work/proj/ended", execution="exe-ended", run=started)
+    cv.record_act(actor=agent, act="result-returned", conversation=c, execution="exe-ended",
+                  caused_by=started)
+    claim("path", "/c/srv/work/proj/expired", ttl_s=1)
+    claim("path", "/c/srv/work/proj/own", execution="exe-own")
+    # A hand-started session's: told while its session is open, not once it has ended.
+    claim("path", "/c/srv/work/proj/session-open", execution="S-open", session=True)
+    claim("path", "/c/srv/work/proj/session-over", execution="S-over", session=True)
+    cv.record_act(actor=agent, act="manual-session-ended", execution="S-over")
+    claim("path", "/c/srv/work/proj/other-node", node="node-1")
+    corpus.close()
+    time.sleep(1.2)
+    print("{}")
+
+
+def note(root, workspace, execution):
+    from mentis.operational import leases
+    corpus = open_corpus(root)
+    cv = brain(corpus).conversations
+    # Python knows no nodes here: a lease on another node is left out of what it reads.
+    said = leases.prompt_lines(cv, workspace=workspace, execution=execution)
+    corpus.close()
+    print(json.dumps(said))
+
+
 if __name__ == "__main__":
+    if sys.argv[1] == "note-seed":
+        note_seed(sys.argv[2])
+        sys.exit(0)
+    if sys.argv[1] == "note":
+        note(*sys.argv[2:5])
+        sys.exit(0)
     {"seed": lambda: seed(sys.argv[2]),
      "run": lambda: run(sys.argv[2], sys.argv[3]),
      "race": lambda: race(*sys.argv[2:6])}[sys.argv[1]]()

@@ -40,8 +40,8 @@ Status has three meanings:
 | `search_sources` | Still Python | Reuse M6 indexed Source search. |
 | `write_source` | Still Python | M2-keyed worker family over the M6 Source writer. |
 | `record_request` | Rust-owned | `record_request`; `turns` / `session_work`. |
-| `claim_resource` | Rust-owned | `leases`; close the documented platform/session compatibility forwards. |
-| `release_resource` | Rust-owned | `leases`; close the documented platform/session compatibility forwards. |
+| `claim_resource` | Rust-owned | `leases`; sessions native. Still forwarded: a Windows path `realpath` would change, a session's lease with no grant known here. |
+| `release_resource` | Rust-owned | `leases`; as `claim_resource`. |
 | `resources` | Rust-owned | `leases` read through the worker route. |
 | `take_up` | Rust-owned | `take_up`; `turns` / `session_work`. |
 | `record_outcome` | Rust-owned | `record_outcome`; `turns` / `outcomes`.  Outcome dispatch/learning variants become fully native with M4. |
@@ -320,6 +320,29 @@ Progress after the inventory commit:
 - **`resume_intake("all")` is native (2026-11-30):** every request intake left unassigned that
   nobody has since carried or answered, oldest first, each as one alone, in one transaction. A
   routed or Magnet request among those it would resume forwards the whole call.
+
+- **Hand-started sessions' leases (2026-11-30), the `leases` family.** `claim_resource`,
+  `release_resource` and `resources` from a `manual-session` grant were forwarded whole, and so was
+  any lease call that met a session's lease. Both are native: a session's claim names no run and
+  says `session`; a session's lease holds while the record holds no `manual-session-ended` for it
+  and the server holds its grant, and a conflicting claim ends one that stopped counting
+  (`superseded-not-live`), as Python does. The front judges "holds its grant" from its mirror of
+  Python's grant table (`front::grants::State::session_held`), current by the same fences a read is
+  served under. That copy can say a grant is held, never that none is (an added grant whose push
+  failed isn't fenced), so a session with no recorded end and no grant known here still forwards:
+  after a server restart, until each session asks again or its leases expire. Tests:
+  `tests/leases.rs` (parity), `tests/session_leases_front.rs` (a real front and Python server).
+
+- **A hand-started session's `record_discovered_work` (2026-11-30).** Native under a request the
+  session carries (`under`: `session_work::carried`), which supplies parent and Conversation, with
+  the session's annotations on every act; refused natively in Python's words otherwise. TEST's
+  record showed 335 of these in ten days.
+
+- **`record_outcome` beside an open challenge (2026-11-30).** It forwarded while any challenge
+  stood open anywhere (`learning._contested` composes the brief's governance). Only material whose
+  Kind declares it directs work (`knowing == "how"`, any version) can ever be among what governs,
+  so a challenge to anything else is now ruled natively; one to such material still forwards (M5).
+  TEST's two open challenges were both to posts; its front log showed 258 such forwards.
 
 The remaining baseline count is therefore **12 still-Python names** (`delegate` keeps the
 forwarded shapes above).

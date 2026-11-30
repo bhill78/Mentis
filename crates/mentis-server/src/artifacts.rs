@@ -1264,6 +1264,67 @@ fn available(rec: &mut Rec<'_, '_>, grant: &Grant, target: Option<&str>) -> R<Ve
     Ok(out)
 }
 
+/// `dispatch._offer` of what the door admits this request to read, given what it is told
+/// (`delivered`): the lines the run is shown, as a note of its prompt, or "".
+pub(crate) fn offer_note(
+    rec: &mut Rec<'_, '_>,
+    expectation: &str,
+    delivered: Vec<String>,
+) -> R<String> {
+    let grant = Grant {
+        expectation: Some(expectation.to_owned()),
+        delivered: Some(delivered),
+        ..Grant::default()
+    };
+    let mut lines = Vec::new();
+    for why in available(rec, &grant, None)? {
+        let Some(r) = why.get("ref").and_then(Py::as_str).map(str::to_owned) else {
+            return fwd("an offered ref that isn't text");
+        };
+        // `describe(corpus, ref, verify=False)`, as far as the line says.
+        let possession = rec.held(&r)?;
+        let admission = rec
+            .entry(&r)?
+            .filter(|e| e.family.as_deref() == Some("admission"));
+        let said = |value: Option<&Py>| -> R<String> {
+            Ok(match value {
+                None | Some(Py::None) => "None".into(),
+                Some(Py::Str(text)) => text.clone(),
+                Some(Py::Int(digits)) => digits.clone(),
+                Some(_) => return fwd("an artifact fact an f-string would spell"),
+            })
+        };
+        let state = match &possession {
+            Possession::Held(body) if !rec.blob_path(&body.digest).is_file() => "held-but-missing",
+            other => other.state(),
+        };
+        // Only held content has a name, a type and a size to say.
+        let described = admission.filter(|_| {
+            matches!(possession, Possession::Held(_) | Possession::Purged)
+        });
+        let envelope = described.as_ref().and_then(|e| e.body.get("envelope"));
+        let name = envelope.and_then(|env| env.get("claimed_name"));
+        let name = match name {
+            Some(name) if name.truthy() => said(Some(name))?,
+            _ => "(no name given)".into(),
+        };
+        lines.push(format!(
+            "- {r}: {name} (claimed {}, {} bytes, {state})",
+            said(described.as_ref().and_then(|e| e.body.get("payload_type")))?,
+            said(envelope.and_then(|env| env.get("size")))?,
+        ));
+    }
+    if lines.is_empty() {
+        return Ok(String::new());
+    }
+    Ok(format!(
+        "\n\n---\nARTIFACTS YOU MAY READ. Mentis holds their bytes; read one with your \
+         `read_artifact` tool and its reference, and return a file you make with \
+         `return_artifact`. Names are metadata.\n{}",
+        lines.join("\n")
+    ))
+}
+
 /// The artifact door's exact current available-reach calculation, for a product transaction that
 /// must report the same facts without supplying bytes.  No policy is copied into the caller.
 pub(crate) fn available_json(

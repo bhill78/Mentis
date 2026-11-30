@@ -64,6 +64,16 @@ pub struct Authored {
     /// The newest unconsumed `work-resumed`, when this hand-off is a continuation.
     pub resumed_from: Option<String>,
     pub resume_detail: Option<Py>,
+    /// What the resumed run is told it was resumed with (`resume_dispatch`'s words), where this
+    /// reads every record they name.
+    pub resume_words: Option<crate::resumption::Told>,
+    /// What the run is told of the post its request replies to (`threads.reply_target_block`),
+    /// or empty: it replies to nothing, or a record it names is not read here.
+    pub replying: String,
+    /// The posts delegated work answers to, as a note of the prompt (`posts_lines`), or empty.
+    pub posts: String,
+    /// The artifacts it may read, as a note of the prompt (`_offer`), or empty.
+    pub offered: String,
     pub restarted: Option<Restarted>,
     pub previous_reply: Option<PreviousReply>,
     pub by_owner: bool,
@@ -199,15 +209,45 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
             .find(|act| &act.id == id)
             .map(|act| act.detail.clone())
     });
+    let mut resumption = resumed_from.clone();
     let restarted = if resumed_from.is_none() {
-        restarted(&mut rec, &children, &mut resume_detail)?
+        restarted(&mut rec, &children, &mut resume_detail, &mut resumption)?
     } else {
         None
+    };
+    let resume_words = match resumption.as_deref() {
+        Some(act) => match crate::resumption::resume_words(&mut rec, expectation, act) {
+            Ok(told) => Some(told),
+            Err(crate::artifacts::Stop::Forward(why)) => {
+                eprintln!(
+                    "the resumption {act} is told as its record: its words were not read ({why})"
+                );
+                None
+            }
+            Err(crate::artifacts::Stop::Write(error)) => return Err(error),
+        },
+        None => None,
     };
     let previous_reply = if resumed_from.is_some() {
         previous_reply(&mut rec, &children, &participant)?
     } else {
         None
+    };
+    let replying = match crate::resumption::reply_target_block(&mut rec, expectation) {
+        Ok(told) => told,
+        Err(crate::artifacts::Stop::Forward(why)) => {
+            eprintln!("the post {expectation} replies to is not told: it was not read ({why})");
+            String::new()
+        }
+        Err(crate::artifacts::Stop::Write(error)) => return Err(error),
+    };
+    let posts = match crate::resumption::referenced_posts_block(&mut rec, expectation) {
+        Ok(told) => told,
+        Err(crate::artifacts::Stop::Forward(why)) => {
+            eprintln!("the posts {expectation} answers to are not told: not read ({why})");
+            String::new()
+        }
+        Err(crate::artifacts::Stop::Write(error)) => return Err(error),
     };
     let governed = governed_named(&mut rec, &exp)
         .map_err(policy_read)?
@@ -231,13 +271,7 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         .map_err(policy_read)?
         .cloned()
         .filter(Py::truthy);
-    let persona = latest_persona(&children).or_else(|| {
-        exp.detail_get("persona")
-            .ok()
-            .flatten()
-            .and_then(text)
-            .map(str::to_owned)
-    });
+    let persona = run_persona(&mut rec, &exp, &children, &participant)?;
     let model = optional_field(constraints.as_ref(), "model")?;
     let effort = optional_field(constraints.as_ref(), "effort")?;
     let node = optional_field(constraints.as_ref(), "node")?;
@@ -336,6 +370,21 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
     if let Some(restarted) = restarted.as_ref() {
         projection.set("restarted", Py::str(&restarted.because));
     }
+    // WHAT THIS RUN WAS GIVEN, OFFERED BY REFERENCE: exactly what the door admits, by the same
+    // function, for the request and the governing material it is told.
+    let told: Vec<String> = governing
+        .iter()
+        .filter(|component| component.governs)
+        .map(|component| component.id.clone())
+        .collect();
+    let offered = match crate::artifacts::offer_note(&mut rec, expectation, told) {
+        Ok(note) => note,
+        Err(crate::artifacts::Stop::Forward(why)) => {
+            eprintln!("the artifacts {expectation} may read are not listed: {why}");
+            String::new()
+        }
+        Err(crate::artifacts::Stop::Write(error)) => return Err(error),
+    };
     Ok(Authored {
         expectation: expectation.to_owned(),
         conversation,
@@ -343,6 +392,10 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         participant,
         resumed_from,
         resume_detail,
+        resume_words,
+        replying,
+        posts,
+        offered,
         restarted,
         previous_reply,
         by_owner,
@@ -404,14 +457,74 @@ fn picked_scope<'a>(children: &'a [Act]) -> Option<&'a Act> {
     })
 }
 
-fn latest_persona(children: &[Act]) -> Option<String> {
-    children
-        .iter()
-        .filter(|act| act.is(ASSIGNED))
-        .max_by(|left, right| left.at.total_cmp(&right.at).then(left.seq.cmp(&right.seq)))
-        .and_then(|act| act.detail_get("persona").ok().flatten())
+/// THE PERSONA A RUN OF THIS REQUEST WEARS, from the record, in the order the Python dispatcher's
+/// callers read it for it: the newest assignment that names one; the delegation that handed the
+/// work out (a delegated child's Persona is on its `work-delegated` act and nowhere else); the
+/// request's own; and the one this carrier's latest run of it was started with (a Persona chosen
+/// when posting is recorded on the start alone).
+fn run_persona(
+    rec: &mut Rec<'_, '_>,
+    exp: &Act,
+    children: &[Act],
+    carrier: &str,
+) -> Result<Option<String>, WriteError> {
+    if let Some(assigned) = newest_persona(children.iter().filter(|act| act.is(ASSIGNED))) {
+        return Ok(Some(assigned));
+    }
+    // `delegated_persona`: under the request that caused it, and under any that picked it up.
+    let mut under: Vec<String> = exp.caused_by.clone().into_iter().collect();
+    for act in children.iter().filter(|act| act.is(ASSIGNED)) {
+        if let Some(picked) = act
+            .detail_get("picked_up_under")
+            .map_err(policy_read)?
+            .and_then(text)
+        {
+            under.push(picked.to_owned());
+        }
+    }
+    let mut delegations: Vec<Act> = Vec::new();
+    let mut read: Vec<&String> = Vec::new();
+    for parent in under.iter().filter(|parent| !parent.is_empty()) {
+        if read.contains(&parent) {
+            continue;
+        }
+        read.push(parent);
+        for act in rec.children(parent).map_err(policy_read)? {
+            if act.is("work-delegated") && act.about_has(&exp.id).map_err(policy_read)? {
+                delegations.push(act);
+            }
+        }
+    }
+    if let Some(delegated) = newest_persona(delegations.iter()) {
+        return Ok(Some(delegated));
+    }
+    if let Some(own) = exp
+        .detail_get("persona")
+        .map_err(policy_read)?
         .and_then(text)
-        .map(str::to_owned)
+    {
+        return Ok(Some(own.to_owned()));
+    }
+    Ok(newest_persona(children.iter().filter(|act| {
+        act.is("execution-started") && act.actor.as_deref() == Some(carrier)
+    })))
+}
+
+/// The Persona named by the newest of these acts that names one.
+fn newest_persona<'a>(acts: impl Iterator<Item = &'a Act>) -> Option<String> {
+    let mut newest: Option<(f64, i64, String)> = None;
+    for act in acts {
+        let Some(persona) = act.detail_get("persona").ok().flatten().and_then(text) else {
+            continue;
+        };
+        if newest
+            .as_ref()
+            .is_none_or(|(at, seq, _)| act.at.total_cmp(at).then(act.seq.cmp(seq)).is_gt())
+        {
+            newest = Some((act.at, act.seq, persona.to_owned()));
+        }
+    }
+    newest.map(|(_, _, persona)| persona)
 }
 
 /// Python's `review_signal_of`: review is declared by the established Persona name or by a
@@ -757,6 +870,7 @@ fn restarted(
     rec: &mut Rec<'_, '_>,
     children: &[Act],
     resume_detail: &mut Option<Py>,
+    resumption: &mut Option<String>,
 ) -> Result<Option<Restarted>, WriteError> {
     let Some(act) = children
         .iter()
@@ -793,6 +907,7 @@ fn restarted(
                 .iter()
                 .find(|act| act.id == resumed)
                 .map(|act| act.detail.clone());
+            *resumption = resume_detail.as_ref().map(|_| resumed.to_owned());
         }
         for told in children.iter().filter(|told| {
             told.is("follow-up-shown") && told.execution == halted.execution && told.at >= halted.at

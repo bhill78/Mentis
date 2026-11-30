@@ -323,18 +323,80 @@ fn steps() -> Value {
     ])
 }
 
+/// Hand-started sessions among runs: S1 and S2 are live (a grant names them), S3 has ended (the
+/// record says so). Every session whose lease a step has to judge is one of the two kinds this
+/// door judges itself; the third kind is `a_session_no_grant_is_known_for_is_python_s`.
+fn session_steps() -> Vec<Value> {
+    let mut n = 0;
+    let mut step = |who: &str, ex: &str, op: &str, args: Value, at: f64| {
+        n += 1;
+        let scope = if ex.starts_with('S') { "manual-session" } else { "worker" };
+        json!({"participant": who, "execution": ex, "runtime": "claude", "op": op, "args": args,
+               "at": T0 + at, "scope": scope, "held": ["S1", "S2"],
+               "ids": (0..3).map(|i| format!("opr-5e55{:04x}{:04x}", n, i)).collect::<Vec<_>>()})
+    };
+    let claim = |kind: &str, name: Value, mode: &str, key: &str| {
+        json!({"kind": kind, "name": name, "mode": mode, "op_key": key})
+    };
+    vec![
+        // a session's claim names no run and says `session`; its resend is the same answer
+        step("@S1", "S1", "claim_resource", claim("port", json!(9100), "exclusive", "s1"), 8000.0),
+        step("@S1", "S1", "claim_resource", claim("port", json!(9100), "exclusive", "s1"), 8001.0),
+        // held by a live session: a run and another session are refused, naming it
+        step("@A", "E1", "claim_resource", claim("port", json!(9100), "exclusive", "s2"), 8002.0),
+        step("@S2", "S2", "claim_resource", claim("port", json!(9100), "shared", "s3"), 8003.0),
+        // renewal, and a run's lease refusing a session
+        step("@S1", "S1", "claim_resource", claim("port", json!(9100), "exclusive", "s4"), 8004.0),
+        step("@A", "E1", "claim_resource", claim("port", json!(9101), "exclusive", "s5"), 8005.0),
+        step("@S1", "S1", "claim_resource", claim("port", json!(9101), "exclusive", "s6"), 8006.0),
+        // the ended session's claims: written, and holding nothing
+        step("@S3", "S3", "claim_resource", claim("port", json!(9102), "exclusive", "s7"), 8007.0),
+        step("@S3", "S3", "claim_resource", claim("path", json!("/srv/a/one"), "shared", "s8"), 8008.0),
+        step("@S3", "S3", "claim_resource", claim("path", json!("/srv/a/two"), "shared", "s9"), 8009.0),
+        step("@S3", "S3", "claim_resource", claim("service", json!("db"), "shared", "s10"), 8010.0),
+        step("@S2", "S2", "resources", json!({}), 8011.0),
+        // shared beside shared ends nothing
+        step("@S2", "S2", "claim_resource", claim("service", json!("db"), "shared", "s11"), 8012.0),
+        // a conflicting claim ends what stopped counting, one lease or several, by record
+        step("@S1", "S1", "claim_resource", claim("port", json!(9102), "exclusive", "s12"), 8013.0),
+        step("@A", "E1", "claim_resource", claim("path", json!("/srv/a"), "exclusive", "s13"), 8014.0),
+        // (its own shared lease renewed in the same claim)
+        step("@S2", "S2", "claim_resource", claim("service", json!("DB"), "exclusive", "s14"), 8015.0),
+        // the ended session claiming what a live one holds is refused
+        step("@S3", "S3", "claim_resource", claim("port", json!(9100), "exclusive", "s15"), 8016.0),
+        step("@S1", "S1", "resources", json!({}), 8017.0),
+        step("@A", "E1", "resources", json!({"kind": "port", "name": 9100}), 8018.0),
+        // releases: another session's, a superseded lease's, one's own
+        step("@S2", "S2", "release_resource", json!({"kind": "port", "name": 9100, "op_key": "r1"}), 8019.0),
+        step("@S1", "S1", "release_resource", json!({"lease": "opr-5e5500080000", "op_key": "r2"}), 8020.0),
+        step("@S1", "S1", "release_resource", json!({"kind": "port", "name": 9100, "op_key": "r3"}), 8021.0),
+        step("@S1", "S1", "release_resource", json!({"kind": "port", "name": 9100, "op_key": "r4"}), 8022.0),
+        step("@S2", "S2", "resources", json!({}), 8023.0),
+    ]
+}
+
 fn rust_answer(w: &Writer, s: &Value) -> Value {
     let s = s.clone();
     let ran = w.run(move |tx| {
         let mut ids: Vec<String> =
             s["ids"].as_array().unwrap().iter().map(|i| i.as_str().unwrap().to_owned()).collect();
         let mut next = || ids.remove(0);
-        let mut world = World { now: s["at"].as_f64().unwrap(), new_id: &mut next };
+        let held: Vec<String> = s["held"]
+            .as_array()
+            .map(|h| h.iter().filter_map(|e| e.as_str().map(str::to_owned)).collect())
+            .unwrap_or_default();
+        let session_held = |execution: &str| held.iter().any(|h| h == execution);
+        let mut world = World {
+            now: s["at"].as_f64().unwrap(),
+            new_id: &mut next,
+            session_held: &session_held,
+        };
         let who = Holder {
             participant: s["participant"].as_str().unwrap().into(),
             execution: Some(s["execution"].as_str().unwrap().into()),
             runtime: Some("claude".into()),
             node: None,
+            session: s["scope"] == "manual-session",
         };
         let args = pyjson::loads(&s["args"].to_string()).unwrap();
         leases::answer(tx, s["op"].as_str().unwrap(), &who, &args, &mut world)
@@ -364,7 +426,8 @@ fn the_rust_door_leases_as_python_s_door_does() {
     let (a, b) = (base.with_file_name("python"), base.with_file_name("rust"));
     copy(&base, &a);
     copy(&base, &b);
-    let steps = steps();
+    let mut steps = steps();
+    steps.as_array_mut().unwrap().extend(session_steps());
     let file = base.with_file_name("steps.json");
     std::fs::write(&file, steps.to_string()).unwrap();
     let python_says: Vec<Value> =
@@ -386,10 +449,47 @@ fn the_rust_door_leases_as_python_s_door_does() {
     assert_eq!(python_says.len(), rust_says.len());
     println!("{} steps equal; statuses {statuses:?}", rust_says.len());
     let (pr, rr) = (rows(&a), rows(&b));
+    // The session steps do end what stopped counting, by record.
+    let ended = pr.iter().filter(|r| r.contains("superseded-not-live")).count();
+    assert_eq!(ended, 3, "claims that superseded an ended session's leases");
     assert_eq!(pr.len(), rr.len(), "the same number of acts");
     for (p, r) in pr.iter().zip(&rr) {
         assert_eq!(p, r, "one act, column for column");
     }
+}
+
+#[test]
+fn a_session_no_grant_is_known_for_is_python_s() {
+    let base = seeded("unknown-session");
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let step = |n: u32, ex: &str, op: &str, args: Value, held: Value| {
+        json!({"participant": format!("@{ex}"), "execution": ex, "runtime": "claude", "op": op,
+               "args": args, "at": T0 + f64::from(n), "scope": "manual-session", "held": held,
+               "ids": (0..3).map(|i| format!("opr-0dd0{n:04x}{i:04x}")).collect::<Vec<_>>()})
+    };
+    let port = |name: u32, key: &str| json!({"kind": "port", "name": name, "op_key": key});
+    // S9 claims while its grant is known.
+    let first = step(1, "S9", "claim_resource", port(9200, "u1"), json!(["S9"]));
+    assert_eq!(rust_answer(&writer, &first)["status"], 200);
+    let before = rows(&base);
+    // Its grant no longer known, and its end not recorded: whether the lease holds isn't ours.
+    for (n, op, args) in [
+        (2, "claim_resource", port(9200, "u2")),
+        (3, "resources", json!({})),
+        (4, "release_resource", json!({"kind": "port", "name": 9200, "op_key": "u4"})),
+    ] {
+        let got = rust_answer(&writer, &step(n, "S8", op, args, json!(["S8"])));
+        assert_eq!(
+            got["forwarded"], "a session's lease no grant is known for here",
+            "{op}: {got}"
+        );
+    }
+    assert_eq!(rows(&base), before, "a forward writes nothing");
+    // A claim that overlaps no such lease needs no judgement of it.
+    let other = step(5, "S8", "claim_resource", port(9201, "u5"), json!(["S8"]));
+    assert_eq!(rust_answer(&writer, &other)["status"], 200);
+    drop(writer);
+    task.join();
 }
 
 fn claim(w: &Writer, who: &str, key: String, at: f64) -> u16 {
@@ -403,12 +503,14 @@ fn claim(w: &Writer, who: &str, key: String, at: f64) -> u16 {
         let mut world = World {
             now: at,
             new_id: &mut next,
+            session_held: &|_| false,
         };
         let holder = Holder {
             participant: who.clone(),
             execution: Some(format!("X-{who}")),
             runtime: None,
             node: None,
+            session: false,
         };
         let args = pyjson::dict([
             ("kind", Py::str("port")),
@@ -550,12 +652,14 @@ fn one_port_leased_on_two_nodes_does_not_conflict() {
                 let mut world = World {
                     now: at,
                     new_id: &mut next,
+                    session_held: &|_| false,
                 };
                 let holder = Holder {
                     participant: who.clone(),
                     execution: Some(format!("X-{who}")),
                     runtime: None,
                     node,
+                    session: false,
                 };
                 let args = pyjson::dict([
                     ("kind", Py::str("port")),
@@ -595,4 +699,49 @@ fn one_port_leased_on_two_nodes_does_not_conflict() {
         claims[0]
     );
     assert!(claims[1].contains("node-devbox"), "{}", claims[1]);
+}
+
+/// What a dispatched run is told of other live work's leases inside its workspace, native and
+/// Python, over claims held, released, ended with their run and expired.
+#[test]
+fn a_run_is_told_of_leases_as_python_tells_it() {
+    let root = scratch("note").join("base");
+    side(&["note-seed", root.to_str().unwrap()]);
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    let mut told = 0;
+    for workspace in ["/c/srv/work/proj", "/c/srv/work", "/c/srv/elsewhere", "/tmp/none", "relative"] {
+        let python: String = serde_json::from_str(&side(&[
+            "note",
+            root.to_str().unwrap(),
+            workspace,
+            "exe-own",
+        ]))
+        .unwrap();
+        // Python reads no node: its lines are compared with the other node's lease taken out.
+        let python = python
+            .lines()
+            .filter(|line| !line.contains("other-node"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let native = mentis_server::leases::prompt_note(&writer, workspace, "local", "exe-own", now)
+            .unwrap();
+        assert_eq!(native, python, "{workspace}");
+        told += native.lines().filter(|line| line.starts_with("- ")).count();
+    }
+    assert!(told >= 4, "the claims are told: {told}");
+    let there = mentis_server::leases::prompt_note(
+        &writer,
+        "/c/srv/work/proj",
+        "node-1",
+        "exe-own",
+        now,
+    )
+    .unwrap();
+    assert!(there.contains("other-node") && !there.contains("tree --"), "{there}");
+    drop(writer);
+    task.join();
 }

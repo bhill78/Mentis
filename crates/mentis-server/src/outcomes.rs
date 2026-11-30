@@ -17,9 +17,9 @@
 //!   a decision, an input, awaited or detached work, a review its Workflow requires, an
 //!   effectiveness evaluation (`_rules`; M4 reads runs);
 //! - **the learning hook, where it would apply**: a signal that fires (it opens an evaluation and
-//!   its `dispatches`, after the commit in Python; M4), an open challenge anywhere in the Brain
-//!   (`_contested` reads the brief's governance, M5), adopted material the claim names where the
-//!   carrier was ever delivered anything, a failed run;
+//!   its `dispatches`, after the commit in Python; M4), an open challenge to material that could
+//!   govern work (`_contested` then reads the brief's governance, M5), adopted material the claim
+//!   names where the carrier was ever delivered anything, a failed run;
 //! - a value Python would spell with `str()`, and text `repr` can't quote.
 //!
 //! Everything the hook reads is read after the writes, in the same transaction: what Python reads
@@ -97,7 +97,11 @@ const OUTCOMES_SINCE: &str = "SELECT DISTINCT source.id FROM entry AS link \
      WHERE link.link_to = ?1 AND link.link_relation = 'outcome-of' \
      AND source.recorded_at >= ?2 ORDER BY source.seq";
 
-pub const STATEMENTS: [&str; 4] = [DISPUTES, LINK_BODIES_TO, DELIVERED_TO, OUTCOMES_SINCE];
+/// Every version of a Kind's definition (`idx_entry_def`).
+const KIND_VERSIONS: &str = "SELECT body FROM entry WHERE family = 'definition'      AND def_name = ?1 ORDER BY def_version DESC, seq";
+
+pub const STATEMENTS: [&str; 5] =
+    [DISPUTES, LINK_BODIES_TO, DELIVERED_TO, OUTCOMES_SINCE, KIND_VERSIONS];
 
 // -- Python's words ------------------------------------------------------------------------------
 
@@ -255,7 +259,7 @@ pub(crate) fn own_acts(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Vec<Act>> 
 }
 
 /// `completion.claims_of(cv, expectation)`: its claims, in write order.
-fn claims_of(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Vec<Act>> {
+pub(crate) fn claims_of(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Vec<Act>> {
     let mut got: Vec<Act> = rec
         .children(expectation)?
         .into_iter()
@@ -1698,8 +1702,31 @@ fn failure(rec: &mut Rec<'_, '_>, exp: &Act) -> R<()> {
     Ok(())
 }
 
-/// `learning._contested` fires nothing: no challenge in the record stands open. Which governing
-/// material a session's brief supplies is composition's (M5), so any open challenge forwards.
+/// Whether `target` could be among what governs a piece of work: only material whose Kind
+/// declares it directs how work is done (`knowing == "how"`: `Composition.governing`, and a
+/// delivery row's `supplied_as`). Every version of the Kind is asked, since a delivery recorded
+/// what the Kind declared then. An entry that can't be read could be anything.
+fn could_govern(rec: &mut Rec<'_, '_>, target: &str) -> R<bool> {
+    let Some(entry) = rec.entry(target)? else {
+        return Ok(true);
+    };
+    let Some(kind) = entry.def_name else {
+        return Ok(true);
+    };
+    let (mut versions, mut how) = (0, false);
+    rec.tx.query(KIND_VERSIONS, &[Param::Text(&kind)], &mut |row| {
+        versions += 1;
+        // A definition this can't read could declare anything.
+        how = json_col(row, 0)?
+            .is_none_or(|body| body.get("knowing").and_then(Py::as_str) == Some("how"));
+        Ok(if how { Flow::Stop } else { Flow::Continue })
+    })?;
+    Ok(how || versions == 0)
+}
+
+/// `learning._contested` fires nothing: no open challenge is to material that could govern work.
+/// Which of such material a session's brief supplies is composition's (M5), so one open challenge
+/// to it forwards.
 fn contested(rec: &mut Rec<'_, '_>) -> R<()> {
     let mut disputes: Vec<(String, String)> = Vec::new();
     rec.tx.query(DISPUTES, &[], &mut |row| {
@@ -1726,7 +1753,7 @@ fn contested(rec: &mut Rec<'_, '_>) -> R<()> {
                 },
             )?;
         }
-        if !closed {
+        if !closed && could_govern(rec, &target)? {
             return fwd(
                 "an open challenge in the record (_contested reads the brief's governance)",
             );
