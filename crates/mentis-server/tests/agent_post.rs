@@ -57,6 +57,11 @@ fn side(args: &[&str]) -> String {
 }
 
 fn seeded(name: &str) -> (PathBuf, Value) {
+    seeded_with(name, "one")
+}
+
+/// A seeded Brain whose intake carrier is designated as `carriers` says.
+fn seeded_with(name: &str, carriers: &str) -> (PathBuf, Value) {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("agent-post-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -67,7 +72,8 @@ fn seeded(name: &str) -> (PathBuf, Value) {
         .arg("import sys\nfrom mentis.api import create_corpus\ncreate_corpus(sys.argv[1]).close()")
         .arg(&root);
     ran(made);
-    let ids = serde_json::from_str(&side(&["seed", root.to_str().unwrap()])).unwrap();
+    let ids =
+        serde_json::from_str(&side(&["seed", root.to_str().unwrap(), carriers])).unwrap();
     (root, ids)
 }
 
@@ -354,6 +360,78 @@ fn steps(ids: &Value) -> Vec<Value> {
     out.push((unkeyed, json!({})));
     replies(ids, &mut out);
     permissions(ids, &mut out);
+    unaddressed(ids, &mut out);
+    recorded(ids, &mut out);
+    numbered(out)
+}
+
+/// The composer's body for a post that only records, `extra` over it.
+fn note(conversation: &str, author: &str, op: &str, extra: Value) -> Value {
+    let words = format!("noted {op}");
+    let mut body = json!({"author": author, "parts": [{"type": "text", "text": words.clone()}],
+        "text": words, "addressed_to": [], "topics": [], "because": null,
+        "action": "record-only", "dispatch": [], "conversation": conversation, "op": op});
+    for (key, value) in extra.as_object().unwrap() {
+        body[key] = value.clone();
+    }
+    body
+}
+
+/// Posts that only record: references among their words, what they ignore, and an answer to a
+/// question asked under work.
+fn recorded(ids: &Value, out: &mut Vec<(Value, Value)>) {
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let (owner, c1, c4) = (s("owner"), s("c1"), s("c4"));
+    let referred = json!([
+        {"type": "text", "text": "see "},
+        {"type": "topic", "ref": s("t1"), "text": "#Caching"},
+        {"type": "turn", "ref": s("done_result"), "text": "#9"},
+        {"type": "conversation", "ref": c4.clone(), "text": "#Browser"},
+        {"type": "acquired", "ref": "adm-0123456789ab", "text": "a file"},
+        {"type": "text", "text": " and #Caching"}
+    ]);
+    let steps = [
+        ("n1", &c1, &owner, json!({})),
+        (
+            "n2",
+            &c1,
+            &owner,
+            json!({"parts": referred.clone(), "topics": [s("t1")], "addressed_to": [s("coach")],
+                   "because": "worth keeping"}),
+        ),
+        (
+            "n3",
+            &c1,
+            &owner,
+            json!({"dispatch": [who(&s("coach"), json!({}))], "governed": []}),
+        ),
+        ("n4", &c1, &owner, json!({"governed": [s("discipline")]})),
+        ("n5", &c1, &owner, json!({"parts": [], "text": ""})),
+        ("n6", &c1, &s("coach"), json!({"replies_to": s("away_turn")})),
+        ("n7", &c1, &owner, json!({"replies_to": s("question2"), "text": "yes"})),
+        ("n8", &c4, &owner, json!({"dispatch": null})),
+        ("n2", &c1, &owner, json!({"parts": referred, "topics": [s("t1")],
+             "addressed_to": [s("coach")], "because": "worth keeping"})),
+    ];
+    for (op, conversation, author, extra) in steps {
+        out.push((note(conversation, author, op, extra), json!({})));
+    }
+    // The plain shape, and references in a post that asks for work.
+    out.push((
+        json!({"conversation": c1.clone(), "author": owner.clone(), "text": "plainly",
+               "action": "record-only", "op": "n9"}),
+        json!({}),
+    ));
+    let mut referring = post(&c1, &owner, "unused", json!([who(&s("coach"), json!({}))]), "n10");
+    referring["parts"] = json!([
+        {"type": "text", "text": "carry on from "},
+        {"type": "turn", "ref": s("done_result"), "text": "#9"}
+    ]);
+    out.push((referring, json!({})));
+}
+
+/// Each step with its moment and the ids it may mint.
+fn numbered(out: Vec<(Value, Value)>) -> Vec<Value> {
     out.into_iter()
         .enumerate()
         .map(|(n, (body, judge))| {
@@ -361,6 +439,59 @@ fn steps(ids: &Value) -> Vec<Value> {
                    "ids": (0..24).map(|i| format!("id-{n:04}-{i}")).collect::<Vec<_>>()})
         })
         .collect()
+}
+
+/// The composer's body for a post addressed to nobody, `extra` over it.
+fn ask_mentis(conversation: &str, author: &str, op: &str, extra: Value) -> Value {
+    let words = format!("someone {op}");
+    let mut body = json!({"author": author, "parts": [{"type": "text", "text": words.clone()}],
+        "text": words, "addressed_to": [], "topics": [], "because": null,
+        "action": "ask-mentis", "dispatch": [], "conversation": conversation, "op": op});
+    for (key, value) in extra.as_object().unwrap() {
+        body[key] = value.clone();
+    }
+    body
+}
+
+/// Requests addressed to nobody: permissions, governing material, joining the Conversation,
+/// replies that hand nothing on, and refusals.
+fn unaddressed(ids: &Value, out: &mut Vec<(Value, Value)>) {
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let (owner, c1, c4) = (s("owner"), s("c1"), s("c4"));
+    let task = json!({"mode": "task", "workspaces": [s("workspace")]});
+    let steps = [
+        ("a1", &c1, &owner, json!({})),
+        ("a2", &c4, &owner, json!({})),
+        (
+            "a3",
+            &c1,
+            &owner,
+            json!({"ask_mentis": {"follow_up": {"depth": 3}, "consent": task, "coordinate": false}}),
+        ),
+        ("a4", &c1, &owner, json!({"ask_mentis": {"reach": "work", "coordinate": true}})),
+        ("a5", &c1, &owner, json!({"ask_mentis": {"consent": null, "follow_up": null}})),
+        ("a6", &c1, &owner, json!({"ask_mentis": {}})),
+        ("a7", &c1, &owner, json!({"ask_mentis": "all"})),
+        ("a8", &c1, &owner, json!({"ask_mentis": {"zeal": 1, "also": 2}})),
+        ("a9", &c1, &owner, json!({"ask_mentis": {"reach": "conversation"}})),
+        ("a10", &c1, &owner, json!({"ask_mentis": {"coordinate": "yes"}})),
+        ("a11", &c1, &owner, json!({"ask_mentis": {"consent": {"mode": "task", "extra": 1}}})),
+        ("a12", &c1, &owner, json!({"ask_mentis": {"follow_up": {"depth": 1, "more": 2}}})),
+        ("a13", &c1, &owner, json!({"ask_mentis": {"follow_up": {"depth": 0}}})),
+        ("a14", &c1, &s("coach"), json!({"ask_mentis": {"coordinate": true}})),
+        ("a15", &c1, &s("coach"), json!({})),
+        ("a16", &c1, &owner, json!({"governed": [s("discipline")]})),
+        ("a17", &c1, &owner, json!({"governed": []})),
+        ("a18", &c1, &owner, json!({"governed": ["ent-000000000000"]})),
+        ("a19", &c1, &owner, json!({"replies_to": s("silent")})),
+        ("a20", &c1, &owner, json!({"replies_to": s("question")})),
+        ("a21", &c1, &owner, json!({"replies_to": s("done_result"), "governed": []})),
+        ("a22", &c1, &owner, json!({"topics": [s("t1")], "because": "why"})),
+        ("a1", &c1, &owner, json!({})),
+    ];
+    for (op, conversation, author, extra) in steps {
+        out.push((ask_mentis(conversation, author, op, extra), json!({})));
+    }
 }
 
 /// One reply asking for work: the composer's body with the post it answers.
@@ -541,6 +672,7 @@ fn an_agent_post_is_recorded_as_python_s_door_records_it() {
         "in_reply_to",
         "inherited_tier",
         "reconciled_from",
+        "record-only",
     ] {
         let mark = if mark == "continued-bound" {
             // `constraint_of` of a runtime kept from the work continued.
@@ -553,12 +685,50 @@ fn an_agent_post_is_recorded_as_python_s_door_records_it() {
             "a reply recorded {mark}"
         );
     }
+    assert_eq!(
+        acts.iter()
+            .filter(|row| row.contains("\"expectation-met\"") && row.contains("reconciled_from"))
+            .count(),
+        2,
+        "both answered questions let the claim they held be recorded met"
+    );
     assert!(
         python_says
             .iter()
             .any(|said| said["answer"]["operation"]["requirement_warnings"].is_array()),
         "a reply was warned of what it keeps"
     );
+}
+
+#[test]
+fn a_request_nobody_is_designated_to_carry_stays_owed_as_python_records_it() {
+    for carriers in ["none", "several", "stale"] {
+        let (base, ids) = seeded_with(carriers, carriers);
+        let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+        let (a, b) = (base.with_file_name("python"), base.with_file_name("rust"));
+        copy(&base, &a);
+        copy(&base, &b);
+        let steps = numbered(vec![(
+            ask_mentis(&s("c1"), &s("owner"), "u1", json!({})),
+            json!({}),
+        )]);
+        let file = base.with_file_name("steps.json");
+        std::fs::write(&file, Value::from(steps.clone()).to_string()).unwrap();
+        let python_says: Vec<Value> = serde_json::from_str(&side(&[
+            "run",
+            a.to_str().unwrap(),
+            file.to_str().unwrap(),
+        ]))
+        .unwrap();
+        let (writer, task) = Writer::open(&b, WriterConfig::default()).unwrap();
+        let (rust, _) = rust_answer(&writer, &b, &steps[0]);
+        assert_eq!(python_says[0], rust, "{carriers}");
+        assert_eq!(rust["answer"]["operation"]["unresolved"], true, "{carriers}: {rust}");
+        assert_eq!(rust["dispatch"], json!([]), "{carriers}");
+        drop(writer);
+        task.join();
+        same_rows(&a, &b);
+    }
 }
 
 #[test]
@@ -608,6 +778,29 @@ fn what_an_agent_post_forwards_writes_nothing() {
         body[key] = value;
         assert!(agent_post::asked(&body).is_none(), "{key}: {body}");
     }
+    for (key, value) in [
+        ("dispatch", json!([who(&s("coach"), json!({}))])),
+        ("requires", json!(["drive_browser"])),
+        ("chose", json!({"expectation": "opr-1"})),
+        ("governed", json!("none")),
+    ] {
+        let mut body = ask_mentis(&c1, &owner, "f5", json!({}));
+        body[key] = value;
+        assert!(agent_post::asked(&body).is_none(), "{key}: {body}");
+    }
+    for (key, value) in [
+        ("ask_mentis", json!({"coordinate": true})),
+        ("chose", json!({"expectation": "opr-1"})),
+        ("dispatch", json!("coach")),
+        ("parts", json!([{"type": "artifact", "ref": "staged:sha256:00", "text": "x"}])),
+        ("parts", json!([{"type": "turn", "ref": "staged:sha256:00", "text": "x"}])),
+        ("parts", json!([{"type": "object", "ref": s("silent"), "key": "k", "exact": {}}])),
+        ("parts", json!([{"type": "anchor", "ref": s("silent"), "text": "x"}])),
+    ] {
+        let mut body = note(&c1, &owner, "f6", json!({}));
+        body[key] = value;
+        assert!(agent_post::asked(&body).is_none(), "{key}: {body}");
+    }
     // Shapes it reads, whose facts Python words.
     let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
     let before = rows(&base);
@@ -648,6 +841,10 @@ fn what_an_agent_post_forwards_writes_nothing() {
     let step = json!({"body": open, "at": T0, "ids": (0..12).map(|i| format!("o-{i}")).collect::<Vec<_>>()});
     let said = decide(&writer, &base, &step, None).unwrap();
     assert!(matches!(said, Decision::Forward(_)), "an open run: {said:?}");
+    let handed = ask_mentis(&c1, &owner, "f4", json!({"replies_to": s("ordinary_turn")}));
+    let step = json!({"body": handed, "at": T0, "ids": (0..12).map(|i| format!("h-{i}")).collect::<Vec<_>>()});
+    let said = decide(&writer, &base, &step, None).unwrap();
+    assert!(matches!(said, Decision::Forward(_)), "a handed reply: {said:?}");
     // A declared default that must be judged writes nothing until it is.
     let body = post(
         &c1,
@@ -704,7 +901,9 @@ fn agent_post_cost_is_independent_of_tenfold_unrelated_history() {
                 });
             let mut spent = 0;
             let mut took = Duration::ZERO;
-            for (n, body) in [body].into_iter().chain(replying).enumerate() {
+            // And one addressed to nobody, in a Conversation its carrier takes part in.
+            let nobody = ask_mentis(&s("c1"), &s("owner"), &format!("{key}-intake"), json!({}));
+            for (n, body) in [body, nobody].into_iter().chain(replying).enumerate() {
                 let step = json!({"body": body, "judge": {}, "at": T0 + f64::from(attempt),
                     "ids": (0..24).map(|i| format!("{key}-{n}-{i}")).collect::<Vec<_>>()});
                 let before = steps.load(Ordering::Relaxed);

@@ -242,6 +242,25 @@ async fn the_python_free_front_records_an_agent_post_and_runs_it() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
+    // A post addressed to nobody is carried by whoever is designated, and runs.
+    let nobody = json!({"author": ids["owner"], "parts": [{"type": "text", "text": "Anybody?"}],
+        "text": "Anybody?", "addressed_to": [], "topics": [], "because": null,
+        "action": "ask-mentis", "conversation": ids["c4"], "op": "front-nobody", "dispatch": []});
+    let (status, carried) = post(address, &brain, &nobody).await;
+    assert_eq!(status, 200, "{carried}");
+    assert_eq!(carried["operation"]["assigned"], true, "{carried}");
+    assert_eq!(carried["operation"]["carrier"], ids["intake"]);
+    let intake = carried["operation"]["expectation"].as_str().unwrap().to_owned();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while completed(reader.as_ref(), &intake).is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "the unaddressed request never returned a result: {:#?}",
+            under(reader.as_ref(), &intake)
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
     // A shape this core doesn't own yet says so, and writes nothing.
     let mut richer = body.clone();
     richer["op"] = json!("front-2");

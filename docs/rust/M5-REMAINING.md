@@ -20,10 +20,9 @@ No forward may be declared optional to avoid porting a record feature.
 ## 1. Posting — MANDATORY CORE
 
 The native posting door is `POST /fluid/api/posts` (`crates/mentis-server/src/front/post.rs`), for
-two shapes: the plain `record-only` post (`text`, optional `replies_to` and `op`), and
-`ask-participant` for new work or a reply that may continue work
-(`crates/mentis-server/src/agent_post.rs`, `agent_post_reply.rs`, `M5-agent-post.md`).
-Everything else about posting forwards.
+`record-only`, `ask-participant` (new work or a reply that may continue work) and `ask-mentis`
+(`crates/mentis-server/src/agent_post*.rs`, `M5-agent-post.md`). Everything else about posting
+forwards.
 
 ### 1.1 A request addressed to an agent — the owner-asked work path (mandatory; m7offline2 finding)
 
@@ -46,10 +45,16 @@ Native target shapes, in order (each richer element stays a compat forward until
    `repository`, `reach`, `yield_to_review`'s `review_of` inputs; Python's refusal words for an
    invalid consent; and a consent on a continuation whose work has a run open, which needs the
    native recheck of live runs (`consent._after_set`, an M4 seam).
-4. `ask-mentis` intake (`intake_carrier`, `follow_up_target`/`attach_at_posting`,
-   `carry_unaddressed` with join/assign/`grant_authority(AUTHORITY)`), then `ask_mentis`
-   permission objects.
+4. **Done:** `ask-mentis` intake and its permission object. Still forwarded (mandatory): a reply
+   `follow_up_target` hands straight to open work (`attach_at_posting`: attach, claim the
+   resumption, resume the carrier), and `resume_intake` (M4).
 5. `chose` (decision answers, withdrawals, reconsiderations) on posts.
+
+**Dependency: native resumption (`claim_resumption`).** Answering a decision form
+(`resume_closed_form`), handing a reply to open work (`attach_at_posting`) and the `answer` op on
+an owner form all end in resuming work. The M3 lane built it natively on 2026-11-30
+(`rust-m3-rest` `614b25b3`, `resumption.rs`); item 5 here and the follow-up hand-over of item 4
+follow once that is integrated. Until then they forward.
 
 ### 1.2 The production posting door (mandatory)
 
@@ -59,11 +64,13 @@ work.
 
 ### 1.3 Richer post bodies (mandatory)
 
-`parts` beyond one plain-text part, `addressed_to` without dispatch, `topics` filing, `because`,
-staged artifact submissions (`artifacts.staged_parts`/`submit_staged`), anchor parts
-(`anchors.check_parts`), object references (`objectref.refusal`) and the inert/deleted-reference
-refusals (`inert_refusal`) all forward today. Anchors and inert/version refusals are record reads
-that exist in Rust for the read side; staged submissions attach to the artifacts family.
+Text and inline references by id (`topic`, `turn`, `conversation`, `acquired`), `addressed_to`,
+`topics` and `because` are native. Still forwarding: staged artifact submissions
+(`artifacts.staged_parts`/`submit_staged`), anchor parts (`anchors.check_parts`), object
+references (`objectref.refusal`), a reply or reference to deleted material (Python's refusal
+words), and a post carrying a worker grant (Python observes which run wrote it). Anchors and
+inert/version refusals are record reads that exist in Rust for the read side; staged submissions
+attach to the artifacts family.
 
 ### 1.4 Fluid post commands (mandatory)
 

@@ -70,6 +70,17 @@ fn authority_refusal(words: String) -> Py {
     ])
 }
 
+/// `sorted(set(AUTHORITY))`, as a grant records it.
+pub(crate) const AUTHORITY_SORTED: [&str; 7] = [
+    "coordinate",
+    "open_conversation",
+    "open_topic",
+    "propose_material",
+    "respond",
+    "summon_participant",
+    "write_source",
+];
+
 /// The open request a reply may continue (`continuation_candidates`).
 struct Candidate {
     expectation: String,
