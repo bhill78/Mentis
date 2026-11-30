@@ -255,7 +255,7 @@ pub(crate) fn own_acts(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Vec<Act>> 
 }
 
 /// `completion.claims_of(cv, expectation)`: its claims, in write order.
-fn claims_of(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Vec<Act>> {
+pub(crate) fn claims_of(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Vec<Act>> {
     let mut got: Vec<Act> = rec
         .children(expectation)?
         .into_iter()

@@ -23,11 +23,16 @@ pub struct Composition {
 
 pub fn compose(authored: &Authored) -> Result<Composition, String> {
     let original = authored.work.trim_matches('\n');
-    let resumed = authored
-        .resume_detail
-        .as_ref()
-        .map(render_resume)
-        .transpose()?;
+    // WHAT IT WAS RESUMED WITH, in Python's words; the act's own detail where a record they
+    // name is not read here.
+    let resumed = match authored.resume_words.as_ref() {
+        Some(told) => Some(told.work.clone()),
+        None => authored
+            .resume_detail
+            .as_ref()
+            .map(render_resume)
+            .transpose()?,
+    };
     let work = resumed.as_deref().unwrap_or(original);
     if work.is_empty() {
         return Err("native prompt composition needs the request's work".into());
@@ -523,6 +528,7 @@ mod tests {
             participant: "ent-agent".into(),
             resumed_from: None,
             resume_detail: None,
+            resume_words: None,
             restarted: None,
             previous_reply: None,
             by_owner: true,

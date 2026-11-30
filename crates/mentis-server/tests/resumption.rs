@@ -591,6 +591,113 @@ fn rust_resumes_work_as_python_does() {
     println!("{made} resumptions recorded, {not} claims that recorded nothing");
     assert!(made >= 20 && not >= 20, "the script covers both answers");
     same_rows(&a, &b);
+    same_words(&a, &b);
+}
+
+/// Every branch of the words, over acts built by hand on real records: the owner's follow-ups
+/// with what they reply to, each way a child, a decision, an input and awaited work can stand.
+#[test]
+fn every_wording_of_a_resumption_is_pythons() {
+    let root = scratch("wording").join("base");
+    let made = python()
+        .arg("-c")
+        .arg("import sys\nfrom mentis.api import create_corpus\ncreate_corpus(sys.argv[1]).close()")
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    side(&["wording", root.to_str().unwrap()]);
+    let said = same_words(&root, &root);
+    for phrase in [
+        "the owner's follow-up #",
+        "IN REPLY TO",
+        "the work it belongs to:",
+        "it recorded and answered no request.",
+        "delegated by @Agent",
+        "returned INCOMPLETE: uncommitted changes in /w/two (at least 1 files)",
+        "returned UNVERIFIED",
+        "sent work to the background",
+        "blocked: nothing else could take it",
+        "answered in their own words (reply ent-r2); read it",
+        "withdrawn: no reason given",
+        "withdrew it, saying",
+        "answered it with a question",
+        "not yet interpreted",
+        "read against an earlier wording",
+        ", changed to blue",
+        "could not be read (not read here)",
+        "it was WITHDRAWN, not finished",
+        "it STOPPED without being finished",
+        "delegated work that PAUSED",
+        "not claimed met",
+        "returned artifact(s) not available",
+    ] {
+        assert!(said.contains(phrase), "the seed words {phrase:?}:\n{said}");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// WHAT EACH RESUMED RUN IS TOLD (`resume_dispatch`'s words), for every resumption the script
+/// recorded, over the two Brains the rows of which are the same.
+fn same_words(python_root: &Path, rust_root: &Path) -> String {
+    let python: Vec<Value> =
+        serde_json::from_str(&side(&["words", python_root.to_str().unwrap()])).unwrap();
+    let (writer, task) = Writer::open(rust_root, WriterConfig::default()).unwrap();
+    let (mut equal, mut unread, mut differ) = (0, Vec::new(), Vec::new());
+    for row in &python {
+        let (act, parent) = (text(&row["act"]).unwrap(), text(&row["parent"]).unwrap());
+        let (Some(expected), Some(because)) = (row["work"].as_str(), row["because"].as_str())
+        else {
+            continue;
+        };
+        match resumption::told(&writer, rust_root, &parent, &act).unwrap() {
+            Ok(told) if told.work == expected && told.because == because => equal += 1,
+            Ok(told) => differ.push(format!(
+                "{act} of {parent}\n--- python\n{because}\n{expected}\n--- rust\n{}\n{}",
+                told.because, told.work
+            )),
+            Err(why) => unread.push(format!("{act} of {parent}: {why}")),
+        }
+    }
+    drop(writer);
+    task.join();
+    let said: String = python
+        .iter()
+        .filter_map(|row| row["work"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for phrase in [
+        "follow-up",
+        "IN REPLY TO",
+        "returned artifacts",
+        "Detached operation",
+        "still open",
+        "every question is closed",
+        "input ",
+        "other work you were waiting on",
+        "could not act on your question",
+        "returned INCOMPLETE",
+        "- decision ",
+    ] {
+        println!("{phrase:?}: {}", said.matches(phrase).count());
+    }
+    println!(
+        "{} resumptions worded: {equal} equal, {} unread",
+        python.len(),
+        unread.len()
+    );
+    for line in &unread {
+        println!("unread: {line}");
+    }
+    assert!(
+        differ.is_empty(),
+        "{} resumption(s) worded differently:\n{}",
+        differ.len(),
+        differ.join("\n\n")
+    );
+    assert!(equal >= 20, "the script words resumptions: {equal}");
+    assert!(unread.is_empty(), "every resumption is worded natively: {unread:?}");
+    said
 }
 
 /// An input whose set holds a pending proposal about a field of its form is Python's to hand over

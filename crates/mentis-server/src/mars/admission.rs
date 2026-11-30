@@ -64,6 +64,9 @@ pub struct Authored {
     /// The newest unconsumed `work-resumed`, when this hand-off is a continuation.
     pub resumed_from: Option<String>,
     pub resume_detail: Option<Py>,
+    /// What the resumed run is told it was resumed with (`resume_dispatch`'s words), where this
+    /// reads every record they name.
+    pub resume_words: Option<crate::resumption::Told>,
     pub restarted: Option<Restarted>,
     pub previous_reply: Option<PreviousReply>,
     pub by_owner: bool,
@@ -199,10 +202,24 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
             .find(|act| &act.id == id)
             .map(|act| act.detail.clone())
     });
+    let mut resumption = resumed_from.clone();
     let restarted = if resumed_from.is_none() {
-        restarted(&mut rec, &children, &mut resume_detail)?
+        restarted(&mut rec, &children, &mut resume_detail, &mut resumption)?
     } else {
         None
+    };
+    let resume_words = match resumption.as_deref() {
+        Some(act) => match crate::resumption::resume_words(&mut rec, expectation, act) {
+            Ok(told) => Some(told),
+            Err(crate::artifacts::Stop::Forward(why)) => {
+                eprintln!(
+                    "the resumption {act} is told as its record: its words were not read ({why})"
+                );
+                None
+            }
+            Err(crate::artifacts::Stop::Write(error)) => return Err(error),
+        },
+        None => None,
     };
     let previous_reply = if resumed_from.is_some() {
         previous_reply(&mut rec, &children, &participant)?
@@ -343,6 +360,7 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         participant,
         resumed_from,
         resume_detail,
+        resume_words,
         restarted,
         previous_reply,
         by_owner,
@@ -757,6 +775,7 @@ fn restarted(
     rec: &mut Rec<'_, '_>,
     children: &[Act],
     resume_detail: &mut Option<Py>,
+    resumption: &mut Option<String>,
 ) -> Result<Option<Restarted>, WriteError> {
     let Some(act) = children
         .iter()
@@ -793,6 +812,7 @@ fn restarted(
                 .iter()
                 .find(|act| act.id == resumed)
                 .map(|act| act.detail.clone());
+            *resumption = resume_detail.as_ref().map(|_| resumed.to_owned());
         }
         for told in children.iter().filter(|told| {
             told.is("follow-up-shown") && told.execution == halted.execution && told.at >= halted.at

@@ -24,6 +24,10 @@ use mentis_record::{Flow, Param};
 
 use crate::artifacts::{Act, R, Rec, Stop, fwd, text_col};
 
+mod words;
+pub use words::Told;
+pub(crate) use words::words as resume_words;
+
 const EXPECTATION: &str = "expectation-recorded";
 const STARTED: &str = "execution-started";
 const RETURNED: &str = "result-returned";
@@ -2344,6 +2348,27 @@ pub fn claim_rules(
             }
         })
         .map_err(|error| format!("the claim's rules could not be read: {error}"))
+}
+
+/// What the run resumed by `resumed_act` is told (`resume_dispatch`'s `work`), or why it is not
+/// read, in a writer job of its own (the oracle's door; admission reads it in its own).
+pub fn told(
+    writer: &Writer,
+    root: &std::path::Path,
+    parent: &str,
+    resumed_act: &str,
+) -> Result<Result<Told, String>, String> {
+    let (root, parent, resumed_act) = (root.to_path_buf(), parent.to_owned(), resumed_act.to_owned());
+    writer
+        .run(move |tx| {
+            let mut rec = Rec::new(tx, &root);
+            match words::words(&mut rec, &parent, &resumed_act) {
+                Ok(told) => Ok(Ok(told)),
+                Err(Stop::Forward(why)) => Ok(Err(why.to_owned())),
+                Err(Stop::Write(error)) => Err(error),
+            }
+        })
+        .map_err(|error| format!("the resumption's words could not be read: {error}"))
 }
 
 /// A question's state, as answering or withdrawing it reads it (`expectation_state`).
