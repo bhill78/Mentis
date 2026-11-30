@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import sys
+from types import SimpleNamespace
 
 from mentis import opkeys, refusal, worker
 from mentis.api import open_corpus
@@ -36,6 +37,8 @@ def seed(root):
     # E3's run has ended: its leases hold no more.
     corpus.record_operational(actor="mentis", act="result-returned", execution="E3",
                               caused_by="opr-5eed00000002")
+    # The hand-started session S3 has ended: neither do its.
+    corpus.record_operational(actor="mentis", act="manual-session-ended", execution="S3")
     corpus.close()
 
 
@@ -60,7 +63,11 @@ def run(root, steps_file):
     for s in steps:
         _pin(s["ids"], s["at"])
         grant = {"participant": s["participant"], "instance": s["execution"],
-                 "runtime": s["runtime"], "scope": "worker", "corpus": root}
+                 "runtime": s["runtime"], "scope": s.get("scope", "worker"), "corpus": root}
+        # `session_grant_held`: the executions a live session grant names at this step.
+        held = frozenset(s.get("held", ()))
+        surface.agents = SimpleNamespace(authority=SimpleNamespace(
+            session_held=lambda execution, _corpus, held=held: execution in held))
         out.append(door(surface, corpus, s["op"], s["args"], grant))
     print(json.dumps(out))
     corpus.close()

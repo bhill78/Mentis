@@ -375,9 +375,7 @@ async fn lease_answer(
     shared: &Shared,
 ) -> Result<(u16, String), &'static str> {
     let identity = granted.grant().identity.clone().ok_or("no identity mirrored")?;
-    if granted.grant().scope == "manual-session" {
-        return Err("a session's grant");
-    }
+    let session = granted.grant().scope == crate::session_grant::SESSION_SCOPE;
     let participant = identity.participant.filter(|p| !p.is_empty()).ok_or("no participant")?;
     if op != "resources"
         && !matches!(args.get("op_key"), Some(Value::String(k)) if !k.trim().is_empty())
@@ -393,15 +391,23 @@ async fn lease_answer(
         execution: identity.instance,
         runtime: identity.runtime,
         node: None,
+        session,
     };
     let op = op.to_owned();
+    // Asked inside the job, of the mirror as it stands then.
+    let mirror = shared.mirror.clone();
     let ran = tokio::task::spawn_blocking(move || {
         writer.run(move |tx| {
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0.0, |since| since.as_secs_f64());
             let mut next = || new_id("opr");
-            let mut world = leases::World { now, new_id: &mut next };
+            let session_held = |execution: &str| mirror.session_held(execution);
+            let mut world = leases::World {
+                now,
+                new_id: &mut next,
+                session_held: &session_held,
+            };
             leases::answer(tx, &op, &who, &parsed, &mut world)
         })
     })

@@ -500,6 +500,34 @@ impl<W: Ended, O> State<W, O> {
         found.next().is_none().then_some(grant)
     }
 
+    /// Whether the table, current by the same fences as [`serve`], holds a hand-started session's
+    /// grant naming `execution` (`authority.session_held`, which decides whether that session's
+    /// leases still hold).
+    ///
+    /// **`false` is not "no grant": it is "not known here", and forwards.** A removed or narrowed
+    /// grant is fenced ([`LEASE`]), so one found here is held; an added one whose push failed isn't,
+    /// so its absence says nothing.
+    pub fn session_held(&mut self, execution: &str, now: Instant) -> bool {
+        let held = match &self.phase {
+            Phase::Held(held) => held,
+            Phase::Empty | Phase::Locating { .. } | Phase::Pulling { .. } => return false,
+        };
+        if held.behind || now.saturating_duration_since(held.confirmed_sent) > LEASE {
+            return false;
+        }
+        let found = held.table.values().any(|grant| {
+            grant.scope == crate::session_grant::SESSION_SCOPE
+                && grant.corpus == held.corpus
+                && grant.identity.as_ref().and_then(|identity| identity.instance.as_deref())
+                    == Some(execution)
+        });
+        if found && held.watch.ended() {
+            self.discard();
+            return false;
+        }
+        found
+    }
+
     #[cfg(test)]
     fn generation(&self) -> Option<u64> {
         match &self.phase {
@@ -571,6 +599,11 @@ impl Mirror {
     /// A current live grant by its recorded `execution-started` id, without exposing its token.
     pub fn grant_for_run(&self, run: &str) -> Option<Grant> {
         self.locked().grant_for_run(run, Instant::now())
+    }
+
+    /// Whether a current grant of a hand-started session names `execution` ([`State::session_held`]).
+    pub fn session_held(&self, execution: &str) -> bool {
+        self.locked().session_held(execution, Instant::now())
     }
 
     pub fn discard_boot(&self, boot: &str) {
@@ -953,6 +986,46 @@ mod tests {
             |_| Some(Watch::default()),
             Instant::now()
         ));
+        assert!(matches!(state.phase, Phase::Empty));
+    }
+
+    #[test]
+    fn a_session_is_held_only_by_its_own_grant_in_a_current_table() {
+        let start = Instant::now();
+        let of = |scope: &str, corpus: &str, instance: &str| Grant {
+            corpus: corpus.into(),
+            scope: scope.into(),
+            identity: Some(Identity {
+                instance: Some(instance.into()),
+                ..Identity::default()
+            }),
+            ..grant()
+        };
+        let pushed = |generation: u64, key: &str, grant: Grant| Push {
+            boot_id: BOOT.into(),
+            generation,
+            key: key.into(),
+            grant: Some(grant),
+        };
+        let (mut state, _) = held(start, 3);
+        state.pushed(pushed(4, "s", of("manual-session", "C:\\b", "EXE-S")));
+        state.pushed(pushed(5, "w", of("worker", "C:\\b", "EXE-W")));
+        state.pushed(pushed(6, "o", of("manual-session", "C:\\other", "EXE-O")));
+        assert!(state.session_held("EXE-S", start));
+        // another scope's grant, another Brain's, and nobody's are not known
+        for not in ["EXE-W", "EXE-O", "EXE-NONE", ""] {
+            assert!(!state.session_held(not, start), "{not}");
+        }
+        // past the lease nothing is known
+        assert!(!state.session_held("EXE-S", start + LEASE + Duration::from_millis(1)));
+        // a dropped grant is gone at once
+        state.pushed(push(7, "s", false));
+        assert!(!state.session_held("EXE-S", start));
+        // and an ended process's table says nothing, and is discarded
+        let (mut state, ended) = held(start, 3);
+        state.pushed(pushed(4, "s", of("manual-session", "C:\\b", "EXE-S")));
+        ended.0.store(true, Ordering::SeqCst);
+        assert!(!state.session_held("EXE-S", start));
         assert!(matches!(state.phase, Phase::Empty));
     }
 
