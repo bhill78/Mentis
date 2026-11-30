@@ -24,6 +24,11 @@ use mentis_record::{Flow, Param};
 
 use crate::artifacts::{Act, R, Rec, Stop, fwd, text_col};
 
+mod words;
+pub use words::Told;
+pub(crate) use words::{referenced_posts_block, reply_target_block};
+pub(crate) use words::words as resume_words;
+
 const EXPECTATION: &str = "expectation-recorded";
 const STARTED: &str = "execution-started";
 const RETURNED: &str = "result-returned";
@@ -2344,6 +2349,50 @@ pub fn claim_rules(
             }
         })
         .map_err(|error| format!("the claim's rules could not be read: {error}"))
+}
+
+/// What the run resumed by `resumed_act` is told (`resume_dispatch`'s `work`), or why it is not
+/// read, in a writer job of its own (the oracle's door; admission reads it in its own).
+pub fn told(
+    writer: &Writer,
+    root: &std::path::Path,
+    parent: &str,
+    resumed_act: &str,
+) -> Result<Result<Told, String>, String> {
+    let (root, parent, resumed_act) = (root.to_path_buf(), parent.to_owned(), resumed_act.to_owned());
+    writer
+        .run(move |tx| {
+            let mut rec = Rec::new(tx, &root);
+            match words::words(&mut rec, &parent, &resumed_act) {
+                Ok(told) => Ok(Ok(told)),
+                Err(Stop::Forward(why)) => Ok(Err(why.to_owned())),
+                Err(Stop::Write(error)) => Err(error),
+            }
+        })
+        .map_err(|error| format!("the resumption's words could not be read: {error}"))
+}
+
+/// What the run carrying `expectation` is told of the post it replies to and of the posts its
+/// delegated work answers to (`threads.reply_target_block`, `posts_lines(referenced_posts)`), or
+/// why they are not read (the oracle's door).
+pub fn told_posts(
+    writer: &Writer,
+    root: &std::path::Path,
+    expectation: &str,
+) -> Result<Result<(String, String), String>, String> {
+    let (root, expectation) = (root.to_path_buf(), expectation.to_owned());
+    writer
+        .run(move |tx| {
+            let mut rec = Rec::new(tx, &root);
+            let read = words::reply_target_block(&mut rec, &expectation)
+                .and_then(|replying| Ok((replying, words::posts(&mut rec, &expectation)?)));
+            match read {
+                Ok(told) => Ok(Ok(told)),
+                Err(Stop::Forward(why)) => Ok(Err(why.to_owned())),
+                Err(Stop::Write(error)) => Err(error),
+            }
+        })
+        .map_err(|error| format!("what the run is told of posts could not be read: {error}"))
 }
 
 /// A question's state, as answering or withdrawing it reads it (`expectation_state`).

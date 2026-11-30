@@ -144,10 +144,11 @@ pub fn compose_timed(
             execution,
             runtime: String::new(),
             // Python's own words for a start nobody gave another reason for (`dispatch._started`).
-            because: authored.restarted.as_ref().map_or_else(
-                || "this work was dispatched here".into(),
-                |restarted| restarted.because.clone(),
-            ),
+            because: match (authored.restarted.as_ref(), authored.resume_words.as_ref()) {
+                (Some(restarted), _) => restarted.because.clone(),
+                (None, Some(resumed)) => resumed.because.clone(),
+                (None, None) => "this work was dispatched here".into(),
+            },
         },
         decision: StartDecision {
             authority: authored.authority.clone(),

@@ -269,6 +269,79 @@ fn current_run(r: &mut dyn Reads, execution: Option<&str>) -> Result<Option<Stri
     Ok(got)
 }
 
+// -- told to a run ------------------------------------------------------------------------------------
+
+/// `leases.prompt_lines`: what a run is told of OTHER live work's leases inside its workspace on
+/// its node, or "". A hand-started session's lease is told as held: whether its session is still
+/// open is Python's to judge, and a claim on it answers that.
+pub fn prompt_note(
+    writer: &mentis_record::write::Writer,
+    workspace: &str,
+    node: &str,
+    execution: &str,
+    now: f64,
+) -> Result<String, String> {
+    let Ok(key) = normalize("path", Some(&Py::str(workspace))) else {
+        return Ok(String::new());
+    };
+    let (node, execution) = (node.to_owned(), execution.to_owned());
+    let held = writer
+        .run(move |tx| {
+            let Ok(view) = leases(tx, now)? else {
+                return Ok(None);
+            };
+            let mut held = Vec::new();
+            for lease in view {
+                let inside = lease
+                    .kind
+                    .as_deref()
+                    .is_some_and(|kind| matches!(kind, "worktree" | "path"))
+                    && lease.node == node
+                    && lease.execution.as_deref() != Some(&execution)
+                    && overlaps("path", &key, lease.kind.as_deref(), lease.key.as_deref());
+                if inside && (lease.session || holds(tx, &lease)?) {
+                    held.push(lease);
+                }
+            }
+            Ok(Some(held))
+        })
+        .map_err(|error| format!("the leases a run is told of could not be read: {error}"))?;
+    let Some(held) = held else {
+        return Err("a lease act this can't read".into());
+    };
+    if held.is_empty() {
+        return Ok(String::new());
+    }
+    let mut lines = Vec::new();
+    for lease in held {
+        let purpose = if lease.purpose.truthy() {
+            lease
+                .purpose
+                .as_str()
+                .ok_or("a lease's purpose that isn't text")?
+        } else {
+            "no purpose given"
+        };
+        lines.push(format!(
+            "- {} {} -- {}, held by {} for \"{purpose}\", since {}, expires {}",
+            lease.kind.as_deref().unwrap_or("None"),
+            lease.key.as_deref().unwrap_or("None"),
+            lease.mode.as_deref().unwrap_or("None"),
+            holder_words(&lease),
+            when(lease.since),
+            when(lease.expires),
+        ));
+    }
+    Ok(format!(
+        "\n\n---\nShared resources: other live work holds leases inside this workspace \
+         ({workspace}):\n{}\nDo not build, test or change files inside an exclusively held \
+         resource. Before using a worktree, path, port or test server exclusively, claim it with \
+         `claim_resource`; a conflicting claim is refused with its holder. Use another worktree or \
+         port if one is held.",
+        lines.join("\n")
+    ))
+}
+
 // -- Python's words ---------------------------------------------------------------------------------
 
 fn repr(text: &str) -> Result<String, Forward> {
