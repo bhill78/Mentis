@@ -32,6 +32,7 @@ mod follow_ups;
 mod detached;
 pub mod thread_placement;
 mod regarding;
+pub mod resumption;
 mod waits;
 pub mod change_workflow;
 pub mod conversation_interactions;

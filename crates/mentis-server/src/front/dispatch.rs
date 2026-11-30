@@ -678,7 +678,11 @@ fn spawn(
     });
 }
 
-#[allow(clippy::too_many_arguments)]
+/// One native dispatch to its end, and then the question every run's end asks of the record:
+/// does work that was waiting on it resume (`dispatch._dispatch_to_its_end`)? Asked however the
+/// run ended -- a result, a failure, a refusal before anything started -- because each of those
+/// ends the wait on this work and none says it was adequate. Not asked of a start held for a
+/// deployment: nothing ran, and its start is still owed.
 async fn perform(
     writer: mentis_record::write::Writer,
     expectation: String,
@@ -686,6 +690,68 @@ async fn perform(
     child_of: Vec<String>,
     resumed_from: Option<String>,
 ) -> Result<(), String> {
+    let ended = run_once(
+        writer.clone(),
+        expectation.clone(),
+        launch.clone(),
+        child_of,
+        resumed_from,
+    )
+    .await;
+    if !matches!(ended, Ok(true)) {
+        resume_waiting(writer, launch, expectation).await;
+    }
+    ended.map(|_| ())
+}
+
+/// `dispatch.resume_if_ready`: a claim of met this run's ending was holding is reconciled first,
+/// so work recorded met now is not run again; then each piece of work the record says resumes is
+/// dispatched again, to whoever carries it now, with its `work-resumed` act as the hand-off.
+async fn resume_waiting(
+    writer: mentis_record::write::Writer,
+    launch: ReleaseLaunch,
+    expectation: String,
+) {
+    let (asked_writer, root, ended) = (writer.clone(), launch.root.clone(), expectation.clone());
+    let asked = tokio::task::spawn_blocking(move || {
+        if let Err(error) = crate::mars::completion::reconcile_pending(&asked_writer) {
+            say(&error);
+        }
+        crate::resumption::after_run(&asked_writer, &root, &ended, &mut epoch, &mut |prefix| {
+            fresh(prefix)
+        })
+    })
+    .await;
+    match asked {
+        Ok(Ok(after)) => {
+            for (work, why) in &after.unread {
+                say(&format!(
+                    "native resumption of {work} after {expectation} ended was not read: {why}"
+                ));
+            }
+            for (work, act) in after.resumed {
+                let logged = format!("resume {work} ({act})");
+                spawn(writer.clone(), work, launch.clone(), Vec::new(), Some(act), logged);
+            }
+        }
+        Ok(Err(error)) => say(&format!(
+            "native resumption after {expectation} ended failed: {error}"
+        )),
+        Err(error) => say(&format!(
+            "native resumption task after {expectation} ended panicked: {error}"
+        )),
+    }
+}
+
+/// Whether the start was held for a deployment (nothing ran).
+#[allow(clippy::too_many_arguments)]
+async fn run_once(
+    writer: mentis_record::write::Writer,
+    expectation: String,
+    launch: ReleaseLaunch,
+    child_of: Vec<String>,
+    resumed_from: Option<String>,
+) -> Result<bool, String> {
     if launch.drain.read().1.is_some() {
         release_held_with(writer.clone(), launch.clone(), "passed its bound").await?;
     }
@@ -756,16 +822,16 @@ async fn perform(
             Cancellation::default(),
         )
         .await?;
-    let expired = match outcome {
+    let (held, expired) = match outcome {
         production::DispatchOutcome::Performed { outcome, expired } => {
             if let Some(error) = outcome.record_error {
                 return Err(format!(
                     "the run ended but its evidence did not commit: {error}"
                 ));
             }
-            expired
+            (false, expired)
         }
-        production::DispatchOutcome::Held { expired, .. } => expired,
+        production::DispatchOutcome::Held { expired, .. } => (true, expired),
     };
     if expired.is_some() {
         release_held_with(
@@ -786,7 +852,7 @@ async fn perform(
         )
         .await?;
     }
-    Ok(())
+    Ok(held)
 }
 
 fn fresh(prefix: &str) -> String {

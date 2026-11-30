@@ -1,0 +1,379 @@
+"""Python's side of `tests/resumption.rs`: `Conversations.claim_resumption` and
+`dispatch.resume_if_ready`, the oracle of the native resumption.
+
+    python resumption_side.py seed <brain dir>               the waiting work; prints its ids
+    python resumption_side.py run <brain dir> <steps.json>   one answer per step
+
+`seed` records, through Mentis's own writers and at a pinned clock, each shape of waiting work
+the rule reads: children returned, running, failed, recovered, interrupted, reassigned, acted on
+alone; questions open and answered, alone and on a decision form, a child's form; awaited work
+met, handed back, stopped, still moving; an input marked ready; a detached report; the owner's
+follow-ups; a continuation; work stopped by the owner, and work already met.
+
+`run` takes steps of three kinds, with the ids and clock each write takes:
+  claim      `cv.claim_resumption(parent, event=event)`
+  after_run  `dispatch.resume_if_ready(st, expectation)` with the dispatch itself left out
+  act        one operational act, recorded as given (what happens between two claims)
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from types import SimpleNamespace
+
+from mentis import worker
+from mentis.api import open_corpus
+from mentis.conversation import text
+from mentis.spine import seam
+
+
+def _pin(ids, at):
+    ids = list(ids)
+    seam._new_id = lambda prefix: ids.pop(0)        # noqa: E731
+    seam._now = lambda: at                          # noqa: E731
+
+
+def seed(root):
+    corpus = open_corpus(root)
+    surface = worker.Surface(root, corpus=corpus)
+    cv = surface.cv
+    # A pinned clock a second apart, so "ended after it last ran" is the record's own order and
+    # every step (a later clock) is after all of it.
+    clock = [1_700_000_000.0]
+
+    def tick():
+        clock[0] += 1.0
+        return clock[0]
+
+    seam._now = tick
+    owner = cv.create_participant("@brian", about="the owner")
+    coach = cv.create_participant("@Coach")
+    builder = cv.create_participant("@Builder")
+    c1 = cv.open_conversation("Work", attributed_to=owner)
+    for p in (owner, coach, builder):
+        cv.join(p, c1, attributed_to=owner)
+    out = {"owner": owner, "coach": coach, "builder": builder, "c1": c1}
+
+    def start(exp, who, exe, turn=None):
+        return cv.record_act(actor=who, act="execution-started", conversation=c1, turn=turn,
+                             execution=exe, runtime="claude", caused_by=exp)
+
+    def end(run, who, exe, act="result-returned", detail=None, because=None):
+        return cv.record_act(actor=who, act=act, conversation=c1, execution=exe,
+                             runtime="claude", caused_by=run, because=because,
+                             detail=detail or {"terminal": "reported_done"})
+
+    def work(key, *, ran=True, ended=True, ops=None):
+        """A request of the owner's that @Coach carries, its first run ended (or not)."""
+        t = cv.say(c1, owner, [text(f"@Coach do {key}")], addressed_to=[coach])
+        exp = cv.expect(t, of=coach, kind="result", by=owner)
+        if ops is not None:
+            cv.grant_authority(exp, ops, by=owner, source="explicit", because="asked")
+        out[key] = exp
+        out[key + "_turn"] = t
+        if ran:
+            run = start(exp, coach, f"E-{key}", t)
+            out[key + "_run"] = run
+            if ended:
+                end(run, coach, f"E-{key}")
+        return exp
+
+    def child(parent, key, *, how="returned", alone=False, detail=None, answer=True):
+        """Work @Coach handed to @Builder to be handed back, and how its run went."""
+        t = cv.say(c1, coach, [text(f"@Builder a piece: {key}")], addressed_to=[builder])
+        d = {"returns_to": coach, **(detail or {})}
+        if alone:
+            d["resume_on_return"] = True
+        exp = cv.expect(t, of=builder, kind="result", by=coach, caused_by=parent, detail=d)
+        cv.record_act(actor=coach, act="work-delegated", conversation=c1, turn=t,
+                      caused_by=parent, about=[exp], detail={"participant": builder})
+        out[key] = exp
+        out[key + "_turn"] = t
+        if how == "unstarted":
+            return exp
+        run = start(exp, builder, f"E-{key}", t)
+        out[key + "_run"] = run
+        if how == "running":
+            return exp
+        if answer and how == "returned":
+            cv.say(c1, builder, [text(f"done: {key}")], replies_to=t)
+        if how == "returned":
+            out[key + "_end"] = end(run, builder, f"E-{key}")
+        elif how == "failed":
+            out[key + "_end"] = end(run, builder, f"E-{key}", act="delivery-failed",
+                                    detail={}, because="the runtime gave up")
+        elif how == "refused":
+            out[key + "_end"] = end(run, builder, f"E-{key}", act="delivery-failed",
+                                    detail={"before_execution_started": True})
+        elif how == "interrupted":
+            out[key + "_end"] = end(run, builder, f"E-{key}", act="delivery-failed",
+                                    detail={"terminal": "interrupted"})
+        elif how == "recovered":
+            out[key + "_end"] = end(run, builder, f"E-{key}", act="result-recovered")
+        return exp
+
+    # One child handed back after the work's run ended; and one never asked about (`after_run`).
+    child(work("one"), "one_c")
+    child(work("ran"), "ran_c")
+    # Two children, one still running; one never started; one acted on alone beside a runner.
+    child(work("two"), "two_a")
+    child(out["two"], "two_b", how="running")
+    child(work("unstarted"), "unstarted_c", how="unstarted")
+    child(work("alone"), "alone_a", alone=True)
+    child(out["alone"], "alone_b", how="running")
+    # Already met; its own run still going; stopped by the owner; nothing declared at all.
+    child(work("met"), "met_c")
+    cv.record_act(actor=coach, act="expectation-met", conversation=c1, turn=out["met_turn"],
+                  caused_by=out["met"])
+    child(work("live", ended=False), "live_c")
+    child(work("parked"), "parked_c")
+    cv.record_act(actor=owner, act="work-parked", conversation=c1, caused_by=out["parked"],
+                  because="not now")
+    work("bare")
+    # How a child's run ended: failed, refused before it started, recovered, interrupted, sent
+    # to another runtime since, and one that also handed back a file.
+    child(work("failed"), "failed_c", how="failed")
+    child(work("refused"), "refused_c", how="refused")
+    child(work("recovered"), "recovered_c", how="recovered")
+    child(work("interrupted"), "interrupted_c", how="interrupted")
+    child(work("moved"), "moved_c")
+    cv.record_act(actor="mentis", act="work-reassigned", conversation=c1,
+                  caused_by=out["moved_c"], detail={"to": "codex"})
+    child(work("file"), "file_c")
+    cv.record_act(actor=builder, act="artifact-returned", conversation=c1,
+                  caused_by=out["file_c"], about=["art-1", out["file_c"]],
+                  detail={"name": "report.txt"})
+    # The work's own run interrupted, a child returned after it.
+    work("cut", ended=False)
+    end(out["cut_run"], coach, "E-cut", act="delivery-failed", detail={"terminal": "interrupted"})
+    child(out["cut"], "cut_c")
+    # Halted for a consent change and not restarted: read as interrupted.
+    child(work("halted"), "halted_c", how="failed")
+    cv.record_act(actor="mentis", act="execution-restart-asked", conversation=c1,
+                  caused_by=out["halted_c_run"])
+
+    # A question asked as its own Turn, open beside a returned child; one answered; one the
+    # owner withdrew.
+    def ask(parent, key, words="which one?"):
+        t = cv.say(c1, coach, [text(words)], addressed_to=[owner])
+        q = cv.expect(t, of=owner, kind="decision", by=coach, caused_by=parent,
+                      detail={"options": ["a", "b"]})
+        out[key] = q
+        out[key + "_turn"] = t
+        return q
+
+    child(work("asked"), "asked_c")
+    ask(out["asked"], "asked_q")
+    child(work("answered"), "answered_c")
+    ask(out["answered"], "answered_q")
+    cv.say(c1, owner, [text("a")], replies_to=out["answered_q_turn"])
+    child(work("withdrew"), "withdrew_c")
+    ask(out["withdrew"], "withdrew_q")
+    cv.record_act(actor=owner, act="expectation-met", conversation=c1,
+                  turn=out["withdrew_q_turn"], caused_by=out["withdrew_q"], because="never mind",
+                  detail={"withdrawn": True, "reply": None})
+
+    # A decision form: two questions on one post, closed (answered and withdrawn), and one
+    # still open; a permission form, which the work never waits on; a child's own form.
+    def form(parent, key, *, by=coach, permission=False, answers=("answer", "answer")):
+        post = cv.say(c1, by, [text(f"decide: {key}")], addressed_to=[owner])
+        detail = {"questions": []}
+        if permission:
+            detail["permission"] = True
+        f = cv.record_act(actor=by, act="decision-form", conversation=c1, turn=post,
+                          caused_by=parent, detail=detail)
+        out[key] = f
+        for i, how in enumerate(answers):
+            q = cv.expect(post, of=owner, kind="decision", by=by, caused_by=parent,
+                          detail={"form": f, "index": i, "question": f"{key} q{i}?",
+                                  "options": ["yes", "no"]})
+            out[f"{key}_q{i}"] = q
+            if how == "answer":
+                reply = cv.say(c1, owner, [text("yes")], replies_to=post)
+                cv.record_act(actor=owner, act="decision-answered", conversation=c1, turn=reply,
+                              caused_by=q, detail={"reply": reply, "option": 0, "label": "yes"})
+            elif how == "withdraw":
+                cv.record_act(actor=owner, act="expectation-met", conversation=c1, turn=post,
+                              caused_by=q, because="no longer needed",
+                              detail={"withdrawn": True, "reply": None})
+        return f
+
+    form(work("formed"), "formed_f", answers=("answer", "withdraw"))
+    form(work("forming"), "forming_f", answers=("answer", None))
+    child(work("permitted"), "permitted_c")
+    form(out["permitted"], "permitted_f", permission=True, answers=(None,))
+    child(work("kidform"), "kidform_c")
+    form(out["kidform_c"], "kidform_f", by=builder, answers=("answer",))
+
+    # Other work it waits on (`await_work`): claimed met, handed back by its own run, stopped,
+    # still moving, recovered, and withdrawn.
+    def awaiting(key, other):
+        cv.record_act(actor=coach, act="work-awaited", conversation=c1, turn=out[key + "_turn"],
+                      caused_by=out[key], about=[other],
+                      detail={"until": "expectation-met"})
+
+    work("aw_met")
+    work("aw_met_o")
+    cv.record_act(actor=coach, act="expectation-met", conversation=c1,
+                  turn=out["aw_met_o_turn"], caused_by=out["aw_met_o"], because="done")
+    awaiting("aw_met", out["aw_met_o"])
+    work("aw_child")
+    child(work("aw_child_p", ended=False), "aw_child_o")
+    awaiting("aw_child", out["aw_child_o"])
+    work("aw_stop")
+    work("aw_stop_o")
+    awaiting("aw_stop", out["aw_stop_o"])
+    work("aw_run")
+    work("aw_run_o", ended=False)
+    awaiting("aw_run", out["aw_run_o"])
+    work("aw_rec")
+    child(work("aw_rec_p", ended=False), "aw_rec_o", how="recovered")
+    awaiting("aw_rec", out["aw_rec_o"])
+    work("aw_gone")
+    work("aw_gone_o")
+    cv.record_act(actor=owner, act="expectation-met", conversation=c1,
+                  turn=out["aw_gone_o_turn"], caused_by=out["aw_gone_o"],
+                  detail={"withdrawn": True})
+    awaiting("aw_gone", out["aw_gone_o"])
+    # A chain: `ch_a` waits on `ch_b`, which waits on `ch_c`, whose run is still going.
+    work("ch_a")
+    work("ch_b")
+    work("ch_c", ended=False)
+    awaiting("ch_b", out["ch_c"])
+    awaiting("ch_a", out["ch_b"])
+    # Awaited work that paused on a child of its own.
+    work("aw_pause")
+    child(work("aw_pause_p", ended=False), "aw_pause_o")
+    child(out["aw_pause_o"], "aw_pause_oc", how="running")
+    awaiting("aw_pause", out["aw_pause_o"])
+
+    # The owner's follow-up handed to work with a child out; and to work whose first run has
+    # not started.
+    def follow_up(key):
+        t = cv.say(c1, owner, [text(f"@Coach and also, about {key}")], addressed_to=[coach])
+        req = cv.expect(t, of=coach, kind="result", by=owner)
+        got = cv.attach_follow_up(req, out[key], by=coach)
+        out[key + "_fu"] = got["attached"]
+
+    child(work("told"), "told_c", how="running")
+    follow_up("told")
+    work("early", ran=False)
+    follow_up("early")
+
+    # A continuation of the owner's (authority whose origin is the work): live, and ended.
+    def continuation(key, *, ended):
+        t = cv.say(c1, owner, [text(f"@Coach go on with {key}")], addressed_to=[coach])
+        cont = cv.expect(t, of=coach, kind="result", by=owner, caused_by=out[key])
+        cv.grant_authority(cont, ["coordinate"], by=owner, source="continued",
+                           because="continues it", origin=out[key])
+        out[key + "_cont"] = cont
+        run = start(cont, coach, f"E-{key}-cont", t)
+        out[key + "_cont_run"] = run
+        if ended:
+            end(run, coach, f"E-{key}-cont")
+
+    child(work("going", ops=["coordinate"]), "going_c")
+    continuation("going", ended=False)
+    child(work("gone", ops=["coordinate"]), "gone_c")
+    continuation("gone", ended=True)
+    child(work("cont_new", ops=["coordinate"]), "cont_new_a")
+    continuation("cont_new", ended=True)
+    child(out["cont_new"], "cont_new_b")
+
+    # Input it waits for (`request_input`), marked ready since the wait; and one not ready.
+    from mentis.conversation import responses
+    post = cv.say(c1, coach, [text(
+        "Fill in the window.\n\n```form version=1 name=cutover\n"
+        "when: text \"When may it start?\" required\n```\n\n"
+        "```form version=1 name=rollback\n"
+        "how: text \"How is it rolled back?\" required\n```")], addressed_to=[owner])
+    ready_set = responses.open_set(cv, post, block="cutover", by=coach)["set"]
+    open_set = responses.open_set(cv, post, block="rollback", by=coach)["set"]
+    work("input")
+    out["input_q"] = cv.expect(post, of=owner, kind="input", by=coach, caused_by=out["input"],
+                               detail={"response_set": ready_set, "block": "cutover", "part": 0,
+                                       "ready_before": []})
+    responses.answer(cv, ready_set, field="when", value="tonight", by=owner)
+    responses.mark_ready(cv, ready_set, by=owner)
+    child(work("input_open"), "input_open_c")
+    out["input_open_q"] = cv.expect(post, of=owner, kind="input", by=coach,
+                                    caused_by=out["input_open"],
+                                    detail={"response_set": open_set, "block": "rollback",
+                                            "part": 0, "ready_before": []})
+    # An input with the owner's own words in its set: Python reads the accounting.
+    words_set = responses.open_set(cv, post, block="rollback", mode="each", by=owner)["set"]
+    work("input_words")
+    out["input_words_q"] = cv.expect(post, of=owner, kind="input", by=coach,
+                                     caused_by=out["input_words"],
+                                     detail={"response_set": words_set, "block": "rollback",
+                                             "part": 0, "ready_before": []})
+    responses.write_words(cv, words_set, text="roll it back by hand", by=owner)
+    responses.answer(cv, words_set, field="how", value="by hand", by=owner)
+    responses.mark_ready(cv, words_set, by=owner)
+
+    # A detached helper that reported; one armed by a run the owner stopped.
+    def detached(key, *, stopped=False):
+        promise = cv.say(c1, coach, [text(f"I will report on {key}")],
+                         replies_to=out[key + "_turn"])
+        arm = cv.record_act(
+            actor=coach, act="detached-armed", conversation=c1, turn=promise,
+            execution=f"E-{key}", runtime="claude", caused_by=out[key], about=[out[key]],
+            detail={"operation": None, "what": "the deploy", "result_location": "deploy.log",
+                    "pid": 4242, "arming_run": out[key + "_run"], "token_hash": "0" * 64,
+                    "report_to": "http://127.0.0.1:8780/api/detached/x/report",
+                    "expires_at": clock[0] + 600})
+        if stopped:
+            cv.record_act(actor=owner, act="execution-stop-asked", conversation=c1,
+                          caused_by=out[key + "_run"])
+        result = cv.say(c1, coach, [text(f"Detached operation {arm}: succeeded")],
+                        replies_to=promise, written_by="detached-report")
+        out[key + "_report"] = cv.record_act(
+            actor=coach, act="detached-reported", conversation=c1, turn=result,
+            caused_by=out[key], about=[arm, out[key], promise], because="deployed",
+            detail={"operation": arm, "result": "succeeded", "summary": "deployed",
+                    "evidence": ["deploy.log"], "arming_post": promise,
+                    "expectation": out[key], "reported_by": "operation-token"})
+        out[key + "_arm"] = arm
+
+    work("helper")
+    detached("helper")
+    work("helper_stopped")
+    detached("helper_stopped", stopped=True)
+
+    corpus.close()
+    print(json.dumps(out, default=str))
+
+
+def run(root, steps_file):
+    with open(steps_file, encoding="utf-8") as fh:
+        steps = json.load(fh)
+    corpus = open_corpus(root)
+    surface = worker.Surface(root, corpus=corpus)
+    cv = surface.cv
+    from mentis.web import dispatch
+    # The dispatch a resumption starts is the native dispatcher's; only the claim is compared.
+    dispatch._resume = lambda *a, **k: None                    # noqa: E731
+    st = SimpleNamespace(cv=cv, brain=None)
+    out = []
+    for s in steps:
+        _pin(s["ids"], s["at"])
+        if s["op"] == "claim":
+            try:
+                out.append({"act": cv.claim_resumption(s["parent"], event=s["event"])})
+            except Exception as exc:                              # noqa: BLE001
+                out.append({"raised": type(exc).__name__})
+        elif s["op"] == "after_run":
+            made = dispatch.resume_if_ready(st, s["expectation"], start=lambda *a, **k: None)
+            out.append({"resumed": made})
+        elif s["op"] == "act":
+            out.append({"act": cv.record_act(**s["record"])})
+        else:
+            raise ValueError(s["op"])
+    print(json.dumps(out, default=str))
+    corpus.close()
+
+
+if __name__ == "__main__":
+    {"seed": lambda: seed(sys.argv[2]),
+     "run": lambda: run(sys.argv[2], sys.argv[3])}[sys.argv[1]]()
