@@ -184,6 +184,44 @@ class _State:
             return None
 
 
+#: A NATIVE RUN'S GRANT, handed over by the front for the one call it comes with (Rust-first M3;
+#: coordinator 2026-11-30): a run the front dispatched holds its grant in the front alone, so an
+#: operation still answered here is told it. The front takes out any a caller sent.
+NATIVE_GRANT_HEADER = "X-Mentis-Native-Grant"
+
+
+def _handed_grant(told, presented, corpus: str) -> dict | None:
+    """The grant `told` hands over for the token `presented`, held for this call only, or None.
+
+    Whoever calls this has already proved the header is the front's (`_Handler._from_front`).
+    It is never stored, mirrored or renewed: the front says it again on each call, and stops
+    when the run ends. Bound to the token by its digest, and for this server's Brain only.
+    Anything that is not exactly a grant is nothing."""
+    if not told or not isinstance(presented, str) or not presented:
+        return None
+    try:
+        handed = json.loads(told)
+        key = hashlib.sha256(presented.encode("utf-8")).hexdigest()
+        if not isinstance(handed, dict) or handed.get("key") != key:
+            return None
+        grant = handed.get("grant")
+        text = ("instance", "scope", "expectation", "run", "conversation",
+                "participant", "runtime", "persona", "host")
+        lists = ("operations", "delivered")
+        if not isinstance(grant, dict) or set(grant) != {*text, *lists}:
+            return None
+        if not all(grant[k] is None or isinstance(grant[k], str) for k in text):
+            return None
+        if not all(grant[k] is None or (isinstance(grant[k], list)
+                   and all(isinstance(v, str) for v in grant[k])) for k in lists):
+            return None
+        if not grant["instance"] or not grant["scope"]:
+            return None
+    except (ValueError, UnicodeError):
+        return None
+    return {**grant, "delivered": list(grant["delivered"] or ()), "corpus": corpus}
+
+
 def _authority_now(st, grant: dict) -> dict:
     """The run's grant as the owner's word stands NOW
     (`Conversations.authority_in_force`). A run's grant is written when it
@@ -2344,7 +2382,8 @@ def _named(root):
             "corpus_role": doc.get("role") or None}
 
 
-def _routes(st, path, query, body, method, presented=None, *, _enqueue_dispatch=None, peer=None):
+def _routes(st, path, query, body, method, presented=None, *, _enqueue_dispatch=None, peer=None,
+            handed=None):
     cv, corpus, brain = st.cv, st.corpus, st.brain
     one = lambda k, d=None: (query.get(k) or [d])[0]        # noqa: E731
 
@@ -3705,7 +3744,8 @@ def _routes(st, path, query, body, method, presented=None, *, _enqueue_dispatch=
                 f"this Mentis does not own that corpus: asked about {asked!r}, "
                 f"owns {st.path!r}")
         # Scope is decided against the grant, not against what was asked for.
-        grant = st.agents.authority.grant_for(presented, st.path)
+        grant = (st.agents.authority.grant_for(presented, st.path)
+                 or _handed_grant(handed, presented, st.path))
         if grant is None:
             raise PermissionError(
                 "this question needs a live worker grant for this corpus")
@@ -8401,6 +8441,10 @@ class _Handler(BaseHTTPRequestHandler):
                 return
 
         query = urllib.parse.parse_qs(parsed.query)
+        # Believed only from the front (`_from_front`), and only at the worker door.
+        handed = (self.headers.get(NATIVE_GRANT_HEADER)
+                  if parsed.path == "/api/worker" and method == "POST"
+                  and self._from_front() else None)
         memo_key, mine = None, False
         try:
             # ONE ANSWER PER QUESTION, FOR THIS READ ONLY. `status_of` is asked
@@ -8444,7 +8488,8 @@ class _Handler(BaseHTTPRequestHandler):
                         if _peer_gone(self.connection):
                             raise _ClientGone()
                         result = _routes(self.state, parsed.path, query, body,
-                                         method, presented, peer=self._peer())
+                                         method, presented, peer=self._peer(),
+                                         handed=handed)
                 except _ClientGone:
                     raise
                 except Exception:                 # noqa: BLE001
@@ -8455,10 +8500,11 @@ class _Handler(BaseHTTPRequestHandler):
                 if beside_writer_refused():
                     with self.state.cv.reading():
                         result = _routes(self.state, parsed.path, query,
-                                         body, method, presented, peer=self._peer())
+                                         body, method, presented, peer=self._peer(),
+                                         handed=handed)
             else:
                 result = _routes(self.state, parsed.path, query, body, method,
-                                 presented, peer=self._peer())
+                                 presented, peer=self._peer(), handed=handed)
             if (memo_key and kept is None and isinstance(result, dict)
                     and not getattr(self.state.corpus, "uncommitted", False)
                     and _polled_key(self.state, parsed.path, query) == memo_key):
