@@ -365,6 +365,7 @@ fn steps(ids: &Value) -> Vec<Value> {
     out.push((unkeyed, json!({})));
     replies(ids, &mut out);
     permissions(ids, &mut out);
+    requirements(ids, &mut out);
     unaddressed(ids, &mut out);
     recorded(ids, &mut out);
     choices(ids, &mut out);
@@ -732,6 +733,46 @@ fn permissions(ids: &Value, out: &mut Vec<(Value, Value)>) {
     }
 }
 
+/// What an author says of what the work requires: stated requirements, difficulty, requires,
+/// advisory tier and authority sensitivity on new work and replies, accepted and refused.
+fn requirements(ids: &Value, out: &mut Vec<(Value, Value)>) {
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let (owner, c1) = (s("owner"), s("c1"));
+    let lacks = json!({"lacks": {"claude": ["build_ui", "drive_browser"]}});
+    let said = [
+        ("r1", None, "coach", json!({"requires": ["drive_browser"]})),
+        ("r2", None, "coach", json!({"difficulty": "mechanical"})),
+        ("r3", None, "coach", json!({"difficulty": "complex"})),
+        ("r4", None, "coach", json!({"advisory_tier": "economy"})),
+        ("r5", None, "coach", json!({"advisory_tier": "frontier"})),
+        ("r6", None, "coach", json!({"advisory_tier": "invalid"})),
+        ("r7", None, "coach", json!({"authority_sensitive": true})),
+        ("r8", None, "coach", json!({"authority_sensitive": "not_a_bool"})),
+        (
+            "r9",
+            None,
+            "coach",
+            json!({"solution": "clean", "reasoning": "deep", "relation": "new"}),
+        ),
+        ("r10", None, "coach", json!({"exploratory": true, "done_when": "found"})),
+        ("r11", None, "coach", json!({"solution": "magic"})),
+        ("r12", None, "coach", json!({"relation_ref": ["ent-000000000000"]})),
+        ("r13", Some("ordinary_turn"), "coach", json!({"difficulty": "routine"})),
+        ("r14", Some("ordinary_turn"), "coach", json!({"relation": "continues"})),
+        ("r15", Some("ordinary_turn"), "coach", json!({"requires": ["build_ui"]})),
+        ("r16", Some("ordinary_turn"), "builder", json!({"advisory_tier": "coding"})),
+    ];
+    for (op, to, carrier, extra) in said {
+        let dispatch = json!([who(&s(carrier), extra)]);
+        let body = match to {
+            Some(to) => reply(&c1, &owner, &s(to), dispatch, op),
+            None => post(&c1, &owner, &format!("work {op}"), dispatch, op),
+        };
+        let judge = if carrier == "builder" { lacks.clone() } else { json!({}) };
+        out.push((body, judge));
+    }
+}
+
 #[test]
 fn an_agent_post_is_recorded_as_python_s_door_records_it() {
     let (base, ids) = seeded("parity");
@@ -871,7 +912,7 @@ fn what_an_agent_post_forwards_writes_nothing() {
         ("dispatch", json!([])),
         (
             "dispatch",
-            json!([who(&s("coach"), json!({"requires": ["drive_browser"]}))]),
+            json!([who(&s("coach"), json!({"repository": {"path": "/tmp"}}))]),
         ),
         (
             "dispatch",

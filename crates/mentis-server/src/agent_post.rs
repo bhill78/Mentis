@@ -31,7 +31,7 @@ use serde_json::{Map, Value as Json};
 
 use crate::agent_post_chose::{self as choosing, Choice};
 use crate::agent_post_intake::{self as intake, Designated};
-use crate::agent_post_reply::{self as reply, Plan, Requirements, Said};
+use crate::agent_post_reply::{self as reply, Plan, Said};
 use crate::artifacts::{R, Rec, Stop, fwd, py_repr, standings, text_col};
 use crate::mars::{NodeOffer, admission, auth, model, quota, selection};
 use crate::resumption;
@@ -110,6 +110,18 @@ pub struct Spec {
     consent: Option<Py>,
     /// The governing material the author named; `[]` says nothing governs this work.
     governed: Option<Vec<String>>,
+    solution: Option<Py>,
+    reasoning: Option<Py>,
+    difficulty: Option<String>,
+    relation: Option<Py>,
+    relation_ref: Option<Py>,
+    exploratory: Option<Py>,
+    done_when: Option<Py>,
+    scope: Option<Py>,
+    requires: Vec<String>,
+    activity: Option<String>,
+    advisory_tier: Option<Py>,
+    authority_sensitive: Option<Py>,
 }
 
 /// The request as the author sent it, in the one shape this module owns.
@@ -227,7 +239,7 @@ fn optional_bool(object: &Map<String, Json>, key: &str) -> Result<bool, ()> {
 }
 
 fn spec(value: &Json) -> Option<Spec> {
-    const ALLOWED: [&str; 12] = [
+    const ALLOWED: [&str; 24] = [
         "participant",
         "node",
         "runtime",
@@ -240,6 +252,18 @@ fn spec(value: &Json) -> Option<Spec> {
         "follow_up",
         "consent",
         "governed",
+        "solution",
+        "reasoning",
+        "difficulty",
+        "relation",
+        "relation_ref",
+        "exploratory",
+        "done_when",
+        "scope",
+        "requires",
+        "activity",
+        "advisory_tier",
+        "authority_sensitive",
     ];
     let object = value.as_object()?;
     if object.keys().any(|key| !ALLOWED.contains(&key.as_str())) {
@@ -251,6 +275,14 @@ fn spec(value: &Json) -> Option<Spec> {
         .ok()?
         .map(|persona| persona.trim().to_owned())
         .filter(|persona| !persona.is_empty());
+    let requires = match object.get("requires") {
+        None | Some(Json::Null) => Vec::new(),
+        Some(Json::Array(items)) => items
+            .iter()
+            .map(|item| item.as_str().map(str::to_owned))
+            .collect::<Option<Vec<_>>>()?,
+        _ => return None,
+    };
     Some(Spec {
         participant: non_empty(object, "participant").ok()??,
         runtime: non_empty(object, "runtime").ok()?,
@@ -263,6 +295,18 @@ fn spec(value: &Json) -> Option<Spec> {
         follow_up: said(object.get("follow_up"))?,
         consent: said(object.get("consent"))?,
         governed: texts(object.get("governed"))?,
+        solution: said(object.get("solution"))?,
+        reasoning: said(object.get("reasoning"))?,
+        difficulty: optional_text(object, "difficulty").ok()?,
+        relation: said(object.get("relation"))?,
+        relation_ref: said(object.get("relation_ref"))?,
+        exploratory: said(object.get("exploratory"))?,
+        done_when: said(object.get("done_when"))?,
+        scope: said(object.get("scope"))?,
+        requires,
+        activity: optional_text(object, "activity").ok()?,
+        advisory_tier: said(object.get("advisory_tier"))?,
+        authority_sensitive: said(object.get("authority_sensitive"))?,
     })
 }
 
@@ -803,6 +847,7 @@ fn judge(
     runtime: &str,
     asked_model: Option<&str>,
     routed: Option<&Py>,
+    requires: &[String],
 ) -> R<Judged> {
     let Some(offers) = world.offers else {
         return Ok(Judged::Unasked);
@@ -828,9 +873,15 @@ fn judge(
         Some(routed) => Some(admission::model_need(Some(routed))?),
         None => None,
     };
+    let mut reqs = material_requirements(rec, conversation, persona, governed)?;
+    for r in requires {
+        if !reqs.contains(r) {
+            reqs.push(r.clone());
+        }
+    }
     let request = selection::Request {
         preferred_runtime: Some(runtime.to_owned()),
-        requires: material_requirements(rec, conversation, persona, governed)?,
+        requires: reqs,
         model: asked_model.map(str::to_owned),
         need,
         standing: model::standing(rec.tx)?,
@@ -876,7 +927,10 @@ fn constraints(binding: &Binding, spec: &Spec, author: &str, turn: &str) -> Opti
         ("runtime", text(&binding.runtime)),
         ("model", text(&spec.model)),
         ("effort", text(&spec.effort)),
-        ("requires", Py::List(Vec::new())),
+        (
+            "requires",
+            Py::List(spec.requires.iter().map(Py::str).collect()),
+        ),
         ("supplied_by", Py::str(author)),
         ("basis", Py::str(turn)),
         ("source", Py::str(binding.source)),
@@ -1027,7 +1081,8 @@ struct Planned {
     plan: Plan,
     follow_up: Option<Py>,
     consent: Option<Py>,
-    requirements: Requirements,
+    requirements: Option<Py>,
+    warnings: Vec<String>,
 }
 
 impl Planned {
@@ -1084,6 +1139,29 @@ fn planned(rec: &mut Rec<'_, '_>, asked: &Asked, spec: &Spec) -> R<Result<Planne
     {
         return Ok(Err(refusal));
     }
+    if let Some(tier_raw) = &spec.advisory_tier {
+        const TIERS: [&str; 3] = ["economy", "coding", "frontier"];
+        match tier_raw {
+            Py::Str(tier) if TIERS.contains(&tier.as_str()) => {}
+            _ => {
+                let quoted = py_repr(tier_raw)?;
+                return Ok(Err(dict([(
+                    "error",
+                    Py::str(format!(
+                        "advisory_tier is one of ['economy', 'coding', 'frontier'], not {quoted}"
+                    )),
+                )])));
+            }
+        }
+    }
+    if let Some(auth_raw) = &spec.authority_sensitive {
+        if !matches!(auth_raw, Py::Bool(_)) {
+            return Ok(Err(dict([(
+                "error",
+                Py::str("authority_sensitive is true or false"),
+            )])));
+        }
+    }
     let plan = match reply::plan(
         rec,
         &spec.participant,
@@ -1118,22 +1196,40 @@ fn planned(rec: &mut Rec<'_, '_>, asked: &Asked, spec: &Spec) -> R<Result<Planne
     {
         return fwd("a consent for work with a run open");
     }
-    let requirements = match replying_to {
-        Some(to) => {
-            let mut continues: Vec<String> = plan.continues.iter().cloned().collect();
-            continues.extend(reply::continued_request(rec, to, &spec.participant)?);
-            reply::requirements(rec, &continues, to, &asked.conversation)?
-        }
-        None => Requirements {
-            req: None,
-            warnings: Vec::new(),
-        },
+    let mut continues: Vec<String> = plan.continues.iter().cloned().collect();
+    if let Some(to) = replying_to {
+        continues.extend(reply::continued_request(rec, to, &spec.participant)?);
+    }
+    let references: Vec<String> = replying_to.map(str::to_owned).into_iter().collect();
+    let asked_req = crate::requirements::Asked {
+        solution: spec.solution.as_ref(),
+        reasoning: spec.reasoning.as_ref(),
+        relation: spec.relation.as_ref(),
+        relation_ref: spec.relation_ref.as_ref(),
+        exploratory: spec.exploratory.as_ref(),
+        done_when: spec.done_when.as_ref(),
+        scope: spec.scope.as_ref(),
+    };
+    let work = crate::work_routing::Work {
+        difficulty: spec.difficulty.as_deref(),
+        requires: &spec.requires,
+        parent: None,
+        participant: Some(&spec.participant),
+        activity: spec.activity.as_deref(),
+        references: &references,
+        continues: &continues,
+        conversation: Some(&asked.conversation),
+    };
+    let required = match crate::work_routing::work_requirements(rec, &asked_req, &work)? {
+        Ok(required) => required,
+        Err(why) => return Ok(Err(dict([("error", Py::str(why))]))),
     };
     Ok(Ok(Planned {
         plan,
         follow_up,
         consent,
-        requirements,
+        requirements: required.requirements,
+        warnings: required.warnings,
     }))
 }
 
@@ -1170,10 +1266,25 @@ fn owe(
         None => carried.clone(),
     };
     let review = wears_review(rec, persona.as_deref())?;
-    let routed = match &planned.requirements.req {
-        Some(requirements) => Some(reply::routing(review, requirements.clone())?),
-        None => routing(review),
-    };
+    let advisory_tier = spec.advisory_tier.as_ref().and_then(Py::as_str);
+    let authority_sensitive = spec
+        .authority_sensitive
+        .as_ref()
+        .and_then(Py::as_bool)
+        .unwrap_or(false);
+    let routed = crate::work_routing::routing_inputs(
+        rec,
+        &crate::work_routing::Routing {
+            difficulty: spec.difficulty.as_deref(),
+            authority_sensitive,
+            advisory_tier,
+            advisory_by: Some(&asked.author),
+            activity: spec.activity.as_deref(),
+            persona: persona.as_deref(),
+            repository: None,
+            requirements: planned.requirements.as_ref(),
+        },
+    )?;
     let kept = match (&spec.runtime, &continued) {
         (None, Some(continued)) => admission::recorded_runtime(rec, continued)?,
         _ => None,
@@ -1203,6 +1314,7 @@ fn owe(
                         &runtime,
                         spec.model.as_deref(),
                         routed.as_ref(),
+                        &spec.requires,
                     )? {
                         Judged::Binds => Binding {
                             runtime: Some(runtime),
@@ -1271,6 +1383,12 @@ fn owe(
         detail.push(("in_reply_to".into(), replied));
     }
     detail.push(("expects".into(), Py::str("result")));
+    if !spec.requires.is_empty() {
+        detail.push((
+            "requires".into(),
+            Py::List(spec.requires.iter().map(Py::str).collect()),
+        ));
+    }
     let plan = &planned.plan;
     let expectation = act(
         rec,
@@ -1885,7 +2003,7 @@ fn decide(rec: &mut Rec<'_, '_>, asked: &Asked, world: &mut World<'_>) -> R<Deci
         let Ok(expectation) = owe(rec, world, asked, spec, planned, &turn, by_owner)? else {
             return Ok(Decision::NeedsOffers);
         };
-        for warning in &planned.requirements.warnings {
+        for warning in &planned.warnings {
             if !warnings.contains(&warning.as_str()) {
                 warnings.push(warning);
             }
