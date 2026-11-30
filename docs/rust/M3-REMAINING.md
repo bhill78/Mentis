@@ -50,7 +50,7 @@ Status has three meanings:
 | `timer` | Still Python | M4 wait/wake family; durable keyed timer expectation and native continuation. |
 | `answer` | Still Python | M4 wait/wake family; durable keyed answer and native continuation. |
 | `arm_detached` | Rust-owned | `detached`; arms the helper on the M2 writer, token answered once and only its digest recorded. The helper's `POST /api/detached/{op}/report` (a route, not a worker op) is still Python. |
-| `await_work` | Still Python | M4 wait/wake family; indexed completion and native continuation. |
+| `await_work` | Rust-owned in the common case | `waits`; native where the awaited work is claimed met or still moving. Work that was withdrawn or whose runs ended (`awaited_state`) still forwards, and there is no native resumption yet. |
 | `record_discovered_work` | Rust-owned | `discovered_work`; close the documented `regarding` and unusual-value forwards. |
 | `change_workflow` | Rust-owned | `workflow_writes`; changes the Workflow governing an active request on the M2 writer. |
 | `propose_suitability` | Rust-owned | `ladder_writes`. |
@@ -139,7 +139,13 @@ Progress after the inventory commit:
   form (`_pending_form_of_run`). Still forwarded: a reply that claims an outcome or could hold
   a written choice, and a waiting form a question of which has a later word.
 
-The remaining baseline count is therefore **15 still-Python names**.
+- `await_work` is Rust-owned by the `waits` family where the record alone settles it: every
+  validation refusal, the ancestor and circular-wait refusals, a repeated declaration, and
+  the wait on work still running or not yet ended. To port: `awaited_state` for withdrawn or
+  ended work (stop walk, continuation line, pauses) and `claim_resumption`.
+
+The remaining baseline count is therefore **14 still-Python names** (`await_work` keeps the
+forwarded shapes above).
 
 ## M4 blockers that are now removed
 

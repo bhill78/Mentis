@@ -2871,3 +2871,73 @@ fn arm_detached_cost_is_independent_of_tenfold_unrelated_history() {
         );
     }
 }
+
+#[test]
+fn concurrent_waits_on_work_of_one_key_are_recorded_once() {
+    sixteen_at_once(
+        "concurrent-await",
+        |ids| {
+            (
+                answering(ids, "w1"),
+                json!({"expectation": ids["runs"]["w2"]["exp"], "op_key": "same"}),
+            )
+        },
+        "await_work",
+        "work-awaited",
+    );
+}
+
+#[test]
+fn a_wait_on_work_whose_runs_ended_is_python_s_to_read_and_writes_nothing() {
+    let (base, ids) = seeded("await-ended");
+    let before = rows(&base);
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let answer = rust_answer(&writer, &w, &json!({
+        "grant": answering(&ids, "w1"), "op": "await_work",
+        "args": {"expectation": ids["reviewed_work"], "op_key": "ended"}, "at": T0,
+        "ids": (0..8).map(|n| format!("aw-{n}")).collect::<Vec<_>>()
+    }));
+    drop(writer);
+    task.join();
+    assert!(answer.get("forwarded").is_some(), "{answer}");
+    assert_eq!(rows(&base), before, "nothing written");
+}
+
+#[test]
+fn await_work_cost_is_independent_of_tenfold_unrelated_history() {
+    let (base, ids) = seeded("await-tenfold");
+    let probe = json!({
+        "grant": answering(&ids, "w1"), "op": "await_work",
+        "args": {"expectation": ids["runs"]["w2"]["exp"], "op_key": "await-cost"}, "at": T0,
+        "ids": (0..8).map(|n| format!("awc-{n}")).collect::<Vec<_>>()
+    });
+    let small_root = base.with_file_name("await-small");
+    let large_root = base.with_file_name("await-large");
+    copy(&base, &small_root);
+    copy(&base, &large_root);
+    let run = |root: &Path| {
+        let w = window(root);
+        let (writer, task) = Writer::open(root, WriterConfig::default()).unwrap();
+        let started = Instant::now();
+        let answer = rust_answer(&writer, &w, &probe);
+        let elapsed = started.elapsed();
+        drop(writer);
+        task.join();
+        (answer, elapsed)
+    };
+    let (before, small) = run(&small_root);
+    assert_eq!(before["status"], 200, "{before}");
+    let grown = grow_unrelated(&large_root, 2_000);
+    assert_eq!(grown["turns"], 2_000);
+    let (after, large) = run(&large_root);
+    assert_eq!(after, before, "unrelated history cannot change a wait");
+    eprintln!(
+        "await_work over +{} unrelated Turns: {:?} -> {:?}",
+        grown["turns"], small, large
+    );
+    assert!(
+        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+        "tenfold unrelated-history guard: {small:?} -> {large:?}"
+    );
+}
