@@ -380,6 +380,38 @@ def brief_open_run(brain):
     print(json.dumps({"conversation": home, "owner": owner, "request": request}))
 
 
+def brief_titles(brain):
+    """Open work whose posts head it in every way `_title` reads them."""
+    corpus, cv = python_side._open(brain)
+    owner = cv.resolve_participant("@r1-owner")
+    agent = cv.create_participant("@Title-worker")
+    home = cv.open_conversation("Brief titles")
+    cv.join(owner, home, attributed_to=owner)
+    cv.join(agent, home, attributed_to=owner)
+
+    def ask(parts, **more):
+        post = cv.say(home, owner, parts)
+        cv.expect(post, of=agent, kind="result", by=owner, conversation=home, **more)
+        return post
+
+    ask(_text("# Heading **bold** [link](http://x) `code`\nsecond line"))
+    ask(_text("@Title-worker please look at *this* and ~~not that~~"))
+    ask(_text("@Title-worker\n- [ ] the thing to do, which is described at a length that "
+              "certainly runs past the ninety characters a title keeps"))
+    ask(_text("@Title-worker"), because="only a mention, so why it was asked stands")
+    ask(_text("---"), because="a rule, so the reason heads it")
+    ask(_text("***"))
+    edited = ask(_text("what was first asked"))
+    versions.edit(cv, edited, by=owner, text="what it was changed to")
+    deleted = ask(_text("asked and then deleted"))
+    versions.delete(cv, deleted, by=owner, because="taken back")
+    ask([{"type": "text", "text": "read "},
+         {"type": "conversation", "ref": home, "text": "this place"},
+         {"type": "text", "text": " again"}])
+    corpus.close()
+    print(json.dumps({"conversation": home, "owner": owner}))
+
+
 def brief_recent(brain):
     """A Conversation whose recent Turns were edited and deleted."""
     corpus, cv = python_side._open(brain)
@@ -888,4 +920,5 @@ if __name__ == "__main__":
          "brief-work": brief_work,
          "brief-open-run": brief_open_run,
          "brief-recent": brief_recent,
+         "brief-titles": brief_titles,
          "sample": sample, "search-cost": search_cost}[what](*rest)

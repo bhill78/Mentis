@@ -125,7 +125,10 @@ modern challenges, derived neighbourhoods and `why_this_holds` evidence. Still f
 - **Deeper or answered delegated trees** (nested delegation, a delegated child already answered or
   failed). MANDATORY.
 - **Forms in outstanding work** (a fillable block on a carried post). MANDATORY.
-- **Rich Turn titles** (non-plain text in the work Turn's title rendering). MANDATORY.
+- Work titles are done (2026-11-30): `work_title.rs` is Python's `_title` (question, the post's
+  words without their opening mentions, the reason; plain text, cut at 90), read from the post as
+  first written, so edited, deleted and rich posts no longer forward. Native `brief` had cut plain
+  titles at 120. Left to Python only: a non-Latin letter deciding a mention or an emphasis mark.
 - **`detail: true` briefs** (the detailed form). MANDATORY.
 - Rich Persona/Workflow/expectation/current-work shapes in the durable caller composition.
   MANDATORY where ordinary (a carried Workflow), forwarded only while unported.

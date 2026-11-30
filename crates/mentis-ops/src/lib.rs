@@ -51,6 +51,7 @@ pub mod views;
 pub mod vocabulary;
 pub mod window;
 pub mod working;
+pub mod work_title;
 pub mod working_views;
 
 // R5.1: references and object reads.

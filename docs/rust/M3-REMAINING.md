@@ -349,8 +349,8 @@ Progress after the inventory commit:
   grant's read scope, and `cache` saying it was computed. Forwarded: `orient` without a
   Conversation (the whole-Brain listing, Kinds, standing governance and `you_may`) and any
   foundation shape the composer does not read. Its parity test found that the foundation
-  summarised an edited recent Turn by its first words (so did native `brief`); a recent Turn that
-  was edited or deleted now forwards.
+  summarised an edited recent Turn by its first words (so did native `brief`); M5 has since made
+  the foundation read such a Turn as it now reads (2026-11-30), and it no longer forwards.
 
 - **`respond` asks a written choice natively (2026-11-30).** A reply that writes a choice for the
   owner, or ends asking leave, was forwarded whole. It raises the decision form on itself after the

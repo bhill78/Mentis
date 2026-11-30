@@ -50,9 +50,6 @@ const GOVERNING_EVIDENCE: &str = "SELECT 1 FROM entry WHERE \
 const WORK_TURNS: &str = "SELECT id,body FROM entry WHERE +family='entry' \
      AND +def_name='contribution' AND link_relation IS NULL \
      AND id IN (SELECT value FROM json_each(?1)) ORDER BY seq";
-const WORK_TURN_CHANGES: &str = "SELECT link_to,link_relation FROM entry \
-     WHERE link_to IN (SELECT value FROM json_each(?1)) \
-       AND link_relation IN ('supersedes','deletes') ORDER BY seq LIMIT 1";
 const OWNER_REPLY_TURNS: &str = "SELECT id,attributed_to FROM entry \
      WHERE id IN (SELECT value FROM json_each(?1)) ORDER BY seq";
 const OWNER_REPLY_REQUESTS: &str = "SELECT id,turn,at,detail FROM operational \
@@ -73,7 +70,6 @@ pub const STATEMENTS: &[&str] = &[
     CONTRIBUTIONS,
     GOVERNING_EVIDENCE,
     WORK_TURNS,
-    WORK_TURN_CHANGES,
     OWNER_REPLY_TURNS,
     OWNER_REPLY_REQUESTS,
 ];
@@ -314,16 +310,6 @@ pub fn ordinary_outstanding(
     for link in &reply_links {
         reply_times.insert(link.from.as_str(), reads::as_f64(&link.recorded_at));
     }
-    let mut changed = false;
-    scope.query(WORK_TURN_CHANGES, &[Param::Text(&asked)], &mut |_row| {
-        changed = true;
-        Ok(Flow::Stop)
-    })?;
-    if changed {
-        return Err(OpError::NotOwned {
-            why: "brief CurrentWork has an edited or deleted Turn".into(),
-        });
-    }
     let mut bodies = HashMap::new();
     scope.query(WORK_TURNS, &[Param::Text(&asked)], &mut |row| {
         let id = text(row, 0)?.unwrap_or_default();
@@ -356,36 +342,20 @@ pub fn ordinary_outstanding(
         .ok_or_else(|| OpError::NotOwned {
             why: "brief CurrentWork Turn body is not JSON".into(),
         })?;
-        let parts = match body.get("parts") {
-            Some(Py::List(parts)) => parts,
-            _ => {
-                return Err(OpError::NotOwned {
-                    why: "brief CurrentWork Turn has no plain parts".into(),
-                });
-            }
+        // `_title` reads the request's post as it was first written, whatever has happened since.
+        let detail = work.detail.as_deref().and_then(loads);
+        let question = match detail.as_ref().and_then(|detail| detail.get("question")) {
+            None | Some(Py::None) => None,
+            Some(question) => Some(question.as_str().ok_or_else(|| OpError::NotOwned {
+                why: "brief CurrentWork question isn't text".into(),
+            })?),
         };
-        let mut words = String::new();
-        for part in parts {
-            if part.get("type").and_then(Py::as_str) != Some("text") {
-                return Err(OpError::NotOwned {
-                    why: "brief CurrentWork Turn has rich parts".into(),
-                });
-            }
-            words.push_str(part.get("text").and_then(Py::as_str).unwrap_or(""));
-        }
-        let title = python::first_line(&words, 120);
-        // Markdown cleanup and leading-mention removal stay with Python until their exact renderer
-        // is shared. Plain titles are already byte-identical.
-        if title.is_empty()
-            || title.starts_with('@')
-            || title
-                .chars()
-                .any(|c| matches!(c, '#' | '*' | '_' | '`' | '[' | ']' | '~'))
-        {
-            return Err(OpError::NotOwned {
-                why: "brief CurrentWork title needs Python rendering".into(),
-            });
-        }
+        let words = crate::lists::flow_text(&body)?;
+        let title = crate::work_title::title(question, &words, state.because.as_deref())
+            .ok_or_else(|| OpError::NotOwned {
+                why: "brief CurrentWork title needs Python's character tables".into(),
+            })?
+            .unwrap_or_else(|| work.id.clone());
         let child_needs_owner = delegated_children.iter().any(|(child, parent)| {
             parent == &work.id
                 && by_id.get(child.as_str()).is_some_and(|child| {
