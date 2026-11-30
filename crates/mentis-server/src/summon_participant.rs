@@ -6,8 +6,9 @@
 //! commit in one transaction.
 
 use mentis_record::pyjson::{self, Py};
+use mentis_record::write::EntryRecord;
 
-use crate::artifacts::{EntryRecord, Grant, R, Rec, fwd};
+use crate::artifacts::{Grant, R, Rec, fwd};
 use crate::leases::{Answer, plain_refusal, structured};
 use crate::session_grant::{alias_problem, participants, reserved};
 use crate::turns::{CONVERSATION, World, act, admitted, link, who};
@@ -108,9 +109,7 @@ pub(crate) fn summon_participant(
     let destination = match args.get("conversation").and_then(Py::as_str).map(|s| s.trim_matches(crate::leases::is_py_space)).filter(|s| !s.is_empty()) {
         None => {
             if session {
-                let Some(h) = here {
-                    h
-                } else {
+                let Some(h) = here else {
                     return Ok(structured_refusal(
                         "summon_participant",
                         "place",
@@ -122,13 +121,13 @@ pub(crate) fn summon_participant(
                         ],
                         None,
                     ));
-                }
+                };
+                h
             } else {
-                let Some(h) = here {
-                    h
-                } else {
+                let Some(h) = here else {
                     return fwd("a non-session grant with no Conversation");
-                }
+                };
+                h
             }
         }
         Some(asked) => {
