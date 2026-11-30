@@ -690,7 +690,11 @@ fn activity_signals(rec: &mut Rec<'_, '_>, activity: Option<&str>) -> R<(Option<
 }
 
 /// `review_signal_of(cv, persona, repository)[0]`: review is what the run wears or declares.
-fn is_review(rec: &mut Rec<'_, '_>, persona: Option<&str>, repository: Option<&Py>) -> R<bool> {
+pub(crate) fn is_review(
+    rec: &mut Rec<'_, '_>,
+    persona: Option<&str>,
+    repository: Option<&Py>,
+) -> R<bool> {
     let declared = repository
         .filter(|r| r.is_dict())
         .and_then(|r| r.get("review_of"))
