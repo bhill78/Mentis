@@ -355,6 +355,10 @@ class Store:
                 # but its search index rewrites rows in place, and words an
                 # erasure must remove may not linger in what that frees.
                 self._conn.execute("PRAGMA secure_delete=ON")
+                # A statement's own journal holds the rows as they were. In
+                # memory, content an erasure removes is never written to a
+                # temporary file.
+                self._conn.execute("PRAGMA temp_store=MEMORY")
                 # NORMAL is the WAL-safe setting: durable across process
                 # crash, and can lose only the last transactions in an
                 # OS/power loss. The migration runner asks for FULL, because

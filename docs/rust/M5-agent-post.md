@@ -50,6 +50,17 @@ it is named in `refused`. This also corrects the earlier plain door, which recor
 without reconciling a claim its question held, wrote it even under a worker's grant, and refused
 (in its own words) a reply across Conversations that Python records.
 
+## Answering and withdrawing (`chose`)
+
+A post that chooses an option, answers a form's question in the author's words, or withdraws a
+question (`crates/mentis-server/src/agent_post_chose.rs`): `chosen`, `withdrawal_refusal` and
+`form_answer_refusal` in Python's words; `turn-said` keeps `chose`; the `decision-answered` or
+`expectation-met` act; a closed form resumes the work that asked, or the work a returned child
+returns to, once, through the native claim (`resume_closed_form`, with the questions the owner
+could not act on as asked), dispatched natively after the commit; and the held claims are
+reconciled. Needs native dispatch. Forwarded: a reconsideration of findings, a recovery
+(empty-run) question, a run's permission question or a lapsed one.
+
 ## A request addressed to nobody
 
 `ask-mentis` with no `dispatch` spec: `ask_mentis` (the owner's `reach`, `coordinate`, `consent`,
@@ -59,9 +70,12 @@ the Conversation if needed, is assigned and is granted the organising set (none 
 declined coordination), and the request is handed to dispatch. With no designation in force,
 several, or one whose Persona doesn't stand, `assignment-unresolved` is recorded and nothing runs.
 
-Forwarded: a reply the record hands straight to one piece of open work (`follow_up_target`: the
-request is attached to it and that work resumed), specs beside an unaddressed request, top-level
-`requires`.
+A reply the record hands straight to one piece of open work (`follow_up_target`) is attached to
+it instead (`attach_at_posting`: `follow-up-attached`, the request met as carried under it) and
+that work resumed through the native claim, or left to be shown to its run.
+
+Forwarded: such a hand-over carrying a Permission Mode (live runs are rechecked against it), specs
+beside an unaddressed request, top-level `requires`.
 
 ## What a reply adds
 

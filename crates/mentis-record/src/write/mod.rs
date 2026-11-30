@@ -46,10 +46,11 @@ pub use txn::Txn;
 
 /// The settings `Store.__init__` and `_configure` give a writable connection.
 /// `secure_delete`: the search index rewrites rows in place, and what an erasure must remove may
-/// not linger in the space that frees.
+/// not linger in the space that frees. `temp_store`: a statement's own journal holds rows as they
+/// were, so it stays in memory, never in a temporary file.
 const WRITE_PRAGMAS: &str = "PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; \
     PRAGMA recursive_triggers=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; \
-    PRAGMA secure_delete=ON;";
+    PRAGMA secure_delete=ON; PRAGMA temp_store=MEMORY;";
 
 /// How the write connection is opened: read-write, never created.
 const WRITE_FLAGS: OpenFlags = OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -431,6 +432,11 @@ impl Writer {
         )
         .map_err(unwritable)?;
         crate::open::check_ledger(&conn).map_err(WriterRefused::Open)?;
+        if crate::open::search_index_unrepaired(&conn).map_err(unwritable)? {
+            return Err(WriterRefused::Open(OpenRefused::SearchIndexUnrepaired {
+                root: shown(),
+            }));
+        }
         let corpus_id: String = conn
             .query_row("SELECT corpus_id FROM corpus", [], |row| row.get(0))
             .map_err(|error| {

@@ -443,6 +443,17 @@ fn unreadable(error: rusqlite::Error) -> OpenRefused {
     }
 }
 
+/// Whether the ledger holds the search index of `0004-entry-fts` (or `0005`) without the upkeep
+/// of `0006-entry-fts-upkeep`, under which permanently deleted words stay in the database file.
+/// A release never serves such a Brain writable (owner, 2026-11-30).
+pub(crate) fn search_index_unrepaired(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM schema_migration WHERE id IN          ('0004-entry-fts', '0005-entry-fts-plan')) AND NOT EXISTS          (SELECT 1 FROM schema_migration WHERE id = '0006-entry-fts-upkeep')",
+        [],
+        |row| row.get(0),
+    )
+}
+
 pub(crate) fn check_ledger(conn: &Connection) -> Result<(), OpenRefused> {
     let tables: i64 = conn
         .query_row(

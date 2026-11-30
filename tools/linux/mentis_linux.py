@@ -268,6 +268,9 @@ def build(root: Root, a) -> str:
         run([rt, "-c", "import acp, pydantic, regex, psutil, pypdf"], cwd=code)
         frozen = run([rt, "-m", "pip", "freeze", "--all"]).stdout.split()
         schema = json.loads(run([rt, "-B", "-X", "utf8", "-c", shared.SCHEMA, code]).stdout)
+        why = shared.release_exposes_unrepaired_index(schema.get("migrations"))
+        if why:
+            raise Refused(f"no release is built from {commit[:12]}: {why}")
         components = {
             "backend": {"commit": commit, "digest": shared.backend_digest(code), **schema},
             "frontend": {"commit": commit, "digest": shared.dist_digest(dist), **dist_how,
@@ -462,6 +465,21 @@ def can_read(root: Root, rid: str, brain: str) -> tuple[bool, str]:
     return plan["exit"] == 0 and status in ("open", "open-with-warning"),         f"{status}: {plan['doc'].get('explain') or plan['words']}"
 
 
+def release_migrations(root: Root, rid: str) -> list:
+    """The migrations release `rid` declares, from its manifest."""
+    return shared.declared_migrations(shared.read_json(root.release(rid) / "RELEASE.json") or {})
+
+
+def refuse_unrepaired_index(root: Root, rid: str, plan: dict, applying: bool,
+                            accept_incomplete: str | None = None) -> None:
+    """Refused unless release `rid` may serve this Brain under the search-index rules
+    (`mentis_env.brain_erasure_findings`): never 0004 or 0005 without 0006."""
+    found = shared.brain_erasure_findings(release_migrations(root, rid), plan, applying,
+                                          accept_incomplete)
+    if found:
+        raise Refused(f"release {rid} is not served: {'; '.join(found)}. Nothing was changed")
+
+
 def wait_closed(brain: str, limit: float = 60) -> None:
     sys.path.insert(0, str(REPO))
     from mentis.spine import brainlock
@@ -512,6 +530,9 @@ def move(root: Root, a, rid: str, *, migrate: bool) -> int:
         if not ok:
             raise Refused(f"release {rid} can't read the Brain as it is, so it isn't a rollback "
                           f"target:\n{words}")
+    # before anything is stopped, from the target release's own plan (read-only)
+    refuse_unrepaired_index(root, rid, migrate_plan(root, rid, brain)["doc"], migrate,
+                            getattr(a, "accept_incomplete_erasure", None))
     unit = unit_name(a.instance)
     say(f"stopping {unit} (the front drains, then Python closes the Brain)")
     systemctl("stop", unit)
@@ -625,6 +646,10 @@ def main(argv=None) -> int:
     r = sub.add_parser("rollback")
     r.add_argument("--instance", required=True)
     r.add_argument("--full-backup", action="store_true")
+    r.add_argument("--accept-incomplete-erasure", metavar="WHY",
+                   help="go back to a release that predates 0006-entry-fts-upkeep on a Brain "
+                        "with the search index: permanent deletions then leave words in the "
+                        "database file until `remediate-erasure`")
     a = ap.parse_args(argv)
     root = Root(a.root)
     try:
@@ -644,6 +669,9 @@ def main(argv=None) -> int:
             problems = verify(root, a.release)
             if problems:
                 raise Refused(f"release {a.release} is damaged: {problems[:5]}")
+            why = shared.release_exposes_unrepaired_index(release_migrations(root, a.release))
+            if why:
+                raise Refused(f"release {a.release} is not served: {why}")
             old = root.current()
             root.point(a.release, old if old != a.release else root.previous())
             say(f"current -> {a.release}; it serves from the next start")
