@@ -15,6 +15,7 @@ pub mod brief;
 pub mod capabilities;
 pub mod changes;
 pub mod choices;
+pub mod compose;
 pub mod consent;
 pub mod continuation;
 pub mod conversation_live;
