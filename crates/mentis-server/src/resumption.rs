@@ -102,7 +102,7 @@ fn id_list(v: Option<&Py>) -> R<Vec<String>> {
 }
 
 /// An act as `_act_of` hands it to a reader that keeps it whole.
-fn act_dict(a: &Act) -> Py {
+pub(crate) fn act_dict(a: &Act) -> Py {
     pyjson::dict([
         ("id", Py::str(&a.id)),
         ("at", Py::Float(a.at)),

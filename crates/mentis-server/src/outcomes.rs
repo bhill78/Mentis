@@ -1257,107 +1257,19 @@ fn reconciled(recorded: &str, act: Py, already: bool) -> Py {
     out
 }
 
-/// `reconsider_after(brain, expectation)` is `None`: the trunk isn't finished, or nothing found
-/// under it is left for the owner. Where an offer would be written or returned, forward.
-fn reconsideration(rec: &mut Rec<'_, '_>, expectation: &str, met: Option<&str>) -> R<()> {
-    // `trunk_of`: up by `caused_by`, stopping at a finding (the root of its own trunk).
-    let mut root: Option<Act> = None;
-    let mut seen: Vec<String> = Vec::new();
-    let mut cur = Some(expectation.to_owned());
-    while let Some(id) = cur.filter(|c| !c.is_empty() && !seen.contains(c)) {
-        let Some(a) = rec.act(Some(&id))? else {
-            break;
-        };
-        seen.push(id);
-        let finding = a.is(EXPECTATION) && is_finding(rec, &a)?;
-        cur = a.caused_by.clone();
-        root = Some(a);
-        if finding {
-            break;
-        }
-    }
-    let Some(turn) = root.and_then(|r| r.turn).filter(|t| !t.is_empty()) else {
-        return Ok(());
+/// `reconsider_after(brain, expectation)`: the offer to the owner of what was found under a trunk
+/// this outcome finished (`reconsider::offer`, the run end's), answered as the
+/// `reconsideration-offered` act itself; `None` while the trunk is open or nothing is left.
+fn reconsideration(rec: &mut Rec<'_, '_>, world: &mut World<'_>, expectation: &str) -> R<Py> {
+    let now = world.now;
+    let Some(offer) = crate::reconsider::offer(rec, expectation, now, &mut *world.new_id)? else {
+        return Ok(Py::None);
     };
-    // `trunk_state(...)["complete"]`.
-    let exps: Vec<Act> = rec
-        .on_turn(&turn)?
-        .into_iter()
-        .filter(|a| a.is(EXPECTATION))
-        .collect();
-    if exps.is_empty() {
-        return Ok(());
+    rec.forget();
+    match rec.act(Some(offer.act()))? {
+        Some(act) => Ok(crate::resumption::act_dict(&act)),
+        None => fwd("an offer the record does not hold"),
     }
-    let mut last_met: Option<String> = None;
-    for (i, e) in exps.iter().enumerate() {
-        let mets: Vec<Act> = own_acts(rec, &e.id)?
-            .into_iter()
-            .filter(|a| a.is(MET))
-            .collect();
-        let Some(last) = mets.last() else {
-            return Ok(());
-        };
-        if i == 0 {
-            last_met = Some(last.id.clone());
-        }
-    }
-    for e in &exps {
-        if waits(rec, &e.id)? {
-            return fwd("a finished trunk with something it waits on (trunk_state)");
-        }
-    }
-    // `trunk_findings`: down from the acts that begin the trunk, stopping at findings.
-    let mut stack: Vec<Act> = Vec::new();
-    for a in rec.on_turn(&turn)? {
-        if a.caused_by.as_deref().is_none_or(str::is_empty)
-            || (a.is(EXPECTATION) && is_finding(rec, &a)?)
-        {
-            stack.push(a);
-        }
-    }
-    let mut seen: Vec<String> = stack.iter().map(|a| a.id.clone()).collect();
-    let mut found: Vec<String> = Vec::new();
-    while let Some(top) = stack.pop() {
-        for c in rec.children(&top.id)? {
-            if seen.contains(&c.id) {
-                continue;
-            }
-            seen.push(c.id.clone());
-            if c.is(EXPECTATION) && is_finding(rec, &c)? {
-                found.push(c.id.clone());
-                continue;
-            }
-            stack.push(c);
-        }
-    }
-    // Complete. An offer of this completion is returned as it is (`mine`): it names findings of
-    // this trunk, so it is found by theirs (`offers_naming`); one just recorded met has none.
-    if last_met.as_deref() != met || met.is_none() {
-        for f in &found {
-            for offer in offers_naming(rec, f)? {
-                if offer.detail_get("completion")?.and_then(Py::as_str) == last_met.as_deref() {
-                    return fwd("a finished trunk's offer, returned as it is");
-                }
-            }
-        }
-    }
-    for f in found {
-        if !rec.children(&f)?.is_empty() {
-            continue;
-        }
-        let Some(exp) = rec.act(Some(&f))? else {
-            continue;
-        };
-        let Some(t) = exp.turn.clone().filter(|t| !t.is_empty()) else {
-            continue;
-        };
-        for a in rec.on_turn(&t)? {
-            if a.is(DISCOVERED) && a.about_has(&f)? {
-                return fwd("a finished trunk whose findings the owner is asked about");
-            }
-        }
-    }
-    Ok(())
 }
 
 // -- the learning hook, read in the job ------------------------------------------------------------
@@ -2260,9 +2172,10 @@ pub(crate) fn record_outcome(
         (Py::Dict(_), Some(m)) => Py::str(m),
         _ => Py::None,
     };
+    let mut reconsidered = Py::None;
     if result == "done" {
         rec.forget();
-        reconsideration(rec, &expectation, met.as_deref())?;
+        reconsidered = reconsideration(rec, world, &expectation)?;
     }
     let mut body = pyjson::dict([
         ("ok", Py::Bool(true)),
@@ -2279,7 +2192,7 @@ pub(crate) fn record_outcome(
         body.set("claim_why_not", Py::str(CLAIM_WHY_NOT));
     }
     body.set("remaining", Py::List(kept));
-    body.set("reconsideration", Py::None);
+    body.set("reconsideration", reconsidered);
     body.set("note", Py::str(NOTE));
     rec.after = Some((expectation, text));
     Ok(Answer { status: 200, body })
