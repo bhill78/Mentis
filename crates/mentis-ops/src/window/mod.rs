@@ -177,7 +177,7 @@ impl Window {
     }
 
     /// `str(path)`, as `objects.py` says it in `renderer` and in the cache's key.
-    pub(crate) fn bundle_text(&self) -> String {
+    pub fn bundle_text(&self) -> String {
         python_path(&self.bundle)
     }
 }
