@@ -43,6 +43,19 @@ SEEDS = {
     "material": "ZQMATERIALo1q2 saltmarsh",
     "detail": "ZQDETAILs3t4 emberglass",
 }
+#: the words of a second Conversation, deleted later; none is part of another
+LATER_SEEDS = {
+    "name": "ZYNAMEf5m1 harbinger",
+    "renamed": "ZYRENAMEDg6n2 juniperry",
+    "post": "ZYPOSTh7p3 kestrelwing",
+    "reply": "ZYREPLYj8q4 limestone",
+    "edited": "ZYEDITEDk9r5 meadowlark",
+    "topic": "ZYTOPICm1s6 nightshade",
+    "file": "ZYFILENAMEn2t7-orchardy.txt",
+    "bytes": "ZYBYTESp3u8 pinnacle",
+    "material": "ZYMATERIALq4v9 rainwater",
+    "detail": "ZYDETAILr5w1 silverfern",
+}
 #: content that stays: a second Conversation's, never deleted by `delete`
 KEPT = "ZKKEPTw5n3 cobblestone"
 
@@ -177,10 +190,8 @@ def build(root: str, *, extra_posts: int = 0) -> dict:
         kept = w.cv.open_conversation("kept " + KEPT, attributed_to=ids["me"])
         w.cv.say(kept, ids["me"], _text(KEPT + " stays where it is"))
         ids["kept"] = kept
-        later = {k: v.replace("ZQ", "ZY").replace(" ", " late")
-                 for k, v in SEEDS.items()}
-        ids["later_seeds"] = later
-        ids["later"] = conversation(w.cv, w.corpus, ids["me"], ids["who"], later,
+        ids["later_seeds"] = LATER_SEEDS
+        ids["later"] = conversation(w.cv, w.corpus, ids["me"], ids["who"], LATER_SEEDS,
                                     tag="later")
     return ids
 
