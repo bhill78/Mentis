@@ -40,7 +40,7 @@ const THREAD_MAX: usize = reads::PAGE_MAX as usize;
 
 const RETURNED: &str = "SELECT turn, detail FROM operational \
      WHERE turn IN (SELECT value FROM json_each(?1)) \
-       AND act IN ('result-returned', 'result-recovered') ORDER BY seq";
+       AND +act IN ('result-returned', 'result-recovered') ORDER BY seq";
 
 const BODIES: &str = "SELECT id, family, body FROM entry \
      WHERE id IN (SELECT value FROM json_each(?1))";

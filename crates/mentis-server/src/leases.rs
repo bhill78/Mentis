@@ -252,10 +252,10 @@ fn leases(r: &mut dyn Reads, now: f64) -> Result<Result<Vec<Lease>, Forward>, Wr
 
 /// A run's end, by the run it was caused by.
 const RUN_ENDED: &str = "SELECT 1 FROM operational WHERE caused_by = ?1 \
-     AND act IN ('result-returned', 'delivery-failed', 'result-recovered') LIMIT 1";
+     AND +act IN ('result-returned', 'delivery-failed', 'result-recovered') LIMIT 1";
 /// A hand-started session's end, by its execution.
 const SESSION_ENDED: &str = "SELECT 1 FROM operational WHERE execution = ?1 \
-     AND act = 'manual-session-ended' LIMIT 1";
+     AND +act = 'manual-session-ended' LIMIT 1";
 /// An execution's newest run.
 const NEWEST_START: &str = "SELECT id FROM operational WHERE execution = ?1 AND act = ?2 \
      ORDER BY seq DESC LIMIT 1";

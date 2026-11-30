@@ -27,7 +27,7 @@ const PARTICIPANTS: &str = "SELECT id,link_from FROM entry WHERE link_relation =
 const PARTICIPANT_BODIES: &str = "SELECT id,body FROM entry WHERE +family = 'entry' \
      AND link_relation IS NULL AND id IN (SELECT value FROM json_each(?1)) ORDER BY seq";
 const PARTICIPANT_EXECUTIONS: &str = "SELECT actor,detail FROM operational WHERE conversation = ?1 \
-     AND act = 'execution-started' AND actor IN (SELECT value FROM json_each(?2)) ORDER BY seq";
+     AND +act = 'execution-started' AND actor IN (SELECT value FROM json_each(?2)) ORDER BY seq";
 const PLACEMENTS: &str = "SELECT id,link_from,link_to,body,recorded_at FROM entry \
      WHERE link_relation = 'scoped-to' AND link_to IN (SELECT value FROM json_each(?1)) \
      ORDER BY seq LIMIT 65";
@@ -59,7 +59,7 @@ const OWNER_REPLY_TURNS: &str = "SELECT id,attributed_to FROM entry \
      WHERE id IN (SELECT value FROM json_each(?1)) ORDER BY seq";
 const OWNER_REPLY_REQUESTS: &str = "SELECT id,turn,at,detail FROM operational \
      WHERE turn IN (SELECT value FROM json_each(?1)) AND actor=?2 \
-       AND act='expectation-recorded' ORDER BY seq";
+       AND +act='expectation-recorded' ORDER BY seq";
 
 /// The statements specific to this projection. The shared standing, alias, vocabulary and decision
 /// readers register their own statements with the door-wide plan guard.

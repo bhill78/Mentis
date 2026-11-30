@@ -19,6 +19,7 @@ pub mod consent;
 pub mod continuation;
 pub mod conversation_live;
 pub mod conversation_secondary;
+pub mod conversation_whole;
 pub mod conversation_window;
 pub mod decision_presentation;
 pub mod delegated;

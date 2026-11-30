@@ -52,7 +52,7 @@ const ACTS: &str = concat!(
 );
 
 const UNRESOLVED: &str = "SELECT caused_by, because FROM operational \
-     WHERE caused_by IN (SELECT value FROM json_each(?1)) AND act = 'assignment-unresolved' \
+     WHERE caused_by IN (SELECT value FROM json_each(?1)) AND +act = 'assignment-unresolved' \
      ORDER BY seq";
 
 /// `observes` links to these Turns and what each observing entry is.
@@ -216,7 +216,7 @@ impl ConversationSecondary<'_> {
             .collect();
         let returned = self.returned(scope, &standing, pending)?;
         let addressees = addressees(scope, &ids, &turns, &acts, pending)?;
-        let expectations = expectations(scope, &ids, &turns, &acts, overlay, pending)?;
+        let expectations = expectations(scope, &ids, &turns, &acts, overlay, None, pending)?;
 
         let mut answered = Vec::with_capacity(ids.len());
         for id in &ids {
@@ -391,7 +391,7 @@ impl ReadOp for TurnFields<'_> {
 }
 
 /// Each asked id the record holds as a Turn, with its body's lists. Anything else is pending.
-fn read_turns(
+pub(crate) fn read_turns(
     scope: &mut dyn ReadScope,
     ids: &[String],
     pending: &mut Pending,
@@ -807,6 +807,7 @@ pub(crate) fn expectations(
     turns: &HashMap<String, Turn>,
     acts: &HashMap<String, Vec<Act>>,
     overlay: &Overlay,
+    known: Option<&HashMap<String, i64>>,
     pending: &mut Pending,
 ) -> Result<HashMap<String, Py>, OpError> {
     // `decision_forms_on`, then `decision_form` of each (one batch for every Turn).
@@ -825,7 +826,12 @@ pub(crate) fn expectations(
         forms_on.insert(id.as_str(), once(found));
     }
     let all_forms = once(forms_on.values().flatten().cloned());
-    let forms = match per_turn(forms::forms(scope, &all_forms))? {
+    let read = if all_forms.is_empty() {
+        Ok(Vec::new())
+    } else {
+        forms::forms(scope, &all_forms)
+    };
+    let forms = match per_turn(read)? {
         Some(forms) => forms,
         None => {
             for id in ids {
@@ -889,7 +895,7 @@ pub(crate) fn expectations(
             Ok(Flow::Continue)
         },
     )?;
-    let answered = answered_many(scope, &states)?;
+    let answered = answered_many(scope, &states, known)?;
     let continues = continues_many(scope, ids, turns, &asks_of, &state_of)?;
 
     let mut named: Vec<String> = Vec::new();
@@ -950,6 +956,7 @@ pub(crate) fn expectations(
 fn answered_many(
     scope: &mut dyn ReadScope,
     states: &[ExpectationState],
+    known: Option<&HashMap<String, i64>>,
 ) -> Result<HashMap<String, Option<Py>>, OpError> {
     let mut out: HashMap<String, Option<Py>> = HashMap::with_capacity(states.len());
     let mut replies_of: HashMap<&str, Vec<String>> = HashMap::new();
@@ -1003,9 +1010,25 @@ fn answered_many(
     }
     let picked_ids: Vec<Id> = picked.iter().cloned().map(Id).collect();
     let readings = now_reads(scope, &picked_ids)?;
-    let named: Vec<&str> = picked.iter().map(String::as_str).collect();
-    let homes = reads::homes_of(scope, &named)?;
-    let numbers = reads::numbers_of(scope, &homes)?;
+    // A number ranks its whole Conversation, so one the caller has already ranked is not asked.
+    let named: Vec<&str> = picked
+        .iter()
+        .map(String::as_str)
+        .filter(|id| !known.is_some_and(|known| known.contains_key(*id)))
+        .collect();
+    let mut numbers = if named.is_empty() {
+        HashMap::new()
+    } else {
+        let homes = reads::homes_of(scope, &named)?;
+        reads::numbers_of(scope, &homes)?
+    };
+    if let Some(known) = known {
+        for id in &picked {
+            if let Some(number) = known.get(id) {
+                numbers.insert(id.clone(), *number);
+            }
+        }
+    }
     let reply_acts = turn_acts(scope, &picked)?;
     let none = Vec::new();
     for state in states {
