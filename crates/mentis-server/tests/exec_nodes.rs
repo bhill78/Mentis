@@ -19,6 +19,7 @@ use mentis_record::pyjson::Py;
 use mentis_record::write::{ActRecord, Writer, WriterConfig};
 use mentis_record::{ReadClass, ReadScope, RecordError, RecordReader};
 use mentis_server::front::{self, Config, Running, Shared};
+use mentis_server::mars::auth;
 use mentis_server::mars::control::Control;
 use mentis_server::mars::coordinator;
 use mentis_server::mars::drain::{Admission, Drain};
@@ -27,12 +28,11 @@ use mentis_server::mars::evidence::{Boundary, EndIdentity};
 use mentis_server::mars::links::{self, Links};
 use mentis_server::mars::node::{self, NodeConfig, Stopped};
 use mentis_server::mars::policy::NativeStartPolicy;
+use mentis_server::mars::selection::{self, Request};
 use mentis_server::mars::{
     Cancellation, DeliveryState, LOCAL, Mars, NativeErrorKind, NativeOpen, NativeOutcome,
     NodeOffer, PermissionDecision, Placement, PromptSpec, RunSpec,
 };
-use mentis_server::mars::auth;
-use mentis_server::mars::selection::{self, Request};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
@@ -571,6 +571,65 @@ async fn a_native_turn_runs_on_the_chosen_remote_without_starting_local_mars() {
 
     stop.send_replace(true);
     assert_eq!(side.await.unwrap(), Stopped::Asked);
+}
+
+/// A run on a node that needs the secret-file read deny gets it from the node, over the node's
+/// own files, in the options the node's MARS is handed, and the node says what it applied.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_applies_the_secret_read_deny_over_its_own_files() {
+    let front = up("native-deny", true).await;
+    let (id, token) = paired(&front).await;
+    let (stop, side) = node_side(&front, &token, Duration::from_millis(50));
+    let mars = front.mars().clone();
+    eventually("the node links", || mars.linked() == [id.clone()]).await;
+    let offers = mars.offers().await;
+    let offer = offers.iter().find(|offer| offer.node == id).unwrap();
+    assert_eq!(offer.facts.as_ref().unwrap()["secret_deny"], json!(true));
+
+    let workspace =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("node-deny-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(workspace.join("node_modules")).unwrap();
+    for file in [".env", "notes.txt", "node_modules/.env"] {
+        std::fs::write(workspace.join(file), b"x").unwrap();
+    }
+    let placement = mars.place(&id, "mentis-test").await.unwrap();
+    let mut spec = native_spec(placement, "native-deny");
+    spec.meta
+        .insert("mars/options".into(), json!({"model": "m"}));
+    spec.meta.insert(
+        "mentis/secret_deny".into(),
+        json!({"option": "deny_read", "roots": [workspace, "/nowhere/at/all"]}),
+    );
+    let result = native_turn(
+        &mars,
+        spec,
+        "run",
+        Some(Duration::from_secs(20)),
+        Cancellation::default(),
+    )
+    .await;
+    let meta = &result.opened.as_ref().unwrap()["result"]["_meta"];
+    assert_eq!(
+        meta["mentis/secret_deny"],
+        json!({"option": "deny_read", "refused": 1, "complete": true}),
+        "{meta}"
+    );
+    assert_eq!(
+        meta["mentis-test/options"],
+        json!({"model": "m", "deny_read": [workspace.join(".env")]}),
+        "{meta}"
+    );
+    assert_eq!(
+        meta["mentis-test/asked"],
+        json!(false),
+        "the node keeps its own marker"
+    );
+    assert_eq!(result.delivery.state, DeliveryState::Supplied);
+
+    stop.send_replace(true);
+    assert_eq!(side.await.unwrap(), Stopped::Asked);
+    let _ = std::fs::remove_dir_all(workspace);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1172,7 +1231,10 @@ fn auth_holds_persist_and_clear_on_reported_done() {
                 actor: "ent-participant".into(),
                 act: "execution-started".into(),
                 runtime: Some("claude".into()),
-                detail: Some(mentis_record::pyjson::dict([("node", Py::str("node-devbox"))])),
+                detail: Some(mentis_record::pyjson::dict([(
+                    "node",
+                    Py::str("node-devbox"),
+                )])),
                 ..ActRecord::default()
             })
         })
@@ -1219,7 +1281,10 @@ fn auth_holds_persist_and_clear_on_reported_done() {
                 actor: "ent-participant".into(),
                 act: "execution-started".into(),
                 runtime: Some("claude".into()),
-                detail: Some(mentis_record::pyjson::dict([("node", Py::str("node-devbox"))])),
+                detail: Some(mentis_record::pyjson::dict([(
+                    "node",
+                    Py::str("node-devbox"),
+                )])),
                 ..ActRecord::default()
             })
         })
@@ -1234,7 +1299,10 @@ fn auth_holds_persist_and_clear_on_reported_done() {
                 act: "result-returned".into(),
                 runtime: Some("claude".into()),
                 caused_by: Some("opr-start-2".into()),
-                detail: Some(mentis_record::pyjson::dict([("terminal", Py::str("reported_done"))])),
+                detail: Some(mentis_record::pyjson::dict([(
+                    "terminal",
+                    Py::str("reported_done"),
+                )])),
                 ..ActRecord::default()
             })
         })
@@ -1242,7 +1310,10 @@ fn auth_holds_persist_and_clear_on_reported_done() {
 
     let holds2 = writer.run(|tx| auth::read(tx, 950.0)).unwrap();
 
-    assert!(holds2.is_empty(), "success on node-devbox cleared the auth hold");
+    assert!(
+        holds2.is_empty(),
+        "success on node-devbox cleared the auth hold"
+    );
 
     drop(writer);
     task.join();

@@ -397,8 +397,7 @@ fn protected_roots(flavour: Flavour) -> Result<Vec<String>, OpError> {
     .ok_or_else(|| python_says("no home directory to read"))?;
     let sep = flavour.sep();
     let join = |base: &str, tail: &str| format!("{}{sep}{tail}", base.trim_end_matches(sep));
-    let local = named("LOCALAPPDATA")
-        .unwrap_or_else(|| join(&join(&home, "AppData"), "Local"));
+    let local = named("LOCALAPPDATA").unwrap_or_else(|| join(&join(&home, "AppData"), "Local"));
     let mut roots = vec![join(&local, "Mentis"), join(&local, "mars")];
     roots.extend(named("MARS_DATA_DIR"));
     roots.extend(
@@ -430,7 +429,12 @@ fn protected_roots(flavour: Flavour) -> Result<Vec<String>, OpError> {
             Flavour::Posix => ':',
             Flavour::Nt => ';',
         };
-        roots.extend(extra.split(between).filter(|p| !p.is_empty()).map(str::to_owned));
+        roots.extend(
+            extra
+                .split(between)
+                .filter(|p| !p.is_empty())
+                .map(str::to_owned),
+        );
     }
     Ok(roots)
 }
@@ -786,6 +790,27 @@ fn of_request(
         Some(eff) => (eff, source, granted_at, research),
         None => (Consent::ask(), "none", None, research),
     })
+}
+
+/// `of_request(cv, expectation)` as Python answers it, over its lineage (origin last).
+pub(crate) fn of_request_dict(
+    scope: &mut dyn ReadScope,
+    kids: &mut Kids,
+    lineage: &[Act],
+    owner: Option<&str>,
+) -> Result<Py, OpError> {
+    let (got, source, granted_at, research) =
+        of_request(scope, kids, lineage, owner, hostpath::host())?;
+    let [mode, workspaces, categories] = got.fields();
+    Ok(dict([
+        mode,
+        workspaces,
+        categories,
+        ("source", Py::str(source)),
+        ("granted_at", Py::opt_str(granted_at.as_deref())),
+        ("label", Py::Str(label_of(got.mode, &research))),
+        ("research", research),
+    ]))
 }
 
 /// `of_run(cv, run)`: the consent in force for one run, as `asked_with` presents it. `lineage` is

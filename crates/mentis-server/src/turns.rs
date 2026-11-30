@@ -252,8 +252,25 @@ pub(crate) fn link(
     author: &str,
     written_by: &Option<String>,
 ) -> R<String> {
+    let (now, new_id) = (world.now, &mut *world.new_id);
+    link_at(rec, now, new_id, from, to, rel, reason, author, written_by)
+}
+
+/// [`link`] for a writer that has a clock and fresh ids but no worker call's world.
+#[allow(clippy::too_many_arguments, reason = "the link's own columns")]
+fn link_at(
+    rec: &mut Rec<'_, '_>,
+    now: f64,
+    new_id: &mut dyn FnMut(&str) -> String,
+    from: &str,
+    to: &str,
+    rel: &str,
+    reason: &str,
+    author: &str,
+    written_by: &Option<String>,
+) -> R<String> {
     let version = relation(rec, rel)?;
-    let id = (world.new_id)("ent");
+    let id = new_id("ent");
     rec.tx.append_entry(&EntryRecord {
         id: id.clone(),
         family: "entry".into(),
@@ -262,7 +279,7 @@ pub(crate) fn link(
         body: pyjson::dict([("reason", Py::str(reason))]),
         attributed_to: author.into(),
         written_by: written_by.clone(),
-        recorded_at: world.now,
+        recorded_at: now,
         origin: None,
         link_from: Some(from.into()),
         link_to: Some(to.into()),
@@ -458,6 +475,35 @@ fn say_parts(
     addressed_to: Vec<Py>,
     handing: bool,
 ) -> R<String> {
+    let (now, new_id) = (world.now, &mut *world.new_id);
+    say_at(
+        rec,
+        now,
+        new_id,
+        conversation,
+        author,
+        parts,
+        replies_to,
+        written_by,
+        addressed_to,
+        handing,
+    )
+}
+
+/// [`say`] for a writer that has a clock and fresh ids but no worker call's world.
+#[allow(clippy::too_many_arguments, reason = "`say`'s own arguments")]
+pub(crate) fn say_at(
+    rec: &mut Rec<'_, '_>,
+    now: f64,
+    new_id: &mut dyn FnMut(&str) -> String,
+    conversation: &str,
+    author: &str,
+    parts: Vec<Py>,
+    replies_to: Option<&str>,
+    written_by: &Option<String>,
+    addressed_to: Vec<Py>,
+    handing: bool,
+) -> R<String> {
     for p in &parts {
         match p.get("type") {
             Some(Py::Str(t)) if t == "text" && matches!(p.get("text"), Some(Py::Str(_))) => {}
@@ -485,7 +531,7 @@ fn say_parts(
         }
         Some(_) => return fwd("a Kind's fields this can't read"),
     }
-    let turn = (world.new_id)("ent");
+    let turn = new_id("ent");
     rec.tx.append_entry(&EntryRecord {
         id: turn.clone(),
         family: "entry".into(),
@@ -494,16 +540,16 @@ fn say_parts(
         body: pyjson::dict([("parts", Py::List(parts)), ("addressed_to", Py::List(addressed_to))]),
         attributed_to: author.into(),
         written_by: written_by.clone(),
-        recorded_at: world.now,
+        recorded_at: now,
         origin: None,
         link_from: None,
         link_to: None,
         link_relation: None,
         link_relation_version: None,
     })?;
-    link(rec, world, &turn, conversation, IN_CONVERSATION, "said here", author, written_by)?;
+    link_at(rec, now, new_id, &turn, conversation, IN_CONVERSATION, "said here", author, written_by)?;
     if let Some(r) = replies_to {
-        link(rec, world, &turn, r, REPLIES_TO, "answers", author, written_by)?;
+        link_at(rec, now, new_id, &turn, r, REPLIES_TO, "answers", author, written_by)?;
     }
     Ok(turn)
 }

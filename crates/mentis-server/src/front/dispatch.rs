@@ -13,6 +13,7 @@ use super::{Shared, say};
 use crate::mars::Cancellation;
 use crate::mars::handoff;
 use crate::mars::production::{self, PromptAdmission, PromptRequest};
+use crate::mars::stale::Restart;
 
 pub const PATH: &str = "/private/dispatch";
 pub const DRAIN_PATH: &str = "/api/server/drain";
@@ -735,8 +736,21 @@ async fn perform(
     if let (Err(error), Some(act)) = (&ended, resumed_from) {
         record_unstarted(&writer, &launch.root, &expectation, act, error).await;
     }
-    if !matches!(ended, Ok(true)) {
-        resume_waiting(writer, launch, expectation).await;
+    match &ended {
+        // Halted for a narrowed consent: its work has not ended, so nothing waiting on it
+        // resumes and no claim it holds is reconciled; it may run again at once.
+        Ok(Ran::Held) | Ok(Ran::Ended(Restart::Held)) => {}
+        Ok(Ran::Ended(Restart::Again { request })) => spawn(
+            writer,
+            request.clone(),
+            launch,
+            Vec::new(),
+            None,
+            format!("restart {request} under the consent now in force"),
+        ),
+        Ok(Ran::Ended(Restart::Ordinary)) | Err(_) => {
+            resume_waiting(writer, launch, expectation).await;
+        }
     }
     ended.map(|_| ())
 }
@@ -772,6 +786,13 @@ async fn record_unstarted(
     }
 }
 
+/// How one dispatch left its work.
+enum Ran {
+    /// The start was held for a deployment: nothing ran.
+    Held,
+    Ended(Restart),
+}
+
 /// `dispatch.resume_if_ready`: a claim of met this run's ending was holding is reconciled first,
 /// so work recorded met now is not run again; then each piece of work the record says resumes is
 /// dispatched again, to whoever carries it now, with its `work-resumed` act as the hand-off.
@@ -785,9 +806,18 @@ async fn resume_waiting(
         if let Err(error) = crate::mars::completion::reconcile_pending(&asked_writer) {
             say(&error);
         }
-        crate::resumption::after_run(&asked_writer, &root, &ended, &mut epoch, &mut |prefix| {
-            fresh(prefix)
-        })
+        let resumed =
+            crate::resumption::after_run(&asked_writer, &root, &ended, &mut epoch, &mut |prefix| {
+                fresh(prefix)
+            });
+        // A RUN ENDING IS ALSO WHEN A TRUNK CAN BECOME FINISHED: the owner is then asked,
+        // once, about what was found along the way. Asked after what resumes is claimed.
+        if let Err(error) =
+            crate::reconsider::after_run(&asked_writer, &root, &ended, epoch(), super::door::new_id)
+        {
+            say(&error);
+        }
+        resumed
     })
     .await;
     match asked {
@@ -811,7 +841,6 @@ async fn resume_waiting(
     }
 }
 
-/// Whether the start was held for a deployment (nothing ran).
 #[allow(clippy::too_many_arguments)]
 async fn run_once(
     writer: mentis_record::write::Writer,
@@ -820,7 +849,7 @@ async fn run_once(
     child_of: Vec<String>,
     resumed_from: Option<String>,
     triggered_at: f64,
-) -> Result<bool, String> {
+) -> Result<Ran, String> {
     let dispatch_began = epoch();
     if launch.drain.read().1.is_some() {
         release_held_with(writer.clone(), launch.clone(), "passed its bound").await?;
@@ -875,19 +904,27 @@ async fn run_once(
     } else {
         PromptAdmission::Ordinary
     };
-    let lifecycle = dispatch.lifecycle(
-        writer.clone(),
-        mars.runs().clone(),
-        &root,
-        PERMISSION_WAIT,
-        PromptRequest {
-            prompt: prompt.full,
-            continuation: prompt.continuation,
-            turn_timeout: None,
-            admission,
-            on_update: Box::new(|_| {}),
-        },
-    )?;
+    // On a blocking thread: binding the lifecycle reads the record, and for a runtime that
+    // refuses secret files by exact path it walks the run's workspaces.
+    let (bound_writer, bound_runs, bound_root) = (writer.clone(), mars.runs().clone(), root.clone());
+    let lifecycle = tokio::task::spawn_blocking(move || {
+        dispatch.lifecycle(
+            bound_writer,
+            bound_runs,
+            &bound_root,
+            PERMISSION_WAIT,
+            PromptRequest {
+                prompt: prompt.full,
+                continuation: prompt.continuation,
+                turn_timeout: None,
+                admission,
+                on_update: Box::new(|_| {}),
+            },
+        )
+    })
+    .await
+    .map_err(|error| format!("binding the native lifecycle panicked: {error}"))??;
+    let run = lifecycle.start.record.id.clone();
     let outcome = lifecycle
         .dispatch(
             &mars,
@@ -898,16 +935,31 @@ async fn run_once(
             Cancellation::default(),
         )
         .await?;
-    let (held, expired) = match outcome {
+    let (ran, expired) = match outcome {
         production::DispatchOutcome::Performed { outcome, expired } => {
             if let Some(error) = outcome.record_error {
                 return Err(format!(
                     "the run ended but its evidence did not commit: {error}"
                 ));
             }
-            (false, expired)
+            let restart = if outcome.start.is_some() {
+                let writer = writer.clone();
+                tokio::task::spawn_blocking(move || {
+                    crate::mars::stale::restart_if_asked(&writer, &run)
+                })
+                .await
+                .map_err(|error| format!("the restart decision panicked: {error}"))
+                .and_then(|decided| decided)
+                .unwrap_or_else(|error| {
+                    say(&error);
+                    Restart::Ordinary
+                })
+            } else {
+                Restart::Ordinary
+            };
+            (Ran::Ended(restart), expired)
         }
-        production::DispatchOutcome::Held { expired, .. } => (true, expired),
+        production::DispatchOutcome::Held { expired, .. } => (Ran::Held, expired),
     };
     if expired.is_some() {
         release_held_with(
@@ -928,7 +980,7 @@ async fn run_once(
         )
         .await?;
     }
-    Ok(held)
+    Ok(ran)
 }
 
 fn fresh(prefix: &str) -> String {
