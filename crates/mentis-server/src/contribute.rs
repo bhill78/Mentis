@@ -229,6 +229,7 @@ fn material(
     actor: &str,
     written_by: &Option<String>,
     conversation: &str,
+    carried: Option<&str>,
 ) -> R<(String, Vec<String>, String, bool)> {
     let Some((version, declared)) = crate::turns::definition(rec, kind)? else {
         return fwd("a material Kind the record doesn't define");
@@ -296,12 +297,12 @@ fn material(
         Some(turn),
         Some((&grant.execution, &grant.runtime)),
         Py::None,
-        grant.expectation.as_deref(),
+        carried,
         vec![Py::str(&entry)],
         pyjson::dict([
             ("kind", Py::str(kind)),
             ("links", Py::List(links.iter().map(Py::str).collect())),
-            ("persona", Py::None),
+            ("persona", Py::opt_str(grant.persona.as_deref())),
         ]),
     )?;
     let produced = match rec.relation_version(PRODUCED)? {
@@ -457,6 +458,7 @@ pub(crate) fn contribute(
     let material = if matches!(kind.as_str(), "finding" | "problem") {
         Some(material(
             rec, grant, world, &kind, &text, &turn, &evidence, &w.actor, &w.wrote, &cid,
+            w.parent.as_deref(),
         )?)
     } else {
         None
