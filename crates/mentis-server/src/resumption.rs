@@ -2395,6 +2395,27 @@ pub fn told_posts(
         .map_err(|error| format!("what the run is told of posts could not be read: {error}"))
 }
 
+/// What the run carrying `expectation` is told it may read, given what it is told (`_offer`),
+/// or why it is not read (the oracle's door).
+pub fn told_offer(
+    writer: &Writer,
+    root: &std::path::Path,
+    expectation: &str,
+    delivered: Vec<String>,
+) -> Result<Result<String, String>, String> {
+    let (root, expectation) = (root.to_path_buf(), expectation.to_owned());
+    writer
+        .run(move |tx| {
+            let mut rec = Rec::new(tx, &root);
+            match crate::artifacts::offer_note(&mut rec, &expectation, delivered) {
+                Ok(told) => Ok(Ok(told)),
+                Err(Stop::Forward(why)) => Ok(Err(why.to_owned())),
+                Err(Stop::Write(error)) => Err(error),
+            }
+        })
+        .map_err(|error| format!("what the run may read could not be read: {error}"))
+}
+
 /// A question's state, as answering or withdrawing it reads it (`expectation_state`).
 pub(crate) struct QuestionState {
     /// `expected_of`: who it was asked of.

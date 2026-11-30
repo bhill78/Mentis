@@ -639,6 +639,10 @@ fn every_wording_of_a_resumption_is_pythons() {
         "edited since it was posted",
         "DELETED since it was referenced",
         "NOT AVAILABLE, the record does not hold it",
+        "ARTIFACTS YOU MAY READ",
+        "notes.md (claimed text/markdown, 7 bytes, held)",
+        "held-but-missing",
+        "(no name given)",
     ] {
         assert!(said.contains(phrase), "the seed words {phrase:?}:\n{said}");
     }
@@ -661,6 +665,14 @@ fn same_posts(root: &Path) -> String {
         assert_eq!(posts, row["posts"].as_str().unwrap(), "{request} answers to");
         said.push_str(&replying);
         said.push_str(&posts);
+        // A request that waits on other work is the door's to forward: its offer is not listed.
+        match resumption::told_offer(&writer, root, &request, Vec::new()).unwrap() {
+            Ok(offer) => {
+                assert_eq!(offer, row["offer"].as_str().unwrap(), "{request} may read");
+                said.push_str(&offer);
+            }
+            Err(why) => assert_eq!(why, "a request that waits on other work", "{request}"),
+        }
     }
     drop(writer);
     task.join();

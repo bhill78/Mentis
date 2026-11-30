@@ -105,8 +105,9 @@ session's lease is told as held).
 
 Still not Python's: the governing material is rendered without Python's composer (no orientation, no
 knowledge channel, no delivery levels, no activity step and so no "Done when", no reasons why material
-holds), and these notes are not composed: referenced objects, offered artifacts, an unconfirmed
-capability, an owed render check. The oracle's `prompt` entry stays open until
+holds), and these notes are not composed: referenced objects, an unconfirmed capability, an owed
+render check. (The artifacts a run may read are listed from the door's own reach; where the door
+would forward -- a request that waits on other work -- they are not listed, and that is logged.) The oracle's `prompt` entry stays open until
 they are.
 
 `mars/managed.rs` writes canonical JSON as `message_context.canonical` does, every character as itself.
