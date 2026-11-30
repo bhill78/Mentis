@@ -530,8 +530,29 @@ pub fn compose(
 pub fn compose_with_history(
     offers: &[NodeOffer],
     grants: &NativeGrants,
-    mut request: Request,
+    request: Request,
     history: Option<&selection::History>,
+) -> Result<PreparedDispatch, String> {
+    let selected = select_dispatch(offers, &request.selection, history)?;
+    compose_decided(offers, grants, request, selected)
+}
+
+pub fn select_dispatch(
+    offers: &[NodeOffer],
+    request: &selection::Request,
+    history: Option<&selection::History>,
+) -> Result<selection::Decision, String> {
+    match history {
+        Some(history) => history.select(offers, request),
+        None => selection::select(offers, request),
+    }
+}
+
+pub fn compose_decided(
+    offers: &[NodeOffer],
+    grants: &NativeGrants,
+    mut request: Request,
+    selected: selection::Decision,
 ) -> Result<PreparedDispatch, String> {
     if request.meta.contains_key("mars/options")
         || request.meta.contains_key("mars/mcp")
@@ -541,10 +562,6 @@ pub fn compose_with_history(
             "native production composition owns mars/options, mars/mcp and mars/consent".into(),
         );
     }
-    let selected = match history {
-        Some(history) => history.select(offers, &request.selection)?,
-        None => selection::select(offers, &request.selection)?,
-    };
     let offer = offers
         .iter()
         .find(|offer| {

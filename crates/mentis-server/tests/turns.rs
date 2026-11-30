@@ -669,6 +669,30 @@ fn steps(ids: &Value) -> Vec<Value> {
     // Session reacting in conversation it didn't open: refused
     step(&cli, op, json!({"anchor": anchor_id, "token": "+1", "op_key": "re_session_refused"}));
 
+    // `deep_dive`: opens a fresh child Conversation from an anchor with initial Turn and causal acts.
+    let op = "deep_dive";
+    let _dd1_step = step(&organising, op, json!({"anchor": anchor_id, "why": "investigate edge case", "op_key": "dd1"}));
+    // Replay of dd1:
+    step(&organising, op, json!({"anchor": anchor_id, "why": "investigate edge case", "op_key": "dd1"}));
+    // Custom name:
+    step(&organising, op, json!({"anchor": anchor_id, "why": "check memory leak", "name": "Custom Deep Dive", "op_key": "dd2"}));
+    // Long reason (>60 chars) uses ellipsis truncation:
+    step(&organising, op, json!({
+        "anchor": anchor_id,
+        "why": "this is a very long reason for a deep dive that exceeds sixty characters easily",
+        "op_key": "dd3"
+    }));
+    // Nonexistent anchor: refused
+    step(&organising, op, json!({"anchor": "ent-ffffffffffff", "why": "missing", "op_key": "dd_none"}));
+    // Empty why: refused
+    step(&organising, op, json!({"anchor": anchor_id, "why": "   ", "op_key": "dd_empty_why"}));
+    // Missing why: refused
+    step(&organising, op, json!({"anchor": anchor_id, "op_key": "dd_no_why"}));
+    // Non-anchor entry: refused
+    step(&organising, op, json!({"anchor": s("workflow"), "why": "not an anchor", "op_key": "dd_not_anchor"}));
+    // Session deep dive in conversation it didn't open: refused
+    step(&cli, op, json!({"anchor": anchor_id, "why": "session dive", "op_key": "dd_session_refused"}));
+
     // `record_request` by a hand-started session: a request of its own, with everything it may
     // say; under one it recorded (the owner's permission inherited, never widened), under another
     // session's, and refused under the owner's stop, another's work, or nothing.
@@ -1828,6 +1852,147 @@ fn concurrent_anchors_of_one_key_are_recorded_once() {
         "anchor",
         "anchor-created",
     );
+}
+
+#[test]
+fn deep_dive_cost_is_independent_of_tenfold_unrelated_history() {
+    let (base, ids) = seeded("dd-tenfold");
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let anchor_step = json!({
+        "grant": grant(&s("coach"), "E-dd-an", Some(&s("plain")), &s("c1")),
+        "op": "anchor",
+        "args": {
+            "version": s("block_post"),
+            "type": "version",
+            "op_key": "an-base"
+        },
+        "at": T0,
+        "ids": (0..8).map(|n| format!("an-base-{n}")).collect::<Vec<_>>()
+    });
+    let w_base = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let an_ans = rust_answer(&writer, &w_base, &anchor_step);
+    drop(writer);
+    task.join();
+    assert_eq!(an_ans["status"], 200, "{an_ans}");
+    let anchor_id = an_ans["body"]["anchor"].as_str().unwrap().to_owned();
+
+    let mut g = grant(&s("coach"), "E-dd-tenfold", Some(&s("plain")), &s("c1"));
+    g["scope"] = json!("organising");
+    let probe = json!({
+        "grant": g,
+        "op": "deep_dive",
+        "args": {
+            "anchor": anchor_id,
+            "why": "benchmarking deep dive across history",
+            "op_key": "dd-probe"
+        },
+        "at": T0 + 10.0,
+        "ids": (0..16).map(|n| format!("dd-{n}")).collect::<Vec<_>>()
+    });
+    let small_root = base.with_file_name("dd-small");
+    let large_root = base.with_file_name("dd-large");
+    copy(&base, &small_root);
+    copy(&base, &large_root);
+    let run = |root: &Path| {
+        let w = window(root);
+        let (writer, task) = Writer::open(root, WriterConfig::default()).unwrap();
+        let started = Instant::now();
+        let answer = rust_answer(&writer, &w, &probe);
+        let elapsed = started.elapsed();
+        drop(writer);
+        task.join();
+        (answer, elapsed)
+    };
+    let (before, small) = run(&small_root);
+    assert_eq!(before["status"], 200, "{before}");
+    let grown = grow_unrelated(&large_root, 2_000);
+    assert_eq!(grown["turns"], 2_000);
+    let (after, large) = run(&large_root);
+    assert_eq!(after, before, "unrelated history cannot change deep_dive behavior");
+    eprintln!(
+        "deep_dive over +{} unrelated Turns: {:?} -> {:?}",
+        grown["turns"], small, large
+    );
+    assert!(
+        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+        "tenfold unrelated-history guard: {small:?} -> {large:?}"
+    );
+}
+
+#[test]
+fn concurrent_deep_dives_of_one_key_are_recorded_once() {
+    let (base, ids) = seeded("concurrent-deep-dive");
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let anchor_step = json!({
+        "grant": grant(&s("coach"), "E-conc-an", Some(&s("plain")), &s("c1")),
+        "op": "anchor",
+        "args": {
+            "version": s("block_post"),
+            "type": "version",
+            "op_key": "an-conc"
+        },
+        "at": T0,
+        "ids": (0..8).map(|n| format!("an-conc-{n}")).collect::<Vec<_>>()
+    });
+    let w_base = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let an_ans = rust_answer(&writer, &w_base, &anchor_step);
+    drop(writer);
+    task.join();
+    assert_eq!(an_ans["status"], 200, "{an_ans}");
+    let anchor_id = an_ans["body"]["anchor"].as_str().unwrap().to_owned();
+
+    let mut g = grant(&s("coach"), "E-conc-dd", Some(&s("plain")), &s("c1"));
+    g["scope"] = json!("organising");
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let writer = Arc::new(writer);
+    let answers: Vec<Value> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..16)
+            .map(|i| {
+                let (writer, w, g, aid) = (writer.clone(), w.clone(), g.clone(), anchor_id.clone());
+                scope.spawn(move || {
+                    let step = json!({
+                        "grant": g,
+                        "op": "deep_dive",
+                        "args": {
+                            "anchor": aid,
+                            "why": "concurrent dive exploration",
+                            "op_key": "same-deep-dive"
+                        },
+                        "at": T0 + 10.0,
+                        "ids": (0..16).map(|n| format!("dd{i:02}-{n}")).collect::<Vec<_>>()
+                    });
+                    rust_answer(&writer, &w, &step)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    drop(writer);
+    task.join();
+    let ran: Vec<&Value> = answers
+        .iter()
+        .filter(|a| a["body"].get("replayed").is_none())
+        .collect();
+    assert_eq!(ran.len(), 1, "one send ran: {answers:?}");
+    for a in &answers {
+        assert_eq!(a["status"], 200, "{a}");
+        assert_eq!(
+            a["body"]["conversation"], ran[0]["body"]["conversation"],
+            "every send names one child Conversation"
+        );
+        assert_eq!(
+            a["body"]["opening_turn"], ran[0]["body"]["opening_turn"],
+            "every send names one opening Turn"
+        );
+    }
+    let counted = rows(&base)["operational"]
+        .iter()
+        .filter(|r| r.contains("\"conversation-opened\"") && r.contains("concurrent dive exploration"))
+        .count();
+    assert_eq!(counted, 1, "one conversation-opened act recorded");
 }
 
 #[test]
