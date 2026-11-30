@@ -2616,7 +2616,14 @@ mod tests {
             tokio::spawn(async move { mars.offers().await })
         };
         let at_once = std::time::Duration::ZERO;
-        answer(&link, &mut sent, "initialize", at_once, json!({"protocolVersion": 1})).await;
+        answer(
+            &link,
+            &mut sent,
+            "initialize",
+            at_once,
+            json!({"protocolVersion": 1}),
+        )
+        .await;
         answer(
             &link,
             &mut sent,
@@ -2626,7 +2633,14 @@ mod tests {
                                 {"id": "starting", "available": false}]}),
         )
         .await;
-        answer(&link, &mut sent, "_mars/capacity", at_once, json!({"capacity": {}})).await;
+        answer(
+            &link,
+            &mut sent,
+            "_mars/capacity",
+            at_once,
+            json!({"capacity": {}}),
+        )
+        .await;
         let offers = asking.await.unwrap();
         assert_eq!(offers[0].backends_error, None);
         assert_eq!(offers[0].place("ready").unwrap().runtime, "ready");
