@@ -112,8 +112,18 @@ function Stop-Front {
 function Remove-TestState {
     $env:PATH = $oldPath
     Stop-Front
+    # A run that stopped early leaves the service running: ending its task alone leaves the server.
+    $installed = Join-Path $testRoot 'installed\app\bin\mentis.exe'
+    $settings = Join-Path $testRoot 'installed\config\mentis.json'
+    if (Test-Path -LiteralPath (Join-Path $testRoot 'installed\config\service-runtime.json')) {
+        try { & $installed service stop --config $settings 2>$null | Out-Null } catch {}
+    }
     try { & schtasks.exe /End /TN $taskName 2>$null | Out-Null } catch {}
     try { & schtasks.exe /Delete /TN $taskName /F 2>$null | Out-Null } catch {}
+    # and whatever still runs from this test's own folder
+    Get-CimInstance Win32_Process | Where-Object {
+        $_.ExecutablePath -and $_.ExecutablePath.StartsWith($testRoot + '\', [StringComparison]::OrdinalIgnoreCase)
+    } | ForEach-Object { & "$env:SystemRoot\System32\taskkill.exe" /PID $_.ProcessId /T /F 2>$null | Out-Null }
     $full = [IO.Path]::GetFullPath($testRoot)
     $temp = [IO.Path]::GetFullPath($env:TEMP).TrimEnd('\') + '\'
     if ($full.StartsWith($temp, [StringComparison]::OrdinalIgnoreCase) -and
@@ -132,6 +142,11 @@ try {
     Copy-Item -LiteralPath $Mcp -Destination (Join-Path $testRoot 'package\bin\mentis-mcp.exe')
     Copy-Item -LiteralPath $FluidDist -Destination (Join-Path $testRoot 'package\share\fluid') -Recurse
     Copy-Item -LiteralPath $RouteTable -Destination (Join-Path $testRoot 'package\share\route-table.json')
+    # The Visual C++ runtime beside the server, where it travels with it (a clean machine).
+    $cRuntime = Join-Path (Split-Path -Parent (Resolve-Path -LiteralPath $Server).Path) 'vcruntime140.dll'
+    if (Test-Path -LiteralPath $cRuntime) {
+        Copy-Item -LiteralPath $cRuntime -Destination (Join-Path $testRoot 'package\bin\vcruntime140.dll')
+    }
 
     $packageRoot = Join-Path $testRoot 'package'
     $files = [ordered]@{}
@@ -197,6 +212,9 @@ try {
     New-Item -ItemType Directory -Path (Join-Path $runtime 'mars-data') -Force | Out-Null
     Copy-Item -LiteralPath $Mars -Destination (Join-Path $runtime 'mars.exe')
     Copy-Item -LiteralPath $StandIn -Destination (Join-Path $runtime 'mentis-test.exe')
+    if (Test-Path -LiteralPath $cRuntime) {
+        Copy-Item -LiteralPath $cRuntime -Destination (Join-Path $runtime 'vcruntime140.dll')
+    }
     $backends = [ordered]@{ backends = @([ordered]@{
         id = 'mentis-test'; command = @((Join-Path $runtime 'mentis-test.exe').Replace('\','/'))
         permissions = 'none'; mcp_assembly = 'trust'; version = '1.0'; capabilities = @()

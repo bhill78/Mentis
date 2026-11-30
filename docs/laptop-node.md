@@ -1,0 +1,56 @@
+# A second Windows PC as an execution node of the preview
+
+For a laptop with Windows and nothing else: no Python, no development tools, no agent logins.
+It runs the kit's deterministic stand-in runtime (`mentis-test`), which answers every request
+with fixed words, so what is shown is the distributed path, not a model. Runtimes the laptop
+already has installed and logged in are offered too.
+
+## Make the kit (this PC, at the preview's commit)
+
+```powershell
+cargo build --release --locked -p mentis-install          # at that commit: target\release\mentis.exe
+rustc --edition 2021 -O tests\offline\mentis_test_runtime.rs -o mentis-test.exe
+powershell -File tools\acceptance\build_node_kit.ps1 -Release C:\Work\Mentis-env\releases\<release> `
+    -Mentis <mentis.exe> -StandIn <mentis-test.exe> -Out C:\Work\mentis-node-kit `
+    -Preview C:\Work\homelab\tools\preview.ps1
+```
+`<release>` is a Windows release of the commit the preview serves (`preview.ps1 status`). Copy
+`C:\Work\mentis-node-kit.zip` to the laptop and unpack it into a folder of its own.
+
+## On the laptop (PowerShell, in the kit folder)
+
+| Step | Command | Expect |
+|---|---|---|
+| 1. The kit | `powershell -ExecutionPolicy Bypass -File .\node.ps1 check` | `kit files: intact` |
+| 2. The clean-machine acceptance | `powershell -ExecutionPolicy Bypass -File .\node.ps1 accept` | `windows no-Python acceptance passed`; evidence in `state\` |
+| 3. A key for the tunnel | `ssh-keygen -t ed25519 -f $env:USERPROFILE\.ssh\mentis_preview_ed25519` | copy only the `.pub` to this PC |
+
+On this PC: `C:\Work\homelab\tools\preview.ps1 authorize -PublicKeyFile <the .pub>` (the key can
+only forward to the preview's port). The laptop must be on the home LAN.
+
+| Step | Where | Command |
+|---|---|---|
+| 4. The tunnel | laptop | `powershell -ExecutionPolicy Bypass -File .\preview.ps1 open` (leave it up) |
+| 5. A one-time code | this PC | `ssh mentis-sr '~/mentis-preview/current/bin/mentis-server node pair --brain ~/mentis-preview-data/brain --origin http://127.0.0.1:9780 --label laptop'` |
+| 6. Pair | laptop | `powershell -ExecutionPolicy Bypass -File .\node.ps1 join -Code <code>` |
+| 7. Link | laptop | `powershell -ExecutionPolicy Bypass -File .\node.ps1 start` (`status` shows it linked) |
+
+## Show that it runs there
+
+Ask an agent on the preview, naming the node and the runtime `mentis-test` (the coordinator,
+with its own measurement session, as in `R11-DISTRIBUTED-ACCEPTANCE.md`: `POST
+/fluid/api/posts`, `action: ask-participant`, the dispatch spec's `"node": "<node-id>"`,
+`"runtime": "mentis-test"`). Name it by the `node-…` id step 5 printed, or by the laptop's host
+name: the `--label` given there is not a name a request can use. Expect, in the record:
+`execution-started` with `requested_node` the laptop and runtime `mentis-test`,
+`result-returned`, `outcome-claimed` met,
+`expectation-met`. Words containing `OFFLINE_OWNER_STOP_HOLD` keep the run open until the owner
+stops it: it must show as running, and Stop must end it. Pulling the network or `node.ps1 stop`
+during such a run must record it interrupted, not finished.
+
+## Afterwards
+
+Laptop: `node.ps1 stop`, `preview.ps1 close`, delete the kit folder.
+This PC: `ssh mentis-sr '~/mentis-preview/current/bin/mentis-server node revoke --brain
+~/mentis-preview-data/brain <node-id>'`, `preview.ps1 revoke -PublicKeyFile <the .pub>`, and
+revoke the measurement session. The owner's passphrase and sessions are never changed.
