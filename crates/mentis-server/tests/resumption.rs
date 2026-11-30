@@ -608,6 +608,7 @@ fn every_wording_of_a_resumption_is_pythons() {
     assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
     side(&["wording", root.to_str().unwrap()]);
     let said = same_words(&root, &root);
+    let said = said + &same_posts(&root);
     for phrase in [
         "the owner's follow-up #",
         "IN REPLY TO",
@@ -631,10 +632,39 @@ fn every_wording_of_a_resumption_is_pythons() {
         "delegated work that PAUSED",
         "not claimed met",
         "returned artifact(s) not available",
+        "POSTS YOUR WORK ANSWERS TO",
+        "(the original request)",
+        "referenced for the work above yours",
+        "in \"Elsewhere\"",
+        "edited since it was posted",
+        "DELETED since it was referenced",
+        "NOT AVAILABLE, the record does not hold it",
     ] {
         assert!(said.contains(phrase), "the seed words {phrase:?}:\n{said}");
     }
     std::fs::remove_dir_all(root).unwrap();
+}
+
+/// What every request's run is told of the post it replies to and of the posts it answers to.
+fn same_posts(root: &Path) -> String {
+    let python: Vec<Value> =
+        serde_json::from_str(&side(&["posts", root.to_str().unwrap()])).unwrap();
+    let (writer, task) = Writer::open(root, WriterConfig::default()).unwrap();
+    let mut said = String::new();
+    for row in &python {
+        let request = text(&row["request"]).unwrap();
+        let (replying, posts) = resumption::told_posts(&writer, root, &request)
+            .unwrap()
+            .unwrap_or_else(|why| panic!("{request}: {why}"));
+        assert_eq!(replying, row["replying"].as_str().unwrap(), "{request} replies to");
+        // Python's lines open with two empty ones and a rule, as the note does.
+        assert_eq!(posts, row["posts"].as_str().unwrap(), "{request} answers to");
+        said.push_str(&replying);
+        said.push_str(&posts);
+    }
+    drop(writer);
+    task.join();
+    said
 }
 
 /// WHAT EACH RESUMED RUN IS TOLD (`resume_dispatch`'s words), for every resumption the script

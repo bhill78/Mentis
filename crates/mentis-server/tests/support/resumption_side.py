@@ -728,8 +728,49 @@ def wording(root):
     act("work-resumed", agent, parent, detail={
         **base, "child_decisions": child_decisions, "inputs": inputs, "awaited": awaited,
         "event": {"restate": restate}, "forms": ["opr-noform"]})
+    # DELEGATED WORK AND WHAT IT REFERENCES: another Conversation's post, an edited one, a
+    # deleted one, one the record does not hold, a long one, and a finding under the way.
+    other = cv.open_conversation("Elsewhere", attributed_to=owner)
+    cv.join(owner, other, attributed_to=owner)
+    far = cv.say(other, owner, [text("A post held elsewhere, " + "long " * 60)],
+                 written_by=owner)
+    edited = cv.say(c, owner, [text("First wording.")], written_by=owner)
+    from mentis.conversation import versions
+    versions.edit(cv, edited, text="Second wording.", by=owner)
+    gone = cv.say(c, owner, [text("To be deleted.")], written_by=owner)
+    versions.delete(cv, gone, by=owner)
+    middle, middle_turn = request(
+        "A part.", by=agent, of=helper, caused_by=parent,
+        detail={"returns_to": agent, "references": [far, edited, gone, "ent-000000000000"]})
+    act("work-delegated", agent, parent, turn=middle_turn, about=[middle],
+        detail={"participant": helper})
+    leaf, leaf_turn = request("A part of the part.", by=helper, of=agent, caused_by=middle,
+                              detail={"references": [parent_turn, chat]})
+    act("work-delegated", helper, middle, turn=leaf_turn, about=[leaf],
+        detail={"participant": agent})
+    found_turn = cv.say(c, agent, [text("Something found.")])
+    found = cv.expect(found_turn, of=None, kind="result", by=agent, caused_by=leaf)
+    act("work-discovered", agent, leaf, turn=found_turn, about=[found])
+    act("expectation-assigned", agent, found, turn=found_turn, about=[helper],
+        detail={"picked_up_under": leaf, "references": [result]})
     corpus.close()
     print("{}")
+
+
+def posts(root):
+    """What every request's run is told of the post it replies to and of the posts it answers
+    to."""
+    from mentis.conversation import threads
+    from mentis.web import dispatch
+    corpus = open_corpus(root)
+    cv = worker.Surface(root, corpus=corpus).cv
+    out = []
+    for act in cv.history(act="expectation-recorded"):
+        out.append({"request": act["id"],
+                    "replying": threads.reply_target_block(cv, act["id"]),
+                    "posts": dispatch.posts_lines(dispatch.referenced_posts(cv, act["id"]))})
+    print(json.dumps(out))
+    corpus.close()
 
 
 def words(root):
@@ -757,6 +798,7 @@ def words(root):
 
 if __name__ == "__main__":
     {"words": lambda: words(sys.argv[2]),
+     "posts": lambda: posts(sys.argv[2]),
      "wording": lambda: wording(sys.argv[2]),
      "seed": lambda: seed(sys.argv[2]),
      "wiring": lambda: wiring(sys.argv[2]),

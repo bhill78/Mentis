@@ -42,7 +42,7 @@ pub fn compose(authored: &Authored) -> Result<Composition, String> {
         .as_ref()
         .map(|restarted| restarted_work(restarted, work));
     let work = restarted.as_deref().unwrap_or(work);
-    let task = task_block(work, None);
+    let task = task_block(work, None, &authored.replying);
     let mut governance = Vec::new();
     let mut delivered = Vec::new();
     for component in &authored.governing {
@@ -69,6 +69,8 @@ pub fn compose(authored: &Authored) -> Result<Composition, String> {
         situation.push_str("\n\n---\n");
         situation.push_str(&magnet_context(managed, &authored.managed_opens));
     }
+    // THE POSTS DELEGATED WORK ANSWERS TO, where Python tells them: before its permissions.
+    situation.push_str(&authored.posts);
     if let Some(note) = authored.follow_up_note.as_deref() {
         situation.push_str(note);
     }
@@ -140,9 +142,13 @@ fn unruled(notes: &str) -> String {
     }
 }
 
-/// `dispatch._task_block`: the work exactly as its delegator wrote it.
-fn task_block(work: &str, done_when: Option<&str>) -> String {
+/// `dispatch._task_block`: the work exactly as its delegator wrote it, and under it the post
+/// the request replies to, where it replies to one.
+fn task_block(work: &str, done_when: Option<&str>, replying: &str) -> String {
     let mut block = format!("# Your task\n\n{}", work.trim_matches('\n'));
+    if !replying.is_empty() {
+        block.push_str(&format!("\n\n{}", replying.trim_matches('\n')));
+    }
     if let Some(done_when) = done_when {
         block.push_str(&format!("\n\nDone when: {done_when}"));
     }
@@ -529,6 +535,8 @@ mod tests {
             resumed_from: None,
             resume_detail: None,
             resume_words: None,
+            replying: String::new(),
+            posts: String::new(),
             restarted: None,
             previous_reply: None,
             by_owner: true,

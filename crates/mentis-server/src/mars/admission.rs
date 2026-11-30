@@ -67,6 +67,11 @@ pub struct Authored {
     /// What the resumed run is told it was resumed with (`resume_dispatch`'s words), where this
     /// reads every record they name.
     pub resume_words: Option<crate::resumption::Told>,
+    /// What the run is told of the post its request replies to (`threads.reply_target_block`),
+    /// or empty: it replies to nothing, or a record it names is not read here.
+    pub replying: String,
+    /// The posts delegated work answers to, as a note of the prompt (`posts_lines`), or empty.
+    pub posts: String,
     pub restarted: Option<Restarted>,
     pub previous_reply: Option<PreviousReply>,
     pub by_owner: bool,
@@ -226,6 +231,22 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
     } else {
         None
     };
+    let replying = match crate::resumption::reply_target_block(&mut rec, expectation) {
+        Ok(told) => told,
+        Err(crate::artifacts::Stop::Forward(why)) => {
+            eprintln!("the post {expectation} replies to is not told: it was not read ({why})");
+            String::new()
+        }
+        Err(crate::artifacts::Stop::Write(error)) => return Err(error),
+    };
+    let posts = match crate::resumption::referenced_posts_block(&mut rec, expectation) {
+        Ok(told) => told,
+        Err(crate::artifacts::Stop::Forward(why)) => {
+            eprintln!("the posts {expectation} answers to are not told: not read ({why})");
+            String::new()
+        }
+        Err(crate::artifacts::Stop::Write(error)) => return Err(error),
+    };
     let governed = governed_named(&mut rec, &exp)
         .map_err(policy_read)?
         .into_iter()
@@ -361,6 +382,8 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         resumed_from,
         resume_detail,
         resume_words,
+        replying,
+        posts,
         restarted,
         previous_reply,
         by_owner,

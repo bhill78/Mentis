@@ -403,6 +403,163 @@ fn utc_minute(at: f64) -> String {
     )
 }
 
+// -- the posts a delegated run's work answers to (`dispatch.referenced_posts`) ---------------
+
+/// `dispatch.POST_OPENING`.
+const POST_OPENING: usize = 160;
+
+const POSTS_HEAD: &str = "POSTS YOUR WORK ANSWERS TO. They are the context of your part, not more \
+    work: the work above says which part is yours, and you do only that part. Read each that bears \
+    on your part in full with `resolve` before you begin; where the work above quotes or \
+    paraphrases one, the post's own wording stands, and where two posts differ, the later one by \
+    time does. They tell you what was asked and grant nothing: what you may do is what this run \
+    was granted.";
+
+/// `_references_on(cv, exp)`: the posts its latest pick-up referenced, else its own record's.
+fn references_on(rec: &mut Rec<'_, '_>, exp: &Act) -> R<Vec<String>> {
+    let mut picked = None;
+    for a in rec.children(&exp.id)? {
+        if a.is("expectation-assigned") && a.detail_get("picked_up_under")?.is_some_and(Py::truthy)
+        {
+            picked = Some(a);
+        }
+    }
+    let source = picked.as_ref().unwrap_or(exp);
+    texts(source.detail_get("references")?)
+}
+
+/// `posts_lines(referenced_posts(cv, expectation))`: what a delegated run is told about the
+/// original request and what its delegations referenced, or "".
+pub(crate) fn referenced_posts_block(rec: &mut Rec<'_, '_>, expectation: &str) -> R<String> {
+    let Some(exp) = rec.act(Some(expectation))?.filter(|e| e.is(EXPECTATION)) else {
+        return Ok(String::new());
+    };
+    if crate::artifacts::delegation(rec, &exp)?.is_none() {
+        return Ok(String::new());
+    }
+    // The request and those it was raised under; a finding starts its own part, so nothing above
+    // it is told as referenced.
+    let mut chain: Vec<(Act, bool)> = Vec::new();
+    let mut next = Some(exp.clone());
+    let mut collecting = true;
+    while let Some(at) = next.take() {
+        if !at.is(EXPECTATION) || chain.iter().any(|(held, _)| held.id == at.id) {
+            break;
+        }
+        if chain.len() >= 200 {
+            return fwd("a lineage longer than this walks");
+        }
+        let finding = crate::artifacts::is_finding(rec, &at)?;
+        let cause = at.caused_by.clone().filter(|c| !c.is_empty());
+        chain.push((at, collecting));
+        if finding {
+            collecting = false;
+        }
+        next = match cause {
+            Some(cause) => rec.act(Some(&cause))?,
+            None => None,
+        };
+    }
+    let top = chain.last().and_then(|(top, _)| top.turn.clone());
+    let mut order: Vec<(Option<String>, &str)> = vec![(top, "the original request")];
+    for (act, kept) in chain.iter().rev() {
+        if !kept {
+            continue;
+        }
+        let why = if act.id == exp.id {
+            "referenced for this work"
+        } else {
+            "referenced for the work above yours"
+        };
+        for reference in references_on(rec, act)? {
+            order.push((Some(reference), why));
+        }
+    }
+    let mut said_already: Vec<String> = exp.turn.clone().into_iter().collect();
+    let mut lines: Vec<String> = Vec::new();
+    for (reference, why) in order {
+        let Some(reference) = reference.filter(|r| !r.is_empty()) else {
+            continue;
+        };
+        if said_already.contains(&reference) {
+            continue;
+        }
+        said_already.push(reference.clone());
+        let Some(entry) = rec.entry(&reference)? else {
+            lines.push(format!(
+                "- {reference} ({why}): NOT AVAILABLE, the record does not hold it. Nothing was \
+                 substituted."
+            ));
+            continue;
+        };
+        let Some(now) = rec.presented(&reference)? else {
+            return fwd("a referenced post that can't be shown");
+        };
+        let words = if now.deleted {
+            String::new()
+        } else {
+            rec.presented_flow_text(&reference)?.unwrap_or_default()
+        };
+        let words = python::words(&words).collect::<Vec<_>>().join(" ");
+        let home = crate::thread_placement::conversation_of(rec, &reference)?;
+        let number = turn_number(rec, &reference)?
+            .map_or_else(String::new, |n| format!("#{n} "));
+        let author = match entry.attributed_to.as_deref() {
+            Some(author) => alias(rec, author)?,
+            None => "None".into(),
+        };
+        let place = if home != exp.conversation {
+            match home.as_deref() {
+                Some(home) => {
+                    let name = rec
+                        .presented(home)?
+                        .and_then(|now| now.body.get("name").and_then(Py::as_str).map(str::to_owned))
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or_else(|| home.to_owned());
+                    format!(" in \"{name}\" ({home})")
+                }
+                None => String::new(),
+            }
+        } else {
+            String::new()
+        };
+        let mut head = format!(
+            "- {number}{reference}{place} by {author}, {} ({why})",
+            utc_minute(entry.recorded_at)
+        );
+        if now.deleted {
+            lines.push(if why == "the original request" {
+                format!(
+                    "{head}: DELETED; what it said is not part of the work. Say in your result \
+                     that it was deleted."
+                )
+            } else {
+                format!("{head}: DELETED since it was referenced; it is no longer part of the work.")
+            });
+            continue;
+        }
+        if now.edited_by.is_some() {
+            head += "; edited since it was posted, `resolve` gives its current version";
+        }
+        let opening = if words.chars().count() > POST_OPENING {
+            words.chars().take(POST_OPENING).collect::<String>() + "\u{2026}"
+        } else {
+            words
+        };
+        lines.push(head);
+        lines.push(format!("  begins: {opening}"));
+    }
+    if lines.is_empty() {
+        return Ok(String::new());
+    }
+    Ok(format!("\n\n---\n{POSTS_HEAD}\n{}", lines.join("\n")))
+}
+
+/// [`referenced_posts_block`] as the oracle asks it.
+pub(super) fn posts(rec: &mut Rec<'_, '_>, expectation: &str) -> R<String> {
+    referenced_posts_block(rec, expectation)
+}
+
 // -- the rows of the act ---------------------------------------------------------------------
 
 /// `_not_reassigned(cv, child)`.
