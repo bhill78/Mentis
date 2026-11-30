@@ -842,6 +842,14 @@ async fn resume_waiting(
         if let Err(error) = crate::mars::completion::reconcile_pending(&asked_writer) {
             say(&error);
         }
+        match crate::mars::completion::reconcile_held_by(&asked_writer, &ended) {
+            Ok(unread) => {
+                for one in unread {
+                    say(&format!("a claim held by {ended} was not reconciled: {one}"));
+                }
+            }
+            Err(error) => say(&error),
+        }
         let resumed =
             crate::resumption::after_run(&asked_writer, &root, &ended, &mut epoch, &mut |prefix| {
                 fresh(prefix)

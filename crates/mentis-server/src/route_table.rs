@@ -549,6 +549,12 @@ mod tests {
                 handler: "record-only-post-compat"
             }
         );
+        assert_eq!(
+            t.decide("POST", "/api/conversations/c-1/turns"),
+            Decision::Rust {
+                handler: "conversation-turns-compat"
+            }
+        );
     }
 
     #[test]

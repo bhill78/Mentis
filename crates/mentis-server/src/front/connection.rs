@@ -735,11 +735,22 @@ async fn request(
         }
     }
     if let Decision::Rust { handler } = decision
-        && matches!(handler, "record-only-post" | "record-only-post-compat")
+        && matches!(
+            handler,
+            "record-only-post"
+                | "record-only-post-compat"
+                | "conversation-turns"
+                | "conversation-turns-compat"
+        )
         && method == "POST"
-        && path == "/fluid/api/posts"
+        && (path == "/fluid/api/posts" || handler.starts_with("conversation-turns"))
     {
-        if let Some(answer) = door_refuses(handlers::Door::FluidPost, &head, &method, &path,
+        let door = if handler.starts_with("conversation-turns") {
+            handlers::Door::Api
+        } else {
+            handlers::Door::FluidPost
+        };
+        if let Some(answer) = door_refuses(door, &head, &method, &path,
                                            body_unread, shared) {
             if head.expects_continue() { let _ = client.write_all(CONTINUE).await; }
             if !head.has_value("Transfer-Encoding") {
@@ -753,12 +764,13 @@ async fn request(
             return (give(client, answers::owner_required(false)).await,
                     format!("{filed}:refused"));
         }
+        let core = matches!(handler, "record-only-post" | "conversation-turns");
         match super::post::post(client, &head, &target, buffer, still_unread, shared,
-                                client_closes, handler == "record-only-post").await {
+                                client_closes, core).await {
             super::post::Ended::Answered(answer) => return (give(client, answer).await, filed),
             super::post::Ended::ClientGone =>
                 return (Next::End, format!("{filed}:client gone")),
-            super::post::Ended::NotOwned if handler == "record-only-post" => {
+            super::post::Ended::NotOwned if core => {
                 discard(client, buffer, &head, still_unread).await;
                 let answer = answers::capability_unavailable("record-only-post-shape", body_unread);
                 return (give(client, answer).await, format!("{filed}:unavailable"));
@@ -1185,6 +1197,20 @@ fn door_refuses(
 /// Forward to Python. A request framed by `Transfer-Encoding` goes on as a head alone: nothing
 /// here decodes it and nor does Python, so its body isn't a body, and the connection ends with
 /// this answer so that those bytes can't be read as the next request.
+/// The native grant behind a call to `/api/worker`, as it stands now: `None` for any other
+/// request, and for a token no live native run holds.
+fn handed_over(head: &Head, shared: &Shared) -> Option<String> {
+    let Line::Plain { method, target, .. } = &head.line else {
+        return None;
+    };
+    if method != "POST" || target.split('?').next() != Some("/api/worker") {
+        return None;
+    }
+    shared
+        .native_grants
+        .handover(head.get(checks::GRANT_HEADER)?)
+}
+
 async fn send_on(
     client: &mut TcpStream,
     peer: SocketAddr,
@@ -1194,7 +1220,15 @@ async fn send_on(
     client_closes: bool,
     still_unread: &mut bool,
 ) -> Next {
-    let request = forward::for_python(head, &peer.ip().to_canonical().to_string(), &shared.secret);
+    // A NATIVE RUN'S CALL THAT PYTHON ANSWERS carries the grant this front admitted it by, which
+    // Python holds nowhere (`front/forward.rs`).
+    let handed = handed_over(head, shared);
+    let request = forward::for_python_handing(
+        head,
+        &peer.ip().to_canonical().to_string(),
+        &shared.secret,
+        handed.as_deref(),
+    );
     let framed_by_length =
         matches!(head.line, Line::Plain { .. }) && !head.has_value("Transfer-Encoding");
     let declared = if framed_by_length {

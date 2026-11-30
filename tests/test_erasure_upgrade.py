@@ -260,6 +260,16 @@ def test_live_values_read_together_are_accounted_for_and_a_removed_word_is_not()
         assert not R._read_as_live(gone, live), gone
 
 
+def test_a_long_run_is_accounted_for_only_as_one_live_run(tmp_path):
+    """Encoded bytes run to thousands of characters: such a run is explained only whole, less
+    the header bytes at its ends, and looking never grows with the square of its length."""
+    conn = sqlite3.connect(":memory:")
+    run = "a1b2c3d4" * 2000
+    stale = "e5f6a7b8" * 2000
+    assert R._unaccounted(conn, {"xy" + run + "z", stale}, {run}) == {stale}
+    conn.close()
+
+
 def test_the_command_writes_its_report_and_says_how_it_went(test_shaped, tmp_path):
     root = world.copy(test_shaped["root"], str(tmp_path / "brain"))
     report = tmp_path / "report.json"

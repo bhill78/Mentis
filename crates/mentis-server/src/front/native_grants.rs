@@ -49,6 +49,9 @@ pub enum Scope<'a> {
     Magnet { id: &'a str, synthesis: bool },
 }
 
+/// The longest handed-over grant: Python reads no header line past 65,536 bytes.
+const HANDOVER_MOST: usize = 60_000;
+
 const MCP_POLICY_FILE: &str = "mcp-policy.json";
 const MCP_POLICY_FORMAT: &str = "mentis.mcp-policy";
 const MCP_POLICY_VERSION: u64 = 1;
@@ -234,6 +237,45 @@ impl NativeGrants {
             grant: entry.grant.clone(),
             entry,
         })
+    }
+
+    /// The live grant `token` carries, as Python is handed it for one call it answers: the same
+    /// identity, scope, operations and delivered sources, bound to the token's digest. `None` for
+    /// a token no active run holds, and for a grant too large for one header line (Python then
+    /// refuses the call, as it would without it). The Brain is not said: Python names its own.
+    pub fn handover(&self, token: &str) -> Option<String> {
+        let key = key_of(token);
+        let granted = self.serve(&key)?;
+        let grant = &granted.grant;
+        let identity = grant.identity.as_ref()?;
+        let text = |value: &Option<String>| Py::opt_str(value.as_deref());
+        let texts = |values: &Option<Vec<String>>| {
+            values.as_ref().map_or(Py::None, |values| {
+                Py::List(values.iter().map(Py::str).collect())
+            })
+        };
+        let said = mentis_record::pyjson::dict([
+            ("key", Py::str(&key)),
+            (
+                "grant",
+                mentis_record::pyjson::dict([
+                    ("instance", text(&identity.instance)),
+                    ("scope", Py::str(&grant.scope)),
+                    ("operations", texts(&grant.operations)),
+                    ("expectation", text(&identity.expectation)),
+                    ("run", text(&identity.run)),
+                    ("conversation", text(&identity.conversation)),
+                    ("participant", text(&identity.participant)),
+                    ("runtime", text(&identity.runtime)),
+                    ("persona", text(&identity.persona)),
+                    ("host", text(&identity.host)),
+                    ("delivered", texts(&grant.delivered)),
+                ]),
+            ),
+        ])
+        .dumps();
+        (said.len() <= HANDOVER_MOST && said.bytes().all(|b| (b' '..=b'~').contains(&b)))
+            .then_some(said)
     }
 
     fn remove(&self, key: &str, execution: &str) {
@@ -651,6 +693,30 @@ mod tests {
             }),
             delivered: Some(vec!["ent-governance".into()]),
         }
+    }
+
+    /// What Python is handed is the grant as held, only while the run holds it.
+    #[test]
+    fn a_grant_is_handed_over_as_held_and_only_while_it_is_live() {
+        let table = NativeGrants::default();
+        let prepared = table.prepare(grant("execution-handed")).unwrap();
+        let token = prepared.inner.token.clone();
+        assert_eq!(table.handover(&token), None, "not before it is activated");
+        prepared.activate().unwrap();
+        let said = table.handover(&token).expect("a live grant");
+        let said: Value = serde_json::from_str(&said).unwrap();
+        assert_eq!(said["key"], key_of(&token));
+        assert_eq!(
+            said["grant"],
+            json!({"instance": "execution-handed", "scope": "worker", "operations": ["respond"],
+                "expectation": "opr-request", "run": "opr-run",
+                "conversation": "ent-conversation", "participant": "ent-participant",
+                "runtime": "codex", "persona": null, "host": null,
+                "delivered": ["ent-governance"]})
+        );
+        assert_eq!(table.handover("another-token"), None);
+        prepared.revoke();
+        assert_eq!(table.handover(&token), None, "not after the run's end");
     }
 
     fn start() -> ActRecord {

@@ -207,6 +207,11 @@ def seed(root):
     form(out["permitted"], "permitted_f", permission=True, answers=(None,))
     child(work("kidform"), "kidform_c")
     form(out["kidform_c"], "kidform_f", by=builder, answers=("answer",))
+    # A one-question form the owner answered in words, so nothing times its closing.
+    child(work("worded"), "worded_c")
+    form(out["worded"], "worded_f", answers=(None,))
+    worded_post = cv.corpus.operational(caused_by=out["worded"], act="decision-form")[0]["turn"]
+    cv.say(c1, owner, [text("neither, wait")], replies_to=worded_post)
 
     # Other work it waits on (`await_work`): claimed met, handed back by its own run, stopped,
     # still moving, recovered, and withdrawn.
@@ -244,6 +249,16 @@ def seed(root):
     work("ch_c", ended=False)
     awaiting("ch_b", out["ch_c"])
     awaiting("ch_a", out["ch_b"])
+    # Awaited work that is one question of another request's decision form, answered and open.
+    form(work("aw_formed"), "aw_form_f", answers=("answer", None))
+    work("aw_form")
+    awaiting("aw_form", out["aw_form_f_q0"])
+    work("aw_form_open")
+    awaiting("aw_form_open", out["aw_form_f_q1"])
+    # A chain longer than a short walk: each waits on the next, the last still running.
+    links = [work(f"long_{n}", ended=n < 209) for n in range(210)]
+    for n in range(209):
+        awaiting(f"long_{n}", links[n + 1])
     # Awaited work that paused on a child of its own.
     work("aw_pause")
     child(work("aw_pause_p", ended=False), "aw_pause_o")
@@ -314,6 +329,40 @@ def seed(root):
     responses.answer(cv, words_set, field="how", value="by hand", by=owner)
     responses.mark_ready(cv, words_set, by=owner)
 
+    # Own words and what was read into them: a replaced version, a proposal confirmed and one
+    # declined, a proposed row still pending. And one whose pending proposal is about a field,
+    # which Rust leaves to Python.
+    forms = cv.say(c1, coach, [text(
+        "Say it.\n\n```form version=1 name=read\nwhen: text \"When?\" required\n```\n\n"
+        "```form version=1 name=pending\nwhen: text \"When?\" required\n```")],
+        addressed_to=[owner])
+    for key, block in (("input_read", "read"), ("input_pending", "pending")):
+        sid = responses.open_set(cv, forms, block=block, mode="each", by=owner)["set"]
+        work(key)
+        out[key + "_q"] = cv.expect(forms, of=owner, kind="input", by=coach,
+                                    caused_by=out[key],
+                                    detail={"response_set": sid, "block": block, "part": 0,
+                                            "ready_before": []})
+        first = responses.write_words(cv, sid, text="tonight, maybe", by=owner)["words"]
+        said = responses.write_words(cv, sid, text="tonight at nine", replaces=[first],
+                                     by=owner)["words"]
+
+        def read(proposes, start, end):
+            return responses.interpret(cv, sid, words=said, by=coach, proposes=proposes,
+                                       passage={"start": start, "end": end,
+                                                "expected_excerpt": "tonight at nine"[start:end]}
+                                       )["interpretation"]
+
+        if key == "input_read":
+            yes = read({"type": "set-field", "field": "when", "value": "21:00"}, 8, 15)
+            responses.reply(cv, yes, outcome="confirmed", by=owner)
+            no = read({"type": "set-field", "field": "when", "value": "20:00"}, 0, 7)
+            responses.reply(cv, no, outcome="declined", by=owner, reason="not eight")
+            read({"type": "add-row", "row": {"when": "21:00"}}, 0, 15)
+        else:
+            read({"type": "set-field", "field": "when", "value": "21:00"}, 8, 15)
+        responses.mark_ready(cv, sid, by=owner)
+
     # A detached helper that reported; one armed by a run the owner stopped.
     def detached(key, *, stopped=False):
         promise = cv.say(c1, coach, [text(f"I will report on {key}")],
@@ -364,7 +413,8 @@ def seed(root):
                           caused_by=out[key + "_run"])
 
     # Claims a run made while it was going (`respond`), for `at_end` steps.
-    def claimed(key, *, by=None, result="met", ended=True, results=None, because="done"):
+    def claimed(key, *, by=None, result="met", ended=True, results=None, because="done",
+                held=False):
         exe = f"E-{key}"
         reply = cv.say(c1, coach, [text(f"claimed: {key}")], replies_to=out[key + "_turn"])
         detail = {"result": result, "summary": f"  did {key}\n now ", "evidence": [],
@@ -373,9 +423,14 @@ def seed(root):
                   "result_kind": "done"}
         if results is not None:
             detail["results"] = results
-        cv.record_act(actor=coach, act="outcome-claimed", conversation=c1, turn=reply,
-                      execution=by or exe, runtime="claude", caused_by=out[key],
-                      about=[out[key]], because=because, detail=detail)
+        claim = cv.record_act(actor=coach, act="outcome-claimed", conversation=c1, turn=reply,
+                              execution=by or exe, runtime="claude", caused_by=out[key],
+                              about=[out[key]], because=because, detail=detail)
+        if held:
+            cv.record_act(actor="mentis", act="outcome-pending", conversation=c1, turn=reply,
+                          caused_by=out[key], about=[out[key], claim],
+                          because="claimed met; pending: pieces are out",
+                          detail={"claim": claim, "reasons": ["pieces are out"]})
 
     work("end_met")
     claimed("end_met", results=[])
@@ -392,6 +447,23 @@ def seed(root):
     work("end_partly")
     claimed("end_partly", result="partly")
     work("end_none")
+    # Claims held pending when what held them ends (`held_by` steps): a piece handed back; one
+    # still out; other work it waits on; work resumed since the claim.
+    child(work("held"), "held_c")
+    claimed("held", held=True)
+    child(work("held_out"), "held_out_a")
+    child(out["held_out"], "held_out_b", how="running")
+    claimed("held_out", held=True)
+    work("held_aw")
+    work("held_aw_o")
+    cv.record_act(actor=coach, act="expectation-met", conversation=c1,
+                  turn=out["held_aw_o_turn"], caused_by=out["held_aw_o"], because="done")
+    awaiting("held_aw", out["held_aw_o"])
+    claimed("held_aw", held=True)
+    child(work("held_since"), "held_since_c")
+    claimed("held_since", held=True)
+    cv.record_act(actor="mentis", act="work-resumed", conversation=c1,
+                  caused_by=out["held_since"], detail={})
 
     armed("report")
     armed("report_stopped", stopped=True)
@@ -485,6 +557,10 @@ def run(root, steps_file):
             out.append({"act": cv.record_act(**s["record"])})
         elif s["op"] == "at_end":
             dispatch._reconcile_at_end(cv, s["expectation"], s["execution"])
+            out.append({"asked": True})
+        elif s["op"] == "held_by":
+            from mentis.operational import completion
+            completion.reconcile_held_by(cv, s["expectation"])
             out.append({"asked": True})
         elif s["op"] == "report":
             from mentis.operational import detached

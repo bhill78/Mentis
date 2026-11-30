@@ -65,6 +65,9 @@ DB_FILES = (DB, DB + "-wal", DB + "-shm", DB + "-journal")
 WORD_LEAST = 6
 #: the most header bytes read as part of a word at either end of it
 STRAY = 3
+#: the longest run read as several values: every piece of a run is looked up, so
+#: that grows with the square of its length (encoded bytes run to thousands)
+JOINED_MOST = 200
 _WORD = re.compile(rb"[a-z0-9]{%d,}" % WORD_LEAST)
 _CHUNK = 1 << 22
 _COLUMNS = "rowid, ref, family, kind, conversation, title, text"
@@ -507,10 +510,13 @@ def _unaccounted(conn, seen: set, reference: set) -> set:
     left = seen - reference
     if not left:
         return left
+    long = {word for word in left if len(word) > JOINED_MOST}
     # the pieces: the reference's own words, and every word of every live value
     # that a left-over word could be made of
-    parts = {word[a:b] for word in left for a in range(len(word))
+    parts = {word[a:b] for word in left - long for a in range(len(word))
              for b in range(a + WORD_LEAST, len(word) + 1)}
+    for word in long:
+        parts.update(_trimmed(word))
     known = parts & reference
     for table in _record_tables(conn):
         columns = [f"\"{r[1]}\"" for r in conn.execute(
@@ -520,7 +526,14 @@ def _unaccounted(conn, seen: set, reference: set) -> set:
             for value in row:
                 if isinstance(value, str):
                     known |= parts & _words_of(value)
-    return {word for word in left if not _read_as_live(word, known)}
+    return {word for word in left - long if not _read_as_live(word, known)} | {
+        word for word in long if not any(p in known for p in _trimmed(word))}
+
+
+def _trimmed(word: str):
+    """`word` less at most `STRAY` bytes at either end."""
+    return (word[a:len(word) - b] for a in range(STRAY + 1)
+            for b in range(STRAY + 1) if len(word) - a - b >= WORD_LEAST)
 
 
 def _file_digests(root: str) -> dict:

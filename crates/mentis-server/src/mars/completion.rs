@@ -405,6 +405,70 @@ pub fn claim_after_end(
         .map_err(|error| format!("the native outcome claim was not committed: {error}"))
 }
 
+/// `completion.reconcile_held_by(cleared)`, asked when the run of `cleared` has ended: a claim of
+/// met it was holding pending -- of the work it was asked or delegated under, and of every work
+/// that declared it waits on it -- is reconciled again, before resumption is asked, so work met
+/// now is not run again. Each candidate in its own transaction: one this does not read writes
+/// nothing of itself and holds up no other. Answers what was left unread.
+pub fn reconcile_held_by(writer: &Writer, cleared: &str) -> Result<Vec<String>, String> {
+    reconcile_held_by_with(writer, cleared, &mut now, &mut fresh)
+}
+
+/// [`reconcile_held_by`] with the caller's clock and fresh ids, as the oracle pins them.
+pub fn reconcile_held_by_with(
+    writer: &Writer,
+    cleared: &str,
+    clock: &mut dyn FnMut() -> f64,
+    new_id: &mut dyn FnMut(&str) -> String,
+) -> Result<Vec<String>, String> {
+    if cleared.is_empty() {
+        return Ok(Vec::new());
+    }
+    let asked = cleared.to_owned();
+    let targets = writer
+        .run(move |tx| {
+            let root = std::path::Path::new("");
+            let mut rec = crate::artifacts::Rec::new(tx, root);
+            let mut targets = Vec::new();
+            if let Some(act) = rec.act(Some(&asked)).map_err(write_stop)? {
+                targets.extend(
+                    crate::outcomes::enclosing_work(&mut rec, &act).map_err(write_stop)?,
+                );
+            }
+            // Who awaits it, where that can be read: what encloses it is reconciled anyway.
+            if let Ok(waiting) = crate::agent_post_reply::awaited_by(&mut rec, &asked) {
+                targets.extend(waiting);
+            }
+            let mut once: Vec<String> = Vec::new();
+            for target in targets {
+                if !once.contains(&target) {
+                    once.push(target);
+                }
+            }
+            Ok(once)
+        })
+        .map_err(|error| format!("what the run's end was holding was not read: {error}"))?;
+    let mut unread = Vec::new();
+    for target in targets {
+        // Ids and the clock are drawn before the job, which owns what it uses: a
+        // reconciliation writes at most one act.
+        let id = new_id("opr");
+        let at = clock();
+        let held = target.clone();
+        let done = writer.run(move |tx| {
+            let root = std::path::Path::new("");
+            let mut rec = crate::artifacts::Rec::new(tx, root);
+            let mut next = |_: &str| id.clone();
+            crate::review_writes::reconcile_held(&mut rec, &held, at, &mut next)
+                .map_err(write_stop)
+        });
+        if let Err(error) = done {
+            unread.push(format!("{target}: {error}"));
+        }
+    }
+    Ok(unread)
+}
+
 /// The claim a native run made through `respond`, reconciled now that the run has ended, however
 /// it ended (`dispatch._reconcile_at_end`). A shape the reconciliation does not read writes
 /// nothing and is reported.

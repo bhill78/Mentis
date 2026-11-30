@@ -31,7 +31,7 @@ use serde_json::{Map, Value as Json};
 
 use crate::agent_post_chose::{self as choosing, Choice};
 use crate::agent_post_intake::{self as intake, Designated};
-use crate::agent_post_reply::{self as reply, Plan, Requirements, Said};
+use crate::agent_post_reply::{self as reply, Plan, Said};
 use crate::artifacts::{R, Rec, Stop, fwd, py_repr, standings, text_col};
 use crate::mars::{NodeOffer, admission, auth, model, quota, selection};
 use crate::resumption;
@@ -110,6 +110,22 @@ pub struct Spec {
     consent: Option<Py>,
     /// The governing material the author named; `[]` says nothing governs this work.
     governed: Option<Vec<String>>,
+    solution: Option<Py>,
+    reasoning: Option<Py>,
+    difficulty: Option<String>,
+    relation: Option<Py>,
+    relation_ref: Option<Py>,
+    exploratory: Option<Py>,
+    done_when: Option<Py>,
+    scope: Option<Py>,
+    requires: Vec<String>,
+    activity: Option<String>,
+    advisory_tier: Option<Py>,
+    authority_sensitive: Option<Py>,
+    execution_mode: Option<Py>,
+    execution_mode_ack: Option<Py>,
+    repository: Option<Py>,
+    reach: Option<Py>,
 }
 
 /// The request as the author sent it, in the one shape this module owns.
@@ -227,7 +243,7 @@ fn optional_bool(object: &Map<String, Json>, key: &str) -> Result<bool, ()> {
 }
 
 fn spec(value: &Json) -> Option<Spec> {
-    const ALLOWED: [&str; 12] = [
+    const ALLOWED: [&str; 28] = [
         "participant",
         "node",
         "runtime",
@@ -240,6 +256,22 @@ fn spec(value: &Json) -> Option<Spec> {
         "follow_up",
         "consent",
         "governed",
+        "solution",
+        "reasoning",
+        "difficulty",
+        "relation",
+        "relation_ref",
+        "exploratory",
+        "done_when",
+        "scope",
+        "requires",
+        "activity",
+        "advisory_tier",
+        "authority_sensitive",
+        "execution_mode",
+        "execution_mode_ack",
+        "repository",
+        "reach",
     ];
     let object = value.as_object()?;
     if object.keys().any(|key| !ALLOWED.contains(&key.as_str())) {
@@ -251,6 +283,14 @@ fn spec(value: &Json) -> Option<Spec> {
         .ok()?
         .map(|persona| persona.trim().to_owned())
         .filter(|persona| !persona.is_empty());
+    let requires = match object.get("requires") {
+        None | Some(Json::Null) => Vec::new(),
+        Some(Json::Array(items)) => items
+            .iter()
+            .map(|item| item.as_str().map(str::to_owned))
+            .collect::<Option<Vec<_>>>()?,
+        _ => return None,
+    };
     Some(Spec {
         participant: non_empty(object, "participant").ok()??,
         runtime: non_empty(object, "runtime").ok()?,
@@ -263,6 +303,22 @@ fn spec(value: &Json) -> Option<Spec> {
         follow_up: said(object.get("follow_up"))?,
         consent: said(object.get("consent"))?,
         governed: texts(object.get("governed"))?,
+        solution: said(object.get("solution"))?,
+        reasoning: said(object.get("reasoning"))?,
+        difficulty: optional_text(object, "difficulty").ok()?,
+        relation: said(object.get("relation"))?,
+        relation_ref: said(object.get("relation_ref"))?,
+        exploratory: said(object.get("exploratory"))?,
+        done_when: said(object.get("done_when"))?,
+        scope: said(object.get("scope"))?,
+        requires,
+        activity: optional_text(object, "activity").ok()?,
+        advisory_tier: said(object.get("advisory_tier"))?,
+        authority_sensitive: said(object.get("authority_sensitive"))?,
+        execution_mode: said(object.get("execution_mode"))?,
+        execution_mode_ack: said(object.get("execution_mode_ack"))?,
+        repository: said(object.get("repository"))?,
+        reach: said(object.get("reach"))?,
     })
 }
 
@@ -602,33 +658,6 @@ fn addressed_persona(
     }
 }
 
-/// `_persona_name(cv, persona)`, lowered: whether the work is review is read from it.
-fn wears_review(rec: &mut Rec<'_, '_>, persona: Option<&str>) -> R<bool> {
-    let Some(persona) = persona else {
-        return Ok(false);
-    };
-    let Some(entry) = rec.entry(persona)? else {
-        return Ok(false);
-    };
-    match entry.body.get("name") {
-        None | Some(Py::None) => Ok(false),
-        Some(Py::Str(name)) if name.is_ascii() => Ok(name.to_ascii_lowercase().contains("review")),
-        _ => fwd("a Persona name Python reads"),
-    }
-}
-
-/// `routing_inputs` for new work that states no requirements: review is the only thing the
-/// structured fields say, and it needs the frontier tier.
-fn routing(review: bool) -> Option<Py> {
-    review.then(|| {
-        dict([
-            ("required_tier", Py::str("frontier")),
-            ("target_effort", Py::str("high")),
-            ("tier_sources", Py::List(vec![Py::str("review")])),
-            ("review", Py::Bool(true)),
-        ])
-    })
-}
 
 /// What `resolve_runtime` binds new work to.
 struct Binding {
@@ -803,6 +832,7 @@ fn judge(
     runtime: &str,
     asked_model: Option<&str>,
     routed: Option<&Py>,
+    requires: &[String],
 ) -> R<Judged> {
     let Some(offers) = world.offers else {
         return Ok(Judged::Unasked);
@@ -828,9 +858,15 @@ fn judge(
         Some(routed) => Some(admission::model_need(Some(routed))?),
         None => None,
     };
+    let mut reqs = material_requirements(rec, conversation, persona, governed)?;
+    for r in requires {
+        if !reqs.contains(r) {
+            reqs.push(r.clone());
+        }
+    }
     let request = selection::Request {
         preferred_runtime: Some(runtime.to_owned()),
-        requires: material_requirements(rec, conversation, persona, governed)?,
+        requires: reqs,
         model: asked_model.map(str::to_owned),
         need,
         standing: model::standing(rec.tx)?,
@@ -876,7 +912,10 @@ fn constraints(binding: &Binding, spec: &Spec, author: &str, turn: &str) -> Opti
         ("runtime", text(&binding.runtime)),
         ("model", text(&spec.model)),
         ("effort", text(&spec.effort)),
-        ("requires", Py::List(Vec::new())),
+        (
+            "requires",
+            Py::List(spec.requires.iter().map(Py::str).collect()),
+        ),
         ("supplied_by", Py::str(author)),
         ("basis", Py::str(turn)),
         ("source", Py::str(binding.source)),
@@ -1027,20 +1066,59 @@ struct Planned {
     plan: Plan,
     follow_up: Option<Py>,
     consent: Option<Py>,
-    requirements: Requirements,
+    execution_mode: Option<Py>,
+    repository: Option<Py>,
+    requirements: Option<Py>,
+    warnings: Vec<String>,
 }
 
 impl Planned {
     /// The plan as the post's answer says it, with the permissions said.
     fn answered(&self) -> Py {
         let mut out = self.plan.py();
+        if let Some(repo) = &self.repository {
+            out.set("repository", repo.clone());
+        }
         if let Some(follow_up) = &self.follow_up {
             out.set("follow_up", follow_up.clone());
         }
         if let Some(consent) = &self.consent {
             out.set("consent", consent.clone());
         }
+        if let Some(execution_mode) = &self.execution_mode {
+            out.set("execution_mode", execution_mode.clone());
+        }
         out
+    }
+}
+
+fn is_abs_path(s: &str) -> bool {
+    let s = s.trim();
+    s.starts_with('/')
+        || s.starts_with('\\')
+        || (s.len() >= 3
+            && s.as_bytes()[1] == b':'
+            && (s.as_bytes()[2] == b'/' || s.as_bytes()[2] == b'\\'))
+}
+
+fn normpath(p: &str) -> String {
+    let is_abs = p.starts_with('/') || p.starts_with('\\');
+    let mut parts: Vec<&str> = Vec::new();
+    for part in p.split(['/', '\\']) {
+        match part {
+            "" | "." => continue,
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    if is_abs {
+        format!("/{}", parts.join("/"))
+    } else if parts.is_empty() {
+        ".".into()
+    } else {
+        parts.join("/")
     }
 }
 
@@ -1075,14 +1153,62 @@ fn governed_refusal(rec: &mut Rec<'_, '_>, named: &[String]) -> R<Option<Py>> {
     Ok(None)
 }
 
+enum PlannedResult {
+    Ok(Planned),
+    Refused(Py),
+    NeedsOffers,
+}
+
 /// `continuation`, the permissions said and `spec_requirements` of one spec, in Python's order;
 /// `Err` is its refusal body.
-fn planned(rec: &mut Rec<'_, '_>, asked: &Asked, spec: &Spec) -> R<Result<Planned, Py>> {
+fn planned(
+    rec: &mut Rec<'_, '_>,
+    world: &World<'_>,
+    asked: &Asked,
+    spec: &Spec,
+    by_owner: bool,
+) -> R<PlannedResult> {
+    let refused = |p: Py| Ok(PlannedResult::Refused(p));
     let replying_to = asked.replies_to.as_deref();
+    if let Some(reach_raw) = &spec.reach {
+        match reach_raw {
+            Py::Str(r) if r == "work" || r == "conversation" => {}
+            _ => {
+                let quoted = py_repr(reach_raw)?;
+                return refused(dict([(
+                    "error",
+                    Py::str(format!("reach is 'work' or 'conversation', not {quoted}")),
+                )]));
+            }
+        }
+    }
+    if let Some(tier_raw) = &spec.advisory_tier {
+        const TIERS: [&str; 3] = ["economy", "coding", "frontier"];
+        match tier_raw {
+            Py::Str(tier) if TIERS.contains(&tier.as_str()) => {}
+            _ => {
+                let quoted = py_repr(tier_raw)?;
+                return refused(dict([(
+                    "error",
+                    Py::str(format!(
+                        "advisory_tier is one of ['economy', 'coding', 'frontier'], not {quoted}"
+                    )),
+                )]));
+            }
+        }
+    }
+    if let Some(auth_raw) = &spec.authority_sensitive {
+        if !matches!(auth_raw, Py::Bool(_)) {
+            return refused(dict([(
+                "error",
+                Py::str("authority_sensitive is true or false"),
+            )]));
+        }
+    }
     if let Some(named) = &spec.governed
         && let Some(refusal) = governed_refusal(rec, named)?
     {
-        return Ok(Err(refusal));
+        return refused(refusal);
     }
     let plan = match reply::plan(
         rec,
@@ -1096,10 +1222,53 @@ fn planned(rec: &mut Rec<'_, '_>, asked: &Asked, spec: &Spec) -> R<Result<Planne
         replying_to,
     )? {
         Ok(plan) => plan,
-        Err(refusal) => return Ok(Err(refusal)),
+        Err(refusal) => return refused(refusal),
+    };
+    let planned_repo = if let Some(repo_raw) = &spec.repository {
+        match repo_raw {
+            Py::Dict(_) => {
+                let path = repo_raw.get("path").and_then(Py::as_str);
+                let base = repo_raw.get("base").and_then(Py::as_str);
+                if let Some(path) = path.filter(|p| !p.trim().is_empty()) {
+                    let trimmed = path.trim();
+                    if !is_abs_path(trimmed) {
+                        return refused(dict([(
+                            "error",
+                            Py::str("a repository is an absolute directory: {\"repository\": {\"path\": \"<directory>\"}}"),
+                        )]));
+                    }
+                    Some(dict([("path", Py::str(normpath(trimmed)))]))
+                } else if let Some(base) = base.filter(|b| !b.trim().is_empty()) {
+                    Some(dict([("base", Py::str(base.trim()))]))
+                } else {
+                    return refused(dict([(
+                        "error",
+                        Py::str("a repository request names its directory: {\"repository\": {\"path\": \"<directory>\"}}"),
+                    )]));
+                }
+            }
+            Py::Str(path) if !path.trim().is_empty() => {
+                let trimmed = path.trim();
+                if !is_abs_path(trimmed) {
+                    return refused(dict([(
+                        "error",
+                        Py::str("a repository is an absolute directory: {\"repository\": {\"path\": \"<directory>\"}}"),
+                    )]));
+                }
+                Some(dict([("path", Py::str(normpath(trimmed)))]))
+            }
+            _ => {
+                return refused(dict([(
+                    "error",
+                    Py::str("a repository request names its directory: {\"repository\": {\"path\": \"<directory>\"}}"),
+                )]));
+            }
+        }
+    } else {
+        None
     };
     let follow_up = match spec.follow_up.as_ref().map(follow_up_value) {
-        Some(Err(words)) => return Ok(Err(dict([("error", Py::str(words))]))),
+        Some(Err(words)) => return refused(dict([("error", Py::str(words))])),
         Some(Ok(value)) => Some(value),
         None => None,
     };
@@ -1118,22 +1287,171 @@ fn planned(rec: &mut Rec<'_, '_>, asked: &Asked, spec: &Spec) -> R<Result<Planne
     {
         return fwd("a consent for work with a run open");
     }
-    let requirements = match replying_to {
-        Some(to) => {
-            let mut continues: Vec<String> = plan.continues.iter().cloned().collect();
-            continues.extend(reply::continued_request(rec, to, &spec.participant)?);
-            reply::requirements(rec, &continues, to, &asked.conversation)?
+    let planned_mode = if spec.execution_mode.is_some() || spec.execution_mode_ack.is_some() {
+        if let Some(mode_raw) = &spec.execution_mode {
+            const MODES: [&str; 3] = ["sandboxed", "unrestricted-host", "container"];
+            let mode = match mode_raw {
+                Py::Str(m) if MODES.contains(&m.as_str()) => m.as_str(),
+                _ => {
+                    let quoted = py_repr(mode_raw)?;
+                    return refused(dict([
+                        (
+                            "error",
+                            Py::str(format!(
+                                "execution_mode is one of sandboxed, unrestricted-host, container, not {quoted}"
+                            )),
+                        ),
+                        ("kind", Py::str("ExecutionModeUnsupported")),
+                        ("why", Py::str("unknown execution mode")),
+                    ]));
+                }
+            };
+            if !by_owner && mode != "sandboxed" {
+                return refused(dict([
+                    (
+                        "error",
+                        Py::str(format!(
+                            "only the owner may choose execution mode {mode}; a request an agent records may state only sandboxed"
+                        )),
+                    ),
+                    ("kind", Py::str("ExecutionModeNotPermitted")),
+                    ("why", Py::str("an agent cannot widen its own execution")),
+                ]));
+            }
+            if mode == "unrestricted-host" {
+                let ack = spec.execution_mode_ack.as_ref().and_then(Py::as_str);
+                if ack != Some("unrestricted-host/v1") {
+                    return refused(dict([
+                        (
+                            "error",
+                            Py::str("unrestricted host execution needs the owner's acknowledgement of the current notice (unrestricted-host/v1)"),
+                        ),
+                        ("kind", Py::str("ExecutionModeNotAcknowledged")),
+                        ("why", Py::str("execution_mode_ack must be 'unrestricted-host/v1'")),
+                    ]));
+                }
+            }
+            if mode == "container" {
+                return refused(dict([
+                    (
+                        "error",
+                        Py::str("execution mode container is not available"),
+                    ),
+                    ("kind", Py::str("ExecutionModeUnsupported")),
+                    ("why", Py::str("MARS cannot assign a container yet")),
+                ]));
+            }
+            if let Some(named_rt) = &spec.runtime {
+                let Some(offers) = world.offers else {
+                    return Ok(PlannedResult::NeedsOffers);
+                };
+                let backend = offers
+                    .iter()
+                    .flat_map(|offer| &offer.backends)
+                    .find(|b| b.get("id").and_then(serde_json::Value::as_str) == Some(named_rt.as_str()));
+                let contract = backend.and_then(|b| b.get("contract"));
+                let execution_modes = contract.and_then(|c| c.get("execution_modes"));
+                let fact = execution_modes
+                    .and_then(|em| em.get("modes"))
+                    .and_then(|m| m.get(mode));
+                let state = fact
+                    .and_then(|f| f.get("state"))
+                    .and_then(serde_json::Value::as_str);
+                if !matches!(state, Some("supported" | "temporarily-unavailable")) {
+                    let why = fact
+                        .and_then(|f| f.get("why"))
+                        .and_then(serde_json::Value::as_str)
+                        .or(state)
+                        .unwrap_or_else(|| {
+                            if contract.is_some() {
+                                "MARS did not report this runtime's execution modes"
+                            } else {
+                                "the runtime's capability contract could not be read"
+                            }
+                        });
+                    let verified_note = if state == Some("unverified") {
+                        " (not verified)"
+                    } else {
+                        ""
+                    };
+                    let mut err_dict = dict([
+                        (
+                            "error",
+                            Py::str(format!(
+                                "runtime {named_rt} does not support execution mode {mode}{verified_note}: {why}"
+                            )),
+                        ),
+                        ("kind", Py::str("ExecutionModeUnsupported")),
+                        ("why", Py::str(why)),
+                    ]);
+                    const STATES: [&str; 4] = [
+                        "supported",
+                        "unsupported",
+                        "temporarily-unavailable",
+                        "unverified",
+                    ];
+                    if let Some(st) = state.filter(|st| STATES.contains(st)) {
+                        err_dict.set("state", Py::str(st));
+                    }
+                    return refused(err_dict);
+                }
+            }
+            Some(dict([
+                ("mode", Py::str(mode)),
+                (
+                    "ack",
+                    if mode == "unrestricted-host" {
+                        spec.execution_mode_ack
+                            .as_ref()
+                            .map_or(Py::None, Py::clone)
+                    } else {
+                        Py::None
+                    },
+                ),
+                ("selected_by", Py::str(&asked.author)),
+            ]))
+        } else {
+            None
         }
-        None => Requirements {
-            req: None,
-            warnings: Vec::new(),
-        },
+    } else {
+        None
     };
-    Ok(Ok(Planned {
+    let mut continues: Vec<String> = plan.continues.iter().cloned().collect();
+    if let Some(to) = replying_to {
+        continues.extend(reply::continued_request(rec, to, &spec.participant)?);
+    }
+    let references: Vec<String> = replying_to.map(str::to_owned).into_iter().collect();
+    let asked_req = crate::requirements::Asked {
+        solution: spec.solution.as_ref(),
+        reasoning: spec.reasoning.as_ref(),
+        relation: spec.relation.as_ref(),
+        relation_ref: spec.relation_ref.as_ref(),
+        exploratory: spec.exploratory.as_ref(),
+        done_when: spec.done_when.as_ref(),
+        scope: spec.scope.as_ref(),
+    };
+    let work = crate::work_routing::Work {
+        difficulty: spec.difficulty.as_deref(),
+        requires: &spec.requires,
+        parent: None,
+        participant: Some(&spec.participant),
+        activity: spec.activity.as_deref(),
+        references: &references,
+        continues: &continues,
+        conversation: Some(&asked.conversation),
+    };
+    let required = match crate::work_routing::work_requirements(rec, &asked_req, &work)? {
+        Ok(required) => required,
+        Err(why) => return refused(dict([("error", Py::str(why))])),
+    };
+    Ok(PlannedResult::Ok(Planned {
         plan,
         follow_up,
         consent,
-        requirements,
+        execution_mode: planned_mode,
+        repository: planned_repo,
+        requirements: required.requirements,
+        warnings: required.warnings,
     }))
 }
 
@@ -1169,11 +1487,22 @@ fn owe(
         Some(named) => named.iter().filter(|id| !id.is_empty()).cloned().collect(),
         None => carried.clone(),
     };
-    let review = wears_review(rec, persona.as_deref())?;
-    let routed = match &planned.requirements.req {
-        Some(requirements) => Some(reply::routing(review, requirements.clone())?),
-        None => routing(review),
-    };
+    let advisory_tier = spec.advisory_tier.as_ref().and_then(Py::as_str);
+    let authority_sensitive = matches!(spec.authority_sensitive.as_ref(), Some(Py::Bool(true)));
+    let routed = crate::work_routing::routing_inputs(
+        rec,
+        &crate::work_routing::Routing {
+            difficulty: spec.difficulty.as_deref(),
+            authority_sensitive,
+            advisory_tier,
+            advisory_by: Some(&asked.author),
+            activity: spec.activity.as_deref(),
+            persona: persona.as_deref(),
+            repository: planned.repository.as_ref(),
+            requirements: planned.requirements.as_ref(),
+            ..Default::default()
+        },
+    )?;
     let kept = match (&spec.runtime, &continued) {
         (None, Some(continued)) => admission::recorded_runtime(rec, continued)?,
         _ => None,
@@ -1203,6 +1532,7 @@ fn owe(
                         &runtime,
                         spec.model.as_deref(),
                         routed.as_ref(),
+                        &spec.requires,
                     )? {
                         Judged::Binds => Binding {
                             runtime: Some(runtime),
@@ -1242,6 +1572,9 @@ fn owe(
         .into_iter()
         .map(|(key, value)| (key.to_owned(), value))
         .collect();
+    if let Some(repo) = &planned.repository {
+        detail.push(("repository".into(), repo.clone()));
+    }
     // "ask" said on a continuation is kept: it narrows what the continued work allowed.
     if let Some(follow_up) = &planned.follow_up
         && (follow_up.as_str() != Some("ask") || planned.plan.continues.is_some())
@@ -1251,11 +1584,17 @@ fn owe(
     if let Some(consent) = &planned.consent {
         detail.push(("consent".into(), consent.clone()));
     }
+    if let Some(execution_mode) = &planned.execution_mode {
+        detail.push(("execution_mode".into(), execution_mode.clone()));
+    }
     if let Some(constraints) = constraints(&binding, spec, &asked.author, turn) {
         detail.push(("constraints".into(), constraints));
     }
     if let Some(routed) = routed {
         detail.push(("routing".into(), routed));
+    }
+    if matches!(spec.reach.as_ref(), Some(Py::Str(r)) if r == "work") {
+        detail.push(("reach".into(), Py::str("work")));
     }
     if spec.governed.is_some() || !carried.is_empty() {
         detail.push((
@@ -1271,6 +1610,12 @@ fn owe(
         detail.push(("in_reply_to".into(), replied));
     }
     detail.push(("expects".into(), Py::str("result")));
+    if !spec.requires.is_empty() {
+        detail.push((
+            "requires".into(),
+            Py::List(spec.requires.iter().map(Py::str).collect()),
+        ));
+    }
     let plan = &planned.plan;
     let expectation = act(
         rec,
@@ -1313,8 +1658,16 @@ struct IntakePlan {
 }
 
 fn refusal(mut body: Py) -> Decision {
-    body.set("refused", Py::Bool(true));
-    Decision::Refused { status: 422, body }
+    if body
+        .get("kind")
+        .and_then(Py::as_str)
+        .is_some_and(|k| k.starts_with("ExecutionMode"))
+    {
+        Decision::Refused { status: 400, body }
+    } else {
+        body.set("refused", Py::Bool(true));
+        Decision::Refused { status: 422, body }
+    }
 }
 
 /// `post`'s checks of an `ask-mentis` submission, in its order.
@@ -1776,13 +2129,15 @@ fn decide(rec: &mut Rec<'_, '_>, asked: &Asked, world: &mut World<'_>) -> R<Deci
         .join(" ")
         .trim()
         .to_owned();
+    let by_owner = owner(rec)?.as_deref() == Some(asked.author.as_str());
     // What each spec continues and requires, judged before anything is written: one refusal
     // refuses the whole post.
     let mut plans = Vec::new();
     for spec in &asked.specs {
-        match planned(rec, asked, spec)? {
-            Ok(planned) => plans.push(planned),
-            Err(body) => return Ok(refusal(body)),
+        match planned(rec, world, asked, spec, by_owner)? {
+            PlannedResult::Ok(planned) => plans.push(planned),
+            PlannedResult::Refused(body) => return Ok(refusal(body)),
+            PlannedResult::NeedsOffers => return Ok(Decision::NeedsOffers),
         }
     }
     let choice = match &asked.chose {
@@ -1807,7 +2162,6 @@ fn decide(rec: &mut Rec<'_, '_>, asked: &Asked, world: &mut World<'_>) -> R<Deci
     let mut writable = vec![cid];
     writable.extend(asked.replies_to.as_deref());
     rec.tx.ensure_writable(&writable)?;
-    let by_owner = owner(rec)?.as_deref() == Some(asked.author.as_str());
     let turn = (world.new_id)("ent");
     rec.tx.append_entry(&EntryRecord {
         id: turn.clone(),
@@ -1885,7 +2239,7 @@ fn decide(rec: &mut Rec<'_, '_>, asked: &Asked, world: &mut World<'_>) -> R<Deci
         let Ok(expectation) = owe(rec, world, asked, spec, planned, &turn, by_owner)? else {
             return Ok(Decision::NeedsOffers);
         };
-        for warning in &planned.requirements.warnings {
+        for warning in &planned.warnings {
             if !warnings.contains(&warning.as_str()) {
                 warnings.push(warning);
             }
