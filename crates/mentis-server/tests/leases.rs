@@ -648,12 +648,14 @@ fn one_port_leased_on_two_nodes_does_not_conflict() {
                 let mut world = World {
                     now: at,
                     new_id: &mut next,
+                    session_held: &|_| false,
                 };
                 let holder = Holder {
                     participant: who.clone(),
                     execution: Some(format!("X-{who}")),
                     runtime: None,
                     node,
+                    session: false,
                 };
                 let args = pyjson::dict([
                     ("kind", Py::str("port")),
