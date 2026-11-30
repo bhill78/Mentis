@@ -31,7 +31,7 @@ use crate::artifacts::{
 use crate::leases::{Answer, Forward, plain_refusal, structured};
 
 /// The ops this module answers.
-pub const MOVED: [&str; 21] = [
+pub const MOVED: [&str; 23] = [
     "record_discovered_work",
     "respond",
     "request_decision",

@@ -6,7 +6,8 @@
 //! and commit in one transaction.
 
 use mentis_record::pyjson::{self, Py};
-use mentis_record::{EntryRecord, Flow, Param, Value};
+use mentis_record::write::EntryRecord;
+use mentis_record::{Flow, Param, Value};
 
 use crate::artifacts::{Entry, Grant, R, Rec, fwd, repr};
 use crate::leases::{Answer, is_py_space, plain_refusal, structured};
@@ -304,7 +305,7 @@ pub(crate) fn anchor(
         ("conversation", conv.map_or(Py::None, Py::str)),
         ("selector", sel),
         ("by", Py::str(&aid_by)),
-        ("at", Py::Num(aid_at)),
+        ("at", Py::Float(aid_at)),
         ("author", author_val),
         ("deleted", Py::Bool(false)),
         ("version_is_current", Py::Bool(version_is_current)),
@@ -666,14 +667,11 @@ fn check_where(
         None => "None".to_owned(),
     };
     let repr_asked = repr(asked)?;
-    let msg = format!(
-        "this execution was dispatched into {here_desc} and may act there, or in a Conversation it opened itself under this request. {repr_asked} is neither. Open one, or return the need."
-    );
     let why = format!("{repr_asked} is not a Conversation this execution was dispatched into or opened itself");
     Ok(Err(structured(
         op,
         "place",
-        msg,
+        why,
         vec![
             "name the Conversation you were dispatched into (or none)".to_owned(),
             "open_conversation(name) and act there".to_owned(),
