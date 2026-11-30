@@ -8,7 +8,16 @@
     "one_writer": "mentis-record",
     "dispatch_order": ["execution-node", "runtime"],
     "local_node": "local",
-    "python_runtime_dependency_allowed": false
+    "python_runtime_dependency_allowed": false,
+    "runtime_eligibility": {
+      "installed": true,
+      "authenticated": true,
+      "capacity": "within limits (not rate-limited or held by quota/auth holds)",
+      "capabilities": "matches task requirements and model",
+      "connectivity": "node linked and runtime answering",
+      "preserve_explicit_selections": true,
+      "refusal_with_per_runtime_reasons": true
+    }
   },
   "durable_run": {
     "start_act": "execution-started",
@@ -42,8 +51,22 @@
       "when_applicable": [
         "outcome_unclaimed", "process_stopped", "incomplete", "returned_incomplete",
         "final_text", "final_text_why", "rendering", "audit", "runtime_evidence",
-        "runtime_session", "continuity", "cost",
-        "native_workers"
+        "runtime_session", "continuity", "cost", "tokens", "tokens_cover",
+        "tokens_by_model", "context_used", "context_size", "native_workers"
+      ]
+    },
+    "delivery_failed_detail_fields": {
+      "always": [
+        "stage", "requested_model", "requested_effort", "observed_model",
+        "observed_model_how", "observed_model_why_not", "observed_effort",
+        "observed_effort_why_not", "observed_provider", "observed_provider_how",
+        "timing"
+      ],
+      "when_applicable": [
+        "selected", "failure_classification", "terminated_by",
+        "runtime_evidence", "runtime_session", "continuity", "tokens",
+        "tokens_cover", "tokens_by_model", "cost", "context_used",
+        "context_size", "tool_calls", "tool_calls_observable", "native_workers"
       ]
     },
     "public_dispatch_answer_fields": ["ok", "instance", "reply", "runtime", "terminal"]

@@ -75,6 +75,7 @@ pub struct Authored {
     pub exploratory: bool,
     pub standing: Vec<Value>,
     pub quota_holds: Vec<quota::Hold>,
+    pub auth_holds: Vec<super::auth::Hold>,
     pub authority: Py,
     /// Exact non-secret record projection installed on the proposed start and re-read at send 1.
     pub projection: Py,
@@ -233,6 +234,7 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
     let governing = governing_components(&mut rec, &conversation, persona.as_deref(), &governed)?;
     let standing = model::standing(rec.tx)?;
     let quota_holds = quota::read(rec.tx, now())?;
+    let auth_holds = super::auth::read(rec.tx, now())?;
     let projection = projection(
         expectation,
         &conversation,
@@ -262,6 +264,7 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         execution_mode.as_ref(),
         managed.as_ref(),
         &quota_holds,
+        &auth_holds,
         &authority,
     );
     Ok(Authored {
@@ -297,6 +300,7 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         exploratory,
         standing,
         quota_holds,
+        auth_holds,
         authority,
         projection,
     })
@@ -696,6 +700,7 @@ fn projection(
     execution_mode: Option<&mode::Selection>,
     managed: Option<&Py>,
     quota_holds: &[quota::Hold],
+    auth_holds: &[super::auth::Hold],
     authority: &Py,
 ) -> Py {
     pyjson::dict([
@@ -790,6 +795,23 @@ fn projection(
                         pyjson::dict([
                             ("runtime", Py::str(&hold.runtime)),
                             ("model", Py::opt_str(hold.model.as_deref())),
+                            ("until", Py::Float(hold.until)),
+                            ("since", Py::Float(hold.since)),
+                            ("basis", Py::str(&hold.basis)),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
+        (
+            "auth_holds",
+            Py::List(
+                auth_holds
+                    .iter()
+                    .map(|hold| {
+                        pyjson::dict([
+                            ("node", Py::str(&hold.node)),
+                            ("runtime", Py::str(&hold.runtime)),
                             ("until", Py::Float(hold.until)),
                             ("since", Py::Float(hold.since)),
                             ("basis", Py::str(&hold.basis)),

@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use mentis_record::pyjson::Py;
+use mentis_record::pyjson::{self, Py};
 use mentis_record::write::Writer;
 use serde_json::{Map, Value};
 
@@ -164,6 +164,7 @@ pub fn compose(
             need: Some(authored.need.clone()),
             standing: authored.standing.clone(),
             holds: authored.quota_holds.clone(),
+            auth_holds: authored.auth_holds.clone(),
             exploratory: authored.exploratory,
             prefer: previous.placement.clone(),
             ..selection::Request::default()
@@ -185,17 +186,77 @@ pub fn compose(
         continuity_previous: previous,
         resumed_from: environment.resumed_from.is_some(),
     };
-    let dispatch = production::compose_with_history(
+    let selected = match production::select_dispatch(
+        environment.offers,
+        &request.selection,
+        environment.history,
+    ) {
+        Ok(selected) => selected,
+        Err(refusal) => {
+            let _ = record_before_start_failure(writer, &authored, "selection-or-summon", &refusal);
+            return Err(refusal);
+        }
+    };
+    let dispatch = match production::compose_decided(
         environment.offers,
         environment.grants,
         request,
-        environment.history,
-    )?;
+        selected,
+    ) {
+        Ok(dispatch) => dispatch,
+        Err(error) => {
+            let _ = record_before_start_failure(writer, &authored, "selection-or-summon", &error);
+            return Err(error);
+        }
+    };
     Ok(Prepared {
         authored,
         prompt,
         dispatch,
     })
+}
+
+fn record_before_start_failure(
+    writer: &Writer,
+    authored: &Authored,
+    stage: &str,
+    error: &str,
+) -> Result<mentis_record::write::Appended, String> {
+    let failure_id = fresh_id("opr")?;
+    let requested = pyjson::dict([
+        (
+            "runtime",
+            authored.runtime.clone().map_or(Py::None, Py::str),
+        ),
+        (
+            "model",
+            authored.model.clone().map_or(Py::None, Py::str),
+        ),
+        (
+            "effort",
+            authored.effort.clone().map_or(Py::None, Py::str),
+        ),
+        (
+            "requires",
+            Py::List(authored.requires.iter().cloned().map(Py::str).collect()),
+        ),
+    ]);
+    let record = super::failure::record(
+        super::failure::FailureIdentity {
+            id: failure_id,
+            at: now(),
+            participant: authored.participant.clone(),
+            conversation: authored.conversation.clone(),
+            turn: authored.turn.clone(),
+            request: authored.expectation.clone(),
+        },
+        stage,
+        error,
+        requested,
+        None,
+        String::new(),
+    )?;
+    super::failure::BeforeStartFailure::new(writer.clone(), authored.expectation.clone(), record).commit()
 }
 
 fn serving_brain(authored: &Authored, writer: &Writer) -> Result<String, String> {
