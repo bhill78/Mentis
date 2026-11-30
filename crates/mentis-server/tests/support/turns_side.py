@@ -334,6 +334,7 @@ def seed(root, disputed=False):
         "s_close": s_close, "s_child": s_child, "s_corrected": s_corrected,
         "s_changed": s_changed, "s_after": s_after, "s_named": s_named, "doubt": doubt,
         "reviewer": reviewer, "reviewed_work": reviewed_work,
+        "review_workflow": review_workflow,
         "review_request": review_request, "reviewed_claim": reviewed_claim},
         default=str))
 

@@ -573,6 +573,41 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&free_grant, op, json!({"work": s("plain"), "because": "follow-up instruction", "op_key": "af9"}));
     step(&free_grant, op, json!({"work": s("plain"), "op_key": "af10"}));
 
+    // `change_workflow`: changes the Workflow governing an active request on the M2 writer.
+    let op = "change_workflow";
+    let mut coord = plain.clone();
+    coord["operations"] = json!(["coordinate"]);
+    // Dispatched run without coordinate authority: refused
+    step(&plain, op, json!({"workflow": s("workflow"), "because": "need research", "evidence": [s("finding")], "op_key": "cw1"}));
+    // Dispatched run attempting to change a request it was not dispatched to carry: refused
+    step(&coord, op, json!({"expectation": s("deep"), "workflow": s("workflow"), "because": "need research", "evidence": [s("finding")], "op_key": "cw2"}));
+    // Dispatched run missing reason: refused
+    step(&coord, op, json!({"workflow": s("workflow"), "evidence": [s("finding")], "op_key": "cw3"}));
+    // Dispatched run missing evidence: refused
+    step(&coord, op, json!({"workflow": s("workflow"), "because": "need research", "op_key": "cw4"}));
+    // Dispatched run citing only request itself as evidence: refused
+    step(&coord, op, json!({"workflow": s("workflow"), "because": "need research", "evidence": [s("plain")], "op_key": "cw5"}));
+    // Dispatched run changing to unknown workflow: refused
+    step(&coord, op, json!({"workflow": "ent-ffffffffffff", "because": "need research", "evidence": [s("finding")], "op_key": "cw6"}));
+    // Dispatched run changing a met request: refused
+    step(&coord, op, json!({"expectation": s("s_corrected"), "workflow": s("workflow"), "because": "need research", "evidence": [s("finding")], "op_key": "cw7"}));
+    // Dispatched run changing non-trunk child request: refused
+    step(&coord, op, json!({"expectation": s("s_child"), "workflow": s("workflow"), "because": "need research", "evidence": [s("finding")], "op_key": "cw8"}));
+    // Dispatched run successful change:
+    step(&coord, op, json!({"workflow": s("workflow"), "because": "switched to review workflow", "evidence": [s("finding")], "op_key": "cw9"}));
+    // Replay of cw9: identical committed answer
+    step(&coord, op, json!({"workflow": s("workflow"), "because": "switched to review workflow", "evidence": [s("finding")], "op_key": "cw9"}));
+    // Changing again to the same workflow: refused (already governed)
+    step(&coord, op, json!({"workflow": s("workflow"), "because": "switched to review workflow", "evidence": [s("finding")], "op_key": "cw10"}));
+    // Session without under: refused
+    step(&cli, op, json!({"expectation": s("s_req"), "workflow": s("workflow"), "because": "need research", "evidence": [s("finding")], "op_key": "cw11"}));
+    // Session changing someone else's request: refused
+    step(&cli, op, json!({"expectation": s("plain"), "under": s("s_req"), "workflow": s("workflow"), "because": "need research", "evidence": [s("finding")], "op_key": "cw12"}));
+    // Session successful change:
+    step(&cli, op, json!({"expectation": s("s_req"), "under": s("s_req"), "workflow": s("workflow"), "because": "learned from finding", "evidence": [s("finding")], "op_key": "cw13"}));
+    // Session replay:
+    step(&cli, op, json!({"expectation": s("s_req"), "under": s("s_req"), "workflow": s("workflow"), "because": "learned from finding", "evidence": [s("finding")], "op_key": "cw13"}));
+
     // `record_request` by a hand-started session: a request of its own, with everything it may
     // say; under one it recorded (the owner's permission inherited, never widened), under another
     // session's, and refused under the owner's stop, another's work, or nothing.
@@ -1593,6 +1628,77 @@ fn concurrent_follow_ups_of_one_key_are_recorded_once() {
         },
         "attach_follow_up",
         "follow-up-attached",
+    );
+}
+
+#[test]
+fn change_workflow_cost_is_independent_of_tenfold_unrelated_history() {
+    let (base, ids) = seeded("cw-tenfold");
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let mut g = grant(&s("coach"), "E-cw-tenfold", Some(&s("plain")), &s("c1"));
+    g["operations"] = json!(["coordinate"]);
+    let probe = json!({
+        "grant": g,
+        "op": "change_workflow",
+        "args": {
+            "workflow": s("workflow"),
+            "because": "benchmarking workflow change across history",
+            "evidence": [s("finding")],
+            "op_key": "cw-probe"
+        },
+        "at": T0,
+        "ids": (0..8).map(|n| format!("cw-{n}")).collect::<Vec<_>>()
+    });
+    let small_root = base.with_file_name("cw-small");
+    let large_root = base.with_file_name("cw-large");
+    copy(&base, &small_root);
+    copy(&base, &large_root);
+    let run = |root: &Path| {
+        let w = window(root);
+        let (writer, task) = Writer::open(root, WriterConfig::default()).unwrap();
+        let started = Instant::now();
+        let answer = rust_answer(&writer, &w, &probe);
+        let elapsed = started.elapsed();
+        drop(writer);
+        task.join();
+        (answer, elapsed)
+    };
+    let (before, small) = run(&small_root);
+    assert_eq!(before["status"], 200, "{before}");
+    let grown = grow_unrelated(&large_root, 2_000);
+    assert_eq!(grown["turns"], 2_000);
+    let (after, large) = run(&large_root);
+    assert_eq!(after, before, "unrelated history cannot change workflow change behavior");
+    eprintln!(
+        "change_workflow over +{} unrelated Turns: {:?} -> {:?}",
+        grown["turns"], small, large
+    );
+    assert!(
+        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+        "tenfold unrelated-history guard: {small:?} -> {large:?}"
+    );
+}
+
+#[test]
+fn concurrent_workflow_changes_of_one_key_are_recorded_once() {
+    sixteen_at_once(
+        "concurrent-workflow-change",
+        |ids| {
+            let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+            let mut g = grant(&s("coach"), "E-conc-wc", Some(&s("plain")), &s("c1"));
+            g["operations"] = json!(["coordinate"]);
+            (
+                g,
+                json!({
+                    "workflow": ids["workflow"],
+                    "because": "switch to review workflow",
+                    "evidence": [ids["finding"]],
+                    "op_key": "same",
+                }),
+            )
+        },
+        "change_workflow",
+        "expectation-assigned",
     );
 }
 
