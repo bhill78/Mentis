@@ -388,6 +388,55 @@ def seed(root, disputed=False):
               "decisions": [], "done_when": "built", "requires": []},
         attributed_to=owner)
     answerable("dg", "@Coach build the change with help")
+    # A request that declares the directory its work is done in, with its run.
+    drt = cv.say(c1, owner, [text("@Coach build it in the repository")])
+    declares = cv.expect(drt, of=coach, kind="result", by=owner,
+                         detail={"repository": {"path": "/srv/work/declared"}})
+    cv.record_act(actor=coach, act="execution-started", conversation=c1, turn=drt,
+                  execution="E-declares", runtime="claude", caused_by=declares)
+    # Work to be reviewed: two pieces handed back, one of them returned incomplete (uncommitted
+    # changes, an unverified checkout and a background task), in a declared directory.
+    answerable("rv", "@Coach build it and have it reviewed")
+    def piece(words, detail, end_detail):
+        t = cv.say(c1, coach, [text(words)])
+        e = cv.expect(t, of=builder, kind="result", by=coach, caused_by=runs["rv"]["exp"],
+                      detail={"returns_to": coach, **detail})
+        r = cv.record_act(actor=builder, act="execution-started", conversation=c1, turn=t,
+                          execution=f"E-{e}", runtime="claude", caused_by=e)
+        cv.record_act(actor=builder, act="result-returned", conversation=c1,
+                      execution=f"E-{e}", runtime="claude", caused_by=r, detail=end_detail)
+        return e
+    rv_done = piece("@Builder the clean piece", {"repository": {"path": "/srv/work/piece"}},
+                    {"terminal": "reported_done"})
+    rv_dirty = piece("@Builder the unfinished piece", {"activity": "ent-ffffffffffff#build"},
+                     {"terminal": "reported_done", "returned_incomplete": True,
+                      "incomplete": {
+                          "uncommitted": [{"root": "/srv/work/a", "dirty": ["x.rs"]},
+                                          {"root": "/srv/work/b", "dirty": ["y", "z"],
+                                           "truncated": True}],
+                          "unverified": [{"root": "/srv/work/c", "why": "git timed out"},
+                                         {"why": "no checkout"}],
+                          "background": [{"title": "the long test"},
+                                         {"backgroundTaskId": "bg-7"}]}})
+    # Work whose first attempt at a step the owner rejected: handing that step on again is a
+    # revision of failed work, reassessed from its evidence.
+    answerable("ra", "@Coach get the check right")
+    rat = cv.say(c1, coach, [text("@Builder check it")])
+    ra_first = cv.expect(rat, of=builder, kind="result", by=coach, caused_by=runs["ra"]["exp"],
+                         detail={"returns_to": coach, "activity": f"{build_workflow}#check",
+                                 "routing": {"difficulty": "routine", "required_tier": "coding",
+                                             "tier_sources": ["difficulty"]}})
+    cv.record_act(actor=coach, act="work-delegated", conversation=c1, turn=rat,
+                  caused_by=runs["ra"]["exp"], about=[ra_first],
+                  detail={"participant": builder, "activity": f"{build_workflow}#check"})
+    ra_run = cv.record_act(actor=builder, act="execution-started", conversation=c1, turn=rat,
+                           execution="E-ra-first", runtime="claude", caused_by=ra_first,
+                           detail={"effective_model": "opus", "effective_effort": "high"})
+    cv.record_act(actor=builder, act="result-returned", conversation=c1,
+                  execution="E-ra-first", runtime="claude", caused_by=ra_run,
+                  detail={"terminal": "reported_done"})
+    cv.record_act(actor=owner, act="result-verdict", conversation=c1, caused_by=ra_first,
+                  about=[ra_first], detail={"verdict": "rejected"})
     from mentis import session_identity
     cli_agent = _id(corpus.write(
         kind="participant", body={"alias": "@cli-real",
@@ -439,7 +488,7 @@ def seed(root, disputed=False):
     print(json.dumps({
         "arm": arm, "fu_req": fu_req, "fu_req2": fu_req2, "fu_child": fu_child,
         "fu_done": fu_done, "gone_req": gone_req, "care": care, "maker": maker,
-        "build_workflow": build_workflow, "cli_agent": cli_agent, "manual": manual,
+        "build_workflow": build_workflow, "cli_agent": cli_agent, "manual": manual, "declares": declares, "rv_done": rv_done, "rv_dirty": rv_dirty, "ra_first": ra_first,
         "owner": owner, "coach": coach, "builder": builder, "c1": c1, "c2": c2, "c3": c3,
         "plain": plain, "deep": deep, "finding": finding, "free": free, "widened": widened,
         "narrowed": narrowed, "selfish": selfish, "binned": binned,

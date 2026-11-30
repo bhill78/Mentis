@@ -6,11 +6,10 @@
 //! references, stated requirements and whether it is handed back). Everything this port does
 //! not read is decided before anything is written and forwards, so Python answers it whole:
 //! a hand-started session, picked-up discovered work, `execution_mode`, `artifacts`,
-//! `repository` and `review_of`, a widened `reach`, a named runtime, model or effort (and their
+//! a widened `reach`, a named runtime, model or effort (and their
 //! bases), `topics`, `restricted`, another Conversation, a parent that is a finding, a
-//! Participant with a declared runtime default (the MARS catalogue judges it), review work
-//! (`review_readiness`), work that continues other work (`_reassessment` reads its evidence),
-//! and an unseen follow-up of the owner's.
+//! Participant with a declared runtime default (the MARS catalogue judges it), and an unseen
+//! follow-up of the owner's.
 //!
 //! One keyed transaction: the Participant's place in the Conversation, the Turn, the child
 //! request and the `work-delegated` act. The door is handed the child's dispatch and starts it.
@@ -64,12 +63,10 @@ const DIFFICULTIES: [&str; 6] = [
 const TIERS: [&str; 3] = ["economy", "coding", "frontier"];
 
 /// The arguments this port does not read at all: each forwards, before anything is read.
-const FORWARDED: [(&str, &str); 12] = [
+const FORWARDED: [(&str, &str); 10] = [
     ("expectation", "picked-up discovered work"),
     ("execution_mode", "a stated execution mode"),
     ("artifacts", "artifacts handed on"),
-    ("repository", "a repository for the child"),
-    ("review_of", "a review naming what it reviews"),
     ("runtime", "a named runtime"),
     ("model", "a named model"),
     ("effort", "a named effort"),
@@ -258,6 +255,201 @@ fn usable(rec: &mut Rec<'_, '_>, id: &str) -> R<bool> {
         return Ok(false);
     }
     Ok(rec.presented(id)?.is_some_and(|now| !now.deleted))
+}
+
+/// `dispatch.declared(cv, expectation)`, as a directory: the latest pick-up's declaration, else
+/// the request's own; a string or `{"path": ..}`.
+fn declared_path(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Option<String>> {
+    let Some(exp) = rec.expectation(Some(expectation))? else {
+        return Ok(None);
+    };
+    let mut mine = exp.detail_get("repository")?.cloned();
+    for a in rec.children(expectation)? {
+        if a.is("expectation-assigned") && a.detail_get("picked_up_under")?.is_some_and(Py::truthy)
+        {
+            mine = a.detail_get("repository")?.cloned();
+        }
+    }
+    let path = match &mine {
+        Some(Py::Str(path)) => Some(path.clone()),
+        Some(declared @ Py::Dict(_)) => match declared.get("path") {
+            Some(Py::Str(path)) => Some(path.clone()),
+            None => None,
+            Some(v) if !v.truthy() => None,
+            Some(_) => return fwd("a declared repository path that isn't text"),
+        },
+        _ => None,
+    };
+    Ok(path.filter(|p| !p.is_empty()))
+}
+
+/// `cv.activity_named(expectation)`: the newest assigning act that says, else the request's own.
+fn activity_named(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Option<String>> {
+    let mut acts = rec.children(expectation)?;
+    if acts.iter().any(|a| a.at.is_nan()) {
+        return fwd("an act whose `at` isn't a number");
+    }
+    acts.sort_by(|x, y| y.at.total_cmp(&x.at));
+    let said = |v: Option<&Py>| -> R<Option<String>> {
+        match v {
+            None => Ok(None),
+            Some(v) if !v.truthy() => Ok(None),
+            Some(Py::Str(label)) => Ok(Some(label.clone())),
+            Some(_) => fwd("an activity label that isn't text"),
+        }
+    };
+    for a in &acts {
+        if a.is("expectation-assigned")
+            && matches!(&a.detail, Py::Dict(items) if items.iter().any(|(k, _)| k == "activity"))
+        {
+            return said(a.detail.get("activity"));
+        }
+    }
+    match rec.act(Some(expectation))? {
+        Some(own) => said(own.detail_get("activity")?),
+        None => Ok(None),
+    }
+}
+
+/// `dispatch.incomplete_words(incomplete)`: an incomplete return, one line per thing unfinished.
+fn incomplete_words(incomplete: &Py) -> R<Vec<String>> {
+    let rows = |name: &str| -> R<Vec<Py>> {
+        match incomplete.get(name) {
+            None => Ok(Vec::new()),
+            Some(v) if !v.truthy() => Ok(Vec::new()),
+            Some(Py::List(rows)) => Ok(rows.clone()),
+            Some(_) => fwd("an incomplete return this can't read"),
+        }
+    };
+    let text = |row: &Py, name: &str| -> R<Option<String>> {
+        match row.get(name) {
+            None | Some(Py::None) => Ok(None),
+            Some(Py::Str(said)) => Ok(Some(said.clone())),
+            Some(_) => fwd("an incomplete return this can't word"),
+        }
+    };
+    let mut lines = Vec::new();
+    for u in rows("uncommitted")? {
+        let n = match u.get("dirty") {
+            None => 0,
+            Some(v) if !v.truthy() => 0,
+            Some(Py::List(dirty)) => dirty.len(),
+            Some(_) => return fwd("uncommitted changes this can't count"),
+        };
+        let count = if u.get("truncated").is_some_and(Py::truthy) {
+            format!("at least {n} files")
+        } else if n == 1 {
+            format!("{n} file")
+        } else {
+            format!("{n} files")
+        };
+        let Some(where_) = text(&u, "root")? else {
+            return fwd("uncommitted changes with no root");
+        };
+        lines.push(format!(
+            "returned INCOMPLETE: uncommitted changes in {where_} ({count})"
+        ));
+    }
+    for u in rows("unverified")? {
+        let where_ = match text(&u, "root")?.filter(|r| !r.is_empty()) {
+            Some(root) => format!(" in {root}"),
+            None => String::new(),
+        };
+        let Some(why) = text(&u, "why")? else {
+            return fwd("an unverified return with no reason");
+        };
+        lines.push(format!(
+            "returned UNVERIFIED: whether its changes{where_} are committed could not be checked \
+             ({why})"
+        ));
+    }
+    let background = rows("background")?;
+    if !background.is_empty() {
+        let mut titles = Vec::new();
+        for b in &background {
+            let title = match b.get("title").filter(|t| t.truthy()) {
+                Some(Py::Str(title)) => title.clone(),
+                Some(_) => return fwd("a background task titled by something odd"),
+                None => match b.get("backgroundTaskId") {
+                    Some(Py::Str(id)) => id.clone(),
+                    None | Some(Py::None) => "None".to_owned(),
+                    Some(_) => return fwd("a background task named by something odd"),
+                },
+            };
+            titles.push(title);
+        }
+        lines.push(format!(
+            "returned INCOMPLETE: sent work to the background, which was stopped when its run \
+             ended ({})",
+            titles.join(", ")
+        ));
+    }
+    Ok(lines)
+}
+
+/// `dispatch.review_readiness(cv, persona, repository, parent)`: warnings for a review delegated
+/// over work whose latest return was incomplete: the reviewed request itself and each child it
+/// delegated. A warning, not a refusal. The caller has established that this is review work.
+fn review_readiness(rec: &mut Rec<'_, '_>, reviewed: &str) -> R<Vec<String>> {
+    // Only each Participant's latest return, per activity.
+    let mut latest: Vec<((Option<String>, Option<String>), String, f64)> = Vec::new();
+    for c in crate::resumption::required_children(rec, reviewed)? {
+        let Some(ended_at) = c.ended_at.filter(|at| c.state == "returned" && *at != 0.0) else {
+            continue;
+        };
+        let key = (c.carrier.clone(), activity_named(rec, &c.expectation)?);
+        match latest.iter_mut().find(|(held, _, _)| *held == key) {
+            Some(held) => {
+                if ended_at > held.2 {
+                    held.1 = c.expectation.clone();
+                    held.2 = ended_at;
+                }
+            }
+            None => latest.push((key, c.expectation.clone(), ended_at)),
+        }
+    }
+    let mut asked: Vec<String> = vec![reviewed.to_owned()];
+    for (_, kid, _) in latest {
+        if !asked.contains(&kid) {
+            asked.push(kid);
+        }
+    }
+    let mut out = Vec::new();
+    for e in asked {
+        // `latest_incomplete`: of its latest run end, when that end is a return recorded as
+        // incomplete.
+        if rec.expectation(Some(&e))?.is_none() {
+            continue;
+        }
+        let state = crate::resumption::child_now(rec, &e)?;
+        if state.state != "returned" {
+            continue;
+        }
+        let Some(end) = rec.act(state.ended_by.as_deref())? else {
+            continue;
+        };
+        if !end.detail_get("returned_incomplete")?.is_some_and(Py::truthy) {
+            continue;
+        }
+        let Some(incomplete) = end.detail_get("incomplete")?.filter(|i| i.truthy()).cloned() else {
+            continue;
+        };
+        let name = match state.carrier.as_deref().filter(|c| !c.is_empty()) {
+            Some(carrier) => crate::contribute::alias(rec, carrier)?,
+            None => String::new(),
+        };
+        let name = if name.is_empty() {
+            "its carrier".to_owned()
+        } else {
+            name
+        };
+        out.push(format!(
+            "{name} ({e}) {}. That work is not review-ready: a review now would not see all of \
+             it. Have it finished and committed first, or say in the review that it is incomplete",
+            incomplete_words(&incomplete)?.join("; ")
+        ));
+    }
+    Ok(out)
 }
 
 pub(crate) fn delegate(
@@ -731,6 +923,68 @@ pub(crate) fn delegate(
         }
         references.push(post);
     }
+    // A repository directory for the child, declared and never inferred: a path names it, `true`
+    // is the one this work declared. Mentis cuts no worktree and commits nothing.
+    let repository: Option<Py> = match args.get("repository") {
+        None => None,
+        Some(v) if !v.truthy() => None,
+        Some(Py::Str(named)) => {
+            let named = strip(named);
+            if !crate::pypath::isabs(named) {
+                return Ok(plain_refusal(format!(
+                    "{} is not an absolute directory for the child to work in",
+                    repr(named)?
+                )));
+            }
+            Some(pyjson::dict([(
+                "path",
+                Py::str(crate::pypath::normpath(named)),
+            )]))
+        }
+        Some(_) => {
+            let Some(path) = declared_path(rec, &parent)? else {
+                return Ok(plain_refusal(
+                    "this work declares no repository directory, so a child cannot be given the \
+                     same one. Name the directory instead (repository: \"C:/path/to/repo\")."
+                        .into(),
+                ));
+            };
+            Some(pyjson::dict([("path", Py::str(path))]))
+        }
+    };
+    // A review names the work it reviews: this work, or work it delegated. One that names no
+    // workspace works where the reviewed work was done.
+    let reviewed = stripped(args, "review_of")?;
+    let repository = if reviewed.is_empty() {
+        repository
+    } else {
+        let mine = reviewed == parent
+            || rec
+                .act(Some(&reviewed))?
+                .is_some_and(|a| a.caused_by.as_deref() == Some(parent.as_str()));
+        if !mine {
+            return Ok(plain_refusal(format!(
+                "{} is neither this work nor work it delegated, so it is not this run's to hand \
+                 to a review",
+                repr(&reviewed)?
+            )));
+        }
+        let named = repository
+            .as_ref()
+            .and_then(|r| r.get("path"))
+            .and_then(Py::as_str)
+            .filter(|p| !p.is_empty())
+            .map(str::to_owned);
+        let place = match named {
+            Some(named) => Some(named),
+            None => declared_path(rec, &reviewed)?,
+        };
+        let mut declared = pyjson::dict([("review_of", Py::str(&reviewed))]);
+        if let Some(place) = place {
+            declared.set("path", Py::str(place));
+        }
+        Some(declared)
+    };
     // How far the child reaches: bounded by default.
     let reach = stripped(args, "reach")?;
     match reach.as_str() {
@@ -790,26 +1044,137 @@ pub(crate) fn delegate(
         Ok(required) => required,
         Err(why) => return Ok(plain_refusal(why)),
     };
-    // A revision of work that failed substantively is reassessed (`_reassessment`), from evidence
-    // Python reads: anything that continues, revises or overrides other work is its to answer.
+    // A revision of work that failed substantively is reassessed, never escalated
+    // (`_reassessment`, owner D4): refused unless this call states the solution and the reasoning
+    // itself, and shown what the failed attempt had. The same whether the relation was stated,
+    // found in the record, or found and overridden.
+    let mut reassessment: Option<Py> = None;
     if let Some(rel) = required.requirements.as_ref().and_then(|r| r.get("relation")) {
         let value = rel.get("value").and_then(Py::as_str).unwrap_or("");
         let source = rel.get("source").and_then(Py::as_str).unwrap_or("");
-        let overridden = rel
-            .get("detected")
+        let detected = rel.get("detected").filter(|d| d.truthy());
+        let overridden = detected
             .and_then(|d| d.get("overridden"))
             .is_some_and(Py::truthy);
-        let continues = crate::requirements::INHERITING.contains(&value)
-            && matches!(source, "stated" | "inherited");
-        let unapproved =
-            value == "implements" && !rel.get("approval").is_some_and(Py::truthy);
-        if ((continues || unapproved) && !required.prior.is_empty()) || (overridden && value == "new")
-        {
-            return fwd("work that continues other work, which Python reassesses from its evidence");
+        let (how, prior): (Option<String>, Vec<String>) =
+            if crate::requirements::INHERITING.contains(&value)
+                && matches!(source, "stated" | "inherited")
+            {
+                (
+                    Some(if source == "stated" { "stated" } else { "found in the record" }.into()),
+                    required.prior.clone(),
+                )
+            } else if value == "implements" && !rel.get("approval").is_some_and(Py::truthy) {
+                (
+                    Some("an `implements` that names no owner approval".into()),
+                    required.prior.clone(),
+                )
+            } else if overridden && value == "new" {
+                let found = match detected.and_then(|d| d.get("ref")) {
+                    Some(Py::List(ids)) => ids
+                        .iter()
+                        .filter_map(|id| id.as_str().map(str::to_owned))
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                (
+                    Some(format!(
+                        "found in the record, though relation {} was stated",
+                        repr(value)?
+                    )),
+                    found,
+                )
+            } else {
+                (None, Vec::new())
+            };
+        if let Some(how) = how {
+            let mut failed = Vec::new();
+            for exp in &prior {
+                let mut scope = crate::artifacts::InTxn {
+                    tx: &mut *rec.tx,
+                    n: 0,
+                };
+                // What cannot be read is no evidence of failure, as Python reads it.
+                if let Ok(Some(row)) = mentis_ops::evidence::substantive_failure(&mut scope, exp) {
+                    failed.push(row);
+                }
+            }
+            if !failed.is_empty() {
+                let (solution, reasoning) =
+                    (stripped(args, "solution")?, stripped(args, "reasoning")?);
+                if solution.is_empty() || reasoning.is_empty() {
+                    let mut words = Vec::new();
+                    for p in &failed {
+                        let profile = p.requirements.to_py();
+                        let field = |name: &str| -> R<String> {
+                            py_repr(profile.get(name).unwrap_or(&Py::None))
+                        };
+                        words.push(format!(
+                            "{} ran on {} {} at {} with solution {} and reasoning {}, and failed \
+                             substantively ({}; evidence {})",
+                            p.expectation.as_deref().unwrap_or("None"),
+                            p.runtime.as_deref().unwrap_or("None"),
+                            p.model
+                                .as_deref()
+                                .filter(|m| !m.is_empty())
+                                .unwrap_or("(its default model)"),
+                            p.effort
+                                .as_deref()
+                                .filter(|e| !e.is_empty())
+                                .unwrap_or("its default effort"),
+                            field("solution")?,
+                            field("reasoning")?,
+                            p.level
+                                .as_deref()
+                                .filter(|l| !l.is_empty())
+                                .unwrap_or("review blocked"),
+                            listed(&p.evidence)?
+                        ));
+                    }
+                    return Ok(plain_refusal(format!(
+                        "this revises or continues work that failed substantively ({how}): {}. A \
+                         revision of failed work is reassessed, not escalated (owner, D4): state \
+                         `solution` (is the answer known?) and `reasoning` for the revision \
+                         yourself, judged afresh from the evidence -- the same values are allowed \
+                         if they are still right",
+                        words.join("; ")
+                    )));
+                }
+                let shown: Vec<Py> = failed
+                    .iter()
+                    .map(|p| {
+                        pyjson::dict([
+                            ("expectation", Py::opt_str(p.expectation.as_deref())),
+                            ("started", Py::opt_str(p.started.as_deref())),
+                            ("runtime", Py::opt_str(p.runtime.as_deref())),
+                            ("model", Py::opt_str(p.model.as_deref())),
+                            ("effort", Py::opt_str(p.effort.as_deref())),
+                            ("requirements", p.requirements.to_py()),
+                            ("level", Py::opt_str(p.level.as_deref())),
+                            ("failure_class", Py::opt_str(p.failure_class.as_deref())),
+                            ("evidence", strs(&p.evidence)),
+                        ])
+                    })
+                    .collect();
+                let evidence: Vec<String> =
+                    failed.iter().flat_map(|p| p.evidence.clone()).collect();
+                let mut said = pyjson::dict([
+                    ("prior", Py::List(shown)),
+                    ("evidence", strs(&evidence)),
+                    (
+                        "restated",
+                        pyjson::dict([
+                            ("solution", Py::str(&solution)),
+                            ("reasoning", Py::str(&reasoning)),
+                        ]),
+                    ),
+                ]);
+                if source != "stated" || overridden || value == "implements" {
+                    said.set("detected", Py::Bool(true));
+                }
+                reassessment = Some(said);
+            }
         }
-    }
-    if crate::work_routing::is_review(rec, persona.as_deref(), None)? {
-        return fwd("review work, whose readiness Python reads");
     }
     let routed = crate::work_routing::routing_inputs(
         rec,
@@ -820,7 +1185,7 @@ pub(crate) fn delegate(
             advisory_by: Some(&w.actor),
             activity: activity.as_deref(),
             persona: persona.as_deref(),
-            repository: None,
+            repository: repository.as_ref(),
             requirements: required.requirements.as_ref(),
         },
     )?;
@@ -829,6 +1194,11 @@ pub(crate) fn delegate(
         .and_then(|r| r.get("required_tier"))
         .is_some_and(Py::truthy);
     let mut warnings = required.warnings.clone();
+    // A review over work that returned incomplete is warned, not refused.
+    if crate::work_routing::is_review(rec, persona.as_deref(), repository.as_ref())? {
+        let over = if reviewed.is_empty() { &parent } else { &reviewed };
+        warnings.extend(review_readiness(rec, over)?);
+    }
     if !inferred.is_empty() {
         warnings.push(format!(
             "requires {} was inferred from the brief's wording (it mentions a UI build, \
@@ -911,8 +1281,14 @@ pub(crate) fn delegate(
     if !reach.is_empty() {
         detail.set("reach", Py::str(&reach));
     }
+    if let Some(repository) = &repository {
+        detail.set("repository", repository.clone());
+    }
     if let Some(routed) = &routed {
         detail.set("routing", routed.clone());
+    }
+    if let Some(reassessment) = &reassessment {
+        detail.set("reassessment", reassessment.clone());
     }
     if let Some(governed) = &governed {
         detail.set("governed", strs(governed));
@@ -959,6 +1335,9 @@ pub(crate) fn delegate(
     delegated.set("constraints", Py::None);
     if let Some(routed) = &routed {
         delegated.set("routing", routed.clone());
+    }
+    if let Some(reassessment) = &reassessment {
+        delegated.set("reassessment", reassessment.clone());
     }
     if !inferred.is_empty() {
         delegated.set("requires_inferred", strs(&inferred));
