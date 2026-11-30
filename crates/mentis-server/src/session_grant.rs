@@ -66,7 +66,7 @@ const PARTICIPANTS: &str = "SELECT id, family, link_from, body FROM entry \
 const LATER: &str = "SELECT link_from FROM entry WHERE link_relation = 'supersedes' \
      AND link_from IN (SELECT value FROM json_each(?1))";
 /// `links(relation=supersedes, to_any=ids)`: those with a later version or a deletion.
-const RENAMED: &str = "SELECT link_to FROM entry WHERE link_relation = 'supersedes' \
+pub(crate) const RENAMED: &str = "SELECT link_to FROM entry WHERE link_relation = 'supersedes' \
      AND link_to IN (SELECT value FROM json_each(?1))";
 /// A dispatched run as this Participant (`bindable_problem`'s `execution-started`), read by its
 /// actor (`+act` keeps the planner off the act index, whose run grows with the Brain).
@@ -216,8 +216,16 @@ fn fold(name: &str) -> String {
 
 /// `participant_names.reserved_as(alias) is not None`.
 pub(crate) fn reserved(alias: &str) -> bool {
+    reserved_as(alias).is_some()
+}
+
+/// `participant_names.reserved_as(alias)`: the reserved name this alias matches.
+pub(crate) fn reserved_as(alias: &str) -> Option<&'static str> {
     let f = fold(alias);
-    !f.is_empty() && RESERVED.iter().any(|n| fold(n) == f)
+    if f.is_empty() {
+        return None;
+    }
+    RESERVED.iter().find(|n| fold(n) == f).copied()
 }
 
 /// `session_identity._HOST_OK.sub("-", text)`: every run of anything but ASCII letters, digits,

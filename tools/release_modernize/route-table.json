@@ -260,6 +260,12 @@
       "owner": "rust"
     },
     {
+      "id": "conversation-participants-compat",
+      "method": "POST",
+      "path": "/api/conversations/{}/participants",
+      "owner": "rust"
+    },
+    {
       "id": "turn-view",
       "method": "GET",
       "path": "/api/turns/{}",

@@ -28,6 +28,7 @@ pub mod pressure;
 pub mod pypath;
 mod pyurl;
 mod review_writes;
+pub mod add_participant;
 pub mod route_table;
 pub mod session_grant;
 pub mod session_work;
@@ -70,6 +71,8 @@ pub const HANDLERS: &[&str] = &[
     "record-only-post-compat",
     "conversation-turns",
     "conversation-turns-compat",
+    "conversation-participants",
+    "conversation-participants-compat",
     "static",
     "posts",
     "conversation-collection",
