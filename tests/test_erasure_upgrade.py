@@ -1,6 +1,6 @@
 """RELEASE GATE (owner, 2026-11-30, release-blocking): upgrading to `0006-entry-fts-upkeep` from
-the schema production runs (ledger 0001-0003) and from the one TEST ran (0001-0005, without
-0006), interrupted at any point and recovered; and the remediation of a Brain the defect left
+the schemas production runs (ledger 0001-0002 or 0001-0003) and from the one TEST ran
+(0001-0005, without 0006), interrupted at any point and recovered; and the remediation of a Brain the defect left
 words in (`python -m mentis.brain remediate-erasure`), also interrupted and run again.
 
 Every Brain here is a pytest fixture Brain shaped like the real ones; no real Brain is touched.
@@ -27,6 +27,9 @@ pytestmark = pytest.mark.skipif(
 
 STEPS_FROM_3 = ["before-begin", "began", "after:0004-entry-fts", "after:0005-entry-fts-plan",
                 "after:0006-entry-fts-upkeep", "checked", "before-commit", "after-commit"]
+PRODUCTION = [(2, step) for step in STEPS_FROM_3[:2] + ["after:0003-operational-act-index"]
+              + STEPS_FROM_3[2:]] + [(3, step) for step in STEPS_FROM_3]
+IDS = [m.id for m in M.MIGRATIONS]
 STEPS_FROM_5 = ["before-begin", "began", "after:0006-entry-fts-upkeep", "checked",
                 "before-commit", "after-commit"]
 
@@ -43,14 +46,21 @@ def _kept_rows(before, after):
 
 @pytest.fixture(scope="module")
 def production_shaped(tmp_path_factory):
-    """Ledger 0001-0003, as DAY-TO-DAY: content, one Conversation already deleted there."""
-    root = str(tmp_path_factory.mktemp("prod") / "brain")
-    with world.at_schema(3):
-        ids = world.build(root, extra_posts=40)
-        with world.World(root) as w:
-            world.delete(w, ids["later"]["id"], ids["me"])
-    assert [r["id"] for r in M.status_of(root).ledger][-1] == "0003-operational-act-index"
-    return ids
+    """`production_shaped(count)`: a Brain at ledger 0001-000`count`, as DAY-TO-DAY: content,
+    one Conversation already deleted there."""
+    made = {}
+
+    def shaped(count):
+        if count not in made:
+            root = str(tmp_path_factory.mktemp(f"prod{count}") / "brain")
+            with world.at_schema(count):
+                ids = world.build(root, extra_posts=40)
+                with world.World(root) as w:
+                    world.delete(w, ids["later"]["id"], ids["me"])
+            assert [r["id"] for r in M.status_of(root).ledger] == IDS[:count]
+            made[count] = ids
+        return made[count]
+    return shaped
 
 
 @pytest.fixture(scope="module")
@@ -68,9 +78,10 @@ def test_shaped(tmp_path_factory):
     return ids
 
 
-@pytest.mark.parametrize("step", STEPS_FROM_3)
-def test_upgrade_from_production_schema_killed_at_every_step(production_shaped, tmp_path, step):
-    ids = production_shaped
+@pytest.mark.parametrize("count,step", PRODUCTION)
+def test_upgrade_from_production_schema_killed_at_every_step(production_shaped, tmp_path, count,
+                                                             step):
+    ids = production_shaped(count)
     root = world.copy(ids["root"], str(tmp_path / "brain"))
     before = world.records(root)
     world.kill_at("migrate", root, step, temp=str(tmp_path / "sqlite-temp"))
@@ -79,10 +90,9 @@ def test_upgrade_from_production_schema_killed_at_every_step(production_shaped, 
         assert (st.state, st.version) == (M.OPEN, 6), st.problems
     else:
         # one transaction: exactly where it was
-        assert (st.state, st.version) == (M.NEEDS_MIGRATE, 3), (st.state, st.problems)
+        assert (st.state, st.version) == (M.NEEDS_MIGRATE, count), (st.state, st.problems)
         assert world.records(root) == before
-        assert M.apply(root)["applied"] == [
-            "0004-entry-fts", "0005-entry-fts-plan", "0006-entry-fts-upkeep"]
+        assert M.apply(root)["applied"] == IDS[count:]
     _kept_rows(before, world.records(root))
     world.sound(root)
     gone = world.seeded_words()
@@ -203,7 +213,7 @@ def test_a_killed_remediation_is_run_again(test_shaped, tmp_path, step):
 
 
 def test_remediation_refuses_what_it_must_not_touch(tmp_path, production_shaped, test_shaped):
-    old = world.copy(production_shaped["root"], str(tmp_path / "old" / "brain"))
+    old = world.copy(production_shaped(3)["root"], str(tmp_path / "old" / "brain"))
     before = world.records(old)
     with pytest.raises(R.Refused, match="never ran 0004"):
         R.remediate(old)

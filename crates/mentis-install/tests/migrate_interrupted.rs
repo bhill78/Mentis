@@ -1,6 +1,6 @@
 //! RELEASE GATE (owner, 2026-11-30, release-blocking): the Rust migration to
-//! `0006-entry-fts-upkeep`, killed part way from the schema production runs (0001-0003) and
-//! from the one TEST ran (0001-0005 without 0006), leaves the Brain exactly where it was or
+//! `0006-entry-fts-upkeep`, killed part way from the schemas production runs (0001-0002 or
+//! 0001-0003) and from the one TEST ran (0001-0005 without 0006), leaves the Brain exactly where it was or
 //! exactly upgraded; run again it completes, with integrity, the chain, every earlier record
 //! row and the erasure guarantees holding. Python's runner and the remediation are
 //! `tests/test_erasure_upgrade.py`.
@@ -80,7 +80,7 @@ if count == 5:
     assert report["ok"], json.dumps(report["checks"], indent=1)
     gone |= w.seeded_words() | set(ids["doomed"]["many"])
 with w.World(root) as world:
-    if count == 3:
+    if count < 5:
         w.delete(world, ids["doomed"]["id"], ids["me"])
         gone |= w.seeded_words() | set(ids["doomed"]["many"])
     got = w.delete(world, ids["later"]["id"], ids["me"])
@@ -190,6 +190,11 @@ fn interrupted_from(count: usize) {
 #[test]
 fn from_the_schema_production_runs() {
     interrupted_from(3);
+}
+
+#[test]
+fn from_the_schema_before_the_act_index() {
+    interrupted_from(2);
 }
 
 #[test]
