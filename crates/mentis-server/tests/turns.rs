@@ -1012,7 +1012,6 @@ fn steps(ids: &Value) -> Vec<Value> {
     for (n, (who, op)) in [
         (&plain, "record_material"),
         (&plain, "challenge"),
-        (&plain, "open_topic"),
         (&organising, "open_topic"),
         (&plain, "record_discovered_work"),
         (&cli, "record_material"),
