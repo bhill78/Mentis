@@ -296,11 +296,18 @@ Progress after the inventory commit:
   (`mars::failure::unstarted_resumption`), and a before-start failure uses up the hand-off it
   failed, so a later retry is not refused for naming none (`mars/admission.rs`).
 
-  **Open, and urgent for a native TEST:** a native run's call to an operation Rust does not
-  answer (the still-Python names above, and every forwarded shape, such as `delegate` naming a
-  runtime) reaches a Python that does not hold the run's grant, so by the code it is refused.
-  Closing it is either porting those shapes or giving Python the grant, as session grants are
-  handed over; that choice is the coordinator's.
+- **The bridge for what Python still answers (coordinator, 2026-11-30).** A native run's call
+  to an operation Rust does not answer (the still-Python names above, and every forwarded shape,
+  such as `delegate` naming a runtime) is forwarded with the grant the front admitted it by, in
+  one header beside the boot secret (`X-Mentis-Native-Grant`, `NativeGrants::handover`). Any
+  such header a caller sent is taken out of every forwarded request. Python believes it only
+  with the secret, only at `/api/worker`, only for the token it names and only when it is
+  exactly a grant, and holds it for that call: it is never stored or mirrored, so a run's end
+  revokes it with no second step (`web._handed_grant`). Retire it with the last forwarded
+  operation. Tests: `tests/test_native_grant_handover.py`,
+  `crates/mentis-server/tests/native_grant_handover.rs`. A child delegated by a forwarded call
+  is started by Python's hand-off, which does not say it is child work of this run: while the
+  server drains it is held rather than started.
 
 The remaining baseline count is therefore **12 still-Python names** (`delegate` keeps the
 forwarded shapes above).
