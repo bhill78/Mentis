@@ -2525,7 +2525,6 @@ fn what_rust_forwards_it_leaves_unwritten() {
     let r = |k: &str| answering(&ids, k);
     let mut unrun = r("f8");
     unrun["run"] = Value::Null;
-    let other = ids["runs"]["r1"]["turn"].clone();
     // `respond`: what is a claim, a choice, a placement or a form, or isn't admitted, forwards.
     for (g, args) in [
         (r("f1"), json!({"text": "done", "fulfils": true, "op_key": "g1"})),
