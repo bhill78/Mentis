@@ -753,6 +753,24 @@ def wording(root):
     act("work-discovered", agent, leaf, turn=found_turn, about=[found])
     act("expectation-assigned", agent, found, turn=found_turn, about=[helper],
         detail={"picked_up_under": leaf, "references": [result]})
+    # HELD ARTIFACTS: one posted with a request, one whose bytes are gone, one referenced.
+    from mentis import artifacts
+    from mentis.spine import held as held_bytes
+
+    def keep(body, name):
+        return artifacts.hold(
+            corpus, cv, body, act=artifacts.SUBMITTED, actor=owner, source="wording",
+            door="wording", claimed_name=name, claimed_media_type="text/markdown")["admission"]
+
+    notes, lost, unnamed = keep(b"# notes", "notes.md"), keep(b"# gone", "gone.md"), keep(
+        b"# bare", None)
+    carrying = cv.say(c, owner, [text("Read these."),
+                                 *[{"type": "file", "ref": r, "media_type": "text/markdown"}
+                                   for r in (notes, lost, unnamed)]],
+                      addressed_to=[agent], written_by=owner)
+    cv.expect(carrying, of=agent, kind="result", by=owner)
+    held_bytes.path(corpus.root, held_bytes.digest_of(
+        corpus.read([lost])[0]["body"]["locator"])).unlink()
     corpus.close()
     print("{}")
 
@@ -766,7 +784,11 @@ def posts(root):
     cv = worker.Surface(root, corpus=corpus).cv
     out = []
     for act in cv.history(act="expectation-recorded"):
+        from mentis import artifacts
+        offered = [w["ref"] for w in artifacts.available(
+            corpus, cv, {"expectation": act["id"], "delivered": []})]
         out.append({"request": act["id"],
+                    "offer": dispatch._offer(corpus, offered) if offered else "",
                     "replying": threads.reply_target_block(cv, act["id"]),
                     "posts": dispatch.posts_lines(dispatch.referenced_posts(cv, act["id"]))})
     print(json.dumps(out))

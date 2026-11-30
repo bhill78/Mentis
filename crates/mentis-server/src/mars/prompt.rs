@@ -71,6 +71,8 @@ pub fn compose(authored: &Authored) -> Result<Composition, String> {
     }
     // THE POSTS DELEGATED WORK ANSWERS TO, where Python tells them: before its permissions.
     situation.push_str(&authored.posts);
+    // THE ARTIFACTS IT MAY READ, after them.
+    situation.push_str(&authored.offered);
     if let Some(note) = authored.follow_up_note.as_deref() {
         situation.push_str(note);
     }
@@ -537,6 +539,7 @@ mod tests {
             resume_words: None,
             replying: String::new(),
             posts: String::new(),
+            offered: String::new(),
             restarted: None,
             previous_reply: None,
             by_owner: true,
