@@ -1500,6 +1500,7 @@ fn owe(
             persona: persona.as_deref(),
             repository: planned.repository.as_ref(),
             requirements: planned.requirements.as_ref(),
+            ..Default::default()
         },
     )?;
     let kept = match (&spec.runtime, &continued) {
