@@ -135,8 +135,9 @@ Progress after the inventory commit:
   the carried work's thread and where the execution may act; a deleted post still forwards.
 
 - `respond` attaches the run's waiting decision forms to its answer post natively
-  (`attach_pending_forms`). Still forwarded: a reply that claims an outcome or could hold a
-  written choice, and a second `request_decision` that folds into a waiting form.
+  (`attach_pending_forms`), and a later `request_decision` of the same run joins its waiting
+  form (`_pending_form_of_run`). Still forwarded: a reply that claims an outcome or could hold
+  a written choice, and a waiting form a question of which has a later word.
 
 The remaining baseline count is therefore **15 still-Python names**.
 
