@@ -198,10 +198,13 @@ Progress after the inventory commit:
   (`artifacts::handed_part`: reach, held, then the part's kind from the bytes), as ordinary
   parts of the Turn that asks for it.
 
+  And: the Conversation's reach passed on only by work that has it; a `restricted` child
+  (`artifacts::restrict`); and a delegation into a Conversation this run opened itself under its
+  request (`_where`, with its structured place refusal).
+
   Forwarded, decided before anything is written: a hand-started session; picked-up discovered
-  work (`expectation`); `execution_mode`; `reach: "conversation"`; a named
-  `runtime`, `model` or `effort` and their bases; `topics`; `restricted`; another Conversation;
-  a parent that is a finding; a renamed Participant; a Participant with a declared runtime
+  work (`expectation`); `execution_mode`; a named `runtime`, `model` or `effort` and their
+  bases; `topics`; a parent that is a finding; a renamed Participant; a Participant with a declared runtime
   default (the MARS catalogue judges it); an unseen follow-up of the owner's (shown instead);
   governing material or a referenced post that is deleted or inert (Python's refusal words). On
   TEST's last 400 delegations 89 name a runtime: that is the next shape to port, and it needs

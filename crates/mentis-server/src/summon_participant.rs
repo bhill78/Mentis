@@ -13,7 +13,7 @@ use crate::leases::{Answer, plain_refusal, structured};
 use crate::session_grant::{alias_problem, participants, reserved};
 use crate::turns::{CONVERSATION, World, act, admitted, link, who};
 
-fn structured_refusal(
+pub(crate) fn structured_refusal(
     op: &str,
     boundary: &str,
     msg: String,

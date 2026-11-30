@@ -6,7 +6,7 @@
 //! references, stated requirements and whether it is handed back). Everything this port does
 //! not read is decided before anything is written and forwards, so Python answers it whole:
 //! a hand-started session, picked-up discovered work, `execution_mode`,
-//! a widened `reach`, a named runtime, model or effort (and their
+//! a named runtime, model or effort (and their
 //! bases), `topics`, `restricted`, another Conversation, a parent that is a finding, a
 //! Participant with a declared runtime default (the MARS catalogue judges it), and an unseen
 //! follow-up of the owner's.
@@ -63,7 +63,7 @@ const DIFFICULTIES: [&str; 6] = [
 const TIERS: [&str; 3] = ["economy", "coding", "frontier"];
 
 /// The arguments this port does not read at all: each forwards, before anything is read.
-const FORWARDED: [(&str, &str); 9] = [
+const FORWARDED: [(&str, &str); 8] = [
     ("expectation", "picked-up discovered work"),
     ("execution_mode", "a stated execution mode"),
     ("runtime", "a named runtime"),
@@ -72,7 +72,6 @@ const FORWARDED: [(&str, &str); 9] = [
     ("constraint_basis", "a constraint's basis"),
     ("constraint_bases", "a constraint's bases"),
     ("topics", "Topics to file the delegation under"),
-    ("restricted", "a restricted child"),
 ];
 
 fn strip(text: &str) -> &str {
@@ -1014,7 +1013,16 @@ pub(crate) fn delegate(
     let reach = stripped(args, "reach")?;
     match reach.as_str() {
         "" | "work" => {}
-        "conversation" => return fwd("a child given its Conversation's reach"),
+        "conversation" => {
+            // Only work that reaches the Conversation itself can pass that on.
+            if !crate::artifacts::reaches_conversation(rec, &parent)? {
+                return Ok(plain_refusal(
+                    "this work does not reach its Conversation, so it cannot give a child that \
+                     reach"
+                        .into(),
+                ));
+            }
+        }
         other => {
             return Ok(plain_refusal(format!(
                 "reach is 'work' or 'conversation', not {}",
@@ -1252,9 +1260,65 @@ pub(crate) fn delegate(
     let Some(conversation) = w.here.clone().filter(|h| !h.is_empty()) else {
         return fwd("a grant naming no Conversation");
     };
-    let asked_conversation = stripped(args, "conversation")?;
-    if !asked_conversation.is_empty() && asked_conversation != conversation {
-        return fwd("a delegation into another Conversation");
+    // Or one this execution opened itself under this request: read from the record, never
+    // claimed (`_where`).
+    let asked_conversation = match args.get("conversation") {
+        None => String::new(),
+        Some(v) if !v.truthy() => String::new(),
+        Some(Py::Str(asked)) => asked.clone(),
+        Some(_) => return fwd("a Conversation named by something that isn't an id"),
+    };
+    let dispatched_into = conversation.clone();
+    let conversation = if asked_conversation.is_empty() || asked_conversation == conversation {
+        conversation
+    } else {
+        let quoted = repr(&asked_conversation)?;
+        if !crate::session_work::is_kind(rec, &asked_conversation, "conversation")? {
+            return Ok(plain_refusal(format!(
+                "{quoted} is not a Conversation in this record"
+            )));
+        }
+        let opened = rec.children(&parent)?.into_iter().any(|a| {
+            a.is("conversation-opened") && a.conversation.as_deref() == Some(&asked_conversation)
+        });
+        if !opened {
+            return Ok(crate::summon_participant::structured_refusal(
+                "delegate",
+                "place",
+                format!(
+                    "this execution was dispatched into {} and may act there, or in a \
+                     Conversation it opened itself under this request. {quoted} is neither. Open \
+                     one, or return the need.",
+                    repr(&dispatched_into)?
+                ),
+                format!(
+                    "{quoted} is not a Conversation this execution was dispatched into or opened \
+                     itself"
+                ),
+                vec![
+                    "name the Conversation you were dispatched into (or none)".into(),
+                    "open_conversation(name) and act there".into(),
+                    "return the need in your answer".into(),
+                ],
+                Some(
+                    "whoever may act in that Conversation, by doing it themselves or handing you \
+                     work there"
+                        .into(),
+                ),
+            ));
+        }
+        asked_conversation
+    };
+    // A restricted child: its returns are its own. The restriction says why.
+    let restricted = args.get("restricted").is_some_and(Py::truthy);
+    let restricted_because = match args.get("restricted_because") {
+        None => "restricted by its delegation".to_owned(),
+        Some(v) if !v.truthy() => "restricted by its delegation".to_owned(),
+        Some(Py::Str(why)) => why.clone(),
+        Some(_) => return fwd("a restriction's reason that isn't text"),
+    };
+    if restricted && strip(&restricted_because).is_empty() {
+        return fwd("a restriction that says no why, which Python refuses in its own way");
     }
     let because = match args.get("because") {
         None => Py::None,
@@ -1342,6 +1406,10 @@ pub(crate) fn delegate(
         vec![Py::str(&target)],
         detail,
     )?;
+    if restricted {
+        let id = (world.new_id)("opr");
+        crate::artifacts::restrict(rec, &child, &w.actor, &restricted_because, world.now, id)?;
+    }
     let mut delegated = pyjson::dict([
         ("participant", Py::str(&target)),
         ("persona", Py::opt_str(persona.as_deref())),
@@ -1357,7 +1425,7 @@ pub(crate) fn delegate(
         "reach",
         Py::str(if reach.is_empty() { "work" } else { &reach }),
     );
-    delegated.set("restricted", Py::Bool(false));
+    delegated.set("restricted", Py::Bool(restricted));
     delegated.set("constraints", Py::None);
     if let Some(routed) = &routed {
         delegated.set("routing", routed.clone());
