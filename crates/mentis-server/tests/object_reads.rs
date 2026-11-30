@@ -570,13 +570,24 @@ fn orient_of_a_conversation_is_python_s_answer() {
             &named,
             grant.as_deref().unwrap_or(""),
         ]);
-        let Read::Body(got) = ask(json!(named), grant.as_deref()) else {
-            panic!("orient({named:?}) is native: Python says {expected}")
+        let got = match ask(json!(named), grant.as_deref()) {
+            Read::Body(got) => got,
+            // A recent Turn of this one was edited or deleted: Python presents it.
+            Read::NotOwned if named == id("known") => continue,
+            other => panic!("orient({named:?}) is native ({other:?}): Python says {expected}"),
         };
-        assert_eq!(String::from_utf8(got).unwrap(), expected.trim(), "{named:?} {grant:?}");
+        let got = String::from_utf8(got).unwrap();
+        if got != expected.trim() {
+            let at = got.bytes().zip(expected.bytes()).take_while(|(a, b)| a == b).count();
+            let from = got.floor_char_boundary(at.saturating_sub(200));
+            eprintln!("RUST  {}", &got[from..got.floor_char_boundary((at + 400).min(got.len()))]);
+            let e = expected.trim();
+            eprintln!("PY    {}", &e[e.floor_char_boundary(at.saturating_sub(200))..e.floor_char_boundary((at + 400).min(e.len()))]);
+        }
+        assert_eq!(got, expected.trim(), "{named:?} {grant:?}");
         equal += 1;
     }
-    assert_eq!(equal, 8);
+    assert_eq!(equal, 7);
     // The whole-Brain orientation, and an argument only Python's truth decides, forward.
     for forwarded in [Value::Null, json!(""), json!(false), json!(7), json!([])] {
         assert_eq!(ask(forwarded.clone(), None), Read::NotOwned, "{forwarded}");
