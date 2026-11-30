@@ -3,10 +3,31 @@
 use std::path::{Path, PathBuf};
 
 use mentis_record::pyjson::Py;
-use mentis_record::write::Writer;
+use mentis_record::write::{WriteError, Writer};
 
 use crate::artifacts::{Rec, Stop};
 use crate::turns::authority_for_start;
+
+/// What a grant may call under the authority in force now (`web._authority_now`, then
+/// `permitted`). Read through the writer, at its position; nothing is written.
+pub(crate) fn permitted_now(
+    writer: &Writer,
+    root: PathBuf,
+    scope: String,
+    operations: Option<Vec<String>>,
+    expectation: String,
+) -> Result<Vec<&'static str>, WriteError> {
+    writer.run(move |tx| {
+        let mut rec = Rec::new(tx, &root);
+        crate::turns::permitted_now(&mut rec, &scope, operations.as_deref(), Some(&expectation))
+            .map_err(|stop| match stop {
+                Stop::Write(error) => error,
+                Stop::Forward(detail) => WriteError::Refused {
+                    detail: format!("native authority could not be confirmed: {detail}"),
+                },
+            })
+    })
+}
 
 pub fn read(
     writer: &Writer,

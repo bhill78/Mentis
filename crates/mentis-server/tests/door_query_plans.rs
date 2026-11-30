@@ -738,6 +738,19 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     linked_on(&reader, if linked.is_empty() { &largest } else { &linked });
     responses_on(&reader, &largest);
     owed_on(&reader, &largest);
+    // The whole-Brain orientation: every Conversation and Kind is its answer, each read by index.
+    let caller = mentis_server::orient::Caller {
+        path: root.to_string_lossy().into_owned(),
+        may: Vec::new(),
+        session: false,
+    };
+    assert!(
+        matches!(
+            mentis_server::orient::read_whole(&reader, &caller, 1_764_340_000.0),
+            worker_reads::Read::Body(_)
+        ),
+        "the whole-Brain orientation answers on the Brain copy"
+    );
 
     let mut statements = BTreeMap::<String, u32>::new();
     for file in std::fs::read_dir(&trace).unwrap() {

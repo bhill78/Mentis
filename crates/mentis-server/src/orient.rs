@@ -1,23 +1,58 @@
-//! `orient` for a named Conversation at the agent door (M3): `Surface.orient`, which answers with
-//! `orientation.foundation` under the grant's read scope. The foundation is
-//! `mentis_ops::brief::durable_foundation`, the one `brief` composes from.
+//! `orient` at the agent door (M3): `Surface.orient`. With a Conversation it answers
+//! `orientation.foundation` under the grant's read scope (`mentis_ops::brief::durable_foundation`,
+//! the one `brief` composes from). Without one it answers for the whole Brain: every Conversation
+//! with its Turn count, the Kinds in brief, the standing governance and what this caller may do.
 //!
-//! **Equal bytes or forward.** Without a Conversation `orient` lists every Conversation with its
-//! Turn count, the Kinds and the standing governance, and says what the caller may do: Python's
-//! still. A foundation shape the composer does not read forwards whole.
+//! **Equal bytes or forward.** A shape a composer does not read forwards whole.
 //!
-//! `cache` always says the answer was computed for this call: nothing is kept here.
+//! The whole-Brain answer costs what Python's does (it lists every Conversation and counts every
+//! Kind), computed for each call: `cache` always says so, because nothing is kept here.
 
+use std::time::Instant;
+
+use mentis_ops::kinds::{Kinds, KindsArgs, KindsPage};
 use mentis_ops::pyjson::{Py, dict};
-use mentis_ops::{OpError, ReadClass};
-use mentis_record::{Flow, Param, RecordReader};
+use mentis_ops::{OpError, ReadClass, ReadRequest};
+use mentis_record::{Flow, Param, READ_SCOPE_LIMIT, RecordReader};
 use serde_json::{Map, Value};
 
 use crate::leases::is_py_space;
 use crate::worker_reads::Read;
 
-/// The op this answers, where it names a Conversation.
+/// The op this answers.
 pub const MOVED: [&str; 1] = ["orient"];
+
+/// `worker.SESSION_NEEDS_UNDER`: what a hand-started session may call only under a request it
+/// recorded.
+const SESSION_NEEDS_UNDER: [&str; 8] = [
+    "delegate",
+    "summon_participant",
+    "attach_follow_up",
+    "change_workflow",
+    "resume_intake",
+    "write_source",
+    "record_discovered_work",
+    "take_up",
+];
+
+/// Who is asking for the whole-Brain orientation, as the door admitted them.
+pub struct Caller {
+    /// The record's path, as the server that holds it names it (`Surface.path`).
+    pub path: String,
+    /// `permitted(scope, operations)` under the authority in force.
+    pub may: Vec<&'static str>,
+    /// A hand-started session's grant (`manual-session`), told apart what needs a request.
+    pub session: bool,
+}
+
+/// Whether the call asks for the whole Brain: `if conversation:` is false.
+pub fn asks_whole(args: &Map<String, Value>) -> bool {
+    match args.get("conversation") {
+        None | Some(Value::Null | Value::Bool(false)) => true,
+        Some(Value::String(named)) => named.is_empty(),
+        Some(_) => false,
+    }
+}
 
 const IS_CONVERSATION: &str = "SELECT family, def_name FROM entry WHERE id = ?1";
 
@@ -44,7 +79,7 @@ fn answered(
     let named = match args.get("conversation") {
         Some(Value::String(named)) if !named.is_empty() => named,
         None | Some(Value::Null | Value::Bool(false) | Value::String(_)) => {
-            return Err(forward("the whole-Brain orientation has not moved"));
+            return Err(forward("the whole-Brain orientation is `read_whole`'s"));
         }
         Some(Value::Bool(true)) => return Ok(refused(NEEDS)),
         Some(_) => return Err(forward("a conversation Python's truth would decide")),
@@ -75,11 +110,154 @@ fn answered(
         .map_or_else(|| "brain".to_owned(), |held| format!("conversation:{held}"));
     let mut foundation =
         mentis_ops::brief::durable_foundation(record, ReadClass::Agent, conversation, &scope)?;
-    foundation.set(
-        "cache",
-        dict([("hit", Py::Bool(false)), ("coalesced", Py::Bool(false))]),
-    );
+    foundation.set("cache", computed());
     Ok(foundation)
+}
+
+/// `Surface._kinds_in_brief` over one read of `kinds`.
+fn kinds_in_brief(page: &KindsPage) -> Py {
+    let count = |value: Option<u64>| value.map_or_else(|| "None".to_owned(), |v| v.to_string());
+    let lines = page.kinds.iter().map(|kind| {
+        let head = format!("{}: {}", kind.kind, kind.entries);
+        let line = match &kind.split {
+            None => {
+                let why = if kind.ground == "standing_not_meaningful" {
+                    "standing not meaningful"
+                } else {
+                    "split unknown"
+                };
+                format!("{head} ({why})")
+            }
+            Some(split) if split.proposed.is_none() => format!(
+                "{head} (standing undeclared: {} unknown)",
+                count(split.unknown)
+            ),
+            Some(split) => {
+                let mut parts = vec![
+                    format!("{} recorded", count(split.recorded)),
+                    format!("{} proposed", count(split.proposed)),
+                    format!("{} standing", count(split.standing)),
+                    format!("{} history", count(split.history)),
+                ];
+                if let Some(unknown) = split.unknown.filter(|unknown| *unknown > 0) {
+                    parts.push(format!("{unknown} unknown"));
+                }
+                format!("{head} ({})", parts.join(", "))
+            }
+        };
+        Py::str(&line)
+    });
+    let definitions = format!(
+        "{} Kinds, {} Relations, {} links",
+        page.definitions.kinds, page.definitions.relations, page.links.total
+    );
+    dict([
+        ("as_read_at", Py::str(&page.as_read_at)),
+        ("lines", Py::List(lines.collect())),
+        ("definitions", Py::str(&definitions)),
+        (
+            "more",
+            Py::str(
+                "as read at that moment. Ask `kinds` for each Kind's fields and meaning, the full \
+                 proposed / standing / history / unknown split, and why any figure is unknown",
+            ),
+        ),
+    ])
+}
+
+fn whole(record: &dyn RecordReader, caller: &Caller, at: f64) -> Result<Py, OpError> {
+    let kinds = mentis_ops::run(
+        &Kinds,
+        record,
+        ReadClass::Agent,
+        &ReadRequest {
+            args: KindsArgs { at },
+            cursor: None,
+            limit: None,
+            deadline: Instant::now() + READ_SCOPE_LIMIT,
+        },
+    )?;
+    let kinds = kinds
+        .rows
+        .first()
+        .ok_or_else(|| forward("kinds answered no row"))?;
+    let mut scope = record.read_scope(ReadClass::Agent)?;
+    let conversations = mentis_ops::lists::orientation_conversations(&mut *scope)?;
+    let participants = mentis_ops::brief::participant_count(&mut *scope)?;
+    let governance = mentis_ops::brief::brain_wide_governance(&mut *scope)?;
+    drop(scope);
+    let words = |ops: Vec<&str>| Py::List(ops.into_iter().map(Py::str).collect());
+    let (may, later): (Vec<&str>, Vec<&str>) = if caller.session {
+        caller
+            .may
+            .iter()
+            .copied()
+            .partition(|op| !SESSION_NEEDS_UNDER.contains(op))
+    } else {
+        (caller.may.clone(), Vec::new())
+    };
+    let told = !caller.may.is_empty();
+    let mut out = dict([
+        ("corpus_id", Py::str(record.corpus_id())),
+        ("corpus_path", Py::str(&caller.path)),
+        (
+            "you_are_reading",
+            Py::str(
+                "the Mark IV record this worker was dispatched from. It is the only corpus this \
+                 surface can see.",
+            ),
+        ),
+        ("conversations", Py::List(conversations)),
+        ("participants", Py::int(participants)),
+        ("kinds", kinds_in_brief(kinds)),
+        ("standing_governance", Py::List(governance)),
+        ("you_may", if told { words(may) } else { Py::None }),
+        (
+            "you_may_because",
+            Py::str(if told {
+                "the grant this execution was dispatched with, as the Mentis that owns this \
+                 record reads it. Not a durable fact and not something the record holds -- ask \
+                 again and it is computed again."
+            } else {
+                "nothing answered for this call, so what you may do is whatever the door admits; \
+                 treat a refusal as the answer"
+            }),
+        ),
+        ("cache", computed()),
+    ]);
+    if caller.session && told {
+        out.set("you_may_only_under_a_request", words(later));
+        out.set(
+            "you_may_only_under_why",
+            Py::str(
+                "a hand-started session coordinates, and finds work, only under a request it \
+                 recorded: record_request first, then pass its expectation as `under`. Without \
+                 it these are refused. contribute needs no request.",
+            ),
+        );
+    }
+    Ok(out)
+}
+
+fn computed() -> Py {
+    dict([("hit", Py::Bool(false)), ("coalesced", Py::Bool(false))])
+}
+
+fn answer(got: Result<Py, OpError>) -> Read {
+    match got {
+        Ok(value) => Read::Body(value.dumps().into_bytes()),
+        Err(error) if crate::pressure::under_pressure(&error) => Read::Busy,
+        Err(OpError::Record(_)) => Read::Unavailable,
+        Err(_) => Read::NotOwned,
+    }
+}
+
+/// The whole-Brain `orient`, for a call [`asks_whole`] says asks it. `at` is the time its Kinds
+/// are said to be read at. Blocking.
+pub fn read_whole(record: &dyn RecordReader, caller: &Caller, at: f64) -> Read {
+    answer(crate::pressure::patiently(crate::pressure::patience(), || {
+        whole(record, caller, at)
+    }))
 }
 
 /// `orient` as the agent door asks it, for the Conversation the grant names. Blocking.
@@ -88,13 +266,7 @@ pub fn read(
     record: &dyn RecordReader,
     grant_conversation: Option<&str>,
 ) -> Read {
-    let got = crate::pressure::patiently(crate::pressure::patience(), || {
+    answer(crate::pressure::patiently(crate::pressure::patience(), || {
         answered(args, record, grant_conversation)
-    });
-    match got {
-        Ok(value) => Read::Body(value.dumps().into_bytes()),
-        Err(error) if crate::pressure::under_pressure(&error) => Read::Busy,
-        Err(OpError::Record(_)) => Read::Unavailable,
-        Err(_) => Read::NotOwned,
-    }
+    }))
 }
