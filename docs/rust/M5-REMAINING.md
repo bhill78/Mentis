@@ -20,10 +20,10 @@ No forward may be declared optional to avoid porting a record feature.
 ## 1. Posting — MANDATORY CORE
 
 The native posting door is `POST /fluid/api/posts` (`crates/mentis-server/src/front/post.rs`), for
-two shapes: the plain `record-only` post (`text`, optional `replies_to` and `op`), and
-`ask-participant` for new work or a reply that may continue work
-(`crates/mentis-server/src/agent_post.rs`, `agent_post_reply.rs`, `M5-agent-post.md`).
-Everything else about posting forwards.
+three shapes: the plain `record-only` post (`text`, optional `replies_to` and `op`),
+`ask-participant` for new work or a reply that may continue work, and `ask-mentis`
+(`crates/mentis-server/src/agent_post*.rs`, `M5-agent-post.md`). Everything else about posting
+forwards.
 
 ### 1.1 A request addressed to an agent — the owner-asked work path (mandatory; m7offline2 finding)
 
@@ -46,9 +46,9 @@ Native target shapes, in order (each richer element stays a compat forward until
    `repository`, `reach`, `yield_to_review`'s `review_of` inputs; Python's refusal words for an
    invalid consent; and a consent on a continuation whose work has a run open, which needs the
    native recheck of live runs (`consent._after_set`, an M4 seam).
-4. `ask-mentis` intake (`intake_carrier`, `follow_up_target`/`attach_at_posting`,
-   `carry_unaddressed` with join/assign/`grant_authority(AUTHORITY)`), then `ask_mentis`
-   permission objects.
+4. **Done:** `ask-mentis` intake and its permission object. Still forwarded (mandatory): a reply
+   `follow_up_target` hands straight to open work (`attach_at_posting`: attach, claim the
+   resumption, resume the carrier), and `resume_intake` (M4).
 5. `chose` (decision answers, withdrawals, reconsiderations) on posts.
 
 ### 1.2 The production posting door (mandatory)
