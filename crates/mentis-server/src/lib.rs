@@ -23,6 +23,7 @@ pub mod object_worker_reads;
 mod oracle;
 mod outcomes;
 pub mod pressure;
+pub mod pypath;
 mod pyurl;
 mod review_writes;
 pub mod route_table;

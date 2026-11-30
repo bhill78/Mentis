@@ -185,16 +185,23 @@ Progress after the inventory commit:
   The door takes the child's dispatch out of the answer and starts it natively as child work of
   the run that made it.
 
+  Also native: a `repository` for the child (a named absolute directory, normalized as Python
+  normalizes it on the platform it runs on -- `pypath.rs`, `ntpath` and `posixpath` of 3.12 --
+  or `true` for the directory the work itself declared); `review_of` and review work, with the
+  readiness warnings over work that returned incomplete (`review_readiness`); and the
+  reassessment of work that revises, continues or overrides work whose latest attempt failed
+  substantively (`_reassessment`, over the native `mentis_ops::evidence::substantive_failure`):
+  refused until the call states the solution and the reasoning itself, then recorded with what
+  the failed attempt had.
+
   Forwarded, decided before anything is written: a hand-started session; picked-up discovered
-  work (`expectation`); `execution_mode`; `artifacts`; `repository` and `review_of`;
-  `reach: "conversation"`; a named `runtime`, `model` or `effort` and their bases; `topics`;
-  `restricted`; another Conversation; a parent that is a finding; a renamed Participant; a
-  Participant with a declared runtime default (the MARS catalogue judges it); review work
-  (`review_readiness`); work that continues, revises or overrides other work (`_reassessment`
-  reads its evidence); an unseen follow-up of the owner's (shown instead); governing material or
-  a referenced post that is deleted or inert (Python's refusal words). On TEST's last 400
-  delegations that leaves roughly the delegations with no `repository`, `artifacts`, named
-  runtime or review step native; `repository` (303 of 400) is the next shape to port.
+  work (`expectation`); `execution_mode`; `artifacts`; `reach: "conversation"`; a named
+  `runtime`, `model` or `effort` and their bases; `topics`; `restricted`; another Conversation;
+  a parent that is a finding; a renamed Participant; a Participant with a declared runtime
+  default (the MARS catalogue judges it); an unseen follow-up of the owner's (shown instead);
+  governing material or a referenced post that is deleted or inert (Python's refusal words). On
+  TEST's last 400 delegations, 158 hand on `artifacts` and 89 name a runtime: those two are the
+  next shapes to port.
 
 The remaining baseline count is therefore **13 still-Python names** (`delegate` keeps the
 forwarded shapes above).

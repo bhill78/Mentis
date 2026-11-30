@@ -1292,6 +1292,42 @@ fn steps(ids: &Value) -> Vec<Value> {
     {
         step(&handing, op, to(extra, &format!("dl_bad{n}")));
     }
+    // A repository for the child: a named absolute directory, normalized as Python does; one
+    // that is not absolute; and the one the work itself declared, where it declared one.
+    step(&handing, op, to(json!({"participant": s("reviewer"),
+        "repository": " /srv/work//repo/./sub/../other/ "}), "dl_repo"));
+    step(&handing, op, to(json!({"repository": "srv/relative"}), "dl_repo_rel"));
+    step(&handing, op, to(json!({"repository": "   "}), "dl_repo_blank"));
+    step(&handing, op, to(json!({"repository": true}), "dl_repo_none"));
+    let declaring = grant(&s("coach"), "E-declares", Some(&s("declares")), &c1);
+    step(&declaring, op, to(json!({"repository": true}), "dl_repo_same"));
+    step(&declaring, op, to(json!({"participant": s("reviewer"), "repository": 1}), "dl_repo_one"));
+    // Review work: a review step of a delivered Workflow (its Persona says so), a review that
+    // names what it reviews and where, and one that is not this run's to hand to a review.
+    let mut reviewing = answering(ids, "rv");
+    reviewing["delivered"] = json!([s("review_workflow")]);
+    let review_step = format!("{}#review", s("review_workflow"));
+    step(&reviewing, op, to(json!({"participant": s("reviewer"), "activity": review_step}), "dl_rv1"));
+    step(&reviewing, op, to(json!({"participant": s("reviewer"),
+        "review_of": ids["runs"]["rv"]["exp"], "repository": "/srv/review/space"}), "dl_rv2"));
+    step(&reviewing, op, to(json!({"participant": s("reviewer"), "review_of": s("rv_done")}), "dl_rv3"));
+    step(&reviewing, op, to(json!({"participant": s("reviewer"), "review_of": s("plain")}), "dl_rv4"));
+    // A revision of work the owner rejected: refused until the call states the solution and the
+    // reasoning itself, then recorded with what the failed attempt had -- whether the record
+    // found the continuation, the caller stated it, or stated `new` over it.
+    let mut again = answering(ids, "ra");
+    again["delivered"] = json!([s("build_workflow")]);
+    let check = format!("{}#check", s("build_workflow"));
+    step(&again, op, to(json!({"activity": check}), "dl_ra1"));
+    step(&again, op, to(json!({"activity": check, "solution": "open"}), "dl_ra2"));
+    step(&again, op, to(json!({"activity": check, "solution": "open", "reasoning": "deep"}), "dl_ra3"));
+    step(&again, op, to(json!({"participant": s("reviewer"), "relation": "revises",
+        "relation_ref": s("ra_first"), "solution": "specified", "reasoning": "light"}), "dl_ra4"));
+    step(&again, op, to(json!({"participant": s("reviewer"), "relation": "revises",
+        "relation_ref": s("ra_first")}), "dl_ra5"));
+    step(&again, op, to(json!({"activity": check, "relation": "new"}), "dl_ra6"));
+    step(&again, op, to(json!({"activity": check, "relation": "new", "solution": "specified",
+        "reasoning": "substantial"}), "dl_ra7"));
     step(&none, op, to(json!({}), "dl_none"));
     let parked = grant(&s("coach"), "E-dl-parked", Some(&s("s_parked")), &c1);
     step(&parked, op, to(json!({}), "dl_parked"));
@@ -3128,15 +3164,10 @@ fn what_delegate_forwards_it_leaves_unwritten() {
         }
         args
     };
-    let review = format!("{}#review", s("review_workflow"));
-    let mut reviewing = g.clone();
-    reviewing["delivered"] = json!([s("review_workflow")]);
     let cases = [
         (g.clone(), to(json!({"expectation": s("t_free")}))),
         (g.clone(), to(json!({"execution_mode": "sandboxed"}))),
         (g.clone(), to(json!({"artifacts": ["adm-000000000001"]}))),
-        (g.clone(), to(json!({"repository": "/work/repo"}))),
-        (g.clone(), to(json!({"review_of": s("plain")}))),
         (g.clone(), to(json!({"runtime": "claude"}))),
         (g.clone(), to(json!({"model": "opus"}))),
         (g.clone(), to(json!({"effort": "high"}))),
@@ -3147,8 +3178,6 @@ fn what_delegate_forwards_it_leaves_unwritten() {
         (g.clone(), to(json!({"conversation": s("c3")}))),
         (g.clone(), to(json!({"participant": ["a"]}))),
         (g.clone(), to(json!({"because": 7}))),
-        // A review step: its readiness is read by Python.
-        (reviewing, to(json!({"activity": review}))),
         (session, to(json!({}))),
         (under_finding, to(json!({"participant": s("coach")}))),
     ];
@@ -3167,34 +3196,43 @@ fn what_delegate_forwards_it_leaves_unwritten() {
     assert_eq!(rows(&base), before, "nothing written");
 }
 
-/// A second delegation of the same activity to the same Participant continues the first, and
-/// work that continues other work is reassessed from evidence Python reads: it forwards.
+/// A second delegation of the same activity to the same Participant continues the first: the
+/// record finds it, the child keeps what that work needed, and the carrier is told so. (Was
+/// `a_delegation_that_continues_another_forwards_and_writes_nothing`, while reassessment was
+/// read by Python.)
 #[test]
-fn a_delegation_that_continues_another_forwards_and_writes_nothing() {
+fn a_delegation_that_continues_another_inherits_from_it() {
     let (base, ids) = seeded("delegate-continues");
     let s = |k: &str| ids[k].as_str().unwrap().to_owned();
     let g = handing(&ids);
-    let args = |key: &str| {
-        json!({"participant": s("builder"), "work": "build it",
-               "activity": format!("{}#build", s("build_workflow")), "op_key": key})
+    let args = |key: &str, extra: Value| {
+        let mut args = json!({"participant": s("builder"), "work": "build it",
+               "activity": format!("{}#build", s("build_workflow")), "op_key": key});
+        for (k, v) in extra.as_object().unwrap() {
+            args[k] = v.clone();
+        }
+        args
     };
     let w = window(&base);
     let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
-    let step = |key: &str, n: usize| {
-        json!({"grant": g, "op": "delegate", "args": args(key), "at": T0 + n as f64,
+    let step = |key: &str, n: usize, extra: Value| {
+        json!({"grant": g, "op": "delegate", "args": args(key, extra), "at": T0 + n as f64,
                "ids": (0..20).map(|i| format!("dc{n}-{i}")).collect::<Vec<_>>()})
     };
-    let first = rust_answer(&writer, &w, &step("first", 1));
+    let first = rust_answer(&writer, &w, &step("first", 1, json!({"solution": "open",
+        "reasoning": "deep"})));
     assert_eq!(first["status"], 200, "{first}");
+    let second = rust_answer(&writer, &w, &step("second", 2, json!({})));
     drop(writer);
     task.join();
-    let before = rows(&base);
-    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
-    let second = rust_answer(&writer, &w, &step("second", 2));
-    drop(writer);
-    task.join();
-    assert!(second.get("forwarded").is_some(), "{second}");
-    assert_eq!(rows(&base), before, "nothing written");
+    assert_eq!(second["status"], 200, "{second}");
+    let warned = second["body"]["warnings"].to_string();
+    assert!(
+        warned.contains("the record shows this continues")
+            && warned.contains(first["body"]["expectation"].as_str().unwrap())
+            && warned.contains("solution 'open' and reasoning 'deep'"),
+        "{second}"
+    );
 }
 
 #[test]
