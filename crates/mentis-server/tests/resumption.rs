@@ -477,6 +477,17 @@ fn same_rows(a: &Path, b: &Path) {
     assert_eq!(pr.keys().collect::<Vec<_>>(), rr.keys().collect::<Vec<_>>());
     for (t, p) in &pr {
         let r = &rr[t];
+        let only = |one: &[String], other: &[String]| {
+            one.iter()
+                .filter(|row| !other.contains(row))
+                .take(3)
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        if p != r {
+            println!("{t} only Python: {:#?}", only(p, r));
+            println!("{t} only Rust: {:#?}", only(r, p));
+        }
         for (p, r) in p.iter().zip(r) {
             assert_eq!(p, r, "one {t} row, column for column");
         }
