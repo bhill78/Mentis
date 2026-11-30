@@ -881,6 +881,152 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&cli, op, under);
     step(&bare, op, json!({"expectation": s("s_close"), "result": "done", "outcome": "again"}));
 
+    // `arm_detached`: the run's carrier arms a detached helper from its own promise post, within
+    // the thread of the request armed; what is refused is refused in Python's words, the listing
+    // of where a run may place its posts included.
+    let op = "arm_detached";
+    let arm = &ids["arm"];
+    let a = |k: &str| arm[k].as_str().unwrap().to_owned();
+    let r1 = answering(ids, "r1");
+    let armed = |post: &str, key: &str| {
+        json!({"what": "  deploy watcher
+", "result_location": " /tmp/deploy.log ",
+               "arming_post": post, "op_key": key})
+    };
+    let mut first = armed(&a("promise"), "ad1");
+    first["pid"] = json!(4242);
+    step(&r1, op, first.clone());
+    // A resend answers the same arm without its token; the key for another call is refused.
+    step(&r1, op, first);
+    step(&r1, op, armed(&a("promise"), "ad1"));
+    // A shorter wait, a fractional one, and a server that says no address.
+    let mut short = armed(&a("promise"), "ad2");
+    short["expires_in"] = json!(60);
+    step(&r1, op, short);
+    let mut part = armed(&a("promise"), "ad3");
+    part["expires_in"] = json!(1.5);
+    part["pid"] = Value::Null;
+    step(&r1, op, part);
+    step(&r1, op, armed(&a("promise"), "ad_noaddr"));
+    let mut most = armed(&a("promise"), "ad4");
+    most["expires_in"] = json!(21600);
+    // Another execution of the same request: no run of its own armed it.
+    let mut other_run = r1.clone();
+    other_run["instance"] = json!("E-unstarted");
+    step(&other_run, op, most);
+    for (n, (field, value)) in [
+        ("what", json!("   ")),
+        ("what", json!(7)),
+        ("result_location", Value::Null),
+        ("pid", json!(0)),
+        ("pid", json!(-3)),
+        ("pid", json!(true)),
+        ("pid", json!("12")),
+        ("pid", json!(1.5)),
+        ("expires_in", json!(0)),
+        ("expires_in", json!(-1)),
+        ("expires_in", json!(21601)),
+        ("expires_in", json!(21600.5)),
+        ("expires_in", json!(true)),
+        ("expires_in", json!("60")),
+        ("arming_post", Value::Null),
+        ("arming_post", json!(7)),
+        ("arming_post", json!("ent-ffffffffffff")),
+        ("arming_post", json!(s("workflow"))),
+        ("arming_post", ids["runs"]["r1"]["turn"].clone()),
+        ("arming_post", json!(a("elsewhere"))),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut args = armed(&a("promise"), &format!("ad_bad{n}"));
+        args[field] = value;
+        step(&r1, op, args);
+    }
+    // Nobody's request, another's, and no request at all.
+    let mut intruder = r1.clone();
+    intruder["participant"] = json!(s("builder"));
+    step(&intruder, op, armed(&a("promise"), "ad_other"));
+    step(&none, op, armed(&a("promise"), "ad_none"));
+    // Within the work: a post answering the request, one replying to work delegated under it,
+    // and one the request's recorded lineage reaches.
+    step(&answering(ids, "r3"), op, armed(&a("answered"), "ad5"));
+    step(&answering(ids, "r2"), op, armed(&a("delegated"), "ad6"));
+    let lineage = grant(&s("coach"), "E-named", Some(&a("named_req")), &c1);
+    step(&lineage, op, armed(&a("named_post"), "ad7"));
+    // Outside it, with the listing of where the run may place its posts.
+    step(&r1, op, armed(&a("stray"), "ad_stray"));
+    step(&r1, op, armed(&a("delegated"), "ad_sibling"));
+    step(&narrowed, op, armed(&a("follow_reply"), "ad_follow"));
+    step(&lineage, op, armed(&a("stray"), "ad_stray_named"));
+    step(&answering(ids, "r2"), op, armed(&a("stray"), "ad_stray_delegator"));
+    // An arm's own post is part of the work from then on; a met request arms nothing.
+    step(&r1, op, armed(&a("promise"), "ad8"));
+    let met = grant(&s("coach"), "E-met", Some(&a("met_req")), &c1);
+    step(&met, op, armed(&a("met_post"), "ad_met"));
+
+    // Placement (`_refuse_answer_placement`): an answer goes under the request's own post; any
+    // other post named is refused in words that say where it may go, listed from the thread.
+    let placed = answering(ids, "p1");
+    let op = "respond";
+    for (n, (key, named)) in [
+        ("reply_to", json!(a("stray"))),
+        ("replies_to", json!(a("placed_inside"))),
+        ("in_reply_to", json!(7)),
+        ("reply_turn", json!(["a", 2])),
+        ("replies_to", json!("ent-ffffffffffff")),
+        ("reply_to", json!(false)),
+        ("replies_to", json!(a("elsewhere"))),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut args = json!({"text": "here is the answer", "op_key": format!("pl{n}")});
+        args[key] = named;
+        step(&placed, op, args);
+    }
+    // Naming the request's own post is what happens anyway, and is accepted.
+    step(&placed, op, json!({"text": "under its own post", "op_key": "pl_own",
+                             "replies_to": ids["runs"]["p1"]["turn"], "reply_to": ""}));
+    step(&cli, "record_outcome", json!({"expectation": s("s_close"), "result": "partial",
+        "outcome": "half", "replies_to": a("stray"), "op_key": "pl_session"}));
+    // An outcome of the carried work is recorded against posts of that work's thread
+    // (`_outcome_misplaced`), in its Conversation and no other.
+    let op = "record_material";
+    let mut placed_material = answering(ids, "p2");
+    placed_material["scope"] = json!("worker");
+    placed_material["operations"] = json!([]);
+    let told = |of: &str, place: &str, basis: Value, key: &str| {
+        json!({"kind": "outcome", "body": {"text": "it held", "result": "held", "attempted": true},
+               "outcome_of": of, "in_context": place, "basis": basis, "op_key": key})
+    };
+    step(&placed_material, op, told(&a("stray"), &c1, json!([]), "om1"));
+    step(&placed_material, op, told(&c1, &s("c3"), json!([]), "om2"));
+    step(&placed_material, op, told(&a("p2_inside"), &c1, json!([a("stray")]), "om3"));
+    step(&placed_material, op, told(&a("p2_inside"), &c1, json!([s("c3")]), "om4"));
+    let mut proposing = answering(ids, "p2");
+    proposing["operations"] = json!(["propose_material"]);
+    step(&proposing, "propose_material", told(&a("stray"), &c1, json!([]), "om5"));
+    step(&placed_material, op, told(&a("p2_inside"), &c1, json!([a("p2_inside")]), "om6"));
+    // `under` names carried work only for a hand-started session, and only where it is taken.
+    for (n, (who, op)) in [
+        (&plain, "record_material"),
+        (&plain, "challenge"),
+        (&organising, "open_topic"),
+        (&plain, "record_discovered_work"),
+        (&cli, "record_material"),
+        (&cli, "challenge"),
+        (&cli, "record_outcome"),
+        (&cli, "open_conversation"),
+        (&cli, "anchor"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        step(who, op, json!({"under": s("s_req"), "name": "n", "text": "t", "work": "w",
+                             "op_key": format!("un{n}")}));
+    }
+
     // A challenge records its own established objection note and evidence on the dispute. It
     // changes no standing and revokes nothing. These go last because an open challenge is an
     // intentional compatibility-forward boundary for record_outcome.
@@ -897,6 +1043,17 @@ fn steps(ids: &Value) -> Vec<Value> {
     let op = "withdraw_challenge";
     step(&material, op, json!({"dispute": format!("id-{challenge_step:04}-2"),
                                "because": "  the new run agrees  ", "op_key": "g3"}));
+    // What each side pins for an arm: the token it draws and the address the server answers at.
+    for (n, s) in out.iter_mut().enumerate() {
+        if s["op"] == "arm_detached" {
+            s["token"] = json!(format!("token-{n:04}-{}", "x".repeat(32)));
+            s["answers_at"] = if s["args"]["op_key"] == json!("ad_noaddr") {
+                json!("  ")
+            } else {
+                json!(" http://127.0.0.1:8780/ ")
+            };
+        }
+    }
     out
 }
 
@@ -1033,11 +1190,15 @@ fn rust_answer(w: &Writer, window: &Arc<Window>, s: &Value) -> Value {
             .map(|i| i.as_str().unwrap().to_owned())
             .collect();
         let mut next = |_: &str| ids.remove(0);
+        // As the Python side pins `secrets.token_urlsafe` and the server's address for a step.
+        let token = || s["token"].as_str().map(str::to_owned);
         let mut world = World {
             now: s["at"].as_f64().unwrap(),
             new_id: &mut next,
             window: &window,
             bundle: &bundle,
+            report_at: s["answers_at"].as_str(),
+            token: &token,
         };
         let args = pyjson::loads(&s["args"].to_string()).unwrap();
         let g = grant_of(&s["grant"]);
@@ -2128,6 +2289,7 @@ fn sixteen_at_once(name: &str, make: impl Fn(&Value) -> (Value, Value), op: &str
                 let (writer, w, g, args) = (writer.clone(), w.clone(), g.clone(), args.clone());
                 scope.spawn(move || {
                     let step = json!({"grant": g, "op": op, "args": args, "at": T0,
+                        "token": format!("token-{i:02}"),
                         "ids": (0..8).map(|n| format!("m{i:02}-{n}")).collect::<Vec<_>>()});
                     rust_answer(&writer, &w, &step)
                 })
@@ -2296,7 +2458,7 @@ fn what_rust_forwards_it_leaves_unwritten() {
             json!({"parts": [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}],
                    "op_key": "g4"}),
         ),
-        (r("f5"), json!({"text": "elsewhere", "replies_to": other, "op_key": "g5"})),
+        // (`replies_to` another post is refused natively now: `pl*` in the parity script.)
         (r("f6"), json!({"text": "cited", "results": ["ent-x"], "op_key": "g6"})),
         (r("f7"), json!({"text": "with a form waiting", "op_key": "g7"})),
         (unrun, json!({"text": "no run", "op_key": "g8"})),
@@ -2388,7 +2550,7 @@ fn what_rust_forwards_it_leaves_unwritten() {
     ] {
         cases.push((g, args));
     }
-    // `record_outcome`: a claim short of met, an approval, a placement elsewhere, a learning signal
+    // `record_outcome`: a claim short of met, an approval, a learning signal
     // (found after its writes), a finished trunk the owner is asked about, words `str()` spells.
     let close = |exp: &str, key: &str| {
         json!({"expectation": s(exp), "result": "done", "outcome": "closed", "op_key": key})
@@ -2397,8 +2559,6 @@ fn what_rust_forwards_it_leaves_unwritten() {
     partial["result"] = json!("partial");
     let mut approving = close("s_close", "p2");
     approving["approval"] = json!({"mode": "existing"});
-    let mut placed = close("s_close", "p3");
-    placed["replies_to"] = other.clone();
     let mut spelled = close("s_close", "p6");
     spelled["references"] = json!("a string");
     let mut runtimes = close("s_close", "p7");
@@ -2406,7 +2566,6 @@ fn what_rust_forwards_it_leaves_unwritten() {
     for args in [
         partial,
         approving,
-        placed,
         close("s_after", "p4"),
         close("s_req", "p5"),
         spelled,
@@ -2480,4 +2639,93 @@ fn a_reserved_summon_forwards_and_writes_nothing() {
     drop(writer);
     task.join();
     assert_eq!(rows(&base), before, "nothing written");
+}
+
+#[test]
+fn concurrent_arms_of_one_key_are_recorded_once_and_the_token_is_never_kept() {
+    sixteen_at_once(
+        "concurrent-arm",
+        |ids| {
+            let g = answering(ids, "r1");
+            (
+                g,
+                json!({"what": "a watcher", "result_location": "/tmp/w.log",
+                       "arming_post": ids["arm"]["promise"], "op_key": "same"}),
+            )
+        },
+        "arm_detached",
+        "detached-armed",
+    );
+}
+
+#[test]
+fn an_arm_answers_its_token_once_and_records_only_its_digest() {
+    let (base, ids) = seeded("arm-token");
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let step = |token: &str, ids_from: &str| {
+        json!({"grant": answering(&ids, "r1"), "op": "arm_detached",
+               "args": {"what": "a watcher", "result_location": "/tmp/w.log",
+                        "arming_post": ids["arm"]["promise"], "op_key": "once"},
+               "at": T0, "token": token, "answers_at": "http://127.0.0.1:8780",
+               "ids": (0..8).map(|n| format!("{ids_from}-{n}")).collect::<Vec<_>>()})
+    };
+    let first = rust_answer(&writer, &w, &step("secret-token-one", "a"));
+    let again = rust_answer(&writer, &w, &step("secret-token-two", "b"));
+    drop(writer);
+    task.join();
+    assert_eq!(first["body"]["report_token"], json!("secret-token-one"), "{first}");
+    assert_eq!(again["body"]["replayed"], json!(true), "{again}");
+    assert_eq!(again["body"]["operation"], first["body"]["operation"]);
+    assert!(again["body"].get("report_token").is_none(), "{again}");
+    assert_eq!(again["body"]["token_unavailable"], json!(true));
+    for (table, held) in rows(&base) {
+        assert!(
+            !held.iter().any(|r| r.contains("secret-token")),
+            "no row of {table} holds the token"
+        );
+    }
+}
+
+#[test]
+fn arm_detached_cost_is_independent_of_tenfold_unrelated_history() {
+    let (base, ids) = seeded("arm-tenfold");
+    // One arm that is recorded, and one refused with the listing of where the run may place.
+    for (name, post, status) in [("held", "promise", 200), ("refused", "stray", 403)] {
+        let probe = json!({
+            "grant": answering(&ids, "r1"), "op": "arm_detached",
+            "args": {"what": "cost check", "result_location": "/tmp/c.log",
+                     "arming_post": ids["arm"][post], "op_key": "arm-cost"},
+            "at": T0, "token": "token-cost", "answers_at": "http://127.0.0.1:8780",
+            "ids": (0..8).map(|n| format!("arm-{n}")).collect::<Vec<_>>()
+        });
+        let small_root = base.with_file_name(format!("{name}-small"));
+        let large_root = base.with_file_name(format!("{name}-large"));
+        copy(&base, &small_root);
+        copy(&base, &large_root);
+        let run = |root: &Path| {
+            let w = window(root);
+            let (writer, task) = Writer::open(root, WriterConfig::default()).unwrap();
+            let started = Instant::now();
+            let answer = rust_answer(&writer, &w, &probe);
+            let elapsed = started.elapsed();
+            drop(writer);
+            task.join();
+            (answer, elapsed)
+        };
+        let (before, small) = run(&small_root);
+        assert_eq!(before["status"], status, "{before}");
+        let grown = grow_unrelated(&large_root, 2_000);
+        assert_eq!(grown["turns"], 2_000);
+        let (after, large) = run(&large_root);
+        assert_eq!(after, before, "unrelated history cannot change an arm");
+        eprintln!(
+            "arm_detached ({name}) over +{} unrelated Turns: {:?} -> {:?}",
+            grown["turns"], small, large
+        );
+        assert!(
+            large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+            "tenfold unrelated-history guard: {small:?} -> {large:?}"
+        );
+    }
 }

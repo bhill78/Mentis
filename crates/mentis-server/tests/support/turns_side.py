@@ -30,6 +30,15 @@ def _pin(ids, at):
     seam._now = lambda: at                          # noqa: E731
 
 
+def _pin_detached(surface, step):
+    """`arm_detached`'s token, clock and server address, as the step gives them."""
+    from types import SimpleNamespace
+    from mentis.operational import detached
+    detached.secrets = SimpleNamespace(token_urlsafe=lambda n: step.get("token"))
+    detached.time = SimpleNamespace(time=lambda: step["at"])
+    surface.answers_at = step.get("answers_at")
+
+
 def _id(written):
     return written if isinstance(written, str) else written["entry"]
 
@@ -322,8 +331,46 @@ def seed(root, disputed=False):
     if disputed:
         corpus.write(body={"reason": "still in doubt"}, attributed_to=owner,
                      link={"from": note, "to": persona, "relation": "disputes"})
+    # `arm_detached`: promise posts by @Coach, within and outside the work each request carries.
+    def post(words, replies_to=None, conversation=c1):
+        return cv.say(conversation, coach, [text(words)], replies_to=replies_to)
+
+    promise = post("I will report when the deploy ends", runs["r1"]["turn"])
+    answered = post("I have answered, and a watcher goes on")
+    cv.record_act(actor=coach, act="turn-said", conversation=c1, turn=answered,
+                  execution="E-r3", caused_by=runs["r3"]["exp"],
+                  detail={"answers_request": runs["r3"]["exp"]})
+    ct = cv.say(c1, coach, [text("@Builder a piece of r2")])
+    child = cv.expect(ct, of=builder, kind="result", by=coach, caused_by=runs["r2"]["exp"])
+    cv.record_act(actor=coach, act="work-delegated", conversation=c1, turn=ct,
+                  caused_by=runs["r2"]["exp"], about=[child],
+                  detail={"participant": builder})
+    delegated = post("watching the piece I handed out", ct)
+    nt = cv.say(c1, owner, [text("@Coach continue the cache work")])
+    named_req = cv.expect(nt, of=coach, kind="result", by=owner, detail={"routing": {
+        "requirements": {"relation": {"value": "continues", "ref": [plain, "opr-x", 3],
+                                      "detected": {"ref": [promise]}}}}})
+    named_post = post("a watcher from the work this continues", t1)
+    stray = post("a post of no particular work")
+    follow_reply = post("about what you asked me", t7)
+    mt = cv.say(c1, owner, [text("@Coach already done")])
+    met_req = cv.expect(mt, of=coach, kind="result", by=owner)
+    cv.record_act(actor=coach, act="expectation-met", conversation=c1, turn=mt,
+                  caused_by=met_req)
+    met_post = post("a watcher too late", mt)
+    elsewhere = post("a promise in another room", conversation=c3)
+    placed = answerable("p1", "@Coach answer where asked", ops=["respond"])
+    placed_inside = post("a note in the thread", runs["p1"]["turn"])
+    answerable("p2", "@Coach record how it went", ops=["propose_material"])
+    p2_inside = post("what was tried", runs["p2"]["turn"])
+    arm = {"placed_inside": placed_inside, "p2_inside": p2_inside,
+           "promise": promise, "answered": answered, "delegated": delegated,
+           "named_req": named_req, "named_post": named_post, "stray": stray,
+           "follow_reply": follow_reply, "met_req": met_req, "met_post": met_post,
+           "elsewhere": elsewhere}
     corpus.close()
     print(json.dumps({
+        "arm": arm,
         "owner": owner, "coach": coach, "builder": builder, "c1": c1, "c2": c2, "c3": c3,
         "plain": plain, "deep": deep, "finding": finding, "free": free, "widened": widened,
         "narrowed": narrowed, "selfish": selfish, "binned": binned,
@@ -384,6 +431,7 @@ def run(root, steps_file):
     out = []
     for s in steps:
         _pin(s["ids"], s["at"])
+        _pin_detached(surface, s)
         grant = {**s["grant"], "corpus": root}
         out.append(door(surface, corpus, s["op"], s["args"], grant))
     print(json.dumps(out))

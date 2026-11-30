@@ -12,9 +12,9 @@ use mentis_record::pyjson::{self, Py};
 use mentis_record::write::EntryRecord;
 use mentis_record::{Flow, Param};
 
-use crate::artifacts::{Grant, InTxn, R, Rec, Stop, fwd, json_col, text_col};
+use crate::artifacts::{Grant, InTxn, R, Rec, Stop, fwd, json_col, text_arg, text_col};
 use crate::contribute::ladder_link;
-use crate::leases::{Answer, is_py_space};
+use crate::leases::{Answer, is_py_space, plain_refusal};
 use crate::turns::{EXPECTATION, World, act, definition, links_from, owner, say, who};
 
 const EXTRACTED_FROM: &str = "extracted-from";
@@ -280,6 +280,20 @@ pub(crate) fn record_material(
     if args.get("regarding").is_some_and(Py::truthy) {
         return fwd("material with `regarding`");
     }
+    // AN OUTCOME OF THE WORK THIS RUN CARRIES IS RECORDED AGAINST POSTS OF THAT WORK'S THREAD
+    // (`_outcome_misplaced`), checked before anything is written.
+    let carried = who(grant)?;
+    if let Some(parent) = carried.parent.as_deref() {
+        if rec.expectation(Some(parent))?.is_none() {
+            return fwd("an expectation Python diagnoses");
+        }
+        if text_arg(args, "kind")? == "outcome"
+            && let Some(misplaced) =
+                crate::thread_placement::outcome_misplaced(rec, args, parent, &carried.actor)?
+        {
+            return Ok(plain_refusal(misplaced));
+        }
+    }
     let Some(Py::Str(kind)) = args.get("kind") else {
         return fwd("a material Kind Python words");
     };
@@ -493,6 +507,9 @@ pub(crate) fn propose_material(
         Some("that" | "how")
     ) && declared.get("standing_apt") == Some(&Py::Bool(true));
     let mut answer = record_material(rec, grant, args, world)?;
+    if answer.status != 200 {
+        return Ok(answer);
+    }
     if adoptable {
         let entry = answer.body.get("entry").and_then(Py::as_str)
             .ok_or(Stop::Forward("a recorded material answer without its entry"))?

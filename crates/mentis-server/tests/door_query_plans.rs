@@ -635,6 +635,10 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_server::turns::REVIEW_STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }
+    // And thread placement's one read, scoped to the target's Conversation.
+    for sql in mentis_server::turns::PLACEMENT_STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
     // And the material ladder's challenge resolution and FTS-scoped adoption home lookup.
     for sql in mentis_server::turns::LADDER_STATEMENTS {
         statements.entry(sql.to_owned()).or_default();

@@ -31,7 +31,7 @@ use crate::artifacts::{
 use crate::leases::{Answer, Forward, plain_refusal, structured};
 
 /// The ops this module answers.
-pub const MOVED: [&str; 24] = [
+pub const MOVED: [&str; 25] = [
     "record_discovered_work",
     "respond",
     "request_decision",
@@ -56,6 +56,7 @@ pub const MOVED: [&str; 24] = [
     "anchor",
     "react",
     "deep_dive",
+    "arm_detached",
 ];
 
 /// The ops this module answers for a hand-started session (`manual-session`) too, with the
@@ -107,6 +108,7 @@ pub fn family(op: &str) -> Option<&'static str> {
         "record_verdict" => Some("review_evidence"),
         "summon_participant" => Some("summon_participant"),
         "attach_follow_up" => Some("follow_ups"),
+        "arm_detached" => Some("detached"),
         "change_workflow" => Some("workflow_writes"),
         "anchor" | "react" | "deep_dive" => Some("conversation_interactions"),
         "record_request" => Some("record_request"),
@@ -162,6 +164,8 @@ pub const OUTCOME_STATEMENTS: [&str; 4] = crate::outcomes::STATEMENTS;
 pub const REVIEW_STATEMENTS: [&str; 4] = crate::outcomes::STATEMENTS;
 /// Material-ladder reads that run in the writer transaction.
 pub const LADDER_STATEMENTS: [&str; 3] = crate::ladder_writes::STATEMENTS;
+/// Thread placement's own (`thread_placement.rs`).
+pub const PLACEMENT_STATEMENTS: [&str; 1] = crate::thread_placement::STATEMENTS;
 
 // -- the job's world -----------------------------------------------------------------------------
 
@@ -173,6 +177,10 @@ pub struct World<'a> {
     pub window: &'a Window,
     /// The render bundle, read before the job (a bundle that can't be read forwards first).
     pub bundle: &'a mentis_extract::Bundle,
+    /// Where this server answers, as agents are told it: where a detached helper reports.
+    pub report_at: Option<&'a str>,
+    /// `secrets.token_urlsafe(32)`, or `None` where the OS gives no randomness.
+    pub token: &'a dyn Fn() -> Option<String>,
 }
 
 pub(crate) fn definition(rec: &mut Rec<'_, '_>, name: &str) -> R<Option<(i64, Py)>> {
@@ -783,8 +791,6 @@ const TURN_SAID: &str = "turn-said";
 const DECISION_FORM: &str = "decision-form";
 /// `Conversations.LEGACY_AUTHORITY`.
 const LEGACY_AUTHORITY: [(&str, &str); 1] = [("delegate", "coordinate")];
-/// `_PLACEMENT_ARGS`.
-const PLACEMENT_ARGS: [&str; 4] = ["replies_to", "reply_to", "in_reply_to", "reply_turn"];
 
 fn seq_of(rec: &mut Rec<'_, '_>, id: &str) -> R<Option<i64>> {
     let mut got = None;
@@ -1204,12 +1210,14 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
     if args.get("results").is_some_and(Py::truthy) {
         return fwd("`results` (cited support)");
     }
-    for key in PLACEMENT_ARGS {
-        match args.get(key) {
-            None | Some(Py::None) => {}
-            Some(Py::Str(s)) if s.is_empty() || *s == own_turn => {}
-            Some(_) => return fwd("a placement respond refuses in its own words"),
-        }
+    if let Some(refused) = crate::thread_placement::refuse_answer_placement(
+        rec,
+        args,
+        &parent,
+        Some(&own_turn),
+        &w.actor,
+    )? {
+        return Ok(refused);
     }
     if render_report::could_hold_a_choice(&text) {
         return fwd("a reply that could hold a written choice (prose_decisions)");
@@ -1251,7 +1259,51 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
     })
 }
 
+/// `worker.SESSION_UNDER`: what a hand-started session may call with `under`.
+const SESSION_UNDER: [&str; 9] = [
+    "delegate",
+    "summon_participant",
+    "attach_follow_up",
+    "change_workflow",
+    "resume_intake",
+    "write_source",
+    "record_discovered_work",
+    "take_up",
+    "contribute",
+];
+
+/// `_operation`'s `under` check, before any op's branch: it names carried work only for a
+/// hand-started session, and only for the ops that take it. `None` where the op goes on (and
+/// reads `under` itself). An organising op the authority doesn't admit goes on too: it forwards,
+/// and Python's door words that refusal first.
+fn under_misused(rec: &mut Rec<'_, '_>, op: &str, grant: &Grant, args: &Py) -> R<Option<Answer>> {
+    if text_arg(args, "under")?.is_empty() {
+        return Ok(None);
+    }
+    let session = grant.scope == SESSION_SCOPE;
+    if session && SESSION_UNDER.contains(&op) {
+        return Ok(None);
+    }
+    who(grant)?;
+    if admits_in_job(op) && !admitted(rec, grant, op)? {
+        return Ok(None);
+    }
+    if !session {
+        return under_refused(args, op);
+    }
+    Ok(Some(structured(
+        op,
+        "lineage",
+        format!("`under` is not taken by {op}"),
+        vec![format!("call {op} without `under`")],
+        None,
+    )))
+}
+
 fn run(rec: &mut Rec<'_, '_>, op: &str, grant: &Grant, args: &Py, world: &mut World<'_>) -> R<Answer> {
+    if let Some(refused) = under_misused(rec, op, grant, args)? {
+        return Ok(refused);
+    }
     match op {
         "record_discovered_work" => record_discovered_work(rec, grant, args, world),
         "respond" => respond(rec, grant, args, world),
@@ -1279,6 +1331,7 @@ fn run(rec: &mut Rec<'_, '_>, op: &str, grant: &Grant, args: &Py, world: &mut Wo
         "anchor" => crate::conversation_interactions::anchor(rec, grant, args, world),
         "react" => crate::conversation_interactions::react(rec, grant, args, world),
         "deep_dive" => crate::conversation_interactions::deep_dive(rec, grant, args, world),
+        "arm_detached" => crate::detached::arm_detached(rec, grant, args, world),
         _ => fwd("not a Turn op this answers"),
     }
 }
@@ -1324,6 +1377,7 @@ fn decide(
         .map(|an| Py::Dict(an.extra.clone()));
     let now = world.now;
     let (window, bundle) = (world.window, world.bundle);
+    let (report_at, token) = (world.report_at, world.token);
     let ids = std::cell::RefCell::new(&mut *world.new_id);
     let mut forwarded: Option<Forward> = None;
     let mut status = 200;
@@ -1350,6 +1404,8 @@ fn decide(
             new_id: &mut next,
             window,
             bundle,
+            report_at,
+            token,
         };
         let mut rec = Rec::new(tx, root);
         rec.annotation = annotation.clone();

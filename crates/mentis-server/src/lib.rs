@@ -28,6 +28,8 @@ pub mod session_work;
 pub mod suitability_writes;
 mod summon_participant;
 mod follow_ups;
+mod detached;
+pub mod thread_placement;
 pub mod change_workflow;
 pub mod conversation_interactions;
 pub mod source_acquisition;
