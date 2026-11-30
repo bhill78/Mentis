@@ -207,6 +207,11 @@ def seed(root):
     form(out["permitted"], "permitted_f", permission=True, answers=(None,))
     child(work("kidform"), "kidform_c")
     form(out["kidform_c"], "kidform_f", by=builder, answers=("answer",))
+    # A one-question form the owner answered in words, so nothing times its closing.
+    child(work("worded"), "worded_c")
+    form(out["worded"], "worded_f", answers=(None,))
+    worded_post = cv.corpus.operational(caused_by=out["worded"], act="decision-form")[0]["turn"]
+    cv.say(c1, owner, [text("neither, wait")], replies_to=worded_post)
 
     # Other work it waits on (`await_work`): claimed met, handed back by its own run, stopped,
     # still moving, recovered, and withdrawn.
@@ -244,6 +249,16 @@ def seed(root):
     work("ch_c", ended=False)
     awaiting("ch_b", out["ch_c"])
     awaiting("ch_a", out["ch_b"])
+    # Awaited work that is one question of another request's decision form, answered and open.
+    form(work("aw_formed"), "aw_form_f", answers=("answer", None))
+    work("aw_form")
+    awaiting("aw_form", out["aw_form_f_q0"])
+    work("aw_form_open")
+    awaiting("aw_form_open", out["aw_form_f_q1"])
+    # A chain longer than a short walk: each waits on the next, the last still running.
+    links = [work(f"long_{n}", ended=n < 209) for n in range(210)]
+    for n in range(209):
+        awaiting(f"long_{n}", links[n + 1])
     # Awaited work that paused on a child of its own.
     work("aw_pause")
     child(work("aw_pause_p", ended=False), "aw_pause_o")

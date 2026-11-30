@@ -47,7 +47,9 @@ const REPLIES_TO: &str = "replies-to";
 /// `detached.DEADLINE_MOST_S`.
 const DEADLINE_MOST_S: f64 = 6.0 * 3600.0;
 /// The most requests one walk (a stop walk, a continuation line) reads before it stops unread.
-const MOST_WALKED: usize = 200;
+/// Python walks them all; this only bounds how long a walk may hold the writer, far past any
+/// recorded work (TEST's widest request has 112 children, 2026-11-30).
+const MOST_WALKED: usize = 5_000;
 /// `Conversations.LEGACY_AUTHORITY`.
 const LEGACY_AUTHORITY: [(&str, &str); 1] = [("delegate", "coordinate")];
 
@@ -1061,10 +1063,10 @@ impl<'r, 't, 's> Reading<'r, 't, 's> {
         };
         let truthy = |at: Option<f64>| at.filter(|t| *t != 0.0);
         // The post it was asked on: for a question of a decision form, the form's post.
-        let turn = if says(&exp, "form")? {
-            return fwd("awaited work that is a question of a decision form");
-        } else {
-            opt(&exp.turn)
+        let turn = match exp.detail_get("form")?.filter(|form| form.truthy()).cloned() {
+            None => opt(&exp.turn),
+            Some(Py::Str(form)) => opt(&self.form_post(&form)?),
+            Some(_) => return fwd("a form named by something that isn't an id"),
         };
         Ok(Awaited {
             expectation: awaited.to_owned(),
@@ -1115,6 +1117,23 @@ impl<'r, 't, 's> Reading<'r, 't, 's> {
         }
     }
 
+    /// `_form_post(form)`: the post a decision form was asked on, or the answer post it was
+    /// attached to.
+    fn form_post(&mut self, form: &str) -> R<Option<String>> {
+        let Some(act) = self.rec.act(Some(form))? else {
+            return Ok(None);
+        };
+        if let Some(turn) = act.turn.filter(|t| !t.is_empty()) {
+            return Ok(Some(turn));
+        }
+        Ok(self
+            .rec
+            .children(form)?
+            .into_iter()
+            .filter(|a| a.is(DECISION_FORM_ATTACHED))
+            .find_map(|a| a.turn.filter(|t| !t.is_empty())))
+    }
+
     /// `decision_form(form)`, as far as waiting reads it.
     fn form(&mut self, form: &Act) -> R<Form> {
         let Some(asked_under) = form.caused_by.clone().filter(|c| !c.is_empty()) else {
@@ -1161,19 +1180,13 @@ impl<'r, 't, 's> Reading<'r, 't, 's> {
                 withdrawn: s.withdrawn.clone(),
             });
         }
-        let post = match form.turn.clone().filter(|t| !t.is_empty()) {
-            Some(turn) => Some(turn),
-            None => self
-                .rec
-                .children(&form.id)?
-                .into_iter()
-                .filter(|a| a.is(DECISION_FORM_ATTACHED))
-                .find_map(|a| a.turn.filter(|t| !t.is_empty())),
-        };
+        let post = self.form_post(&form.id)?;
         let closed = !questions.is_empty() && !questions.iter().any(|q| q.open);
         let closed_at = if closed {
-            if closed_ats.iter().any(Option::is_none) {
-                // Closed by something other than an answer, a withdrawal or a lapse.
+            // A question closed by something other than an answer, a withdrawal or a lapse (a
+            // reply in words) has no time. Alone it is the form's: none. Beside others Python
+            // cannot compare them, and reads nothing.
+            if closed_ats.len() > 1 && closed_ats.iter().any(Option::is_none) {
                 return fwd("a decision form closed with no time Python can compare");
             }
             closed_ats.into_iter().flatten().reduce(f64::max)
