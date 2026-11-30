@@ -387,6 +387,79 @@ fn consent_value(flavour: Flavour, raw: &Py) -> Result<Said, OpError> {
     })))
 }
 
+/// `operations.protected_roots()`: Brains, MARS's data and credential stores, as named.
+fn protected_roots(flavour: Flavour) -> Result<Vec<String>, OpError> {
+    let named = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+    let home = match flavour {
+        Flavour::Posix => named("HOME"),
+        Flavour::Nt => named("USERPROFILE"),
+    }
+    .ok_or_else(|| python_says("no home directory to read"))?;
+    let sep = flavour.sep();
+    let join = |base: &str, tail: &str| format!("{}{sep}{tail}", base.trim_end_matches(sep));
+    let local = named("LOCALAPPDATA")
+        .unwrap_or_else(|| join(&join(&home, "AppData"), "Local"));
+    let mut roots = vec![join(&local, "Mentis"), join(&local, "mars")];
+    roots.extend(named("MARS_DATA_DIR"));
+    roots.extend(
+        [
+            ".ssh",
+            ".codex",
+            ".claude",
+            ".gemini",
+            ".kimi",
+            ".aws",
+            ".azure",
+            ".gnupg",
+            ".docker",
+            ".kube",
+            ".config\\gh",
+            ".config/gh",
+            ".git-credentials",
+            ".npmrc",
+            ".pypirc",
+            ".netrc",
+            "_netrc",
+            ".mentis-ambient-backup",
+        ]
+        .iter()
+        .map(|name| join(&home, name)),
+    );
+    if let Some(extra) = named("MENTIS_PROTECTED_PATHS") {
+        let between = match flavour {
+            Flavour::Posix => ':',
+            Flavour::Nt => ';',
+        };
+        roots.extend(extra.split(between).filter(|p| !p.is_empty()).map(str::to_owned));
+    }
+    Ok(roots)
+}
+
+/// What a request records for the consent its author states (`posting`: `consent_value(raw)`,
+/// `{"mode": "ask"}` said and kept for the default). `None` where Python words a refusal: an
+/// unknown mode or category, or a workspace that isn't an existing directory a task may have.
+pub fn stated(raw: &Py) -> Result<Option<Py>, OpError> {
+    let flavour = hostpath::host();
+    let said = match consent_value(flavour, raw)? {
+        Said::Invalid => return Ok(None),
+        Said::Valid(None) => return Ok(Some(dict([("mode", Py::str(ASK))]))),
+        Said::Valid(Some(said)) => said,
+    };
+    if !said.workspaces.is_empty() {
+        let roots = protected_roots(flavour)?;
+        for workspace in &said.workspaces {
+            for root in &roots {
+                if hostpath::inside(flavour, workspace, root)?
+                    || hostpath::inside(flavour, root, workspace)?
+                {
+                    return Ok(None);
+                }
+            }
+        }
+    }
+    Ok(Some(dict(said.fields())))
+}
+
 /// `said or {"mode": "ask"}`, of a consent the owner handed on.
 fn handed(flavour: Flavour, raw: &Py) -> Result<Consent, OpError> {
     Ok(match consent_value(flavour, raw)? {

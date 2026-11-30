@@ -6,10 +6,10 @@
 //!
 //! **Owned shape** (everything else is forwarded, nothing written): new work, or a reply that may
 //! continue work (`crate::agent_post_reply`). Plain text parts; one or more dispatch specs naming a
-//! current Participant, each with an optional named runtime, model, effort, Persona (or `none`)
-//! and `coordinate`; `replies_to` a Turn that stands, `addressed_to`, `topics` of this
-//! Conversation, `because` and `op`. No answer chosen, governed material, follow-up, consent,
-//! execution mode, repository, reach, artifact or reference parts.
+//! current Participant, each with an optional named runtime, model, effort, Persona (or `none`),
+//! `coordinate`, `authority`, `follow_up`, `consent` and `governed`; `replies_to` a Turn that
+//! stands, `addressed_to`, `topics` of this Conversation, `because` and `op`. No answer chosen,
+//! execution mode, repository, reach, stated requirements, artifact or reference parts.
 //!
 //! **Authority and facts are read from the record inside the job.** The only outside fact is the
 //! MARS catalogue, asked for only when a Participant's declared default runtime must be judged
@@ -25,8 +25,8 @@ use mentis_record::write::{ActRecord, EntryRecord, Txn, WriteError, Writer};
 use mentis_record::{Flow, Param};
 use serde_json::{Map, Value as Json};
 
-use crate::agent_post_reply::{self as reply, Plan, Requirements};
-use crate::artifacts::{R, Rec, Stop, fwd, standings, text_col};
+use crate::agent_post_reply::{self as reply, Plan, Requirements, Said};
+use crate::artifacts::{R, Rec, Stop, fwd, py_repr, standings, text_col};
 use crate::mars::{NodeOffer, admission, auth, model, quota, selection};
 use crate::turns::{CONTRIBUTION, IN_CONVERSATION, definition, links_from, owner};
 
@@ -38,16 +38,6 @@ const TOPIC_OF: &str = "topic-of";
 const DESIGNATED_AS: &str = "designated-as";
 const REPLIES_TO: &str = "replies-to";
 const NO_PERSONA: &str = "none";
-/// `worker.AUTHORITY`: the organising operations and `coordinate`.
-const AUTHORITY: [&str; 7] = [
-    "coordinate",
-    "open_conversation",
-    "open_topic",
-    "propose_material",
-    "respond",
-    "summon_participant",
-    "write_source",
-];
 
 const PRIOR_KEY: &str = "SELECT id, detail FROM operational INDEXED BY idx_operational_actor \
     WHERE actor = ?1 AND act = 'operation-keyed' AND json_extract(detail, '$.op') = ?2 ORDER BY seq";
@@ -103,6 +93,13 @@ pub struct Spec {
     effort: Option<String>,
     persona: Option<String>,
     coordinate: bool,
+    authority: Option<Vec<String>>,
+    /// What the author said may follow, and which operations need no asking, as said: judged
+    /// in the job, in Python's order.
+    follow_up: Option<Py>,
+    consent: Option<Py>,
+    /// The governing material the author named; `[]` says nothing governs this work.
+    governed: Option<Vec<String>>,
 }
 
 /// The request as the author sent it, in the one shape this module owns.
@@ -186,7 +183,7 @@ fn optional_bool(object: &Map<String, Json>, key: &str) -> Result<bool, ()> {
 }
 
 fn spec(value: &Json) -> Option<Spec> {
-    const ALLOWED: [&str; 7] = [
+    const ALLOWED: [&str; 11] = [
         "participant",
         "runtime",
         "model",
@@ -194,6 +191,10 @@ fn spec(value: &Json) -> Option<Spec> {
         "persona",
         "new_instance",
         "coordinate",
+        "authority",
+        "follow_up",
+        "consent",
+        "governed",
     ];
     let object = value.as_object()?;
     if object.keys().any(|key| !ALLOWED.contains(&key.as_str())) {
@@ -212,8 +213,52 @@ fn spec(value: &Json) -> Option<Spec> {
         effort: non_empty(object, "effort").ok()?,
         persona,
         coordinate: optional_bool(object, "coordinate").ok()?,
+        authority: texts(object.get("authority"))?,
+        follow_up: said(object.get("follow_up"))?,
+        consent: said(object.get("consent"))?,
+        governed: texts(object.get("governed"))?,
     })
 }
+
+/// A field absent (or null), or a list of text. `None` for anything else.
+fn texts(value: Option<&Json>) -> Option<Option<Vec<String>>> {
+    match value {
+        None | Some(Json::Null) => Some(None),
+        Some(Json::Array(items)) => items
+            .iter()
+            .map(|item| item.as_str().map(str::to_owned))
+            .collect::<Option<Vec<_>>>()
+            .map(Some),
+        _ => None,
+    }
+}
+
+/// A field absent (or null), or whatever was said.
+fn said(value: Option<&Json>) -> Option<Option<Py>> {
+    match value {
+        None | Some(Json::Null) => Some(None),
+        Some(value) => json_py(value).map(Some),
+    }
+}
+
+/// `operational.follow_up_value`, or Python's words refusing it.
+fn follow_up_value(raw: &Py) -> Result<Py, &'static str> {
+    match raw {
+        Py::Str(word) if word == "ask" || word == "unrestricted" => Ok(raw.clone()),
+        Py::Dict(_) => match raw.get("depth") {
+            Some(Py::Int(depth))
+                if !depth.starts_with('-') && depth.chars().any(|c| c != '0') =>
+            {
+                Ok(dict([("depth", Py::Int(depth.clone()))]))
+            }
+            _ => Err(FOLLOW_UP_WORDS),
+        },
+        _ => Err(FOLLOW_UP_WORDS),
+    }
+}
+
+const FOLLOW_UP_WORDS: &str = "follow_up is \"ask\", \"unrestricted\", or {\"depth\": N} with N a \
+     whole number of 1 or more";
 
 fn strings(value: Option<&Json>) -> Option<Vec<String>> {
     match value {
@@ -867,23 +912,99 @@ fn replay(rec: &mut Rec<'_, '_>, asked: &Asked, digest: &str) -> R<Option<Result
 /// What one spec's work continues and requires, judged before anything is written.
 struct Planned {
     plan: Plan,
+    follow_up: Option<Py>,
+    consent: Option<Py>,
     requirements: Requirements,
 }
 
-/// `continuation` and `spec_requirements` of one spec; `Err` is Python's refusal body.
+impl Planned {
+    /// The plan as the post's answer says it, with the permissions said.
+    fn answered(&self) -> Py {
+        let mut out = self.plan.py();
+        if let Some(follow_up) = &self.follow_up {
+            out.set("follow_up", follow_up.clone());
+        }
+        if let Some(consent) = &self.consent {
+            out.set("consent", consent.clone());
+        }
+        out
+    }
+}
+
+/// What `post` refuses of one spec's `governed` before anything is written: references the
+/// record doesn't hold. Anything but standing-or-not directive material is Python's to word.
+fn governed_refusal(rec: &mut Rec<'_, '_>, named: &[String]) -> R<Option<Py>> {
+    let named: Vec<&String> = named.iter().filter(|id| !id.is_empty()).collect();
+    let mut unheld = Vec::new();
+    for id in &named {
+        if rec.entry(id)?.is_none() {
+            unheld.push(Py::str(id.as_str()));
+        }
+    }
+    if !unheld.is_empty() {
+        let words = format!(
+            "{} name nothing this record holds, so they could not govern the work",
+            py_repr(&Py::List(unheld.clone()))?
+        );
+        return Ok(Some(dict([
+            ("error", Py::str(words)),
+            ("governed", Py::List(unheld)),
+        ])));
+    }
+    for id in named {
+        let kind = rec.entry(id)?.and_then(|e| e.def_name).unwrap_or_default();
+        let directs = definition(rec, &kind)?
+            .is_some_and(|(_, body)| body.get("knowing").and_then(Py::as_str) == Some("how"));
+        if !directs || rec.presented(id)?.is_none_or(|now| now.deleted) {
+            return fwd("governed material Python judges");
+        }
+    }
+    Ok(None)
+}
+
+/// `continuation`, the permissions said and `spec_requirements` of one spec, in Python's order;
+/// `Err` is its refusal body.
 fn planned(rec: &mut Rec<'_, '_>, asked: &Asked, spec: &Spec) -> R<Result<Planned, Py>> {
     let replying_to = asked.replies_to.as_deref();
+    if let Some(named) = &spec.governed
+        && let Some(refusal) = governed_refusal(rec, named)?
+    {
+        return Ok(Err(refusal));
+    }
     let plan = match reply::plan(
         rec,
         &spec.participant,
-        spec.coordinate,
+        Said {
+            coordinate: spec.coordinate,
+            authority: spec.authority.as_deref(),
+            permissions: spec.consent.is_some() || spec.follow_up.is_some(),
+        },
         &asked.author,
         replying_to,
-        &AUTHORITY,
     )? {
         Ok(plan) => plan,
         Err(refusal) => return Ok(Err(refusal)),
     };
+    let follow_up = match spec.follow_up.as_ref().map(follow_up_value) {
+        Some(Err(words)) => return Ok(Err(dict([("error", Py::str(words))]))),
+        Some(Ok(value)) => Some(value),
+        None => None,
+    };
+    let consent = match &spec.consent {
+        Some(raw) => match mentis_ops::consent::stated(raw) {
+            Ok(Some(consent)) => Some(consent),
+            _ => return fwd("a consent Python words or judges"),
+        },
+        None => None,
+    };
+    // A continuation that says what the work may do reaches the runs still carrying it, which
+    // are rechecked after the commit; that recheck is not native yet.
+    if consent.is_some()
+        && let Some(continues) = &plan.continues
+        && reply::has_open_run(rec, continues)?
+    {
+        return fwd("a consent for work with a run open");
+    }
     let requirements = match replying_to {
         Some(to) => {
             let mut continues: Vec<String> = plan.continues.iter().cloned().collect();
@@ -895,7 +1016,12 @@ fn planned(rec: &mut Rec<'_, '_>, asked: &Asked, spec: &Spec) -> R<Result<Planne
             warnings: Vec::new(),
         },
     };
-    Ok(Ok(Planned { plan, requirements }))
+    Ok(Ok(Planned {
+        plan,
+        follow_up,
+        consent,
+        requirements,
+    }))
 }
 
 fn owe(
@@ -920,10 +1046,15 @@ fn owe(
         (None, Some(to)) => reply::continued_request(rec, to, &spec.participant)?,
         (None, None) => None,
     };
-    // A continuation carries the Workflow the request it continues was selected with.
-    let governed = match &continued {
-        Some(continued) => reply::carried_workflows(rec, continued)?,
-        None => Vec::new(),
+    // What the author named governs; saying nothing on a continuation carries the Workflow the
+    // continued request was selected with.
+    let carried = match (&spec.governed, &continued) {
+        (None, Some(continued)) => reply::carried_workflows(rec, continued)?,
+        _ => Vec::new(),
+    };
+    let governed: Vec<String> = match &spec.governed {
+        Some(named) => named.iter().filter(|id| !id.is_empty()).cloned().collect(),
+        None => carried.clone(),
     };
     let review = wears_review(rec, persona.as_deref())?;
     let routed = match &planned.requirements.req {
@@ -998,17 +1129,28 @@ fn owe(
         .into_iter()
         .map(|(key, value)| (key.to_owned(), value))
         .collect();
+    // "ask" said on a continuation is kept: it narrows what the continued work allowed.
+    if let Some(follow_up) = &planned.follow_up
+        && (follow_up.as_str() != Some("ask") || planned.plan.continues.is_some())
+    {
+        detail.push(("follow_up".into(), follow_up.clone()));
+    }
+    if let Some(consent) = &planned.consent {
+        detail.push(("consent".into(), consent.clone()));
+    }
     if let Some(constraints) = constraints(&binding, spec, &asked.author, turn) {
         detail.push(("constraints".into(), constraints));
     }
     if let Some(routed) = routed {
         detail.push(("routing".into(), routed));
     }
-    if let Some(continued) = continued.as_ref().filter(|_| !governed.is_empty()) {
+    if spec.governed.is_some() || !carried.is_empty() {
         detail.push((
             "governed".into(),
             Py::List(governed.iter().map(Py::str).collect()),
         ));
+    }
+    if let Some(continued) = continued.as_ref().filter(|_| !carried.is_empty()) {
         detail.push(("governed_from".into(), Py::str("continued")));
         detail.push(("governed_continues".into(), Py::str(continued)));
     }
@@ -1221,7 +1363,7 @@ fn decide(rec: &mut Rec<'_, '_>, asked: &Asked, world: &mut World<'_>) -> R<Deci
                 warnings.push(warning);
             }
         }
-        authority.push((expectation.clone(), planned.plan.py()));
+        authority.push((expectation.clone(), planned.answered()));
         owed.push(expectation);
     }
     rec.forget();

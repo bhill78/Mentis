@@ -347,6 +347,7 @@ fn steps(ids: &Value) -> Vec<Value> {
     unkeyed.as_object_mut().unwrap().remove("topics");
     out.push((unkeyed, json!({})));
     replies(ids, &mut out);
+    permissions(ids, &mut out);
     out.into_iter()
         .enumerate()
         .map(|(n, (body, judge))| {
@@ -439,6 +440,61 @@ fn replies(ids: &Value, out: &mut Vec<(Value, Value)>) {
     ));
 }
 
+/// What an author says the work may do, on new work and on replies: authority, follow-up,
+/// consent and governing material, accepted and refused.
+fn permissions(ids: &Value, out: &mut Vec<(Value, Value)>) {
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let (owner, c1) = (s("owner"), s("c1"));
+    let lacks = json!({"lacks": {"claude": ["build_ui", "drive_browser"]}});
+    let task = json!({"mode": "task", "workspaces": [s("workspace"), s("workspace")]});
+    let said = [
+        ("p1", None, "coach", json!({"follow_up": "ask"})),
+        ("p2", None, "coach", json!({"follow_up": "unrestricted"})),
+        ("p3", None, "coach", json!({"follow_up": {"depth": 2, "more": true}})),
+        ("p4", None, "coach", json!({"follow_up": {"depth": 0}})),
+        ("p5", None, "coach", json!({"follow_up": "sometimes"})),
+        ("p6", None, "coach", json!({"consent": "ask"})),
+        ("p7", None, "coach", json!({"consent": {"mode": "all"}})),
+        ("p8", None, "coach", json!({"consent": task})),
+        (
+            "p9",
+            None,
+            "coach",
+            json!({"consent": {"mode": "deny", "categories": ["git", "read", "git"]}}),
+        ),
+        (
+            "p10",
+            None,
+            "coach",
+            json!({"authority": ["write_source", "coordinate", "write_source"]}),
+        ),
+        ("p11", None, "coach", json!({"authority": [], "coordinate": true})),
+        ("p12", None, "coach", json!({"authority": ["delegate", "respond"]})),
+        ("p13", None, "coach", json!({"authority": ["rule"]})),
+        ("p14", None, "builder", json!({"model": "m", "governed": [s("discipline"), ""]})),
+        ("p15", None, "builder", json!({"model": "m", "governed": []})),
+        ("p16", None, "coach", json!({"governed": ["ent-000000000000"]})),
+        // On a reply: each word reaches the continued work, and silence inherits.
+        ("p17", Some("authorised_turn"), "coach", json!({"authority": []})),
+        ("p18", Some("ordinary_turn"), "coach", json!({"follow_up": "ask"})),
+        ("p19", Some("ordinary_turn"), "coach", json!({"consent": "ask"})),
+        ("p20", Some("loose_result"), "builder", json!({"governed": []})),
+        ("p21", Some("governed_result"), "builder", json!({"governed": [s("discipline")]})),
+        ("p22", Some("both"), "checker", json!({"authority": ["coordinate"]})),
+        ("p23", Some("both"), "checker", json!({"follow_up": "unrestricted"})),
+        ("p24", Some("parent_turn"), "coach", json!({"authority": ["respond"], "coordinate": true})),
+    ];
+    for (op, to, carrier, extra) in said {
+        let dispatch = json!([who(&s(carrier), extra)]);
+        let body = match to {
+            Some(to) => reply(&c1, &owner, &s(to), dispatch, op),
+            None => post(&c1, &owner, &format!("work {op}"), dispatch, op),
+        };
+        let judge = if carrier == "builder" { lacks.clone() } else { json!({}) };
+        out.push((body, judge));
+    }
+}
+
 #[test]
 fn an_agent_post_is_recorded_as_python_s_door_records_it() {
     let (base, ids) = seeded("parity");
@@ -523,11 +579,11 @@ fn what_an_agent_post_forwards_writes_nothing() {
         ("dispatch", json!([])),
         (
             "dispatch",
-            json!([who(&s("coach"), json!({"consent": {"mode": "all"}}))]),
+            json!([who(&s("coach"), json!({"requires": ["drive_browser"]}))]),
         ),
         (
             "dispatch",
-            json!([who(&s("coach"), json!({"follow_up": "unrestricted"}))]),
+            json!([who(&s("coach"), json!({"reach": "work"}))]),
         ),
         (
             "dispatch",
@@ -535,11 +591,11 @@ fn what_an_agent_post_forwards_writes_nothing() {
         ),
         (
             "dispatch",
-            json!([who(&s("coach"), json!({"governed": []}))]),
+            json!([who(&s("coach"), json!({"governed": "none"}))]),
         ),
         (
             "dispatch",
-            json!([who(&s("coach"), json!({"authority": []}))]),
+            json!([who(&s("coach"), json!({"authority": [1]}))]),
         ),
     ] {
         let mut body = plain.clone();
@@ -552,6 +608,19 @@ fn what_an_agent_post_forwards_writes_nothing() {
     for (key, value) in [
         ("replies_to", json!(c1)),
         ("replies_to", json!("ent-000000000000")),
+        // A workspace that holds secrets, one that isn't there, an unknown mode: Python's words.
+        (
+            "dispatch",
+            json!([who(&s("coach"), json!({"consent": {"mode": "task", "workspaces": ["/nowhere/at/all"]}}))]),
+        ),
+        (
+            "dispatch",
+            json!([who(&s("coach"), json!({"consent": {"mode": "always"}}))]),
+        ),
+        (
+            "dispatch",
+            json!([who(&s("coach"), json!({"governed": [s("t1")]}))]),
+        ),
         ("conversation", json!(s("renamed"))),
         ("author", json!(c1)),
         ("topics", json!([s("elsewhere")])),
@@ -563,6 +632,16 @@ fn what_an_agent_post_forwards_writes_nothing() {
         let said = decide(&writer, &base, &step, None).unwrap();
         assert!(matches!(said, Decision::Forward(_)), "{key}: {said:?}");
     }
+    let open = reply(
+        &c1,
+        &owner,
+        &s("running_turn"),
+        json!([who(&s("coach"), json!({"consent": {"mode": "all"}}))]),
+        "f3",
+    );
+    let step = json!({"body": open, "at": T0, "ids": (0..12).map(|i| format!("o-{i}")).collect::<Vec<_>>()});
+    let said = decide(&writer, &base, &step, None).unwrap();
+    assert!(matches!(said, Decision::Forward(_)), "an open run: {said:?}");
     // A declared default that must be judged writes nothing until it is.
     let body = post(
         &c1,

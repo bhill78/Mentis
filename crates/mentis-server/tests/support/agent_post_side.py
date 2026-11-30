@@ -16,6 +16,7 @@ service: the runtimes it says can't take work, and the capabilities each one lac
 from __future__ import annotations
 
 import json
+import os
 import sys
 from types import SimpleNamespace
 
@@ -102,6 +103,10 @@ def seed(root):
     renamed = cv.rename_conversation(c3, "New name", by=owner)["version"]
     cv.say(c1, owner, [{"type": "text", "text": "an earlier post"}])
     earlier = _earlier_work(cv, corpus, owner, people, c1, c4, review_p)
+    # A directory a task may be given, beside the Brain.
+    workspace = os.path.join(os.path.dirname(os.path.abspath(root)), "workspace")
+    os.makedirs(workspace, exist_ok=True)
+    earlier["workspace"] = workspace
     corpus.close()
     print(json.dumps({"owner": owner, **people, "coach_p": coach_p, "review_p": review_p,
                       "chosen_p": chosen_p, "c1": c1, "c2": c2, "c3": c3, "c4": c4, "c5": c5,
@@ -196,6 +201,8 @@ def _earlier_work(cv, corpus, owner, people, c1, c4, review_p):
         cv.grant_authority(out[name], ["coordinate"], by=owner, source="explicit",
                            because="the author said what this work may organise")
     out["both"] = both
+    _, running = work("running", coach, authority=["coordinate"])
+    run("running", running, coach, "exe-0000000000000005", ended=False)
     out["silent"] = say(owner, "a note that asks nothing")
 
     # Ordinary work that asked a question: answering it continues the work, authority or not.

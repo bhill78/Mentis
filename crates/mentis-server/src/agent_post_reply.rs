@@ -11,7 +11,7 @@
 use mentis_record::pyjson::{Py, dict};
 use mentis_record::{Flow, Param};
 
-use crate::artifacts::{Act, R, Rec, delegation, fwd, is_finding, text_col};
+use crate::artifacts::{Act, R, Rec, delegation, fwd, is_finding, py_repr, text_col};
 use crate::mars::{admission, model};
 use crate::session_work::{assigned_carrier, governed_named};
 use crate::thread_placement::{conversation_of, requests_of_post};
@@ -38,6 +38,37 @@ const AWAITERS_AFTER: &str = "SELECT id FROM operational WHERE seq > ?1 \
      AND act = 'work-awaited' ORDER BY seq";
 
 pub const STATEMENTS: [&str; 3] = [AWAITERS, REF_MARK, AWAITERS_AFTER];
+
+/// `worker.AUTHORITY`, in its own order: the organising operations and `coordinate`.
+const ORGANISING: [&str; 7] = [
+    "open_topic",
+    "open_conversation",
+    "summon_participant",
+    "propose_material",
+    "respond",
+    "write_source",
+    "coordinate",
+];
+
+/// What the author's spec says about what the work may do.
+#[derive(Clone, Copy)]
+pub(crate) struct Said<'a> {
+    pub(crate) coordinate: bool,
+    pub(crate) authority: Option<&'a [String]>,
+    /// A consent or a follow-up permission is stated.
+    pub(crate) permissions: bool,
+}
+
+/// A refusal of an `authority` list, naming what may be organised.
+fn authority_refusal(words: String) -> Py {
+    dict([
+        ("error", Py::str(words)),
+        (
+            "organising",
+            Py::List(ORGANISING.iter().map(|op| Py::str(*op)).collect()),
+        ),
+    ])
+}
 
 /// The open request a reply may continue (`continuation_candidates`).
 struct Candidate {
@@ -196,27 +227,57 @@ fn candidates(
     Ok(out)
 }
 
-/// `posting.continuation`, for the shape the agent post owns: the author's only word about what
-/// the work may do is `coordinate`. `Err` is Python's refusal body, nothing written.
+/// `posting.continuation`. `Err` is Python's refusal body, nothing written.
 pub(crate) fn plan(
     rec: &mut Rec<'_, '_>,
     participant: &str,
-    coordinate: bool,
+    said: Said<'_>,
     author: &str,
     replying_to: Option<&str>,
-    authority: &[&str],
 ) -> R<Result<Plan, Py>> {
+    let says_permissions = said.permissions || said.authority.is_some() || said.coordinate;
     let mut found = match replying_to {
         Some(to) => candidates(rec, to, (author, participant, false))?,
         None => Vec::new(),
     };
     if found.is_empty()
-        && coordinate
+        && says_permissions
         && let Some(to) = replying_to
     {
         found = candidates(rec, to, (author, participant, true))?;
     }
-    if found.len() > 1 && !coordinate {
+    // `coordinate` grants the organising set unless the spec names its own list.
+    let explicit: Option<Vec<String>> = match said.authority {
+        Some(named) => Some(named.to_vec()),
+        None => said
+            .coordinate
+            .then(|| ORGANISING.iter().map(|op| (*op).to_owned()).collect()),
+    };
+    if let Some(named) = &explicit {
+        let listed = |ops: &[&String]| {
+            py_repr(&Py::List(ops.iter().map(|op| Py::str(op.as_str())).collect()))
+        };
+        let capability: Vec<&String> = named.iter().filter(|op| *op == "delegate").collect();
+        if !capability.is_empty() {
+            return Ok(Err(authority_refusal(format!(
+                "{} is not authority: every run can hand on the work it carries, with its \
+                 runtime, model, effort and participant. To let this work organise work beyond \
+                 what it carries -- pick up discovered work -- name 'coordinate'",
+                listed(&capability)?
+            ))));
+        }
+        let unknown: Vec<&String> = named
+            .iter()
+            .filter(|op| !ORGANISING.contains(&op.as_str()))
+            .collect();
+        if !unknown.is_empty() {
+            return Ok(Err(authority_refusal(format!(
+                "authority names operations that are not organising operations: {}",
+                listed(&unknown)?
+            ))));
+        }
+    }
+    if found.len() > 1 && explicit.is_none() {
         let numbers: Vec<String> = found
             .iter()
             .map(|c| format!("#{}", c.number.map_or_else(|| "None".into(), |n| n.to_string())))
@@ -237,13 +298,21 @@ pub(crate) fn plan(
         ])));
     }
     let chosen = if found.len() == 1 { found.pop() } else { None };
-    Ok(Ok(match chosen {
-        chosen if coordinate => Plan {
+    if let Some(mut operations) = explicit {
+        operations.sort();
+        operations.dedup();
+        return Ok(Ok(Plan {
             continues: chosen.map(|c| c.expectation),
-            operations: Some(authority.iter().map(|op| (*op).to_owned()).collect()),
+            operations: Some(operations),
             source: Some("explicit"),
-            because: "the author granted this work coordination".into(),
-        },
+            because: if said.coordinate {
+                "the author granted this work coordination".into()
+            } else {
+                "the author said what this work may organise".into()
+            },
+        }));
+    }
+    Ok(Ok(match chosen {
         Some(chosen) => Plan {
             because: format!(
                 "continues the author's {}request at #{}",
@@ -267,6 +336,32 @@ pub(crate) fn plan(
             because: "no authorised work is being continued".into(),
         },
     }))
+}
+
+/// Whether the request, or one handed on under it, has a run the record holds open: a start
+/// nothing under it has ended.
+pub(crate) fn has_open_run(rec: &mut Rec<'_, '_>, request: &str) -> R<bool> {
+    let mut seen = vec![request.to_owned()];
+    let mut frontier = vec![request.to_owned()];
+    while let Some(id) = frontier.pop() {
+        for a in rec.children(&id)? {
+            if a.is(STARTED) {
+                let ended = rec.children(&a.id)?.iter().any(|end| {
+                    matches!(
+                        end.act.as_str(),
+                        "result-returned" | "delivery-failed" | "result-recovered"
+                    )
+                });
+                if !ended {
+                    return Ok(true);
+                }
+            } else if a.is(EXPECTATION) && !seen.contains(&a.id) {
+                seen.push(a.id.clone());
+                frontier.push(a.id);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// `posting.continued_request`: the request whose result, the same carrier's, this reply answers.

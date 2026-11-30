@@ -245,7 +245,7 @@ async fn the_python_free_front_records_an_agent_post_and_runs_it() {
     // A shape this core doesn't own yet says so, and writes nothing.
     let mut richer = body.clone();
     richer["op"] = json!("front-2");
-    richer["dispatch"][0]["consent"] = json!({"mode": "all"});
+    richer["dispatch"][0]["execution_mode"] = json!("sandboxed");
     let (status, unavailable) = post(address, &brain, &richer).await;
     assert_eq!(status, 503, "{unavailable}");
     assert_eq!(unavailable["capability"], "record-only-post-shape");

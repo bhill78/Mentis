@@ -41,8 +41,11 @@ Native target shapes, in order (each richer element stays a compat forward until
    requirements, Workflows and runtime), `in_reply_to`, and the claim a replied-to question was
    holding. Residual forwards, mandatory and listed with §1.3: a reply to deleted material
    (Python's refusal words) or to a non-Turn entry.
-3. `governed` references, `consent`, `follow_up`, `execution_mode`, `authority`,
-   `requires`/`difficulty`, `repository`, `reach`, and `yield_to_review`'s `review_of` inputs.
+3. **Done:** `governed`, `consent`, `follow_up`, `authority` on a spec. Still forwarded
+   (mandatory): `execution_mode`, `requires`/`difficulty` and the other stated requirements,
+   `repository`, `reach`, `yield_to_review`'s `review_of` inputs; Python's refusal words for an
+   invalid consent; and a consent on a continuation whose work has a run open, which needs the
+   native recheck of live runs (`consent._after_set`, an M4 seam).
 4. `ask-mentis` intake (`intake_carrier`, `follow_up_target`/`attach_at_posting`,
    `carry_unaddressed` with join/assign/`grant_authority(AUTHORITY)`), then `ask_mentis`
    permission objects.

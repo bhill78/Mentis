@@ -23,11 +23,15 @@ a request nothing could ever start is not recorded as asked.
 
 Plain text parts (or `text`); `replies_to` a Turn that stands; `addressed_to`; `topics` of this
 Conversation; `because`; `op`; and one or more `dispatch` specs, each naming a current Participant
-with optional `runtime`, `model`, `effort`, `persona` (an id or `none`), `new_instance` and
-`coordinate`.
+with optional `runtime`, `model`, `effort`, `persona` (an id or `none`), `new_instance`,
+`coordinate`, `authority`, `follow_up`, `consent` and `governed` (the composer's permission and
+Workflow selections).
 
-Still forwarded: `chose`, `requires`, `governed`, `follow_up`, `consent`, `execution_mode`,
-`authority`, `continues`, `repository`, `reach`, the stated requirement fields (`solution`,
+Still forwarded: `chose`, top-level `governed` and `requires`, a spec's `requires`,
+`execution_mode`, `continues`, `repository`, `reach`, a consent Python refuses in words (unknown
+mode or category, a workspace that is missing or protected), a consent stated on a continuation
+whose work has a run open (Python rechecks live runs after the commit; that recheck is not native
+yet), `governed` material that isn't standing directive material, the stated requirement fields (`solution`,
 `reasoning`, `relation`, `difficulty`, …), artifact/reference/anchor parts, a reply to deleted
 material or to something that isn't a Turn, a later version of a Conversation, an author or
 addressee who is not a current Participant, a Topic of another Conversation, conflicting Magnet
@@ -48,9 +52,18 @@ All read from the record, before anything is written where Python decides it the
 - the pending claim of met that a replied-to question was holding, reconciled in the same
   transaction.
 
-Python's post-commit permission recheck (`consent._after_set`) has nothing to do in this shape:
-the only authority word a spec can say here is `coordinate`, which widens, and consent is not
-stated.
+## Permissions and governing material
+
+As `posting.post` and `owe` do them, in Python's order: `governed` that names nothing held is
+refused; `authority` is the author's explicit list (`delegate` and unknown names refused in
+Python's words); `follow_up` is validated and recorded ("ask" only where it narrows a
+continuation); `consent` is judged by `mentis_ops::consent::stated` with the protected locations,
+and "ask" is recorded as said; `governed` is recorded as named, `[]` included, and only silence
+carries the continued Workflow.
+
+Python's post-commit recheck of live runs (`consent._after_set`) has work only when a
+continuation states a consent (forwarded while a run is open) or an authority, which the door
+reads from the record on every operation.
 
 **Corrected on the way:** native completion read a question as open until a `decision-answered`,
 `expectation-met` or withdrawal act named it. Python also counts a plain reply from whoever was
