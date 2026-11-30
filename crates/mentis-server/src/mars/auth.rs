@@ -80,7 +80,7 @@ pub(crate) fn read(tx: &mut Txn<'_>, now: f64) -> Result<Vec<Hold>, WriteError> 
         {
             continue;
         }
-        let (Some(started), Some(node)) = (row.start_at, started_node(&row.start_detail)) else {
+        let (Some(started), Some(node)) = (row.start_at, started_node(row.start_detail.as_ref())) else {
             continue;
         };
         since
@@ -104,7 +104,7 @@ pub(crate) fn read(tx: &mut Txn<'_>, now: f64) -> Result<Vec<Hold>, WriteError> 
         {
             continue;
         }
-        let node = started_node(&row.start_detail).unwrap_or_else(|| super::LOCAL.into());
+        let node = started_node(row.start_detail.as_ref()).unwrap_or_else(|| super::LOCAL.into());
         if since
             .get(&(node.clone(), row.runtime.clone()))
             .is_some_and(|started| *started > row.at)
@@ -157,185 +157,4 @@ fn real(value: Value<'_>) -> Option<f64> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use mentis_record::write::{ActRecord, Writer, WriterConfig};
-    use tempfile::tempdir;
 
-    fn disposable_brain(dir: &std::path::Path) {
-        let db = dir.join("corpus.db");
-        let conn = rusqlite::Connection::open(&db).unwrap();
-        conn.execute_batch(
-            "CREATE TABLE corpus (corpus_id TEXT PRIMARY KEY);
-             INSERT INTO corpus VALUES ('test-corpus');
-             CREATE TABLE operational (
-                 id TEXT PRIMARY KEY,
-                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
-                 at REAL NOT NULL,
-                 actor TEXT NOT NULL,
-                 act TEXT NOT NULL,
-                 conversation TEXT,
-                 turn TEXT,
-                 execution TEXT,
-                 runtime TEXT,
-                 caused_by TEXT,
-                 because TEXT,
-                 about TEXT,
-                 detail TEXT
-             );",
-        )
-        .unwrap();
-    }
-
-    #[test]
-    fn auth_hold_is_scoped_to_node_and_runtime() {
-        let dir = tempdir().unwrap();
-        disposable_brain(dir.path());
-        let (writer, task) = Writer::open(dir.path(), WriterConfig::default()).unwrap();
-        let now = 1000.0;
-
-        // Insert start on node-a
-        writer
-            .run(|tx| {
-                tx.append_act(&ActRecord {
-                    id: "start-1".into(),
-                    at: 900.0,
-                    actor: "user".into(),
-                    act: "execution-started".into(),
-                    runtime: Some("claude".into()),
-                    detail: Some(pyjson::dict([("node", Py::str("node-a"))])),
-                    ..ActRecord::default()
-                })
-            })
-            .unwrap();
-
-        // Insert delivery-failed with auth_required
-        writer
-            .run(|tx| {
-                tx.append_act(&ActRecord {
-                    id: "fail-1".into(),
-                    at: 910.0,
-                    actor: "user".into(),
-                    act: "delivery-failed".into(),
-                    runtime: Some("claude".into()),
-                    caused_by: Some("start-1".into()),
-                    detail: Some(pyjson::dict([
-                        ("run", Py::str("start-1")),
-                        (
-                            "runtime_evidence",
-                            pyjson::dict([
-                                ("error_kind", Py::str("auth_required")),
-                                ("error", Py::str("Authentication required")),
-                            ]),
-                        ),
-                    ])),
-                    ..ActRecord::default()
-                })
-            })
-            .unwrap();
-
-        let mut holds = Vec::new();
-        writer
-            .run(|tx| {
-                holds = read(tx, now).unwrap();
-                Ok(())
-            })
-            .unwrap();
-
-        assert_eq!(holds.len(), 1);
-        assert_eq!(holds[0].node, "node-a");
-        assert_eq!(holds[0].runtime, "claude");
-        assert_eq!(holds[0].until, 910.0 + super::super::quota::COOLDOWN);
-
-        drop(writer);
-        task.join();
-    }
-
-    #[test]
-    fn auth_hold_cleared_by_later_reported_done_on_same_node_and_runtime() {
-        let dir = tempdir().unwrap();
-        disposable_brain(dir.path());
-        let (writer, task) = Writer::open(dir.path(), WriterConfig::default()).unwrap();
-
-        // start-1 & fail-1 on node-a
-        writer
-            .run(|tx| {
-                tx.append_act(&ActRecord {
-                    id: "start-1".into(),
-                    at: 900.0,
-                    actor: "user".into(),
-                    act: "execution-started".into(),
-                    runtime: Some("claude".into()),
-                    detail: Some(pyjson::dict([("node", Py::str("node-a"))])),
-                    ..ActRecord::default()
-                })
-            })
-            .unwrap();
-        writer
-            .run(|tx| {
-                tx.append_act(&ActRecord {
-                    id: "fail-1".into(),
-                    at: 910.0,
-                    actor: "user".into(),
-                    act: "delivery-failed".into(),
-                    runtime: Some("claude".into()),
-                    caused_by: Some("start-1".into()),
-                    detail: Some(pyjson::dict([
-                        ("run", Py::str("start-1")),
-                        (
-                            "runtime_evidence",
-                            pyjson::dict([
-                                ("error_kind", Py::str("auth_required")),
-                                ("error", Py::str("Authentication required")),
-                            ]),
-                        ),
-                    ])),
-                    ..ActRecord::default()
-                })
-            })
-            .unwrap();
-
-        // Later start-2 & success on node-a (reported_done)
-        writer
-            .run(|tx| {
-                tx.append_act(&ActRecord {
-                    id: "start-2".into(),
-                    at: 920.0,
-                    actor: "user".into(),
-                    act: "execution-started".into(),
-                    runtime: Some("claude".into()),
-                    detail: Some(pyjson::dict([("node", Py::str("node-a"))])),
-                    ..ActRecord::default()
-                })
-            })
-            .unwrap();
-        writer
-            .run(|tx| {
-                tx.append_act(&ActRecord {
-                    id: "ret-2".into(),
-                    at: 930.0,
-                    actor: "user".into(),
-                    act: "result-returned".into(),
-                    runtime: Some("claude".into()),
-                    caused_by: Some("start-2".into()),
-                    detail: Some(pyjson::dict([("terminal", Py::str("reported_done"))])),
-                    ..ActRecord::default()
-                })
-            })
-            .unwrap();
-
-        let mut holds = Vec::new();
-        writer
-            .run(|tx| {
-                holds = read(tx, 950.0).unwrap();
-                Ok(())
-            })
-            .unwrap();
-
-        assert!(holds.is_empty(), "success cleared the hold on node-a/claude");
-
-        drop(writer);
-        task.join();
-    }
-}

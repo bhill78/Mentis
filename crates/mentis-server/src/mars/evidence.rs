@@ -706,53 +706,59 @@ impl Measured {
                             tool_calls_map.len() - 1
                         }
                     };
-                    let call = &mut tool_calls_map[pos];
-                    if let Some(t) = payload.get("title").and_then(Value::as_str) {
-                        call.title = t.to_owned();
-                    }
-                    if let Some(k) = payload.get("kind").and_then(Value::as_str) {
-                        call.kind = Some(k.to_owned());
-                    }
-                    if let Some(s) = payload.get("status").and_then(Value::as_str) {
-                        call.status = Some(s.to_owned());
-                    }
-                    if let Some(p) = parent {
-                        call.parent = Some(p);
-                    }
-                    if let Some(w) = worker_val {
-                        let existing = call.worker.get_or_insert_with(Map::new);
-                        for (k, v) in w {
-                            existing.insert(k.clone(), v.clone());
+                    let mut completed_agent_id = None;
+                    {
+                        let call = &mut tool_calls_map[pos];
+                        if let Some(t) = payload.get("title").and_then(Value::as_str) {
+                            call.title = t.to_owned();
+                        }
+                        if let Some(k) = payload.get("kind").and_then(Value::as_str) {
+                            call.kind = Some(k.to_owned());
+                        }
+                        if let Some(s) = payload.get("status").and_then(Value::as_str) {
+                            call.status = Some(s.to_owned());
+                        }
+                        if let Some(p) = parent {
+                            call.parent = Some(p);
+                        }
+                        if let Some(w) = worker_val {
+                            let existing = call.worker.get_or_insert_with(Map::new);
+                            for (k, v) in w {
+                                existing.insert(k.clone(), v.clone());
+                            }
+                        }
+
+                        if let Some(worker) = call.worker.as_ref() {
+                            let event = worker.get("event").and_then(Value::as_str);
+                            let agent_id = worker.get("agent_id").and_then(Value::as_str);
+                            if event == Some("completed") {
+                                completed_agent_id = agent_id.map(str::to_owned);
+                                call.worker = None;
+                            } else if matches!(event, Some("started" | "launched"))
+                                && call.status.as_deref() != Some("failed")
+                                && !call.worker_done
+                            {
+                                call.status = Some("in_progress".into());
+                            }
                         }
                     }
 
-                    if let Some(worker) = call.worker.as_ref() {
-                        let event = worker.get("event").and_then(Value::as_str);
-                        let agent_id = worker.get("agent_id").and_then(Value::as_str);
-                        if event == Some("completed") {
-                            let agent_id_owned = agent_id.map(str::to_owned);
-                            if let Some(target) = tool_calls_map.iter_mut().find(|c| {
-                                c.id != tool_id
-                                    && c.worker
-                                        .as_ref()
-                                        .and_then(|w| w.get("agent_id"))
-                                        .and_then(Value::as_str)
-                                        == agent_id_owned.as_deref()
-                                    && c.worker
-                                        .as_ref()
-                                        .and_then(|w| w.get("event"))
-                                        .and_then(Value::as_str)
-                                        == Some("started")
-                            }) {
-                                target.status = Some("completed".into());
-                                target.worker_done = true;
-                            }
-                            call.worker = None;
-                        } else if matches!(event, Some("started" | "launched"))
-                            && call.status.as_deref() != Some("failed")
-                            && !call.worker_done
-                        {
-                            call.status = Some("in_progress".into());
+                    if let Some(agent_id_owned) = completed_agent_id {
+                        if let Some(target) = tool_calls_map.iter_mut().find(|c| {
+                            c.id != tool_id
+                                && c.worker
+                                    .as_ref()
+                                    .and_then(|w| w.get("agent_id"))
+                                    .and_then(Value::as_str)
+                                    == Some(agent_id_owned.as_str())
+                                && c.worker
+                                    .as_ref()
+                                    .and_then(|w| w.get("event"))
+                                    .and_then(Value::as_str)
+                                    == Some("started")
+                        }) {
+                            target.status = Some("completed".into());
+                            target.worker_done = true;
                         }
                     }
                 }
