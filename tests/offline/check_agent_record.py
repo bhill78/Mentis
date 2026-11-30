@@ -136,7 +136,7 @@ def main() -> int:
         # A copy taken while the server runs: opened for writing so its log can be recovered.
         db = sqlite3.connect(pathlib.Path(arguments.brain) / "corpus.db")
         for act in descendants(db, arguments.request):
-            print(act["act"], act["because"] or "", sep="	")
+            print(act["act"], act["because"] or "", sep=" | ")
         db.close()
         return 0
     if arguments.check == "record":
