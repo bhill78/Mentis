@@ -773,9 +773,106 @@ ENTRY_FTS_PLAN = Migration(
                "the FTS tables and transactional maintenance triggers are unchanged"),
     apply=_entry_fts_plan)
 
+# 0006-entry-fts-upkeep. Two defects of 0004. FTS5 can address a row by its
+# rowid or by a MATCH, and by nothing else: the insert trigger found a Turn's
+# index row by the unindexed `ref` column, so every link appended anywhere read
+# the whole index, and every write slowed with the size of the Brain. The
+# replacement trigger does the same work through `rowid`, which is the entry's
+# `seq`, found through `entry.id`'s unique index. And FTS5 leaves a deleted
+# row's words in the index until a later merge, which attested erasure may not:
+# each erasure now optimizes both indexes (`erasure.write_rows`), this step does
+# so once for what is already waiting, and writers keep freed pages zeroed
+# (`PRAGMA secure_delete`), since a row of the index is rewritten in place.
+# FTS5's own `secure-delete` setting is not used: it finds each deleted row by
+# walking its terms' lists, so every post would slow with the Brain.
+# The partial index keeps definition lookups, which otherwise walk every entry
+# of the Kind or Relation they name, on the vocabulary.
+_FTS_ROWID_TRIGGER = """CREATE TRIGGER entry_fts_insert AFTER INSERT ON entry BEGIN
+    INSERT INTO entry_fts(rowid, ref, family, kind, conversation, title, text)
+    VALUES (
+        NEW.seq, NEW.id, NEW.family, COALESCE(NEW.def_name, ''), NULL,
+        CASE WHEN json_valid(NEW.body) THEN COALESCE(
+            json_extract(NEW.body, '$.name'),
+            json_extract(NEW.body, '$.alias'),
+            json_extract(NEW.body, '$.title'),
+            json_extract(NEW.body, '$.label'), '') ELSE '' END,
+        COALESCE((SELECT group_concat(CAST(j.atom AS TEXT), ' ')
+                  FROM json_tree(CASE WHEN json_valid(NEW.body)
+                                      THEN NEW.body ELSE '{}' END) j
+                  WHERE j.type = 'text'), '')
+    );
+    INSERT INTO entry_fts_trigram(rowid, ref, family, kind, conversation, title, text)
+    VALUES (
+        NEW.seq, NEW.id, NEW.family, COALESCE(NEW.def_name, ''), NULL,
+        CASE WHEN json_valid(NEW.body) THEN COALESCE(
+            json_extract(NEW.body, '$.name'),
+            json_extract(NEW.body, '$.alias'),
+            json_extract(NEW.body, '$.title'),
+            json_extract(NEW.body, '$.label'), '') ELSE '' END,
+        COALESCE((SELECT group_concat(CAST(j.atom AS TEXT), ' ')
+                  FROM json_tree(CASE WHEN json_valid(NEW.body)
+                                      THEN NEW.body ELSE '{}' END) j
+                  WHERE j.type = 'text'), '')
+    );
+    UPDATE entry_fts SET conversation = NEW.link_to
+     WHERE rowid = (SELECT seq FROM entry WHERE id = NEW.link_from)
+       AND NEW.link_relation IN ('in-conversation', 'topic-of');
+    UPDATE entry_fts_trigram SET conversation = NEW.link_to
+     WHERE rowid = (SELECT seq FROM entry WHERE id = NEW.link_from)
+       AND NEW.link_relation IN ('in-conversation', 'topic-of');
+    UPDATE entry_fts SET
+        title = (SELECT title FROM entry_fts
+                  WHERE rowid = (SELECT seq FROM entry WHERE id = NEW.link_from)),
+        text = (SELECT text FROM entry_fts
+                 WHERE rowid = (SELECT seq FROM entry WHERE id = NEW.link_from))
+     WHERE rowid = (SELECT seq FROM entry WHERE id = NEW.link_to)
+       AND NEW.link_relation = (
+            SELECT json_extract(body, '$.relation') FROM entry
+             WHERE family = 'definition'
+               AND json_extract(body, '$.substrate_role') = 'supersedes'
+             ORDER BY seq LIMIT 1);
+    UPDATE entry_fts_trigram SET
+        title = (SELECT title FROM entry_fts_trigram
+                  WHERE rowid = (SELECT seq FROM entry WHERE id = NEW.link_from)),
+        text = (SELECT text FROM entry_fts_trigram
+                 WHERE rowid = (SELECT seq FROM entry WHERE id = NEW.link_from))
+     WHERE rowid = (SELECT seq FROM entry WHERE id = NEW.link_to)
+       AND NEW.link_relation = (
+            SELECT json_extract(body, '$.relation') FROM entry
+             WHERE family = 'definition'
+               AND json_extract(body, '$.substrate_role') = 'supersedes'
+             ORDER BY seq LIMIT 1);
+END"""
+_ENTRY_FTS_UPKEEP = (
+    "DROP TRIGGER entry_fts_insert",
+    _FTS_ROWID_TRIGGER,
+    "INSERT INTO entry_fts(entry_fts) VALUES('optimize')",
+    "INSERT INTO entry_fts_trigram(entry_fts_trigram) VALUES('optimize')",
+    "CREATE INDEX IF NOT EXISTS idx_entry_vocabulary "
+    "ON entry(def_name, def_version) WHERE family = 'definition'",
+)
+
+
+def _entry_fts_upkeep(ctx: "MigrationContext") -> None:
+    for stmt in _ENTRY_FTS_UPKEEP:
+        ctx.execute(stmt)
+
+
+ENTRY_FTS_UPKEEP = Migration(
+    id="0006-entry-fts-upkeep", from_version=5, to_version=6,
+    kind="additive", min_reader=2, statements=_ENTRY_FTS_UPKEEP,
+    procedure=("drop and re-create entry_fts_insert under the same name, "
+               "attaching a Conversation and copying a superseding version's "
+               "words to the index row addressed by rowid instead of by the "
+               "unindexed ref column; optimize both indexes once, so the "
+               "words of deleted or erased index rows are not kept; index the "
+               "definition rows by name and version. No record row, rule or "
+               "searchable word changes"),
+    apply=_entry_fts_upkeep)
+
 #: THE ordered list. One per version, contiguous from 0. There is no other.
 MIGRATIONS: tuple[Migration, ...] = (
-    ADOPT, ERASURE, ACT_INDEX, ENTRY_FTS, ENTRY_FTS_PLAN)
+    ADOPT, ERASURE, ACT_INDEX, ENTRY_FTS, ENTRY_FTS_PLAN, ENTRY_FTS_UPKEEP)
 
 
 def migrations() -> tuple[Migration, ...]:

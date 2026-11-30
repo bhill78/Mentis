@@ -44,7 +44,7 @@ def test_backfill_and_later_appends_are_in_the_same_index(tmp_path):
     store.close()
 
     assert M.apply(str(root))["applied"] == [
-        "0004-entry-fts", "0005-entry-fts-plan"
+        "0004-entry-fts", "0005-entry-fts-plan", "0006-entry-fts-upkeep"
     ]
     assert _matches(root, '"before migration"') == [("ent-000000000001", None)]
 
@@ -119,7 +119,8 @@ def test_corrective_migration_keeps_fts_and_removes_the_bad_reader_plan(tmp_path
     finally:
         dst.close()
         src.close()
-    assert M.apply(str(copied))["applied"] == ["0005-entry-fts-plan"]
+    assert M.apply(str(copied))["applied"] == [
+        "0005-entry-fts-plan", "0006-entry-fts-upkeep"]
     db = sqlite3.connect(f"file:{copied / 'corpus.db'}?mode=ro", uri=True)
     try:
         indexes = {row[0] for row in db.execute(
@@ -144,3 +145,56 @@ def test_corrective_migration_keeps_fts_and_removes_the_bad_reader_plan(tmp_path
     assert _matches(copied, '"indexed after correction"') == [
         ("ent-000000000002", None)
     ]
+
+
+def test_upkeep_addresses_index_rows_by_rowid_and_keeps_what_they_say(tmp_path):
+    root = tmp_path / "brain"
+    M.create_brain(str(root), ms=(M.ADOPT, M.ERASURE, M.ACT_INDEX,
+                                  M.ENTRY_FTS, M.ENTRY_FTS_PLAN))
+
+    def link(ref, source, target, relation):
+        return {"id": ref, "family": "link",
+                "definition": {"name": relation, "version": 1}, "body": {},
+                "attributed_to": "owner", "written_by": "test",
+                "recorded_at": 2.0,
+                "link": {"from": source, "to": target, "relation": relation,
+                         "relation_version": 1}}
+
+    store = Store(str(root), access="write", _maintenance=True)
+    with store.write():
+        store.append_entry({
+            "id": "ent-000000000000", "family": "definition",
+            "definition": {"name": "supersedes", "version": 1},
+            "body": {"substrate_role": "supersedes", "relation": "supersedes"},
+            "attributed_to": "owner", "written_by": "test",
+            "recorded_at": 0.5})
+        store.append_entry(_entry("ent-000000000001", "firstwording"))
+    store.close()
+
+    assert M.apply(str(root))["applied"] == ["0006-entry-fts-upkeep"]
+    store = Store(str(root), access="write")
+    with store.write():
+        store.append_entry(link("ent-000000000002", "ent-000000000001",
+                                "ent-000000000009", "in-conversation"))
+        store.append_entry(_entry("ent-000000000003", "secondwording"))
+        store.append_entry(link("ent-000000000004", "ent-000000000003",
+                                "ent-000000000001", "supersedes"))
+    store.close()
+    for table in ("entry_fts", "entry_fts_trigram"):
+        # the first row is placed in its Conversation, and then says what the
+        # version that supersedes it says, as 0004's trigger had it
+        assert ("ent-000000000001", "ent-000000000009") in _matches(
+            root, "secondwording", table)
+        assert _matches(root, "firstwording", table) == []
+    db = sqlite3.connect(f"file:{root / 'corpus.db'}?mode=ro", uri=True)
+    try:
+        trigger = db.execute(
+            "SELECT sql FROM sqlite_master WHERE name='entry_fts_insert'"
+        ).fetchone()[0]
+        plan = [r[3] for r in db.execute(
+            "EXPLAIN QUERY PLAN UPDATE entry_fts SET conversation = 'x' "
+            "WHERE rowid = (SELECT seq FROM entry WHERE id = 'y')")]
+    finally:
+        db.close()
+    assert "ref = NEW" not in trigger
+    assert any("VIRTUAL TABLE INDEX 0:=" in line for line in plan), plan

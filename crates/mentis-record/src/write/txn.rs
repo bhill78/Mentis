@@ -1111,12 +1111,43 @@ impl Txn<'_> {
         rec.detail = Some(detail);
         let act = self.append_act(&rec)?;
         let rows = self.write_erasure_rows(aid, &mark, &planned)?;
+        self.optimize_search()?;
         Ok(Erased {
             act,
             rows,
             digest,
             planned,
         })
+    }
+
+    /// The search indexes keep a rewritten row's old words until their segments merge: each is
+    /// merged whole, in the erasure's transaction, so what was erased is in none of them. Its cost
+    /// grows with the Brain; only the owner's permanent deletion pays it.
+    fn optimize_search(&mut self) -> Result<(), WriteError> {
+        for (name, optimize) in [
+            (
+                "entry_fts",
+                "INSERT INTO entry_fts(entry_fts) VALUES('optimize')",
+            ),
+            (
+                "entry_fts_trigram",
+                "INSERT INTO entry_fts_trigram(entry_fts_trigram) VALUES('optimize')",
+            ),
+        ] {
+            let held: bool = self
+                .conn()
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' \
+                     AND name = ?1)",
+                    [name],
+                    |row| row.get(0),
+                )
+                .map_err(sql)?;
+            if held {
+                self.conn().execute_batch(optimize).map_err(sql)?;
+            }
+        }
+        Ok(())
     }
 
     /// `erasure.write_rows`.

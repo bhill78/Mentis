@@ -19,12 +19,14 @@ use crate::{CORPUS_DB, LEDGER, RESTORING, Value, canonical, row_hash};
 const MIRROR_BASE: i64 = 1_000_000;
 const ERASURE_SCHEMA: &str = include_str!("migration_0002.sql");
 const FTS_SCHEMA: &str = include_str!("migration_0004.sql");
-const MIGRATIONS: [(&str, i64, i64, &str, i64); 5] = [
+const FTS_UPKEEP: &str = include_str!("migration_0006.sql");
+const MIGRATIONS: [(&str, i64, i64, &str, i64); 6] = [
     ("0001-adopt", 0, 1, "additive", 1),
     ("0002-erasure", 1, 2, "additive", 2),
     ("0003-operational-act-index", 2, 3, "additive", 2),
     ("0004-entry-fts", 3, 4, "additive", 2),
     ("0005-entry-fts-plan", 4, 5, "additive", 2),
+    ("0006-entry-fts-upkeep", 5, 6, "additive", 2),
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -127,6 +129,9 @@ pub fn migrate(root: &Path) -> Result<MigratedBrain, MigrationRefused> {
         });
     }
     let upgrade_id = format!("upg-{}", random_hex()?);
+    // What a migration frees (an index's old segments) is zeroed, as every writer's is.
+    conn.execute_batch("PRAGMA secure_delete=ON")
+        .map_err(failed)?;
     let tx = conn.transaction().map_err(failed)?;
     let result = apply_pending(&tx, found.len(), &upgrade_id);
     match result {
@@ -189,6 +194,9 @@ fn apply_pending(
             5 => {
                 conn.execute_batch("DROP INDEX IF EXISTS idx_entry_link_relation;")
                     .map_err(failed)?;
+            }
+            6 => {
+                conn.execute_batch(FTS_UPKEEP).map_err(failed)?;
             }
             _ => {
                 return Err(MigrationRefused::Unsupported {
