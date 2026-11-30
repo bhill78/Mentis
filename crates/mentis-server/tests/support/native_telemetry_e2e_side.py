@@ -320,7 +320,25 @@ def _column(act: dict, column: str):
     value = act.get(column)
     if column == "about" and isinstance(value, str):
         return json.loads(value)
+    if column == "detail":
+        return _measured(value)
     return value
+
+
+def _measured(detail):
+    """`detail` with the one measurement that is not an instant named: how long the capacity answer
+    selection decided on had been held, in tenths of a second (native asks MARS as it selects;
+    Python's cache holds the answer it asked for just before)."""
+    text = isinstance(detail, str)
+    value = json.loads(detail) if text else detail
+    try:
+        age = value["selection_inputs"]["capacity_age"]
+        if not isinstance(age["held_s"], float) or age["held_s"] >= 5.0:
+            return detail
+        age["held_s"] = "<held under 5 s>"
+    except (KeyError, TypeError):
+        return detail
+    return json.dumps(value, sort_keys=True) if text else value
 
 
 def _compare_acts(a: dict, b: dict, nn, pn, path: str, out: list) -> None:
