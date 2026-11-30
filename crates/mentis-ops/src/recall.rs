@@ -29,8 +29,8 @@ const CONTRIBUTIONS: &str = "SELECT COUNT(*) FROM entry l JOIN entry e ON e.id =
        AND e.family = 'entry' AND e.def_name = 'contribution' AND e.link_relation IS NULL";
 
 const WHOLE_BRAIN: &str = "SELECT id FROM entry WHERE def_name = 'whole-brain' \
-     AND family = 'entry' AND link_relation IS NULL ORDER BY seq";
-const MATERIAL: &str = "SELECT id,def_name,def_version,body,seq,attributed_to,recorded_at FROM entry WHERE family = 'entry' \
+     AND +family = 'entry' AND link_relation IS NULL ORDER BY seq";
+const MATERIAL: &str = "SELECT id,def_name,def_version,body,seq,attributed_to,recorded_at FROM entry WHERE +family = 'entry' \
      AND link_relation IS NULL AND id IN (SELECT value FROM json_each(?1)) ORDER BY seq";
 /// A link other than establishment or recording can change adoption status, make an entry the
 /// words of an act, supply a basis/trailer or bring a derived neighbourhood. Recording provenance
@@ -61,7 +61,7 @@ const ADOPTION_LINKS: &str = "SELECT link_to,id,link_relation,body,recorded_at F
 
 const OUTCOMES: &str = "SELECT l.link_to,e.id,e.body,e.recorded_at FROM entry l JOIN entry e ON e.id = l.link_from \
      WHERE l.link_relation = 'outcome-of' AND l.link_to IN (SELECT value FROM json_each(?1)) \
-       AND e.family = 'entry' AND e.link_relation IS NULL ORDER BY l.seq";
+       AND +e.family = 'entry' AND e.link_relation IS NULL ORDER BY l.seq";
 
 const CHALLENGES: &str = "SELECT link_to,id,link_from,link_relation,body,attributed_to,recorded_at FROM entry \
      WHERE link_relation IN ('disputes','supports','withdraws') \

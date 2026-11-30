@@ -21,17 +21,29 @@ use serde_json::{Map, Value, json};
 const CHAINED: [&str; 3] = ["entry", "operational", "delivery"];
 
 /// Statements known to scan, each with why, and the increment that removes it.
-const ALLOWED: &[(&str, &str)] = &[(
-    // `history` with no Conversation, Turn or participant: Python's answer counts every act
-    // (`total`), so reading them all is its definition, not an accident. Removal: when
-    // `history` gets the working-view cursor (M4/M5), or drops the unfiltered form.
-    concat!(
-        "SELECT id, act, at, actor, conversation, turn, execution, runtime, because, ",
-        "caused_by, about, detail, json_valid(about) AND json_valid(detail) FROM operational ",
-        "ORDER BY seq DESC"
+const ALLOWED: &[(&str, &str)] = &[
+    (
+        // `history` with no Conversation, Turn or participant: Python's answer counts every act
+        // (`total`), so reading them all is its definition, not an accident. Removal: when
+        // `history` gets the working-view cursor (M4/M5), or drops the unfiltered form.
+        concat!(
+            "SELECT id, act, at, actor, conversation, turn, execution, runtime, because, ",
+            "caused_by, about, detail, json_valid(about) AND json_valid(detail) FROM operational ",
+            "ORDER BY seq DESC"
+        ),
+        "history, unfiltered",
     ),
-    "history, unfiltered",
-)];
+    (
+        // `kinds` and the vocabulary answer how many entries each Kind and Relation holds: counting
+        // them all is the answer. Removal: kept counts, if either ever matters to responsiveness.
+        "SELECT def_name, COUNT(*) FROM entry WHERE family = 'entry' AND link_relation IS NULL",
+        "kinds, entries per Kind",
+    ),
+    (
+        "SELECT link_relation, COUNT(*) FROM entry WHERE family = 'entry' AND link_relation IS NOT NULL",
+        "kinds, links per Relation",
+    ),
+];
 
 fn brain() -> PathBuf {
     let from = std::env::var_os("MENTIS_PLAN_BRAIN")
@@ -444,6 +456,68 @@ fn scans_chained(line: &str) -> bool {
     CHAINED.contains(&table)
 }
 
+/// A `SEARCH` that is a walk of history all the same. Three shapes have done it: the entries of the
+/// whole record through `idx_entry_family` (an index on `family` alone, which SQLite prefers for
+/// `ORDER BY seq`, even over an id list), every Turn or home link through the Kind index, and an
+/// FTS5 table read by a column it can't address (anything but `MATCH` or `rowid`).
+fn walks_history(sql: &str, line: &str) -> bool {
+    if sql.contains("entry_fts")
+        && line
+            .split_once("VIRTUAL TABLE INDEX 0:")
+            .is_some_and(|(_, rest)| rest.is_empty() || rest.starts_with(' '))
+    {
+        return true;
+    }
+    let alias = line.split_whitespace().nth(1).unwrap_or("");
+    // Whether the statement binds `column = value` on the line's table, with no unary `+`.
+    let binds = |column: &str, value: &str| {
+        let prefix = if alias == "entry" {
+            String::new()
+        } else {
+            format!("{alias}.")
+        };
+        [" = ", "="].iter().any(|eq| {
+            let term = format!("{prefix}{column}{eq}{value}");
+            sql.match_indices(&term).any(|(at, _)| {
+                let before = sql[..at].chars().next_back().unwrap_or(' ');
+                !(before == '+' || before == '.' || before == '_' || before.is_alphanumeric())
+            })
+        })
+    };
+    (line.contains("idx_entry_family") && (binds("family", "'entry'") || binds("family", "?")))
+        || (line.contains("idx_entry_definition (def_name=?)")
+            && (binds("def_name", "'contribution'") || binds("def_name", "'in-conversation'")))
+}
+
+#[test]
+fn the_plan_guard_names_the_history_walks_it_was_taught() {
+    let walk = "SEARCH entry USING INDEX idx_entry_family (family=?)";
+    assert!(walks_history(
+        "SELECT id FROM entry WHERE family = 'entry' AND def_name = ?1",
+        walk
+    ));
+    assert!(!walks_history(
+        "SELECT id FROM entry WHERE +family = 'entry' AND def_name = ?1",
+        walk
+    ));
+    assert!(!walks_history(
+        "SELECT id FROM entry WHERE family = 'definition'",
+        walk
+    ));
+    assert!(walks_history(
+        "SELECT e.id FROM entry e WHERE e.family='entry'",
+        "SEARCH e USING INDEX idx_entry_family (family=?)"
+    ));
+    assert!(walks_history(
+        "SELECT ref FROM entry_fts root WHERE root.ref = ?1",
+        "SCAN root VIRTUAL TABLE INDEX 0:"
+    ));
+    assert!(!walks_history(
+        "SELECT ref FROM entry_fts root WHERE root.rowid = ?1",
+        "SCAN root VIRTUAL TABLE INDEX 0:= LEFT-JOIN"
+    ));
+}
+
 #[test]
 fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     let root = brain();
@@ -742,7 +816,10 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
         }
         let lines = plan(&reader, sql).unwrap_or_else(|e| panic!("EXPLAIN failed: {e}\n{sql}"));
         checked += 1;
-        let bad: Vec<&String> = lines.iter().filter(|l| scans_chained(l)).collect();
+        let bad: Vec<&String> = lines
+            .iter()
+            .filter(|l| scans_chained(l) || walks_history(sql, l))
+            .collect();
         if !bad.is_empty() && !ALLOWED.iter().any(|(s, _)| sql.starts_with(s)) {
             scans.push(format!(
                 "{sql}\n    {}",

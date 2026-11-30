@@ -21,7 +21,7 @@ pub const BODY_MOST: u64 = 128 * 1024;
 const TEXT_MAX: usize = 65_536;
 const KEYED: &str = "operation-keyed";
 const PERSPECTIVE_ACT: &str = "magnet-perspective-event";
-const OWNER: &str = "SELECT id FROM entry WHERE def_name = 'participant' AND family = 'entry' \
+const OWNER: &str = "SELECT id FROM entry WHERE def_name = 'participant' AND +family = 'entry' \
     AND json_extract(body, '$.about') = 'the owner' ORDER BY seq LIMIT 1";
 const DEFINITION: &str = "SELECT def_version FROM entry WHERE family = 'definition' \
     AND def_name = ?1 ORDER BY def_version DESC, seq LIMIT 1";

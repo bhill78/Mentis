@@ -56,7 +56,7 @@ const TURNS: &str = "SELECT e.id, e.recorded_at, json_valid(e.body), EXISTS (SEL
      FROM entry e \
      WHERE e.id IN (SELECT l.link_from FROM entry l \
                     WHERE l.link_relation = 'in-conversation' AND l.link_to = ?1) \
-       AND e.family = 'entry' AND e.def_name = 'contribution' ORDER BY e.seq";
+       AND +e.family = 'entry' AND +e.def_name = 'contribution' ORDER BY e.seq";
 
 /// Whether a post belongs to work: an act on it that recorded or answered a request, as
 /// `threads.requests_of_post` reads them (`mentis/conversation/threads.py`). Python then says the

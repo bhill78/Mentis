@@ -146,7 +146,7 @@ const DEFINITION: &str = "SELECT def_version, body FROM entry WHERE family = 'de
 const LINKS_FROM: &str =
     "SELECT id, link_to FROM entry WHERE link_from = ?1 AND link_relation = ?2 ORDER BY seq";
 /// `_owner(cv)`: the first Participant row the baseline names the owner.
-const OWNER: &str = "SELECT id FROM entry WHERE def_name = 'participant' AND family = 'entry' \
+const OWNER: &str = "SELECT id FROM entry WHERE def_name = 'participant' AND +family = 'entry' \
      AND json_extract(body, '$.about') = 'the owner' ORDER BY seq LIMIT 1";
 
 /// Every statement this module runs itself (the rest are `artifacts::STATEMENTS`, `mentis-rules`'

@@ -73,7 +73,7 @@ const NUMBER: &str = "WITH members AS (SELECT DISTINCT e.id, e.recorded_at, e.se
 /// Every newest live `scoped-to` placement of one entry (`placement_delivery`).
 const PLACEMENTS: &str = "SELECT id, link_to, body, recorded_at FROM entry \
     WHERE link_from = ?1 AND link_relation = 'scoped-to' ORDER BY seq";
-const WHOLE_BRAIN: &str = "SELECT id FROM entry WHERE family = 'entry' \
+const WHOLE_BRAIN: &str = "SELECT id FROM entry WHERE +family = 'entry' \
     AND def_name = 'whole-brain' ORDER BY seq";
 /// Every read this module runs itself, registered with the door's EXPLAIN-plan guard. The rest are
 /// `artifacts`', `turns`', `mentis-rules`' and the native dispatch reads.

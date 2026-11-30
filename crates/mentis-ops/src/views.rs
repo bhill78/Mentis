@@ -32,7 +32,7 @@ impl serde::Serialize for ViewRow {
     }
 }
 
-const PERSONAS: &str = "SELECT id, body FROM entry WHERE family = 'entry' AND def_name = 'persona' \
+const PERSONAS: &str = "SELECT id, body FROM entry WHERE +family = 'entry' AND def_name = 'persona' \
     AND link_relation IS NULL ORDER BY seq";
 const ROOT_KIND: &str = "SELECT def_name FROM entry WHERE id = ?1 LIMIT 1";
 const LINKS_TO: &str = "SELECT id, link_from FROM entry WHERE link_relation = ?1 AND link_to = ?2 \
@@ -1068,7 +1068,7 @@ fn delivered_to(scope: &mut dyn ReadScope, turn: &str, who: &str) -> Result<bool
 }
 
 const INTAKE_LINKS: &str = "SELECT id, link_from, link_to, attributed_to, written_by, recorded_at \
-    FROM entry WHERE link_relation = 'carries-intake' ORDER BY seq";
+    FROM entry WHERE def_name = 'carries-intake' AND link_relation = 'carries-intake' ORDER BY seq";
 const UNRESOLVED: &str = "SELECT caused_by, actor FROM operational WHERE act = \
     'assignment-unresolved' ORDER BY at, seq";
 const REPLIES_TO: &str = "SELECT e.attributed_to FROM entry l JOIN entry e ON e.id = l.link_from \

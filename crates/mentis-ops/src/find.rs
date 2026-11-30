@@ -41,7 +41,7 @@ const PARTICIPANT: &str = "participant";
 const IN_CONVERSATION_SQL: &str = "SELECT e.id, e.recorded_at FROM entry e \
      WHERE e.id IN (SELECT l.link_from FROM entry l \
                     WHERE l.link_relation = 'in-conversation' AND l.link_to = ?1) \
-       AND e.family = 'entry' AND e.def_name = 'contribution' ORDER BY e.seq";
+       AND +e.family = 'entry' AND +e.def_name = 'contribution' ORDER BY e.seq";
 
 /// `corpus.operational(act=DECLARED)`, `sources/__init__.py:113`: is any source declared at all.
 const ANY_DECLARED: &str =
@@ -49,16 +49,17 @@ const ANY_DECLARED: &str =
 
 /// `entries_of_kind`.
 const OF_KIND: &str = "SELECT id FROM entry \
-     WHERE def_name = ?1 AND family = 'entry' AND link_relation IS NULL ORDER BY seq";
+     WHERE def_name = ?1 AND +family = 'entry' AND link_relation IS NULL ORDER BY seq";
 
 /// `corpus.superseding_relation()`.
 const SUPERSEDING: &str = "SELECT json_extract(body, '$.relation') FROM entry \
      WHERE family = 'definition' AND json_extract(body, '$.substrate_role') = 'supersedes' \
      ORDER BY seq LIMIT 1";
 
-/// `corpus.links(relation=needle)`.
+/// `corpus.links(relation=needle)`. A link's definition name is its Relation (`seam.write`), which
+/// is what the index holds: a needle that names no Relation costs a look, not a walk of the record.
 const LINKS_OF: &str = "SELECT id, link_from, link_to FROM entry \
-     WHERE link_relation IS NOT NULL AND link_relation = ?1 ORDER BY seq";
+     WHERE def_name = ?1 AND link_relation IS NOT NULL AND link_relation = ?1 ORDER BY seq";
 
 /// FTS first, current-view validation second. The virtual-table lookup returns only matching rows;
 /// the two correlated tests use the append-time indexes and never walk unrelated history.
@@ -81,7 +82,8 @@ const FTS_CANDIDATES: &str = "WITH RECURSIVE superseding(relation) AS ( \
         WHERE NOT EXISTS (SELECT 1 FROM entry l, superseding s \
           WHERE l.link_from = n.ref AND l.link_relation = s.relation)) \
      SELECT h.ref, h.kind, COALESCE(h.conversation, root.conversation) \
-      FROM roots h LEFT JOIN entry_fts root ON root.ref = h.ref \
+      FROM roots h LEFT JOIN entry_fts root \
+        ON root.rowid = (SELECT seq FROM entry WHERE id = h.ref) \
       ORDER BY COALESCE((SELECT seq FROM entry WHERE id = COALESCE(h.conversation, \
                          root.conversation)), 9223372036854775807), \
                COALESCE((SELECT seq FROM entry WHERE id = h.ref), h.rowid), h.rowid LIMIT ?2";
@@ -105,7 +107,8 @@ const FTS_TRIGRAM_CANDIDATES: &str = "WITH RECURSIVE superseding(relation) AS ( 
         WHERE NOT EXISTS (SELECT 1 FROM entry l, superseding s \
           WHERE l.link_from = n.ref AND l.link_relation = s.relation)) \
      SELECT h.ref, h.kind, COALESCE(h.conversation, root.conversation) \
-      FROM roots h LEFT JOIN entry_fts_trigram root ON root.ref = h.ref \
+      FROM roots h LEFT JOIN entry_fts_trigram root \
+        ON root.rowid = (SELECT seq FROM entry WHERE id = h.ref) \
       ORDER BY COALESCE((SELECT seq FROM entry WHERE id = COALESCE(h.conversation, \
                          root.conversation)), 9223372036854775807), \
                COALESCE((SELECT seq FROM entry WHERE id = h.ref), h.rowid), h.rowid LIMIT ?2";

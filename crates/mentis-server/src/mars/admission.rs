@@ -25,7 +25,7 @@ const RETRIED: &str = "work-retried";
 const RUNTIME_BOUND: &str = "runtime-bound";
 const ROUTED: &str = "agent-request-routed";
 pub const ENTRIES_OF_KIND: &str =
-    "SELECT id FROM entry WHERE family = 'entry' AND def_name = ?1 ORDER BY seq";
+    "SELECT id FROM entry WHERE +family = 'entry' AND def_name = ?1 ORDER BY seq";
 pub const RUNTIME_DEFAULTS_READ: &str = "SELECT id, body, recorded_at FROM entry \
      WHERE def_name = 'runtime-default' ORDER BY seq";
 
