@@ -26,6 +26,11 @@ instants, and the stand-in's process id. Key order is not a parity matter: the r
 detail with sorted keys, whichever language wrote it. The acts recorded after the start are compared
 in order as well.
 
+The readers are compared too, each over the Brain as it was recorded: `mentis.evidence.per_execution`,
+`report` and `failure_class`, and `operational.runs.recorded_end`. For all seven endings a native run
+reads exactly as the Python one does, except `recorded_end.runtime_evidence.tooling` (the open
+tooling-record difference below).
+
 Nothing of the dispatcher is copied into the test. (An earlier unit "oracle" re-assembled the detail
 in Python by hand and fed both sides a hand-built start act; it agreed with itself while the
 production path differed, and was removed.)

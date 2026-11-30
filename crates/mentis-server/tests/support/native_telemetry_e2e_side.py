@@ -5,7 +5,9 @@
 `tests/fakes/mars_telemetry_stand_in.py`. Nothing of the dispatcher is copied here.
 
 `compare <native root> <python root>` (both seeds' JSON on stdin) reads the run's start and end acts
-out of each Brain and reports every difference between them after naming what cannot be equal:
+out of each Brain, and what `mentis.evidence` (`per_execution`, `report`, `failure_class`) and
+`operational.runs.recorded_end` return for the run over each Brain (paths under `read.`), and reports
+every difference between them after naming what cannot be equal:
 record ids (by their role), wall-clock instants and the stand-in's process id. Key order is not
 compared: the record stores every detail with sorted keys, whichever language wrote it. `ACCEPTED`
 lists the differences that are by design and `OPEN` the parity defects not yet fixed, each with its
@@ -64,6 +66,7 @@ OPEN = {
     "end.detail.timing.started_recorded": "from the start's clock spans",
     "end.detail.timing.session_opened": "NativeOutcome keeps no instant for the session's opening",
     "end.detail.runtime_evidence.tooling": "native keeps MARS's raw mars/tooling, not Mentis's tooling record",
+    "read.recorded_end.runtime_evidence.tooling": "the same tooling record, as `runs.recorded_end` returns it",
     "end.detail.rendering": "the reply's render check (web.render_check) is not ported",
     # WHAT THE SESSION WAS OPENED UNDER (`web.continuity.basis`), kept beside its resume token. The
     # native basis is compared with native ones, so native runs continue each other; a session the
@@ -141,6 +144,28 @@ def _run(root: str, seeded: dict) -> dict:
     return {"start": start, "end": end, "after": after, "roles": roles}
 
 
+def _reads(root: str, seeded: dict, run: dict) -> dict:
+    """What the evidence and run readers return for this run, read from the Brain as recorded:
+    `evidence.per_execution` / `report` / `failure_class` and `operational.runs.recorded_end`."""
+    from mentis import evidence as E
+    from mentis.api import brain, open_corpus
+    from mentis.operational import runs as R
+
+    corpus = open_corpus(root)
+    try:
+        cv = brain(corpus).conversations
+        read = {
+            "per_execution": E.per_execution(cv, expectation=seeded["request"]),
+            "report": E.report(cv, expectation=seeded["request"]),
+            "recorded_end": R.recorded_end(cv, run["start"]["id"]),
+            "failure_class": (E.failure_class(run["end"])
+                              if run["end"]["act"] == "delivery-failed" else None),
+        }
+    finally:
+        corpus.close()
+    return json.loads(json.dumps(read, default=str))
+
+
 ID = re.compile(r"\b(opr|ent|lnk|exe|art|ins|grant|ses)-[0-9a-f]{6,}\b")
 SESSION = re.compile(r"\btest-\d+-(\d+)\b")
 
@@ -195,6 +220,11 @@ def _compare(native_root: str, python_root: str) -> None:
                        "because", "detail"):
             _diff(_norm(a.get(column), native["roles"]), _norm(b.get(column), python["roles"]),
                   f"{name}.{column}", out)
+    # THE READERS, over each Brain as it was recorded: a native run must read as a Python one does.
+    native_read = _reads(native_root, seeds["native"], native)
+    python_read = _reads(python_root, seeds["python"], python)
+    _diff(_norm(native_read, native["roles"]), _norm(python_read, python["roles"]), "read", out)
+
     def listed(table, path):
         return next((prefix for prefix in table
                      if path == prefix or path.startswith(prefix + ".") or path.startswith(prefix + "[")),
