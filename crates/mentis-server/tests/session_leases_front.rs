@@ -39,11 +39,12 @@ struct Python {
 }
 
 impl Python {
-    fn start(root: &Path) -> Python {
+    fn start(root: &Path, front: u16) -> Python {
         let mut process = python()
-            .arg(repo_root().join("crates/mentis-server/tests/support/handover_upstream.py"))
+            .arg(repo_root().join("crates/mentis-server/tests/support/mirrored_upstream.py"))
             .arg(root)
             .arg(SECRET)
+            .arg(format!("http://127.0.0.1:{front}"))
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
@@ -154,7 +155,13 @@ async fn two_sessions_leases_are_answered_by_the_front_from_the_grants_it_mirror
         root.file_name().unwrap().to_string_lossy()
     ));
     std::fs::write(&credential, r#"{"format":1,"mode":"trusted-local"}"#).unwrap();
-    let upstream = Python::start(&root);
+    // The front's port is chosen first: Python pushes its grants to it.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let upstream = Python::start(&root, port);
     let asked = Arc::new(AtomicUsize::new(0));
     let relay = counted(upstream.address, asked.clone()).await;
     let reader = front::brain::open::<front::brain::Opener>(&root).unwrap();
@@ -168,7 +175,7 @@ async fn two_sessions_leases_are_answered_by_the_front_from_the_grants_it_mirror
             brain: root.clone(),
             workspace: root.clone(),
             host: "127.0.0.1".into(),
-            port: 0,
+            port,
             upstream: relay,
             dist,
             route_table: None,
