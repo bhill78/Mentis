@@ -8,8 +8,8 @@
 //! native dispatch owns; there is no process-held handle to consult.
 //!
 //! **Byte for byte with Python where it answers; loud where it does not.** A shape this port does
-//! not read (own words or interpretations in an input's set, a request with no Turn, a record
-//! value of an unexpected type) stops with `Stop::Forward` and nothing written. [`after_run`]
+//! not read (a pending proposal about a form's field in an input's set, a request with no Turn,
+//! a record value of an unexpected type) stops with `Stop::Forward` and nothing written. [`after_run`]
 //! records that as a `problem-noticed` act under the work, as Python does when it cannot read
 //! who waited: work that silently never resumes is the failure this exists to prevent.
 //!

@@ -157,7 +157,8 @@ Progress after the inventory commit:
 
   What the native claim does not read, and says so (nothing written by the claim; a
   `problem-noticed` act under the work at a run's end, or a forward at the door): an input whose
-  response set holds own words or interpretations (`responses.accounting`); a request with no
+  response set holds a pending interpretation about a field of its form, whose state is read from
+  the form's block (own words and every other interpretation are handed over); a request with no
   Turn, whose replies Python reads from the whole record (on TEST the 241 such requests are
   decision-form questions, none with a run or a request under it); a form of several questions
   one of which was closed with no time, which Python cannot compare either; and walks over
