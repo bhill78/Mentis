@@ -462,14 +462,16 @@ pub(crate) fn change_workflow(
                 "only the request's current carrier changes its Workflow".into(),
             ));
         }
-        let coordinates = grant
-            .operations
-            .as_ref()
-            .map_or(false, |ops| ops.iter().any(|op| op == "coordinate"));
-        eprintln!(
-            "DEBUG_CW: target={target}, w.parent={:?}, grant.operations={:?}, coordinates={coordinates}",
-            w.parent, grant.operations
-        );
+        let coordinates = match grant.expectation.as_deref().filter(|e| !e.is_empty()) {
+            Some(exp) if matches!(grant.scope.as_str(), "organising" | "worker") => {
+                let now = crate::turns::authority_in_force(rec, exp)?;
+                now.iter().any(|op| op == "coordinate")
+            }
+            _ => grant
+                .operations
+                .as_ref()
+                .map_or(false, |ops| ops.iter().any(|op| op == "coordinate")),
+        };
         if !coordinates {
             return Ok(structured(
                 "change_workflow",

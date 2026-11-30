@@ -309,6 +309,11 @@ def seed(root, disputed=False):
     cv.record_act(actor=owner, act="work-pursued", conversation=c1, caused_by=t_owned,
                   detail={"decision": resolved(t_owned, "pursue")})
     cv.assign(t_owned, session, by=session)
+    t_cw = cv.say(c1, owner, [text("@Coach coordinated work")])
+    coord_req = cv.expect(t_cw, of=coach, kind="result", by=owner)
+    cv.grant_authority(coord_req, ["coordinate"], by=owner, source="explicit", because="asked")
+    cv.record_act(actor=coach, act="execution-started", conversation=c1, turn=t_cw,
+                  execution="E-coord", runtime="claude", caused_by=coord_req)
     note = corpus.create_and_establish(kind="note", body={"text": "doubt"}, attributed_to=owner)
     doubt = _id(corpus.write(body={"reason": "doubt"}, attributed_to=owner,
                              link={"from": note, "to": workflow, "relation": "disputes"}))
@@ -334,7 +339,7 @@ def seed(root, disputed=False):
         "s_close": s_close, "s_child": s_child, "s_corrected": s_corrected,
         "s_changed": s_changed, "s_after": s_after, "s_named": s_named, "doubt": doubt,
         "reviewer": reviewer, "reviewed_work": reviewed_work,
-        "review_workflow": review_workflow,
+        "review_workflow": review_workflow, "coord_req": coord_req,
         "review_request": review_request, "reviewed_claim": reviewed_claim},
         default=str))
 

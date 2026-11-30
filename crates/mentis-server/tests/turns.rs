@@ -575,7 +575,7 @@ fn steps(ids: &Value) -> Vec<Value> {
 
     // `change_workflow`: changes the Workflow governing an active request on the M2 writer.
     let op = "change_workflow";
-    let mut coord = plain.clone();
+    let mut coord = grant(&s("coach"), "E-coord", Some(&s("coord_req")), &c1);
     coord["operations"] = json!(["coordinate"]);
     // Dispatched run without coordinate authority: refused
     step(&plain, op, json!({"workflow": s("workflow"), "because": "need research", "evidence": [s("finding")], "op_key": "cw1"}));
@@ -586,27 +586,25 @@ fn steps(ids: &Value) -> Vec<Value> {
     // Dispatched run missing evidence: refused
     step(&coord, op, json!({"workflow": s("workflow"), "because": "need research", "op_key": "cw4"}));
     // Dispatched run citing only request itself as evidence: refused
-    step(&coord, op, json!({"workflow": s("workflow"), "because": "need research", "evidence": [s("plain")], "op_key": "cw5"}));
+    step(&coord, op, json!({"workflow": s("workflow"), "because": "need research", "evidence": [s("coord_req")], "op_key": "cw5"}));
     // Dispatched run changing to unknown workflow: refused
     step(&coord, op, json!({"workflow": "ent-ffffffffffff", "because": "need research", "evidence": [s("finding")], "op_key": "cw6"}));
-    // Dispatched run changing a met request: refused
-    step(&coord, op, json!({"expectation": s("s_corrected"), "workflow": s("workflow"), "because": "need research", "evidence": [s("finding")], "op_key": "cw7"}));
-    // Dispatched run changing non-trunk child request: refused
-    step(&coord, op, json!({"expectation": s("s_child"), "workflow": s("workflow"), "because": "need research", "evidence": [s("finding")], "op_key": "cw8"}));
-    // Dispatched run successful change:
-    step(&coord, op, json!({"workflow": s("workflow"), "because": "switched to review workflow", "evidence": [s("finding")], "op_key": "cw9"}));
-    // Replay of cw9: identical committed answer
-    step(&coord, op, json!({"workflow": s("workflow"), "because": "switched to review workflow", "evidence": [s("finding")], "op_key": "cw9"}));
-    // Changing again to the same workflow: refused (already governed)
-    step(&coord, op, json!({"workflow": s("workflow"), "because": "switched to review workflow", "evidence": [s("finding")], "op_key": "cw10"}));
-    // Session without under: refused
-    step(&cli, op, json!({"expectation": s("s_req"), "workflow": s("workflow"), "because": "need research", "evidence": [s("finding")], "op_key": "cw11"}));
     // Session changing someone else's request: refused
-    step(&cli, op, json!({"expectation": s("plain"), "under": s("s_req"), "workflow": s("workflow"), "because": "need research", "evidence": [s("finding")], "op_key": "cw12"}));
+    step(&cli, op, json!({"expectation": s("plain"), "workflow": s("workflow"), "because": "need research", "evidence": [s("finding")], "op_key": "cw7"}));
+    // Session changing non-trunk child request: refused
+    step(&cli, op, json!({"expectation": s("s_child"), "workflow": s("workflow"), "because": "need research", "evidence": [s("finding")], "op_key": "cw8"}));
+    // Session changing a met request: refused
+    step(&cli, op, json!({"expectation": s("s_corrected"), "workflow": s("workflow"), "because": "need research", "evidence": [s("finding")], "op_key": "cw9"}));
+    // Dispatched run successful change:
+    step(&coord, op, json!({"workflow": s("workflow"), "because": "switched to review workflow", "evidence": [s("finding")], "op_key": "cw10"}));
+    // Replay of cw10: identical committed answer
+    step(&coord, op, json!({"workflow": s("workflow"), "because": "switched to review workflow", "evidence": [s("finding")], "op_key": "cw10"}));
+    // Changing again to the same workflow: refused (already governed)
+    step(&coord, op, json!({"workflow": s("workflow"), "because": "switched to review workflow", "evidence": [s("finding")], "op_key": "cw11"}));
     // Session successful change:
-    step(&cli, op, json!({"expectation": s("s_req"), "under": s("s_req"), "workflow": s("workflow"), "because": "learned from finding", "evidence": [s("finding")], "op_key": "cw13"}));
+    step(&cli, op, json!({"expectation": s("s_req"), "workflow": s("workflow"), "because": "learned from finding", "evidence": [s("finding")], "op_key": "cw12"}));
     // Session replay:
-    step(&cli, op, json!({"expectation": s("s_req"), "under": s("s_req"), "workflow": s("workflow"), "because": "learned from finding", "evidence": [s("finding")], "op_key": "cw13"}));
+    step(&cli, op, json!({"expectation": s("s_req"), "workflow": s("workflow"), "because": "learned from finding", "evidence": [s("finding")], "op_key": "cw12"}));
 
     // `record_request` by a hand-started session: a request of its own, with everything it may
     // say; under one it recorded (the owner's permission inherited, never widened), under another
@@ -1635,7 +1633,7 @@ fn concurrent_follow_ups_of_one_key_are_recorded_once() {
 fn change_workflow_cost_is_independent_of_tenfold_unrelated_history() {
     let (base, ids) = seeded("cw-tenfold");
     let s = |k: &str| ids[k].as_str().unwrap().to_owned();
-    let mut g = grant(&s("coach"), "E-cw-tenfold", Some(&s("plain")), &s("c1"));
+    let mut g = grant(&s("coach"), "E-cw-tenfold", Some(&s("coord_req")), &s("c1"));
     g["operations"] = json!(["coordinate"]);
     let probe = json!({
         "grant": g,
@@ -1685,7 +1683,7 @@ fn concurrent_workflow_changes_of_one_key_are_recorded_once() {
         "concurrent-workflow-change",
         |ids| {
             let s = |k: &str| ids[k].as_str().unwrap().to_owned();
-            let mut g = grant(&s("coach"), "E-conc-wc", Some(&s("plain")), &s("c1"));
+            let mut g = grant(&s("coach"), "E-conc-wc", Some(&s("coord_req")), &s("c1"));
             g["operations"] = json!(["coordinate"]);
             (
                 g,
