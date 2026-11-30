@@ -12,7 +12,7 @@ import os
 
 import pytest
 
-import _erasure_world as world
+from tests import _erasure_world as world
 from mentis.conversation import erasure as ER
 from mentis.spine import erasure as SE
 from mentis.spine import migrations as M

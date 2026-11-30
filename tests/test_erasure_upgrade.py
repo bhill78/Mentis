@@ -16,7 +16,7 @@ import sys
 
 import pytest
 
-import _erasure_world as world
+from tests import _erasure_world as world
 from mentis.spine import brainlock
 from mentis.spine import migrations as M
 from mentis.spine import remediation as R
