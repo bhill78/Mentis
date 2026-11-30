@@ -23,6 +23,7 @@ from types import SimpleNamespace
 from mentis import worker
 from mentis.api import open_corpus
 from mentis.conversation.erasure import ConversationNotWritable
+from mentis.execution.mode import Refused as _ExecutionModeRefused
 from mentis.fluid import commands
 from mentis.spine import seam
 
@@ -323,7 +324,7 @@ def run(root, steps_file):
         except ConversationNotWritable:
             out.append({"status": 409})
             continue
-        except commands._web._ExecutionModeRefused as exc:
+        except _ExecutionModeRefused as exc:
             out.append({"status": 400, "body": exc.body()})
             continue
         if status == 200:
