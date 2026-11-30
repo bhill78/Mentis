@@ -3,10 +3,15 @@
 use mentis_record::pyjson::{self, Py};
 use sha2::{Digest, Sha256};
 
-use super::admission::Authored;
-use super::permissions::Consent;
+use super::admission::{Authored, PreviousReply};
+use super::prompt_text::{CLOSING_INSTRUCTION, RENDERER_BRIEF, RESUME_NOTICE};
 
 const SPLIT: &str = "\n\n---\n\n";
+/// The renderer brief's own heading, so "# Your task" is the only task heading.
+const REPLY_HEADING: &str = "# How to write your reply";
+/// How much of the previous run's reply, and of the request, a fresh session is given.
+const RESTORED_REPLY_MAX: usize = 6000;
+const RESTORED_REQUEST_MAX: usize = 12000;
 
 pub struct Composition {
     pub full: String,
@@ -26,79 +31,62 @@ pub fn compose(authored: &Authored) -> Result<Composition, String> {
     if work.is_empty() {
         return Err("native prompt composition needs the request's work".into());
     }
-    let mut sections = vec![format!("# Your task\n\n{work}")];
+    let task = task_block(work, None);
+    let mut governance = Vec::new();
     let mut delivered = Vec::new();
-    if !authored.governing.is_empty() {
-        let mut rendered = Vec::new();
-        for component in &authored.governing {
-            let qualifier = if component.governs { "governs · " } else { "" };
-            let persona = if component.persona {
-                " (the Persona this run operates as)"
-            } else {
-                ""
-            };
-            rendered.push(format!(
-                "[{qualifier}{}]{persona} {}\n(reference: {})",
-                component.kind,
-                rendered_body(&component.body),
-                component.id
-            ));
-            if component.governs {
-                delivered.push(component.id.clone());
-            }
+    for component in &authored.governing {
+        let qualifier = if component.governs { "governs · " } else { "" };
+        let persona = if component.persona {
+            " (the Persona this run operates as)"
+        } else {
+            ""
+        };
+        governance.push(format!(
+            "[{qualifier}{}]{persona} {}\n(reference: {})",
+            component.kind,
+            rendered_body(&component.body),
+            component.id
+        ));
+        if component.governs {
+            delivered.push(component.id.clone());
         }
-        sections.push(rendered.join("\n\n"));
     }
+    // THE RUN'S SITUATION, not its governance: told again, as it stands now, to a resumed
+    // session. Each note opens with its own rule, as Python's dispatcher appends them.
+    let mut situation = String::new();
     if let Some(managed) = authored.managed.as_ref() {
-        sections.push(format!(
-            "# Managed request context\n\nThis is the frozen routed context for this exchange. Treat it as input, not as permission beyond the run's grant.\n\n```json\n{}\n```",
+        situation.push_str(&format!(
+            "\n\n---\n# Managed request context\n\nThis is the frozen routed context for this exchange. Treat it as input, not as permission beyond the run's grant.\n\n```json\n{}\n```",
             managed.dumps()
         ));
     }
-    if authored.resumed_from.is_some() {
-        let mut restored = vec![
-            "# The work as it began, and where your previous run left it".to_owned(),
-            "This is a fresh-session restoration from the current durable record.".to_owned(),
-            format!(
-                "The request this work carries, as it now reads:\n\n{}",
-                cut(original, 12_000)
-            ),
-        ];
-        if let Some(reply) = authored.previous_reply.as_ref() {
-            restored.push(format!(
-                "What your previous run of it replied (run {}):\n\n{}",
-                reply.run,
-                cut(&reply.text, 6_000)
-            ));
-        }
-        sections.insert(1, restored.join("\n\n"));
+    if let Some(note) = authored.follow_up_note.as_deref() {
+        situation.push_str(note);
     }
-    sections.push(
-        "# How to write your reply\n\nAnswer in Markdown. Use Mentis tools for durable actions and owner decisions; do not imply that prose performed an action."
-            .into(),
-    );
-    sections.push(format!(
-        "# Before you return\n\nRe-read \"# Your task\" at the top and confirm you did what it asks.\n\n{}",
-        outcome_instruction()
-    ));
+    let notes = unruled(&format!("{}{situation}", governance.join("\n\n")));
+    let closing = closing_block(work, None);
+    let mut sections = vec![task.clone()];
+    if authored.resumed_from.is_some() {
+        sections.push(restoration(original, authored.previous_reply.as_ref()));
+    }
+    if !notes.is_empty() {
+        sections.push(notes);
+    }
+    sections.push(format!("{REPLY_HEADING}\n\n{RENDERER_BRIEF}"));
+    sections.push(closing.clone());
     let full = sections.join(SPLIT);
     let digest = hex(Sha256::digest(full.as_bytes()).as_slice());
     let continuation = authored.resumed_from.as_ref().map(|_| {
         let mut current = vec![
-            "# Continuing your session\n\nThis is the same runtime session as your previous run of this work. The governing material and reply format already in that session remain unchanged. Everything below is current and replaces the corresponding earlier situation.".to_owned(),
-            format!("# Your task\n\n{work}"),
+            RESUME_NOTICE.to_owned(),
+            task.clone(),
             authority_text(&authored.authority),
         ];
-        if let Some(managed) = authored.managed.as_ref() {
-            current.push(format!(
-                "# Managed request context\n\n```json\n{}\n```",
-                managed.dumps()
-            ));
+        let told = unruled(&situation);
+        if !told.trim().is_empty() {
+            current.push(told.trim().to_owned());
         }
-        current.push(format!(
-            "# Before you return\n\nRe-read \"# Your task\" at the top and confirm you did what it asks.\n\n{}",
-            outcome_instruction()
-        ));
+        current.push(closing.clone());
         current.join(SPLIT)
     });
     let continuation_digest = continuation
@@ -114,6 +102,246 @@ pub fn compose(authored: &Authored) -> Result<Composition, String> {
             ("continuation", continuation_digest),
         ]),
     })
+}
+
+/// Appended notes without the rule that opens the first of them (`payload.strip("\n")`).
+fn unruled(notes: &str) -> String {
+    let notes = notes.trim_matches('\n');
+    match notes.strip_prefix("---\n") {
+        Some(rest) => rest.trim_start_matches('\n').to_owned(),
+        None => notes.to_owned(),
+    }
+}
+
+/// `dispatch._task_block`: the work exactly as its delegator wrote it.
+fn task_block(work: &str, done_when: Option<&str>) -> String {
+    let mut block = format!("# Your task\n\n{}", work.trim_matches('\n'));
+    if let Some(done_when) = done_when {
+        block.push_str(&format!("\n\nDone when: {done_when}"));
+    }
+    block
+}
+
+/// A line shaped as `^\s*[-*] \[[ xX]\] `.
+fn check_line(line: &str) -> bool {
+    let rest = line.trim_start_matches(python_space);
+    ["- ", "* "].iter().any(|bullet| {
+        rest.strip_prefix(bullet).is_some_and(|rest| {
+            ["[ ] ", "[x] ", "[X] "]
+                .iter()
+                .any(|boxed| rest.starts_with(boxed))
+        })
+    })
+}
+
+/// A line shaped as ``^\s*```\s*checklist\b``.
+fn checklist_fence(line: &str) -> bool {
+    line.trim_start_matches(python_space)
+        .strip_prefix("```")
+        .map(|rest| rest.trim_start_matches(python_space))
+        .and_then(|rest| rest.strip_prefix("checklist"))
+        .is_some_and(|rest| {
+            !rest
+                .chars()
+                .next()
+                .is_some_and(|next| next.is_alphanumeric() || next == '_')
+        })
+}
+
+/// White space as Python's `str.strip` and `\s` read it.
+fn python_space(c: char) -> bool {
+    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+}
+
+/// The lines of `str.splitlines`.
+fn python_lines(text: &str) -> Vec<&str> {
+    let breaks = |c: char| {
+        matches!(
+            c,
+            '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{1c}'
+                ..='\u{1e}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+        )
+    };
+    let mut lines = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(breaks) {
+        lines.push(&rest[..at]);
+        let width = if rest[at..].starts_with("\r\n") {
+            2
+        } else {
+            rest[at..].chars().next().map_or(1, char::len_utf8)
+        };
+        rest = &rest[at + width..];
+    }
+    if !rest.is_empty() {
+        lines.push(rest);
+    }
+    lines
+}
+
+/// `dispatch._closing_block`: what to check before returning, and how to claim an outcome.
+fn closing_block(work: &str, done_when: Option<&str>) -> String {
+    let mut items = Vec::new();
+    let mut fenced = false;
+    for line in python_lines(work) {
+        let stripped = line.trim_matches(python_space);
+        if fenced {
+            if stripped.starts_with("```") {
+                fenced = false;
+            } else if !stripped.is_empty() {
+                items.push(stripped);
+            }
+        } else if checklist_fence(line) {
+            fenced = true;
+        } else if check_line(line) {
+            items.push(stripped);
+        }
+    }
+    let mut lines = vec!["# Before you return".to_owned(), String::new()];
+    if !items.is_empty() || done_when.is_some() {
+        lines.push(
+            "Check each of these against what you did, and say which are met and which are not:"
+                .into(),
+        );
+        if let Some(done_when) = done_when {
+            lines.push(format!("Done when: {done_when}"));
+        }
+        lines.extend(items.iter().take(10).map(|item| (*item).to_owned()));
+        if items.len() > 10 {
+            lines.push(format!(
+                "(and {} more under \"# Your task\")",
+                items.len() - 10
+            ));
+        }
+    } else {
+        lines.push("Re-read \"# Your task\" at the top and confirm you did what it asks.".into());
+    }
+    lines.push(String::new());
+    lines.push(CLOSING_INSTRUCTION.to_owned());
+    lines.join("\n")
+}
+
+/// `continuity.restoration_block`: what a fresh session continuing the same work is told.
+fn restoration(original: &str, previous: Option<&PreviousReply>) -> String {
+    let asked = original.trim_matches(python_space);
+    let said = previous.filter(|reply| !reply.text.is_empty());
+    let mut lines = vec![
+        if said.is_some_and(|reply| reply.by.is_some()) {
+            "# The work as it began, and where its latest earlier run left it"
+        } else {
+            "# The work as it began, and where your previous run left it"
+        }
+        .to_owned(),
+        String::new(),
+        "This is a fresh session: it does not hold any earlier run of this work. What follows is restored from the record so you can continue it.".into(),
+    ];
+    if !asked.is_empty() {
+        let (shown, short) = cut(asked, RESTORED_REQUEST_MAX);
+        let note = if short {
+            format!(" (cut to the first {RESTORED_REQUEST_MAX} characters)")
+        } else {
+            String::new()
+        };
+        lines.extend([
+            String::new(),
+            format!("The request this work carries, as it now reads{note}:"),
+            String::new(),
+            shown.to_owned(),
+        ]);
+    }
+    if let Some(reply) = said {
+        let (shown, short) = cut(&reply.text, RESTORED_REPLY_MAX);
+        let note = if short {
+            format!(", cut to the first {RESTORED_REPLY_MAX} characters")
+        } else {
+            String::new()
+        };
+        let head = match reply.by.as_deref() {
+            None => format!(
+                "What your previous run of it replied (run {}{note}):",
+                reply.run
+            ),
+            Some(who) => format!(
+                "What the latest earlier run of this work replied (run {}, by {who}, not you{note}):",
+                reply.run
+            ),
+        };
+        lines.extend([String::new(), head, String::new(), shown.to_owned()]);
+    }
+    lines.join("\n")
+}
+
+/// The owner's follow-up permission, as a fact the run is told. `depth` is `None` for no limit.
+pub(super) fn follow_up_note(depth: Option<i128>, generation: i64) -> String {
+    let reach = match depth {
+        None => "without limit".to_owned(),
+        Some(depth) => format!("up to generation {depth}"),
+    };
+    format!(
+        "\n\n---\nFollow-up permission (the owner's, in force for this work): independently pursued discoveries are allowed {reach}; this work is generation {generation}. A finding recorded with record_discovered_work can be picked up with delegate(expectation=...) within that allowance without asking; findings not picked up are put to the owner when the trunk they were found under is finished. Delegating work this trunk needs does not count against it."
+    )
+}
+
+/// The owner's run consent and web research, as facts the run is told. `unasked` is
+/// unrestricted host execution on a runtime that does not ask there.
+pub fn consent_notes(consent: &Py, unasked: bool) -> String {
+    let text = |key: &str| consent.get(key).and_then(Py::as_str).unwrap_or("");
+    let joined = |key: &str| {
+        consent
+            .get(key)
+            .and_then(Py::as_list)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(Py::as_str)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut said = String::new();
+    if consent.truthy() && text("source") != "none" {
+        let mut workspaces = joined("workspaces");
+        if workspaces.is_empty() {
+            workspaces = "none".into();
+        }
+        said.push_str(&format!(
+            "\n\n---\nRun consent (the owner's): {}. Approved workspaces: {workspaces}. Routine kinds of operation: {}. ",
+            text("label").to_lowercase(),
+            joined("categories")
+        ));
+        let mode = text("mode");
+        if unasked {
+            said.push_str("This run executes unrestricted on the host (Execution Mode unrestricted-host) and your runtime does not ask before operations in this mode: nothing enforces this consent while you work, so keep to it yourself. ");
+            said.push_str(match mode {
+                "task" | "deny" => "Anything outside it -- another directory, the network, a Git remote, credentials, a Brain -- is not consented: do not do it. ",
+                "all" => "The owner approved every operation. ",
+                _ => "",
+            });
+            said.push_str("This is not authority over Mentis: its operations are still checked against your grant. This is not permission to pursue side work.");
+        } else {
+            said.push_str(match mode {
+                "task" => "Inside those, operations proceed without a question; anything outside them -- another directory, the network, a Git remote, credentials, a Brain -- is still asked. ",
+                "deny" => "Inside those, operations proceed without a question; anything outside them is refused at once, without asking the owner, so do not wait for an answer. ",
+                "all" => "Every operation you ask permission for is approved without asking the owner and recorded. This is not authority over Mentis: its operations are still checked against your grant. The owner chose this and may change it during the run. ",
+                _ => "",
+            });
+            said.push_str("This is not permission to pursue side work.");
+        }
+    }
+    let research = consent.get("research");
+    let of = |key: &str| research.and_then(|research| research.get(key));
+    if of("authorized").is_some_and(Py::truthy) {
+        let because = match of("because").and_then(Py::as_str) {
+            Some(because)
+                if !because.is_empty() && of("source").and_then(Py::as_str) == Some("request") =>
+            {
+                format!(": \"{because}\"")
+            }
+            _ => String::new(),
+        };
+        said.push_str(&format!(
+            "\n\n---\nWeb research (the owner's request asks for it{because}): searching the web and reading public pages with your runtime's own web search and fetch tools proceed without a question, as many as the research needs. Shell network commands (curl, Invoke-WebRequest), sending local files or Brain content anywhere, logging in, posting to services and running anything downloaded are not research: they are still asked, or refused."
+        ));
+    }
+    said
 }
 
 fn render_resume(detail: &Py) -> Result<String, String> {
@@ -142,10 +370,12 @@ fn render_resume(detail: &Py) -> Result<String, String> {
     Ok(lines.join("\n\n"))
 }
 
+/// What this run may do now (`continuity.continuation_prompt`).
 fn authority_text(authority: &Py) -> String {
     let scope = authority
         .get("scope")
         .and_then(Py::as_str)
+        .filter(|scope| !scope.is_empty())
         .unwrap_or("worker");
     let organising = authority
         .get("organising")
@@ -154,62 +384,51 @@ fn authority_text(authority: &Py) -> String {
         .iter()
         .filter_map(Py::as_str)
         .collect::<Vec<_>>();
+    let organising = if organising.is_empty() {
+        "no organising operations".to_owned()
+    } else {
+        format!("organising operations: {}", organising.join(", "))
+    };
     format!(
-        "# What this run may do now\n\nScope: {scope}. Organising operations: {}. Mentis checks every operation against this current authority.",
-        if organising.is_empty() {
-            "none".to_owned()
-        } else {
-            organising.join(", ")
-        }
+        "What this run may do now: scope {scope}; {organising}. Mentis checks every operation against this. Whatever it may organise, this run can still hand on parts of the work it carries with `delegate` -- an independent review, or a re-review of what was corrected, included -- and hand the owner's follow-up about work it carries to that work with `attach_follow_up`; only taking on work it does not carry needs `coordinate`."
     )
 }
 
-fn cut(text: &str, most: usize) -> String {
-    let mut end = text.len().min(most);
-    while !text.is_char_boundary(end) {
-        end -= 1;
+/// The first `most` characters, and whether anything was left off.
+fn cut(text: &str, most: usize) -> (&str, bool) {
+    match text.char_indices().nth(most) {
+        Some((at, _)) => (&text[..at], true),
+        None => (text, false),
     }
-    text[..end].to_owned()
 }
 
-pub fn add_consent(prompt: &mut String, consent: &Consent, workspace: &str) {
-    let approved = if consent.workspaces.is_empty() {
-        workspace.to_owned()
-    } else {
-        consent.workspaces.join(", ")
+/// The run's consent notes, after the other notes of the full prompt and of the continuation a
+/// resumed session is sent, each where Python appends them.
+pub fn add_consent(prompt: &mut String, notes: &str) {
+    if notes.is_empty() {
+        return;
+    }
+    let reply = format!("{SPLIT}{REPLY_HEADING}");
+    let closing = format!("{SPLIT}# Before you return");
+    let Some(at) = prompt.rfind(&reply).or_else(|| prompt.rfind(&closing)) else {
+        prompt.push_str(notes);
+        return;
     };
-    let categories = if consent.categories.is_empty() {
-        "none recorded".to_owned()
+    // With no note yet, the first one opens its own section without its rule.
+    let section = prompt[..at]
+        .rfind(SPLIT)
+        .map_or(&prompt[..at], |split| &prompt[split + SPLIT.len()..at]);
+    let bare = [
+        "# Your task\n",
+        "# The work as it began",
+        "What this run may do now:",
+    ]
+    .iter()
+    .any(|opening| section.starts_with(opening));
+    if bare {
+        prompt.insert_str(at, &format!("{SPLIT}{}", unruled(notes)));
     } else {
-        consent.categories.join(", ")
-    };
-    let outside = match consent.mode.as_str() {
-        "task" => {
-            "Operations inside those workspaces in the routine categories proceed; anything outside is asked."
-        }
-        "deny" => {
-            "Operations inside those workspaces in the routine categories proceed; anything outside is refused without asking."
-        }
-        "all" => {
-            "Every operation that reaches Mentis's permission boundary is approved and audited; this does not widen Mentis authority."
-        }
-        _ => "Operations not already permitted are asked of the owner.",
-    };
-    let research = if consent.research {
-        " Public web search and reading public pages are authorized; shell networking, uploads, logins, posting and running downloads are not web research."
-    } else {
-        ""
-    };
-    let note = format!(
-        "# Run consent\n\nMode: {}. Approved workspaces: {approved}. Routine operation categories: {categories}. {outside}{research} This is not permission to pursue side work.",
-        consent.mode
-    );
-    let marker = format!("{SPLIT}# How to write your reply");
-    let fallback = format!("{SPLIT}# Before you return");
-    if let Some(at) = prompt.find(&marker).or_else(|| prompt.find(&fallback)) {
-        prompt.insert_str(at, &format!("{SPLIT}{note}"));
-    } else {
-        prompt.push_str(&format!("{SPLIT}{note}"));
+        prompt.insert_str(at, notes);
     }
 }
 
@@ -247,10 +466,6 @@ fn rendered_body(body: &Py) -> String {
         }
     }
     body.dumps()
-}
-
-fn outcome_instruction() -> &'static str {
-    "End your final reply with an outcome block, exactly this shape -- it is your claim about this request, recorded as yours, and no extra call is needed:\n```outcome\nresult: met | partly | not-met\nsummary: one line saying what was done or not done\nevidence:\n- commit, test result, record id, path or URL\n```\nClaim met only for what you actually did."
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -301,6 +516,7 @@ mod tests {
             },
             exploratory: false,
             standing: Vec::new(),
+            follow_up_note: None,
             quota_holds: Vec::new(),
             auth_holds: Vec::new(),
             authority: Py::Dict(Vec::new()),
@@ -316,16 +532,28 @@ mod tests {
                 .full
                 .starts_with("# Your task\n\nDo the exact work.")
         );
+        assert!(composed.full.ends_with(CLOSING_INSTRUCTION));
         assert!(
             composed
                 .full
-                .ends_with("Claim met only for what you actually did.")
+                .contains("check_rendering with syntax=<block>")
         );
         let expected = hex(Sha256::digest(composed.full.as_bytes()).as_slice());
         assert_eq!(
             composed.prepared_payloads.get("full").and_then(Py::as_str),
             Some(expected.as_str())
         );
+    }
+
+    #[test]
+    fn the_closing_block_restates_the_work_s_own_checks() {
+        let work = "Do it.\r\n  - [ ] one\r\n* [x] two\n-[ ] not\n```checklist version=1\n\nthree\n```\n```checklisted\nfour\n```";
+        let block = closing_block(work, Some("it is done"));
+        assert!(block.starts_with(
+            "# Before you return\n\nCheck each of these against what you did, and say which are met and which are not:\nDone when: it is done\n- [ ] one\n* [x] two\nthree\n\nEnd your final reply"
+        ), "{block}");
+        let many = "- [ ] a\n".repeat(12);
+        assert!(closing_block(&many, None).contains("(and 2 more under \"# Your task\")"));
     }
 
     #[test]
@@ -336,28 +564,31 @@ mod tests {
             ("follow_ups", Py::List(vec![Py::str("opr-follow-up")])),
             ("outstanding", Py::List(vec![Py::str("opr-child")])),
         ]));
-        authored.previous_reply = Some(super::super::admission::PreviousReply {
+        authored.previous_reply = Some(PreviousReply {
             run: "opr-prior-run".into(),
             participant: "ent-agent".into(),
-            text: "The earlier answer from the current record.".into(),
+            by: None,
+            text: "é".repeat(6001),
         });
         authored.authority = pyjson::dict([
             ("scope", Py::str("worker")),
             ("organising", Py::List(vec![Py::str("delegate")])),
         ]);
+        authored.follow_up_note = Some(follow_up_note(Some(2), 1));
         let composed = compose(&authored).unwrap();
         assert!(composed.full.contains("# The work as it began"));
         assert!(composed.full.contains("Do the exact work."));
-        assert!(
-            composed
-                .full
-                .contains("The earlier answer from the current record.")
-        );
+        assert!(composed.full.contains(&format!(
+            "(run opr-prior-run, cut to the first 6000 characters):\n\n{}\n\n---",
+            "é".repeat(6000)
+        )));
         let continuation = composed.continuation.as_ref().unwrap();
         assert!(continuation.starts_with("# Continuing your session"));
         assert!(continuation.contains("opr-follow-up"));
-        assert!(continuation.contains("Organising operations: delegate"));
-        assert!(!continuation.contains("The earlier answer from the current record."));
+        assert!(continuation.contains("organising operations: delegate."));
+        assert!(continuation.contains("---\n\nFollow-up permission (the owner's"));
+        assert!(continuation.contains("up to generation 2; this work is generation 1."));
+        assert!(!continuation.contains(&"é".repeat(100)));
         let digest = hex(Sha256::digest(continuation.as_bytes()).as_slice());
         assert_eq!(
             composed
@@ -366,23 +597,46 @@ mod tests {
                 .and_then(Py::as_str),
             Some(digest.as_str())
         );
-        let mut supplied = composed.full;
-        add_consent(
-            &mut supplied,
-            &Consent {
-                mode: "deny".into(),
-                workspaces: vec!["C:\\Work\\Repo".into()],
-                categories: vec!["edit".into(), "test".into()],
-                tools: Vec::new(),
-                research: true,
-            },
-            "C:\\Work\\Repo",
-        );
-        assert!(supplied.contains("# Run consent"));
-        assert!(supplied.contains("anything outside is refused without asking"));
-        assert!(supplied.contains("Public web search"));
+        let consent = pyjson::dict([
+            ("mode", Py::str("deny")),
+            ("source", Py::str("request")),
+            ("label", Py::str("Never wait")),
+            ("workspaces", Py::List(vec![Py::str("C:\\Work\\Repo")])),
+            (
+                "categories",
+                Py::List(vec![Py::str("edit"), Py::str("test")]),
+            ),
+            (
+                "research",
+                pyjson::dict([
+                    ("authorized", Py::Bool(true)),
+                    ("source", Py::str("request")),
+                    ("because", Py::str("look it up")),
+                ]),
+            ),
+        ]);
+        let notes = consent_notes(&consent, false);
+        for mut supplied in [composed.full.clone(), continuation.clone()] {
+            add_consent(&mut supplied, &notes);
+            assert!(supplied.contains(
+                "\n\n---\nRun consent (the owner's): never wait. Approved workspaces: C:\\Work\\Repo. Routine kinds of operation: edit, test. Inside those"
+            ));
+            assert!(supplied.contains("anything outside them is refused at once"));
+            assert!(supplied.contains("asks for it: \"look it up\"): searching the web"));
+            assert!(
+                supplied.find("Run consent").unwrap()
+                    < supplied.find("# Before you return").unwrap()
+            );
+        }
+        assert!(consent_notes(&consent, true).contains("is not consented: do not do it."));
+    }
+
+    #[test]
+    fn the_first_note_opens_its_own_section() {
+        let mut prompt = compose(&authored()).unwrap().full;
+        add_consent(&mut prompt, "\n\n---\nRun consent");
         assert!(
-            supplied.find("# Run consent").unwrap() < supplied.find("# Before you return").unwrap()
+            prompt.contains("Do the exact work.\n\n---\n\nRun consent\n\n---\n\n# How to write")
         );
     }
 }

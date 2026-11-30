@@ -459,12 +459,9 @@ impl PreparedDispatch {
                 &self.placement.runtime,
             ),
         );
-        super::prompt::add_consent(&mut request.prompt, &consent, &self.workspace);
-        if let Some(continuation) = request.continuation.as_mut() {
-            super::prompt::add_consent(continuation, &consent, &self.workspace);
-        }
         // WHAT MARS IS TOLD FOR THIS CONSENT (`permissions.runtime_options`), and the
         // consent the run is told of its tooling.
+        let consent_said = consent_projection.clone();
         let mut facts = self.tooling;
         facts.consent = serde_json::from_str(&consent_projection.dumps())
             .map_err(|error| format!("the run's consent is not readable: {error}"))?;
@@ -476,6 +473,11 @@ impl PreparedDispatch {
             .and_then(Value::as_object_mut)
         {
             options.extend(consent_options.options.clone());
+        }
+        let notes = super::prompt::consent_notes(&consent_said, facts.unasked());
+        super::prompt::add_consent(&mut request.prompt, &notes);
+        if let Some(continuation) = request.continuation.as_mut() {
+            super::prompt::add_consent(continuation, &notes);
         }
         let prepared_payloads =
             super::prompt::payload_digests(&request.prompt, request.continuation.as_deref());

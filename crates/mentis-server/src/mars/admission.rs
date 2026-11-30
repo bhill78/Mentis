@@ -39,6 +39,8 @@ pub struct RuntimeDefault {
 pub struct PreviousReply {
     pub run: String,
     pub participant: String,
+    /// Who replied, by name, when it was not the participant being dispatched.
+    pub by: Option<String>,
     pub text: String,
 }
 
@@ -81,6 +83,8 @@ pub struct Authored {
     pub quota_holds: Vec<quota::Hold>,
     pub auth_holds: Vec<super::auth::Hold>,
     pub authority: Py,
+    /// The follow-up permission in force for this work, as the run is told it.
+    pub follow_up_note: Option<String>,
     /// Exact non-secret record projection installed on the proposed start and re-read at send 1.
     pub projection: Py,
 }
@@ -243,6 +247,7 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         runtime_source = Some("declared-auto".into());
     }
     let authority = authority_for_start(&mut rec, expectation).map_err(policy_read)?;
+    let follow_up_note = follow_up_note(&mut rec, expectation)?;
     let managed = managed_context(&mut rec, &turn)?;
     let execution_mode = execution_mode(&mut rec, expectation, owner.as_deref())?;
     let governing = governing_components(&mut rec, &conversation, persona.as_deref(), &governed)?;
@@ -317,8 +322,21 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         quota_holds,
         auth_holds,
         authority,
+        follow_up_note,
         projection,
     })
+}
+
+/// What the run is told of the owner's follow-up permission, when it is more than asking.
+fn follow_up_note(rec: &mut Rec<'_, '_>, expectation: &str) -> Result<Option<String>, WriteError> {
+    use crate::turns::FollowUp;
+    let depth = match crate::turns::follow_up_for(rec, expectation).map_err(policy_read)? {
+        FollowUp::Ask => return Ok(None),
+        FollowUp::Unrestricted => None,
+        FollowUp::Depth(depth) => Some(depth),
+    };
+    let (_, generation) = crate::session_work::discovery(rec, expectation).map_err(policy_read)?;
+    Ok(Some(super::prompt::follow_up_note(depth, generation)))
 }
 
 fn picked_scope<'a>(children: &'a [Act]) -> Option<&'a Act> {
@@ -650,7 +668,10 @@ pub(crate) fn governing_components(
     Ok(out)
 }
 
-pub(crate) fn placed_at(rec: &mut Rec<'_, '_>, destination: &str) -> Result<Vec<String>, WriteError> {
+pub(crate) fn placed_at(
+    rec: &mut Rec<'_, '_>,
+    destination: &str,
+) -> Result<Vec<String>, WriteError> {
     let links = rec
         .links_to(destination, "scoped-to")
         .map_err(policy_read)?;
@@ -665,15 +686,19 @@ pub(crate) fn placed_at(rec: &mut Rec<'_, '_>, destination: &str) -> Result<Vec<
 
 fn entries_of_kind(rec: &mut Rec<'_, '_>, kind: &str) -> Result<Vec<String>, WriteError> {
     let mut ids = Vec::new();
-    rec.tx.query(ENTRIES_OF_KIND, &[Param::Text(kind)], &mut |row| {
-        if let Some(id) = row.value(0)?.text() {
-            ids.push(id.to_owned());
-        }
-        Ok(Flow::Continue)
-    })?;
+    rec.tx
+        .query(ENTRIES_OF_KIND, &[Param::Text(kind)], &mut |row| {
+            if let Some(id) = row.value(0)?.text() {
+                ids.push(id.to_owned());
+            }
+            Ok(Flow::Continue)
+        })?;
     Ok(ids)
 }
 
+/// The latest earlier run of this work that returned, and what it replied as Mentis shows it
+/// now (`continuity.restoration_block`): `participant`'s own when it ran it, else the latest of
+/// anybody's, said to be theirs.
 fn previous_reply(
     rec: &mut Rec<'_, '_>,
     children: &[Act],
@@ -681,32 +706,82 @@ fn previous_reply(
 ) -> Result<Option<PreviousReply>, WriteError> {
     let mut starts = children
         .iter()
-        .filter(|act| act.is("execution-started") && act.actor.as_deref() == Some(participant))
+        .filter(|act| act.is("execution-started"))
         .cloned()
         .collect::<Vec<_>>();
-    starts.sort_by(|left, right| right.at.total_cmp(&left.at).then(right.seq.cmp(&left.seq)));
+    starts.sort_by(|left, right| right.at.total_cmp(&left.at));
+    if starts
+        .iter()
+        .any(|act| act.actor.as_deref() == Some(participant))
+    {
+        starts.retain(|act| act.actor.as_deref() == Some(participant));
+    }
     for start in starts {
         let ends = rec.children(&start.id).map_err(policy_read)?;
         let Some(end) = ends
             .iter()
+            .find(|act| {
+                mentis_ops::working_views::RUN_ENDS
+                    .iter()
+                    .any(|e| act.is(e))
+            })
             .filter(|act| act.is("result-returned"))
-            .max_by_key(|act| act.seq)
         else {
             continue;
         };
-        let Some(turn) = end.turn.as_deref() else {
-            continue;
+        let words = match end.turn.as_deref() {
+            Some(turn) => turn_words(rec, turn)?,
+            None => None,
         };
-        let Some(text) = rec.presented_flow_text(turn).map_err(policy_read)? else {
-            continue;
+        let text = match words {
+            Some(words) => words,
+            None => end
+                .detail_get("final_text")
+                .map_err(policy_read)?
+                .and_then(Py::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+        };
+        if text.is_empty() {
+            return Ok(None);
+        }
+        let actor = start.actor.clone().unwrap_or_default();
+        let by = if actor == participant {
+            None
+        } else if actor.is_empty() {
+            Some("another participant".to_owned())
+        } else {
+            Some(crate::contribute::alias(rec, &actor).map_err(policy_read)?)
         };
         return Ok(Some(PreviousReply {
             run: start.id,
-            participant: participant.to_owned(),
+            participant: actor,
+            by,
             text,
         }));
     }
     Ok(None)
+}
+
+/// A reply Turn's words as Mentis shows them now (`continuity._turn_words`).
+fn turn_words(rec: &mut Rec<'_, '_>, turn: &str) -> Result<Option<String>, WriteError> {
+    let Some(now) = rec.presented(turn).map_err(policy_read)? else {
+        return Ok(None);
+    };
+    if now.deleted {
+        return Ok(Some(String::new()));
+    }
+    let said = now
+        .body
+        .get("parts")
+        .and_then(Py::as_list)
+        .unwrap_or_default()
+        .iter()
+        .filter(|part| part.is_dict())
+        .map(|part| part.get("text").and_then(Py::as_str).unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Ok(Some(said.trim().to_owned()))
 }
 
 #[allow(clippy::too_many_arguments)]

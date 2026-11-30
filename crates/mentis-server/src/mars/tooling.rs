@@ -111,6 +111,16 @@ fn secret_deny_key(contract: Option<&Value>) -> Option<&str> {
         .filter(|key| !key.is_empty())
 }
 
+impl Facts {
+    /// Unrestricted host execution on a runtime that does not forward its requests there
+    /// (`mode.asks`): nothing is asked while the run works.
+    pub fn unasked(&self) -> bool {
+        text(&self.execution_mode, "effective") == UNRESTRICTED_HOST
+            && !enforcement_kind(self.contract.as_ref())
+                .is_some_and(|kind| kind.starts_with("forwarded"))
+    }
+}
+
 fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or_default()
 }
