@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use mentis_record::{Flow, Param, ReadClass, RecordReader};
 use mentis_server::front::{self, Config};
 use serde_json::Value;
 
@@ -86,7 +85,6 @@ impl Drop for Python {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_native_run_s_forwarded_call_is_admitted_by_its_own_grant_and_no_other() {
     let (root, seeded) = seed_brain();
-    let child = seeded["child"].as_str().unwrap().to_owned();
     let dist = root.join("dist");
     std::fs::create_dir_all(&dist).unwrap();
     std::fs::write(dist.join("index.html"), "<index>").unwrap();
@@ -141,11 +139,7 @@ async fn a_native_run_s_forwarded_call_is_admitted_by_its_own_grant_and_no_other
         {
             break said;
         }
-        assert!(
-            Instant::now() < deadline,
-            "the run asked nothing: child runs ended {}",
-            ended(reader.as_ref(), &child)
-        );
+        assert!(Instant::now() < deadline, "the run asked nothing");
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
     let own = &said["own"];
