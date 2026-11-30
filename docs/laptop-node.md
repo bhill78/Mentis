@@ -25,6 +25,11 @@ powershell -File tools\acceptance\build_node_kit.ps1 -Release C:\Work\Mentis-env
 | 2. The clean-machine acceptance | `powershell -ExecutionPolicy Bypass -File .\node.ps1 accept` | `windows no-Python acceptance passed`; evidence in `state\` |
 | 3. A key for the tunnel | `ssh-keygen -t ed25519 -f $env:USERPROFILE\.ssh\mentis_preview_ed25519` | copy only the `.pub` to this PC |
 
+Over SSH (rather than in a window on the laptop), start step 2 detached, through WMI
+(`Invoke-CimMethod Win32_Process Create`) with its output to a file: MARS refuses to start inside
+the SSH session's process job (`cannot establish the Windows owner Job`), and the ask checks fail.
+`node.ps1 start` already detaches itself.
+
 On this PC: `C:\Work\homelab\tools\preview.ps1 authorize -PublicKeyFile <the .pub>` (the key can
 only forward to the preview's port). The laptop must be on the home LAN.
 
