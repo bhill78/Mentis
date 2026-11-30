@@ -526,8 +526,29 @@ impl ReadOp for Anchors {
     ) -> Result<ReadAnswer<Self::Row>, OpError> {
         let as_of = scope.position();
         let asked: Vec<&str> = request.args.posts.iter().map(String::as_str).collect();
+        let (shown, missing) = anchor_rows(scope, &asked)?;
+        Ok(ReadAnswer {
+            rows: vec![PyRow(dict([
+                ("posts", Py::Dict(shown)),
+                ("missing", Py::List(missing)),
+            ]))],
+            as_of,
+            more: None,
+            not_searched: vec![],
+        })
+    }
+}
+
+/// Each post's anchors with everything attached to them (`anchors_on`, with each one's reaction
+/// `history`), and which of these are not posts.
+pub(crate) type AnchorRows = (Vec<(String, Py)>, Vec<Py>);
+
+pub(crate) fn anchor_rows(
+    scope: &mut dyn ReadScope,
+    asked: &[&str],
+) -> Result<AnchorRows, OpError> {
         let asked_ids: Vec<Id> = asked.iter().map(|id| Id((*id).to_owned())).collect();
-        let heads = reads::heads(scope, &asked)?;
+        let heads = reads::heads(scope, asked)?;
         let lines = mentis_rules::roots(scope, &asked_ids)?;
         let is_post = |id: &str| {
             heads.get(id).is_some_and(|h| h.is_post())
@@ -658,7 +679,7 @@ impl ReadOp for Anchors {
         };
         let mut shown = Vec::with_capacity(posts.len());
         let mut missing = Vec::new();
-        for id in &asked {
+        for id in asked {
             if !is_post(id) {
                 missing.push(Py::str(*id));
                 continue;
@@ -669,16 +690,7 @@ impl ReadOp for Anchors {
             }
             shown.push(((*id).to_owned(), Py::List(rows)));
         }
-        Ok(ReadAnswer {
-            rows: vec![PyRow(dict([
-                ("posts", Py::Dict(shown)),
-                ("missing", Py::List(missing)),
-            ]))],
-            as_of,
-            more: None,
-            not_searched: vec![],
-        })
-    }
+        Ok((shown, missing))
 }
 
 /// The keys `anchors.annotate_part` adds to an anchor part, or `Err` where Python has to say.

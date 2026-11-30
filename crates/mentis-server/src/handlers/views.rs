@@ -91,7 +91,7 @@ fn turn_view(context: &Context, ask: &Ask) -> Reply {
         turn: id.to_owned(),
         overlay: live.overlay.clone(),
     };
-    match read(context, &TurnView, &asked, None) {
+    match read(context, &TurnView { window: Some(&*context.window) }, &asked, None) {
         Ok(mut read) => answer_live(read.rows.pop().expect("turn view answers one row").0, &live),
         Err(OpError::NotFound { .. }) => Reply::NotOwned,
         Err(error) => failed(error),
@@ -213,7 +213,7 @@ fn turns(context: &Context, ask: &Ask) -> Reply {
         turns: ids,
         overlay: live.overlay.clone(),
     };
-    match read(context, &TurnsView, &asked, None) {
+    match read(context, &TurnsView { window: Some(&*context.window) }, &asked, None) {
         Ok(mut read) => answer_live(read.rows.pop().unwrap().0, &live),
         Err(error) => failed(error),
     }
@@ -238,7 +238,7 @@ fn thread_view(context: &Context, ask: &Ask) -> Reply {
         root: root.into(),
         overlay: live.overlay.clone(),
     };
-    match read(context, &ThreadView, &asked, None) {
+    match read(context, &ThreadView { window: Some(&*context.window) }, &asked, None) {
         Ok(mut read) => answer_live(read.rows.pop().unwrap().0, &live),
         Err(error) => failed(error),
     }
@@ -264,7 +264,7 @@ fn decisions(context: &Context, ask: &Ask) -> Reply {
         ids,
         overlay: live.overlay.clone(),
     };
-    match read(context, &DecisionsView, &asked, None) {
+    match read(context, &DecisionsView { window: Some(&*context.window) }, &asked, None) {
         Ok(mut read) => {
             let mut row = read.rows.pop().unwrap().0;
             row.set(
