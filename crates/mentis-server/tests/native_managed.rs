@@ -863,7 +863,7 @@ fn production_handoff_composes_selection_and_start_only_from_the_request() {
         dispatch,
     } = prepared;
     assert_eq!(authored.work, "Use this exact managed request.");
-    assert!(prompt.full.contains("# Managed request context"));
+    assert!(prompt.full.contains("# Magnet request context"));
     let lifecycle = dispatch
         .lifecycle(
             writer.clone(),
@@ -1028,6 +1028,8 @@ fn production_completion_posts_one_fallback_answer_and_owns_the_end() {
         acknowledged: true,
         channel_truncated: 0,
         retention_truncated: 0,
+        tooling: None,
+        clock: Default::default(),
     })
     .unwrap();
     assert_eq!(returned.act, "result-returned");
@@ -1526,6 +1528,8 @@ fn production_composition_owns_the_managed_gate_permission_and_delivery_hooks() 
             cleanup_timeout: Duration::from_secs(2),
             continuity_previous: mentis_server::mars::continuity::Previous::default(),
             resumed_from: false,
+            after_start_steps: Vec::new(),
+            provenance: Default::default(),
         },
     )
     .unwrap();
@@ -1718,7 +1722,9 @@ fn accepted_snapshot_start_reservation_and_acknowledgement_are_one_boundary() {
         sent_at: Some(1_796_100_101.0),
         acknowledged_at: Some(1_796_100_102.0),
     });
-    assert_eq!(count(&writer, "magnet-context-execution", None), 4);
+    // prepared (composition, with the start) + reserved + sent + unconfirmed + supplied, as Python
+    // audits a managed delivery.
+    assert_eq!(count(&writer, "magnet-context-execution", None), 5);
     let plan_before = reservation_plan(&writer);
     assert!(
         plan_before

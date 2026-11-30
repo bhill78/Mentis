@@ -49,14 +49,23 @@ fn oracle(script: &str, args: &[&str], stdin: &str) -> Value {
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .env("PYTHONIOENCODING", "utf-8")
         .env_remove("MENTIS_DISPATCH")
-        .arg(repo_root().join("crates/mentis-server/tests/support").join(script))
+        .arg(
+            repo_root()
+                .join("crates/mentis-server/tests/support")
+                .join(script),
+        )
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin.as_bytes())
+        .unwrap();
     let done = child.wait_with_output().unwrap();
     assert!(
         done.status.success(),
@@ -64,7 +73,11 @@ fn oracle(script: &str, args: &[&str], stdin: &str) -> Value {
         String::from_utf8_lossy(&done.stderr)
     );
     let out = String::from_utf8_lossy(&done.stdout);
-    let last = out.lines().rev().find(|line| line.starts_with('{')).unwrap_or("null");
+    let last = out
+        .lines()
+        .rev()
+        .find(|line| line.starts_with('{'))
+        .unwrap_or("null");
     serde_json::from_str(last).unwrap()
 }
 
@@ -74,7 +87,11 @@ fn seed(name: &str) -> (PathBuf, Value) {
     let tmp = std::fs::canonicalize(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let root = tmp.join(format!("native-telemetry-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
-    let seeded = oracle("native_managed_side.py", &[root.to_str().unwrap()], "");
+    let seeded = oracle(
+        "native_managed_side.py",
+        &[root.to_str().unwrap(), "non-ascii"],
+        "",
+    );
     (root, seeded)
 }
 
@@ -209,8 +226,26 @@ async fn native_run_end_acts_match_the_python_dispatcher_over_the_same_mars_tran
     // This integration-test binary contains one test, so its launch setting cannot race another.
     unsafe { std::env::set_var("MENTIS_DISPATCH", "rust") };
     let mut failures = Vec::new();
+    let mut hit = std::collections::BTreeSet::new();
+    let prompts = std::fs::canonicalize(env!("CARGO_TARGET_TMPDIR"))
+        .unwrap()
+        .join(format!("native-telemetry-prompts-{}", std::process::id()));
+    std::fs::create_dir_all(&prompts).unwrap();
     for case in CASES {
+        // WHAT EACH RUN IS TOLD: the stand-in writes the prompt it receives to the file named.
+        let (native_prompt, python_prompt) = (
+            prompts.join(format!("{case}-native.txt")),
+            prompts.join(format!("{case}-python.txt")),
+        );
+        unsafe { std::env::set_var("MENTIS_STAND_IN_PROMPT", &native_prompt) };
         let (native_root, python_root, native_seed) = native_run(case).await;
+        unsafe { std::env::set_var("MENTIS_STAND_IN_PROMPT", &python_prompt) };
+        unsafe {
+            std::env::set_var(
+                "MENTIS_TELEMETRY_PROMPTS",
+                std::env::join_paths([&native_prompt, &python_prompt]).unwrap(),
+            )
+        };
         let python_seed = native_seed.clone();
         oracle(
             "native_telemetry_e2e_side.py",
@@ -230,7 +265,10 @@ async fn native_run_end_acts_match_the_python_dispatcher_over_the_same_mars_tran
             "case {case}: accepted {} | still open {}",
             compared["accepted"], compared["open"]
         );
-        let differences = compared["differences"].as_array().cloned().unwrap_or_default();
+        let differences = compared["differences"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
         if !differences.is_empty() {
             failures.push(format!(
                 "case {case}: {} difference(s)\n{}",
@@ -242,14 +280,26 @@ async fn native_run_end_acts_match_the_python_dispatcher_over_the_same_mars_tran
                     .join("\n")
             ));
         }
-        if compared["native_after"] != compared["python_after"] {
-            failures.push(format!(
-                "case {case}: acts after the start differ\n  native: {}\n  python: {}",
-                compared["native_after"], compared["python_after"]
-            ));
+        for listed in ["accepted", "open"] {
+            for path in compared[listed].as_array().cloned().unwrap_or_default() {
+                hit.insert(path.as_str().unwrap_or_default().to_owned());
+            }
         }
         let _ = std::fs::remove_dir_all(native_root);
         let _ = std::fs::remove_dir_all(python_root);
+    }
+    let _ = std::fs::remove_dir_all(&prompts);
+    // A listed difference no case shows any more is stale: the lists say exactly what differs.
+    let tables = oracle("native_telemetry_e2e_side.py", &["tables"], "");
+    for listed in ["accepted", "open"] {
+        for path in tables[listed].as_array().cloned().unwrap_or_default() {
+            let path = path.as_str().unwrap_or_default();
+            if !hit.contains(path) {
+                failures.push(format!(
+                    "{listed} entry {path:?} no longer differs in any case: remove it"
+                ));
+            }
+        }
     }
     assert!(
         failures.is_empty(),

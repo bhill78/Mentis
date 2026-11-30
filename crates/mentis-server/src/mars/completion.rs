@@ -35,16 +35,30 @@ pub fn end_builder(
     start: &ActRecord,
     continuity: Option<super::continuity::Decision>,
 ) -> Result<EndBuilder, String> {
+    end_builder_after(writer, start, continuity, Vec::new())
+}
+
+/// [`end_builder`], with the steps the dispatch timed after the start's instant
+/// (`timing.steps`: composition and the payload) for the end act's `timing`.
+pub fn end_builder_after(
+    writer: Writer,
+    start: &ActRecord,
+    continuity: Option<super::continuity::Decision>,
+    after_start_steps: Vec<(String, mentis_record::pyjson::Py)>,
+) -> Result<EndBuilder, String> {
     let start = start.clone();
-    let base_identity = EndIdentity::from_start(&start)?;
+    let base_identity = EndIdentity::from_start(&start)?.with_after_start_steps(after_start_steps);
     Ok(Box::new(move |outcome| {
+        // The outcome is back (`timing.ended`); the end act's own instant is taken after it.
+        let ended = now();
         let boundary = Boundary {
             id: fresh("opr"),
-            at: now(),
+            at: super::later(ended),
         };
         let answered = answer_for(&writer, &start)?;
         let identity = base_identity
             .clone()
+            .with_ended_at(ended)
             .with_returned_artifacts(returned_artifacts_for(&writer, &start)?)
             .with_respond_unclaimed(
                 answered
@@ -75,11 +89,26 @@ pub fn end_builder(
         let text = collected_text(outcome);
         let inspected = super::outcome::inspect(&text);
         let mut reply_text = inspected.text.clone();
+        let mut appended = None;
         if let Some(claim) = inspected.claim.as_ref() {
-            if !reply_text.trim().is_empty() {
-                reply_text.push_str("\n\n");
-            }
-            reply_text.push_str(&claim.rendered(&start.actor));
+            // `completion.with_rendering`: the run's text first, rstripped, then the claim's line.
+            // Where the run's own words end is measured, not guessed (`said_span`).
+            let run_said = if reply_text.trim().is_empty() {
+                String::new()
+            } else {
+                reply_text.trim_end().to_owned()
+            };
+            // The claim's line names the participant by its alias (`cv.alias(participant)`).
+            let who = alias_of(&writer, &start.actor)?;
+            reply_text = if run_said.is_empty() {
+                claim.rendered(&who)
+            } else {
+                format!("{run_said}\n\n{}", claim.rendered(&who))
+            };
+            appended = Some(super::reply::Appended {
+                start: run_said.chars().count(),
+                end: reply_text.chars().count(),
+            });
         }
         if reply_text.trim().is_empty() {
             return identity.failed(boundary, outcome, continuity.as_ref());
@@ -95,7 +124,8 @@ pub fn end_builder(
             },
             at: boundary.at,
             text: reply_text,
-            written_by: wrote_it(&start, outcome),
+            written_by: wrote_it(&start),
+            appended,
         }
         .commit()?;
         let mut returned = identity.returned(
@@ -300,13 +330,13 @@ pub fn claim_after_end(
                         } else {
                             claim.summary.chars().take(400).collect()
                         }),
-                        detail: Some(pyjson::dict([
-                            ("claimed_by", Py::str(&execution)),
-                            ("reconciled_from", Py::str(&claim_id)),
-                            ("reconciled_by", Py::str("mentis")),
-                            ("via", Py::str("reply")),
-                            ("notes", Py::List(notes.iter().map(Py::str).collect())),
-                        ])),
+                        detail: Some(met_detail(
+                            Py::str(&execution),
+                            &claim_id,
+                            "reply",
+                            result_kind_of(&claim_act).map_err(write_stop)?,
+                            &notes,
+                        )),
                     })?;
                 } else {
                     rec.tx.append_act(&ActRecord {
@@ -467,13 +497,13 @@ pub fn reconcile_pending(writer: &Writer) -> Result<ReconciledPending, String> {
                                 .take(400)
                                 .collect(),
                         ),
-                        detail: Some(pyjson::dict([
-                            ("claimed_by", Py::opt_str(claim.execution.as_deref())),
-                            ("reconciled_from", Py::str(&claim_id)),
-                            ("reconciled_by", Py::str("mentis")),
-                            ("via", Py::str("pending-reconciliation")),
-                            ("notes", Py::List(notes.iter().map(Py::str).collect())),
-                        ])),
+                        detail: Some(met_detail(
+                            Py::opt_str(claim.execution.as_deref()),
+                            &claim_id,
+                            "pending-reconciliation",
+                            result_kind_of(&claim).map_err(write_stop)?,
+                            &notes,
+                        )),
                     })?;
                     result.met.push(id);
                     rec.forget();
@@ -774,22 +804,59 @@ fn collected_text(outcome: &NativeOutcome) -> String {
     super::evidence::collected_text(outcome)
 }
 
-fn wrote_it(start: &ActRecord, outcome: &NativeOutcome) -> String {
+/// What typed the reply, as Python's `_wrote_it(instance)` says it: the runtime that ran and the
+/// first eight characters of the instance's session reference where the instance held one when
+/// the reply was written, else of its instance id. A native instance is always fresh (it holds
+/// no earlier session when its reply is written), so that is its execution id.
+fn wrote_it(start: &ActRecord) -> String {
     let runtime = start.runtime.as_deref().unwrap_or("runtime");
-    match outcome
-        .session
+    let tail: String = start
+        .execution
         .as_deref()
-        .filter(|session| !session.is_empty())
-    {
-        Some(session) => format!("{runtime}/{session}"),
-        None => runtime.to_owned(),
-    }
+        .unwrap_or_default()
+        .chars()
+        .take(8)
+        .collect();
+    format!("{runtime}/{tail}")
+}
+
+fn alias_of(writer: &Writer, participant: &str) -> Result<String, String> {
+    let participant = participant.to_owned();
+    writer
+        .run(move |tx| {
+            let mut rec = crate::artifacts::Rec::new(tx, std::path::Path::new(""));
+            crate::contribute::alias(&mut rec, &participant).map_err(write_stop)
+        })
+        .map_err(|error| format!("the participant's alias could not be read: {error}"))
 }
 
 fn fresh(prefix: &str) -> String {
     let uuid =
         crate::session_grant::uuid4().unwrap_or_else(|_| format!("{:032x}", now().to_bits()));
     format!("{prefix}-{}", uuid.replace('-', ""))
+}
+
+/// `expectation-met` as `operational.completion.reconcile` writes it: `result_kind` always (what
+/// the claim's operation said, else null) and `notes` only when there are any.
+fn met_detail(claimed_by: Py, claim: &str, via: &str, result_kind: Py, notes: &[String]) -> Py {
+    let mut detail = pyjson::dict([
+        ("claimed_by", claimed_by),
+        ("reconciled_from", Py::str(claim)),
+        ("reconciled_by", Py::str("mentis")),
+        ("via", Py::str(via)),
+        ("result_kind", result_kind),
+    ]);
+    if !notes.is_empty() {
+        detail.set("notes", Py::List(notes.iter().map(Py::str).collect()));
+    }
+    detail
+}
+
+fn result_kind_of(claim: &crate::artifacts::Act) -> crate::artifacts::R<Py> {
+    Ok(claim
+        .detail_get("result_kind")?
+        .cloned()
+        .unwrap_or(Py::None))
 }
 
 fn now() -> f64 {
