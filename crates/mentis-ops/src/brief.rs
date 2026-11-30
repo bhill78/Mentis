@@ -33,11 +33,9 @@ const PLACEMENTS: &str = "SELECT id,link_from,link_to,body,recorded_at FROM entr
      ORDER BY seq LIMIT 65";
 const MATERIAL: &str = "SELECT id,def_name,body,recorded_at FROM entry WHERE +family = 'entry' \
      AND link_relation IS NULL AND id IN (SELECT value FROM json_each(?1)) ORDER BY recorded_at,seq";
-const RECENT: &str = "SELECT e.id,e.body FROM entry l JOIN entry e ON e.id = l.link_from \
+const RECENT: &str = "SELECT e.id FROM entry l JOIN entry e ON e.id = l.link_from \
      WHERE l.link_relation = 'in-conversation' AND l.link_to = ?1 AND e.family = 'entry' \
        AND e.def_name = 'contribution' AND e.link_relation IS NULL \
-       AND NOT EXISTS (SELECT 1 FROM entry s WHERE s.link_to = l.id AND s.link_relation = \
-         (SELECT body FROM entry WHERE def_name = 'superseding-relation' LIMIT 1)) \
      ORDER BY e.recorded_at DESC,e.seq DESC LIMIT 5";
 const CONTRIBUTIONS: &str = "SELECT COUNT(*) FROM entry l JOIN entry e ON e.id = l.link_from \
      WHERE l.link_relation = 'in-conversation' AND l.link_to = ?1 \
@@ -717,32 +715,24 @@ fn governance(
     Ok((governing, workflows, disciplines))
 }
 
+/// `foundation`'s recent context: the last five Turns, each summarised from how it NOW reads
+/// (`versions.presented`: an edit's current words under the root's id, a deletion's blanked body).
 fn recent(scope: &mut dyn ReadScope, conversation: &str) -> Result<Vec<Py>, OpError> {
     let mut held = Vec::new();
     scope.query(RECENT, &[Param::Text(conversation)], &mut |row| {
-        held.push((
-            text(row, 0)?.unwrap_or_default(),
-            text(row, 1)?.unwrap_or_default(),
-        ));
+        held.push(Id(text(row, 0)?.unwrap_or_default()));
         Ok(Flow::Continue)
     })?;
-    // `contributions` presents each Turn as it now reads: an edited one under its root's id with
-    // its current words, a deleted one blanked. The row read here is the root's own, so either
-    // is Python's.
-    let ids = Py::List(held.iter().map(|(id, _)| Py::str(id)).collect()).dumps();
-    let mut changed = false;
-    scope.query(WORK_TURN_CHANGES, &[Param::Text(&ids)], &mut |_| {
-        changed = true;
-        Ok(Flow::Stop)
-    })?;
-    if changed {
-        return Err(OpError::NotOwned {
-            why: "a recent Turn was edited or deleted".into(),
-        });
-    }
+    let readings = mentis_rules::now_reads(scope, &held)?;
     let mut rows = Vec::new();
-    for (id, body) in held {
-        let body = loads(&body).ok_or_else(|| OpError::NotOwned {
+    for id in held {
+        let reading = readings
+            .get(&id)
+            .filter(|reading| !reading.python_says)
+            .ok_or_else(|| OpError::NotOwned {
+                why: "how a recent Turn now reads is Python's to say".into(),
+            })?;
+        let body = loads(&reading.body_json).ok_or_else(|| OpError::NotOwned {
             why: "Turn body is not JSON".into(),
         })?;
         let parts = body
@@ -764,7 +754,7 @@ fn recent(scope: &mut dyn ReadScope, conversation: &str) -> Result<Vec<Py>, OpEr
             }
         }
         rows.push(dict([
-            ("id", Py::str(&id)),
+            ("id", Py::str(&id.0)),
             ("summary", Py::str(python::first_line(words.trim(), 120))),
         ]));
     }

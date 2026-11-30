@@ -380,6 +380,23 @@ def brief_open_run(brain):
     print(json.dumps({"conversation": home, "owner": owner, "request": request}))
 
 
+def brief_recent(brain):
+    """A Conversation whose recent Turns were edited and deleted."""
+    corpus, cv = python_side._open(brain)
+    owner = cv.resolve_participant("@r1-owner")
+    home = cv.open_conversation("Brief recent changes", about="how a recent Turn now reads")
+    cv.join(owner, home, attributed_to=owner)
+    cv.say(home, owner, _text("an untouched post"))
+    edited = cv.say(home, owner, _text("first wording of the edited post"))
+    versions.edit(cv, edited, by=owner, text="first wording, revised")
+    versions.edit(cv, edited, by=owner,
+                  text="the second wording of the edited post\nand a second line")
+    deleted = cv.say(home, owner, _text("words that were deleted"))
+    versions.delete(cv, deleted, by=owner, because="no longer wanted")
+    corpus.close()
+    print(json.dumps({"conversation": home, "edited": edited, "deleted": deleted}))
+
+
 def foundation(brain, conversation):
     """The durable part of a brief, before CurrentWork is attached."""
     from mentis.core.orientation import foundation as compose
@@ -870,4 +887,5 @@ if __name__ == "__main__":
          "orient": orient,
          "brief-work": brief_work,
          "brief-open-run": brief_open_run,
+         "brief-recent": brief_recent,
          "sample": sample, "search-cost": search_cost}[what](*rest)
