@@ -60,7 +60,7 @@ Status has three meanings:
 | `read_artifact` | Rust-owned | `artifacts`; close the documented reach/encoding compatibility forwards. |
 | `open_topic` | Rust-owned | `conversation_writes`. |
 | `open_conversation` | Rust-owned | `conversation_writes`. |
-| `summon_participant` | Still Python | M4 delegation family using native selection/start. |
+| `summon_participant` | Rust-owned | `summon_participant`; native participant minting and membership link. |
 | `delegate` | Still Python | M4 delegation family using native selection/start. |
 | `propose_material` | Rust-owned | `ladder_writes`. |
 | `propose_revision` | Rust-owned | `ladder_writes`. |
@@ -81,11 +81,16 @@ writer families**, and **23 still-Python names**.  The 22 writer names are not t
 retirement claim yet: their explicitly forwarded compatibility shapes remain part of
 the work.
 
-Progress after the inventory commit: `record_verdict` is now Rust-owned by the
-`review_evidence` family.  Its M2-writer transaction includes native review-pass
-completion reconciliation, and its keyed parity fixture compares the answer and every
-database byte with the Python oracle.  The remaining baseline count is therefore 22
-still-Python names.
+Progress after the inventory commit:
+- `record_verdict` is Rust-owned by the `review_evidence` family. Its M2-writer transaction
+  includes native review-pass completion reconciliation, and its keyed parity fixture
+  compares the answer and every database byte with the Python oracle.
+- `summon_participant` is Rust-owned by the `summon_participant` family. It mints durable
+  participants when new, preserves existing alias spelling, enforces coordination under
+  recorded requests for sessions, joins participants to conversations, and records causal
+  summon acts in one keyed M2 transaction.
+
+The remaining baseline count is therefore **21 still-Python names**.
 
 ## M4 blockers that are now removed
 
