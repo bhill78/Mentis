@@ -227,6 +227,20 @@ def change(brain):
     versions.delete(cv, deleted_holder, by=owner, because="taken back")
     many = cv.say(known, owner, [whole] * 65)
     plain_post = cv.say(known, owner, _text("no references at all"))
+    evidence_turn = cv.say(owed_home, owner, _text("evidence report fixture"))
+    evidence_exp = cv.expect(evidence_turn, of=owner, kind="result", by=owner,
+                             because="test model evidence report", conversation=owed_home)
+    evidence_start = cv.record_act(
+        actor=owner, act="execution-started", runtime="codex",
+        execution="opr-run-evidence-1", caused_by=evidence_exp,
+        detail={"effective_model": "model-alpha",
+                "requirements": {"solution": "specified", "reasoning": "light", "relation": "autonomous", "exploratory": False, "requires": []}})
+    cv.record_act(actor=owner, act="result-returned", execution="opr-run-evidence-1",
+                  caused_by=evidence_start, detail={"terminal": "reported_done"})
+    cv.record_act(actor=owner, act="outcome-claimed", execution="opr-run-evidence-1",
+                  caused_by=evidence_exp, about=[evidence_exp], detail={"result": "met", "claimed_by": "opr-run-evidence-1"})
+    cv.record_act(actor=owner, act="result-verdict", execution="opr-run-evidence-1",
+                  caused_by=evidence_exp, about=[evidence_exp], detail={"verdict": "accepted", "why": "looks good"})
     corpus.close()
     (pathlib.Path(brain) / "r5-1-world.json").write_text(json.dumps({
         "plain": plain, "latin": latin, "cuts": cuts, "junk": junk, "exact": exact,
@@ -248,7 +262,8 @@ def change(brain):
         "adoption_requested": adoption_requested, "adoption_declined": adoption_declined,
         "source": source, "attached": attached, "whole": whole, "holder": holder,
         "edited_holder": edited_holder, "deleted_holder": deleted_holder, "many": many,
-        "plain_post": plain_post, "later": later, "deleted": deleted}), encoding="utf-8")
+        "plain_post": plain_post, "later": later, "deleted": deleted,
+        "evidence_exp": evidence_exp}), encoding="utf-8")
 
 
 def declare(brain):
@@ -440,6 +455,23 @@ def _references(surface, query):
     return {"status": 200, "body": json.dumps(value, default=str)}
 
 
+def _evidence(cv, query):
+    """`GET /api/evidence/models`."""
+    from mentis import evidence as _evidence
+    parsed = urllib.parse.parse_qs(query)
+
+    def one(name):
+        got = parsed.get(name)
+        return got[0] if got else None
+
+    try:
+        value = _evidence.report(cv, runtime=one("runtime"), model=one("model"),
+                                expectation=one("expectation"))
+    except Exception as exc:                              # noqa: BLE001
+        return {"raises": f"{type(exc).__name__}: {exc}"}
+    return {"status": 200, "body": json.dumps(value, default=str)}
+
+
 def _worker(surface, corpus, op, args):
     """`_routes`' `/api/worker`, for a grant whose run raised no decision."""
     try:
@@ -533,6 +565,22 @@ def wire(brain):
                 f"ids={turn}&fields=returned_with,addressees",
                 f"ids={turn},{turn}&fields=expectations,expectations")
     turns_route("fields refused", f"ids={turn}&fields=", f"ids={turn}&fields=unknown")
+
+    # -- /api/evidence/models ------------------------------------------------------------------
+    evidence_exp = w.get("evidence_exp", "")
+
+    def evidence_route(sort, *queries):
+        for query in queries:
+            answer = _evidence(st.cv, query)
+            cases.append({"route": "model-evidence", "path": "/api/evidence/models",
+                          "query": query, "sort": sort, **answer})
+
+    evidence_route("models", "", "runtime=codex", "runtime=no-such", "model=model-alpha", "model=no-such",
+                   f"expectation={evidence_exp}", "expectation=opr-000000000000",
+                   f"expectation={evidence_exp}&runtime=codex",
+                   f"expectation={evidence_exp}&model=model-alpha",
+                   f"expectation={evidence_exp}&runtime=no-such",
+                   f"expectation={evidence_exp}&model=no-such")
 
     # -- /api/conversations/<id>/instructions ------------------------------------------------------
     # The dedicated M5 route is new; its value is Python's exact full-form piece.

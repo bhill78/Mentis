@@ -10,6 +10,7 @@ use mentis_record::RecordReader;
 
 use crate::front::snapshot::Snapshots;
 
+pub mod evidence;
 mod lists;
 pub(crate) mod magnet;
 pub mod magnet_collection;
@@ -92,6 +93,7 @@ pub const ROUTES: &[Route] = &[
     source::CANCEL,
     source::BIND,
     source::UNBIND,
+    evidence::ROUTE,
 ];
 
 /// Routes whose work ends if the client leaves. A short read just finishes, and goes unread.
