@@ -69,7 +69,7 @@ Status has three meanings:
 | `deep_dive` | Rust-owned | `conversation_interactions`; child conversation opener linked to anchor with opening turn and causal acts. |
 | `attach_follow_up` | Rust-owned | `follow_ups`; hands follow-up requests to open work and claims its resumption natively (`resumption::claim`); the door starts the resumed work. A follow-up carrying a Permission Mode still forwards (`consent._after_set`). |
 | `resume_intake` | Rust-owned | `resume_intake`; a coordinating run carries one request intake could not assign, as itself: the resumption, the requester's assignment naming it, the request's authority, and its dispatch for the door. `"all"`, sessions and managed requests forward. |
-| `respond` | Rust-owned | `respond`; claims are native (2026-11-30). Close approval-with-claim, `results`, choice and multi-part variants. |
+| `respond` | Rust-owned | `respond`; claims are native (2026-11-30). `results` are kept with a claim. Close approval-with-claim, choice and multi-part variants. |
 | `record_material` | Rust-owned | `ladder_writes`; close `regarding`/outcome placement compatibility forwards. |
 | `request_adoption` | Rust-owned | `ladder_writes`; close uncommon revision/evidence compatibility forwards. |
 | `challenge` | Rust-owned | `ladder_writes`; close `regarding` compatibility forwards. |
@@ -238,16 +238,21 @@ Progress after the inventory commit:
   written here. Before anything is written: an unseen follow-up of the owner's is shown
   instead, once, and work waiting on a decision or an input it asked for is refused.
 
-  `_rules` for a live run is `resumption::live_claim_holds` (rules 1 to 3, over the same
-  `waiting_on` reading resumption uses) and `outcomes::review_and_verdict_holds` (rules 4, 5).
-  The verdict read (`review_passed`) is made only where a review is required.
+  `_rules` is `outcomes::claim_reasons`: `resumption::claim_holds` (rules 1 to 3, over the same
+  `waiting_on` reading resumption uses) and rules 4 and 5 beside it, in Python's order. The
+  verdict read (`review_passed`) is made only where a rule asks it. The native run end reads a
+  claim by the same rules (`native_reasons` asks them first; its older reading stands in only
+  for a shape the waiting model leaves unread), so a pending act lists its reasons as Python
+  does: `a_run_s_end_reads_a_claim_by_python_s_rules_in_python_s_order` compares ten ended
+  claims with `completion._rules`.
 
   Fixed with it, in the parser the native run end already used (`mars/outcome.rs`): a block
   naming a result this does not understand said `got "x"` (Rust's quoting) where Python says
   `got 'x'`.
 
   Forwarded: an approval presented with the claim (`decision_approval.bind`), a key kept under
-  `extra` (several, for a block), `results`, a `because`/`result_kind` that is not text, a
+  `extra` (several, for a block), a `because`/`result_kind` that is not text, a result that
+  is deleted or not held material, a
   block beside characters Python's tables clip, and a claim made after its run's end.
 
 The remaining baseline count is therefore **12 still-Python names** (`delegate` keeps the

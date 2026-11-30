@@ -1406,6 +1406,13 @@ fn steps(ids: &Value) -> Vec<Value> {
         "As an example:\n\n````\n```outcome\nresult: met\n```\n````\n"}));
     step(&claims("cm12"), op, json!({"op_key": "cm12", "text":
         "Nothing came of it.\n\n~~~outcome\nresult: not met\nsummary: the API is gone\n~~~"}));
+    // `results` name what answers the request: kept with the claim, and said by a reply that
+    // claims nothing to no effect.
+    step(&claims("cm13"), op, json!({"text": "The answer is in these.", "fulfils": true,
+        "results": [ids["runs"]["cm13"]["turn"], "", ids["runs"]["cm1"]["turn"]],
+        "op_key": "cm13"}));
+    step(&claims("cm14"), op, json!({"text": "See these.", "op_key": "cm14",
+        "results": [ids["runs"]["cm14"]["turn"]]}));
     // A block whose approval is malformed claims nothing either, and says why.
     step(&claims("f2"), op, json!({"text": "done\n\n```outcome\nresult: met\nsummary: tidy\napproval: {\"mode\": \"existing\", \"form\": \"opr-x\", \"questions\": [\"q1\"]}\n```", "op_key": "cm_badapp"}));
     // The owner's later word comes first: shown instead of the claim, once; then it is claimed.
@@ -2934,6 +2941,8 @@ fn what_rust_forwards_it_leaves_unwritten() {
         ),
         // (`replies_to` another post is refused natively now: `pl*` in the parity script.)
         (r("f6"), json!({"text": "cited", "results": ["ent-x"], "op_key": "g6"})),
+        (r("f6"), json!({"text": "cited", "results": [7], "op_key": "g6b"})),
+        (r("f6"), json!({"text": "cited", "results": "ent-x", "op_key": "g6c"})),
         // (A form waiting for the answer post is attached natively now: `af*` in the parity
         // script.)
         (unrun, json!({"text": "no run", "op_key": "g8"})),
@@ -3479,6 +3488,40 @@ fn a_claim_with_a_reply_costs_the_same_over_tenfold_unrelated_history() {
             "tenfold unrelated-history guard: {small:?} -> {large:?}"
         );
     }
+}
+
+/// What keeps a claim of met pending once its run has ended is what Python's `_rules` says, in
+/// its order: a run that failed, was cancelled or was refused, a later run, pieces still out, a
+/// review that ended after the claim, the owner's late word, an open decision, a required
+/// review. Each is read by the one waiting model, not by the run end's older fallback.
+#[test]
+fn a_run_s_end_reads_a_claim_by_python_s_rules_in_python_s_order() {
+    let (base, ids) = seeded("claim-rules");
+    let claims = &ids["rule_claims"];
+    let file = base.with_file_name("rule-claims.json");
+    std::fs::write(&file, serde_json::to_string(claims).unwrap()).unwrap();
+    let python: Value =
+        serde_json::from_str(&side(&["rules", base.to_str().unwrap(), file.to_str().unwrap()]))
+            .unwrap();
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let mut held = 0;
+    for (key, claim) in claims.as_object().unwrap() {
+        let got = mentis_server::resumption::claim_rules(
+            &writer,
+            &base,
+            claim["claim"].as_str().unwrap(),
+            T0,
+        )
+        .unwrap();
+        let (reasons, notes) = got.unwrap_or_else(|why| panic!("{key} is left unread: {why}"));
+        println!("{key}: {reasons:?} {notes:?}");
+        assert_eq!(json!([reasons, notes]), python[key], "{key}");
+        held += usize::from(!reasons.is_empty());
+    }
+    drop(writer);
+    task.join();
+    assert_eq!(python["rc_plain"], json!([[], []]), "nothing holds a plain finished claim");
+    assert_eq!(held, claims.as_object().unwrap().len() - 1, "every other claim is held");
 }
 
 /// Sixteen resends of one keyed claim are one answer, one claim and one pending act.

@@ -242,7 +242,7 @@ struct Supplied {
 
 /// Whether new work may name this material: it is held, and neither a deletion's record nor a
 /// link, an anchor, or a version of a deleted line (`inert_refusal`, whose words are Python's).
-fn usable(rec: &mut Rec<'_, '_>, id: &str) -> R<bool> {
+pub(crate) fn usable(rec: &mut Rec<'_, '_>, id: &str) -> R<bool> {
     let Some(entry) = rec.entry(id)? else {
         return Ok(false);
     };
