@@ -333,6 +333,11 @@ Progress after the inventory commit:
   after a server restart, until each session asks again or its leases expire. Tests:
   `tests/leases.rs` (parity), `tests/session_leases_front.rs` (a real front and Python server).
 
+- **A hand-started session's `record_discovered_work` (2026-11-30).** Native under a request the
+  session carries (`under`: `session_work::carried`), which supplies parent and Conversation, with
+  the session's annotations on every act; refused natively in Python's words otherwise. TEST's
+  record showed 335 of these in ten days.
+
 The remaining baseline count is therefore **12 still-Python names** (`delegate` keeps the
 forwarded shapes above).
 
