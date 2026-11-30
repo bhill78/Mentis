@@ -604,6 +604,7 @@ fn what_rust_does_not_read_it_says() {
         let k = k.replace("input_words", "input_pending");
         ids[k.as_str()].as_str().unwrap().to_owned()
     };
+    let seeded_resumptions = resumed(&base);
     let before = rows(&base);
     let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
     let event = py(&json!({"kind": "own-run-ended", "expectation": s("input_words")}));
@@ -633,7 +634,7 @@ fn what_rust_does_not_read_it_says() {
         .collect();
     assert_eq!(noticed.len(), 1, "said once in the record: {noticed:?}");
     assert!(noticed[0].contains(&s("input_words")));
-    assert_eq!(resumed(&base), 0);
+    assert_eq!(resumed(&base), seeded_resumptions, "nothing resumed");
 }
 
 /// Two children finishing at the same moment: exactly one writes the act, the others find it.
@@ -644,6 +645,7 @@ fn concurrent_claims_of_one_completion_resume_once() {
         ids["one"].as_str().unwrap().to_owned(),
         ids["one_c"].as_str().unwrap().to_owned(),
     );
+    let seeded_resumptions = resumed(&base);
     let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
     let handles: Vec<_> = (0..16)
         .map(|n| {
@@ -664,7 +666,7 @@ fn concurrent_claims_of_one_completion_resume_once() {
     drop(writer);
     task.join();
     assert_eq!(made.len(), 1, "one claim wrote it: {made:?}");
-    assert_eq!(resumed(&base), 1);
+    assert_eq!(resumed(&base), seeded_resumptions + 1);
 }
 
 #[test]
