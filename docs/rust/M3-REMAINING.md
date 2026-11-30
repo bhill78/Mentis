@@ -117,6 +117,13 @@ Progress after the inventory commit:
   `POST /api/detached/{op}/report` and the resumption it claims (`claim_resumption` has no
   native port).
 
+- Compatibility closures (2026-11-30): `respond` and `record_outcome` refuse a placement
+  other than the request's own post natively, with Python's thread listing. Two boundary
+  gaps in the Rust door were closed on the way: `record_material` / `propose_material` of an
+  `outcome` now refuse posts outside the carried work's thread and Conversations it does not
+  run in (`_outcome_misplaced`; Rust had recorded them), and `under` is refused for every
+  Turn op where Python's preamble refuses it (Rust had ignored it on several).
+
 The remaining baseline count is therefore **15 still-Python names**.
 
 ## M4 blockers that are now removed
