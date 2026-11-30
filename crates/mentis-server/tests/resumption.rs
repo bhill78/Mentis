@@ -154,6 +154,12 @@ impl Script<'_> {
             "execution": format!("E-{key}")}));
     }
 
+    /// `completion.reconcile_held_by` for work whose run ended.
+    fn held_by(&mut self, key: &str) {
+        let expectation = self.id(key);
+        self.push(json!({"op": "held_by", "expectation": expectation}));
+    }
+
     /// `POST /api/detached/{op}/report` with this body.
     fn report(&mut self, operation: &str, body: Value) {
         self.push(json!({"op": "report", "operation": operation, "body": body}));
@@ -277,6 +283,19 @@ fn steps(ids: &Value) -> Vec<Value> {
     ] {
         s.at_end(key);
     }
+    // What a run's end was holding: met now; still held, said anew; other work awaiting it; not
+    // after the work was resumed since; nothing held. Asked twice, it writes once.
+    for key in [
+        "held_c",
+        "held_c",
+        "held_out_a",
+        "held_out_a",
+        "held_aw_o",
+        "held_since_c",
+        "end_none",
+    ] {
+        s.held_by(key);
+    }
     // Nothing waits on these.
     s.after_run("bare");
     s.push(json!({"op": "after_run", "expectation": "opr-nothing"}));
@@ -394,6 +413,17 @@ fn rust_answer(writer: &Writer, root: &Path, s: &Value) -> Value {
                 move |_| ids.remove(0),
             )
             .expect("the run's claim is read");
+            json!({"asked": true})
+        }
+        "held_by" => {
+            let unread = mentis_server::mars::completion::reconcile_held_by_with(
+                writer,
+                s["expectation"].as_str().unwrap(),
+                &mut || at,
+                &mut |_| ids.remove(0),
+            )
+            .expect("what it was holding is read");
+            assert!(unread.is_empty(), "{unread:?}");
             json!({"asked": true})
         }
         "report" => {

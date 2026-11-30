@@ -413,7 +413,8 @@ def seed(root):
                           caused_by=out[key + "_run"])
 
     # Claims a run made while it was going (`respond`), for `at_end` steps.
-    def claimed(key, *, by=None, result="met", ended=True, results=None, because="done"):
+    def claimed(key, *, by=None, result="met", ended=True, results=None, because="done",
+                held=False):
         exe = f"E-{key}"
         reply = cv.say(c1, coach, [text(f"claimed: {key}")], replies_to=out[key + "_turn"])
         detail = {"result": result, "summary": f"  did {key}\n now ", "evidence": [],
@@ -422,9 +423,14 @@ def seed(root):
                   "result_kind": "done"}
         if results is not None:
             detail["results"] = results
-        cv.record_act(actor=coach, act="outcome-claimed", conversation=c1, turn=reply,
-                      execution=by or exe, runtime="claude", caused_by=out[key],
-                      about=[out[key]], because=because, detail=detail)
+        claim = cv.record_act(actor=coach, act="outcome-claimed", conversation=c1, turn=reply,
+                              execution=by or exe, runtime="claude", caused_by=out[key],
+                              about=[out[key]], because=because, detail=detail)
+        if held:
+            cv.record_act(actor="mentis", act="outcome-pending", conversation=c1, turn=reply,
+                          caused_by=out[key], about=[out[key], claim],
+                          because="claimed met; pending: pieces are out",
+                          detail={"claim": claim, "reasons": ["pieces are out"]})
 
     work("end_met")
     claimed("end_met", results=[])
@@ -441,6 +447,23 @@ def seed(root):
     work("end_partly")
     claimed("end_partly", result="partly")
     work("end_none")
+    # Claims held pending when what held them ends (`held_by` steps): a piece handed back; one
+    # still out; other work it waits on; work resumed since the claim.
+    child(work("held"), "held_c")
+    claimed("held", held=True)
+    child(work("held_out"), "held_out_a")
+    child(out["held_out"], "held_out_b", how="running")
+    claimed("held_out", held=True)
+    work("held_aw")
+    work("held_aw_o")
+    cv.record_act(actor=coach, act="expectation-met", conversation=c1,
+                  turn=out["held_aw_o_turn"], caused_by=out["held_aw_o"], because="done")
+    awaiting("held_aw", out["held_aw_o"])
+    claimed("held_aw", held=True)
+    child(work("held_since"), "held_since_c")
+    claimed("held_since", held=True)
+    cv.record_act(actor="mentis", act="work-resumed", conversation=c1,
+                  caused_by=out["held_since"], detail={})
 
     armed("report")
     armed("report_stopped", stopped=True)
@@ -534,6 +557,10 @@ def run(root, steps_file):
             out.append({"act": cv.record_act(**s["record"])})
         elif s["op"] == "at_end":
             dispatch._reconcile_at_end(cv, s["expectation"], s["execution"])
+            out.append({"asked": True})
+        elif s["op"] == "held_by":
+            from mentis.operational import completion
+            completion.reconcile_held_by(cv, s["expectation"])
             out.append({"asked": True})
         elif s["op"] == "report":
             from mentis.operational import detached
