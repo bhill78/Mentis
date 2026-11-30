@@ -157,9 +157,12 @@ Progress after the inventory commit:
 
   What the native claim does not read, and says so (nothing written by the claim; a
   `problem-noticed` act under the work at a run's end, or a forward at the door): an input whose
-  response set holds own words or interpretations (`responses.accounting`), a request with no
-  Turn, awaited work that is a question of a decision form, a form closed by something other
-  than an answer, a withdrawal or a lapse, and walks over 200 requests.
+  response set holds own words or interpretations (`responses.accounting`); a request with no
+  Turn, whose replies Python reads from the whole record (on TEST the 241 such requests are
+  decision-form questions, none with a run or a request under it); a form of several questions
+  one of which was closed with no time, which Python cannot compare either; and walks over
+  5,000 requests. Awaited decision-form questions and one-question forms closed by a reply in
+  words are read since 2026-11-30.
 
   Not ported at a run's end (Python's `_dispatch_to_its_end` also does them):
   `learning.after_run`, `reconsider_after` (the trunk's findings offer), and
