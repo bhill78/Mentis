@@ -25,6 +25,13 @@ pub const CONVERSATION_TURNS: Route = Route {
     answer,
 };
 
+/// The same post door where a shape Rust does not own forwards to the compatibility backend.
+pub const CONVERSATION_TURNS_COMPAT: Route = Route {
+    name: "conversation-turns-compat",
+    door: Door::Api,
+    answer,
+};
+
 fn answer(_context: &Context, _ask: &Ask) -> Reply {
     Reply::NotOwned
 }

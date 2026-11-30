@@ -681,11 +681,17 @@ async fn request(
         }
     }
     if let Decision::Rust { handler } = decision
-        && matches!(handler, "record-only-post" | "record-only-post-compat" | "conversation-turns")
+        && matches!(
+            handler,
+            "record-only-post"
+                | "record-only-post-compat"
+                | "conversation-turns"
+                | "conversation-turns-compat"
+        )
         && method == "POST"
-        && (path == "/fluid/api/posts" || handler == "conversation-turns")
+        && (path == "/fluid/api/posts" || handler.starts_with("conversation-turns"))
     {
-        let door = if handler == "conversation-turns" {
+        let door = if handler.starts_with("conversation-turns") {
             handlers::Door::Api
         } else {
             handlers::Door::FluidPost
@@ -704,12 +710,13 @@ async fn request(
             return (give(client, answers::owner_required(false)).await,
                     format!("{filed}:refused"));
         }
+        let core = matches!(handler, "record-only-post" | "conversation-turns");
         match super::post::post(client, &head, &target, buffer, still_unread, shared,
-                                client_closes, handler == "record-only-post").await {
+                                client_closes, core).await {
             super::post::Ended::Answered(answer) => return (give(client, answer).await, filed),
             super::post::Ended::ClientGone =>
                 return (Next::End, format!("{filed}:client gone")),
-            super::post::Ended::NotOwned if handler == "record-only-post" => {
+            super::post::Ended::NotOwned if core => {
                 discard(client, buffer, &head, still_unread).await;
                 let answer = answers::capability_unavailable("record-only-post-shape", body_unread);
                 return (give(client, answer).await, format!("{filed}:unavailable"));

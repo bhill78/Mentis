@@ -67,6 +67,7 @@ pub const HANDLERS: &[&str] = &[
     "record-only-post",
     "record-only-post-compat",
     "conversation-turns",
+    "conversation-turns-compat",
     "static",
     "posts",
     "conversation-collection",

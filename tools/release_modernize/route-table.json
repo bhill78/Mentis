@@ -254,7 +254,7 @@
       "owner": "rust"
     },
     {
-      "id": "conversation-turns",
+      "id": "conversation-turns-compat",
       "method": "POST",
       "path": "/api/conversations/{}/turns",
       "owner": "rust"
