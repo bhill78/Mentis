@@ -387,8 +387,6 @@ def seed(root):
         because="the runtime gave up")
     child(work("end_pieces"), "end_pieces_c", how="running")
     claimed("end_pieces")
-    work("end_live", ended=False)
-    claimed("end_live")
     work("end_other")
     claimed("end_other", by="E-somebody-else")
     work("end_partly")

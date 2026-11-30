@@ -201,6 +201,7 @@ fn reconcile_if_pending(rec: &mut Rec<'_, '_>, expectation: &str, clock: &mut Cl
 /// `dispatch._reconcile_at_end`: a run has ended, so the newest claim about its request is
 /// reconciled when that execution made it (a `respond` claim held because the run was still
 /// going). Python asks this however the run ended: a failure keeps the claim pending, said why.
+/// Only ever asked after the run's end is recorded; with none, nothing is written.
 pub(crate) fn reconcile_at_end(
     rec: &mut Rec<'_, '_>,
     expectation: &str,

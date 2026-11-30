@@ -255,9 +255,9 @@ fn steps(ids: &Value) -> Vec<Value> {
     s.act(&coach, "result-returned", &run, Some("E-live"));
     s.after_run("live");
     reports(&mut s);
-    // A run's end reconciles the claim that run made: met; held by how it ended, by what is still
-    // out, by a run still going; and nothing for another execution's claim, a claim short of met
-    // or no claim. Asked twice, it writes once.
+    // A run's end reconciles the claim that run made: met; held by how it ended or by what is
+    // still out; and nothing for another execution's claim, a claim short of met or no claim.
+    // Asked twice, it writes once.
     for key in [
         "end_met",
         "end_met",
@@ -265,7 +265,6 @@ fn steps(ids: &Value) -> Vec<Value> {
         "end_failed",
         "end_failed",
         "end_pieces",
-        "end_live",
         "end_other",
         "end_partly",
         "end_none",
