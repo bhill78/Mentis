@@ -466,6 +466,10 @@ pub(crate) fn change_workflow(
             .operations
             .as_ref()
             .map_or(false, |ops| ops.iter().any(|op| op == "coordinate"));
+        eprintln!(
+            "DEBUG_CW: target={target}, w.parent={:?}, grant.operations={:?}, coordinates={coordinates}",
+            w.parent, grant.operations
+        );
         if !coordinates {
             return Ok(structured(
                 "change_workflow",
