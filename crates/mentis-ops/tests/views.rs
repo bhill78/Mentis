@@ -231,6 +231,28 @@ fn r42_fixture_views_match_python() {
         },
         "plain_thread",
     );
+    run(
+        &|| {
+            value(
+                mentis_ops::run(
+                    &ThreadView,
+                    &reader,
+                    ReadClass::Foreground,
+                    &request(ThreadViewArgs {
+                        conversation: cid.clone(),
+                        root: answer["long_thread_root"].as_str().unwrap().to_owned(),
+                        overlay: live.clone(),
+                    }),
+                )
+                .unwrap()
+                .rows
+                .pop()
+                .unwrap(),
+            )
+        },
+        "long_thread",
+    );
+    assert_eq!(answer["long_thread"]["replies_total"], 180);
     let mut decisions = value(
         mentis_ops::run(
             &DecisionsView,

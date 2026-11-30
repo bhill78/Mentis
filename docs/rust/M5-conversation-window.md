@@ -176,15 +176,17 @@ Python's live state that the overlay doesn't carry.
 
 ## Thread
 
-`GET /api/conversations/<cid>/thread/<root>` now owns a bounded plain thread of at most 64 Turns.
+`GET /api/conversations/<cid>/thread/<root>` now owns a plain thread of at most 512 Turns (each
+Turn costs about 1.5 ms in a release build: 181 Turns in 0.28 s).
 It reads the Conversation's indexed Turn ordering and reply links, assigns cycles the same stable
 oldest root as Python, and projects each Turn with its answering coordinate, parent-in-scope flag,
 whole descendant count and newest three distinct repliers. The root and replies retain Python's
 Conversation order. A reply shape the existing exact Turn view cannot render, or a larger thread,
 forwards the whole response; no partial thread is returned.
 
-The work follows only the requested Conversation and at most 64 members. The Python/Rust fixture
-includes a nested four-Turn thread and compares the entire response. Its tenfold guard adds 2,000
+The work follows only the requested Conversation and at most 512 members; each member walks up the
+reply chain once. The Python/Rust fixture
+includes a nested four-Turn thread and a 181-Turn one and compares each entire response. Its tenfold guard adds 2,000
 unrelated Conversations and Turns, requires byte-identical output, and measured 10.66 ms before
 versus 10.87 ms after on Linux/devbox.
 
