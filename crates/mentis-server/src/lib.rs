@@ -103,4 +103,5 @@ pub const HANDLERS: &[&str] = &[
     "source-run-cancel",
     "source-bind",
     "source-unbind",
+    "model-evidence",
 ];

@@ -344,6 +344,12 @@
       "owner": "rust"
     },
     {
+      "id": "model-evidence",
+      "method": "GET",
+      "path": "/api/evidence/models",
+      "owner": "rust"
+    },
+    {
       "id": "api",
       "method": "GET",
       "path": "/api/*",
