@@ -25,6 +25,9 @@ from mentis.spine import seam
 
 
 def _pin(ids, at):
+    from types import SimpleNamespace
+    from mentis.conversation import timers
+    timers.time = SimpleNamespace(time=lambda: at)
     ids = list(ids)
     seam._new_id = lambda prefix: ids.pop(0)        # noqa: E731
     seam._now = lambda: at                          # noqa: E731
@@ -660,8 +663,10 @@ def seed(root, disputed=False):
     agent_run = cv.record_act(actor=coach, act="execution-started", conversation=c1, turn=at,
                               execution="E-pca", runtime="claude", caused_by=agent_asked)
     runs["pca"] = {"exp": agent_asked, "run": agent_run, "exe": "E-pca", "turn": at}
+    fills = _fills(cv, c1, c2, owner, coach, builder)
     corpus.close()
     print(json.dumps({
+        "fills": fills,
         "arm": arm, "fu_req": fu_req, "fu_req2": fu_req2, "fu_child": fu_child,
         "fu_done": fu_done, "gone_req": gone_req, "care": care, "maker": maker,
         "build_workflow": build_workflow, "cli_agent": cli_agent, "manual": manual, "declares": declares, "rv_done": rv_done, "rv_dirty": rv_dirty, "ra_first": ra_first, "with_files": with_files, "in_open": in_open, "in_replied": in_replied,
@@ -686,6 +691,56 @@ def seed(root, disputed=False):
         "review_workflow": review_workflow, "coord_req": coord_req,
         "review_request": review_request, "reviewed_claim": reviewed_claim},
         default=str))
+
+
+#: The fills' block: a text field that is required, a number with bounds, a checkbox; and a
+#: block with errors, which nothing can be filled in.
+PLAN = ("Plan it.
+
+```form version=1 name=plan
+"
+        "when: text \"When?\" required
+"
+        "count: number \"How many?\" min=1 max=5
+"
+        "ok: checkbox \"OK?\"
+```
+
+"
+        "```form version=1 name=broken
+"
+        "kind: choice \"Which?\" options=a,b
+```")
+
+
+def _fills(cv, c1, c2, owner, coach, builder):
+    """What `answer` and `timer` read: a block not addressed to the owner with a shared set
+    @Builder answered, @Builder's own set on it; the same block on a post since edited, on one
+    since deleted, and in a Conversation the runs were not dispatched into; and the owner's timer
+    on a post about c1, run twice (the second still going, seed-pinned clock)."""
+    from mentis.conversation import responses, timers, versions
+    T0 = 1_795_000_100.5
+    plan = cv.say(c1, coach, [text(PLAN)])
+    plan_set = responses.open_set(cv, plan, block="plan", by=coach)["set"]
+    first = responses.answer(cv, plan_set, field="when", value="monday", by=builder)["answer"]
+    builder_own = responses.open_set(cv, plan, block="plan", mode="each", by=builder)["set"]
+    edited = cv.say(c1, coach, [text(PLAN)])
+    versions.edit(cv, edited, by=coach, text=PLAN.replace("When?", "When, exactly?"))
+    gone = cv.say(c1, coach, [text(PLAN)])
+    gone_set = responses.open_set(cv, gone, block="plan", by=coach)["set"]
+    versions.delete(cv, gone, by=coach, because="not needed")
+    away = cv.say(c2, coach, [text(PLAN)])
+    timer = cv.say(c1, owner, [text(
+        f'```timer version=1 name=focus title="Deep work" box=25m break=5m about={c1}
+```')])
+    timers.mark(cv, timer, "focus", action="start", by=owner, now=T0 - 7200)
+    timers.mark(cv, timer, "focus", action="stop", by=owner, now=T0 - 3600)
+    timers.mark(cv, timer, "focus", action="start", by=owner, now=T0 - 1500)
+    bare_timer = cv.say(c1, coach, [text('```timer version=1 name=idle
+```')])
+    return {"plan": plan, "plan_set": plan_set, "first": first, "builder_own": builder_own,
+            "edited": edited, "gone": gone, "gone_set": gone_set, "away": away,
+            "timer": timer, "bare_timer": bare_timer}
 
 
 def door(surface, corpus, op, args, grant):

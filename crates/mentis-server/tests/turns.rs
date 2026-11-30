@@ -3725,3 +3725,151 @@ fn concurrent_resumptions_of_one_intake_request_assign_it_once() {
         .count();
     assert_eq!(assigned, 1, "assigned once");
 }
+
+/// The fills (`answer`, `timer`): each step answered by Python's door and by the Rust job on a
+/// copy of one seeded Brain, answer for answer and row for row.
+fn fill_steps(ids: &Value) -> Vec<Value> {
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let f = |k: &str| ids["fills"][k].as_str().unwrap().to_owned();
+    let c1 = s("c1");
+    let plain = grant(&s("coach"), "E-plain", Some(&s("plain")), &c1);
+    let found = grant(&s("builder"), "E-found", Some(&s("finding")), &c1);
+    let none = grant(&s("coach"), "E-none", None, &c1);
+    let mut out = Vec::new();
+    let mut n = 0;
+    let mut step = |g: &Value, op: &str, args: Value| {
+        n += 1;
+        out.push(json!({"grant": g, "op": op, "args": args, "at": T0 + n as f64,
+                        "ids": (0..20).map(|i| format!("id-{n:04}-{i}")).collect::<Vec<_>>()}));
+    };
+    let (plan, set, first) = (f("plan"), f("plan_set"), f("first"));
+    let op = "answer";
+    // Over @Builder's head on the same field: both kept, a conflict; a resend; then an answer
+    // naming both settles it, with a note.
+    step(&plain, op, json!({"post": plan, "block": "plan", "field": "when", "value": "tuesday", "op_key": "f1"}));
+    step(&plain, op, json!({"post": plan, "block": "plan", "field": "when", "value": "tuesday", "op_key": "f1"}));
+    step(&plain, op, json!({"set": set, "field": "when", "value": "wed", "replaces": [first, "id-0001-0"],
+                            "note": "  agreed  ", "op_key": "f2"}));
+    // The block's rules: a value out of bounds is kept with its problem; one of the wrong shape
+    // and an unknown field are refused.
+    step(&plain, op, json!({"set": set, "field": "count", "value": "9", "op_key": "f3"}));
+    step(&plain, op, json!({"set": set, "field": "count", "value": 9, "op_key": "f4"}));
+    step(&plain, op, json!({"set": set, "field": "nosuch", "value": 1, "op_key": "f5"}));
+    step(&plain, op, json!({"set": set, "field": "ok", "value": true, "note": " ", "op_key": "f6"}));
+    // What the call must say.
+    step(&plain, op, json!({"set": set, "value": 1, "op_key": "f7"}));
+    step(&plain, op, json!({"set": set, "field": "when", "op_key": "f8"}));
+    step(&none, op, json!({"set": set, "field": "when", "value": "x", "op_key": "f9"}));
+    step(&plain, op, json!({"set": set, "row": {"a": 1}, "new_field": "x", "op_key": "f10"}));
+    step(&plain, op, json!({"field": "when", "value": "x", "op_key": "f11"}));
+    // Somebody's own set; a deleted post, by its post and by its set; a post since edited (its
+    // set opened against the current version); a block with errors; one not there; a part not
+    // there; a Conversation the run was not dispatched into; nothing at all.
+    step(&plain, op, json!({"set": f("builder_own"), "field": "when", "value": "x", "op_key": "f12"}));
+    step(&plain, op, json!({"post": f("gone"), "block": "plan", "field": "when", "value": "x", "op_key": "f13"}));
+    step(&plain, op, json!({"set": f("gone_set"), "field": "when", "value": "x", "op_key": "f14"}));
+    step(&plain, op, json!({"post": f("edited"), "block": " plan ", "field": "when", "value": "x", "op_key": "f15"}));
+    step(&plain, op, json!({"post": plan, "block": "broken", "field": "kind", "value": "a", "op_key": "f16"}));
+    step(&plain, op, json!({"post": plan, "block": "nosuch", "field": "when", "value": "x", "op_key": "f17"}));
+    step(&plain, op, json!({"post": plan, "block": "plan", "part": 1, "field": "when", "value": "x", "op_key": "f18"}));
+    step(&plain, op, json!({"post": f("away"), "block": "plan", "field": "when", "value": "x", "op_key": "f19"}));
+    step(&plain, op, json!({"post": "ent-ffffffffffff", "block": "x", "field": "when", "value": "x", "op_key": "f20"}));
+    step(&plain, op, json!({"set": "ent-ffffffffffff", "field": "when", "value": "x", "op_key": "f21"}));
+    step(&plain, op, json!({"set": plan, "field": "when", "value": "x", "op_key": "f22"}));
+    // What it replaces: another field's answer, one not in the set; a single id as a list of one.
+    step(&plain, op, json!({"set": set, "field": "count", "value": "2", "replaces": first, "op_key": "f23"}));
+    step(&plain, op, json!({"set": set, "field": "when", "value": "2", "replaces": ["ent-ffffffffffff"], "op_key": "f24"}));
+    // A holder answers in their own set.
+    step(&found, op, json!({"set": f("builder_own"), "field": "when", "value": "friday", "op_key": "f25"}));
+
+    let op = "timer";
+    let timer = f("timer");
+    step(&plain, op, json!({"post": timer, "block": "focus", "op_key": "m1"}));
+    step(&plain, op, json!({"post": timer, "block": "focus", "tz": "America/New_York"}));
+    step(&plain, op, json!({"post": timer, "block": "focus", "utc_offset": -300}));
+    step(&plain, op, json!({"post": timer, "block": "focus", "utc_offset": 99999}));
+    step(&plain, op, json!({"post": timer, "block": "focus", "tz": "Not/AZone"}));
+    step(&plain, op, json!({"about": c1}));
+    step(&plain, op, json!({"about": c1, "holder": s("coach"), "tz": "Europe/London"}));
+    step(&plain, op, json!({"about": plan}));
+    step(&plain, op, json!({"about": "ent-ffffffffffff"}));
+    step(&plain, op, json!({"about": "  "}));
+    step(&plain, op, json!({"about": c1, "action": "start"}));
+    step(&plain, op, json!({}));
+    step(&plain, op, json!({"post": f("bare_timer"), "block": "idle", "holder": s("builder")}));
+    step(&plain, op, json!({"post": timer, "block": "nosuch"}));
+    step(&plain, op, json!({"post": plan, "block": "plan"}));
+    step(&plain, op, json!({"post": f("away"), "block": "plan"}));
+    step(&plain, op, json!({"post": "ent-ffffffffffff", "block": "focus"}));
+    step(&none, op, json!({"post": timer, "block": "focus"}));
+    out
+}
+
+#[test]
+fn the_rust_door_fills_as_python_s_door_does() {
+    let (base, ids) = seeded("fills");
+    let (a, b) = (base.with_file_name("python"), base.with_file_name("rust"));
+    copy(&base, &a);
+    copy(&base, &b);
+    let steps = fill_steps(&ids);
+    let file = base.with_file_name("steps.json");
+    std::fs::write(&file, Value::from(steps.clone()).to_string()).unwrap();
+    let python_says: Vec<Value> =
+        serde_json::from_str(&side(&["run", a.to_str().unwrap(), file.to_str().unwrap()])).unwrap();
+    let w = window(&b);
+    let (writer, task) = Writer::open(&b, WriterConfig::default()).unwrap();
+    let rust_says: Vec<Value> = steps.iter().map(|s| rust_answer(&writer, &w, s)).collect();
+    drop(writer);
+    task.join();
+    assert_eq!(python_says.len(), rust_says.len());
+    let mut wrong = Vec::new();
+    for (i, (p, r)) in python_says.iter().zip(&rust_says).enumerate() {
+        println!(
+            "step {i} {} {}: {}",
+            steps[i]["op"],
+            steps[i]["args"],
+            p["body"]["error"].as_str().map_or(format!("{}", p["status"]), |e| e.chars().take(100).collect())
+        );
+        if p != r {
+            println!("  PYTHON {p}\n  RUST   {r}");
+            wrong.push(i);
+        }
+    }
+    assert!(wrong.is_empty(), "steps that differ: {wrong:?}");
+    same_rows(&a, &b);
+}
+
+/// What the fills leave to Python forwards, with nothing written: a proposal (a row, a field, any
+/// answer on a block in a post addressed to the owner), an inner conversation key, a mark, and a
+/// part Python compares its own way.
+#[test]
+fn what_the_fills_leave_to_python_forwards_with_nothing_written() {
+    let (base, ids) = seeded("fills-forward");
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let f = |k: &str| ids["fills"][k].as_str().unwrap().to_owned();
+    let plain = grant(&s("coach"), "E-plain", Some(&s("plain")), &s("c1"));
+    let set = f("plan_set");
+    let cases = [
+        ("answer", json!({"set": set, "row": {"when": "x"}, "op_key": "x1"})),
+        ("answer", json!({"set": set, "new_field": "why", "op_key": "x2"})),
+        ("answer", json!({"post": s("block_post"), "block": "later", "field": "why", "value": "x", "op_key": "x3"})),
+        ("answer", json!({"set": s("cutover"), "field": "when", "value": "x", "op_key": "x4"})),
+        ("answer", json!({"set": set, "field": "when", "value": "x", "op": "k", "op_key": "x5"})),
+        ("answer", json!({"post": f("plan"), "block": "plan", "part": 0.0, "field": "when", "value": "x"})),
+        ("answer", json!({"set": set, "field": "when", "value": "x", "replaces": [1]})),
+        ("timer", json!({"post": f("timer"), "block": "focus", "action": "stop", "op_key": "x6"})),
+    ];
+    let before = rows(&base);
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    for (i, (op, args)) in cases.iter().enumerate() {
+        let step = json!({"grant": plain, "op": op, "args": args, "at": T0,
+                          "ids": (0..20).map(|n| format!("x{i}-{n}")).collect::<Vec<_>>()});
+        let got = rust_answer(&writer, &w, &step);
+        assert!(got.get("forwarded").is_some(), "case {i} forwards: {got}");
+        println!("case {i}: {}", got["forwarded"]);
+    }
+    drop(writer);
+    task.join();
+    assert_eq!(rows(&base), before, "nothing written");
+}
