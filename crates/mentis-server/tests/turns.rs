@@ -1328,6 +1328,28 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&again, op, to(json!({"activity": check, "relation": "new"}), "dl_ra6"));
     step(&again, op, to(json!({"activity": check, "relation": "new", "solution": "specified",
         "reasoning": "substantial"}), "dl_ra7"));
+    // Files handed on with the work: an image and a document this run was asked with, named
+    // twice and with a blank; one whose bytes are gone; one this record does not hold; and one
+    // another run was given, which this one cannot reach.
+    let filed = grant(&s("coach"), "E-files", Some(&s("with_files")), &c1);
+    let file = |n: usize| ids["files"][n].clone();
+    step(&filed, op, to(json!({"artifacts": [file(0), file(1), "  ", file(0)]}), "dl_art1"));
+    step(&filed, op, to(json!({"participant": s("reviewer"), "artifacts": [file(2)]}), "dl_art2"));
+    step(&filed, op, to(json!({"artifacts": ["adm-000000000000"]}), "dl_art3"));
+    step(&handing, op, to(json!({"participant": s("reviewer"), "artifacts": [file(1)]}), "dl_art4"));
+    step(&filed, op, to(json!({"participant": s("reviewer"), "artifacts": []}), "dl_art5"));
+    // The Conversation's reach passed on by work that has it, and refused of work that does not
+    // (a delegated child); a restricted child, with and without its own reason; a Conversation
+    // that is none, one this run did not open, and one it opened under its request.
+    step(&filed, op, to(json!({"participant": s("reviewer"), "reach": "conversation"}), "dl_reach1"));
+    let bounded = grant(&s("builder"), "E-fuw-child", Some(&s("fu_child")), &c1);
+    step(&bounded, op, to(json!({"participant": s("reviewer"), "reach": "conversation"}), "dl_reach2"));
+    step(&filed, op, to(json!({"participant": s("reviewer"), "restricted": true}), "dl_restr1"));
+    step(&filed, op, to(json!({"participant": s("reviewer"), "restricted": 1,
+        "restricted_because": "its results are for me alone"}), "dl_restr2"));
+    step(&filed, op, to(json!({"participant": s("reviewer"), "conversation": s("care")}), "dl_place1"));
+    step(&filed, op, to(json!({"participant": s("reviewer"), "conversation": s("c3")}), "dl_place2"));
+    step(&filed, op, to(json!({"participant": s("reviewer"), "conversation": c1}), "dl_place3"));
     step(&none, op, to(json!({}), "dl_none"));
     let parked = grant(&s("coach"), "E-dl-parked", Some(&s("s_parked")), &c1);
     step(&parked, op, to(json!({}), "dl_parked"));
@@ -3167,16 +3189,15 @@ fn what_delegate_forwards_it_leaves_unwritten() {
     let cases = [
         (g.clone(), to(json!({"expectation": s("t_free")}))),
         (g.clone(), to(json!({"execution_mode": "sandboxed"}))),
-        (g.clone(), to(json!({"artifacts": ["adm-000000000001"]}))),
+        (g.clone(), to(json!({"artifacts": "adm-000000000001"}))),
         (g.clone(), to(json!({"runtime": "claude"}))),
         (g.clone(), to(json!({"model": "opus"}))),
         (g.clone(), to(json!({"effort": "high"}))),
         (g.clone(), to(json!({"constraint_basis": s("c1")}))),
         (g.clone(), to(json!({"topics": ["ent-000000000000"]}))),
-        (g.clone(), to(json!({"restricted": true}))),
-        (g.clone(), to(json!({"reach": "conversation"}))),
-        (g.clone(), to(json!({"conversation": s("c3")}))),
         (g.clone(), to(json!({"participant": ["a"]}))),
+        (g.clone(), to(json!({"restricted": true, "restricted_because": "   "}))),
+        (g.clone(), to(json!({"conversation": 7}))),
         (g.clone(), to(json!({"because": 7}))),
         (session, to(json!({}))),
         (under_finding, to(json!({"participant": s("coach")}))),
