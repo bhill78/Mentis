@@ -91,7 +91,10 @@ pub const NODE_METHOD: &str = "_mentis/node";
 /// alike, so a client's answer must say which node asked.
 const NODE_ASK_PREFIX: &str = "mentis-node:";
 /// How long the front waits for a node's answer to a question of its own ([`Mars::ask_node`]).
-const OWN_ASK_S: u64 = 10;
+/// Longer than MARS may take to give one: its first `_mars/backends` answers at its own 10 s bound
+/// while a backend is still starting, and waiting exactly that long lost the whole listing, so the
+/// first dispatch found no runtime at all.
+const OWN_ASK_S: u64 = 15;
 const NATIVE_EVENT_CHANNEL: usize = 256;
 const NATIVE_EVENT_RETAINED: usize = 128;
 static NEXT_LINK_GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -2583,6 +2586,50 @@ mod tests {
             assert_eq!(error.phase, "open");
             assert_eq!(error.raw.unwrap()["error"]["data"]["mars"]["kind"], raw);
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_listing_mars_gives_just_after_its_own_ten_second_bound_is_still_taken() {
+        async fn answer(
+            link: &Link,
+            sent: &mut mpsc::UnboundedReceiver<String>,
+            method: &str,
+            after: std::time::Duration,
+            result: Value,
+        ) {
+            let line = sent.recv().await.unwrap();
+            let asked: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(asked["method"], method);
+            tokio::time::sleep(after).await;
+            link.from_mars(
+                json!({"jsonrpc": "2.0", "id": asked["id"], "result": result})
+                    .to_string()
+                    .as_bytes(),
+            );
+        }
+
+        let mars = Arc::new(Mars::new(vec!["unused".into()], Arc::new(Runs::new())));
+        let (link, mut sent) = Link::wire(LOCAL, None, mars.runs().clone());
+        *mars.link.lock().await = Some(link.clone());
+        let asking = {
+            let mars = mars.clone();
+            tokio::spawn(async move { mars.offers().await })
+        };
+        let at_once = std::time::Duration::ZERO;
+        answer(&link, &mut sent, "initialize", at_once, json!({"protocolVersion": 1})).await;
+        answer(
+            &link,
+            &mut sent,
+            "_mars/backends",
+            std::time::Duration::from_millis(10_500),
+            json!({"backends": [{"id": "ready", "available": true},
+                                {"id": "starting", "available": false}]}),
+        )
+        .await;
+        answer(&link, &mut sent, "_mars/capacity", at_once, json!({"capacity": {}})).await;
+        let offers = asking.await.unwrap();
+        assert_eq!(offers[0].backends_error, None);
+        assert_eq!(offers[0].place("ready").unwrap().runtime, "ready");
     }
 
     #[tokio::test]
