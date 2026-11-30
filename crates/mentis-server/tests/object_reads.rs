@@ -238,6 +238,7 @@ fn every_read_is_python_s_bytes_or_forwarded() {
         ("check_rendering", "checked"),
         ("check_rendering", "too long"),
         ("check_rendering", "nothing given"),
+        ("check_rendering", "a list that asks nothing"),
     ] {
         assert!(answered(name, sort) > 0, "no {name} {sort} answered");
     }

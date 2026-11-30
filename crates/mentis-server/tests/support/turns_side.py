@@ -497,7 +497,7 @@ def seed(root, disputed=False):
     # Runs that claim an outcome with their answer (`completion`): plain work, work with a late
     # follow-up of the owner's, and work a review step governs.
     for key in ("cm1", "cm2", "cm3", "cm4", "cm5", "cm6", "cm7", "cm8", "cm9", "cm10", "cm11",
-                "cm12", "cm13", "cm14", "cmd", "cmi"):
+                "cm12", "cm13", "cm14", "cm14b", "cmd", "cmi"):
         answerable(key, f"@Coach claim {key}", ops=["respond"])
     answerable("cmf", "@Coach claim it, with a late word", ops=["respond"])
     cmf_req = cv.expect(cv.say(c1, owner, [text("@Coach and keep the old flag")]),
