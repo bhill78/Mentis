@@ -1036,6 +1036,12 @@ fn steps(ids: &Value) -> Vec<Value> {
                              "op_key": format!("un{n}")}));
     }
 
+    // The outcome that finishes a trunk with findings left offers them to the owner, once, and
+    // answers with the offer's own act; a resend and a later outcome are answered with it.
+    step(&cli, "record_outcome", close("s_req", "of1"));
+    step(&cli, "record_outcome", close("s_req", "of1"));
+    step(&cli, "record_outcome", close("s_req", "of2"));
+
     // A challenge records its own established objection note and evidence on the dispute. It
     // changes no standing and revokes nothing. These go last because an open challenge is an
     // intentional compatibility-forward boundary for record_outcome.
@@ -1806,6 +1812,14 @@ fn the_rust_door_writes_turns_as_python_s_door_does() {
         })
         .map(|(p, _)| p)
         .collect();
+    assert!(
+        outcomes
+            .iter()
+            .filter(|p| p["body"]["reconsideration"]["act"] == "reconsideration-offered")
+            .count()
+            >= 2,
+        "a finished trunk's offer, written and answered again: {outcomes:?}"
+    );
     let reasons: BTreeSet<&str> = outcomes
         .iter()
         .flat_map(|p| p["body"]["learning"]["ruled_out"].as_array().unwrap())
@@ -3047,7 +3061,6 @@ fn what_rust_forwards_it_leaves_unwritten() {
         partial,
         approving,
         close("s_after", "p4"),
-        close("s_req", "p5"),
         spelled,
         runtimes,
     ] {

@@ -157,9 +157,13 @@ Progress after the inventory commit:
 
   What the native claim does not read, and says so (nothing written by the claim; a
   `problem-noticed` act under the work at a run's end, or a forward at the door): an input whose
-  response set holds own words or interpretations (`responses.accounting`), a request with no
-  Turn, awaited work that is a question of a decision form, a form closed by something other
-  than an answer, a withdrawal or a lapse, and walks over 200 requests.
+  response set holds a pending interpretation about a field of its form, whose state is read from
+  the form's block (own words and every other interpretation are handed over); a request with no
+  Turn, whose replies Python reads from the whole record (on TEST the 241 such requests are
+  decision-form questions, none with a run or a request under it); a form of several questions
+  one of which was closed with no time, which Python cannot compare either; and walks over
+  5,000 requests. Awaited decision-form questions and one-question forms closed by a reply in
+  words are read since 2026-11-30.
 
   Not ported at a run's end (Python's `_dispatch_to_its_end` also does them):
   `learning.after_run`, `reconsider_after` (the trunk's findings offer), and
@@ -292,11 +296,26 @@ Progress after the inventory commit:
   (`mars::failure::unstarted_resumption`), and a before-start failure uses up the hand-off it
   failed, so a later retry is not refused for naming none (`mars/admission.rs`).
 
-  **Open, and urgent for a native TEST:** a native run's call to an operation Rust does not
-  answer (the still-Python names above, and every forwarded shape, such as `delegate` naming a
-  runtime) reaches a Python that does not hold the run's grant, so by the code it is refused.
-  Closing it is either porting those shapes or giving Python the grant, as session grants are
-  handed over; that choice is the coordinator's.
+- **The bridge for what Python still answers (coordinator, 2026-11-30).** A native run's call
+  to an operation Rust does not answer (the still-Python names above, and every forwarded shape,
+  such as `delegate` naming a runtime) is forwarded with the grant the front admitted it by, in
+  one header beside the boot secret (`X-Mentis-Native-Grant`, `NativeGrants::handover`). Any
+  such header a caller sent is taken out of every forwarded request. Python believes it only
+  with the secret, only at `/api/worker`, only for the token it names and only when it is
+  exactly a grant, and holds it for that call: it is never stored or mirrored, so a run's end
+  revokes it with no second step (`web._handed_grant`). Retire it with the last forwarded
+  operation. Tests: `tests/test_native_grant_handover.py`,
+  `crates/mentis-server/tests/native_grant_handover.rs`. A child delegated by a forwarded call
+  is started by Python's hand-off, which does not say it is child work of this run: while the
+  server drains it is held rather than started.
+
+- **`record_outcome` offers a finished trunk's findings (2026-11-30).** The outcome that
+  finishes work with findings left writes the offer to the owner in its own job
+  (`reconsider::offer`, the run end's) and answers with the `reconsideration-offered` act, as
+  `reconsider_after` does; a completion already offered is answered with that offer. On TEST's
+  front log this was 161 forwards. The larger one left there (258) is `record_outcome` while any
+  challenge stands open: `learning._contested` reads the governing material of the work's brief,
+  which is composition's (M5).
 
 The remaining baseline count is therefore **12 still-Python names** (`delegate` keeps the
 forwarded shapes above).

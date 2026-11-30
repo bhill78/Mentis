@@ -1185,6 +1185,20 @@ fn door_refuses(
 /// Forward to Python. A request framed by `Transfer-Encoding` goes on as a head alone: nothing
 /// here decodes it and nor does Python, so its body isn't a body, and the connection ends with
 /// this answer so that those bytes can't be read as the next request.
+/// The native grant behind a call to `/api/worker`, as it stands now: `None` for any other
+/// request, and for a token no live native run holds.
+fn handed_over(head: &Head, shared: &Shared) -> Option<String> {
+    let Line::Plain { method, target, .. } = &head.line else {
+        return None;
+    };
+    if method != "POST" || target.split('?').next() != Some("/api/worker") {
+        return None;
+    }
+    shared
+        .native_grants
+        .handover(head.get(checks::GRANT_HEADER)?)
+}
+
 async fn send_on(
     client: &mut TcpStream,
     peer: SocketAddr,
@@ -1194,7 +1208,15 @@ async fn send_on(
     client_closes: bool,
     still_unread: &mut bool,
 ) -> Next {
-    let request = forward::for_python(head, &peer.ip().to_canonical().to_string(), &shared.secret);
+    // A NATIVE RUN'S CALL THAT PYTHON ANSWERS carries the grant this front admitted it by, which
+    // Python holds nowhere (`front/forward.rs`).
+    let handed = handed_over(head, shared);
+    let request = forward::for_python_handing(
+        head,
+        &peer.ip().to_canonical().to_string(),
+        &shared.secret,
+        handed.as_deref(),
+    );
     let framed_by_length =
         matches!(head.line, Line::Plain { .. }) && !head.has_value("Transfer-Encoding");
     let declared = if framed_by_length {

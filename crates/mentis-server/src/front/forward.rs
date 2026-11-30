@@ -23,15 +23,28 @@ const CHUNK: usize = 64 * 1024;
 /// The longest answer head the front reads before giving up on framing it.
 const MAX_ANSWER_HEAD: usize = 1 << 20;
 
-/// The request as Python gets it: every byte as sent, less any inbound peer or secret header, plus
-/// the real ones if [`Head::may_carry_proof`] says so. `peer` is the IP alone, as
-/// `self.client_address[0]` is.
+/// The header a native run's grant is handed to Python in, for the one call it comes with
+/// (`NativeGrants::handover`). Only this front says it: any a caller sent is taken out.
+pub const NATIVE_GRANT_HEADER: &str = "X-Mentis-Native-Grant";
+
+/// The request as Python gets it: every byte as sent, less any inbound peer, secret or native
+/// grant header, plus the real ones if [`Head::may_carry_proof`] says so. `peer` is the IP alone,
+/// as `self.client_address[0]` is.
 pub fn for_python(head: &Head, peer: &str, secret: &str) -> Vec<u8> {
-    let mut out = Vec::with_capacity(head.raw.len() + secret.len() + 64);
+    for_python_handing(head, peer, secret, None)
+}
+
+/// [`for_python`], handing over the native grant this front admitted for the call: one line, said
+/// only beside the proof that it is this front that says it.
+pub fn for_python_handing(head: &Head, peer: &str, secret: &str, handed: Option<&str>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(
+        head.raw.len() + secret.len() + handed.map_or(0, str::len) + 96,
+    );
     let mut at = 0;
     for header in &head.headers {
         if header.name.eq_ignore_ascii_case(PEER_HEADER)
             || header.name.eq_ignore_ascii_case(SECRET_HEADER)
+            || header.name.eq_ignore_ascii_case(NATIVE_GRANT_HEADER)
         {
             out.extend_from_slice(&head.raw[at..header.raw.start]);
             at = header.raw.end;
@@ -45,6 +58,9 @@ pub fn for_python(head: &Head, peer: &str, secret: &str) -> Vec<u8> {
     if head.may_carry_proof() {
         out.extend_from_slice(format!("{PEER_HEADER}: {peer}\r\n").as_bytes());
         out.extend_from_slice(format!("{SECRET_HEADER}: {secret}\r\n").as_bytes());
+        if let Some(handed) = handed {
+            out.extend_from_slice(format!("{NATIVE_GRANT_HEADER}: {handed}\r\n").as_bytes());
+        }
     }
     if head.add_at == head.raw.len() {
         out.extend_from_slice(b"\r\n");
@@ -448,6 +464,25 @@ mod tests {
         let got = sent(b"GET / HTTP/1.1\r\nA: 1\rX-Mentis-Peer: forged\r\nB: 2\r\n\r\n");
         assert!(!got.contains("forged"), "{got}");
         assert!(got.contains("A: 1\rB: 2\r\n"), "{got}");
+    }
+
+    /// Only the front says a native grant: a caller's own header, however it is spelled or
+    /// folded, never reaches Python, and the one the front hands over comes beside its proof.
+    #[test]
+    fn a_native_grant_header_is_the_front_s_alone() {
+        let raw = b"POST /api/worker HTTP/1.1\r\nx-MENTIS-native-GRANT: forged\r\n more\r\nA: 1\rX-Mentis-Native-Grant: forged\r\nB: 2\r\n\r\n";
+        let head = parse(raw.to_vec());
+        let got = latin1(&for_python(&head, "100.64.0.9", "s3"));
+        assert!(!got.to_lowercase().contains("native-grant"), "{got:?}");
+        assert!(!got.contains("forged"), "{got:?}");
+        let handed = latin1(&for_python_handing(&head, "100.64.0.9", "s3", Some("{\"k\": 1}")));
+        assert_eq!(handed.matches("Native-Grant").count(), 1, "{handed:?}");
+        assert!(
+            handed.contains(
+                "X-Mentis-Boot-Secret: s3\r\nX-Mentis-Native-Grant: {\"k\": 1}\r\n\r\n"
+            ),
+            "{handed:?}"
+        );
     }
 
     #[test]

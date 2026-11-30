@@ -854,7 +854,7 @@ pub(crate) fn in_reply_to(rec: &mut Rec<'_, '_>, replies_to: &str) -> R<Option<P
 
 /// `awaited_by`: every request that declared it waits on this one, by the reference index and
 /// whatever was written past its mark.
-fn awaited_by(rec: &mut Rec<'_, '_>, awaited: &str) -> R<Vec<String>> {
+pub(crate) fn awaited_by(rec: &mut Rec<'_, '_>, awaited: &str) -> R<Vec<String>> {
     let mut ids: Vec<String> = Vec::new();
     rec.tx
         .query(AWAITERS, &[Param::Text(awaited)], &mut |row| {

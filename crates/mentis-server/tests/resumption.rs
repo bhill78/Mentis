@@ -154,6 +154,12 @@ impl Script<'_> {
             "execution": format!("E-{key}")}));
     }
 
+    /// `completion.reconcile_held_by` for work whose run ended.
+    fn held_by(&mut self, key: &str) {
+        let expectation = self.id(key);
+        self.push(json!({"op": "held_by", "expectation": expectation}));
+    }
+
     /// `POST /api/detached/{op}/report` with this body.
     fn report(&mut self, operation: &str, body: Value) {
         self.push(json!({"op": "report", "operation": operation, "body": body}));
@@ -211,6 +217,12 @@ fn steps(ids: &Value) -> Vec<Value> {
         ("forming", "forming_f_q0"),
         ("permitted", "permitted_c"),
         ("kidform", "kidform_c"),
+        ("worded", "worded_c"),
+        ("aw_form", "aw_form_f_q0"),
+        ("aw_form_open", "aw_form_f_q1"),
+        ("long_0", "long_1"),
+        ("input_words", "input_words_q"),
+        ("input_read", "input_read_q"),
         ("aw_met", "aw_met_o"),
         ("aw_child", "aw_child_o"),
         ("aw_stop", "aw_stop_o"),
@@ -270,6 +282,19 @@ fn steps(ids: &Value) -> Vec<Value> {
         "end_none",
     ] {
         s.at_end(key);
+    }
+    // What a run's end was holding: met now; still held, said anew; other work awaiting it; not
+    // after the work was resumed since; nothing held. Asked twice, it writes once.
+    for key in [
+        "held_c",
+        "held_c",
+        "held_out_a",
+        "held_out_a",
+        "held_aw_o",
+        "held_since_c",
+        "end_none",
+    ] {
+        s.held_by(key);
     }
     // Nothing waits on these.
     s.after_run("bare");
@@ -388,6 +413,17 @@ fn rust_answer(writer: &Writer, root: &Path, s: &Value) -> Value {
                 move |_| ids.remove(0),
             )
             .expect("the run's claim is read");
+            json!({"asked": true})
+        }
+        "held_by" => {
+            let unread = mentis_server::mars::completion::reconcile_held_by_with(
+                writer,
+                s["expectation"].as_str().unwrap(),
+                &mut || at,
+                &mut |_| ids.remove(0),
+            )
+            .expect("what it was holding is read");
+            assert!(unread.is_empty(), "{unread:?}");
             json!({"asked": true})
         }
         "report" => {
@@ -557,12 +593,18 @@ fn rust_resumes_work_as_python_does() {
     same_rows(&a, &b);
 }
 
-/// An input whose set holds the owner's own words is Python's to hand over (`accounting`):
-/// nothing is written by the claim, and the end of a run says so in the record.
+/// An input whose set holds a pending proposal about a field of its form is Python's to hand over
+/// (`accounting` reads the form's block): nothing is written by the claim, and the end of a run
+/// says so in the record.
 #[test]
 fn what_rust_does_not_read_it_says() {
     let (base, ids) = seeded("unread");
-    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    // The input whose set holds a pending proposal about a field of its form.
+    let s = |k: &str| {
+        let k = k.replace("input_words", "input_pending");
+        ids[k.as_str()].as_str().unwrap().to_owned()
+    };
+    let seeded_resumptions = resumed(&base);
     let before = rows(&base);
     let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
     let event = py(&json!({"kind": "own-run-ended", "expectation": s("input_words")}));
@@ -592,7 +634,7 @@ fn what_rust_does_not_read_it_says() {
         .collect();
     assert_eq!(noticed.len(), 1, "said once in the record: {noticed:?}");
     assert!(noticed[0].contains(&s("input_words")));
-    assert_eq!(resumed(&base), 0);
+    assert_eq!(resumed(&base), seeded_resumptions, "nothing resumed");
 }
 
 /// Two children finishing at the same moment: exactly one writes the act, the others find it.
@@ -603,6 +645,7 @@ fn concurrent_claims_of_one_completion_resume_once() {
         ids["one"].as_str().unwrap().to_owned(),
         ids["one_c"].as_str().unwrap().to_owned(),
     );
+    let seeded_resumptions = resumed(&base);
     let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
     let handles: Vec<_> = (0..16)
         .map(|n| {
@@ -623,7 +666,7 @@ fn concurrent_claims_of_one_completion_resume_once() {
     drop(writer);
     task.join();
     assert_eq!(made.len(), 1, "one claim wrote it: {made:?}");
-    assert_eq!(resumed(&base), 1);
+    assert_eq!(resumed(&base), seeded_resumptions + 1);
 }
 
 #[test]

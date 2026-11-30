@@ -271,12 +271,29 @@ fn owner_of(rec: &mut Rec<'_, '_>, trunk: &Act) -> R<Option<String>> {
     Ok(current.actor)
 }
 
-fn offer(
+/// What `reconsider_after` finds for a finished trunk: the offer of this completion.
+pub(crate) enum Offer {
+    /// Written now: the `reconsideration-offered` act and the decision it asks.
+    Written { act: String, decision: String },
+    /// This completion's offer was already written: its act, the latest.
+    Held { act: String },
+}
+
+impl Offer {
+    /// The `reconsideration-offered` act.
+    pub(crate) fn act(&self) -> &str {
+        match self {
+            Offer::Written { act, .. } | Offer::Held { act } => act,
+        }
+    }
+}
+
+pub(crate) fn offer(
     rec: &mut Rec<'_, '_>,
     expectation: &str,
     now: f64,
     new_id: &mut dyn FnMut(&str) -> String,
-) -> R<Option<String>> {
+) -> R<Option<Offer>> {
     let Some(turn) = root_of(rec, expectation)?
         .and_then(|(root, _)| root.turn)
         .filter(|turn| !turn.is_empty())
@@ -303,13 +320,19 @@ fn offer(
         return Ok(None);
     };
     let (found, open) = trunk_findings(rec, &turn)?;
-    // Once per completion: an offer of this one is already written.
+    // Once per completion: an offer of this one is already written, and is what is answered.
+    let mut held: Option<(i64, String)> = None;
     for finding in &found {
-        for held in crate::session_work::offers_naming(rec, finding)? {
-            if held.detail_get("completion")?.and_then(Py::as_str) == Some(met.as_str()) {
-                return Ok(None);
+        for offered in crate::session_work::offers_naming(rec, finding)? {
+            if offered.detail_get("completion")?.and_then(Py::as_str) == Some(met.as_str())
+                && held.as_ref().is_none_or(|(seq, _)| offered.seq > *seq)
+            {
+                held = Some((offered.seq, offered.id.clone()));
             }
         }
+    }
+    if let Some((_, act)) = held {
+        return Ok(Some(Offer::Held { act }));
     }
     // A finding in an unanswered offer is not asked again, and a deferral or dismissal the owner
     // decided stands.
@@ -446,7 +469,7 @@ fn offer(
     )?;
     let mut about = vec![Py::str(&decision)];
     about.extend(findings.iter().map(Py::str));
-    crate::turns::act_at(
+    let act = crate::turns::act_at(
         rec,
         now,
         new_id,
@@ -465,7 +488,7 @@ fn offer(
             ("completion", Py::str(&met)),
         ]),
     )?;
-    Ok(Some(decision))
+    Ok(Some(Offer::Written { act, decision }))
 }
 
 /// A run of `expectation` ended: offer its trunk's findings, if it is done. One transaction, so a
@@ -482,10 +505,12 @@ pub fn after_run(
     writer
         .run(move |tx| {
             let mut rec = Rec::new(tx, &root);
-            offer(&mut rec, &expectation, now, &mut new_id).map_err(|stop| match stop {
-                Stop::Write(error) => error,
-                Stop::Forward(why) => WriteError::Refused { detail: why.into() },
-            })
+            match offer(&mut rec, &expectation, now, &mut new_id) {
+                Ok(Some(Offer::Written { decision, .. })) => Ok(Some(decision)),
+                Ok(_) => Ok(None),
+                Err(Stop::Write(error)) => Err(error),
+                Err(Stop::Forward(why)) => Err(WriteError::Refused { detail: why.into() }),
+            }
         })
         .map_err(|error| {
             format!("the findings under finished work were not offered to the owner: {error}")
