@@ -86,22 +86,13 @@ OPEN.update({
     "after.magnet-context-execution[2].detail.reservation.prepared_payloads.full": "the prompts differ (see the `prompt` entry): their digests do too",
     "after.magnet-context-execution[3].detail.reservation.prepared_payloads.full": "the prompts differ (see the `prompt` entry): their digests do too",
 })
-# THE SELECTION RECORD. Native keeps its node-then-runtime record (`because`, `considered`,
-# `placement`, `model`, `preferred_*`); Python's candidate account (the need, every model candidate
-# with its suitability verdict, the ranking and its inputs) is not yet recorded beside it.
-for _field in ("candidates", "need"):
-    OPEN[f"start.detail.selection.{_field}"] = "Python's model candidate account is not recorded natively"
+# THE SELECTION RECORD. Python's account is recorded under Python's names (`selection.need`,
+# `selection.candidates`, `selection_inputs.*`; `tests/native_selection_parity.rs` compares the
+# selectors over generated scenarios); native keeps its node placement beside it.
 for _field in ("because", "considered", "model", "placement", "preferred_runtime", "preferred_used"):
     ACCEPTED[f"start.detail.selection.{_field}"] = "native node-then-runtime selection record, kept beside Python's"
-for _field in ("avoid", "backends", "candidates", "capacity", "capacity_age", "difficulty",
-               "effective_model", "effort", "eligible", "evaluated_at", "excluded", "holds",
-               "last_selected", "prefer", "ranking", "requires", "routing", "runtime",
-               "selection", "timing"):
-    OPEN[f"start.detail.selection_inputs.{_field}"] = "Python's selection inputs are not recorded natively"
-for _field in ("because", "placement", "preferred_runtime", "preferred_used"):
+for _field in ("because", "placement", "placements", "preferred_runtime", "preferred_used"):
     ACCEPTED[f"start.detail.selection_inputs.{_field}"] = "native node-then-runtime selection input, kept beside Python's"
-for _field in ("considered", "model"):
-    OPEN[f"start.detail.selection_inputs.{_field}"] = "native value where Python records its own candidate account"
 
 
 def _dispatch(root: str, case: str) -> None:

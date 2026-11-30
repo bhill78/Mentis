@@ -210,21 +210,44 @@ pub fn select(offers: &[NodeOffer], request: &Request) -> Result<Decision, Strin
     select_with(offers, request, &mut chooser::Memory::default())
 }
 
-fn select_with(
-    offers: &[NodeOffer],
-    request: &Request,
-    memory: &mut chooser::Memory,
-) -> Result<Decision, String> {
-    let began = Instant::now();
+/// Whether a participant's default runtime could take this work now, so it binds
+/// (`dispatch.runtime_judge`): offered by some node, and `execution_usable`.
+pub fn preference_binds(offers: &[NodeOffer], request: &Request) -> Result<bool, String> {
+    let Some(preferred) = request.preferred_runtime.as_deref() else {
+        return Ok(false);
+    };
     let now = epoch();
+    let offered = offered(offers, request, now)?;
+    Ok(chooser::usable(
+        &offered.places,
+        preferred,
+        &asking(request, None, None, &[]),
+        now,
+    )?
+    .is_none())
+}
+
+/// What the nodes offer this request, before anything is judged.
+struct Offered {
+    fixed_node: Option<String>,
+    considered: Vec<Considered>,
+    /// What is offered to the chooser, and each one's node generation.
+    places: Vec<Place>,
+    generations: Vec<u64>,
+    /// What is excluded before it, as the account lists it.
+    unlisted: Vec<Py>,
+    /// Every runtime weighed, offered or not, as the account's `backends` and `capacity_age` list
+    /// MARS's whole answers.
+    catalogued: Vec<Py>,
+    ages: Vec<(String, Py)>,
+    pending: BTreeSet<String>,
+}
+
+fn offered(offers: &[NodeOffer], request: &Request, now: f64) -> Result<Offered, String> {
     let mut considered = Vec::new();
-    // What is offered to the chooser, and each one's node generation.
     let mut places: Vec<Place> = Vec::new();
     let mut generations: Vec<u64> = Vec::new();
-    // What is excluded before it, as the account lists it.
     let mut unlisted = Vec::new();
-    // Every runtime weighed, offered or not, as the account's `backends` and `capacity_age` list
-    // MARS's whole answers.
     let mut catalogued = Vec::new();
     let mut ages = Vec::new();
     let mut pending = BTreeSet::new();
@@ -321,6 +344,35 @@ fn select_with(
             generations.push(offer.generation);
         }
     }
+    Ok(Offered {
+        fixed_node,
+        considered,
+        places,
+        generations,
+        unlisted,
+        catalogued,
+        ages,
+        pending,
+    })
+}
+
+fn select_with(
+    offers: &[NodeOffer],
+    request: &Request,
+    memory: &mut chooser::Memory,
+) -> Result<Decision, String> {
+    let began = Instant::now();
+    let now = epoch();
+    let Offered {
+        fixed_node,
+        mut considered,
+        places,
+        generations,
+        unlisted,
+        catalogued,
+        ages,
+        pending,
+    } = offered(offers, request, now)?;
 
     // Whether anything offered may take the work at all: the named runtime where one is named,
     // lacking nothing the work requires.
@@ -366,16 +418,19 @@ fn select_with(
         return Err(refusal(&fixed_node, request, &considered));
     }
 
+    // The place a held handle runs on. One not offered now is still named, so the account says it
+    // was not continued; one whose node has since reconnected is not that handle's place.
     let continuing = request.prefer.as_ref().and_then(|prefer| {
-        places
+        let offered = places
             .iter()
             .zip(&generations)
-            .find(|(place, generation)| {
-                place.node == prefer.node
-                    && place.runtime == prefer.runtime
-                    && **generation == prefer.generation
-            })
-            .map(|(place, _)| place.key.clone())
+            .find(|(place, _)| place.node == prefer.node && place.runtime == prefer.runtime);
+        match offered {
+            Some((place, generation)) => {
+                (*generation == prefer.generation).then(|| place.key.clone())
+            }
+            None => Some(chooser::key_of(&prefer.node, &prefer.runtime)),
+        }
     });
     let mut weighed = request.considered.clone();
     let mut native = Vec::new();
@@ -1344,6 +1399,126 @@ mod tests {
             error,
             "execution node name devbox is the label of 2 linked nodes (node-a, node-b); name one \
              by its id"
+        );
+    }
+
+    fn weekly(used: f64, resets_in: f64) -> Value {
+        json!({"label": "seven_day", "usedFraction": used, "windowSeconds": 604_800,
+               "resetsAt": epoch() + resets_in})
+    }
+
+    #[test]
+    fn a_model_scoped_window_at_its_limit_keeps_that_model_off_the_runtime() {
+        // Claude's own shape: a shared weekly window with room, a Fable-only one used up.
+        let mut fable = weekly(1.0, 3_600.0);
+        fable["group"] = json!("Fable");
+        let offers = vec![offer(
+            "local",
+            1,
+            json!([{"id": "claude", "available": true, "modelCatalogue": {"models": [
+                {"id": "claude-fable-5", "quotaGroup": "Fable", "efforts": ["high"]},
+                {"id": "claude-opus-5", "efforts": ["high"]}]}}]),
+            json!({"claude": {"windows": [weekly(0.2, 90_000.0), fable]}}),
+        )];
+        let request = Request {
+            need: Some(model::Need {
+                level: "deep".into(),
+                open: true,
+                soft: false,
+                sources: vec!["stated".into()],
+            }),
+            tier: Some("frontier".into()),
+            standing: model::legacy_standing(),
+            ..Request::default()
+        };
+        let got = select(&offers, &request).unwrap();
+        assert_eq!(
+            got.model.unwrap().model.as_deref(),
+            Some("claude-opus-5"),
+            "{:?}",
+            got.because
+        );
+    }
+
+    #[test]
+    fn capacity_that_would_expire_unused_is_preferred_across_nodes() {
+        // The same share left; the second node's window resets sooner.
+        let offers = vec![
+            offer(
+                "node-a",
+                1,
+                json!([{"id": "codex", "available": true}]),
+                json!({"codex": {"windows": [weekly(0.4, 500_000.0)]}}),
+            ),
+            offer(
+                "node-b",
+                2,
+                json!([{"id": "claude", "available": true}]),
+                json!({"claude": {"windows": [weekly(0.4, 50_000.0)]}}),
+            ),
+        ];
+        let history = History::default();
+        let got = history.select(&offers, &Request::default()).unwrap();
+        assert_eq!(got.placement.node, "node-b");
+        let because = got.because.join("; ");
+        assert!(
+            because.contains("would otherwise expire unused"),
+            "{because}"
+        );
+        // Passed over twice with most of its budget left, the other is not passed over for good.
+        let second = history.select(&offers, &Request::default()).unwrap();
+        assert_eq!(second.placement.node, "node-b");
+        let third = history.select(&offers, &Request::default()).unwrap();
+        assert_eq!(third.placement.node, "node-a");
+        assert!(third.because.join("; ").contains("anti-starvation guard"));
+    }
+
+    #[test]
+    fn a_named_runtime_on_several_nodes_ages_no_starvation_count() {
+        let offers = vec![
+            offer(
+                "node-a",
+                1,
+                json!([{"id": "codex", "available": true}]),
+                json!({"codex": {"windows": [weekly(0.4, 500_000.0)]}}),
+            ),
+            offer(
+                "node-b",
+                2,
+                json!([{"id": "codex", "available": true}]),
+                json!({"codex": {"windows": [weekly(0.4, 50_000.0)]}}),
+            ),
+        ];
+        let history = History::default();
+        let named = Request {
+            runtime: Some("codex".into()),
+            ..Request::default()
+        };
+        for _ in 0..4 {
+            assert_eq!(
+                history.select(&offers, &named).unwrap().placement.node,
+                "node-b"
+            );
+        }
+        assert!(history.state.lock().unwrap().missed.is_empty());
+    }
+
+    #[test]
+    fn exhaustion_is_refused_in_the_words_the_record_classifies_as_quota() {
+        let offers = vec![offer(
+            "local",
+            1,
+            json!([{"id": "codex", "available": true}]),
+            json!({"codex": {"windows": [weekly(1.0, 7_230.0)]}}),
+        )];
+        let error = select(&offers, &Request::default()).unwrap_err();
+        assert!(
+            error.starts_with("every eligible runtime is exhausted: codex: exhausted"),
+            "{error}"
+        );
+        assert!(
+            error.contains("the soonest back is codex, in 2h 0m"),
+            "{error}"
         );
     }
 }

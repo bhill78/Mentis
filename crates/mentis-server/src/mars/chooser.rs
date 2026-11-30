@@ -1787,12 +1787,12 @@ pub fn choose(
             ("considered", strings(asked.considered)),
             (
                 "prefer",
-                Py::opt_str(
-                    asked
-                        .prefer
-                        .filter(|key| places.iter().any(|p| p.key == *key))
-                        .map(|key| judge.place(key).runtime.as_str()),
-                ),
+                Py::opt_str(asked.prefer.map(|key| {
+                    places
+                        .iter()
+                        .find(|place| place.key == key)
+                        .map_or(key, |place| place.runtime.as_str())
+                })),
             ),
             ("evaluated_at", Py::Float(now)),
             (
@@ -2149,7 +2149,8 @@ pub fn choose(
                 .cloned()
                 .collect();
             let among = if open.is_empty() { &named } else { &open };
-            let (key, account, ..) = judge.by_capacity(among, &views, memory);
+            // A named runtime ages nothing: only an automatic choice changes the guard's counts.
+            let (key, account, ..) = judge.by_capacity(among, &views, &mut memory.clone());
             because.extend(account);
             key
         };
