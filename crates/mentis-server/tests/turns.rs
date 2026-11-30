@@ -1142,13 +1142,22 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&folding, "request_decision", one_choice("fo1"));
     step(&folding, "request_decision", one_choice("fo2"));
     step(&folding, "request_decision", one_choice("fo2"));
+    // `one_choice` without its key: one whole question of a batch.
+    let question = |words: String| {
+        let mut one = one_choice("unused");
+        one["question"] = json!(words);
+        one.as_object_mut().unwrap().remove("op_key");
+        one
+    };
     step(&folding, "request_decision", json!({"questions": [
-        {"question": "Which name?", "options": [{"label": "A", "consequence": "a"},
-                                                 {"label": "B", "consequence": "b"}]},
-        {"question": "Open /tmp/report.txt first?", "because": "  "}],
-        "because": "two more", "op_key": "fo3"}));
-    let bulk: Vec<Value> = (0..17).map(|n| json!({"question": format!("Question {n}?")})).collect();
+        question("Ship the index fix too?".into()),
+        question("Open /tmp/report.txt before the cache ships?".into())],
+        "op_key": "fo3"}));
+    let bulk: Vec<Value> = (0..17).map(|n| question(format!("Ship part {n}?"))).collect();
+    // One more than a form carries is refused whole; what fits is added.
     step(&folding, "request_decision", json!({"questions": bulk, "op_key": "fo_many"}));
+    let fits: Vec<Value> = (0..16).map(|n| question(format!("Ship piece {n}?"))).collect();
+    step(&folding, "request_decision", json!({"questions": fits, "op_key": "fo_full"}));
     step(&folding, "respond", json!({"text": "all asked", "op_key": "fo_answer"}));
     step(&folding, "request_decision", one_choice("fo4"));
     // What each side pins for an arm: the token it draws and the address the server answers at.
