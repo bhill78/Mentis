@@ -9,10 +9,15 @@
 //! (schema 0003). Python's projection, rebuilt from every lease act ever, holds exactly the same
 //! leases: one claimed before the window has expired, and an end that names it changes nothing.
 //!
+//! **A hand-started session's lease** holds while its session has not ended (the record's
+//! `manual-session-ended`) and the server holds a grant for it ([`World::session_held`], the
+//! front's current copy of Python's grant table). A session with no end and no grant known here is
+//! Python's to judge: that copy can say a grant is held, never that none is.
+//!
 //! **What this can't be sure Python would say, it forwards before writing anything:** a Windows-form
-//! path (Python resolves it with `realpath` on the server's own filesystem); a session's lease
-//! anywhere in view (whether it holds depends on Python's grant table); words with a `repr` this
-//! can't spell; an argument spelled in a way `int()` or `str()` would read and this doesn't.
+//! path (Python resolves it with `realpath` on the server's own filesystem); such a session's lease;
+//! words with a `repr` this can't spell; an argument spelled in a way `int()` or `str()` would read
+//! and this doesn't.
 
 use mentis_record::pyjson::{self, Py};
 use mentis_record::write::opkeys::{self, Call, Keyed};
@@ -22,7 +27,6 @@ use mentis_record::{Flow, Param};
 pub const CLAIMED: &str = "resource-claimed";
 pub const RELEASED: &str = "resource-released";
 const STARTED: &str = "execution-started";
-const RUN_ENDS: [&str; 3] = ["result-returned", "delivery-failed", "result-recovered"];
 const KINDS: [&str; 4] = ["worktree", "path", "port", "service"];
 const PATH_KINDS: [&str; 2] = ["worktree", "path"];
 const TTL_DEFAULT: i64 = 1800;
@@ -62,6 +66,9 @@ pub struct Holder {
     /// The execution node the holder's run is on; `None` is `local`. A path is meaningful only on
     /// its node, so leases on two nodes never overlap.
     pub node: Option<String>,
+    /// A hand-started session's grant (`manual-session`): its lease names no run and says
+    /// `session`.
+    pub session: bool,
 }
 
 /// The execution node the front's own MARS is.
@@ -77,6 +84,9 @@ impl Holder {
 pub struct World<'a> {
     pub now: f64,
     pub new_id: &'a mut dyn FnMut() -> String,
+    /// Whether the server holds a hand-started session's grant naming this execution. `false`
+    /// is "not known here" (`front::grants::State::session_held`), never "none".
+    pub session_held: &'a dyn Fn(&str) -> bool,
 }
 
 // -- reading, through the job's transaction or a read scope -------------------------------------
@@ -240,20 +250,44 @@ fn leases(r: &mut dyn Reads, now: f64) -> Result<Result<Vec<Lease>, Forward>, Wr
     Ok(Ok(held))
 }
 
-/// `_holds`, for a run's lease and a plain one. A session's lease is Python's to judge.
-fn holds(r: &mut dyn Reads, lease: &Lease) -> Result<bool, WriteError> {
-    const ENDED: &str = "SELECT 1 FROM operational WHERE caused_by = ?1 \
-         AND act IN ('result-returned', 'delivery-failed', 'result-recovered') LIMIT 1";
-    let _ = RUN_ENDS;
-    match &lease.run {
-        Some(run) if !run.is_empty() => Ok(first_i64(r, ENDED, &[Param::Text(run)])?.is_none()),
-        _ => Ok(true),
+/// A run's end, by the run it was caused by.
+const RUN_ENDED: &str = "SELECT 1 FROM operational WHERE caused_by = ?1 \
+     AND act IN ('result-returned', 'delivery-failed', 'result-recovered') LIMIT 1";
+/// A hand-started session's end, by its execution.
+const SESSION_ENDED: &str = "SELECT 1 FROM operational WHERE execution = ?1 \
+     AND act = 'manual-session-ended' LIMIT 1";
+/// An execution's newest run.
+const NEWEST_START: &str = "SELECT id FROM operational WHERE execution = ?1 AND act = ?2 \
+     ORDER BY seq DESC LIMIT 1";
+
+/// The statements this module adds to the door's plan guard.
+pub const STATEMENTS: [&str; 3] = [RUN_ENDED, SESSION_ENDED, NEWEST_START];
+
+/// `_holds`: whether a lease still holds beyond its TTL and releases, or a forward where only
+/// Python's grant table says.
+fn holds(
+    r: &mut dyn Reads,
+    lease: &Lease,
+    session_held: &dyn Fn(&str) -> bool,
+) -> Result<Result<bool, Forward>, WriteError> {
+    if let Some(run) = lease.run.as_deref().filter(|run| !run.is_empty()) {
+        return Ok(Ok(first_i64(r, RUN_ENDED, &[Param::Text(run)])?.is_none()));
     }
+    if !lease.session {
+        return Ok(Ok(true));
+    }
+    if let Some(execution) = lease.execution.as_deref().filter(|e| !e.is_empty()) {
+        if first_i64(r, SESSION_ENDED, &[Param::Text(execution)])?.is_some() {
+            return Ok(Ok(false));
+        }
+        if session_held(execution) {
+            return Ok(Ok(true));
+        }
+    }
+    Ok(Err(Forward("a session's lease no grant is known for here")))
 }
 
 fn current_run(r: &mut dyn Reads, execution: Option<&str>) -> Result<Option<String>, WriteError> {
-    const NEWEST_START: &str = "SELECT id FROM operational WHERE execution = ?1 AND act = ?2 \
-         ORDER BY seq DESC LIMIT 1";
     let Some(execution) = execution.filter(|e| !e.is_empty()) else {
         return Ok(None);
     };
@@ -272,8 +306,9 @@ fn current_run(r: &mut dyn Reads, execution: Option<&str>) -> Result<Option<Stri
 // -- told to a run ------------------------------------------------------------------------------------
 
 /// `leases.prompt_lines`: what a run is told of OTHER live work's leases inside its workspace on
-/// its node, or "". A hand-started session's lease is told as held: whether its session is still
-/// open is Python's to judge, and a claim on it answers that.
+/// its node, or "". A hand-started session's lease is told as held until the record holds its
+/// session's end: no grant table is asked here (Python's `held=None`), and a claim on it answers
+/// whether it still holds.
 pub fn prompt_note(
     writer: &mentis_record::write::Writer,
     workspace: &str,
@@ -299,7 +334,7 @@ pub fn prompt_note(
                     && lease.node == node
                     && lease.execution.as_deref() != Some(&execution)
                     && overlaps("path", &key, lease.kind.as_deref(), lease.key.as_deref());
-                if inside && (lease.session || holds(tx, &lease)?) {
+                if inside && holds(tx, &lease, &|_| true)?.unwrap_or(true) {
                     held.push(lease);
                 }
             }
@@ -828,25 +863,37 @@ fn claim(
         Ok(n) => n.trim_matches(is_py_space).to_owned(),
         Err(f) => return Ok(Err(f)),
     };
-    let run = current_run(tx, who.execution.as_deref())?;
+    let run = if who.session {
+        None
+    } else {
+        current_run(tx, who.execution.as_deref())?
+    };
     let view = match leases(tx, world.now)? {
         Ok(v) => v,
         Err(f) => return Ok(Err(f)),
     };
     let mut renews: Vec<String> = Vec::new();
+    let mut superseded: Vec<&Lease> = Vec::new();
     for lease in &view {
         if lease.node != who.node()
             || !overlaps(&kind, &key, lease.kind.as_deref(), lease.key.as_deref())
         {
             continue;
         }
-        if lease.session {
-            return Ok(Err(Forward(
-                "a session's lease, which Python's grant table judges",
-            )));
-        }
         let mine = lease.participant == who.participant && lease.execution == who.execution;
-        if !holds(tx, lease)? {
+        let holding = match holds(tx, lease, world.session_held)? {
+            Ok(holding) => holding,
+            Err(f) => return Ok(Err(f)),
+        };
+        if !holding {
+            // A SESSION LEASE THAT STOPPED COUNTING would hold again if its session came back as
+            // the same execution, beside this claim: a conflicting claim ends it by record.
+            if lease.session
+                && !mine
+                && (mode == "exclusive" || lease.mode.as_deref() == Some("exclusive"))
+            {
+                superseded.push(lease);
+            }
             continue;
         }
         if mine {
@@ -888,6 +935,9 @@ fn claim(
         ("purpose", purpose.clone().map_or(Py::None, Py::str)),
         ("run", run.clone().map_or(Py::None, Py::str)),
     ]);
+    if who.session {
+        detail.set("session", Py::Bool(true));
+    }
     if !renews.is_empty() {
         detail.set("renews", Py::List(renews.iter().map(Py::str).collect()));
     }
@@ -909,6 +959,40 @@ fn claim(
         detail: Some(detail),
         ..ActRecord::default()
     })?;
+    if !superseded.is_empty() {
+        let opt = |v: &Option<String>| v.clone().map_or(Py::None, Py::str);
+        let holders = superseded
+            .iter()
+            .map(|l| {
+                pyjson::dict([
+                    ("participant", Py::str(&l.participant)),
+                    ("execution", opt(&l.execution)),
+                ])
+            })
+            .collect();
+        let resources = superseded
+            .iter()
+            .map(|l| pyjson::dict([("kind", opt(&l.kind)), ("name", opt(&l.key))]))
+            .collect();
+        let ended = superseded.iter().map(|l| Py::str(&l.lease)).collect();
+        tx.append_act(&ActRecord {
+            id: (world.new_id)(),
+            at: world.now,
+            actor: who.participant.clone(),
+            act: RELEASED.into(),
+            execution: who.execution.clone(),
+            runtime: who.runtime.clone(),
+            about: Some(Py::List(ended)),
+            because: Some("superseded by a claim while its holder was not live".into()),
+            detail: Some(pyjson::dict([
+                ("reason", Py::str("superseded-not-live")),
+                ("superseded_by", Py::str(&lid)),
+                ("holders", Py::List(holders)),
+                ("resources", Py::List(resources)),
+            ])),
+            ..ActRecord::default()
+        })?;
+    }
     let expires = world.now + ttl as f64;
     Ok(Ok(Answer {
         status: 200,
@@ -930,21 +1014,22 @@ fn claim(
     }))
 }
 
-/// `live(cv)`: the view, each lease that still holds, or forward on a session's.
-fn live(r: &mut dyn Reads, now: f64) -> Result<Result<Vec<Lease>, Forward>, WriteError> {
+/// `live(cv, held)`: the view, each lease that still holds, or a forward where one can't be judged.
+fn live(
+    r: &mut dyn Reads,
+    now: f64,
+    session_held: &dyn Fn(&str) -> bool,
+) -> Result<Result<Vec<Lease>, Forward>, WriteError> {
     let view = match leases(r, now)? {
         Ok(v) => v,
         Err(f) => return Ok(Err(f)),
     };
     let mut out = Vec::new();
     for l in view {
-        if l.session {
-            return Ok(Err(Forward(
-                "a session's lease, which Python's grant table judges",
-            )));
-        }
-        if holds(r, &l)? {
-            out.push(l);
+        match holds(r, &l, session_held)? {
+            Ok(true) => out.push(l),
+            Ok(false) => {}
+            Err(f) => return Ok(Err(f)),
         }
     }
     Ok(Ok(out))
@@ -988,7 +1073,7 @@ fn release(
         Some(Py::Str(s)) => Some(s.clone()),
         _ => return Ok(Err(Forward("a because that isn't text"))),
     };
-    let current = match live(tx, world.now)? {
+    let current = match live(tx, world.now, world.session_held)? {
         Ok(v) => v,
         Err(f) => return Ok(Err(f)),
     };
@@ -1099,8 +1184,9 @@ fn listing(
     who: &Holder,
     args: &Py,
     now: f64,
+    session_held: &dyn Fn(&str) -> bool,
 ) -> Result<Result<Answer, Forward>, WriteError> {
-    let held = match live(r, now)? {
+    let held = match live(r, now, session_held)? {
         Ok(v) => v,
         Err(f) => return Ok(Err(f)),
     };
@@ -1192,7 +1278,7 @@ fn decide(
             ),
             other => other.clone(),
         };
-        return listing(tx, who, &plain, now);
+        return listing(tx, who, &plain, now, world.session_held);
     }
     let ids = std::cell::RefCell::new(&mut *world.new_id);
     let mut forwarded: Option<Forward> = None;
@@ -1206,11 +1292,13 @@ fn decide(
         at: now,
         extra: None,
     };
+    let session_held = world.session_held;
     let got = opkeys::keyed(tx, &call, &mut || (ids.borrow_mut())(), |tx, plain| {
         let mut next = || (ids.borrow_mut())();
         let mut inner = World {
             now,
             new_id: &mut next,
+            session_held,
         };
         let ran = if op == "claim_resource" {
             claim(tx, who, plain, &mut inner)?
