@@ -10,7 +10,7 @@ use mentis_record::write::EntryRecord;
 
 use crate::artifacts::{Grant, R, Rec, fwd, repr};
 use crate::leases::{Answer, plain_refusal, structured};
-use crate::session_grant::{alias_problem, participants, reserved};
+use crate::session_grant::{alias_problem, participants, reserved, reserved_as};
 use crate::turns::{CONVERSATION, World, act, admitted, link, who};
 
 fn structured_refusal(
@@ -101,7 +101,14 @@ pub(crate) fn summon_participant(
         if alias_problem(&existing_p.alias) || reserved(&existing_p.alias) {
             return fwd("a reserved participant Python diagnoses");
         }
-    } else if alias_problem(&alias) || reserved(&alias) {
+    } else if let Some(hit) = reserved_as(&alias) {
+        let alias_repr = repr(&alias)?;
+        let hit_repr = repr(hit)?;
+        let msg = format!(
+            "{alias_repr} reads as {hit_repr}, which is a runtime or model name; a Participant may not be called by one, because a name is a label for somebody and never chooses where work runs. Choose another name"
+        );
+        return Ok(plain_refusal(msg));
+    } else if alias_problem(&alias) {
         return fwd("an alias problem Python diagnoses");
     }
 
