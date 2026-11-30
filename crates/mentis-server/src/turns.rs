@@ -553,6 +553,30 @@ fn file_with_package(
     Ok(())
 }
 
+/// `cv.assign_topic(turn, topic, ..)` for a Turn just said in `here`, as `delegate` files it:
+/// filed where the Topic is this Conversation's, and skipped where it is no Topic at all (a
+/// `ValueError` Python passes over). A Topic of another Conversation is not a silo either, but
+/// Python asks the erasure guard of that Topic's home before skipping it: that forwards.
+pub(crate) fn file_under(
+    rec: &mut Rec<'_, '_>,
+    world: &mut World<'_>,
+    turn: &str,
+    topic: &str,
+    here: &str,
+    actor: &str,
+    written_by: &Option<String>,
+) -> R<()> {
+    let theirs = links_from(rec, topic, TOPIC_OF)?.into_iter().next().map(|(_, to)| to);
+    match theirs.as_deref() {
+        None => Ok(()),
+        Some(home) if home == here => {
+            link(rec, world, turn, topic, ABOUT_TOPIC, "about this topic", actor, written_by)?;
+            Ok(())
+        }
+        Some(_) => fwd("a Topic of another Conversation, whose home Python asks first"),
+    }
+}
+
 // -- follow-up permission, read from the record in the job -----------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq)]
