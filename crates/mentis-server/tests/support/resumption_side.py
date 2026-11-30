@@ -345,6 +345,39 @@ def seed(root):
     print(json.dumps(out, default=str))
 
 
+def wiring(root):
+    """A Brain for the native dispatcher's own end of a run (`tests/native_resumption.rs`): work
+    whose first run ended having handed a piece to another Participant, not yet started."""
+    from mentis.api import brain, create_corpus
+    from mentis.fluid.inspect import brain_key
+    corpus = create_corpus(root)
+    cv = brain(corpus).conversations
+    owner = cv.create_participant("@Owner", about="the owner")
+    agent = cv.create_participant("@Agent")
+    helper = cv.create_participant("@Helper")
+    c = cv.open_conversation("Native resumption", attributed_to=owner)
+    for p in (owner, agent, helper):
+        cv.join(p, c, attributed_to=owner)
+    pt = cv.say(c, owner, [text("Do the work, handing out what you need.")],
+                addressed_to=[agent], written_by=owner)
+    parent = cv.expect(pt, of=agent, kind="result", by=owner)
+    run = cv.record_act(actor=agent, act="execution-started", conversation=c, turn=pt,
+                        execution="exe-parent-first", runtime="native-stand-in",
+                        caused_by=parent, detail={"persona": None})
+    ct = cv.say(c, agent, [text("Do this piece and hand it back.")], addressed_to=[helper],
+                replies_to=pt)
+    child = cv.expect(ct, of=helper, kind="result", by=agent, caused_by=parent,
+                      detail={"returns_to": agent})
+    cv.record_act(actor=agent, act="work-delegated", conversation=c, turn=ct, caused_by=parent,
+                  about=[child], detail={"participant": helper})
+    cv.record_act(actor=agent, act="result-returned", conversation=c, turn=pt,
+                  execution="exe-parent-first", runtime="native-stand-in", caused_by=run,
+                  detail={"terminal": "reported_done"})
+    print(json.dumps({"brain": brain_key(corpus), "parent": parent, "child": child,
+                      "agent": agent, "helper": helper}))
+    corpus.close()
+
+
 def run(root, steps_file):
     with open(steps_file, encoding="utf-8") as fh:
         steps = json.load(fh)
@@ -376,4 +409,5 @@ def run(root, steps_file):
 
 if __name__ == "__main__":
     {"seed": lambda: seed(sys.argv[2]),
+     "wiring": lambda: wiring(sys.argv[2]),
      "run": lambda: run(sys.argv[2], sys.argv[3])}[sys.argv[1]]()
