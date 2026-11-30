@@ -239,16 +239,29 @@ pub fn decide(
 }
 
 pub fn returned_facts(decision: &Decision, outcome: &NativeOutcome) -> Vec<(&'static str, Py)> {
-    let meta = outcome
-        .opened
-        .as_ref()
-        .and_then(|opened| opened.pointer("/result/_meta"));
+    let opened_meta = outcome.opened.as_ref().and_then(record_meta);
+    let answer_meta = outcome.answer.as_ref().and_then(record_meta);
+    let resume = answer_meta
+        .and_then(|meta| meta.get("mars/resume"))
+        .filter(|resume| {
+            resume
+                .get("token")
+                .and_then(Value::as_str)
+                .is_some_and(|token| !token.is_empty())
+        })
+        .or_else(|| {
+            opened_meta
+                .and_then(|meta| meta.get("mars/resume"))
+                .filter(|resume| {
+                    resume
+                        .get("token")
+                        .and_then(Value::as_str)
+                        .is_some_and(|token| !token.is_empty())
+                })
+        });
     let mut facts = Vec::new();
-    if let Some(resume) = meta.and_then(|meta| meta.get("mars/resume"))
-        && resume
-            .get("token")
-            .and_then(Value::as_str)
-            .is_some_and(|token| !token.is_empty())
+    if let Some(resume) = resume
+        && let Some(token) = resume.get("token").and_then(Value::as_str)
     {
         let mut session = decision.basis.clone();
         if let Some(fields) = resume.as_object() {
@@ -258,35 +271,52 @@ pub fn returned_facts(decision: &Decision, outcome: &NativeOutcome) -> Vec<(&'st
                 }
             }
         }
+        session.set("token", Py::str(token));
+        session.set("backend", Py::str(&outcome.placement.runtime));
+        session.set(
+            "supported",
+            Py::Bool(resume.get("supported").and_then(Value::as_bool) != Some(false)),
+        );
         facts.push(("runtime_session", session));
     }
     if decision.continuation {
-        let resumed = meta.and_then(|meta| meta.get("mars/resumed"));
+        let resumed = opened_meta.and_then(|meta| meta.get("mars/resumed"));
+        let (did_resume, why) = if !decision.asked {
+            (false, decision.decided.as_str())
+        } else if let Some(resumed_obj) = resumed.filter(|value| value.is_object()) {
+            (
+                resumed_obj
+                    .get("resumed")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                resumed_obj
+                    .get("why")
+                    .and_then(Value::as_str)
+                    .filter(|why| !why.is_empty())
+                    .unwrap_or(&decision.decided),
+            )
+        } else {
+            (false, "MARS did not say it resumed the session")
+        };
         facts.push((
             "continuity",
             pyjson::dict([
                 ("asked", Py::Bool(decision.asked)),
-                (
-                    "resumed",
-                    Py::Bool(
-                        resumed
-                            .and_then(|value| value.get("resumed"))
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false),
-                    ),
-                ),
-                (
-                    "why",
-                    resumed
-                        .and_then(|value| value.get("why"))
-                        .and_then(Value::as_str)
-                        .map_or_else(|| Py::str(&decision.decided), Py::str),
-                ),
+                ("resumed", Py::Bool(did_resume)),
+                ("why", Py::str(why)),
                 ("decided", Py::str(&decision.decided)),
             ]),
         ));
     }
     facts
+}
+
+fn record_meta(value: &Value) -> Option<&Value> {
+    value
+        .pointer("/result/_meta")
+        .or_else(|| value.pointer("/_meta"))
+        .or_else(|| value.pointer("/result/field_meta"))
+        .or_else(|| value.pointer("/field_meta"))
 }
 
 fn basis(
