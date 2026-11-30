@@ -541,6 +541,19 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&bare, op, json!({"conversation": format!("id-{session_conversation_step:04}-0"),
                             "name": "Session notes", "op_key": "tp2"}));
 
+    // `summon_participant`: creates an established participant when new, joins them to the
+    // conversation, and records the participant-summoned act. Repeat summon finds existing participant
+    // case-insensitively and returns already_existed: true.
+    let op = "summon_participant";
+    step(&organising, op, json!({"alias": "Ada", "about": "mathematician", "op_key": "sm1"}));
+    step(&organising, op, json!({"alias": "Ada", "about": "mathematician", "op_key": "sm1"}));
+    step(&organising, op, json!({"alias": "@ada", "op_key": "sm2"}));
+    step(&organising, op, json!({"alias": "   ", "op_key": "sm3"}));
+    step(&organising, op, json!({"alias": "Bob", "conversation": "ent-ffffffffffff", "op_key": "sm4"}));
+    step(&cli, op, json!({"alias": "Carol", "conversation": format!("id-{session_conversation_step:04}-0"),
+                           "under": s("s_req"), "op_key": "sm5"}));
+    step(&bare, op, json!({"alias": "Dave", "op_key": "sm6"}));
+
     // `record_request` by a hand-started session: a request of its own, with everything it may
     // say; under one it recorded (the owner's permission inherited, never widened), under another
     // session's, and refused under the owner's stop, another's work, or nothing.
@@ -1467,6 +1480,47 @@ fn session_topic_place_cost_is_independent_of_tenfold_unrelated_history() {
 }
 
 #[test]
+fn summon_participant_cost_is_independent_of_tenfold_unrelated_history() {
+    let (base, ids) = seeded("summon-tenfold");
+    let s = |key: &str| ids[key].as_str().unwrap().to_owned();
+    let mut grant = grant(&s("coach"), "E-summon-cost", Some(&s("plain")), &s("c1"));
+    grant["scope"] = json!("organising");
+    let probe = json!({
+        "grant": grant, "op": "summon_participant",
+        "args": {"alias": "TenfoldParticipant"}, "at": T0,
+        "ids": (0..8).map(|n| format!("sm-{n}")).collect::<Vec<_>>()
+    });
+    let small_root = base.with_file_name("summon-small");
+    let large_root = base.with_file_name("summon-large");
+    copy(&base, &small_root);
+    copy(&base, &large_root);
+    let run = |root: &Path| {
+        let w = window(root);
+        let (writer, task) = Writer::open(root, WriterConfig::default()).unwrap();
+        let started = Instant::now();
+        let answer = rust_answer(&writer, &w, &probe);
+        let elapsed = started.elapsed();
+        drop(writer);
+        task.join();
+        (answer, elapsed)
+    };
+    let (before, small) = run(&small_root);
+    assert_eq!(before["status"], 200, "{before}");
+    let grown = grow_unrelated(&large_root, 2_000);
+    assert_eq!(grown["turns"], 2_000);
+    let (after, large) = run(&large_root);
+    assert_eq!(after, before, "unrelated history cannot change summon behavior");
+    eprintln!(
+        "summon_participant over +{} unrelated Turns: {:?} -> {:?}",
+        grown["turns"], small, large
+    );
+    assert!(
+        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+        "tenfold unrelated-history guard: {small:?} -> {large:?}"
+    );
+}
+
+#[test]
 fn concurrent_sends_of_one_key_are_recorded_once() {
     let (base, ids) = seeded("concurrent");
     let s = |k: &str| ids[k].as_str().unwrap().to_owned();
@@ -1677,6 +1731,24 @@ fn concurrent_outcomes_of_one_key_are_recorded_once() {
         },
         "record_outcome",
         "manual-session-outcome-recorded",
+    );
+}
+
+#[test]
+fn concurrent_summons_of_one_key_are_recorded_once() {
+    sixteen_at_once(
+        "concurrent-summon",
+        |ids| {
+            let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+            let mut grant = grant(&s("coach"), "E-summon-conc", Some(&s("plain")), &s("c1"));
+            grant["scope"] = json!("organising");
+            (
+                grant,
+                json!({"alias": "ConcRunner", "conversation": ids["c1"], "op_key": "same"}),
+            )
+        },
+        "summon_participant",
+        "participant-summoned",
     );
 }
 

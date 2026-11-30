@@ -26,6 +26,7 @@ pub mod route_table;
 pub mod session_grant;
 pub mod session_work;
 pub mod suitability_writes;
+mod summon_participant;
 pub mod source_acquisition;
 pub mod source_bindings;
 pub mod source_capability;
