@@ -89,33 +89,55 @@ def record(brain: str, seeded_file: str, local_model: bool) -> dict[str, object]
     return report
 
 
+# Traces are strace's with `-yy`, which names the socket behind each file descriptor, over
+# connect and every call that can put bytes on one.
 CONNECTING = re.compile(r"\b(connect|sendto|sendmsg|sendmmsg)\(")
+QUERY = re.compile(r"\b(?:write|writev|sendto|sendmsg|sendmmsg)\(\d+<UDP(?:v6)?:\[[^,]*->[^,]*:53\]>")
 V4 = re.compile(r'sin_port=htons\((\d+)\), sin_addr=inet_addr\("([^"]+)"\)')
 V6 = re.compile(r'sin6_port=htons\((\d+)\).*?inet_pton\(AF_INET6, "([^"]+)"')
 
 
 def network(traces: list[str]) -> dict[str, object]:
-    """Every Internet address any traced process connected or sent to must be loopback."""
+    """No traced process may address anything beyond loopback, or send a name query at all.
+
+    A UDP `connect` to loopback port 53 sends nothing: Go orders `localhost`'s addresses that
+    way. Those are counted apart, and any byte sent on such a socket is a query.
+    """
     seen: dict[str, int] = {}
-    outbound: list[str] = []
+    refused: list[str] = []
+    probes = 0
     lines = 0
     for trace in traces:
         for line in pathlib.Path(trace).read_text(encoding="utf-8", errors="replace").splitlines():
-            if not CONNECTING.search(line):
+            if QUERY.search(line):
+                refused.append(line.strip())
+                continue
+            call = CONNECTING.search(line)
+            if not call:
                 continue
             lines += 1
             addresses = V4.findall(line) + V6.findall(line)
-            require(addresses or "AF_INET" not in line, f"an Internet address this cannot read: {line}")
+            require(addresses or "sa_family=AF_INET" not in line,
+                    f"an Internet address this cannot read: {line}")
             for port, host in addresses:
                 address = ipaddress.ip_address(host)
                 mapped = getattr(address, "ipv4_mapped", None)
-                local = (mapped or address).is_loopback
                 key = f"{host}:{port}"
                 seen[key] = seen.get(key, 0) + 1
-                if port == "53" or not local:
-                    outbound.append(line.strip())
+                if not (mapped or address).is_loopback:
+                    refused.append(line.strip())
+                elif port == "53":
+                    if call.group(1) == "connect" and "<TCP" not in line:
+                        probes += 1
+                    else:
+                        refused.append(line.strip())
     require(lines, "the traces hold no connection at all, so nothing was traced")
-    return {"traced_calls": lines, "internet_destinations": seen, "outbound_or_dns": outbound}
+    return {
+        "traced_connects_and_sends": lines,
+        "internet_destinations": seen,
+        "loopback_port_53_connects_sending_nothing": probes,
+        "outbound_or_dns": refused,
+    }
 
 
 def main() -> int:

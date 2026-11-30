@@ -41,8 +41,12 @@ cleanup() {
     if [ -z "${MENTIS_OFFLINE_KEEP:-}" ]; then docker rm -f "$name" >/dev/null 2>&1 || true; fi
 }
 docker rm -f "$name" >/dev/null 2>&1 || true
-docker run -d --network none --name "$name" "$image" >/dev/null
+# The resolver is pointed at a documentation address, so that any name lookup a process makes is
+# an address beyond loopback in its trace.
+docker run -d --network none --dns 192.0.2.53 --name "$name" "$image" >/dev/null
 trap cleanup EXIT
+inside cat /etc/resolv.conf >"$out/resolv.conf"
+[ "$(sed -n 's/^nameserver //p' "$out/resolv.conf")" = 192.0.2.53 ] || fail "the resolver is not the sentinel"
 
 # 1. Transfer. The container has no network: files arrive as a removable disk's would.
 inside mkdir -p /srv/mentis/transfer
@@ -82,7 +86,7 @@ docker cp "$out/seed-brain" "$name:/srv/mentis/installed/data/brain"
 docker exec -u 0 "$name" chown -R mentis:mentis /srv/mentis/installed/data/brain
 
 # 3. Start the local model server (if carried) and Mentis, each traced.
-trace="/verify/strace -f -qq -e trace=connect,sendto,sendmsg,sendmmsg"
+trace="/verify/strace -f -qq -yy -e trace=connect,sendto,sendmsg,sendmmsg,write,writev"
 if [ -n "$localpkg" ]; then
     docker exec -d "$name" /bin/sh -c \
         "set -a; . /opt/mentis-runtime/etc/local-model.env; set +a; exec $trace -o /srv/mentis/ollama.trace /opt/mentis-runtime/ollama/bin/ollama serve >/srv/mentis/ollama.log 2>&1"
