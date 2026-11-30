@@ -1474,6 +1474,12 @@ fn steps(ids: &Value) -> Vec<Value> {
     {
         step(&coordinating, op, resume(which, &format!("ri_no{n}")));
     }
+    // `"all"`: every request still unassigned that nobody carried or answered, oldest first,
+    // each as one alone; what was refused above is left out. Its resend is the first answer, and
+    // asked again there is nothing left.
+    step(&coordinating, op, resume(json!("all"), "ri_all"));
+    step(&coordinating, op, resume(json!("all"), "ri_all"));
+    step(&coordinating, op, resume(json!("all"), "ri_none"));
     // What each side pins for an arm: the token it draws and the address the server answers at.
     for (n, s) in out.iter_mut().enumerate() {
         if s["op"] == "arm_detached" {
@@ -1820,6 +1826,14 @@ fn the_rust_door_writes_turns_as_python_s_door_does() {
             >= 2,
         "a finished trunk's offer, written and answered again: {outcomes:?}"
     );
+    // `resume_intake("all")`: both requests left for it, then (a new key) nothing.
+    let swept: Vec<usize> = python_says
+        .iter()
+        .zip(&steps)
+        .filter(|(_, s)| s["op"] == "resume_intake" && s["args"]["expectation"] == "all")
+        .map(|(p, _)| p["body"]["resumed"].as_array().map_or(0, Vec::len))
+        .collect();
+    assert_eq!(swept, vec![2, 2, 0], "all, its resend, and nothing left");
     let reasons: BTreeSet<&str> = outcomes
         .iter()
         .flat_map(|p| p["body"]["learning"]["ruled_out"].as_array().unwrap())
@@ -3559,8 +3573,8 @@ fn concurrent_claims_of_one_key_are_recorded_once() {
     );
 }
 
-/// `resume_intake` leaves to Python what it does not read, with nothing written: every request
-/// at once, and a hand-started session.
+/// `resume_intake` leaves to Python what it does not read, with nothing written: a name that
+/// isn't text, a hand-started session, and a run the authority in force does not admit.
 #[test]
 fn what_resume_intake_forwards_it_leaves_unwritten() {
     let (base, ids) = seeded("resume-intake-forward");
@@ -3574,7 +3588,6 @@ fn what_resume_intake_forwards_it_leaves_unwritten() {
     // not what decides (the authority in force is), so this is a request with none.
     let uncoordinated = grant(&s("coach"), "E-plain", Some(&s("plain")), &s("c1"));
     let cases = [
-        (coordinating.clone(), json!({"expectation": "all", "op_key": "rf1"})),
         (coordinating.clone(), json!({"expectation": ["a"], "op_key": "rf2"})),
         (session, json!({"expectation": s("in_open"), "op_key": "rf3"})),
         // Not admitted by the authority in force: Python's door words that refusal.
