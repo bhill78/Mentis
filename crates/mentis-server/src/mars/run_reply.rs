@@ -16,6 +16,13 @@ use mentis_record::write::{ActRecord, WriteError, Writer};
 use crate::artifacts::{InTxn, R, Rec, Stop};
 use crate::turns::{DECISION_FORM, EXPECTATION, act_at, owner};
 
+/// Whom a post was addressed to after it was written (`idx_operational_turn`).
+const ADDRESSED_LATER: &str = "SELECT json_extract(about, '$[0]') FROM operational WHERE turn = ?1      AND act = 'turn-addressed'";
+
+/// The statements this module adds to the door's plan guard: `respond` asks a written choice in
+/// its writer job.
+pub const STATEMENTS: [&str; 1] = [ADDRESSED_LATER];
+
 const DECISION_REQUESTED: &str = "decision-requested";
 const FORM_BECAUSE: &str = "choices written in the reply instead of asked";
 /// `worker.DECISION_QUESTIONS_MAX`.
@@ -267,8 +274,7 @@ fn addressed_to(rec: &mut Rec<'_, '_>, turn: &str, participant: &str) -> R<bool>
     }
     let mut later = false;
     rec.tx.query(
-        "SELECT json_extract(about, '$[0]') FROM operational WHERE turn = ?1 \
-         AND act = 'turn-addressed'",
+        ADDRESSED_LATER,
         &[mentis_record::Param::Text(turn)],
         &mut |row| {
             later |= row.value(0)?.text() == Some(participant);

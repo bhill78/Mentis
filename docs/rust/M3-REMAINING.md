@@ -69,7 +69,7 @@ Status has three meanings:
 | `deep_dive` | Rust-owned | `conversation_interactions`; child conversation opener linked to anchor with opening turn and causal acts. |
 | `attach_follow_up` | Rust-owned | `follow_ups`; hands follow-up requests to open work and claims its resumption natively (`resumption::claim`); the door starts the resumed work. A follow-up carrying a Permission Mode still forwards (`consent._after_set`). |
 | `resume_intake` | Rust-owned | `resume_intake`; a coordinating run carries requests intake could not assign (one, or `"all"`), as themselves: the resumption, the requester's assignment naming it, the request's authority, and its dispatch for the door. Sessions and managed requests forward. |
-| `respond` | Rust-owned | `respond`; claims are native (2026-11-30). `results` are kept with a claim. Close approval-with-claim, choice and multi-part variants. |
+| `respond` | Rust-owned | `respond`; claims and written choices are native (2026-11-30). `results` are kept with a claim. Close approval-with-claim and multi-part variants. |
 | `record_material` | Rust-owned | `ladder_writes`; close `regarding`/outcome placement compatibility forwards. |
 | `request_adoption` | Rust-owned | `ladder_writes`; close uncommon revision/evidence compatibility forwards. |
 | `challenge` | Rust-owned | `ladder_writes`; close `regarding` compatibility forwards. |
@@ -351,6 +351,14 @@ Progress after the inventory commit:
   foundation shape the composer does not read. Its parity test found that the foundation
   summarised an edited recent Turn by its first words (so did native `brief`); a recent Turn that
   was edited or deleted now forwards.
+
+- **`respond` asks a written choice natively (2026-11-30).** A reply that writes a choice for the
+  owner, or ends asking leave, was forwarded whole. It raises the decision form on itself after the
+  reply and its claim, where the run has asked no decision of its own, with the reader and form
+  writer M4 ported for a run's end (`mentis_ops::choices`, `mars::run_reply::write_form`); the
+  answer names it (`asked_as_decision_form`) and the rendering says so, or warns of a choice not
+  asked. Only a text the native reader cannot read forwards. `check_rendering` of a draft that
+  asks is still forwarded.
 
 The remaining baseline count is therefore **12 still-Python names** (`delegate` keeps the
 forwarded shapes above).
