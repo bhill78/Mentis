@@ -21,7 +21,7 @@ Status has three meanings:
 
 | Operation | Baseline status | Rust family or route / remaining ownership work |
 |---|---|---|
-| `orient` | Still Python | Compose from indexed native conversation, work and live-run views. |
+| `orient` | Rust-owned with a Conversation | `orient.rs`; without one it is still Python. |
 | `recall` | Rust read only | `object_worker_reads::MOVED`; scoped native recall. |
 | `work_overview` | Still Python | Compose from the M4 maintained work projection and live state. |
 | `resolve` | Rust read only | `worker_reads::MOVED`. |
@@ -343,6 +343,14 @@ Progress after the inventory commit:
   Kind declares it directs work (`knowing == "how"`, any version) can ever be among what governs,
   so a challenge to anything else is now ruled natively; one to such material still forwards (M5).
   TEST's two open challenges were both to posts; its front log showed 258 such forwards.
+
+- **`orient` of a named Conversation (2026-11-30), `orient.rs`.** Native for any admitted worker
+  grant: the refusals in Python's words, the shared foundation `brief` composes from under the
+  grant's read scope, and `cache` saying it was computed. Forwarded: `orient` without a
+  Conversation (the whole-Brain listing, Kinds, standing governance and `you_may`) and any
+  foundation shape the composer does not read. Its parity test found that the foundation
+  summarised an edited recent Turn by its first words (so did native `brief`); a recent Turn that
+  was edited or deleted now forwards.
 
 The remaining baseline count is therefore **12 still-Python names** (`delegate` keeps the
 forwarded shapes above).
