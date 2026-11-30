@@ -283,6 +283,63 @@ fn native_handoff_derives_authored_facts_and_rechecks_them_at_send_one() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// A request intake could not assign, resumed later (`resume_intake`): its `work-resumed` act
+/// cites the unresolved assignment and is not a continuation. The request has never run, so it is
+/// admitted as a first run, with no hand-off to match and no previous reply.
+#[test]
+fn an_intake_resumption_is_a_first_run_not_a_continuation() {
+    let (root, seeded) = seed_brain(None);
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    writer
+        .append_act(ActRecord {
+            id: "opr-native-intake-resumed".into(),
+            at: 1_796_100_200.0,
+            actor: text(&seeded, "agent"),
+            act: "work-resumed".into(),
+            conversation: Some(text(&seeded, "conversation")),
+            turn: Some(text(&seeded, "turn")),
+            execution: Some("exe-native-coordinator".into()),
+            runtime: Some("codex".into()),
+            caused_by: Some(text(&seeded, "request")),
+            about: Some(Py::List(vec![Py::str("opr-native-unresolved")])),
+            detail: Some(mentis_record::pyjson::dict([
+                ("resumes", Py::str("opr-native-unresolved")),
+                ("designation", Py::str("lnk-native-designation")),
+            ])),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    let authored = admission::read(&writer, &root, text(&seeded, "request")).unwrap();
+    assert_eq!(authored.resumed_from, None);
+    assert!(authored.resume_detail.is_none());
+    assert!(authored.previous_reply.is_none());
+    // A resumption `claim_resumption` records after it is still the continuation it names.
+    writer
+        .append_act(ActRecord {
+            id: "opr-native-claimed-resume".into(),
+            at: 1_796_100_201.0,
+            actor: "mentis".into(),
+            act: "work-resumed".into(),
+            conversation: Some(text(&seeded, "conversation")),
+            turn: Some(text(&seeded, "turn")),
+            caused_by: Some(text(&seeded, "request")),
+            detail: Some(mentis_record::pyjson::dict([(
+                "parent",
+                Py::str(text(&seeded, "request")),
+            )])),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    let authored = admission::read(&writer, &root, text(&seeded, "request")).unwrap();
+    assert_eq!(
+        authored.resumed_from.as_deref(),
+        Some("opr-native-claimed-resume")
+    );
+    drop(writer);
+    task.join();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn native_continuation_names_the_one_unconsumed_resume_and_fences_it_at_start() {
     let (root, seeded) = seed_brain(None);
