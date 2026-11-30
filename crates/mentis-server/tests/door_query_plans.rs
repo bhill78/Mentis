@@ -693,7 +693,7 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     }
     // And intake's resumption of everything (`resume_intake::STATEMENTS`).
     for sql in mentis_server::resume_intake::STATEMENTS {
-        plan(sql);
+        statements.entry(sql.to_owned()).or_default();
     }
     // And the session intake's (`session_work::STATEMENTS`).
     for sql in mentis_server::session_work::STATEMENTS {
