@@ -148,18 +148,10 @@ pub(crate) fn attach_follow_up(
         ));
     }
 
-    let had_start = ws_own.iter().any(|a| a.is("execution-started"));
-    let has_live = ws_own.iter().any(|a| {
-        a.is("execution-started")
-            && !ws_own.iter().any(|end| {
-                matches!(
-                    end.act.as_str(),
-                    "result-returned" | "result-recovered" | "execution-failed" | "execution-interrupted"
-                ) && end.seq > a.seq
-            })
-    });
-    if had_start && !has_live {
-        return fwd("claim_resumption on ended run with waiting_on state");
+    // The owner's Permission Mode on the follow-up governs the work from here, and a live run of
+    // it is rechecked against it (`consent._after_set`): Python's.
+    if req.detail_get("consent")?.is_some_and(|mode| *mode != Py::None) {
+        return fwd("a follow-up carrying a Permission Mode, which Python rechecks live runs against");
     }
 
     let because_text = match args.get("because") {
@@ -217,13 +209,34 @@ pub(crate) fn attach_follow_up(
         .map(|p| p.alias.clone())
         .unwrap_or_else(|| carrier.clone());
 
-    let (resumed, dispatches, when) = (
-        Py::None,
-        Py::List(Vec::new()),
-        Some(Py::str(
-            "its carrier is running or about to run now, so the follow-up is shown to that run if it hands work on, and handed over when it ends",
-        )),
+    // THE OWNER'S LATEST WORD RESUMES THE WORK WHATEVER IT WAITS ON (`claim_resumption`), once,
+    // unless a run of it is live or about to start, when it is handed over as that run ends.
+    rec.forget();
+    let event = pyjson::dict([
+        ("kind", Py::str("follow-up")),
+        ("request", Py::str(parent_id)),
+        ("attached", Py::str(&attached_id)),
+    ]);
+    let resumed = crate::resumption::claim(rec, &work_string, event, world.now, &mut *world.new_id)?;
+    // What the door starts once this is durable, never part of what a resend is answered with:
+    // the same work, to whoever carries it now, with its `work-resumed` act as the hand-off.
+    let dispatches = Py::List(
+        resumed
+            .iter()
+            .map(|act| {
+                pyjson::dict([
+                    ("expectation", Py::str(&work_string)),
+                    ("resumed_from", Py::str(act)),
+                ])
+            })
+            .collect(),
     );
+    let when = resumed.is_none().then(|| {
+        Py::str(
+            "its carrier is running or about to run now, so the follow-up is shown to that run if it hands work on, and handed over when it ends",
+        )
+    });
+    let resumed = Py::opt_str(resumed.as_deref());
 
     let mut body_pairs = vec![
         ("ok", Py::Bool(true)),

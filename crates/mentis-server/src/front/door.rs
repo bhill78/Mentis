@@ -562,6 +562,27 @@ async fn turn_answer(
         })
     })
     .await;
+    // What the op asked the door to start, now that its write is durable: taken out of the answer
+    // (the caller is not told it) and handed to the native dispatcher, as Python's route hands
+    // `dispatches` to `dispatch_soon`. A replayed answer carries none.
+    let ran = ran.map(|done| {
+        done.map(|mut answer| {
+            for (expectation, resumed_from) in turns::take_dispatches(&mut answer.body) {
+                match shared.writer() {
+                    Some(writer) => super::dispatch::hand_off_resumed(
+                        shared,
+                        writer,
+                        expectation,
+                        resumed_from,
+                    ),
+                    None => say(&format!(
+                        "the resumption of {expectation} was recorded but not started: no writer"
+                    )),
+                }
+            }
+            answer
+        })
+    });
     job_answered(ran, "Turn")
 }
 

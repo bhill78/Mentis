@@ -262,7 +262,7 @@ async fn record(
                     super::dispatch::hand_off(shared, writer.clone(), expectation);
                 }
                 for (work, act) in posted.resumed {
-                    super::dispatch::hand_off_resumed(shared, writer.clone(), work, act);
+                    super::dispatch::hand_off_resumed(shared, writer.clone(), work, Some(act));
                 }
                 return response(200, &answer, client_closes);
             }

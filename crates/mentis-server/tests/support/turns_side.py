@@ -371,6 +371,41 @@ def seed(root, disputed=False):
     dt = cv.say(c1, coach, [text("which one?")])
     asked_decision = cv.expect(dt, of=owner, kind="decision", by=coach)
     p2_inside = post("what was tried", runs["p2"]["turn"])
+    # `attach_follow_up` to work whose run ended with a piece still out (the owner's word resumes
+    # it), and to work whose run is still going (handed over when it ends).
+    fu_work = answerable("fuw", "@Coach long work with a piece out")
+    cv.record_act(actor=coach, act="result-returned", conversation=c1, execution="E-fuw",
+                  runtime="claude", caused_by=runs["fuw"]["run"],
+                  detail={"terminal": "reported_done"})
+    fut = cv.say(c1, coach, [text("@Builder a piece of the long work")])
+    fu_child = cv.expect(fut, of=builder, kind="result", by=coach, caused_by=fu_work,
+                         detail={"returns_to": coach})
+    cv.record_act(actor=builder, act="execution-started", conversation=c1, turn=fut,
+                  execution="E-fuw-child", runtime="claude", caused_by=fu_child)
+    # A piece of it handed back already, and a request the owner withdrew: what `await_work`
+    # refuses a wait on, with work that stopped (`reviewed_work`).
+    fdt = cv.say(c1, coach, [text("@Builder a finished piece")])
+    fu_done = cv.expect(fdt, of=builder, kind="result", by=coach, caused_by=fu_work,
+                        detail={"returns_to": coach})
+    fd_run = cv.record_act(actor=builder, act="execution-started", conversation=c1, turn=fdt,
+                           execution="E-fuw-done", runtime="claude", caused_by=fu_done)
+    cv.record_act(actor=builder, act="result-returned", conversation=c1,
+                  execution="E-fuw-done", runtime="claude", caused_by=fd_run,
+                  detail={"terminal": "reported_done"})
+    # Work whose one run ended with nothing out and nobody claiming it met: stopped.
+    answerable("stw", "@Coach work that just stopped")
+    cv.record_act(actor=coach, act="result-returned", conversation=c1, execution="E-stw",
+                  runtime="claude", caused_by=runs["stw"]["run"],
+                  detail={"terminal": "reported_done"})
+    gt = cv.say(c1, owner, [text("@Coach never mind this one")])
+    gone_req = cv.expect(gt, of=coach, kind="result", by=owner)
+    cv.record_act(actor=owner, act="expectation-met", conversation=c1, turn=gt,
+                  caused_by=gone_req, detail={"withdrawn": True})
+    fu_req = cv.expect(cv.say(c1, owner, [text("@Coach and stop at the first failure")]),
+                       of=coach, kind="result", by=owner)
+    answerable("ful", "@Coach long work still running")
+    fu_req2 = cv.expect(cv.say(c1, owner, [text("@Coach and also log it")]),
+                        of=coach, kind="result", by=owner)
     arm = {"raised": raised, "asked_decision": asked_decision,
            "placed_inside": placed_inside, "p2_inside": p2_inside,
            "promise": promise, "answered": answered, "delegated": delegated,
@@ -379,7 +414,8 @@ def seed(root, disputed=False):
            "elsewhere": elsewhere}
     corpus.close()
     print(json.dumps({
-        "arm": arm,
+        "arm": arm, "fu_req": fu_req, "fu_req2": fu_req2, "fu_child": fu_child,
+        "fu_done": fu_done, "gone_req": gone_req,
         "owner": owner, "coach": coach, "builder": builder, "c1": c1, "c2": c2, "c3": c3,
         "plain": plain, "deep": deep, "finding": finding, "free": free, "widened": widened,
         "narrowed": narrowed, "selfish": selfish, "binned": binned,
@@ -416,6 +452,12 @@ def door(surface, corpus, op, args, grant):
                                args=args,
                                run=lambda call: worker._operate(surface, op, call, grant),
                                execution=grant.get("instance"), runtime=grant.get("runtime"))
+        if isinstance(out, dict) and out.get("dispatches"):
+            # What the route takes out of the answer and hands the native dispatcher
+            # (`dispatch_soon`): the request and its `work-resumed` hand-off, nothing else.
+            out = {**out, "dispatches": [
+                {"expectation": kw.get("expectation"), "resumed_from": kw.get("resumed_from")}
+                for kw in out["dispatches"]]}
         return {"status": 200, "body": json.loads(json.dumps(out, default=str))}
     except worker.NotPermitted as exc:
         if exc.structured and exc.op is None:

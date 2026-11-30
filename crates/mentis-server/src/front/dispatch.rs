@@ -661,20 +661,21 @@ pub(super) fn hand_off(shared: &Shared, writer: mentis_record::write::Writer, ex
     );
 }
 
-/// A request resumed by its `work-resumed` act, dispatched to whoever carries it now.
+/// Start work an agent's write resumed (a follow-up handed to it), as `/private/dispatch` starts
+/// one handed to it with `resumed_from`.
 pub(super) fn hand_off_resumed(
     shared: &Shared,
     writer: mentis_record::write::Writer,
-    work: String,
-    act: String,
+    expectation: String,
+    resumed_from: Option<String>,
 ) {
-    let logged = format!("resume {work} ({act})");
+    let logged = format!("resume {expectation}");
     spawn(
         writer,
-        work,
+        expectation,
         ReleaseLaunch::from_shared(shared),
         Vec::new(),
-        Some(act),
+        resumed_from,
         logged,
     );
 }
