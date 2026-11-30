@@ -437,6 +437,34 @@ def seed(root, disputed=False):
                   detail={"terminal": "reported_done"})
     cv.record_act(actor=owner, act="result-verdict", conversation=c1, caused_by=ra_first,
                   about=[ra_first], detail={"verdict": "rejected"})
+    # A request asked with files: an image, a document, and one whose bytes have since gone.
+    import os
+    from mentis import artifacts as _artifacts
+    from mentis.spine import held as _held
+    made = []
+    with corpus.atomic():
+        parts = [text("@Coach build it from these")]
+        for data, name, media in ((b"\x89PNG\r\n\x1a\nshot", "shot.png", "image/png"),
+                                  (b"# notes\n", "notes.md", "text/markdown"),
+                                  (b"lost bytes", "lost.txt", "text/plain")):
+            digest, _ = _held.put(root, data)
+            adm = _artifacts.admit_generated(
+                corpus, digest, len(data), source=f"submission:{owner}", door="human-ingress",
+                name=name, media_type=media, actor=owner)
+            view = _artifacts.treatment(data, media)["view"]
+            parts.append({"type": "image" if view == "image" else "file", "ref": adm,
+                          "alt": name})
+            made.append((adm, digest, len(data), name))
+        dat = cv.say(c1, owner, parts)
+        for adm, digest, size, name in made:
+            _artifacts.record_generated(
+                corpus, cv, adm, act=_artifacts.SUBMITTED, actor=owner, conversation=c1,
+                turn=dat, because="attached by its author to this Turn",
+                detail={"digest": digest, "size": size, "claimed_name": name})
+    with_files = cv.expect(dat, of=coach, kind="result", by=owner)
+    cv.record_act(actor=coach, act="execution-started", conversation=c1, turn=dat,
+                  execution="E-files", runtime="claude", caused_by=with_files)
+    os.remove(_held.path(root, made[2][1]))
     from mentis import session_identity
     cli_agent = _id(corpus.write(
         kind="participant", body={"alias": "@cli-real",
@@ -488,7 +516,8 @@ def seed(root, disputed=False):
     print(json.dumps({
         "arm": arm, "fu_req": fu_req, "fu_req2": fu_req2, "fu_child": fu_child,
         "fu_done": fu_done, "gone_req": gone_req, "care": care, "maker": maker,
-        "build_workflow": build_workflow, "cli_agent": cli_agent, "manual": manual, "declares": declares, "rv_done": rv_done, "rv_dirty": rv_dirty, "ra_first": ra_first,
+        "build_workflow": build_workflow, "cli_agent": cli_agent, "manual": manual, "declares": declares, "rv_done": rv_done, "rv_dirty": rv_dirty, "ra_first": ra_first, "with_files": with_files,
+        "files": [m[0] for m in made],
         "owner": owner, "coach": coach, "builder": builder, "c1": c1, "c2": c2, "c3": c3,
         "plain": plain, "deep": deep, "finding": finding, "free": free, "widened": widened,
         "narrowed": narrowed, "selfish": selfish, "binned": binned,

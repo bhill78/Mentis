@@ -1698,6 +1698,97 @@ fn reachable(rec: &mut Rec<'_, '_>, grant: &Grant, r: &str) -> R<Result<Py, Stri
     }
 }
 
+/// `artifacts.reach_of(cv, expectation)["reach"] == "conversation"`: whether this work reaches its
+/// Conversation itself, which is the only work that can pass that reach on.
+pub(crate) fn reaches_conversation(rec: &mut Rec<'_, '_>, expectation: &str) -> R<bool> {
+    Ok(reach_of(rec, Some(expectation))?.0 == Some(REACH_CONVERSATION))
+}
+
+/// `artifacts.restrict(cv, expectation, by=by, because=because)`: record that this work's returns
+/// are its own. The caller has checked that `because` says why.
+pub(crate) fn restrict(
+    rec: &mut Rec<'_, '_>,
+    expectation: &str,
+    by: &str,
+    because: &str,
+    at: f64,
+    id: String,
+) -> R<String> {
+    let Some(exp) = rec.expectation(Some(expectation))? else {
+        return fwd("a restriction of something that is not a request");
+    };
+    rec.tx.append_act(&mentis_record::write::ActRecord {
+        id: id.clone(),
+        at,
+        actor: by.to_owned(),
+        act: RESTRICTED.into(),
+        conversation: exp.conversation.clone(),
+        turn: exp.turn.clone(),
+        execution: None,
+        runtime: None,
+        because: Some(because.to_owned()),
+        caused_by: Some(expectation.to_owned()),
+        about: Some(Py::List(vec![Py::str(expectation)])),
+        detail: None,
+    })?;
+    rec.forget();
+    Ok(id)
+}
+
+/// What `delegate` asks of an artifact it hands on (`artifacts.reachable`, then
+/// `describe(verify=False)["state"]`, then `artifacts.part(ref, corpus=corpus)`): the Turn part
+/// naming it, or why it is not this execution's to hand on, in Python's words. Only artifacts
+/// this execution may read itself: handing on is not a way to reach bytes one was not given.
+pub(crate) fn handed_part(rec: &mut Rec<'_, '_>, grant: &Grant, r: &str) -> R<Result<Py, String>> {
+    if let Err(why_not) = reachable(rec, grant, r)? {
+        return Ok(Err(format!(
+            "{} is not reachable by this execution ({why_not}), so it cannot hand it on",
+            repr(r)?
+        )));
+    }
+    let body = match rec.held(r)? {
+        Possession::Held(body) => body,
+        other => {
+            return Ok(Err(format!(
+                "{} is {}; there are no bytes to hand on",
+                repr(r)?,
+                other.state()
+            )));
+        }
+    };
+    // Whether the file is there, never hashed; then the part's kind from the bytes themselves,
+    // so a claim cannot make a part an image.
+    let path = rec.blob_path(&body.digest);
+    match std::fs::metadata(&path) {
+        Ok(m) if m.is_file() => {}
+        Ok(_) => return fwd("a held blob that isn't a file"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Err(format!(
+                "{} is held-but-missing; there are no bytes to hand on",
+                repr(r)?
+            )));
+        }
+        Err(_) => return fwd("a held blob this can't stat"),
+    }
+    let kind = match held_bytes(&path) {
+        Ok(data) if sha256_hex(&data) == body.digest => {
+            if treatment(&data, &body.payload_type)?.1 == "image" {
+                "image"
+            } else {
+                "file"
+            }
+        }
+        Ok(_) => "file",
+        Err(_) => return fwd("a held blob this can't read"),
+    };
+    Ok(Ok(pyjson::dict([
+        ("type", Py::str(kind)),
+        ("ref", Py::str(r)),
+        ("media_type", body.payload_type.clone()),
+        ("alt", body.name.clone()),
+    ])))
+}
+
 /// `quick_ask_reach`, and whether `deleted_from` would mark it (which the banner's in-memory note
 /// needs, so a marked one forwards).
 fn quick_reach(rec: &mut Rec<'_, '_>, r: &str) -> R<Result<Py, String>> {
@@ -1824,6 +1915,11 @@ fn treatment(data: &[u8], claimed: &Py) -> R<(&'static str, &'static str, &'stat
 
 /// `_artifact_bytes(surface, ref, why)` for a ref found reachable: the answer, and the size the
 /// supply act records (`d["size"]`), or the refusal.
+/// The one read of a held file's bytes, by the path `Rec::blob_path` gives its digest.
+fn held_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
+    std::fs::read(path)
+}
+
 fn artifact_bytes(rec: &mut Rec<'_, '_>, r: &str) -> R<Result<(Py, String, Py), Answer>> {
     let held = rec.held(r)?;
     let body = match held {
@@ -1838,7 +1934,7 @@ fn artifact_bytes(rec: &mut Rec<'_, '_>, r: &str) -> R<Result<(Py, String, Py), 
     };
     let path = rec.blob_path(&body.digest);
     let state_data = match std::fs::metadata(&path) {
-        Ok(m) if m.is_file() => match std::fs::read(&path) {
+        Ok(m) if m.is_file() => match held_bytes(&path) {
             Ok(data) if sha256_hex(&data) == body.digest => Ok(data),
             Ok(_) => Err("held-but-corrupt"),
             Err(_) => return fwd("a held blob this can't read"),
