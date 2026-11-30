@@ -198,7 +198,7 @@ fn reply_target(rec: &mut Rec<'_, '_>, exp: Option<&Act>) -> R<Option<String>> {
     replies_to_of(rec, &turn)
 }
 
-fn reply_target_of(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Option<String>> {
+pub(crate) fn reply_target_of(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Option<String>> {
     let act = rec.act(Some(expectation))?;
     reply_target(rec, act.as_ref())
 }

@@ -557,7 +557,19 @@ impl PreparedDispatch {
         {
             options.extend(consent_options.options.clone());
         }
-        let notes = super::prompt::consent_notes(&consent_said, facts.unasked());
+        let mut notes = super::prompt::consent_notes(&consent_said, facts.unasked());
+        // OTHER LIVE WORK'S LEASES INSIDE THIS RUN'S WORKSPACE: told, never a reason to refuse
+        // the run, and told after its consent as Python tells them.
+        match crate::leases::prompt_note(
+            &writer,
+            &self.workspace,
+            &self.placement.node,
+            &self.start.execution.clone().unwrap_or_default(),
+            super::now(),
+        ) {
+            Ok(leases) => notes.push_str(&leases),
+            Err(error) => eprintln!("the run is told of no leases: {error}"),
+        }
         super::prompt::add_consent(&mut request.prompt, &notes);
         if let Some(continuation) = request.continuation.as_mut() {
             super::prompt::add_consent(continuation, &notes);
