@@ -345,9 +345,11 @@ def seed(root):
     print(json.dumps(out, default=str))
 
 
-def wiring(root):
+def wiring(root, unstartable=False):
     """A Brain for the native dispatcher's own end of a run (`tests/native_resumption.rs`): work
-    whose first run ended having handed a piece to another Participant, not yet started."""
+    whose first run ended having handed a piece to another Participant, not yet started.
+    `unstartable`: the work records a model that is not text, so its next run cannot be
+    composed (`tests/native_resumption_unstarted.rs`)."""
     from mentis.api import brain, create_corpus
     from mentis.fluid.inspect import brain_key
     corpus = create_corpus(root)
@@ -360,7 +362,8 @@ def wiring(root):
         cv.join(p, c, attributed_to=owner)
     pt = cv.say(c, owner, [text("Do the work, handing out what you need.")],
                 addressed_to=[agent], written_by=owner)
-    parent = cv.expect(pt, of=agent, kind="result", by=owner)
+    parent = cv.expect(pt, of=agent, kind="result", by=owner,
+                       detail={"constraints": {"model": 5}} if unstartable else None)
     run = cv.record_act(actor=agent, act="execution-started", conversation=c, turn=pt,
                         execution="exe-parent-first", runtime="native-stand-in",
                         caused_by=parent, detail={"persona": None})
@@ -410,4 +413,5 @@ def run(root, steps_file):
 if __name__ == "__main__":
     {"seed": lambda: seed(sys.argv[2]),
      "wiring": lambda: wiring(sys.argv[2]),
+     "wiring-unstartable": lambda: wiring(sys.argv[2], unstartable=True),
      "run": lambda: run(sys.argv[2], sys.argv[3])}[sys.argv[1]]()
