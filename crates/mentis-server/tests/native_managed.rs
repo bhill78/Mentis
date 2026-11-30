@@ -912,7 +912,7 @@ fn native_handoff_binds_an_usable_participant_default_in_the_start_transaction()
         ],
         capacity: json!({
             "codex": {"state": "available"},
-            "claude": {"state": "exhausted"}
+            "claude": {"windows": [{"label": "five_hour", "usedFraction": 1.0}]}
         }),
         backends_error: None,
         capacity_error: None,
