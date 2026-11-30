@@ -6,7 +6,7 @@
 //! resting on the Turn and every held evidence reference, and the `contribution-recorded` act. It
 //! stands for nothing and dispatches nobody.
 //!
-//! **Forwarded before anything is written:** `regarding` (`link_regarding`), artifact byte-range
+//! **Forwarded before anything is written:** artifact byte-range
 //! citations (their held-file checks remain Python's), a session's `under`
 //! (`_session_carries`), and a Brain whose Contributions Conversation isn't opened yet (opening it
 //! is once per Brain). Every refusal is said in Python's words.
@@ -364,8 +364,19 @@ pub(crate) fn contribute(
         Ok(r) => r,
         Err(why) => return Ok(refused(why)),
     };
-    if !regarding.is_empty() {
-        return fwd("`regarding` (held references and link_regarding)");
+    for reference in &regarding {
+        if rec.act(Some(reference))?.is_none() && rec.entry(reference)?.is_none() {
+            return Ok(refused(format!(
+                "regarding names {}, which this record does not hold",
+                crate::artifacts::repr(reference)?
+            )));
+        }
+    }
+    // What the `regards` links refuse (an act that is no expectation or claim) is refused with
+    // nothing written, as Python's transaction rolls the contribution back.
+    let named = Py::List(regarding.iter().map(Py::str).collect());
+    if let Err(why) = crate::regarding::check_regarding(rec, Some(&named))? {
+        return Ok(refused(why));
     }
     let alias = alias(rec, &w.actor)?;
     let word = match kind.as_str() {
@@ -381,6 +392,9 @@ pub(crate) fn contribute(
     if !evidence.is_empty() {
         let listed: Vec<String> = evidence.iter().map(|e| format!("- {e}")).collect();
         lines.push(format!("Evidence:\n{}", listed.join("\n")));
+    }
+    if !regarding.is_empty() {
+        lines.push(format!("Regarding: {}", regarding.join(", ")));
     }
     if let Some(a) = &said {
         let source = a.get("source").and_then(Py::as_str).unwrap_or("");
@@ -452,6 +466,9 @@ pub(crate) fn contribute(
         if !evidence.is_empty() {
             detail.set("evidence", evidence_py.clone());
         }
+        if !regarding.is_empty() {
+            detail.set("regarding", named.clone());
+        }
         proposed = Some(act(
             rec,
             world,
@@ -476,7 +493,7 @@ pub(crate) fn contribute(
     let mut detail = pyjson::dict([
         ("kind", Py::str(&kind)),
         ("evidence", evidence_py),
-        ("regarding", Py::List(Vec::new())),
+        ("regarding", named.clone()),
         ("stands", Py::Bool(false)),
         (
             "material",
@@ -510,6 +527,8 @@ pub(crate) fn contribute(
         about,
         detail,
     )?;
+    let linked =
+        crate::regarding::link_regarding(rec, world, &recorded, &regarding, &w.actor, &None)?;
     let mut body = pyjson::dict([
         ("ok", Py::Bool(true)),
         ("kind", Py::str(&kind)),
@@ -524,8 +543,8 @@ pub(crate) fn contribute(
                 .as_ref()
                 .map_or(Py::None, |(entry, _, _, _)| Py::str(entry)),
         ),
-        ("regarding", Py::List(Vec::new())),
-        ("regards_links", Py::List(Vec::new())),
+        ("regarding", named),
+        ("regards_links", Py::List(linked.iter().map(Py::str).collect())),
         ("note", Py::str(NOTE)),
     ]);
     if let Some(p) = proposed {

@@ -124,6 +124,10 @@ Progress after the inventory commit:
   run in (`_outcome_misplaced`; Rust had recorded them), and `under` is refused for every
   Turn op where Python's preamble refuses it (Rust had ignored it on several).
 
+- `regarding` is native for `record_discovered_work`, `record_material` /
+  `propose_material`, `challenge` and `contribute` (`regarding.rs`: `check_regarding`,
+  `link_regarding`, the `regards` Relation defined on first use).
+
 The remaining baseline count is therefore **15 still-Python names**.
 
 ## M4 blockers that are now removed

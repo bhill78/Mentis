@@ -1043,6 +1043,44 @@ fn steps(ids: &Value) -> Vec<Value> {
     let op = "withdraw_challenge";
     step(&material, op, json!({"dispute": format!("id-{challenge_step:04}-2"),
                                "because": "  the new run agrees  ", "op_key": "g3"}));
+    // `regarding` (`check_regarding`, `link_regarding`): neutral links from the new record to
+    // what it regards, the Relation defined on its first use; checked before anything is written.
+    let run_act = ids["runs"]["r1"]["run"].clone();
+    let turn_ref = ids["runs"]["r1"]["turn"].clone();
+    let many: Vec<String> = (0..21).map(|n| format!("ent-{n:012}")).collect();
+    for (n, regarding) in [
+        json!([s("plain"), turn_ref.clone(), s("plain"), "  ", c1.clone()]),
+        json!(s("reviewed_claim")),
+        json!([run_act.clone()]),
+        json!([s("plain"), "ent-ffffffffffff"]),
+        json!(["opr-ffffffffffff"]),
+        json!([5]),
+        json!(many.clone()),
+        json!([]),
+        json!(null),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        step(&plain, "record_discovered_work", json!({"work": format!("later finding {n}"),
+            "regarding": regarding.clone(), "op_key": format!("rg{n}")}));
+        step(&material, "record_material", json!({"kind": "note",
+            "body": {"text": format!("noted {n}")}, "regarding": regarding.clone(),
+            "op_key": format!("rgm{n}")}));
+        step(&cli, "contribute", json!({"kind": "observation", "text": format!("seen {n}"),
+            "regarding": regarding, "op_key": format!("rgc{n}")}));
+    }
+    step(&cli, "contribute", json!({"kind": "proposed-work", "text": "follow it up",
+        "evidence": ["the log"], "regarding": [s("plain"), turn_ref.clone()],
+        "authorized_by": {"source": "owner-in-chat"}, "op_key": "rgp"}));
+    step(&cli, "contribute", json!({"kind": "finding", "text": "it recurs",
+        "regarding": s("plain"), "op_key": "rgf"}));
+    step(&organising, "propose_material", json!({"kind": "note", "body": {"text": "variance"},
+        "regarding": [turn_ref.clone()], "op_key": "rgpm"}));
+    step(&material, "challenge", json!({"target": s("persona"), "because": "seen otherwise",
+        "regarding": [run_act], "op_key": "rgd0"}));
+    step(&material, "challenge", json!({"target": s("persona"), "because": "seen otherwise",
+        "regarding": [s("plain"), turn_ref], "op_key": "rgd1"}));
     // What each side pins for an arm: the token it draws and the address the server answers at.
     for (n, s) in out.iter_mut().enumerate() {
         if s["op"] == "arm_detached" {
@@ -2427,10 +2465,6 @@ fn what_rust_forwards_it_leaves_unwritten() {
     let cases = [
         (binned, json!({"work": "in Trash", "op_key": "f1"})),
         (renamed, json!({"work": "a version", "op_key": "f2"})),
-        (
-            plain.clone(),
-            json!({"work": "regards", "regarding": [s("plain")], "op_key": "f3"}),
-        ),
         (plain.clone(), json!({"work": ["a", "list"], "op_key": "f4"})),
         (
             plain.clone(),
@@ -2483,11 +2517,10 @@ fn what_rust_forwards_it_leaves_unwritten() {
     ] {
         cases.push((g, args));
     }
-    // `contribute`: `regarding`, a session's `under`, and an artifact cite whose byte checks are
-    // still Python's.
+    // `contribute`: a session's `under`, and an artifact cite whose byte checks are still
+    // Python's.
     let cli = session_grant(&ids, "S-33333333-cccc", Some("devbox"));
     for args in [
-        json!({"kind": "observation", "text": "x", "regarding": [c1.clone()], "op_key": "i2"}),
         json!({"kind": "observation", "text": "x", "under": "opr-x", "op_key": "i3"}),
         json!({"kind": "finding", "text": "x",
                "evidence": ["adm-000000000001@0123456789ab[0:1]"], "op_key": "i4"}),
@@ -2523,8 +2556,6 @@ fn what_rust_forwards_it_leaves_unwritten() {
     // `challenge`: contextual links and diagnostics not owned here forward before the objection
     // note or keyed act is written.
     for args in [
-        json!({"target": s("workflow"), "because": "x", "regarding": [c1.clone()],
-               "op_key": "ig1"}),
         json!({"because": "x", "op_key": "ig2"}),
         json!({"target": s("workflow"), "because": "x", "evidence": [5], "op_key": "ig3"}),
         json!({"target": s("workflow"), "because": "   ", "op_key": "ig4"}),
