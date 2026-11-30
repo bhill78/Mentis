@@ -1546,6 +1546,63 @@ fn summon_participant_cost_is_independent_of_tenfold_unrelated_history() {
 }
 
 #[test]
+fn attach_follow_up_cost_is_independent_of_tenfold_unrelated_history() {
+    let (base, ids) = seeded("follow-up-tenfold");
+    let s = |key: &str| ids[key].as_str().unwrap().to_owned();
+    let grant = grant(&s("coach"), "E-fu-cost", Some(&s("free")), &s("c1"));
+    let probe = json!({
+        "grant": grant, "op": "attach_follow_up",
+        "args": {"work": s("plain"), "because": "cost check"}, "at": T0,
+        "ids": (0..8).map(|n| format!("fu-{n}")).collect::<Vec<_>>()
+    });
+    let small_root = base.with_file_name("fu-small");
+    let large_root = base.with_file_name("fu-large");
+    copy(&base, &small_root);
+    copy(&base, &large_root);
+    let run = |root: &Path| {
+        let w = window(root);
+        let (writer, task) = Writer::open(root, WriterConfig::default()).unwrap();
+        let started = Instant::now();
+        let answer = rust_answer(&writer, &w, &probe);
+        let elapsed = started.elapsed();
+        drop(writer);
+        task.join();
+        (answer, elapsed)
+    };
+    let (before, small) = run(&small_root);
+    assert_eq!(before["status"], 200, "{before}");
+    let grown = grow_unrelated(&large_root, 2_000);
+    assert_eq!(grown["turns"], 2_000);
+    let (after, large) = run(&large_root);
+    assert_eq!(after, before, "unrelated history cannot change follow-up behavior");
+    eprintln!(
+        "attach_follow_up over +{} unrelated Turns: {:?} -> {:?}",
+        grown["turns"], small, large
+    );
+    assert!(
+        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+        "tenfold unrelated-history guard: {small:?} -> {large:?}"
+    );
+}
+
+#[test]
+fn concurrent_follow_ups_of_one_key_are_recorded_once() {
+    sixteen_at_once(
+        "concurrent-follow-up",
+        |ids| {
+            let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+            let grant = grant(&s("coach"), "E-conc-fu", Some(&s("free")), &s("c1"));
+            (
+                grant,
+                json!({"work": ids["plain"], "op_key": "same"}),
+            )
+        },
+        "attach_follow_up",
+        "follow-up-attached",
+    );
+}
+
+#[test]
 fn concurrent_sends_of_one_key_are_recorded_once() {
     let (base, ids) = seeded("concurrent");
     let s = |k: &str| ids[k].as_str().unwrap().to_owned();
