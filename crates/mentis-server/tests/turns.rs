@@ -609,8 +609,7 @@ fn steps(ids: &Value) -> Vec<Value> {
     // `anchor`: creates or resolves an anchor in a Turn.
     let op = "anchor";
     let bp = s("block_post");
-    let v_step = n + 1;
-    step(&plain, op, json!({"version": bp, "type": "version", "op_key": "an1"}));
+    let v_step = step(&plain, op, json!({"version": bp, "type": "version", "op_key": "an1"}));
     // Replay of an1: identical answer with replayed: true
     step(&plain, op, json!({"version": bp, "type": "version", "op_key": "an1"}));
     // Anchor whole version again with different key: returns created: false, same anchor
@@ -645,8 +644,7 @@ fn steps(ids: &Value) -> Vec<Value> {
     // `react`: reacts to an anchor with a short token, optionally superseding an earlier reaction.
     let op = "react";
     let anchor_id = format!("id-{v_step:04}-0");
-    let r1_step = n + 1;
-    step(&plain, op, json!({"anchor": anchor_id, "token": "+1", "op_key": "re1"}));
+    let r1_step = step(&plain, op, json!({"anchor": anchor_id, "token": "+1", "op_key": "re1"}));
     // Replay of re1:
     step(&plain, op, json!({"anchor": anchor_id, "token": "+1", "op_key": "re1"}));
     // React to nonexistent anchor: refused
@@ -663,9 +661,10 @@ fn steps(ids: &Value) -> Vec<Value> {
     // Changing already changed reaction: refused
     step(&plain, op, json!({"anchor": anchor_id, "token": "eyes", "changes": r1_id, "op_key": "re_already_changed"}));
     // Another actor reacting to the same anchor:
-    step(&free, op, json!({"anchor": anchor_id, "token": "heart", "op_key": "re3"}));
+    let other_react = grant(&s("coach"), "E-other-react", Some(&s("plain")), &c1);
+    let r3_step = step(&other_react, op, json!({"anchor": anchor_id, "token": "heart", "op_key": "re3"}));
     // Actor attempting to change someone else's reaction: refused
-    let r3_id = format!("id-{n:04}-0");
+    let r3_id = format!("id-{r3_step:04}-0");
     step(&plain, op, json!({"anchor": anchor_id, "token": "eyes", "changes": r3_id, "op_key": "re_someone_else"}));
     // Session reacting in conversation it didn't open: refused
     step(&cli, op, json!({"anchor": anchor_id, "token": "+1", "op_key": "re_session_refused"}));
