@@ -1401,6 +1401,33 @@ impl<'r, 't, 's> Reading<'r, 't, 's> {
     }
 }
 
+/// What `await_work` asks of work before it lets something wait on it (`awaited_state`).
+pub(crate) struct AwaitedNow {
+    pub(crate) met: bool,
+    pub(crate) stopped: bool,
+    pub(crate) withdrawn: bool,
+    pub(crate) ended: bool,
+    /// How its last run ended, where the wait on it has ended for that.
+    pub(crate) returned: Option<String>,
+}
+
+/// `cv.awaited_state(awaited)`, as far as `await_work` reads it.
+pub(crate) fn awaited_now(rec: &mut Rec<'_, '_>, awaited: &str) -> R<AwaitedNow> {
+    let got = Reading::new(rec).awaited(awaited)?;
+    Ok(AwaitedNow {
+        met: !got.met_by.is_empty(),
+        stopped: got.stopped,
+        withdrawn: got.withdrawn,
+        ended: got.ended,
+        returned: got.returned,
+    })
+}
+
+/// Whether handed-out work is still moving: `_child_state(id)["state"]` is running or not ended.
+pub(crate) fn child_moving(rec: &mut Rec<'_, '_>, id: &str) -> R<bool> {
+    Ok(Reading::new(rec).child(id)?.moving())
+}
+
 /// The ids a resumption or a showing already handed over, under `key`.
 fn handed(acts: &[Act], kinds: &[&str], key: &str) -> R<HashSet<String>> {
     let mut out = HashSet::new();

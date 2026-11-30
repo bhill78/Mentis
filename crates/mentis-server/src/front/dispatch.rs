@@ -661,6 +661,25 @@ pub(super) fn hand_off(shared: &Shared, writer: mentis_record::write::Writer, ex
     );
 }
 
+/// Start work an agent's write resumed (a follow-up handed to it), as `/private/dispatch` starts
+/// one handed to it with `resumed_from`.
+pub(super) fn hand_off_resumed(
+    shared: &Shared,
+    writer: mentis_record::write::Writer,
+    expectation: String,
+    resumed_from: Option<String>,
+) {
+    let logged = format!("resume {expectation}");
+    spawn(
+        writer,
+        expectation,
+        ReleaseLaunch::from_shared(shared),
+        Vec::new(),
+        resumed_from,
+        logged,
+    );
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spawn(
     writer: mentis_record::write::Writer,

@@ -1552,6 +1552,32 @@ pub fn job(
 
 pub use crate::leases::forwarded;
 
+/// What the door starts after an op's write is durable (`web._routes`: `out.pop("dispatches")`),
+/// taken out of the answer: (the request, its `work-resumed` hand-off). Never part of what the
+/// caller is answered, and never kept for a resend (`opkeys`' `NOT_REPLAYED`).
+pub fn take_dispatches(body: &mut Py) -> Vec<(String, Option<String>)> {
+    let Py::Dict(items) = body else {
+        return Vec::new();
+    };
+    let Some(at) = items.iter().position(|(key, _)| key == "dispatches") else {
+        return Vec::new();
+    };
+    let (_, asked) = items.remove(at);
+    asked
+        .as_list()
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(|one| {
+            let expectation = one.get("expectation")?.as_str()?.to_owned();
+            let resumed_from = one
+                .get("resumed_from")
+                .and_then(Py::as_str)
+                .map(str::to_owned);
+            Some((expectation, resumed_from))
+        })
+        .collect()
+}
+
 /// `worker.SESSION_SCOPE`.
 const SESSION_SCOPE: &str = "manual-session";
 
