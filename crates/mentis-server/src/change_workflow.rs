@@ -8,7 +8,7 @@
 use mentis_record::pyjson::{self, Py};
 use mentis_record::{Flow, Param};
 
-use crate::artifacts::{Act, Grant, R, Rec, fwd, repr};
+use crate::artifacts::{Act, Grant, R, Rec, fwd, json_col, repr, text_col};
 use crate::leases::{Answer, is_py_space, plain_refusal, structured};
 use crate::session_work::session_carries;
 use crate::turns::{FollowUp, World, act, admitted, follow_up_for, line_up, owner, who};
@@ -50,8 +50,8 @@ fn current_entry(rec: &mut Rec<'_, '_>, start: &str) -> R<String> {
         let mut next = None;
         rec.tx
             .query(WORKFLOW_SUPERSEDES, &[Param::Text(&cur)], &mut |row| {
-                if let Ok(id) = row.get_str(0) {
-                    next = Some(id.to_owned());
+                if let Some(id) = text_col(row, 0)? {
+                    next = Some(id);
                 }
                 Ok(Flow::Stop)
             })?;
@@ -69,10 +69,10 @@ fn standing_workflows_named(rec: &mut Rec<'_, '_>, name: &str) -> R<Vec<String>>
     let mut candidates = Vec::new();
     rec.tx
         .query(WORKFLOWS_BY_NAME, &[], &mut |row| {
-            if let (Ok(id), Ok(body_str)) = (row.get_str(0), row.get_str(1)) {
-                if let Ok(Py::Dict(items)) = pyjson::parse(body_str) {
+            if let (Some(id), Some(body)) = (text_col(row, 0)?, json_col(row, 1)?) {
+                if let Py::Dict(items) = body {
                     if items.iter().any(|(k, v)| k == "name" && v.as_str() == Some(name)) {
-                        candidates.push(id.to_owned());
+                        candidates.push(id);
                     }
                 }
             }
@@ -96,7 +96,7 @@ fn standing_workflow(rec: &mut Rec<'_, '_>, asked: &str) -> R<Result<String, Ans
         return Ok(Err(plain_refusal("name the Workflow to change to".into())));
     }
     if trimmed.starts_with("ent-") {
-        let Some(entry) = rec.entry(trimmed)? else {
+        let Some(_entry) = rec.entry(trimmed)? else {
             return Ok(Err(plain_refusal(format!(
                 "{} is not something this record holds",
                 repr(trimmed)?
@@ -114,8 +114,6 @@ fn standing_workflow(rec: &mut Rec<'_, '_>, asked: &str) -> R<Result<String, Ans
         if !stands {
             let why = if superseded {
                 "superseded"
-            } else if entry.deleted_at.is_some() {
-                "deleted"
             } else {
                 "not established"
             };
@@ -217,10 +215,10 @@ fn declared_repository(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Option<Str
         return Ok(None);
     };
     match py {
-        Py::Str(s) => Ok(Some(s)),
+        Py::Str(s) => Ok(Some(s.clone())),
         Py::Dict(items) => {
             for (k, v) in items {
-                if (k == "path" || k == "base") && v.is_str() {
+                if (k == "path" || k == "base") && v.as_str().is_some() {
                     return Ok(v.as_str().map(ToOwned::to_owned));
                 }
             }
@@ -304,7 +302,7 @@ fn authority_snapshot(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Py> {
             .into_iter()
             .filter(|a| {
                 a.is("consent-set")
-                    && owner_id.as_deref().is_some_and(|o| a.actor == o)
+                    && owner_id.as_ref().is_some_and(|o| a.actor.as_ref() == Some(o))
                     && a.detail.get("consent").is_some()
             })
             .collect::<Vec<_>>();
@@ -325,7 +323,7 @@ fn authority_snapshot(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Py> {
                 research_authorized = *r;
             }
             granted_at = Some(level.id.clone());
-        } else if owner_id.as_deref().is_some_and(|o| level.actor == o) {
+        } else if owner_id.as_ref().is_some_and(|o| level.actor.as_ref() == Some(o)) {
             if let Some(Py::Dict(c)) = level.detail.get("consent") {
                 if let Some(m) = c.iter().find(|(k, _)| k == "mode").and_then(|(_, v)| v.as_str()) {
                     eff_mode = m.to_owned();
@@ -368,7 +366,7 @@ fn authority_snapshot(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Py> {
     let follow_py = match follow {
         FollowUp::Ask => Py::str("ask"),
         FollowUp::Unrestricted => Py::str("unrestricted"),
-        FollowUp::Depth(d) => pyjson::dict([("depth", Py::Int(d as i64))]),
+        FollowUp::Depth(d) => pyjson::dict([("depth", Py::Int((d as i64).to_string()))]),
     };
 
     Ok(pyjson::dict([
@@ -504,14 +502,14 @@ pub(crate) fn change_workflow(
         let parent_delegated = rec
             .children(parent)?
             .into_iter()
-            .filter(|a| a.is("work-delegated") && !a.about.is_empty())
-            .map(|a| a.about[0].clone())
+            .filter(|a| a.is("work-delegated"))
+            .filter_map(|a| a.about_first().ok().flatten().and_then(Py::as_str).map(ToOwned::to_owned))
             .collect::<Vec<_>>();
         if parent_delegated.contains(&target) {
             let my_delegated = rec
                 .children(&target)?
                 .into_iter()
-                .any(|a| a.is("work-delegated") && !a.about.is_empty());
+                .any(|a| a.is("work-delegated") && a.about_first().ok().flatten().is_some());
             if !my_delegated {
                 return Ok(plain_refusal(format!(
                     "{} is not a piece of work in its own right (a decision, an input, or a delegated step); its Workflow is the work it was asked under",
