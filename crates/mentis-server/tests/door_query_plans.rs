@@ -902,6 +902,11 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_ops::recall::STATEMENTS {
         statements.entry((*sql).to_owned()).or_default();
     }
+    // The governance composer: what a run is told governs it, keyed by its Conversation, its
+    // Persona and the material placed or named; and the Conversation's orientation.
+    for sql in mentis_ops::compose::STATEMENTS.iter().copied().flatten() {
+        statements.entry((*sql).to_owned()).or_default();
+    }
     // Brief's durable composition and bounded ordinary CurrentWork projection.
     for sql in mentis_ops::brief::STATEMENTS {
         statements.entry((*sql).to_owned()).or_default();
