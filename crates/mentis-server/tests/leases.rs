@@ -448,6 +448,9 @@ fn the_rust_door_leases_as_python_s_door_does() {
     assert_eq!(python_says.len(), rust_says.len());
     println!("{} steps equal; statuses {statuses:?}", rust_says.len());
     let (pr, rr) = (rows(&a), rows(&b));
+    // The session steps do end what stopped counting, by record.
+    let ended = pr.iter().filter(|r| r.contains("superseded-not-live")).count();
+    assert_eq!(ended, 3, "claims that superseded an ended session's leases");
     assert_eq!(pr.len(), rr.len(), "the same number of acts");
     for (p, r) in pr.iter().zip(&rr) {
         assert_eq!(p, r, "one act, column for column");
