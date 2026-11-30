@@ -108,9 +108,10 @@ EOF
 stop
 docker exec "$name" /srv/mentis/installed/app/bin/mentis update \
     --package /transfer/update --config "$config"
-grep -q '3807ced2.update' <<EOF || fail "update manifest was not activated"
-$(docker exec "$name" cat /srv/mentis/installed/app/MENTIS-PACKAGE.json)
-EOF
+version_of() { docker exec "$name" sed -n 's/.*"version":[[:space:]]*"\([^"]*\)".*/\1/p' "$1/MENTIS-PACKAGE.json"; }
+expected=$(version_of /transfer/update)
+active=$(version_of /srv/mentis/installed/app)
+[ -n "$expected" ] && [ "$active" = "$expected" ] || fail "update manifest was not activated: $active"
 start
 get after "/fluid/api/posts?ids=$post_id" "$token"
 grep -q "$record" <<EOF || fail "post was not intact after update/restart"
@@ -125,4 +126,10 @@ docker exec "$name" "$client" ip addr | grep -q '127.0.0.1' || fail "loopback mi
 if docker exec "$name" "$client" ip addr | grep -q 'eth[0-9]'; then
     fail "network-none container unexpectedly has an Ethernet interface"
 fi
+# A remote identity provider is not configured here, and says so at once.
+provider=$(printf 'GET /owner/oidc/start?provider=remote HTTP/1.1\r\nHost: 127.0.0.1:8760\r\nConnection: close\r\n\r\n' |
+    docker exec -i "$name" "$client" nc -w 5 127.0.0.1 8760)
+grep -q '404 Not Found' <<EOF || fail "an absent remote identity provider did not answer not-configured"
+$provider
+EOF
 echo "offline acceptance passed: owner=$author conversation=$conversation post=$post_id"

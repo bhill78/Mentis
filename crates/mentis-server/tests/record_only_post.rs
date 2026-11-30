@@ -94,6 +94,7 @@ async fn front(root: &Path) -> (SocketAddr, String) {
     let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let config = Config {
         brain: root.to_path_buf(),
+        workspace: root.to_path_buf(),
         host: "127.0.0.1".into(),
         port: 0,
         upstream: upstream.local_addr().unwrap(),
