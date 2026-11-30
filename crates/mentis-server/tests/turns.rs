@@ -1406,6 +1406,13 @@ fn steps(ids: &Value) -> Vec<Value> {
         "As an example:\n\n````\n```outcome\nresult: met\n```\n````\n"}));
     step(&claims("cm12"), op, json!({"op_key": "cm12", "text":
         "Nothing came of it.\n\n~~~outcome\nresult: not met\nsummary: the API is gone\n~~~"}));
+    // `results` name what answers the request: kept with the claim, and said by a reply that
+    // claims nothing to no effect.
+    step(&claims("cm13"), op, json!({"text": "The answer is in these.", "fulfils": true,
+        "results": [ids["runs"]["cm13"]["turn"], "", ids["runs"]["cm1"]["turn"]],
+        "op_key": "cm13"}));
+    step(&claims("cm14"), op, json!({"text": "See these.", "op_key": "cm14",
+        "results": [ids["runs"]["cm14"]["turn"]]}));
     // A block whose approval is malformed claims nothing either, and says why.
     step(&claims("f2"), op, json!({"text": "done\n\n```outcome\nresult: met\nsummary: tidy\napproval: {\"mode\": \"existing\", \"form\": \"opr-x\", \"questions\": [\"q1\"]}\n```", "op_key": "cm_badapp"}));
     // The owner's later word comes first: shown instead of the claim, once; then it is claimed.
@@ -2934,6 +2941,8 @@ fn what_rust_forwards_it_leaves_unwritten() {
         ),
         // (`replies_to` another post is refused natively now: `pl*` in the parity script.)
         (r("f6"), json!({"text": "cited", "results": ["ent-x"], "op_key": "g6"})),
+        (r("f6"), json!({"text": "cited", "results": [7], "op_key": "g6b"})),
+        (r("f6"), json!({"text": "cited", "results": "ent-x", "op_key": "g6c"})),
         // (A form waiting for the answer post is attached natively now: `af*` in the parity
         // script.)
         (unrun, json!({"text": "no run", "op_key": "g8"})),

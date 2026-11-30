@@ -69,7 +69,7 @@ Status has three meanings:
 | `deep_dive` | Rust-owned | `conversation_interactions`; child conversation opener linked to anchor with opening turn and causal acts. |
 | `attach_follow_up` | Rust-owned | `follow_ups`; hands follow-up requests to open work and claims its resumption natively (`resumption::claim`); the door starts the resumed work. A follow-up carrying a Permission Mode still forwards (`consent._after_set`). |
 | `resume_intake` | Rust-owned | `resume_intake`; a coordinating run carries one request intake could not assign, as itself: the resumption, the requester's assignment naming it, the request's authority, and its dispatch for the door. `"all"`, sessions and managed requests forward. |
-| `respond` | Rust-owned | `respond`; claims are native (2026-11-30). Close approval-with-claim, `results`, choice and multi-part variants. |
+| `respond` | Rust-owned | `respond`; claims are native (2026-11-30). `results` are kept with a claim. Close approval-with-claim, choice and multi-part variants. |
 | `record_material` | Rust-owned | `ladder_writes`; close `regarding`/outcome placement compatibility forwards. |
 | `request_adoption` | Rust-owned | `ladder_writes`; close uncommon revision/evidence compatibility forwards. |
 | `challenge` | Rust-owned | `ladder_writes`; close `regarding` compatibility forwards. |
@@ -247,7 +247,8 @@ Progress after the inventory commit:
   `got 'x'`.
 
   Forwarded: an approval presented with the claim (`decision_approval.bind`), a key kept under
-  `extra` (several, for a block), `results`, a `because`/`result_kind` that is not text, a
+  `extra` (several, for a block), a `because`/`result_kind` that is not text, a result that
+  is deleted or not held material, a
   block beside characters Python's tables clip, and a claim made after its run's end.
 
 The remaining baseline count is therefore **12 still-Python names** (`delegate` keeps the

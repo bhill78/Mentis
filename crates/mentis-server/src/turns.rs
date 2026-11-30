@@ -907,6 +907,7 @@ fn claim_with_reply(
     grant: &Grant,
     args: &Py,
     claimed: &Claimed,
+    results: &[String],
     request: &Act,
     actor: &str,
     execution: &str,
@@ -956,6 +957,9 @@ fn claim_with_reply(
     }
     if let Some(kind) = &result_kind {
         detail.set("result_kind", kind.clone());
+    }
+    if !results.is_empty() {
+        detail.set("results", Py::List(results.iter().map(Py::str).collect()));
     }
     detail.set("claimed_by", Py::str(execution));
     detail.set("runtime", Py::opt_str(grant.runtime.as_deref()));
@@ -1862,8 +1866,28 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
             )));
         }
     }
-    if args.get("results").is_some_and(Py::truthy) {
-        return fwd("`results` (cited support)");
+    // `results` name what answers the request, chosen by this caller, now, as support: nothing
+    // new is built on deleted material (`inert_refusal`, whose words are Python's). Kept with a
+    // claim, which reconciliation reads; a reply that claims nothing says nothing with them.
+    let mut results: Vec<String> = Vec::new();
+    match args.get("results") {
+        None => {}
+        Some(v) if !v.truthy() => {}
+        Some(Py::List(items)) => {
+            for item in items {
+                match item {
+                    Py::Str(result) if !result.is_empty() => results.push(result.clone()),
+                    v if !v.truthy() => {}
+                    _ => return fwd("a result `str()` would spell"),
+                }
+            }
+        }
+        Some(_) => return fwd("results that aren't a list"),
+    }
+    for result in &results {
+        if !crate::delegate::usable(rec, result)? {
+            return fwd("a result that is deleted, or is not held material (inert_refusal)");
+        }
     }
     let parts = if said.spans.is_some() {
         vec![pyjson::dict([("type", Py::str("text")), ("text", Py::str(&said.text))])]
@@ -1927,8 +1951,8 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
     }
     if let Some(claimed) = &said.claimed {
         claim_with_reply(
-            rec, world, grant, args, claimed, &request, &w.actor, &execution, &here, &turn,
-            &mut body,
+            rec, world, grant, args, claimed, &results, &request, &w.actor, &execution, &here,
+            &turn, &mut body,
         )?;
     } else if let Some(unclaimed) = &said.unclaimed {
         let why = unclaimed.get("why").and_then(Py::as_str).unwrap_or_default().to_owned();
