@@ -120,6 +120,8 @@ pub struct PreparedLifecycle {
     tooling: (super::tooling::Facts, super::tooling::ConsentOptions),
     /// Set for a run whose session is sent rules a narrowed consent would leave stale.
     watch: Option<(LivePolicy, super::stale::Compiled)>,
+    /// The server's Window, whose render engine checks the reply the run's end writes.
+    window: Option<std::sync::Arc<mentis_ops::window::Window>>,
 }
 
 pub enum DispatchOutcome {
@@ -134,6 +136,14 @@ pub enum DispatchOutcome {
 }
 
 impl PreparedLifecycle {
+    /// Check the reply this run's end writes with `window`'s render engine, ask any choice
+    /// written into it, and say both on the end act (`rendering`). The server always does.
+    #[must_use]
+    pub fn checking_replies(mut self, window: std::sync::Arc<mentis_ops::window::Window>) -> Self {
+        self.window = Some(window);
+        self
+    }
+
     /// Admit this exact start against native drain state. A held start never opens MARS: its
     /// record-authoritative check is consumed by the atomic durable hold and its prepared grant is
     /// dropped inert. An accepted start keeps the admission guard through durable completion.
@@ -253,6 +263,7 @@ impl PreparedLifecycle {
                     &start,
                     Some(self.continuity.clone()),
                     self.after_start_steps,
+                    self.window,
                 ) {
                     Ok(end) => end,
                     Err(error) => {
@@ -649,6 +660,7 @@ impl PreparedDispatch {
             after_start_steps: self.after_start_steps,
             tooling: (facts, consent_options),
             watch,
+            window: None,
         })
     }
 }

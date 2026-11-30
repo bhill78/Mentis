@@ -171,6 +171,11 @@ impl Window {
         self.bundle.parent().map(|dist| dist.join(name))
     }
 
+    /// Where the bundle is, read or not.
+    pub(crate) fn bundle_path(&self) -> &Path {
+        &self.bundle
+    }
+
     /// `str(path)`, as `objects.py` says it in `renderer` and in the cache's key.
     pub(crate) fn bundle_text(&self) -> String {
         python_path(&self.bundle)

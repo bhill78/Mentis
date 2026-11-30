@@ -9,6 +9,9 @@ use std::collections::BTreeMap;
 use mentis_record::pyjson::{self, Py};
 use mentis_record::write::{Txn, WriteError};
 use mentis_record::{Flow, Param, Value};
+use mentis_ops::working::LocalTime;
+
+use crate::zone::HostZone;
 
 pub const LOOKBACK: f64 = 7.0 * 24.0 * 60.0 * 60.0;
 pub const COOLDOWN: f64 = 60.0 * 60.0;
@@ -127,10 +130,10 @@ pub(crate) fn read(tx: &mut Txn<'_>, now: f64) -> Result<Vec<Hold>, WriteError> 
         if cleared.is_some_and(|started| started > row.at) {
             continue;
         }
-        let until = evidence
+        let reset = evidence
             .and_then(|value| value.get("resets_at"))
-            .and_then(number)
-            .unwrap_or(row.at + COOLDOWN);
+            .and_then(number);
+        let until = reset.unwrap_or(row.at + COOLDOWN);
         if until <= now {
             continue;
         }
@@ -140,9 +143,17 @@ pub(crate) fn read(tx: &mut Txn<'_>, now: f64) -> Result<Vec<Hold>, WriteError> 
             until,
             since: row.at,
             basis: row.id,
+            // Python's words (`web.quota`): the evidence readers classify a refusal by them.
             why: format!(
-                "{} hit its quota; held from automatic selection until {until}",
-                row.runtime
+                "{} hit its quota at {}; held from automatic selection until {} {}",
+                row.runtime,
+                clock(row.at, None),
+                clock(until, Some(row.at)),
+                if reset.is_some() {
+                    "(reported reset)"
+                } else {
+                    "(60-minute cooldown, no reset reported)"
+                }
             ),
         };
         let key = (row.runtime, model);
@@ -164,6 +175,24 @@ fn started_model(detail: Option<&Py>) -> Option<String> {
                 .filter(|value| !value.is_empty())
                 .map(str::to_owned)
         })
+}
+
+/// `quota._clock`: HH:MM local time, with the date when it falls on another day than `day_of`.
+fn clock(at: f64, day_of: Option<f64>) -> String {
+    let local = |at: f64| HostZone.civil(at.floor() as i64);
+    let when = local(at);
+    let time = format!("{:02}:{:02}", when.hour, when.minute);
+    let another_day = day_of.map(local).is_some_and(|other| {
+        (other.year, other.month, other.day) != (when.year, when.month, when.day)
+    });
+    if another_day {
+        format!(
+            "{:04}-{:02}-{:02} {time}",
+            when.year, when.month, when.day
+        )
+    } else {
+        time
+    }
 }
 
 fn real(value: Value<'_>) -> Option<f64> {

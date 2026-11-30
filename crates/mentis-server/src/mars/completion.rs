@@ -4,8 +4,10 @@
 //! the fallback transaction before the one end act is built. Failures never manufacture an
 //! answer, but retain an already-committed deliberate answer on their evidence.
 
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use mentis_ops::window::Window;
 use mentis_record::Flow;
 use mentis_record::pyjson::{self, Py};
 use mentis_record::write::{ActRecord, Appended, Writer};
@@ -35,16 +37,19 @@ pub fn end_builder(
     start: &ActRecord,
     continuity: Option<super::continuity::Decision>,
 ) -> Result<EndBuilder, String> {
-    end_builder_after(writer, start, continuity, Vec::new())
+    end_builder_after(writer, start, continuity, Vec::new(), None)
 }
 
 /// [`end_builder`], with the steps the dispatch timed after the start's instant
-/// (`timing.steps`: composition and the payload) for the end act's `timing`.
+/// (`timing.steps`: composition and the payload) for the end act's `timing`, and the server's
+/// Window, whose render engine checks the reply this boundary writes (`run_reply::check`; the
+/// production owner always gives it).
 pub fn end_builder_after(
     writer: Writer,
     start: &ActRecord,
     continuity: Option<super::continuity::Decision>,
     after_start_steps: Vec<(String, mentis_record::pyjson::Py)>,
+    window: Option<Arc<Window>>,
 ) -> Result<EndBuilder, String> {
     let start = start.clone();
     let base_identity = EndIdentity::from_start(&start)?.with_after_start_steps(after_start_steps);
@@ -56,6 +61,11 @@ pub fn end_builder_after(
             at: super::later(ended),
         };
         let answered = answer_for(&writer, &start)?;
+        // A DECISION FORM THIS RUN ASKED WITH NO `on` GOES ON ITS ANSWER POST (P7), however the
+        // run ended after answering.
+        let unattached = answered.as_ref().and_then(|answered| {
+            super::run_reply::attach_forms(&writer, &start, &answered.turn, now, fresh)
+        });
         let identity = base_identity
             .clone()
             .with_ended_at(ended)
@@ -67,24 +77,28 @@ pub fn end_builder_after(
             );
         if outcome.delivery.state != DeliveryState::Supplied || outcome.error.is_some() {
             return match answered {
-                Some(answered) => identity.failed_answered(
-                    boundary,
-                    answered.turn,
-                    answered.owner,
-                    outcome,
-                    continuity.as_ref(),
-                ),
+                Some(answered) => identity
+                    .failed_answered(
+                        after_writes(boundary),
+                        answered.turn,
+                        answered.owner,
+                        outcome,
+                        continuity.as_ref(),
+                    )
+                    .map(|end| with_unattached(end, unattached)),
                 None => identity.failed(boundary, outcome, continuity.as_ref()),
             };
         }
         if let Some(answered) = answered {
-            return identity.returned(
-                boundary,
-                answered.turn,
-                answered.owner,
-                outcome,
-                continuity.as_ref(),
-            );
+            return identity
+                .returned(
+                    after_writes(boundary),
+                    answered.turn,
+                    answered.owner,
+                    outcome,
+                    continuity.as_ref(),
+                )
+                .map(|end| with_unattached(end, unattached));
         }
         let text = collected_text(outcome);
         let inspected = super::outcome::inspect(&text);
@@ -123,13 +137,19 @@ pub fn end_builder_after(
                 said: fresh("opr"),
             },
             at: boundary.at,
-            text: reply_text,
+            text: reply_text.clone(),
             written_by: wrote_it(&start),
             appended,
         }
         .commit()?;
+        // WHAT IN IT WILL NOT RENDER, and the choice written in it asked: of the Turn just
+        // written, before the act that records how the run ended.
+        let rendering = window.as_ref().map(|window| {
+            super::run_reply::check(&writer, window, &start, &reply.turn, &reply_text, now, fresh)
+        });
+        let unattached = super::run_reply::attach_forms(&writer, &start, &reply.turn, now, fresh);
         let mut returned = identity.returned(
-            boundary,
+            after_writes(boundary),
             reply.turn,
             "dispatch-completion",
             outcome,
@@ -148,8 +168,30 @@ pub fn end_builder_after(
                     ]),
                 );
         }
-        Ok(returned)
+        if let Some(rendering) = rendering {
+            returned
+                .detail
+                .as_mut()
+                .expect("returned evidence has detail")
+                .set("rendering", rendering);
+        }
+        Ok(with_unattached(returned, unattached))
     }))
+}
+
+/// The end act's instant, taken after whatever was written before it.
+fn after_writes(mut boundary: Boundary) -> Boundary {
+    boundary.at = super::later(boundary.at);
+    boundary
+}
+
+/// `retained.update(_attach_answer_forms(..))`: a form that could not be put on the answer post
+/// is said on the end act.
+fn with_unattached(mut end: ActRecord, unattached: Option<Py>) -> ActRecord {
+    if let (Some(unattached), Some(detail)) = (unattached, end.detail.as_mut()) {
+        detail.set("pending_forms_unattached", unattached);
+    }
+    end
 }
 
 /// Commit the fallback answer's claim and immediate reconciliation after the exact run end. The

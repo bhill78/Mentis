@@ -73,8 +73,8 @@ the end act; field provenance (`mars/provenance.rs`); tier routing (`routing_now
 context's managed digest; the reply's `said_span`/`appended`, claim line by alias and `written_by`;
 `expectation-met`'s shape; the managed audit's `prepared` stage.
 
-Open, in short: the PROMPT (see "What a run is told" below for what still differs), the reply's render
-check, and Python's selection candidate account.
+Open, in short: the PROMPT (see "What a run is told" below for what still differs) and Python's
+selection candidate account.
 
 Closed since: Mentis's tooling record (`runtime_evidence.tooling`, 20 fields), the session's
 Workflow-line signature (see "A changed Workflow") and the managed delivery audit (the grant as
@@ -104,6 +104,29 @@ check. The oracle's `prompt` entry stays open until they are.
 
 `mars/managed.rs` writes canonical JSON as `message_context.canonical` does, every character as itself.
 It escaped non-ASCII before, so a managed request containing any was refused natively.
+
+## The answer post of an ended run
+
+`mars/run_reply.rs`, as `dispatch`'s completion path: decision forms the run asked with no post go on
+its answer post, however the run ended after answering (`pending_forms_unattached` on the end act
+where one could not); for the reply the boundary itself wrote, its Markdown is checked with the UI's
+engine (`rendering` on `result-returned`, "not built" said as Python says it), a choice for the owner
+written into it instead of asked is asked as one decision form on it (`from_prose`), and the check
+says so. `mentis-ops/src/choices.rs` is `conversation/choices.py` and the readings of
+`web/prose_decisions.py` (`tests/choices_superset.rs` compares 157,000 texts);
+`tests/native_run_reply.rs` compares every record written, with the check built and not built. One
+difference: an engine failure is worded natively (Python names its own exception). Each step is its
+own transaction, as in Python the post stands whatever its check says. The run's end is built on a
+blocking thread. `respond` still forwards a reply that could hold a choice (M3).
+
+## The learning evaluation at a run's end (a bridge)
+
+`learning.after_run` is still Python's: its readings use the governance composer and word recall,
+which are not native yet. The front asks for it once, after what resumes is claimed, however a run
+ended (`POST /private/learning` with the request and the run's start; not for a held start or a
+halted or restarted run). Python answers at once, reads on its own thread, and an evaluation it opens
+is dispatched natively. Retire the route when the reading is Rust's. Tests:
+`tests/native_dispatch.rs`, `tests/test_learning_bridge.py`.
 
 ## Consent a runtime enforces
 

@@ -1314,6 +1314,10 @@ PEER_HEADER = "X-Mentis-Peer"
 #: Where the front hands this process a session grant it minted (M3,
 #: `_adopt_session_privately`), and with `/drop` gives one back.
 SESSION_ADOPT_PATH = "/private/grants/session"
+#: A run the front dispatched has ended: the learning evaluation Python still
+#: owns is asked for it (`_learn_privately`). A BRIDGE, retired when
+#: `operational.learning.after_run` is native.
+LEARNING_PATH = "/private/learning"
 BOOT_SECRET_HEADER = "X-Mentis-Boot-Secret"
 BOOT_SECRET_ENV = "MENTIS_BOOT_SECRET"
 
@@ -7266,9 +7270,11 @@ class _Handler(BaseHTTPRequestHandler):
         mirrored = self.state.agents.authority.mirror is not None
         adopting = mirrored and path in (SESSION_ADOPT_PATH,
                                          SESSION_ADOPT_PATH + "/drop")
-        known = activating or adopting or (
+        learning = path == LEARNING_PATH
+        known = activating or adopting or learning or (
             mirrored and path in ("/private/grants", "/private/grants/position"))
-        if not known or method != ("POST" if activating or adopting else "GET"):
+        posted = activating or adopting or learning
+        if not known or method != ("POST" if posted else "GET"):
             self._send(404, {"error": "no such semantic surface"})
         elif not self._from_front():
             self._send(403, {"error": "this is for the front that started with "
@@ -7278,12 +7284,49 @@ class _Handler(BaseHTTPRequestHandler):
             self._activate_privately(*activating)
         elif adopting:
             self._adopt_session_privately(path)
+        elif learning:
+            self._learn_privately()
         elif path == "/private/grants":
             self._send(200, self.state.agents.authority.mirror_pull())
         else:
             self._send(200, self.state.agents.authority.mirror_position(
                 os.getpid()))
         return True
+
+    def _learn_privately(self) -> None:
+        """`POST /private/learning`: a run the front dispatched has ended, so the
+        question every run's end asks (`learning.after_run`) is asked of it, as
+        `dispatch._dispatch_to_its_end` asked it. Answered at once; the reading
+        runs on its own thread, once, and an evaluation it opens is handed to the
+        front's dispatcher (`dispatch_soon`). The front does not ask for a run
+        held for a deployment or halted for a narrowed consent."""
+        try:
+            length = self._declared_length()
+        except ValueError:
+            length = -1
+        raw = self._read_body(length) if 0 < length <= 64 * 1024 else b""
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            body = None
+        expectation = body.get("expectation") if isinstance(body, dict) else None
+        execution = body.get("execution") if isinstance(body, dict) else None
+        if not isinstance(expectation, str) or not expectation \
+                or not (execution is None or isinstance(execution, str)):
+            return self._send(400, {"ok": False, "why": "a malformed run end"})
+        st = self.state
+
+        def consider():
+            try:
+                from mentis.operational import learning
+                learning.after_run(st, expectation, execution=execution)
+            except Exception:                                 # noqa: BLE001
+                import traceback
+                traceback.print_exc()
+
+        threading.Thread(target=consider, name="learning-after-run",
+                         daemon=True).start()
+        return self._send(200, {"ok": True})
 
     def _adopt_session_privately(self, path) -> None:
         """`POST /private/grants/session`: a session grant the front minted in
