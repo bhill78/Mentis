@@ -102,6 +102,17 @@ fn every_case_composes_as_python_composes_it() {
                 request: "",
             },
         );
+        // A SHAPE NOT COMPOSED HERE YET IS REFUSED WHOLE, with its reason, never composed short.
+        if let Some(why) = text(&args["unported"]) {
+            match &composed {
+                Err(mentis_ops::OpError::NotOwned { why: said }) if said.contains(why) => {}
+                other => failures.push(format!(
+                    "{name}: expected `not owned: {why}`, got {:?}",
+                    other.as_ref().map(|c| c.components.len())
+                )),
+            }
+            continue;
+        }
         let composition = match composed {
             Ok(composition) => composition,
             Err(error) => {

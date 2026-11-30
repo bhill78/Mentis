@@ -240,8 +240,95 @@ def seed(root):
                                    repository={"path": "/home/x/oatmeal"},
                                    activity=f"{for_mentis}#build")
 
+    # ---- 8. the knowledge channel -------------------------------------------------------------------
+    know = conversation("Knowing")
+    say(know, owner, "What about the zebrafish pipeline?", to=[agent])
+    for n in range(7):
+        corpus.create_and_establish(
+            kind="lesson", attributed_to=owner,
+            body={"text": f"The zebrafish pipeline needs warmup {n}."})
+    recorded_ids = []
+    for n in range(7):
+        recorded_ids.append(ladder_writes.record(
+            cv, kind="finding", by=agent, basis=[posts[0]],
+            body={"text": f"The zebrafish pipeline stalled in run {n}."})["entry"])
+    cases["knowledge"] = dict(conversation=know, participant=agent,
+                              question="zebrafish pipeline")
+    for n in range(7):
+        corpus.create_and_establish(
+            kind="lesson", attributed_to=owner,
+            body={"text": f"The quokka census counted {n} burrows."})
+        ladder_writes.record(cv, kind="finding", by=agent, basis=[posts[0]],
+                             context={"conversation": know, "turn": posts[0]},
+                             body={"text": f"A narwhal tusk measured {n} metres."})
+    cases["knowledge-adopted"] = dict(conversation=know, participant=agent,
+                                      question="quokka census")
+    cases["knowledge-recorded"] = dict(conversation=know, participant=agent,
+                                       question="How long is a narwhal tusk?")
+    cases["knowledge-nothing"] =dict(conversation=know, participant=agent,
+                                      question="xylophone quartet")
+    corpus.create_and_establish(
+        kind="lesson", attributed_to=owner,
+        body={"text": "Okapi habitats are humid.\nA second line, never delivered whole.",
+              "limits": "Only the Ituri forest was surveyed."})
+    ladder_writes.record(cv, kind="finding", by=agent, basis=[posts[1]],
+                         body={"text": "An okapi was photographed twice in the survey " + "z" * 300})
+    cases["knowledge-mixed"] = dict(conversation=know, participant=agent,
+                                    question="okapi survey habitats")
+
+    # ---- 9. owner decisions, with what the owner has since replied past -------------------------------
+    dec = conversation("Decided")
+    work_post = say(dec, owner, "Design the façade.", to=[agent])
+    work = cv.expect(work_post, of=agent, kind="result", by=owner)
+    asked_post = say(dec, agent, "Which colour?", to=[owner])
+    asked_open = cv.expect(asked_post, of=owner, kind="decision", by=agent, caused_by=work,
+                           detail={"question": "Which colour should the façade be?\nmore"})
+    asked_answered = cv.expect(asked_post, of=owner, kind="decision", by=agent, caused_by=work,
+                               because="Ship on Friday or Monday?")
+    cv.record_act(actor=owner, act="decision-answered", conversation=dec, caused_by=asked_answered,
+                  detail={"label": "Monday"})
+    asked_words = cv.expect(asked_post, of=owner, kind="decision", by=agent)
+    reply = say(dec, owner, "Do it the way we discussed.", to=[agent], replies_to=asked_post)
+    cv.record_act(actor=owner, act="decision-answered", conversation=dec, caused_by=asked_words,
+                  detail={"reply": reply})
+    closed = cv.expect(asked_post, of=owner, kind="decision", by=agent, because="Withdrawn?")
+    cv.record_act(actor=agent, act="expectation-met", conversation=dec, caused_by=closed, detail={})
+    answer = say(dec, agent, "Round one of the design.", to=[owner])
+    cv.record_act(actor=agent, act="turn-said", conversation=dec, turn=answer, caused_by=work,
+                  detail={"answers_request": work})
+    again = say(dec, owner, "Good; now round two.", to=[agent], replies_to=answer)
+    cv.expect(again, of=agent, kind="result", by=owner)
+    cases["decisions"] = dict(conversation=dec, participant=agent, carrying=again)
+
+    # ---- 10. posts included from other Conversations; renames ----------------------------------------
+    inc = conversation("Including")
+    say(inc, owner, "Something of our own.", to=[agent])
+    cv.include(inc, by=owner, add=[posts[1], posts[5], posts[4]])
+    cv.rename_conversation(talk, "The façade, renamed", by=owner)
+    cv.rename_participant(helper, "@Zed", by=owner)
+    cases["included"] = dict(conversation=inc, participant=agent)
+    cases["renamed"] = dict(conversation=talk, participant=agent)
+
+    # ---- 11. evidence of trying it ----------------------------------------------------------------------
+    tried = conversation("Tried")
+    proven = rule("Deploy from a tagged commit.")
+    place(proven, tried)
+    for n, result in enumerate(("worked", "failed", "worked", "worked")):
+        ladder_writes.record(cv, kind="outcome", by=agent, outcome_of=proven, in_context=tried,
+                             body={"text": f"Attempt {n}.", "result": result,
+                                   "attempted": n % 2 == 0})
+    cases["tried"] = dict(conversation=tried, participant=agent)
+
+    # ---- 12. what is not composed natively yet: it must say so ---------------------------------------
+    from mentis.conversation import anchors
+    made = anchors.create_anchor(cv, {"version": posts[1], "type": "version"}, by=owner)
+    dive = anchors.deep_dive(cv, made["anchor"], {"why": "to look closer"}, by=owner)
+    cases["opened-from"] = dict(conversation=dive["conversation"], participant=agent,
+                                unported="a Conversation opened from an anchor")
+
     result = {}
     for name, args in cases.items():
+        unported = args.pop("unported", None)
         known = args.pop("known", ())
         repository = args.pop("repository", UNSTATED)
         composition = cv.compose(**args)
@@ -251,7 +338,8 @@ def seed(root):
         result[name] = {
             "args": {**args, "known": list(known),
                      **({} if repository is UNSTATED else {"repository": repository}),
-                     "repository_stated": repository is not UNSTATED},
+                     "repository_stated": repository is not UNSTATED,
+                     **({"unported": unported} if unported else {})},
             "components": [{**dataclasses.asdict(c), "also": list(c.also),
                             "governs": c in governing} for c in composition.components],
             "withheld": list(composition.withheld),
