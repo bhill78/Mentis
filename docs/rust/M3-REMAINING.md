@@ -66,7 +66,7 @@ Status has three meanings:
 | `propose_revision` | Rust-owned | `ladder_writes`. |
 | `anchor` | Rust-owned | `conversation_interactions`; version and text-range anchor writer with grapheme boundary checks. |
 | `react` | Rust-owned | `conversation_interactions`; anchor reaction writer with change tracing and ownership enforcement. |
-| `deep_dive` | Still Python | Conversation interaction/delegation family. |
+| `deep_dive` | Rust-owned | `conversation_interactions`; child conversation opener linked to anchor with opening turn and causal acts. |
 | `attach_follow_up` | Rust-owned | `follow_ups`; hands follow-up requests to open work with native continuation/recovery. |
 | `resume_intake` | Still Python | M4 continuation family using native dispatch. |
 | `respond` | Rust-owned | `respond`; close outcome, choice, placement and dispatch variants now that M4 is native. |
@@ -98,13 +98,14 @@ Progress after the inventory commit:
   (`authority_in_force`), enforces standing workflow validity and project repository
   admission, and records the expectation-assigned act with authority snapshot in one
   keyed M2 transaction.
-- `anchor` and `react` are Rust-owned by the `conversation_interactions` family. They provide
+- `anchor`, `react` and `deep_dive` are Rust-owned by the `conversation_interactions` family. They provide
   place/version anchoring (both full-version and text-range grapheme boundary validation
-  with UTF-16 offset support) and short token reactions (with change history and caller
-  ownership enforcement), executing keyed writes inside the M2 writer transaction with
+  with UTF-16 offset support), short token reactions (with change history and caller
+  ownership enforcement), and deep dive child conversation creation (with opening turn,
+  links, and causal acts), executing keyed writes inside the M2 writer transaction with
   byte-for-byte parity against the Python oracle.
 
-The remaining baseline count is therefore **17 still-Python names**.
+The remaining baseline count is therefore **16 still-Python names**.
 
 ## M4 blockers that are now removed
 

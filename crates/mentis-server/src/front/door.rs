@@ -497,7 +497,7 @@ fn forward_or_busy(why: &'static str) -> Door {
 
 /// Whether `op` is a Turn op whose family `MENTIS_RUST_WRITES` names.
 fn turn_writes(shared: &Shared, op: &str) -> bool {
-    turns::family(op).is_some_and(|f| shared.writes(f))
+    turns::family(op).is_some_and(|f| shared.writes(f) || shared.writes(op))
 }
 
 /// A Turn op through the M2 writer, as [`artifact_answer`] does an artifact op: the grant's
