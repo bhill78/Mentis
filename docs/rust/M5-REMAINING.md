@@ -191,11 +191,13 @@ report", head `38ebeec1`).
 
 ## Port order (mandatory families)
 
-1. **Agent request post** (§1.1 slice 1, with §1.2's door): the Python-free core's missing core
-   loop. Behind `MENTIS_RUST_WRITES` (new `posting` family) while Python is attached; the
-   no-Python route table gains it with `python_handler: false`.
+1. **Mostly done** — posting through `/fluid/api/posts` (§1.1 items 1-5: record-only, requests,
+   replies, permissions, unaddressed requests and their hand-over, choices). Behind
+   `MENTIS_RUST_WRITES` family `posting` while Python is attached. Left: §1.1's residual forwards
+   (execution mode, stated requirements, repository/reach, reconsideration/recovery/permission
+   questions, live-run consent recheck) and the production door (§1.2).
 2. **Thread/linked/read seams of ordinary shape** (§2: edited/deleted Turns,
-   `continues_work` asks, >64 links, topic+thread/ids).
+   `continues_work` asks, >64 links, topic+thread/ids). Threads are native to 512 Turns.
 3. **Brief live overlay + delegated trees + forms + detailed briefs** (§3), then **recall mixed
    ranks** with maintained ranking statistics (needs its own additive migration).
 4. **Forms family**: `answer`, `timer`, fillable-block `find` hits (§4, §5).
