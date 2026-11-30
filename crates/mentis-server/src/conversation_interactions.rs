@@ -216,12 +216,14 @@ pub(crate) fn anchor(
 
     let mut existing_aid: Option<String> = None;
     let mut existing_entry: Option<Entry> = None;
-    for (aid, _) in rec.links_to(&root, "anchors-in")? {
-        if let Some(a_entry) = rec.entry(&aid)? {
-            if a_entry.body.get("selector") == Some(&sel) {
-                existing_aid = Some(aid);
-                existing_entry = Some(a_entry);
-                break;
+    for (_, from_aid) in rec.links_to(&root, "anchors-in")? {
+        if let Some(aid) = from_aid {
+            if let Some(a_entry) = rec.entry(&aid)? {
+                if a_entry.body.get("selector") == Some(&sel) {
+                    existing_aid = Some(aid);
+                    existing_entry = Some(a_entry);
+                    break;
+                }
             }
         }
     }
