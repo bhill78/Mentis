@@ -73,6 +73,16 @@ fn caused(reader: &dyn RecordReader, act: &str, cause: &str) -> Vec<(String, Val
     out
 }
 
+/// A story as its acts, reasons and why, for a failure's message.
+fn told(story: &[(String, String, String, Value)]) -> Vec<String> {
+    story
+        .iter()
+        .map(|(act, actor, because, detail)| {
+            format!("{act} by {actor}: {because} {}", detail["reasons"])
+        })
+        .collect()
+}
+
 /// (act, actor, because, detail) of every act caused by `request`, in write order.
 fn story(reader: &dyn RecordReader, request: &str) -> Vec<(String, String, String, Value)> {
     let mut scope = reader.read_scope(ReadClass::Foreground).unwrap();
@@ -149,8 +159,8 @@ async fn a_claim_made_through_respond_is_held_for_the_run_and_met_by_its_native_
             Instant::now() < deadline,
             "the parent was not met: answered {:?}\nchild {:#?}\nparent {:#?}",
             std::fs::read_to_string(&log),
-            story(reader.as_ref(), &child),
-            story(reader.as_ref(), &parent),
+            told(&story(reader.as_ref(), &child)),
+            told(&story(reader.as_ref(), &parent)),
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
