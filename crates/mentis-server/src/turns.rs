@@ -31,7 +31,7 @@ use crate::artifacts::{
 use crate::leases::{Answer, Forward, plain_refusal, structured};
 
 /// The ops this module answers.
-pub const MOVED: [&str; 25] = [
+pub const MOVED: [&str; 26] = [
     "record_discovered_work",
     "respond",
     "request_decision",
@@ -57,6 +57,7 @@ pub const MOVED: [&str; 25] = [
     "react",
     "deep_dive",
     "arm_detached",
+    "await_work",
 ];
 
 /// The ops this module answers for a hand-started session (`manual-session`) too, with the
@@ -109,6 +110,7 @@ pub fn family(op: &str) -> Option<&'static str> {
         "summon_participant" => Some("summon_participant"),
         "attach_follow_up" => Some("follow_ups"),
         "arm_detached" => Some("detached"),
+        "await_work" => Some("waits"),
         "change_workflow" => Some("workflow_writes"),
         "anchor" | "react" | "deep_dive" => Some("conversation_interactions"),
         "record_request" => Some("record_request"),
@@ -1378,6 +1380,7 @@ fn run(rec: &mut Rec<'_, '_>, op: &str, grant: &Grant, args: &Py, world: &mut Wo
         "react" => crate::conversation_interactions::react(rec, grant, args, world),
         "deep_dive" => crate::conversation_interactions::deep_dive(rec, grant, args, world),
         "arm_detached" => crate::detached::arm_detached(rec, grant, args, world),
+        "await_work" => crate::waits::await_work(rec, grant, args, world),
         _ => fwd("not a Turn op this answers"),
     }
 }
