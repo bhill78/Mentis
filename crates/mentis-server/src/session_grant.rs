@@ -193,7 +193,7 @@ fn label_problem(label: &str) -> bool {
 
 /// `participant_names.alias_problem(alias) is not None`: after a leading `@`, an ASCII letter,
 /// then letters, digits, `-` and `_`.
-fn alias_problem(alias: &str) -> bool {
+pub(crate) fn alias_problem(alias: &str) -> bool {
     let bare = alias.strip_prefix('@').unwrap_or(alias);
     let mut chars = bare.chars();
     !(chars.next().is_some_and(|c| c.is_ascii_alphabetic())
@@ -215,7 +215,7 @@ fn fold(name: &str) -> String {
 }
 
 /// `participant_names.reserved_as(alias) is not None`.
-fn reserved(alias: &str) -> bool {
+pub(crate) fn reserved(alias: &str) -> bool {
     let f = fold(alias);
     !f.is_empty() && RESERVED.iter().any(|n| fold(n) == f)
 }
@@ -294,9 +294,9 @@ pub struct World<'a> {
 }
 
 /// One Participant as `all_participants` gives it: its id and its current alias.
-struct Named {
-    id: String,
-    alias: String,
+pub(crate) struct Named {
+    pub(crate) id: String,
+    pub(crate) alias: String,
 }
 
 fn ids_json(ids: &[String]) -> String {
@@ -305,7 +305,7 @@ fn ids_json(ids: &[String]) -> String {
 
 /// `cv.all_participants()`: every Participant node in append order, a later version left out and
 /// a renamed one presented. A body that holds no text alias forwards.
-fn participants(rec: &mut Rec<'_, '_>) -> R<Vec<Named>> {
+pub(crate) fn participants(rec: &mut Rec<'_, '_>) -> R<Vec<Named>> {
     let mut rows: Vec<(String, Py)> = Vec::new();
     let mut odd = false;
     rec.tx.query(PARTICIPANTS, &[], &mut |row| {

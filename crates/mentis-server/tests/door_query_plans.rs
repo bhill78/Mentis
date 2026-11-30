@@ -503,6 +503,13 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
         ("governed", args(json!({"kind": "rule", "q": "test"}))),
         ("find", args(json!({"q": "release"}))),
         ("find", args(json!({"q": conversation}))),
+        (
+            "recall",
+            args(json!({
+                "work": "quasarnomatchtoken",
+                "conversation": conversation
+            })),
+        ),
     ];
     for r in [&conversation, &turn, &participant, &act] {
         asked.push(("resolve", args(json!({"ref": r}))));
@@ -513,7 +520,13 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     let mut answered = BTreeMap::<&str, (u32, u32)>::new();
     for (op, a) in &asked {
         let got = if object_worker_reads::MOVED.contains(op) {
-            object_worker_reads::read(op, a, &reader, &window)
+            object_worker_reads::read(
+                op,
+                a,
+                &reader,
+                &window,
+                &object_worker_reads::ReadIdentity::default(),
+            )
         } else {
             worker_reads::read(op, a, &reader, 1_764_340_000.0)
         };
@@ -617,6 +630,11 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_server::turns::OUTCOME_STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }
+    // And review evidence's completion reconciliation. Point and caused-by reads are already in
+    // `artifacts::STATEMENTS`; these completion-specific reads are all act/relation indexed.
+    for sql in mentis_server::turns::REVIEW_STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
     // And the material ladder's challenge resolution and FTS-scoped adoption home lookup.
     for sql in mentis_server::turns::LADDER_STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
@@ -664,6 +682,19 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_server::magnet_due::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }
+    // A recalled material entry reaches its recording act by candidate id and the act's unique id.
+    for sql in mentis_ops::recall::STATEMENTS {
+        statements.entry((*sql).to_owned()).or_default();
+    }
+    // Brief's durable composition and bounded ordinary CurrentWork projection.
+    for sql in mentis_ops::brief::STATEMENTS {
+        statements.entry((*sql).to_owned()).or_default();
+    }
+    // CurrentWork's kept substrate refreshes one Conversation's expectation tail by its scoped
+    // sequence index; register it before a public brief can rely on the view.
+    statements
+        .entry(mentis_ops::working_views::CONVERSATION_WORK_SINCE.to_owned())
+        .or_default();
     // And the op key's look, which every keyed write asks, and `contribute` asks of the Brain's
     // Contributions Conversation (`opkeys::find`).
     statements

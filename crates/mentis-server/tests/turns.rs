@@ -258,6 +258,7 @@ fn steps(ids: &Value) -> Vec<Value> {
         odd.as_object_mut().unwrap().remove(k);
     }
     step(&asker("E-d15"), op, odd);
+
     let mut free = one_choice("d16");
     free["options"] = Value::Null;
     free["presentation"]["type"] = json!("free_response");
@@ -319,6 +320,62 @@ fn steps(ids: &Value) -> Vec<Value> {
     let mut approve = approval("d30");
     approve["question"] = json!("Approve thi\u{17f} work?");
     step(&asker("E-d30"), op, approve);
+
+    // `record_verdict`: review evidence is keyed with the carried request and identity from the
+    // grant.  A pass on this ordinary (non-review) request reconciles nothing.
+    let op = "record_verdict";
+    step(
+        &plain,
+        op,
+        json!({"verdict": " block ", "summary": "the cache is still stale",
+               "commit": " abc123 ", "op_key": "v1"}),
+    );
+    step(
+        &plain,
+        op,
+        json!({"verdict": " block ", "summary": "the cache is still stale",
+               "commit": " abc123 ", "op_key": "v1"}),
+    );
+    step(
+        &plain,
+        op,
+        json!({"verdict": "incomplete", "summary": "needs a browser check",
+               "lacks": ["drive_browser", "drive_browser", "observe_capacity"],
+               "op_key": "v2"}),
+    );
+    step(
+        &plain,
+        op,
+        json!({"verdict": "PASS", "summary": "independent checks pass", "op_key": "v3"}),
+    );
+    step(
+        &plain,
+        op,
+        json!({"verdict": "maybe", "summary": "uncertain", "op_key": "v4"}),
+    );
+    step(
+        &plain,
+        op,
+        json!({"verdict": "pass", "summary": "looks good",
+               "lacks": ["drive_browser"], "op_key": "v5"}),
+    );
+    step(
+        &plain,
+        op,
+        json!({"verdict": "incomplete", "summary": "unknown capability",
+               "lacks": ["teleport"], "op_key": "v6"}),
+    );
+    let review = grant(
+        &s("reviewer"),
+        "E-review",
+        Some(&s("review_request")),
+        &c1,
+    );
+    step(
+        &review,
+        op,
+        json!({"verdict": "pass", "summary": "independent checks pass", "op_key": "v7"}),
+    );
 
     // `contribute` by a hand-started session: its host and authorization on every act, the key's
     // included; joined to Contributions the first time; refusals in Python's words.
@@ -483,6 +540,19 @@ fn steps(ids: &Value) -> Vec<Value> {
                                   "op_key": "tp1"}));
     step(&bare, op, json!({"conversation": format!("id-{session_conversation_step:04}-0"),
                             "name": "Session notes", "op_key": "tp2"}));
+
+    // `summon_participant`: creates an established participant when new, joins them to the
+    // conversation, and records the participant-summoned act. Repeat summon finds existing participant
+    // case-insensitively and returns already_existed: true.
+    let op = "summon_participant";
+    step(&organising, op, json!({"alias": "Ada", "about": "mathematician", "op_key": "sm1"}));
+    step(&organising, op, json!({"alias": "Ada", "about": "mathematician", "op_key": "sm1"}));
+    step(&organising, op, json!({"alias": "@ada", "op_key": "sm2"}));
+    step(&organising, op, json!({"alias": "   ", "op_key": "sm3"}));
+    step(&organising, op, json!({"alias": "Bob", "conversation": "ent-ffffffffffff", "op_key": "sm4"}));
+    step(&cli, op, json!({"alias": "Carol", "conversation": format!("id-{session_conversation_step:04}-0"),
+                           "under": s("s_req"), "op_key": "sm5"}));
+    step(&bare, op, json!({"alias": "Dave", "op_key": "sm6"}));
 
     // `record_request` by a hand-started session: a request of its own, with everything it may
     // say; under one it recorded (the owner's permission inherited, never widened), under another
@@ -1056,6 +1126,62 @@ fn suitability_evidence_cost_is_independent_of_tenfold_unrelated_history() {
 }
 
 #[test]
+fn review_reconciliation_cost_is_independent_of_tenfold_unrelated_history() {
+    let (base, ids) = seeded("review-tenfold");
+    let s = |key: &str| ids[key].as_str().unwrap().to_owned();
+    let probe = json!({
+        "grant": grant(&s("reviewer"), "E-review", Some(&s("review_request")), &s("c1")),
+        "op": "record_verdict",
+        "args": {"verdict": "pass", "summary": "independent checks pass"},
+        "at": T0,
+        "ids": (0..12).map(|n| format!("review-cost-{n}")).collect::<Vec<_>>()
+    });
+    let small_root = base.with_file_name("review-small");
+    let large_root = base.with_file_name("review-large");
+    copy(&base, &small_root);
+    copy(&base, &large_root);
+    let run = |root: &Path| {
+        let w = window(root);
+        let (writer, task) = Writer::open(root, WriterConfig::default()).unwrap();
+        let started = Instant::now();
+        let answer = rust_answer(&writer, &w, &probe);
+        let elapsed = started.elapsed();
+        drop(writer);
+        task.join();
+        (answer, elapsed)
+    };
+    let (before, small) = run(&small_root);
+    assert_eq!(before["status"], 200, "{before}");
+    let written = rows(&small_root);
+    let review_rows: Vec<&String> = written["operational"]
+        .iter()
+        .filter(|row| {
+            row.contains("\"review-verdict\"")
+                || row.contains("\"outcome-pending\"")
+                || row.contains("\"expectation-met\"")
+        })
+        .collect();
+    assert!(
+        review_rows.iter().any(|row| {
+            row.contains("\"expectation-met\"") && row.contains(&s("reviewed_claim"))
+        }),
+        "the pending claim was reconciled: {review_rows:#?}"
+    );
+    let grown = grow_unrelated(&large_root, 2_000);
+    assert_eq!(grown["turns"], 2_000);
+    let (after, large) = run(&large_root);
+    assert_eq!(after, before, "unrelated history cannot change review completion");
+    eprintln!(
+        "review reconciliation over +{} unrelated Turns: {:?} -> {:?}",
+        grown["turns"], small, large
+    );
+    assert!(
+        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+        "tenfold unrelated-history guard: {small:?} -> {large:?}"
+    );
+}
+
+#[test]
 fn adoption_lookup_cost_is_independent_of_tenfold_unrelated_history() {
     let (base, ids) = seeded("adoption-tenfold");
     let grant = session_grant(&ids, "S-adoption-cost", None);
@@ -1354,6 +1480,47 @@ fn session_topic_place_cost_is_independent_of_tenfold_unrelated_history() {
 }
 
 #[test]
+fn summon_participant_cost_is_independent_of_tenfold_unrelated_history() {
+    let (base, ids) = seeded("summon-tenfold");
+    let s = |key: &str| ids[key].as_str().unwrap().to_owned();
+    let mut grant = grant(&s("coach"), "E-summon-cost", Some(&s("plain")), &s("c1"));
+    grant["scope"] = json!("organising");
+    let probe = json!({
+        "grant": grant, "op": "summon_participant",
+        "args": {"alias": "TenfoldParticipant"}, "at": T0,
+        "ids": (0..8).map(|n| format!("sm-{n}")).collect::<Vec<_>>()
+    });
+    let small_root = base.with_file_name("summon-small");
+    let large_root = base.with_file_name("summon-large");
+    copy(&base, &small_root);
+    copy(&base, &large_root);
+    let run = |root: &Path| {
+        let w = window(root);
+        let (writer, task) = Writer::open(root, WriterConfig::default()).unwrap();
+        let started = Instant::now();
+        let answer = rust_answer(&writer, &w, &probe);
+        let elapsed = started.elapsed();
+        drop(writer);
+        task.join();
+        (answer, elapsed)
+    };
+    let (before, small) = run(&small_root);
+    assert_eq!(before["status"], 200, "{before}");
+    let grown = grow_unrelated(&large_root, 2_000);
+    assert_eq!(grown["turns"], 2_000);
+    let (after, large) = run(&large_root);
+    assert_eq!(after, before, "unrelated history cannot change summon behavior");
+    eprintln!(
+        "summon_participant over +{} unrelated Turns: {:?} -> {:?}",
+        grown["turns"], small, large
+    );
+    assert!(
+        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+        "tenfold unrelated-history guard: {small:?} -> {large:?}"
+    );
+}
+
+#[test]
 fn concurrent_sends_of_one_key_are_recorded_once() {
     let (base, ids) = seeded("concurrent");
     let s = |k: &str| ids[k].as_str().unwrap().to_owned();
@@ -1564,6 +1731,24 @@ fn concurrent_outcomes_of_one_key_are_recorded_once() {
         },
         "record_outcome",
         "manual-session-outcome-recorded",
+    );
+}
+
+#[test]
+fn concurrent_summons_of_one_key_are_recorded_once() {
+    sixteen_at_once(
+        "concurrent-summon",
+        |ids| {
+            let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+            let mut grant = grant(&s("coach"), "E-summon-conc", Some(&s("plain")), &s("c1"));
+            grant["scope"] = json!("organising");
+            (
+                grant,
+                json!({"alias": "ConcRunner", "conversation": ids["c1"], "op_key": "same"}),
+            )
+        },
+        "summon_participant",
+        "participant-summoned",
     );
 }
 
@@ -1793,6 +1978,29 @@ fn what_rust_forwards_it_leaves_unwritten() {
         let got = rust_answer(&writer, &w, &step);
         assert!(got.get("forwarded").is_some(), "case {i} forwards: {got}");
         println!("case {i}: {}", got["forwarded"]);
+    }
+    drop(writer);
+    task.join();
+    assert_eq!(rows(&base), before, "nothing written");
+}
+
+/// A reserved or former alias is refused by Python with what to do instead (`participant_alias_refusal`:
+/// former aliases from Participant lineage, reserved names from the live runtime registry). Rust forwards
+/// that refusal rather than word it from a static list, and writes nothing.
+#[test]
+fn a_reserved_summon_forwards_and_writes_nothing() {
+    let (base, ids) = seeded("summon-reserved");
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let mut g = grant(&s("coach"), "E-plain", Some(&s("plain")), &s("c1"));
+    g["scope"] = json!("organising");
+    let before = rows(&base);
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    for (i, alias) in ["Codex", "@gemini", "Claude"].iter().enumerate() {
+        let step = json!({"grant": g, "op": "summon_participant", "args": {"alias": alias, "op_key": format!("rs{i}")},
+                          "at": T0, "ids": (0..20).map(|n| format!("rs{i}-{n}")).collect::<Vec<_>>()});
+        let got = rust_answer(&writer, &w, &step);
+        assert!(got.get("forwarded").is_some(), "{alias} forwards: {got}");
     }
     drop(writer);
     task.join();

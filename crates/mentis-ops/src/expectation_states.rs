@@ -558,7 +558,10 @@ fn state(expectation: &Act, batch: &Batch<'_>) -> Result<ExpectationState, OpErr
 
 /// `_expectation_states(rows, open_only=False)` of these ids, in the order asked. An id that isn't
 /// an expectation is left out, where Python raises at it: what that means is the route's to say.
-fn states(scope: &mut dyn ReadScope, ids: &[String]) -> Result<Vec<ExpectationState>, OpError> {
+pub(crate) fn states(
+    scope: &mut dyn ReadScope,
+    ids: &[String],
+) -> Result<Vec<ExpectationState>, OpError> {
     Ok(states_and_under(scope, ids)?.0)
 }
 

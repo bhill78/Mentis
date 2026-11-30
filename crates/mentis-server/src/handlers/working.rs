@@ -174,6 +174,7 @@ mod tests {
             window: Arc::new(Window::new(&root, &root.join("no-dist"))),
             runs: Arc::new(mentis_ops::working_views::Registry::new(1)),
             needs_you: Arc::new(mentis_ops::working_views::Registry::new(1)),
+            conversation_work: Arc::new(mentis_ops::working_views::Registry::new(1)),
         };
         ask(&context)
     }
