@@ -210,8 +210,25 @@ async fn native_run_end_acts_match_the_python_dispatcher_over_the_same_mars_tran
     unsafe { std::env::set_var("MENTIS_DISPATCH", "rust") };
     let mut failures = Vec::new();
     let mut hit = std::collections::BTreeSet::new();
+    let prompts = std::fs::canonicalize(env!("CARGO_TARGET_TMPDIR"))
+        .unwrap()
+        .join(format!("native-telemetry-prompts-{}", std::process::id()));
+    std::fs::create_dir_all(&prompts).unwrap();
     for case in CASES {
+        // WHAT EACH RUN IS TOLD: the stand-in writes the prompt it receives to the file named.
+        let (native_prompt, python_prompt) = (
+            prompts.join(format!("{case}-native.txt")),
+            prompts.join(format!("{case}-python.txt")),
+        );
+        unsafe { std::env::set_var("MENTIS_STAND_IN_PROMPT", &native_prompt) };
         let (native_root, python_root, native_seed) = native_run(case).await;
+        unsafe { std::env::set_var("MENTIS_STAND_IN_PROMPT", &python_prompt) };
+        unsafe {
+            std::env::set_var(
+                "MENTIS_TELEMETRY_PROMPTS",
+                std::env::join_paths([&native_prompt, &python_prompt]).unwrap(),
+            )
+        };
         let python_seed = native_seed.clone();
         oracle(
             "native_telemetry_e2e_side.py",
@@ -251,6 +268,7 @@ async fn native_run_end_acts_match_the_python_dispatcher_over_the_same_mars_tran
         let _ = std::fs::remove_dir_all(native_root);
         let _ = std::fs::remove_dir_all(python_root);
     }
+    let _ = std::fs::remove_dir_all(&prompts);
     // A listed difference no case shows any more is stale: the lists say exactly what differs.
     let tables = oracle("native_telemetry_e2e_side.py", &["tables"], "");
     for listed in ["accepted", "open"] {

@@ -78,30 +78,35 @@ OPEN = {
     # change): see m4select-STATUS "Found: Workflow change".
     "end.detail.runtime_session.workflow": "native signs another input than the Workflow-change line",
 }
+# WHAT THE RUN IS TOLD. The native prompt (`mars/prompt.rs`) is not Python's payload: it lacks the
+# orientation block, frames the managed context differently, gives a one-line reply format instead
+# of the block rules, omits the tooling section (with its process-safety rule) and most of the
+# claim guidance. See m4select-STATUS "Found: native prompt".
+OPEN["prompt"] = "native prompt composition is not Python's payload"
 # THE MANAGED REQUEST'S DELIVERY AUDIT (`magnet-context-execution`, `mars/managed.rs`), compared act
 # by act now that native records Python's four stages (prepared, reserved, sent/failed, supplied):
 OPEN.update({
-    "after.magnet-context-execution[0].detail.prepared_payloads.full": "the full payload digests differ; NOT established whether beyond the run-specific ids the prompt carries (the oracle sees digests, not text)",
+    "after.magnet-context-execution[0].detail.prepared_payloads.full": "the prompts differ (see the `prompt` entry): their digests do too",
     "after.magnet-context-execution[0].detail.requested_grant.persona": "native grant record lacks `persona`",
     "after.magnet-context-execution[0].detail.requested_grant.delivered": "native grant record carries `delivered`, Python's grant basis does not",
     "after.magnet-context-execution[0].detail.requested_grant.instance": "native grant record carries `instance`, Python's grant basis does not",
     "after.magnet-context-execution[1].detail.grant.corpus": "native grant record lacks `corpus`",
     "after.magnet-context-execution[1].detail.grant.persona": "native grant record lacks `persona`",
-    "after.magnet-context-execution[1].detail.prepared_payloads.full": "the full payload digests differ; NOT established whether beyond the run-specific ids the prompt carries (the oracle sees digests, not text)",
+    "after.magnet-context-execution[1].detail.prepared_payloads.full": "the prompts differ (see the `prompt` entry): their digests do too",
     "after.magnet-context-execution[1].detail.phase": "native says phase `delivery` on the reservation; Python says none",
     "after.magnet-context-execution[2].detail.delivery_at": "native keeps no instant for the delivery report",
     "after.magnet-context-execution[2].detail.grant.corpus": "native grant record lacks `corpus`",
     "after.magnet-context-execution[2].detail.grant.persona": "native grant record lacks `persona`",
     "after.magnet-context-execution[2].detail.reservation.grant.corpus": "native grant record lacks `corpus`",
     "after.magnet-context-execution[2].detail.reservation.grant.persona": "native grant record lacks `persona`",
-    "after.magnet-context-execution[2].detail.reservation.prepared_payloads.full": "the full payload digests differ; NOT established whether beyond the run-specific ids the prompt carries (the oracle sees digests, not text)",
+    "after.magnet-context-execution[2].detail.reservation.prepared_payloads.full": "the prompts differ (see the `prompt` entry): their digests do too",
     "after.magnet-context-execution[3].detail.acknowledged": "native says `native_prompt` where Python says what acknowledged it (`session_update`)",
     "after.magnet-context-execution[3].detail.delivery_at": "native keeps no instant for the delivery report",
     "after.magnet-context-execution[3].detail.grant.corpus": "native grant record lacks `corpus`",
     "after.magnet-context-execution[3].detail.grant.persona": "native grant record lacks `persona`",
     "after.magnet-context-execution[3].detail.reservation.grant.corpus": "native grant record lacks `corpus`",
     "after.magnet-context-execution[3].detail.reservation.grant.persona": "native grant record lacks `persona`",
-    "after.magnet-context-execution[3].detail.reservation.prepared_payloads.full": "the full payload digests differ; NOT established whether beyond the run-specific ids the prompt carries (the oracle sees digests, not text)",
+    "after.magnet-context-execution[3].detail.reservation.prepared_payloads.full": "the prompts differ (see the `prompt` entry): their digests do too",
     "after.magnet-context-execution[3].detail.reported_state": "a turn that fails after its prompt was acknowledged is `failed` natively, `supplied` in Python",
     "after.magnet-context-execution[3].detail.state": "a turn that fails after its prompt was acknowledged is `failed` natively, `supplied` in Python",
     "after.magnet-context-execution[3].because": "native records no reason on a failed delivery report",
@@ -410,6 +415,19 @@ def _compare(native_root: str, python_root: str) -> None:
     if native["end"].get("turn") or python["end"].get("turn"):
         _diff(nn(_entry(native_root, native["end"].get("turn"))),
               pn(_entry(python_root, python["end"].get("turn"))), "reply", out)
+    # WHAT EACH RUN WAS TOLD: the prompt the stand-in received on each side, ids by role.
+    told = os.environ.get("MENTIS_TELEMETRY_PROMPTS")
+    if told:
+        n_path, p_path = told.split(os.pathsep)
+        n_text = pathlib.Path(n_path).read_text(encoding="utf-8") if pathlib.Path(n_path).exists() else None
+        p_text = pathlib.Path(p_path).read_text(encoding="utf-8") if pathlib.Path(p_path).exists() else None
+        n_lines = nn(n_text).splitlines() if n_text is not None else None
+        p_lines = pn(p_text).splitlines() if p_text is not None else None
+        if n_lines != p_lines:
+            import difflib
+            out.append({"path": "prompt", "what": "the prompts differ",
+                        "diff": list(difflib.unified_diff(p_lines or [], n_lines or [],
+                                                          "python", "native", lineterm="", n=1))[:120]})
     # Instant order across the start, the end and their act instants.
     n_at: dict = {}
     p_at: dict = {}
