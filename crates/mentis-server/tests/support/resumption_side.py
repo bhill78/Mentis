@@ -18,8 +18,10 @@ follow-ups; a continuation; work stopped by the owner, and work already met.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
+import time
 from types import SimpleNamespace
 
 from mentis import worker
@@ -341,15 +343,42 @@ def seed(root):
     work("helper_stopped")
     detached("helper_stopped", stopped=True)
 
+    # Helpers armed and not yet reported, their token known (`report` steps): one whose arming
+    # run ended, one the owner stopped, one whose run is still going, one that waited past its
+    # deadline.
+    def armed(key, *, stopped=False, ended=True, expires=600):
+        work(key, ended=ended)
+        promise = cv.say(c1, coach, [text(f"I will report on {key}")],
+                         replies_to=out[key + "_turn"])
+        out[key + "_arm"] = cv.record_act(
+            actor=coach, act="detached-armed", conversation=c1, turn=promise,
+            execution=f"E-{key}", runtime="claude", caused_by=out[key],
+            about=[out[key], promise], because="the deploy",
+            detail={"what": "the deploy", "result_location": "deploy.log", "pid": None,
+                    "arming_run": out[key + "_run"],
+                    "expires_at": clock[0] + expires,
+                    "token_hash": hashlib.sha256(f"tok-{key}".encode()).hexdigest()})
+        out[key + "_post"] = promise
+        if stopped:
+            cv.record_act(actor=owner, act="execution-stop-asked", conversation=c1,
+                          caused_by=out[key + "_run"])
+
+    armed("report")
+    armed("report_stopped", stopped=True)
+    armed("report_live", ended=False)
+    armed("report_late", expires=-1)
+
     corpus.close()
     print(json.dumps(out, default=str))
 
 
-def wiring(root, unstartable=False):
+def wiring(root, unstartable=False, armed=False):
     """A Brain for the native dispatcher's own end of a run (`tests/native_resumption.rs`): work
     whose first run ended having handed a piece to another Participant, not yet started.
     `unstartable`: the work records a model that is not text, so its next run cannot be
-    composed (`tests/native_resumption_unstarted.rs`)."""
+    composed (`tests/native_resumption_unstarted.rs`). `armed`: nothing is handed out; the
+    run armed a detached helper whose report token is `tok-wiring`
+    (`tests/native_detached_report.rs`)."""
     from mentis.api import brain, create_corpus
     from mentis.fluid.inspect import brain_key
     corpus = create_corpus(root)
@@ -367,6 +396,22 @@ def wiring(root, unstartable=False):
     run = cv.record_act(actor=agent, act="execution-started", conversation=c, turn=pt,
                         execution="exe-parent-first", runtime="native-stand-in",
                         caused_by=parent, detail={"persona": None})
+    if armed:
+        promise = cv.say(c, agent, [text("I will report on the deploy.")], replies_to=pt)
+        arm = cv.record_act(
+            actor=agent, act="detached-armed", conversation=c, turn=promise,
+            execution="exe-parent-first", runtime="native-stand-in", caused_by=parent,
+            about=[parent, promise], because="the deploy",
+            detail={"what": "the deploy", "result_location": "deploy.log", "pid": None,
+                    "arming_run": run, "expires_at": time.time() + 600,
+                    "token_hash": hashlib.sha256(b"tok-wiring").hexdigest()})
+        cv.record_act(actor=agent, act="result-returned", conversation=c, turn=pt,
+                      execution="exe-parent-first", runtime="native-stand-in", caused_by=run,
+                      detail={"terminal": "reported_done"})
+        print(json.dumps({"brain": brain_key(corpus), "parent": parent, "arm": arm,
+                          "agent": agent}))
+        corpus.close()
+        return
     ct = cv.say(c, agent, [text("Do this piece and hand it back.")], addressed_to=[helper],
                 replies_to=pt)
     child = cv.expect(ct, of=helper, kind="result", by=agent, caused_by=parent,
@@ -404,6 +449,15 @@ def run(root, steps_file):
             out.append({"resumed": made})
         elif s["op"] == "act":
             out.append({"act": cv.record_act(**s["record"])})
+        elif s["op"] == "report":
+            from mentis.operational import detached
+            try:
+                out.append({"status": 200, "body": detached.report(st, s["operation"], s["body"])})
+            except PermissionError as exc:
+                out.append({"status": 403,
+                            "body": {"error": str(exc), "kind": "PermissionError"}})
+            except ValueError as exc:
+                out.append({"status": 400, "body": {"error": str(exc), "kind": "ValueError"}})
         else:
             raise ValueError(s["op"])
     print(json.dumps(out, default=str))
@@ -414,4 +468,5 @@ if __name__ == "__main__":
     {"seed": lambda: seed(sys.argv[2]),
      "wiring": lambda: wiring(sys.argv[2]),
      "wiring-unstartable": lambda: wiring(sys.argv[2], unstartable=True),
+     "wiring-armed": lambda: wiring(sys.argv[2], armed=True),
      "run": lambda: run(sys.argv[2], sys.argv[3])}[sys.argv[1]]()

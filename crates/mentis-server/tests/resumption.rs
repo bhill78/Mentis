@@ -7,11 +7,13 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use mentis_ops::window::Window;
 use mentis_record::pyjson;
 use mentis_record::write::{ActRecord, Writer, WriterConfig};
-use mentis_server::resumption;
+use mentis_server::{detached, resumption, turns};
 use serde_json::{Value, json};
 
 fn repo_root() -> PathBuf {
@@ -124,7 +126,11 @@ impl Script<'_> {
     fn push(&mut self, mut step: Value) -> String {
         let n = self.steps.len() + 1;
         step["at"] = json!(T0 + n as f64);
-        step["ids"] = json!((0..6).map(|i| format!("opr-step{n:04}x{i}")).collect::<Vec<_>>());
+        step["ids"] = json!(
+            (0..6)
+                .map(|i| format!("opr-step{n:04}x{i}"))
+                .collect::<Vec<_>>()
+        );
         self.steps.push(step);
         format!("opr-step{n:04}x0")
     }
@@ -139,6 +145,11 @@ impl Script<'_> {
     fn after_run(&mut self, expectation: &str) {
         let expectation = self.id(expectation);
         self.push(json!({"op": "after_run", "expectation": expectation}));
+    }
+
+    /// `POST /api/detached/{op}/report` with this body.
+    fn report(&mut self, operation: &str, body: Value) {
+        self.push(json!({"op": "report", "operation": operation, "body": body}));
     }
 
     /// One act between two claims; answers its id.
@@ -236,10 +247,69 @@ fn steps(ids: &Value) -> Vec<Value> {
     let run = s.id("live_run");
     s.act(&coach, "result-returned", &run, Some("E-live"));
     s.after_run("live");
+    reports(&mut s);
     // Nothing waits on these.
     s.after_run("bare");
     s.push(json!({"op": "after_run", "expectation": "opr-nothing"}));
     s.steps
+}
+
+/// A detached helper's report: every refusal in Python's words with nothing written, the reply
+/// and the verdict, the token spent, and what resumes.
+fn reports(s: &mut Script<'_>) {
+    let arm = s.id("report_arm");
+    let good = |token: &str| {
+        json!({"token": token, "result": "succeeded", "summary": "  deployed and healthy  ",
+            "evidence": ["deploy.log", "commit abc123"]})
+    };
+    for operation in ["opr-nothing", "report_run"] {
+        let operation = if operation == "opr-nothing" {
+            operation.to_owned()
+        } else {
+            s.id(operation)
+        };
+        s.report(&operation, good("tok-report"));
+    }
+    s.report(&arm, good("tok-report-other"));
+    s.report(&arm, json!({"result": "succeeded", "summary": "x"}));
+    s.report(
+        &arm,
+        json!({"token": 7, "result": "succeeded", "summary": "x"}),
+    );
+    for body in [
+        json!({"token": "tok-report", "summary": "x"}),
+        json!({"token": "tok-report", "result": "done", "summary": "x"}),
+        json!({"token": "tok-report", "result": ["succeeded"], "summary": "x"}),
+        json!({"token": "tok-report", "result": "failed"}),
+        json!({"token": "tok-report", "result": "failed", "summary": " \n "}),
+        json!({"token": "tok-report", "result": "failed", "summary": 3}),
+        json!({"token": "tok-report", "result": "failed", "summary": "x", "evidence": "log"}),
+        json!({"token": "tok-report", "result": "failed", "summary": "x", "evidence": null}),
+        json!({"token": "tok-report", "result": "failed", "summary": "x", "evidence": ["a", 1]}),
+    ] {
+        s.report(&arm, body);
+    }
+    s.report(&arm, good("tok-report"));
+    // Spent, whatever the second report says.
+    s.report(&arm, good("tok-report"));
+    s.report(&arm, json!({"token": "tok-report", "result": "no"}));
+    for (key, result) in [
+        ("report_stopped", "rolled_back"),
+        ("report_live", "unknown"),
+        ("report_late", "failed"),
+    ] {
+        let arm = s.id(&format!("{key}_arm"));
+        // No evidence at all.
+        s.report(
+            &arm,
+            json!({"token": format!("tok-{key}"), "result": result, "summary": "said"}),
+        );
+    }
+    // The end of the run that was still going finds the report that was waiting for it.
+    let run = s.id("report_live_run");
+    let coach = s.id("coach");
+    s.act(&coach, "result-returned", &run, Some("E-report_live"));
+    s.after_run("report_live");
 }
 
 fn py(v: &Value) -> pyjson::Py {
@@ -285,6 +355,37 @@ fn rust_answer(writer: &Writer, root: &Path, s: &Value) -> Value {
             .expect("the run's end is read");
             assert!(after.unread.is_empty(), "left unread: {:?}", after.unread);
             json!({"resumed": after.resumed.iter().map(|(_, act)| act.clone()).collect::<Vec<_>>()})
+        }
+        "report" => {
+            let (root, operation, body) = (
+                root.to_path_buf(),
+                s["operation"].as_str().unwrap().to_owned(),
+                py(&s["body"]),
+            );
+            let window = Arc::new(Window::new(&root, &dist()));
+            let bundle = window.bundle().expect("the render bundle");
+            let done = writer.run(move |tx| {
+                let mut next = |_: &str| ids.remove(0);
+                let token = || None;
+                let mut world = turns::World {
+                    now: at,
+                    new_id: &mut next,
+                    window: &window,
+                    bundle: &bundle,
+                    report_at: None,
+                    token: &token,
+                };
+                detached::report(tx, &root, &operation, &body, &mut world)
+            });
+            let done = done.expect("the report is answered");
+            let body: Value = serde_json::from_str(&done.answer.body.dumps()).unwrap();
+            // What the door starts is what Python hands `_resume`: the resumed work, by its act.
+            assert_eq!(
+                done.dispatch.as_ref().and_then(|d| d.resumed_from.clone()),
+                body["resumed"].as_str().map(str::to_owned),
+                "{body}"
+            );
+            json!({"status": done.answer.status, "body": body})
         }
         "act" => {
             let r = &s["record"];
@@ -387,7 +488,11 @@ fn rust_resumes_work_as_python_does() {
             .unwrap_or("");
         println!("step {i} {} {}: python {p} rust {r}", s["op"], name(what));
         if p != r {
-            differ.push(format!("step {i} {} {}: python {p} rust {r}", s["op"], name(what)));
+            differ.push(format!(
+                "step {i} {} {}: python {p} rust {r}",
+                s["op"],
+                name(what)
+            ));
         }
         match s["op"].as_str().unwrap() {
             "claim" if p["act"].is_null() => not += 1,
@@ -396,7 +501,11 @@ fn rust_resumes_work_as_python_does() {
             _ => {}
         }
     }
-    assert!(differ.is_empty(), "the two sides answer alike:\n{}", differ.join("\n"));
+    assert!(
+        differ.is_empty(),
+        "the two sides answer alike:\n{}",
+        differ.join("\n")
+    );
     assert_eq!(python_says.len(), rust_says.len());
     println!("{made} resumptions recorded, {not} claims that recorded nothing");
     assert!(made >= 20 && not >= 20, "the script covers both answers");
@@ -485,16 +594,13 @@ fn resumption_cost_is_independent_of_tenfold_unrelated_history() {
         let (writer, task) = Writer::open(root, WriterConfig::default()).unwrap();
         let started = Instant::now();
         let mut said = Vec::new();
-        for (n, work) in ["aw_pause", "kidform", "aw_run", "ch_a"].into_iter().enumerate() {
+        for (n, work) in ["aw_pause", "kidform", "aw_run", "ch_a"]
+            .into_iter()
+            .enumerate()
+        {
             let event = py(&json!({"kind": "child-ended", "expectation": s(work)}));
-            let got = resumption::claim_once(
-                &writer,
-                root,
-                &s(work),
-                event,
-                T0,
-                format!("opr-cost-{n}"),
-            );
+            let got =
+                resumption::claim_once(&writer, root, &s(work), event, T0, format!("opr-cost-{n}"));
             said.push(json!(got.unwrap().unwrap()));
         }
         let mut n = 0;
@@ -513,7 +619,10 @@ fn resumption_cost_is_independent_of_tenfold_unrelated_history() {
     let grown = grow_unrelated(&large_root, 2_000);
     assert_eq!(grown["turns"], 2_000);
     let (after, large) = run(&large_root);
-    assert_eq!(after, before, "unrelated history cannot change what resumes");
+    assert_eq!(
+        after, before,
+        "unrelated history cannot change what resumes"
+    );
     eprintln!(
         "resumption over +{} unrelated Turns: {:?} -> {:?}",
         grown["turns"], small, large

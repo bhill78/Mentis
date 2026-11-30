@@ -34,7 +34,7 @@ pub mod suitability_writes;
 mod summon_participant;
 mod follow_ups;
 mod delegate;
-mod detached;
+pub mod detached;
 pub mod thread_placement;
 mod regarding;
 pub mod requirements;
