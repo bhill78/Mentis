@@ -323,6 +323,9 @@ def run(root, steps_file):
         except ConversationNotWritable:
             out.append({"status": 409})
             continue
+        except commands._web._ExecutionModeRefused as exc:
+            out.append({"status": 400, "body": exc.body()})
+            continue
         if status == 200:
             answer = {k: answer[k] for k in answer if k != "cursor"}
             out.append({"status": status, "answer": answer,
