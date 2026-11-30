@@ -21,7 +21,7 @@ from types import SimpleNamespace
 
 from mentis import worker
 from mentis.api import open_corpus
-from mentis.conversation import ConversationNotWritable
+from mentis.conversation.erasure import ConversationNotWritable
 from mentis.fluid import commands
 from mentis.spine import seam
 

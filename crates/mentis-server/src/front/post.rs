@@ -23,6 +23,7 @@ use super::door::{self, read_body};
 use super::grants::BODY_LOOK;
 use super::head::Head;
 use crate::agent_post::{self, Decision};
+use crate::artifacts::Rec;
 
 const PATH: &str = "/fluid/api/posts";
 /// The `MENTIS_RUST_WRITES` family that opts a front with Python attached into agent posts.
@@ -48,7 +49,6 @@ const REPLY_IS_HERE: &str = "SELECT 1 FROM entry e JOIN entry h ON h.link_from =
 const ENTRY_POSITION: &str = "SELECT COALESCE(MAX(seq), 0) FROM entry";
 const OPERATIONAL_POSITION: &str = "SELECT COALESCE(MAX(seq), 0) FROM operational";
 const DELIVERY_POSITION: &str = "SELECT COALESCE(MAX(seq), 0) FROM delivery";
-const HOME_NAME: &str = "SELECT body FROM entry WHERE id = ?1 LIMIT 1";
 const NUMBER: &str = "WITH members AS (SELECT DISTINCT e.id, e.recorded_at, e.seq FROM entry h \
     JOIN entry e ON e.id = h.link_from WHERE h.link_to = ?1 AND h.link_relation = 'in-conversation' \
     AND e.family = 'entry' AND e.def_name = 'contribution' AND e.link_relation IS NULL), \
@@ -56,7 +56,7 @@ const NUMBER: &str = "WITH members AS (SELECT DISTINCT e.id, e.recorded_at, e.se
     SELECT n FROM numbered WHERE id = ?2";
 
 /// Every read in the transaction, registered with the door's EXPLAIN-plan guard.
-pub const STATEMENTS: [&str; 11] = [
+pub const STATEMENTS: [&str; 10] = [
     PRIOR_KEY,
     DEFINITION,
     CURRENT_KIND,
@@ -66,7 +66,6 @@ pub const STATEMENTS: [&str; 11] = [
     ENTRY_POSITION,
     OPERATIONAL_POSITION,
     DELIVERY_POSITION,
-    HOME_NAME,
     NUMBER,
 ];
 
@@ -327,20 +326,6 @@ fn position(tx: &mut Txn<'_>) -> Result<Position, WriteError> {
     })
 }
 
-fn home_name(tx: &mut Txn<'_>, conversation: &str) -> Result<String, WriteError> {
-    let mut name = String::new();
-    tx.query(HOME_NAME, &[Param::Text(conversation)], &mut |row| {
-        name = row
-            .value(0)?
-            .text()
-            .and_then(pyjson::loads)
-            .and_then(|body| body.get("name").and_then(Py::as_str).map(str::to_owned))
-            .unwrap_or_default();
-        Ok(Flow::Stop)
-    })?;
-    Ok(name)
-}
-
 fn number(tx: &mut Txn<'_>, conversation: &str, turn: &str) -> Result<i64, WriteError> {
     let mut value = 0;
     tx.query(
@@ -588,13 +573,13 @@ pub async fn post(
     };
     let conversation = asked.conversation.clone();
     let transaction_conversation = conversation.clone();
+    let root = shared.mirror.brain().to_path_buf();
     let result = writer.run(move |tx| {
         let operation = operation(tx, &asked, now())?;
-        Ok((
-            operation,
-            home_name(tx, &transaction_conversation)?,
-            position(tx)?,
-        ))
+        // The name the Conversation has now, not the one it was opened under.
+        let name = agent_post::home_name(&mut Rec::new(tx, &root), &transaction_conversation)
+            .map_err(|_| refused("the Conversation's current name can't be read"))?;
+        Ok((operation, name, position(tx)?))
     });
     buffer.drain(..length);
     *still_unread = false;

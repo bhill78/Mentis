@@ -19,9 +19,10 @@ No forward may be declared optional to avoid porting a record feature.
 
 ## 1. Posting — MANDATORY CORE
 
-The one native posting door today is `POST /fluid/api/posts` with exactly
-`{"conversation", "author", "text", "action": "record-only"}` plus optional `replies_to` and `op`
-(`crates/mentis-server/src/front/post.rs`). Everything else about posting forwards.
+The native posting door is `POST /fluid/api/posts` (`crates/mentis-server/src/front/post.rs`), for
+two shapes: the plain `record-only` post (`text`, optional `replies_to` and `op`), and
+`ask-participant` for new work (`crates/mentis-server/src/agent_post.rs`, `M5-agent-post.md`).
+Everything else about posting forwards.
 
 ### 1.1 A request addressed to an agent — the owner-asked work path (mandatory; m7offline2 finding)
 
@@ -32,17 +33,13 @@ dispatch), so it is the first mandatory family.
 
 Native target shapes, in order (each richer element stays a compat forward until owned):
 
-1. `ask-participant`, one dispatch spec `{"participant": <id>}` only (no `runtime`/`model`/`effort`/
-   `persona`/`repository`/`governed`/`reach`/`consent`/`follow_up`/`authority`/`coordinate`/
-   `execution_mode`/`requires`/`difficulty`/`continues`), plain text, no `replies_to`: the Turn,
-   the `expectation-recorded` (`owe`: persona designation, routing inputs, runtime binding,
-   constraint record), and after commit the native dispatch hand-off (`mars::handoff::compose`,
-   the seam `POST /private/dispatch` already uses).
+1. **Done** — `ask-participant` for new work, as the composer sends it: plain text parts, Topics,
+   one or more specs with named runtime/model/effort, Persona selection and `coordinate`, the
+   declared-default judge, and the native dispatch hand-off (`M5-agent-post.md`).
 2. `replies_to` with no continuation candidates; then continuations (`posting.continuation`,
-   `continued_request`) and `already_carried`.
-3. Named runtime/model/effort, persona selection, `governed` references, `requires`/`difficulty`
-   and the routing/quota inputs (`resolve_runtime`'s judge against the MARS catalogue,
-   `quota_holds`, `yield_to_review`).
+   `continued_request`, inherited requirements and Workflows).
+3. `governed` references, `consent`, `follow_up`, `execution_mode`, `authority`,
+   `requires`/`difficulty`, `repository`, `reach`, and `yield_to_review`'s `review_of` inputs.
 4. `ask-mentis` intake (`intake_carrier`, `follow_up_target`/`attach_at_posting`,
    `carry_unaddressed` with join/assign/`grant_authority(AUTHORITY)`), then `ask_mentis`
    permission objects.

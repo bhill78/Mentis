@@ -220,6 +220,15 @@ async fn plain_record_only_post_reply_and_replay_need_no_python() {
     assert_eq!(status, 200, "{read}");
     assert_eq!(read["posts"][0]["reply_to"], post);
 
+    // A renamed Conversation answers with the name it has now.
+    let renamed = serde_json::json!({
+        "conversation": ids["c3"], "author": ids["owner"], "text": "In the renamed one.",
+        "action": "record-only", "op": "rust-record-only-3"
+    });
+    let (status, renamed) = ask(address, "POST", "/fluid/api/posts", Some(&renamed), &brain).await;
+    assert_eq!(status, 200, "{renamed}");
+    assert_eq!(renamed["home_name"], "New name");
+
     let richer = serde_json::json!({
         "conversation": ids["c1"], "author": ids["owner"], "text": "work",
         "action": "ask-mentis", "op": "not-record-only"

@@ -24,6 +24,8 @@ const REASSIGNED: &str = "work-reassigned";
 const RETRIED: &str = "work-retried";
 const RUNTIME_BOUND: &str = "runtime-bound";
 const ROUTED: &str = "agent-request-routed";
+pub const ENTRIES_OF_KIND: &str =
+    "SELECT id FROM entry WHERE family = 'entry' AND def_name = ?1 ORDER BY seq";
 pub const RUNTIME_DEFAULTS_READ: &str = "SELECT id, body, recorded_at FROM entry \
      WHERE def_name = 'runtime-default' ORDER BY seq";
 
@@ -624,9 +626,8 @@ pub(crate) fn placed_at(rec: &mut Rec<'_, '_>, destination: &str) -> Result<Vec<
 }
 
 fn entries_of_kind(rec: &mut Rec<'_, '_>, kind: &str) -> Result<Vec<String>, WriteError> {
-    const IDS: &str = "SELECT id FROM entry WHERE family = 'entry' AND def_name = ?1 ORDER BY seq";
     let mut ids = Vec::new();
-    rec.tx.query(IDS, &[Param::Text(kind)], &mut |row| {
+    rec.tx.query(ENTRIES_OF_KIND, &[Param::Text(kind)], &mut |row| {
         if let Some(id) = row.value(0)?.text() {
             ids.push(id.to_owned());
         }

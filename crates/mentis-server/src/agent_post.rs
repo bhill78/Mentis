@@ -33,7 +33,6 @@ const KEYED: &str = "operation-keyed";
 const ABOUT_TOPIC: &str = "about-topic";
 const TOPIC_OF: &str = "topic-of";
 const DESIGNATED_AS: &str = "designated-as";
-const CARRIES_INTAKE: &str = "carries-intake";
 const NO_PERSONA: &str = "none";
 /// `worker.AUTHORITY`: the organising operations and `coordinate`.
 const AUTHORITY: [&str; 7] = [
@@ -65,7 +64,7 @@ const ROUTED: &str = "SELECT json_extract(detail, '$.own[1]') FROM operational \
     WHERE conversation = ?1 AND act = 'agent-request-routed' \
     AND json_extract(detail, '$.own[0]') = 'magnet'";
 const INTAKE_LINKS: &str = "SELECT id, link_from, link_to FROM entry \
-    WHERE link_relation = 'carries-intake' ORDER BY seq";
+    WHERE def_name = 'carries-intake' AND link_relation = 'carries-intake' ORDER BY seq";
 const NUMBER: &str = "WITH members AS (SELECT DISTINCT e.id, e.recorded_at, e.seq FROM entry h \
     JOIN entry e ON e.id = h.link_from WHERE h.link_to = ?1 AND h.link_relation = 'in-conversation' \
     AND e.family = 'entry' AND e.def_name = 'contribution' AND e.link_relation IS NULL), \
@@ -775,7 +774,7 @@ fn link(
 }
 
 /// `cv.conversation_name`: the current version's name.
-fn home_name(rec: &mut Rec<'_, '_>, conversation: &str) -> R<String> {
+pub(crate) fn home_name(rec: &mut Rec<'_, '_>, conversation: &str) -> R<String> {
     Ok(rec
         .presented_body(conversation)?
         .and_then(|body| body.get("name").and_then(Py::as_str).map(str::to_owned))
@@ -1092,22 +1091,30 @@ fn decide(rec: &mut Rec<'_, '_>, asked: &Asked, world: &mut World<'_>) -> R<Deci
         ("authority", Py::Dict(authority)),
     ]);
     if let Some(op) = asked.op.as_deref() {
-        act(
-            rec,
-            world,
-            asked,
-            &turn,
-            KEYED,
-            None,
-            None,
-            vec![Py::str(&turn)],
-            dict([
+        // `anchors.record_outcome`: on no Turn, about the record ids the answer names.
+        let about = match &operation {
+            Py::Dict(items) => items
+                .iter()
+                .filter(|(_, value)| value.as_str().is_some_and(|id| id.starts_with("ent-")))
+                .map(|(_, value)| value.clone())
+                .take(8)
+                .collect(),
+            _ => Vec::new(),
+        };
+        rec.tx.append_act(&ActRecord {
+            id: (world.new_id)("opr"),
+            at: world.now,
+            actor: asked.author.clone(),
+            act: KEYED.into(),
+            conversation: Some(cid.to_owned()),
+            about: Some(Py::List(about)),
+            detail: Some(dict([
                 ("op", Py::str(op)),
                 ("digest", Py::str(&digest)),
                 ("result", operation.clone()),
-            ]),
-        )
-        .map(|_| ())?;
+            ])),
+            ..ActRecord::default()
+        })?;
     }
     let home_name = home_name(rec, cid)?;
     Ok(Decision::Posted(Box::new(Posted {

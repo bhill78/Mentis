@@ -670,6 +670,20 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_server::front::post::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }
+    // The agent post's own reads, and the dispatch reads it shares: the declared runtime default,
+    // the whole-Brain destination, quota and sign-in holds, and the standing suitability a judged
+    // default is selected against.
+    for sql in mentis_server::agent_post::STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
+    for sql in [
+        mentis_server::mars::admission::RUNTIME_DEFAULTS_READ,
+        mentis_server::mars::admission::ENTRIES_OF_KIND,
+        mentis_server::mars::quota::READ,
+        mentis_server::mars::model::STANDING_READ,
+    ] {
+        statements.entry(sql.to_owned()).or_default();
+    }
     // A binding's connector comes only from this collection's indexed declaration candidates.
     for sql in mentis_server::source_bindings::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
