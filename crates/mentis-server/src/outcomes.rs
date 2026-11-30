@@ -16,7 +16,6 @@
 //! - work the reconciliation rules would hold or annotate: a run, a delegation, a wait on a child,
 //!   a decision, an input, awaited or detached work, a review its Workflow requires, an
 //!   effectiveness evaluation (`_rules`; M4 reads runs);
-//! - a finished trunk the owner would be asked about (`offer_reconsideration` writes a decision);
 //! - **the learning hook, where it would apply**: a signal that fires (it opens an evaluation and
 //!   its `dispatches`, after the commit in Python; M4), an open challenge anywhere in the Brain
 //!   (`_contested` reads the brief's governance, M5), adopted material the claim names where the
@@ -39,7 +38,7 @@ use crate::artifacts::{
 };
 use crate::leases::{Answer, is_py_space, plain_refusal, structured};
 use crate::session_work::{
-    assigned_carrier, discovery, governed_named, granted, offers_naming, owner_decided,
+    assigned_carrier, discovery, governed_named, granted, owner_decided,
     owner_selected, parked_over, session_side, stop_words, taken_up_by, under_not_taken,
 };
 use crate::turns::{EXPECTATION, FollowUp, World, act, follow_up_for, say, who};

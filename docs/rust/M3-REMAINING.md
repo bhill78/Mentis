@@ -309,6 +309,14 @@ Progress after the inventory commit:
   is started by Python's hand-off, which does not say it is child work of this run: while the
   server drains it is held rather than started.
 
+- **`record_outcome` offers a finished trunk's findings (2026-11-30).** The outcome that
+  finishes work with findings left writes the offer to the owner in its own job
+  (`reconsider::offer`, the run end's) and answers with the `reconsideration-offered` act, as
+  `reconsider_after` does; a completion already offered is answered with that offer. On TEST's
+  front log this was 161 forwards. The larger one left there (258) is `record_outcome` while any
+  challenge stands open: `learning._contested` reads the governing material of the work's brief,
+  which is composition's (M5).
+
 The remaining baseline count is therefore **12 still-Python names** (`delegate` keeps the
 forwarded shapes above).
 
