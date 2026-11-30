@@ -3,6 +3,7 @@
 Test instrumentation, run on the build host over copies taken out of the container: the Brain
 after the server stopped, and the strace logs of every Mentis, MARS and runtime process.
 
+    python check_agent_record.py acts BRAIN_COPY REQUEST
     python check_agent_record.py record BRAIN SEEDED.json [--local-model]
     python check_agent_record.py network TRACE...
 """
@@ -71,6 +72,10 @@ def record(brain: str, seeded_file: str, local_model: bool) -> dict[str, object]
     report["owner_stop_acts"] = stops
 
     require(not acts("remote", "execution-started"), f"no remote runtime started: {report}")
+    unavailable = acts("remote", "delivery-failed")
+    require(unavailable and unavailable[-1]["detail"].get("before_execution_started") is True,
+            f"the unavailable remote runtime is recorded against its request: {report}")
+    report["remote_unavailable_because"] = unavailable[-1]["because"]
     if local_model:
         returned = acts("local", "result-returned")
         started = acts("local", "execution-started")
@@ -117,6 +122,9 @@ def network(traces: list[str]) -> dict[str, object]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="check", required=True)
+    live = commands.add_parser("acts")
+    live.add_argument("brain")
+    live.add_argument("request")
     one = commands.add_parser("record")
     one.add_argument("brain")
     one.add_argument("seeded")
@@ -124,6 +132,13 @@ def main() -> int:
     two = commands.add_parser("network")
     two.add_argument("traces", nargs="+")
     arguments = parser.parse_args()
+    if arguments.check == "acts":
+        # A copy taken while the server runs: opened for writing so its log can be recovered.
+        db = sqlite3.connect(pathlib.Path(arguments.brain) / "corpus.db")
+        for act in descendants(db, arguments.request):
+            print(act["act"], act["because"] or "", sep="	")
+        db.close()
+        return 0
     if arguments.check == "record":
         print(json.dumps(record(arguments.brain, arguments.seeded, arguments.local_model), indent=2))
         return 0

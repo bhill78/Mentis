@@ -87,6 +87,7 @@ def test_runtime_package_is_optional_complete_and_fetch_free(tmp_path):
     backend = json.loads((package / "etc" / "backends.json").read_text())["backends"][0]
     assert backend["id"] == "mentis-test"
     assert backend["command"] == ["/opt/mentis-runtime/bin/mentis-test"]
+    assert backend["mcp_assembly"] == "trust"
     environment = (package / "etc" / "runtime.env").read_bytes()
     assert b"MENTIS_DISPATCH=rust\n" in environment
     index = json.loads((package / "share" / "licenses" / "rust" / "INDEX.json").read_text())

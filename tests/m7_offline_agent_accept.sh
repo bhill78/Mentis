@@ -119,14 +119,14 @@ token=$(docker exec -e MENTIS_OFFLINE_PASSPHRASE="$passphrase" "$name" \
     /srv/mentis/installed/app/bin/mentis owner token --config "$config" \
     --passphrase-env MENTIS_OFFLINE_PASSPHRASE)
 owner="Authorization: Bearer $token"
-server_pid=$(inside "$client" pgrep -x mentis-server | head -n 1)
+server_pid=$(inside "$client" pgrep mentis-server | head -n 1)
 [ -n "$server_pid" ] || fail "no server process"
 secret=$(inside /bin/sh -c "tr '\\0' '\\n' </proc/$server_pid/environ" | sed -n 's/^MENTIS_BOOT_SECRET=//p')
 [ "${#secret}" -eq 64 ] || fail "the server's boot secret is not 64 random hex characters"
 
 dispatch() { # request id
     request POST /private/dispatch "{\"expectation\":\"$1\"}" "X-Mentis-Boot-Secret: $secret" |
-        grep -q '202 Accepted' || fail "native dispatch did not accept $1"
+        grep -q '^HTTP/1.1 202' || fail "native dispatch did not accept $1"
 }
 working() { request GET /api/working '' "$owner"; }
 conversation=$(field conversation)
@@ -139,14 +139,20 @@ wait_idle() { # seconds what
         sleep 1
     done
 }
-refused() { inside grep -q "native dispatch $1 refused" /srv/mentis/server.log; }
+# What the record says of a request so far, from a copy of the running server's Brain.
+acts() {
+    rm -rf "$out/live"
+    docker cp "$name:/srv/mentis/installed/data/brain" "$out/live" >/dev/null
+    "$oracle" -I "$here/offline/check_agent_record.py" acts "$out/live" "$1"
+}
+refused() { acts "$1" | grep '^delivery-failed'; }
 
 # 4. Request -> native dispatch -> MARS -> local runtime -> answer.
 answer=$(field requests answer)
 begun=$(now)
 dispatch "$answer"
 until search offline%20local%20runtime%20answer | grep -q 'offline local runtime answer'; do
-    if refused "$answer"; then fail "the answer was refused: see server.log"; fi
+    if why=$(refused "$answer"); then fail "the answer was refused: $why"; fi
     [ $(($(now) - begun)) -lt 60 ] || fail "no answer within 60 s"
     sleep 1
 done
@@ -158,29 +164,27 @@ hold=$(field requests hold)
 begun=$(now)
 dispatch "$hold"
 until working | tee "$out/working-held.http" | grep -q '"state":[[:space:]]*"running"'; do
-    if refused "$hold"; then fail "the held request was refused: see server.log"; fi
+    if why=$(refused "$hold"); then fail "the held request was refused: $why"; fi
     [ $(($(now) - begun)) -lt 60 ] || fail "the held run never started"
     sleep 1
 done
 idle && fail "the held run ended by itself"
 request POST "/api/work/$hold/stop" '{"because":"offline owner stop"}' "$owner" >"$out/stop.http"
-grep -q '200 OK' "$out/stop.http" && grep -q '"asked":[[:space:]]*true' "$out/stop.http" ||
+grep -q '^HTTP/1.1 200' "$out/stop.http" && grep -q '"asked":[[:space:]]*true' "$out/stop.http" ||
     fail "the owner stop was not taken to the running session: $(cat "$out/stop.http")"
 wait_idle 20 "the stopped request"
-# What the owner stopped does not start again.
+# What the owner stopped does not start again, even when handed to dispatch again.
 dispatch "$hold"
-until=$(($(now) + 20))
-until refused "$hold"; do
-    [ "$(now)" -lt "$until" ] || fail "a second dispatch of stopped work was not refused"
-    sleep 1
-done
+sleep 8
 idle || fail "stopped work started again"
+acts "$hold" >"$out/hold-acts.txt"
+[ "$(grep -c '^execution-started' "$out/hold-acts.txt")" -eq 1 ] || fail "stopped work started again"
 
 # 6. A remote runtime is unavailable promptly.
 remote=$(field requests remote)
 begun=$(now)
 dispatch "$remote"
-until refused "$remote"; do
+until refused "$remote" >"$out/remote-refused.txt"; do
     [ $(($(now) - begun)) -lt 15 ] || fail "a remote runtime was not refused within 15 s"
     sleep 1
 done
@@ -195,9 +199,9 @@ if [ -n "$localpkg" ]; then
     dispatch "$local_request"
     seen=
     while :; do
-        if refused "$local_request"; then fail "the local model request was refused: see server.log"; fi
         if idle; then
             [ -z "$seen" ] || break
+            if why=$(refused "$local_request"); then fail "the local model request was refused: $why"; fi
         else
             [ -n "$seen" ] || working >"$out/working-local.http"
             seen=yes
@@ -215,16 +219,17 @@ inside "$client" ip route >"$out/ip-route.txt"
 [ ! -s "$out/ip-route.txt" ] || fail "an air-gapped container has a route"
 if grep -q 'eth[0-9]' "$out/ip-addr.txt"; then fail "an air-gapped container has an interface"; fi
 inside "$client" ps -o pid,args >"$out/processes.txt"
-inside "$client" pkill -x mentis-server || fail "the server was not running at the end"
+inside "$client" pkill mentis-server || fail "the server was not running at the end"
 n=0
-while inside "$client" pgrep -x mentis-server >/dev/null 2>&1; do
+while inside "$client" pgrep mentis-server >/dev/null 2>&1; do
     n=$((n + 1)); [ "$n" -lt 40 ] || fail "server did not stop"
     sleep 1
 done
 if [ -n "$localpkg" ]; then
-    inside "$client" pkill -x ollama || true
+    inside "$client" pkill ollama || true
     sleep 2
 fi
+rm -rf "$out/live"
 docker cp "$name:/srv/mentis/installed/data/brain" "$out/brain-after"
 docker cp "$name:/srv/mentis/mentis.trace" "$out/mentis.trace"
 traces="$out/mentis.trace"

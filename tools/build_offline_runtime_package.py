@@ -228,6 +228,9 @@ def build(
                         "id": "mentis-test",
                         "command": [f"{INSTALL_ROOT}/bin/mentis-test"],
                         "permissions": "none",
+                        # MARS refuses a session it cannot keep excluded MCP registrations out
+                        # of; this executable keeps none, and the package vouches for that.
+                        "mcp_assembly": "trust",
                         "version": "1.0",
                         "capabilities": [],
                         "lacks": {
