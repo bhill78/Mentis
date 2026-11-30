@@ -50,29 +50,32 @@ basis members other than the three below), `timing.triggered_at` / `dispatch_beg
 `backend_exit_code`, `stderr_tail` (redacted), `session_id`, `started_at`, `finished_at`,
 `retry_after_s`, `resets_at`, `option`, `offered`, `denied`, `runtime_session`, `mcp`.
 
-## Accepted differences (by design)
+## Accepted and open differences
 
-| Path | Why |
-| --- | --- |
-| `end.detail.timing.loop_entered`, `.connected`, `.perform_called` | instants of Python's own event loop; the native dispatcher has no such loop or queue |
-| `end.detail.reasoning_items` | Python records null under MARS; native has counted `agent_thought_chunk` updates since M4's first end act |
-| `start.detail.selection`, `.selection_inputs`, `.selection_because`, `.dispatch_admission` | native selection is node first, then runtime, and records that decision in its own shape |
-| `start.detail.timing.steps`, `end.detail.timing.steps` | each dispatcher names its own steps there (native: `offers_read`, `admission_read`); the named instants beside them are compared |
+The authoritative lists are `ACCEPTED` and `OPEN` in
+`crates/mentis-server/tests/support/native_telemetry_e2e_side.py`, by EXACT path, each with its reason.
+The oracle is exhaustive (review of 2026-11-30 08:25): no prefix masks another path; ids are named
+by their role in each Brain (act name and ordinal, entry definition and ordinal, execution and its
+eight-character prefix), so a reference to the wrong record differs; the ORDER of every two
+instants both sides record is compared; every act after the start, the reply Turn and the prompt
+each run received are compared; a listed path no case shows any more fails the test.
 
-## Open differences (parity defects M4 still owes)
+Accepted, in short: Python's event-loop instant (`timing.loop_entered`); `reasoning_items` (native
+counts `agent_thought_chunk` updates, Python null); the native admission projection and selection
+words; the step NAMES of each dispatcher's reads before selection (Python times each read, native
+reads them in one admission transaction), `condensed` (no separate pass natively) and
+`start_committed` (native commits the start at the first-send gate); the native node-then-runtime
+selection record kept beside Python's.
 
-The test lists each (`OPEN` in the side script) so that everything else is pinned.
+Closed on 2026-11-30: `started_recorded`, `session_opened`, `perform_called`, `connected` (native
+boundary instants, `mars::OutcomeClock`); the start's instant after selection; composition steps on
+the end act; field provenance (`mars/provenance.rs`); tier routing (`routing_now`); the session
+context's managed digest; the reply's `said_span`/`appended`, claim line by alias and `written_by`;
+`expectation-met`'s shape; the managed audit's `prepared` stage.
 
-| Path | What is missing natively |
-| --- | --- |
-| `start.detail.timing.started_recorded`, `end.detail.timing.started_recorded` | the native start is appended later than it is composed, and no instant is kept for it |
-| `end.detail.timing.session_opened` | `NativeOutcome` keeps no instant for the session's opening |
-| `start.detail.field_binding`, `start.detail.field_sources`, `end.detail.field_sources` | `dispatch.field_provenance` is not ported; without it `failure_classification` (`option_failure`) can never be derived for a tier-chosen option |
-| `start.detail.routing`, `end.detail.routing` | Python records its tier routing; native records only what the request carried |
-| `end.detail.runtime_evidence.tooling` | native keeps MARS's raw `mars/tooling`; Python records Mentis's tooling record (`execution.tooling`: cwd, consent, execution_mode, mcp_servers, shell, sandbox, ...) |
-| `end.detail.rendering` | the reply's render check (`web.render_check`) is not ported |
-| `end.detail.runtime_session.consent`, `.context`, `.workflow` | the native continuity basis signs these differently (native runs continue each other; a session Python opened is not continued natively) |
-| `magnet-context-execution` count | not telemetry: the managed delivery audit has one fewer stage natively |
+Open, in short: the PROMPT (native `mars/prompt.rs` is far shorter than Python's payload), Mentis's
+tooling record, the reply's render check, the session's Workflow-line signature (native has no
+Workflow-change handling), the managed audit's details, and Python's selection candidate account.
 
 Not covered by the transcript yet: `audit` (compiled permission rules), `terminated_by` with a matching
 process name, `continuity` on a resumed run, a respond-owned end (`final_text`,
