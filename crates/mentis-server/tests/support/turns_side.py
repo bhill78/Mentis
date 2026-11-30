@@ -364,8 +364,15 @@ def seed(root, disputed=False):
     answerable("p2", "@Coach record how it went", ops=["propose_material"])
     answerable("p3", "@Coach ask and then answer", ops=["respond"])
     answerable("p4", "@Coach ask more than once", ops=["respond"])
+    for key in ("w1", "w2", "w3", "w4"):
+        answerable(key, f"@Coach waiting work {key}")
+    rt = cv.say(c1, coach, [text("a piece of the fourth")])
+    raised = cv.expect(rt, of=builder, kind="result", by=coach, caused_by=runs["w4"]["exp"])
+    dt = cv.say(c1, coach, [text("which one?")])
+    asked_decision = cv.expect(dt, of=owner, kind="decision", by=coach)
     p2_inside = post("what was tried", runs["p2"]["turn"])
-    arm = {"placed_inside": placed_inside, "p2_inside": p2_inside,
+    arm = {"raised": raised, "asked_decision": asked_decision,
+           "placed_inside": placed_inside, "p2_inside": p2_inside,
            "promise": promise, "answered": answered, "delegated": delegated,
            "named_req": named_req, "named_post": named_post, "stray": stray,
            "follow_reply": follow_reply, "met_req": met_req, "met_post": met_post,

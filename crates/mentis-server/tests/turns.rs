@@ -1160,6 +1160,45 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&folding, "request_decision", json!({"questions": fits, "op_key": "fo_full"}));
     step(&folding, "respond", json!({"text": "all asked", "op_key": "fo_answer"}));
     step(&folding, "request_decision", one_choice("fo4"));
+    // `await_work`: the carried request waits on other work still moving; what the record alone
+    // refuses is refused in Python's words.
+    let op = "await_work";
+    let waiter = answering(ids, "w1");
+    let on = |run: &str| ids["runs"][run]["exp"].clone();
+    let awaited = |expectation: Value, key: &str| {
+        json!({"expectation": expectation, "because": "it comes first", "op_key": key})
+    };
+    // A run open on it; none yet; the same wait again, which records nothing.
+    step(&waiter, op, awaited(on("w2"), "aw1"));
+    step(&waiter, op, awaited(on("w2"), "aw1"));
+    step(&waiter, op, awaited(on("w2"), "aw2"));
+    step(&waiter, op, json!({"expectation": format!("  {}\n", s("deep")), "op_key": "aw3"}));
+    // A circle, direct and through other work; itself; what it was raised under.
+    step(&answering(ids, "w2"), op, awaited(on("w1"), "aw_circle"));
+    step(&answering(ids, "w3"), op, awaited(on("w1"), "aw4"));
+    step(&answering(ids, "w2"), op, awaited(on("w3"), "aw_through"));
+    let raised = grant(&s("builder"), "E-raised", Some(&a("raised")), &c1);
+    step(&raised, op, awaited(on("w4"), "aw_up"));
+    for (n, expectation) in [
+        on("w1"),
+        json!(""),
+        json!("   "),
+        Value::Null,
+        json!("opr-ffffffffffff"),
+        ids["runs"]["w2"]["run"].clone(),
+        json!(a("asked_decision")),
+        json!(a("met_req")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        step(&waiter, op, awaited(expectation, &format!("aw_bad{n}")));
+    }
+    step(&none, op, awaited(on("w2"), "aw_none"));
+    let nobody = grant(&s("coach"), "E-nobody", Some(&c1), &c1);
+    step(&nobody, op, awaited(on("w2"), "aw_nobody"));
+    // Work nobody carries is awaited with no carrier to name.
+    step(&waiter, op, json!({"expectation": s("t_free"), "op_key": "aw_unassigned"}));
     // What each side pins for an arm: the token it draws and the address the server answers at.
     for (n, s) in out.iter_mut().enumerate() {
         if s["op"] == "arm_detached" {
