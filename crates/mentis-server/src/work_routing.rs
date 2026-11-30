@@ -134,10 +134,10 @@ fn conversation_of_request(rec: &mut Rec<'_, '_>, exp: &str) -> R<Option<String>
     };
     match act.conversation.filter(|c| !c.is_empty()) {
         Some(conversation) => Ok(Some(conversation)),
-        None if act.turn.as_deref().is_some_and(|t| !t.is_empty()) => {
-            fwd("a request whose Conversation is read from its Turn")
-        }
-        None => Ok(None),
+        None => match act.turn.as_deref().filter(|t| !t.is_empty()) {
+            Some(turn) => crate::thread_placement::conversation_of(rec, turn),
+            None => Ok(None),
+        },
     }
 }
 
@@ -155,14 +155,15 @@ fn label(said: Option<&str>) -> Option<String> {
     )
 }
 
-/// `continuation_found(cv, parent=, participant=, activity=, references=)`: the requests a piece
-/// of work continues, each with how it was found, in the order found.
+/// `continuation_found(cv, parent=, participant=, activity=, references=, conversation=)`:
+/// the requests a piece of work continues, each with how it was found, in the order found.
 fn continuation_found(
     rec: &mut Rec<'_, '_>,
     parent: Option<&str>,
     participant: Option<&str>,
     activity: Option<&str>,
     references: &[String],
+    conversation: Option<&str>,
 ) -> R<Vec<(String, String)>> {
     let mut seen: Vec<(String, String)> = Vec::new();
     for reference in references {
@@ -215,9 +216,12 @@ fn continuation_found(
         }
     }
     // Within one Conversation: work in another is never continued automatically.
-    let here = match parent.filter(|p| !p.is_empty()) {
-        Some(parent) => conversation_of_request(rec, parent)?,
-        None => None,
+    let here = match conversation {
+        Some(conv) => Some(conv.to_string()),
+        None => match parent.filter(|p| !p.is_empty()) {
+            Some(parent) => conversation_of_request(rec, parent)?,
+            None => None,
+        },
     };
     let mut out: Vec<(String, String)> = Vec::new();
     for (exp, how) in seen {
@@ -491,6 +495,8 @@ pub struct Work<'a> {
     pub participant: Option<&'a str>,
     pub activity: Option<&'a str>,
     pub references: &'a [String],
+    pub continues: &'a [String],
+    pub conversation: Option<&'a str>,
 }
 
 /// What a piece of work requires: the requirements (or `None` when nothing at all was said or
@@ -536,13 +542,32 @@ pub(crate) fn work_requirements(
             unknown.join(", ")
         )));
     }
-    let found = continuation_found(
+    let mut found_map: Vec<(String, String)> = Vec::new();
+    for c in work.continues {
+        if !c.is_empty() && !found_map.iter().any(|(e, _)| e == c) {
+            found_map.push((c.clone(), "the request this reply continues".into()));
+        }
+    }
+    for (e, how) in continuation_found(
         rec,
         work.parent,
         work.participant,
         work.activity,
         work.references,
-    )?;
+        work.conversation,
+    )? {
+        if e.is_empty() {
+            continue;
+        }
+        match found_map.iter_mut().find(|(held, _)| *held == e) {
+            Some(held) => held.1 = how,
+            None => found_map.push((e, how)),
+        }
+    }
+    if let Some(parent) = work.parent {
+        found_map.retain(|(e, _)| e != parent);
+    }
+    let found = found_map;
     let detected: Vec<String> = found.iter().map(|(e, _)| e.clone()).collect();
     let words: Vec<String> = found.iter().map(|(e, how)| format!("{e}: {how}")).collect();
     let shown = || Continuation {
@@ -965,6 +990,7 @@ pub fn read(
             participant: ask.participant.as_deref(),
             activity: activity.as_deref(),
             references: &ask.references,
+            ..Work::default()
         };
         let required = match work_requirements(&mut rec, &asked, &work)? {
             Ok(required) => required,

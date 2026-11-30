@@ -2809,6 +2809,8 @@ def handle_post(handler, parsed, length: int) -> None:
                                                  body)
         else:
             status, out, later = group(st, body, written_by=writer)
+    except _web._ExecutionModeRefused as exc:
+        return handler._send(400, exc.body())
     except PermissionError as exc:
         # A destination file held outside the presentation lock is a server
         # filesystem failure, not a malformed client request.

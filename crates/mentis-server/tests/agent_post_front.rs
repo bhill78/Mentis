@@ -114,13 +114,13 @@ fn under(reader: &dyn RecordReader, request: &str) -> Vec<String> {
     acts
 }
 
-async fn post(address: std::net::SocketAddr, brain: &str, body: &Value) -> (u16, Value) {
+async fn post_to(path: &str, address: std::net::SocketAddr, brain: &str, body: &Value) -> (u16, Value) {
     let body = body.to_string();
     let mut stream = TcpStream::connect(address).await.unwrap();
     stream
         .write_all(
             format!(
-                "POST /fluid/api/posts HTTP/1.1\r\nHost: {address}\r\nX-Mentis-Client: 1\r\nX-Mentis-Brain: {brain}\r\n\
+                "POST {path} HTTP/1.1\r\nHost: {address}\r\nX-Mentis-Client: 1\r\nX-Mentis-Brain: {brain}\r\n\
                  Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             )
@@ -142,6 +142,10 @@ async fn post(address: std::net::SocketAddr, brain: &str, body: &Value) -> (u16,
         .parse()
         .unwrap();
     (status, serde_json::from_slice(&response[split + 4..]).unwrap())
+}
+
+async fn post(address: std::net::SocketAddr, brain: &str, body: &Value) -> (u16, Value) {
+    post_to("/fluid/api/posts", address, brain, body).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -284,10 +288,32 @@ async fn the_python_free_front_records_an_agent_post_and_runs_it() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
+    // Production door: POST /api/conversations/<id>/turns answers with operation directly.
+    let turns_path = format!("/api/conversations/{}/turns", ids["c1"].as_str().unwrap());
+    let mut prod_body = body.clone();
+    prod_body["op"] = json!("front-prod-door");
+    prod_body["text"] = json!("Testing production door");
+    prod_body["parts"] = json!([{"type": "text", "text": "Testing production door"}]);
+    prod_body.as_object_mut().unwrap().remove("conversation");
+    let (prod_status, prod_resp) = post_to(&turns_path, address, &brain, &prod_body).await;
+    assert_eq!(prod_status, 200, "{prod_resp}");
+    assert!(prod_resp["turn"].is_string(), "production door returns operation directly: {prod_resp}");
+    assert_eq!(prod_resp["action"], "ask-participant");
+    assert_eq!(prod_resp["dispatched"], 1);
+
+    // Stating execution_mode on dispatch is admitted and recorded.
+    let mut mode_body = body.clone();
+    mode_body["op"] = json!("front-mode");
+    mode_body["dispatch"][0]["execution_mode"] = json!("sandboxed");
+    let (status, mode_resp) = post(address, &brain, &mode_body).await;
+    assert_eq!(status, 200, "{mode_resp}");
+    let mode_exp = mode_resp["operation"]["expectations"][0].as_str().unwrap();
+    assert_eq!(mode_resp["operation"]["authority"][mode_exp]["execution_mode"]["mode"], "sandboxed");
+
     // A shape this core doesn't own yet says so, and writes nothing.
     let mut richer = body.clone();
     richer["op"] = json!("front-2");
-    richer["dispatch"][0]["execution_mode"] = json!("sandboxed");
+    richer["dispatch"][0]["governed"] = json!("none");
     let (status, unavailable) = post(address, &brain, &richer).await;
     assert_eq!(status, 503, "{unavailable}");
     assert_eq!(unavailable["capability"], "record-only-post-shape");

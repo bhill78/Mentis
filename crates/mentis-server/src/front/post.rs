@@ -24,7 +24,17 @@ use super::grants::BODY_LOOK;
 use super::head::Head;
 use crate::agent_post::{self, Decision};
 
-const PATH: &str = "/fluid/api/posts";
+pub const PATH: &str = "/fluid/api/posts";
+
+fn conversation_turns_id(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix("/api/conversations/")?;
+    let (cid, tail) = rest.split_once('/')?;
+    if tail == "turns" && !cid.is_empty() && !cid.contains('/') {
+        Some(cid)
+    } else {
+        None
+    }
+}
 /// The `MENTIS_RUST_WRITES` family that opts a front with Python attached into agent posts.
 const FAMILY: &str = "posting";
 const ENTRY_POSITION: &str = "SELECT COALESCE(MAX(seq), 0) FROM entry";
@@ -110,7 +120,9 @@ pub async fn post(
     client_closes: bool,
     core: bool,
 ) -> Ended {
-    if target != PATH
+    let path = target.split('?').next().unwrap_or(target);
+    let turns_cid = conversation_turns_id(path);
+    if (turns_cid.is_none() && path != PATH)
         || head.get("Expect").is_some()
         || head.has_value("Transfer-Encoding")
         || !head.has_value("Content-Length")
@@ -127,10 +139,16 @@ pub async fn post(
     if !read_body(client, buffer, length).await {
         return Ended::ClientGone;
     }
-    let body: Json = match serde_json::from_slice(&buffer[..length]) {
+    let mut body: Json = match serde_json::from_slice(&buffer[..length]) {
         Ok(value) => value,
         Err(_) => return Ended::NotOwned,
     };
+    if let Some(cid) = turns_cid {
+        let Some(obj) = body.as_object_mut() else {
+            return Ended::NotOwned;
+        };
+        obj.insert("conversation".into(), Json::String(cid.to_string()));
+    }
     // A worker grant on a post names the run that wrote it, which Python observes; without a
     // native dispatcher nothing here could start what a post asks of an agent.
     // A choice may resume work, which only a native dispatcher could start.
@@ -172,7 +190,8 @@ pub async fn post(
             );
         }
     }
-    let ended = record(asked, writer, shared, client_closes).await;
+    let is_production_door = turns_cid.is_some();
+    let ended = record(asked, writer, shared, client_closes, is_production_door).await;
     if !matches!(ended, Ended::NotOwned) {
         buffer.drain(..length);
         *still_unread = false;
@@ -222,6 +241,7 @@ async fn record(
     writer: Writer,
     shared: &Shared,
     client_closes: bool,
+    is_production_door: bool,
 ) -> Ended {
     let conversation = asked.conversation.clone();
     let root = shared.mirror.brain().to_path_buf();
@@ -255,7 +275,11 @@ async fn record(
             Decision::NeedsOffers | Decision::Forward(_) => return Ended::NotOwned,
             Decision::Refused { status, body } => return response(status, &body, client_closes),
             Decision::Posted(posted) => {
-                let answer = agent_post::answer(&conversation, &posted, Some(change_cursor(at)));
+                let answer = if is_production_door {
+                    posted.operation
+                } else {
+                    agent_post::answer(&conversation, &posted, Some(change_cursor(at)))
+                };
                 // Started only once all of it is durable. The dispatcher records its own
                 // failures, so what is owed is never left without a run or a recorded reason.
                 for expectation in posted.dispatch {

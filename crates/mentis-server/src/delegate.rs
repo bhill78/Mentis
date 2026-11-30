@@ -1086,6 +1086,7 @@ pub(crate) fn delegate(
             participant: Some(&target),
             activity: activity.as_deref(),
             references: &references,
+            ..Work::default()
         },
     )? {
         Ok(required) => required,
