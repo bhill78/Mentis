@@ -371,6 +371,78 @@ def seed(root, disputed=False):
     dt = cv.say(c1, coach, [text("which one?")])
     asked_decision = cv.expect(dt, of=owner, kind="decision", by=coach)
     p2_inside = post("what was tried", runs["p2"]["turn"])
+    # `delegate`: a Workflow whose step gives the child a Persona and a Discipline, delivered to
+    # the run that hands work on; a second step that names neither.
+    care = corpus.create_and_establish(
+        kind="discipline", body={"name": "Commit small", "about": "building",
+                                 "text": "Commit in small steps."}, attributed_to=owner)
+    maker = cv.define_persona("Builder", "Build the change.")
+    build_workflow = corpus.create_and_establish(
+        kind="workflow",
+        body={"name": "Built change", "about": "x", "text": "build it, check it",
+              "activities": [
+                  {"key": "build", "what": "make the change", "who": {"persona": maker},
+                   "disciplines": [care], "done_when": "committed", "default_tier": "economy"},
+                  {"key": "check", "what": "check it", "who": {"role": "a worker"},
+                   "done_when": "checked"}],
+              "decisions": [], "done_when": "built", "requires": []},
+        attributed_to=owner)
+    answerable("dg", "@Coach build the change with help")
+    # A request that declares the directory its work is done in, with its run.
+    drt = cv.say(c1, owner, [text("@Coach build it in the repository")])
+    declares = cv.expect(drt, of=coach, kind="result", by=owner,
+                         detail={"repository": {"path": "/srv/work/declared"}})
+    cv.record_act(actor=coach, act="execution-started", conversation=c1, turn=drt,
+                  execution="E-declares", runtime="claude", caused_by=declares)
+    # Work to be reviewed: two pieces handed back, one of them returned incomplete (uncommitted
+    # changes, an unverified checkout and a background task), in a declared directory.
+    answerable("rv", "@Coach build it and have it reviewed")
+    def piece(words, detail, end_detail):
+        t = cv.say(c1, coach, [text(words)])
+        e = cv.expect(t, of=builder, kind="result", by=coach, caused_by=runs["rv"]["exp"],
+                      detail={"returns_to": coach, **detail})
+        r = cv.record_act(actor=builder, act="execution-started", conversation=c1, turn=t,
+                          execution=f"E-{e}", runtime="claude", caused_by=e)
+        cv.record_act(actor=builder, act="result-returned", conversation=c1,
+                      execution=f"E-{e}", runtime="claude", caused_by=r, detail=end_detail)
+        return e
+    rv_done = piece("@Builder the clean piece", {"repository": {"path": "/srv/work/piece"}},
+                    {"terminal": "reported_done"})
+    rv_dirty = piece("@Builder the unfinished piece", {"activity": "ent-ffffffffffff#build"},
+                     {"terminal": "reported_done", "returned_incomplete": True,
+                      "incomplete": {
+                          "uncommitted": [{"root": "/srv/work/a", "dirty": ["x.rs"]},
+                                          {"root": "/srv/work/b", "dirty": ["y", "z"],
+                                           "truncated": True}],
+                          "unverified": [{"root": "/srv/work/c", "why": "git timed out"},
+                                         {"why": "no checkout"}],
+                          "background": [{"title": "the long test"},
+                                         {"backgroundTaskId": "bg-7"}]}})
+    # Work whose first attempt at a step the owner rejected: handing that step on again is a
+    # revision of failed work, reassessed from its evidence.
+    answerable("ra", "@Coach get the check right")
+    rat = cv.say(c1, coach, [text("@Builder check it")])
+    ra_first = cv.expect(rat, of=builder, kind="result", by=coach, caused_by=runs["ra"]["exp"],
+                         detail={"returns_to": coach, "activity": f"{build_workflow}#check",
+                                 "routing": {"difficulty": "routine", "required_tier": "coding",
+                                             "tier_sources": ["difficulty"]}})
+    cv.record_act(actor=coach, act="work-delegated", conversation=c1, turn=rat,
+                  caused_by=runs["ra"]["exp"], about=[ra_first],
+                  detail={"participant": builder, "activity": f"{build_workflow}#check"})
+    ra_run = cv.record_act(actor=builder, act="execution-started", conversation=c1, turn=rat,
+                           execution="E-ra-first", runtime="claude", caused_by=ra_first,
+                           detail={"effective_model": "opus", "effective_effort": "high"})
+    cv.record_act(actor=builder, act="result-returned", conversation=c1,
+                  execution="E-ra-first", runtime="claude", caused_by=ra_run,
+                  detail={"terminal": "reported_done"})
+    cv.record_act(actor=owner, act="result-verdict", conversation=c1, caused_by=ra_first,
+                  about=[ra_first], detail={"verdict": "rejected"})
+    from mentis import session_identity
+    cli_agent = _id(corpus.write(
+        kind="participant", body={"alias": "@cli-real",
+                                  "about": session_identity.ABOUT + " (claude on this host)"},
+        attributed_to=owner, written_by=session_identity.WRITTEN_BY))
+    manual = cv.create_participant("@ManualSession")
     # `attach_follow_up` to work whose run ended with a piece still out (the owner's word resumes
     # it), and to work whose run is still going (handed over when it ends).
     fu_work = answerable("fuw", "@Coach long work with a piece out")
@@ -415,7 +487,8 @@ def seed(root, disputed=False):
     corpus.close()
     print(json.dumps({
         "arm": arm, "fu_req": fu_req, "fu_req2": fu_req2, "fu_child": fu_child,
-        "fu_done": fu_done, "gone_req": gone_req,
+        "fu_done": fu_done, "gone_req": gone_req, "care": care, "maker": maker,
+        "build_workflow": build_workflow, "cli_agent": cli_agent, "manual": manual, "declares": declares, "rv_done": rv_done, "rv_dirty": rv_dirty, "ra_first": ra_first,
         "owner": owner, "coach": coach, "builder": builder, "c1": c1, "c2": c2, "c3": c3,
         "plain": plain, "deep": deep, "finding": finding, "free": free, "widened": widened,
         "narrowed": narrowed, "selfish": selfish, "binned": binned,
@@ -452,7 +525,14 @@ def door(surface, corpus, op, args, grant):
                                args=args,
                                run=lambda call: worker._operate(surface, op, call, grant),
                                execution=grant.get("instance"), runtime=grant.get("runtime"))
-        if isinstance(out, dict) and out.get("dispatches"):
+        if isinstance(out, dict) and out.get("dispatch"):
+            # A delegation's child, started by the route once it is durable (`dispatch_soon`
+            # with its expectation): what the native owner is handed, in `dispatches`' place.
+            handed = [{"expectation": out["expectation"], "resumed_from": None,
+                       "child_of": out.get("parent_expectation")}]
+            out = {("dispatches" if k == "dispatch" else k): (handed if k == "dispatch" else v)
+                   for k, v in out.items()}
+        elif isinstance(out, dict) and out.get("dispatches"):
             # What the route takes out of the answer and hands the native dispatcher
             # (`dispatch_soon`): the request and its `work-resumed` hand-off, nothing else.
             out = {**out, "dispatches": [

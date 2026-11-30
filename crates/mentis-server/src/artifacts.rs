@@ -351,6 +351,10 @@ pub(crate) struct Rec<'t, 's> {
     /// What an op answers after its key is recorded (`record_outcome`'s learning and rendering:
     /// its request and its Turn's text), left here for the job.
     pub(crate) after: Option<(String, String)>,
+    /// The text of a Turn an op wrote whose render check is answered after its key is recorded
+    /// (`delegate`: Python keys the write inside the op, then checks the Turn), so a resend is
+    /// answered without it.
+    pub(crate) rendered_after: Option<String>,
 }
 
 pub(crate) fn text_col(row: &dyn Row, i: usize) -> Result<Option<String>, RecordError> {
@@ -379,6 +383,7 @@ impl<'t, 's> Rec<'t, 's> {
             now: HashMap::new(),
             annotation: None,
             after: None,
+            rendered_after: None,
         }
     }
 

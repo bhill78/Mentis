@@ -1216,6 +1216,121 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&waiter, op, awaited(json!(s("gone_req")), "aw_withdrawn"));
     step(&waiter, op, awaited(on("fuw"), "aw_paused"));
     step(&waiter, op, awaited(json!(s("fu_child")), "aw_running_piece"));
+    // `delegate`: a run hands part of the work it carries to another Participant.
+    let op = "delegate";
+    let mut handing = answering(ids, "dg");
+    handing["delivered"] = json!([s("build_workflow")]);
+    let builder = s("builder");
+    let to = |extra: Value, key: &str| {
+        let mut args = json!({"participant": builder, "work": "Do this piece and hand it back",
+                              "op_key": key});
+        for (k, v) in extra.as_object().unwrap() {
+            args[k] = v.clone();
+        }
+        args
+    };
+    // A plain hand-off, its resend, and the key used for another call.
+    step(&handing, op, to(json!({}), "dl1"));
+    step(&handing, op, to(json!({}), "dl1"));
+    step(&handing, op, to(json!({"work": "something else"}), "dl1"));
+    // By activity: the step's Persona and Discipline go with it, at its default tier.
+    step(&handing, op, to(json!({"activity": format!("{}#build", s("build_workflow")),
+        "return_to_me": true}), "dl2"));
+    // A step that names neither, the caller's own Persona and material, stated requirements,
+    // references, a reach said in words, and resumption on its return.
+    step(&handing, op, to(json!({"activity": format!(" {} # check ", s("build_workflow")),
+        "persona": s("maker"), "governed": [s("care")], "solution": "open", "reasoning": "deep",
+        "scope": "narrow", "references": [ids["runs"]["dg"]["turn"], "", null],
+        "reach": "work", "resume_on_return": true, "because": "it is the hard part",
+        "expects": "result", "requires": ["call_mentis_tools"]}), "dl3"));
+    // The caller says nothing governs it; a legacy difficulty; an advisory tier; exploratory work.
+    step(&handing, op, to(json!({"activity": format!("{}#build", s("build_workflow")),
+        "participant": s("reviewer"), "governed": [], "difficulty": "complex",
+        "advisory_tier": "frontier", "authority_sensitive": true}), "dl4"));
+    step(&handing, op, to(json!({"participant": s("reviewer"), "exploratory": true,
+        "done_when": "the probe answers", "relation": "new"}), "dl5"));
+    // A brief that says it needs the UI build and a browser; and one that says so, with none stated.
+    step(&handing, op, to(json!({"participant": s("reviewer"),
+        "work": "Run `npm  run build`, then the Browser-Tests and the render_check"}), "dl6"));
+    step(&handing, op, to(json!({"participant": s("reviewer"),
+        "work": "Build the web UI and run Playwright", "requires": []}), "dl7"));
+    // What is refused before anything is written, each in the words Python gives.
+    for (n, extra) in [
+        json!({"work": "   "}),
+        json!({"participant": ""}),
+        json!({"participant": "ent-ffffffffffff"}),
+        json!({"participant": "@Builder"}),
+        json!({"participant": s("owner")}),
+        json!({"participant": s("session")}),
+        json!({"participant": s("cli_agent")}),
+        json!({"participant": s("manual")}),
+        json!({"requires": ["teleport", "build_ui", "x"]}),
+        json!({"activity": "no-hash"}),
+        json!({"activity": 7}),
+        json!({"activity": format!("{}#review", s("review_workflow"))}),
+        json!({"activity": format!("{}#deploy", s("build_workflow"))}),
+        json!({"persona": s("care")}),
+        json!({"persona": s("draft")}),
+        json!({"governed": ["ent-ffffffffffff"]}),
+        json!({"governed": [s("build_workflow")]}),
+        json!({"references": "one"}),
+        json!({"references": ["ent-ffffffffffff"]}),
+        json!({"references": [s("care")]}),
+        json!({"references": (0..21).map(|n| format!("ent-{n:012}")).collect::<Vec<_>>()}),
+        json!({"reach": "wide"}),
+        json!({"difficulty": "hard"}),
+        json!({"advisory_tier": "platinum"}),
+        json!({"authority_sensitive": "yes"}),
+        json!({"authority_sensitive": null}),
+        json!({"solution": "bogus"}),
+        json!({"relation": "implements"}),
+        json!({"relation": "revises", "relation_ref": "opr-ffffffffffff"}),
+        json!({"exploratory": true}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        step(&handing, op, to(extra, &format!("dl_bad{n}")));
+    }
+    // A repository for the child: a named absolute directory, normalized as Python does; one
+    // that is not absolute; and the one the work itself declared, where it declared one.
+    step(&handing, op, to(json!({"participant": s("reviewer"),
+        "repository": " /srv/work//repo/./sub/../other/ "}), "dl_repo"));
+    step(&handing, op, to(json!({"repository": "srv/relative"}), "dl_repo_rel"));
+    step(&handing, op, to(json!({"repository": "   "}), "dl_repo_blank"));
+    step(&handing, op, to(json!({"repository": true}), "dl_repo_none"));
+    let declaring = grant(&s("coach"), "E-declares", Some(&s("declares")), &c1);
+    step(&declaring, op, to(json!({"repository": true}), "dl_repo_same"));
+    step(&declaring, op, to(json!({"participant": s("reviewer"), "repository": 1}), "dl_repo_one"));
+    // Review work: a review step of a delivered Workflow (its Persona says so), a review that
+    // names what it reviews and where, and one that is not this run's to hand to a review.
+    let mut reviewing = answering(ids, "rv");
+    reviewing["delivered"] = json!([s("review_workflow")]);
+    let review_step = format!("{}#review", s("review_workflow"));
+    step(&reviewing, op, to(json!({"participant": s("reviewer"), "activity": review_step}), "dl_rv1"));
+    step(&reviewing, op, to(json!({"participant": s("reviewer"),
+        "review_of": ids["runs"]["rv"]["exp"], "repository": "/srv/review/space"}), "dl_rv2"));
+    step(&reviewing, op, to(json!({"participant": s("reviewer"), "review_of": s("rv_done")}), "dl_rv3"));
+    step(&reviewing, op, to(json!({"participant": s("reviewer"), "review_of": s("plain")}), "dl_rv4"));
+    // A revision of work the owner rejected: refused until the call states the solution and the
+    // reasoning itself, then recorded with what the failed attempt had -- whether the record
+    // found the continuation, the caller stated it, or stated `new` over it.
+    let mut again = answering(ids, "ra");
+    again["delivered"] = json!([s("build_workflow")]);
+    let check = format!("{}#check", s("build_workflow"));
+    step(&again, op, to(json!({"activity": check}), "dl_ra1"));
+    step(&again, op, to(json!({"activity": check, "solution": "open"}), "dl_ra2"));
+    step(&again, op, to(json!({"activity": check, "solution": "open", "reasoning": "deep"}), "dl_ra3"));
+    step(&again, op, to(json!({"participant": s("reviewer"), "relation": "revises",
+        "relation_ref": s("ra_first"), "solution": "specified", "reasoning": "light"}), "dl_ra4"));
+    step(&again, op, to(json!({"participant": s("reviewer"), "relation": "revises",
+        "relation_ref": s("ra_first")}), "dl_ra5"));
+    step(&again, op, to(json!({"activity": check, "relation": "new"}), "dl_ra6"));
+    step(&again, op, to(json!({"activity": check, "relation": "new", "solution": "specified",
+        "reasoning": "substantial"}), "dl_ra7"));
+    step(&none, op, to(json!({}), "dl_none"));
+    let parked = grant(&s("coach"), "E-dl-parked", Some(&s("s_parked")), &c1);
+    step(&parked, op, to(json!({}), "dl_parked"));
     // What each side pins for an arm: the token it draws and the address the server answers at.
     for (n, s) in out.iter_mut().enumerate() {
         if s["op"] == "arm_detached" {
@@ -1426,16 +1541,20 @@ fn window(root: &Path) -> Arc<Window> {
 #[test]
 fn dispatches_are_taken_out_of_the_answer_for_the_door() {
     let mut body = pyjson::loads(
-        r#"{"ok": true, "resumed": "opr-r", "dispatches": [{"expectation": "opr-w", "resumed_from": "opr-r"}, {"expectation": "opr-x", "resumed_from": null}, {"odd": 1}], "next": "stop"}"#,
+        r#"{"ok": true, "resumed": "opr-r", "dispatches": [{"expectation": "opr-w", "resumed_from": "opr-r"}, {"expectation": "opr-x", "resumed_from": null, "child_of": "opr-p"}, {"odd": 1}], "next": "stop"}"#,
     )
     .unwrap();
     let taken = turns::take_dispatches(&mut body);
+    let one = |expectation: &str, resumed_from: Option<&str>, child_of: Option<&str>| {
+        turns::Dispatch {
+            expectation: expectation.to_owned(),
+            resumed_from: resumed_from.map(str::to_owned),
+            child_of: child_of.map(str::to_owned),
+        }
+    };
     assert_eq!(
         taken,
-        vec![
-            ("opr-w".to_owned(), Some("opr-r".to_owned())),
-            ("opr-x".to_owned(), None)
-        ]
+        vec![one("opr-w", Some("opr-r"), None), one("opr-x", None, Some("opr-p"))]
     );
     assert_eq!(
         serde_json::from_str::<Value>(&body.dumps()).unwrap(),
@@ -3013,6 +3132,160 @@ fn await_work_cost_is_independent_of_tenfold_unrelated_history() {
     assert_eq!(after, before, "unrelated history cannot change a wait");
     eprintln!(
         "await_work over +{} unrelated Turns: {:?} -> {:?}",
+        grown["turns"], small, large
+    );
+    assert!(
+        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+        "tenfold unrelated-history guard: {small:?} -> {large:?}"
+    );
+}
+
+/// The grant of the run that hands work on in the seed, delivered its Workflow.
+fn handing(ids: &Value) -> Value {
+    let mut g = answering(ids, "dg");
+    g["delivered"] = json!([ids["build_workflow"]]);
+    g
+}
+
+/// What `delegate` leaves to Python is decided before anything is written: each of these
+/// forwards, and the record is as it was.
+#[test]
+fn what_delegate_forwards_it_leaves_unwritten() {
+    let (base, ids) = seeded("delegate-forward");
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let g = handing(&ids);
+    let mut session = g.clone();
+    session["scope"] = json!("manual-session");
+    let under_finding = grant(&s("builder"), "E-found", Some(&s("finding")), &s("c1"));
+    let to = |extra: Value| {
+        let mut args = json!({"participant": s("builder"), "work": "a piece", "op_key": "k"});
+        for (k, v) in extra.as_object().unwrap() {
+            args[k] = v.clone();
+        }
+        args
+    };
+    let cases = [
+        (g.clone(), to(json!({"expectation": s("t_free")}))),
+        (g.clone(), to(json!({"execution_mode": "sandboxed"}))),
+        (g.clone(), to(json!({"artifacts": ["adm-000000000001"]}))),
+        (g.clone(), to(json!({"runtime": "claude"}))),
+        (g.clone(), to(json!({"model": "opus"}))),
+        (g.clone(), to(json!({"effort": "high"}))),
+        (g.clone(), to(json!({"constraint_basis": s("c1")}))),
+        (g.clone(), to(json!({"topics": ["ent-000000000000"]}))),
+        (g.clone(), to(json!({"restricted": true}))),
+        (g.clone(), to(json!({"reach": "conversation"}))),
+        (g.clone(), to(json!({"conversation": s("c3")}))),
+        (g.clone(), to(json!({"participant": ["a"]}))),
+        (g.clone(), to(json!({"because": 7}))),
+        (session, to(json!({}))),
+        (under_finding, to(json!({"participant": s("coach")}))),
+    ];
+    let before = rows(&base);
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    for (i, (g, args)) in cases.iter().enumerate() {
+        let step = json!({"grant": g, "op": "delegate", "args": args, "at": T0,
+                          "ids": (0..20).map(|n| format!("df{i}-{n}")).collect::<Vec<_>>()});
+        let got = rust_answer(&writer, &w, &step);
+        assert!(got.get("forwarded").is_some(), "case {i} forwards: {got}");
+        println!("case {i}: {}", got["forwarded"]);
+    }
+    drop(writer);
+    task.join();
+    assert_eq!(rows(&base), before, "nothing written");
+}
+
+/// A second delegation of the same activity to the same Participant continues the first: the
+/// record finds it, the child keeps what that work needed, and the carrier is told so. (Was
+/// `a_delegation_that_continues_another_forwards_and_writes_nothing`, while reassessment was
+/// read by Python.)
+#[test]
+fn a_delegation_that_continues_another_inherits_from_it() {
+    let (base, ids) = seeded("delegate-continues");
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let g = handing(&ids);
+    let args = |key: &str, extra: Value| {
+        let mut args = json!({"participant": s("builder"), "work": "build it",
+               "activity": format!("{}#build", s("build_workflow")), "op_key": key});
+        for (k, v) in extra.as_object().unwrap() {
+            args[k] = v.clone();
+        }
+        args
+    };
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let step = |key: &str, n: usize, extra: Value| {
+        json!({"grant": g, "op": "delegate", "args": args(key, extra), "at": T0 + n as f64,
+               "ids": (0..20).map(|i| format!("dc{n}-{i}")).collect::<Vec<_>>()})
+    };
+    let first = rust_answer(&writer, &w, &step("first", 1, json!({"solution": "open",
+        "reasoning": "deep"})));
+    assert_eq!(first["status"], 200, "{first}");
+    let second = rust_answer(&writer, &w, &step("second", 2, json!({})));
+    drop(writer);
+    task.join();
+    assert_eq!(second["status"], 200, "{second}");
+    let warned = second["body"]["warnings"].to_string();
+    assert!(
+        warned.contains("the record shows this continues")
+            && warned.contains(first["body"]["expectation"].as_str().unwrap())
+            && warned.contains("solution 'open' and reasoning 'deep'"),
+        "{second}"
+    );
+}
+
+#[test]
+fn concurrent_delegations_of_one_key_are_recorded_once() {
+    sixteen_at_once(
+        "concurrent-delegate",
+        |ids| {
+            (
+                handing(ids),
+                json!({"participant": ids["builder"], "work": "one piece",
+                       "activity": format!("{}#build", ids["build_workflow"].as_str().unwrap()),
+                       "op_key": "same"}),
+            )
+        },
+        "delegate",
+        "work-delegated",
+    );
+}
+
+#[test]
+fn delegate_cost_is_independent_of_tenfold_unrelated_history() {
+    let (base, ids) = seeded("delegate-tenfold");
+    let probe = json!({
+        "grant": handing(&ids), "op": "delegate",
+        "args": {"participant": ids["builder"], "work": "one piece",
+                 "activity": format!("{}#build", ids["build_workflow"].as_str().unwrap()),
+                 "references": [ids["runs"]["dg"]["turn"]], "solution": "open",
+                 "reasoning": "deep", "return_to_me": true, "op_key": "cost"},
+        "at": T0, "ids": (0..12).map(|n| format!("dl-{n}")).collect::<Vec<_>>()
+    });
+    let small_root = base.with_file_name("dl-small");
+    let large_root = base.with_file_name("dl-large");
+    copy(&base, &small_root);
+    copy(&base, &large_root);
+    let run = |root: &Path| {
+        let w = window(root);
+        let (writer, task) = Writer::open(root, WriterConfig::default()).unwrap();
+        let started = Instant::now();
+        let answer = rust_answer(&writer, &w, &probe);
+        let elapsed = started.elapsed();
+        drop(writer);
+        task.join();
+        (answer, elapsed)
+    };
+    let (before, small) = run(&small_root);
+    assert_eq!(before["status"], 200, "{before}");
+    assert_eq!(before["body"]["persona_from"], "activity", "{before}");
+    let grown = grow_unrelated(&large_root, 2_000);
+    assert_eq!(grown["turns"], 2_000);
+    let (after, large) = run(&large_root);
+    assert_eq!(after, before, "unrelated history cannot change a delegation");
+    eprintln!(
+        "delegate over +{} unrelated Turns: {:?} -> {:?}",
         grown["turns"], small, large
     );
     assert!(

@@ -31,7 +31,7 @@ use crate::artifacts::{
 use crate::leases::{Answer, Forward, plain_refusal, structured};
 
 /// The ops this module answers.
-pub const MOVED: [&str; 26] = [
+pub const MOVED: [&str; 27] = [
     "record_discovered_work",
     "respond",
     "request_decision",
@@ -58,6 +58,7 @@ pub const MOVED: [&str; 26] = [
     "deep_dive",
     "arm_detached",
     "await_work",
+    "delegate",
 ];
 
 /// The ops this module answers for a hand-started session (`manual-session`) too, with the
@@ -111,6 +112,7 @@ pub fn family(op: &str) -> Option<&'static str> {
         "attach_follow_up" => Some("follow_ups"),
         "arm_detached" => Some("detached"),
         "await_work" => Some("waits"),
+        "delegate" => Some("delegation"),
         "change_workflow" => Some("workflow_writes"),
         "anchor" | "react" | "deep_dive" => Some("conversation_interactions"),
         "record_request" => Some("record_request"),
@@ -1401,6 +1403,7 @@ fn run(rec: &mut Rec<'_, '_>, op: &str, grant: &Grant, args: &Py, world: &mut Wo
         "deep_dive" => crate::conversation_interactions::deep_dive(rec, grant, args, world),
         "arm_detached" => crate::detached::arm_detached(rec, grant, args, world),
         "await_work" => crate::waits::await_work(rec, grant, args, world),
+        "delegate" => crate::delegate::delegate(rec, grant, args, world),
         _ => fwd("not a Turn op this answers"),
     }
 }
@@ -1466,6 +1469,7 @@ fn decide(
     };
     let root = std::path::Path::new("");
     let mut after: Option<(String, String)> = None;
+    let mut rendered_after: Option<String> = None;
     let got = opkeys::keyed(tx, &call, &mut || (ids.borrow_mut())("opr"), |tx, plain| {
         let mut next = |p: &str| (ids.borrow_mut())(p);
         let mut inner = World {
@@ -1480,6 +1484,7 @@ fn decide(
         rec.annotation = annotation.clone();
         let ran = run(&mut rec, op, grant, plain, &mut inner);
         after = rec.after.take();
+        rendered_after = rec.rendered_after.take();
         match ran {
             Err(Stop::Forward(f)) => {
                 forwarded = Some(Forward(f));
@@ -1524,6 +1529,20 @@ fn decide(
             Err(Stop::Write(e)) => Err(e),
         };
     }
+    // THE RENDER CHECK OF A TURN WRITTEN BY AN OP THAT KEYS ITS OWN WRITE (`delegate`): read in
+    // the same transaction, after the key, and never part of what a resend is answered with.
+    if let (Keyed::Ran(body), Some(text)) = (&got, rendered_after) {
+        let mut body = body.clone();
+        let mut rec = Rec::new(tx, root);
+        return match rendering(&mut rec, world, &text) {
+            Ok(r) => {
+                body.set("rendering", r);
+                Ok(Ok(Answer { status: 200, body }))
+            }
+            Err(Stop::Forward(f)) => Ok(Err(Forward(f))),
+            Err(Stop::Write(e)) => Err(e),
+        };
+    }
     match got {
         Keyed::Ran(body) | Keyed::Replayed(body) => Ok(Ok(Answer { status: 200, body })),
         Keyed::OpRefused(body) => Ok(Ok(Answer { status, body })),
@@ -1552,10 +1571,22 @@ pub fn job(
 
 pub use crate::leases::forwarded;
 
-/// What the door starts after an op's write is durable (`web._routes`: `out.pop("dispatches")`),
-/// taken out of the answer: (the request, its `work-resumed` hand-off). Never part of what the
-/// caller is answered, and never kept for a resend (`opkeys`' `NOT_REPLAYED`).
-pub fn take_dispatches(body: &mut Py) -> Vec<(String, Option<String>)> {
+/// One start an op asked the door for once its write is durable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Dispatch {
+    /// The request to run.
+    pub expectation: String,
+    /// Its `work-resumed` hand-off, when the op resumed work rather than made it.
+    pub resumed_from: Option<String>,
+    /// The request of the run that made it, for a delegated child: child work of a run this
+    /// server carries starts while it drains.
+    pub child_of: Option<String>,
+}
+
+/// What the door starts after an op's write is durable (`web._routes`: `out.pop("dispatches")`
+/// and `out.pop("dispatch")`), taken out of the answer. Never part of what the caller is
+/// answered, and never kept for a resend (`opkeys`' `NOT_REPLAYED`).
+pub fn take_dispatches(body: &mut Py) -> Vec<Dispatch> {
     let Py::Dict(items) = body else {
         return Vec::new();
     };
@@ -1563,17 +1594,17 @@ pub fn take_dispatches(body: &mut Py) -> Vec<(String, Option<String>)> {
         return Vec::new();
     };
     let (_, asked) = items.remove(at);
+    let text = |one: &Py, name: &str| one.get(name).and_then(Py::as_str).map(str::to_owned);
     asked
         .as_list()
         .unwrap_or(&[])
         .iter()
         .filter_map(|one| {
-            let expectation = one.get("expectation")?.as_str()?.to_owned();
-            let resumed_from = one
-                .get("resumed_from")
-                .and_then(Py::as_str)
-                .map(str::to_owned);
-            Some((expectation, resumed_from))
+            Some(Dispatch {
+                expectation: text(one, "expectation")?,
+                resumed_from: text(one, "resumed_from"),
+                child_of: text(one, "child_of"),
+            })
         })
         .collect()
 }

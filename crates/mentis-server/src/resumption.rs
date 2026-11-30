@@ -1428,6 +1428,43 @@ pub(crate) fn child_moving(rec: &mut Rec<'_, '_>, id: &str) -> R<bool> {
     Ok(Reading::new(rec).child(id)?.moving())
 }
 
+/// One child work needs back, as a review's readiness reads it (`waiting_on(..)["required"]`).
+pub(crate) struct Handed {
+    pub(crate) expectation: String,
+    pub(crate) carrier: Option<String>,
+    pub(crate) state: String,
+    pub(crate) ended_by: Option<String>,
+    pub(crate) ended_at: Option<f64>,
+}
+
+/// `cv.waiting_on(parent)["required"]`: the children delegated to be handed back, in order.
+pub(crate) fn required_children(rec: &mut Rec<'_, '_>, parent: &str) -> R<Vec<Handed>> {
+    Ok(Reading::new(rec)
+        .waiting(parent)?
+        .required
+        .into_iter()
+        .map(|c| Handed {
+            expectation: c.expectation,
+            carrier: c.carrier,
+            state: c.state,
+            ended_by: c.ended_by,
+            ended_at: c.ended_at,
+        })
+        .collect())
+}
+
+/// `cv._child_state(expectation)`, as far as a review's readiness reads it.
+pub(crate) fn child_now(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Handed> {
+    let c = Reading::new(rec).child(expectation)?;
+    Ok(Handed {
+        expectation: c.expectation,
+        carrier: c.carrier,
+        state: c.state,
+        ended_by: c.ended_by,
+        ended_at: c.ended_at,
+    })
+}
+
 /// The ids a resumption or a showing already handed over, under `key`.
 fn handed(acts: &[Act], kinds: &[&str], key: &str) -> R<HashSet<String>> {
     let mut out = HashSet::new();
