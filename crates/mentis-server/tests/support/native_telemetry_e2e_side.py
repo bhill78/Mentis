@@ -93,6 +93,10 @@ for _field in ("because", "considered", "model", "placement", "preferred_runtime
     ACCEPTED[f"start.detail.selection.{_field}"] = "native node-then-runtime selection record, kept beside Python's"
 for _field in ("because", "placement", "placements", "preferred_runtime", "preferred_used"):
     ACCEPTED[f"start.detail.selection_inputs.{_field}"] = "native node-then-runtime selection input, kept beside Python's"
+# How long selection itself took, a measurement: native asks MARS for the catalogue and capacity
+# before it (`timing.steps.offers_read`), so it spends nothing on either inside selection.
+for _field in ("backends_ms", "total_ms"):
+    ACCEPTED[f"start.detail.selection_inputs.timing.{_field}"] = "selection's own duration; native asks MARS before it"
 
 
 def _dispatch(root: str, case: str) -> None:
@@ -103,6 +107,9 @@ def _dispatch(root: str, case: str) -> None:
 
     execution = MarsExecution([sys.executable, str(STAND_IN), "--case", case])
     st = web._State(root, workspace=root, execution=execution)
+    # A SERVING SERVER HOLDS A CAPACITY ANSWER when it selects (`keep_current` primes it); without
+    # one, whether the first background read has landed yet decides what the record says.
+    st.agents._capacity_answer(30.0)
     # WHEN IT WAS ASKED FOR, as production's `dispatch_soon` gives it: before the dispatch began.
     triggered_at = time.time()
     try:

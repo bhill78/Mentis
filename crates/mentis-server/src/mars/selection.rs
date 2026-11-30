@@ -573,6 +573,18 @@ fn select_with(
         format!("execution node {} chosen before its runtime", selected.node)
     }];
     because.extend(native);
+    if let Some(avoid) = request.avoid_runtime.as_deref()
+        && runtime.is_none()
+        && places.iter().any(|place| place.runtime == avoid)
+    {
+        because.push(if selected.runtime == avoid {
+            format!(
+                "review runtime {avoid} could not be avoided; no other eligible placement exists"
+            )
+        } else {
+            format!("review separation avoided runtime {avoid}, which authored the reviewed work")
+        });
+    }
     if continuing.as_deref() == Some(selected.key.as_str()) {
         because.push(format!(
             "continued on execution node {} runtime {}",
