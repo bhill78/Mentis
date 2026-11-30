@@ -1,0 +1,259 @@
+//! Execution telemetry parity, end to end: one scripted MARS transcript dispatched through the
+//! retained Python dispatcher (the oracle) and through the native dispatcher, and the run's start
+//! and end acts each recorded compared field by field.
+//!
+//! Neither side is a copy of the other here. Python runs `mentis.web.dispatch.dispatch` with the
+//! real `MarsExecution`; Rust runs the launch-selected native dispatch behind the front. Both talk
+//! ACP to the same stand-in (`tests/fakes/mars_telemetry_stand_in.py`). What cannot be equal is
+//! named before comparing (record ids by role, wall-clock instants, the stand-in's process id), and
+//! the differences that are by design (`ACCEPTED`) and the parity defects not yet fixed (`OPEN`) are
+//! listed, each with its reason, in `tests/support/native_telemetry_e2e_side.py`. Anything else
+//! fails, so this pins every other field of the run's start and end acts.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use mentis_record::{Flow, Param, ReadClass, RecordReader};
+use mentis_server::front::{self, Config};
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+const SECRET: &str = "native-telemetry-test-secret";
+const CASES: &[&str] = &[
+    "returned",
+    "rate_limited",
+    "backend_exited",
+    "auth_required",
+    "option_rejected",
+    "permission_denied",
+    "turn_timeout",
+];
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
+}
+
+fn python() -> PathBuf {
+    std::env::var_os("MENTIS_PARITY_PYTHON")
+        .map(PathBuf::from)
+        .expect("MENTIS_PARITY_PYTHON names the oracle")
+}
+
+fn oracle(script: &str, args: &[&str], stdin: &str) -> Value {
+    let mut child = Command::new(python())
+        .current_dir(repo_root())
+        .env("PYTHONPATH", repo_root())
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .env("PYTHONIOENCODING", "utf-8")
+        .env_remove("MENTIS_DISPATCH")
+        .arg(repo_root().join("crates/mentis-server/tests/support").join(script))
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+    let done = child.wait_with_output().unwrap();
+    assert!(
+        done.status.success(),
+        "{script} {args:?}: {}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    let out = String::from_utf8_lossy(&done.stdout);
+    let last = out.lines().rev().find(|line| line.starts_with('{')).unwrap_or("null");
+    serde_json::from_str(last).unwrap()
+}
+
+fn seed(name: &str) -> (PathBuf, Value) {
+    // The resolved directory: Python resolves the workspace it is given, and a build folder may be
+    // a link (devbox's is).
+    let tmp = std::fs::canonicalize(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let root = tmp.join(format!("native-telemetry-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let seeded = oracle("native_managed_side.py", &[root.to_str().unwrap()], "");
+    (root, seeded)
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+fn ended(reader: &dyn RecordReader, request: &str) -> bool {
+    let mut scope = reader.read_scope(ReadClass::Foreground).unwrap();
+    let mut found = false;
+    scope
+        .query(
+            "SELECT 1 FROM operational s JOIN operational r ON r.caused_by = s.id \
+             WHERE s.act = 'execution-started' AND s.caused_by = ?1 \
+               AND r.act IN ('result-returned', 'delivery-failed') LIMIT 1",
+            &[Param::Text(request)],
+            &mut |_| {
+                found = true;
+                Ok(Flow::Stop)
+            },
+        )
+        .unwrap();
+    found
+}
+
+/// One seeded Brain run twice AT THE SAME PATH (a managed request names its Brain's place): a byte
+/// copy is set aside first, the native run's Brain is moved away when it has ended, and the copy is
+/// put back for the oracle. Both sides start from the same record and the same directory.
+async fn native_run(case: &str) -> (PathBuf, PathBuf, Value) {
+    let (root, seeded) = seed(case);
+    let aside = root.with_file_name(format!(
+        "native-telemetry-{case}-{}-seed",
+        std::process::id()
+    ));
+    let native_root = root.with_file_name(format!(
+        "native-telemetry-{case}-{}-native",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&aside);
+    let _ = std::fs::remove_dir_all(&native_root);
+    copy_tree(&root, &aside);
+    let request = seeded["request"].as_str().unwrap().to_owned();
+    let dist = root.join("dist");
+    std::fs::create_dir_all(&dist).unwrap();
+    std::fs::write(dist.join("index.html"), "<index>").unwrap();
+    let credential = root.parent().unwrap().join(format!(
+        "{}.owner-auth.json",
+        root.file_name().unwrap().to_string_lossy()
+    ));
+    std::fs::write(&credential, r#"{"format":1,"mode":"trusted-local"}"#).unwrap();
+    let reader = front::brain::open::<front::brain::Opener>(&root).unwrap();
+    let running = front::start_with(
+        Config {
+            brain: root.clone(),
+            workspace: root.clone(),
+            host: "127.0.0.1".into(),
+            port: 0,
+            upstream: "127.0.0.1:9".parse().unwrap(),
+            dist,
+            route_table: None,
+            secret: SECRET.into(),
+            drain_limit: Duration::from_secs(2),
+            mars: vec![
+                python().to_string_lossy().into_owned(),
+                repo_root()
+                    .join("tests/fakes/mars_telemetry_stand_in.py")
+                    .to_string_lossy()
+                    .into_owned(),
+                "--case".into(),
+                case.into(),
+            ],
+            lanes: None,
+            public_origin: None,
+        },
+        reader.clone(),
+    )
+    .await
+    .unwrap();
+    let address = running.address;
+    let serving = tokio::spawn(running.serve());
+
+    let body = json!({"expectation": request}).to_string();
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    stream
+        .write_all(
+            format!(
+                "POST /private/dispatch HTTP/1.1\r\nHost: 127.0.0.1\r\n\
+                 X-Mentis-Boot-Secret: {SECRET}\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await.unwrap();
+    assert!(
+        String::from_utf8_lossy(&response).starts_with("HTTP/1.1 202"),
+        "{}",
+        String::from_utf8_lossy(&response)
+    );
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !ended(reader.as_ref(), &request) {
+        assert!(
+            Instant::now() < deadline,
+            "case {case}: the native run recorded no end act"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // What follows the end in the same completion (claim, reconciliation) is given a moment.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    serving.abort();
+    drop(reader);
+    let _ = std::fs::remove_file(credential);
+    std::fs::rename(&root, &native_root).unwrap();
+    std::fs::rename(&aside, &root).unwrap();
+    (native_root, root, seeded)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_run_end_acts_match_the_python_dispatcher_over_the_same_mars_transcript() {
+    // This integration-test binary contains one test, so its launch setting cannot race another.
+    unsafe { std::env::set_var("MENTIS_DISPATCH", "rust") };
+    let mut failures = Vec::new();
+    for case in CASES {
+        let (native_root, python_root, native_seed) = native_run(case).await;
+        let python_seed = native_seed.clone();
+        oracle(
+            "native_telemetry_e2e_side.py",
+            &["dispatch", python_root.to_str().unwrap(), case],
+            &python_seed.to_string(),
+        );
+        let compared = oracle(
+            "native_telemetry_e2e_side.py",
+            &[
+                "compare",
+                native_root.to_str().unwrap(),
+                python_root.to_str().unwrap(),
+            ],
+            &json!({"native": native_seed, "python": python_seed}).to_string(),
+        );
+        eprintln!(
+            "case {case}: accepted {} | still open {}",
+            compared["accepted"], compared["open"]
+        );
+        let differences = compared["differences"].as_array().cloned().unwrap_or_default();
+        if !differences.is_empty() {
+            failures.push(format!(
+                "case {case}: {} difference(s)\n{}",
+                differences.len(),
+                differences
+                    .iter()
+                    .map(|d| format!("  {d}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            ));
+        }
+        if compared["native_after"] != compared["python_after"] {
+            failures.push(format!(
+                "case {case}: acts after the start differ\n  native: {}\n  python: {}",
+                compared["native_after"], compared["python_after"]
+            ));
+        }
+        let _ = std::fs::remove_dir_all(native_root);
+        let _ = std::fs::remove_dir_all(python_root);
+    }
+    assert!(
+        failures.is_empty(),
+        "native telemetry differs from the Python dispatcher:\n{}",
+        failures.join("\n")
+    );
+}

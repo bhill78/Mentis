@@ -60,6 +60,8 @@ pub struct Authored {
     pub review_default_yields: bool,
     pub runtime_default: Option<RuntimeDefault>,
     pub runtime: Option<String>,
+    /// The execution node the request named (`constraints.node`): that node or a refusal.
+    pub node: Option<String>,
     pub runtime_source: Option<String>,
     pub runtime_binding: Option<String>,
     pub runtime_declaration: Option<String>,
@@ -193,6 +195,7 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
     });
     let model = optional_field(constraints.as_ref(), "model")?;
     let effort = optional_field(constraints.as_ref(), "effort")?;
+    let node = optional_field(constraints.as_ref(), "node")?;
     let need = model_need(routing.as_ref())?;
     let exploratory = exploratory(routing.as_ref(), &need);
     let mut requires = string_list(exp.detail_get("requires").map_err(policy_read)?, "requires")?;
@@ -285,6 +288,7 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         review_default_yields,
         runtime_default,
         runtime,
+        node,
         runtime_source,
         runtime_binding,
         runtime_declaration,

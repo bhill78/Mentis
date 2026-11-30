@@ -3370,7 +3370,7 @@ const SECRET_NAMES: [&str; 7] = [
 /// Python `mentis.redaction.redact_flag`, kept local to the native permission boundary. It is
 /// intentionally conservative: only values behind credential-shaped syntax or well-known token
 /// prefixes are replaced, while ordinary prose remains byte-identical.
-fn redact(text: &str) -> (String, bool) {
+pub(super) fn redact(text: &str) -> (String, bool) {
     if text.is_empty() {
         return (String::new(), false);
     }
