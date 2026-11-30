@@ -1273,6 +1273,7 @@ fn production_completion_posts_one_fallback_answer_and_owns_the_end() {
             acknowledged: true,
             sent_at: Some(1_796_300_209.0),
             acknowledged_at: Some(1_796_300_210.0),
+            acknowledged_by: None,
         },
         error: None,
         cleanup_error: None,
@@ -1956,6 +1957,7 @@ fn accepted_snapshot_start_reservation_and_acknowledgement_are_one_boundary() {
         acknowledged: false,
         sent_at: Some(1_796_100_101.0),
         acknowledged_at: None,
+        acknowledged_by: None,
     });
     (prompt.on_delivery)(&DeliveryEvidence {
         state: DeliveryState::Supplied,
@@ -1964,6 +1966,7 @@ fn accepted_snapshot_start_reservation_and_acknowledgement_are_one_boundary() {
         acknowledged: false,
         sent_at: Some(1_796_100_101.0),
         acknowledged_at: None,
+        acknowledged_by: None,
     });
     (prompt.on_delivery)(&DeliveryEvidence {
         state: DeliveryState::Supplied,
@@ -1972,6 +1975,7 @@ fn accepted_snapshot_start_reservation_and_acknowledgement_are_one_boundary() {
         acknowledged: true,
         sent_at: Some(1_796_100_101.0),
         acknowledged_at: Some(1_796_100_102.0),
+        acknowledged_by: None,
     });
     // prepared (composition, with the start) + reserved + sent + unconfirmed + supplied, as Python
     // audits a managed delivery.

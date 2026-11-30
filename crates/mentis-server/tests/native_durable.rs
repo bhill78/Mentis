@@ -253,6 +253,7 @@ fn durable_gate_orders_transaction_transport_and_live_projection() {
         acknowledged: false,
         sent_at: Some(1_796_000_100.5),
         acknowledged_at: None,
+        acknowledged_by: None,
     });
     assert!(
         runs.observed()

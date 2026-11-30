@@ -74,10 +74,13 @@ context's managed digest; the reply's `said_span`/`appended`, claim line by alia
 `expectation-met`'s shape; the managed audit's `prepared` stage.
 
 Open, in short: the PROMPT (see "What a run is told" below for what still differs), the reply's render
-check, the managed audit's details, and Python's selection candidate account.
+check, and Python's selection candidate account.
 
-Closed since: Mentis's tooling record (`runtime_evidence.tooling`, 20 fields) and the session's
-Workflow-line signature (see "A changed Workflow").
+Closed since: Mentis's tooling record (`runtime_evidence.tooling`, 20 fields), the session's
+Workflow-line signature (see "A changed Workflow") and the managed delivery audit (the grant as
+recorded, the reservation without a phase, what acknowledged a send and when, a send acknowledged
+before its turn failed read as `supplied`, a refused one as `failed` with why); of the audit only the
+prepared payload's digests differ, with the prompt.
 
 Not covered by the transcript yet: `audit` (compiled permission rules), `terminated_by` with a matching
 process name, `continuity` on a resumed run, a respond-owned end (`final_text`,
