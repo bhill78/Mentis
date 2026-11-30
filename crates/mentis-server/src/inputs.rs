@@ -69,9 +69,9 @@ fn alone(rec: &mut Rec<'_, '_>, post: &str) -> R<bool> {
 
 /// `responses._members(corpus, sid, kind)`: (id, body, by, at), by `recorded_at`, then link order.
 /// A member of a set: (id, body, attributed_to, recorded_at).
-type Member = (String, Py, Option<String>, f64);
+pub(crate) type Member = (String, Py, Option<String>, f64);
 
-fn members(rec: &mut Rec<'_, '_>, sid: &str, kind: &str) -> R<Vec<Member>> {
+pub(crate) fn members(rec: &mut Rec<'_, '_>, sid: &str, kind: &str) -> R<Vec<Member>> {
     let mut out = Vec::new();
     for (i, (_, from)) in rec.links_to(sid, IN_RESPONSE_SET)?.into_iter().enumerate() {
         let Some(from) = from else { continue };
