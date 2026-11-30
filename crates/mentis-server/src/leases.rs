@@ -306,8 +306,9 @@ fn current_run(r: &mut dyn Reads, execution: Option<&str>) -> Result<Option<Stri
 // -- told to a run ------------------------------------------------------------------------------------
 
 /// `leases.prompt_lines`: what a run is told of OTHER live work's leases inside its workspace on
-/// its node, or "". A hand-started session's lease is told as held: whether its session is still
-/// open is Python's to judge, and a claim on it answers that.
+/// its node, or "". A hand-started session's lease is told as held until the record holds its
+/// session's end: no grant table is asked here (Python's `held=None`), and a claim on it answers
+/// whether it still holds.
 pub fn prompt_note(
     writer: &mentis_record::write::Writer,
     workspace: &str,
@@ -333,7 +334,7 @@ pub fn prompt_note(
                     && lease.node == node
                     && lease.execution.as_deref() != Some(&execution)
                     && overlaps("path", &key, lease.kind.as_deref(), lease.key.as_deref());
-                if inside && (lease.session || holds(tx, &lease)?) {
+                if inside && holds(tx, &lease, &|_| true)?.unwrap_or(true) {
                     held.push(lease);
                 }
             }

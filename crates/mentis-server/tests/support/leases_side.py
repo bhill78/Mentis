@@ -117,6 +117,10 @@ def note_seed(root):
                   caused_by=started)
     claim("path", "/c/srv/work/proj/expired", ttl_s=1)
     claim("path", "/c/srv/work/proj/own", execution="exe-own")
+    # A hand-started session's: told while its session is open, not once it has ended.
+    claim("path", "/c/srv/work/proj/session-open", execution="S-open", session=True)
+    claim("path", "/c/srv/work/proj/session-over", execution="S-over", session=True)
+    cv.record_act(actor=agent, act="manual-session-ended", execution="S-over")
     claim("path", "/c/srv/work/proj/other-node", node="node-1")
     corpus.close()
     time.sleep(1.2)
