@@ -1,4 +1,3 @@
-bash: line 1: rustfmt: command not found
 //! `continues_work` on an ask: `bool(cv.continuation_candidates(post, requester=, carrier=))`
 //! (`conversation/__init__.py`), the question the reply path asks before it hands work back.
 //!
