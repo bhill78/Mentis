@@ -319,12 +319,21 @@ def seed(root):
                                    "attempted": n % 2 == 0})
     cases["tried"] = dict(conversation=tried, participant=agent)
 
-    # ---- 12. what is not composed natively yet: it must say so ---------------------------------------
+    # ---- 12. a Conversation opened from an anchor: its origin --------------------------------------
     from mentis.conversation import anchors
     made = anchors.create_anchor(cv, {"version": posts[1], "type": "version"}, by=owner)
     dive = anchors.deep_dive(cv, made["anchor"], {"why": "to look closer"}, by=owner)
-    cases["opened-from"] = dict(conversation=dive["conversation"], participant=agent,
-                                unported="a Conversation opened from an anchor")
+    cases["opened-from"] = dict(conversation=dive["conversation"], participant=agent)
+    passage = anchors.create_anchor(
+        cv, {"version": posts[2], "type": "text-range", "part": 0, "start": 0, "end": 12,
+             "unit": "codepoint", "expected_excerpt": ("Répondez: " + "x" * 200)[:12]}, by=agent)
+    dive = anchors.deep_dive(cv, passage["anchor"], {"why": "this passage\nmatters"}, by=owner)
+    cases["opened-from-passage"] = dict(conversation=dive["conversation"], participant=agent)
+    doomed = say(talk, owner, "Soon to be deleted, after it is anchored.")
+    gone = anchors.create_anchor(cv, {"version": doomed, "type": "version"}, by=owner)
+    dive = anchors.deep_dive(cv, gone["anchor"], {"why": "before it went"}, by=owner)
+    versions.delete(cv, doomed, by=owner, because="gone")
+    cases["opened-from-deleted"] = dict(conversation=dive["conversation"], participant=agent)
 
     result = {}
     for name, args in cases.items():

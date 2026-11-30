@@ -31,8 +31,6 @@ const TOUCHED: &str = "SELECT DISTINCT link_to FROM entry \
        AND link_relation IN ('supersedes','deletes')";
 const REPLIED: &str = "SELECT DISTINCT link_to FROM entry \
      WHERE link_relation = 'replies-to' AND link_to IN (SELECT value FROM json_each(?1))";
-const OPENED_FROM: &str = "SELECT 1 FROM entry WHERE link_relation = 'opened-from' \
-     AND link_from = ?1 LIMIT 1";
 const ACTS: &str = concat!(
     "SELECT ",
     act_columns!(),
@@ -49,7 +47,7 @@ const ON_TURN: &str = concat!(
     " FROM operational WHERE turn IN (SELECT value FROM json_each(?1)) ORDER BY seq"
 );
 
-pub const STATEMENTS: &[&str] = &[TURNS, TOUCHED, REPLIED, OPENED_FROM, ACTS, CAUSED, ON_TURN];
+pub const STATEMENTS: &[&str] = &[TURNS, TOUCHED, REPLIED, ACTS, CAUSED, ON_TURN];
 
 /// `ORIENTATION_LINE`.
 const LINE: usize = 120;
@@ -310,6 +308,166 @@ fn is_reference(line: &str) -> bool {
     false
 }
 
+/// `versions.deletion_of`: whether this entry was deleted. A Turn, Topic, Conversation or
+/// Participant by its line; anything else only by a deletion of this entry itself.
+fn deleted(r: &mut Reader<'_>, id: &str) -> Result<bool, OpError> {
+    let Some(entry) = r.entry(id)? else {
+        return Ok(false);
+    };
+    if !entry.is_node() {
+        return Ok(false);
+    }
+    if entry.body.get("erased").is_some() {
+        return Err(not_owned("an anchor into permanently deleted material"));
+    }
+    if matches!(
+        entry.kind.as_deref(),
+        Some("contribution" | "topic" | "conversation" | "participant")
+    ) {
+        let lines = mentis_rules::lines_of(r.scope, &[Id(id.to_owned())])?;
+        return Ok(lines
+            .get(&Id(id.to_owned()))
+            .is_some_and(|line| line.deletion.is_some()));
+    }
+    for next in r.superseded_by(id)? {
+        if r.entry(&next)?.is_some_and(|record| record.is_deletion()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// `anchors.origin`, as `anchors.origin_lines` says it: where this Conversation was opened from,
+/// resolved now from the immutable version. Lineage, not the parent's transcript. Empty where it
+/// was not opened from an anchor.
+fn origin_lines(r: &mut Reader<'_>, conversation: &str) -> Result<Vec<String>, OpError> {
+    let Some(link) = r
+        .links_from("opened-from", &[conversation])?
+        .into_iter()
+        .next()
+    else {
+        return Ok(Vec::new());
+    };
+    if link.body.get("erased").is_some_and(Py::truthy) {
+        return Err(not_owned(
+            "a Conversation whose origin was permanently deleted",
+        ));
+    }
+    let why = match link.body.get("reason") {
+        None | Some(Py::None) => "None".to_owned(),
+        Some(Py::Str(why)) => why.clone(),
+        Some(_) => return Err(not_owned("an origin whose reason is not text")),
+    };
+    let anchor = r
+        .entry(&link.to)?
+        .ok_or_else(|| not_owned("an origin whose anchor the record does not hold"))?;
+    let empty = Py::Dict(Vec::new());
+    let selector = match anchor.body.get("selector") {
+        Some(selector) if selector.is_dict() => selector,
+        _ => &empty,
+    };
+    let root = r
+        .links_from("anchors-in", &[anchor.id.as_str()])?
+        .into_iter()
+        .next()
+        .map(|link| link.to)
+        .ok_or_else(|| not_owned("an origin whose anchor is in no Turn"))?;
+    let parent = reads::homes_of(r.scope, &[root.as_str()])?
+        .remove(&root)
+        .ok_or_else(|| not_owned("an origin whose Turn is in no Conversation"))?;
+    let parent_name =
+        match mentis_rules::name_reads(r.scope, &[Id(parent.clone())])?.remove(&Id(parent)) {
+            Some(mentis_rules::NameRead::Named(name)) => name,
+            _ => return Err(not_owned("an origin whose Conversation has no plain name")),
+        };
+    let turn = r
+        .entry(&root)?
+        .ok_or_else(|| not_owned("an origin whose Turn the record does not hold"))?;
+    let author = match turn.attributed_to.as_deref() {
+        Some(by) => r.alias(by)?,
+        None => return Err(not_owned("an origin whose Turn nobody is named for")),
+    };
+    let anchored_by = match anchor.attributed_to.as_deref() {
+        Some(by) => r.alias(by)?,
+        None => return Err(not_owned("an origin whose anchor nobody is named for")),
+    };
+    let whole = selector.get("type").and_then(Py::as_str) == Some("version");
+    let version = selector.get("version").and_then(Py::as_str).unwrap_or("");
+    // `source`: deletion first, of the Turn the anchor is in and of the version it names.
+    let mut gone = deleted(r, &root)?;
+    if !gone && !version.is_empty() {
+        gone = deleted(r, version)?;
+    }
+    let on = if whole {
+        "a whole Turn"
+    } else {
+        "a passage of a Turn"
+    };
+    let mut lines = vec![format!(
+        "Opened from an anchor ({}) on {on} ({root}) by {author} in \u{201c}{parent_name}\u{201d}, anchored by {anchored_by}.",
+        anchor.id
+    )];
+    if gone {
+        lines.push("The anchored material was deleted; its words are not shown.".to_owned());
+    } else {
+        let named = if version.is_empty() {
+            None
+        } else {
+            r.entry(version)?.filter(|entry| entry.is_node())
+        };
+        let mut unresolvable = None;
+        let mut excerpt = None;
+        match named {
+            None => unresolvable = Some("the record holds no version this anchor names"),
+            Some(named) if selector.get("type").and_then(Py::as_str) == Some("text-range") => {
+                let int = |name: &str| match selector.get(name) {
+                    Some(Py::Int(n)) => n.parse::<usize>().ok(),
+                    _ => None,
+                };
+                let parts = named.body.get("parts").and_then(Py::as_list).unwrap_or(&[]);
+                let part = int("part").and_then(|at| parts.get(at)).filter(|part| {
+                    part.is_dict() && part.get("type").and_then(Py::as_str) == Some("text")
+                });
+                match part {
+                    None => unresolvable = Some("that version has no such text part"),
+                    Some(part) => {
+                        let text = match part.get("text") {
+                            Some(Py::Str(text)) => text.as_str(),
+                            Some(other) if other.truthy() => {
+                                return Err(not_owned("an anchored part whose words are not text"));
+                            }
+                            _ => "",
+                        };
+                        let length = text.chars().count();
+                        match (int("start"), int("end")) {
+                            (Some(start), Some(end)) if start < end && end <= length => {
+                                excerpt = Some(
+                                    text.chars()
+                                        .skip(start)
+                                        .take(end - start)
+                                        .collect::<String>(),
+                                );
+                            }
+                            _ => unresolvable = Some("that text part has no such range"),
+                        }
+                    }
+                }
+            }
+            Some(_) => {}
+        }
+        if let Some(why_not) = unresolvable {
+            lines.push(format!("The anchored place cannot be read: {why_not}."));
+        } else if !whole {
+            lines.push(format!(
+                "The anchored passage, as that version reads: \u{201c}{}\u{201d}",
+                excerpt.as_deref().unwrap_or("None")
+            ));
+        }
+    }
+    lines.push(format!("Why this was opened: {why}"));
+    Ok(lines)
+}
+
 /// `orientation`, then `_render_orientation`.
 pub(crate) fn orientation(
     r: &mut Reader<'_>,
@@ -331,15 +489,7 @@ pub(crate) fn orientation(
     let name = text_of(&body, "name")?.ok_or_else(|| not_owned("a Conversation with no name"))?;
     let about = text_of(&body, "about")?.unwrap_or_default();
 
-    let mut opened = false;
-    r.scope
-        .query(OPENED_FROM, &[Param::Text(conversation)], &mut |_| {
-            opened = true;
-            Ok(Flow::Stop)
-        })?;
-    if opened {
-        return Err(not_owned("a Conversation opened from an anchor"));
-    }
+    let opened_from = origin_lines(r, conversation)?;
 
     let mut turns: Vec<(String, Option<String>)> = Vec::new();
     r.scope
@@ -421,6 +571,7 @@ pub(crate) fn orientation(
     if !about.is_empty() {
         lines.push(python::first_line(&about, 300));
     }
+    lines.extend(opened_from);
     if let Some((post, target)) = &carried {
         lines.push(format!("The post you are carrying ({post}) replies to:"));
         lines.push(match shown(r, target)? {
