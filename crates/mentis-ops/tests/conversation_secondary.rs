@@ -27,7 +27,7 @@ const N: usize = 14;
 
 /// Why a Turn may be pending, as the module says it.
 const PENDING: [&str; 4] = [
-    "an edited or deleted Turn's line",
+    "a later version's line",
     "an ask whose answer may continue work",
     "a Turn without lists of parts and addressees",
     "an id that is not a Turn",

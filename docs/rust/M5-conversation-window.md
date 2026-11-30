@@ -158,7 +158,8 @@ handler, which reads `window=secondary` **before** `fields=`: the client sends `
 it, so a read the front forwards is answered by Python's cheapest form, which has no `secondary`.
 Ids not filed in this Conversation (home or linked into it) are left out. Statements are constant in
 the number of ids (35 for 2..64 posts with every feature, `tests/conversation_secondary.rs`). Pending
-today: an edited or deleted line, an id that is no Turn or a body without lists of parts and
+today: a later version asked by its own id (an edited or deleted Turn asked by its own id is
+answered; a deleted one returned nothing), an id that is no Turn or a body without lists of parts and
 addressees, an ask whose answer may continue authorised work (`continues_work` true is
 `continuation_candidates`' with its authority, not ported), an answering reply `presented` can't
 read, a later addressing or failure observation this can't read or that two observations could
