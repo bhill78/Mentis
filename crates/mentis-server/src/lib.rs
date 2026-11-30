@@ -20,6 +20,7 @@ pub mod logs;
 pub mod magnet_due;
 pub mod mars;
 pub mod object_worker_reads;
+pub mod orient;
 #[cfg(test)]
 mod oracle;
 mod outcomes;

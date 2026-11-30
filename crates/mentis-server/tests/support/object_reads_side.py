@@ -402,6 +402,17 @@ def prepared(brain, conversation, participant):
     corpus.close()
 
 
+def orient(brain, conversation, grant_conversation):
+    """`/api/worker`'s `orient` for a grant naming `grant_conversation`, from a fresh cache."""
+    corpus, _ = python_side._open(brain)
+    surface = worker.Surface(brain, corpus=corpus)
+    grant = {"conversation": grant_conversation} if grant_conversation else {}
+    got = worker._result(surface, "orient", {"conversation": conversation}, participant=None,
+                         grant=grant, scope=None)
+    print(json.dumps(got, default=str))
+    corpus.close()
+
+
 def compact_brief(brain, conversation, participant):
     """The ordinary public compact brief, from a fresh cache."""
     corpus, _ = python_side._open(brain)
@@ -856,6 +867,7 @@ if __name__ == "__main__":
          "foundation": foundation,
          "prepared": prepared,
          "compact-brief": compact_brief,
+         "orient": orient,
          "brief-work": brief_work,
          "brief-open-run": brief_open_run,
          "sample": sample, "search-cost": search_cost}[what](*rest)

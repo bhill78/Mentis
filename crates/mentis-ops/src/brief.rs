@@ -726,6 +726,20 @@ fn recent(scope: &mut dyn ReadScope, conversation: &str) -> Result<Vec<Py>, OpEr
         ));
         Ok(Flow::Continue)
     })?;
+    // `contributions` presents each Turn as it now reads: an edited one under its root's id with
+    // its current words, a deleted one blanked. The row read here is the root's own, so either
+    // is Python's.
+    let ids = Py::List(held.iter().map(|(id, _)| Py::str(id)).collect()).dumps();
+    let mut changed = false;
+    scope.query(WORK_TURN_CHANGES, &[Param::Text(&ids)], &mut |_| {
+        changed = true;
+        Ok(Flow::Stop)
+    })?;
+    if changed {
+        return Err(OpError::NotOwned {
+            why: "a recent Turn was edited or deleted".into(),
+        });
+    }
     let mut rows = Vec::new();
     for (id, body) in held {
         let body = loads(&body).ok_or_else(|| OpError::NotOwned {
