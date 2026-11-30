@@ -871,7 +871,7 @@ fn check_grapheme_boundaries(text: &str, start: usize, end: usize) -> R<bool> {
     Ok(true)
 }
 
-fn check_where(
+pub(crate) fn check_where(
     rec: &mut Rec<'_, '_>,
     grant: &Grant,
     conv: Option<&str>,

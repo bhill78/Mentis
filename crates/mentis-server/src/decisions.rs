@@ -14,8 +14,8 @@
 //! `questions` or `options` sent as JSON text by `json.loads` (`pyjson::loads`, where Python could
 //! not hold it otherwise). Unknown keys are listed sorted, as Python now lists them.
 //!
-//! **Forwarded, decided before anything is written** (the job rolls back regardless): `on` (the
-//! post's thread placement, `inert_refusal`), a run whose earlier form waits for its answer post
+//! **Forwarded, decided before anything is written** (the job rolls back regardless): an `on`
+//! post that was deleted (`inert_refusal`'s words), a run whose earlier form waits for its answer post
 //! (`_pending_form_of_run` folds into it), JSON text `json.loads` would read but this can't hold (a
 //! lone surrogate, nesting past `pyjson`'s depth), a request that isn't an expectation, and a
 //! `because` that isn't text.
@@ -25,9 +25,9 @@ use mentis_record::pyunicode;
 use mentis_record::write::ActRecord;
 use sha2::{Digest, Sha256};
 
-use crate::artifacts::{Grant, R, Rec, fwd, under_refused};
+use crate::artifacts::{Grant, R, Rec, fwd, repr, under_refused};
 use crate::leases::{Answer, is_py_space, plain_refusal};
-use crate::turns::{EXPECTATION, World, act, owner, who};
+use crate::turns::{CONTRIBUTION, EXPECTATION, World, act, owner, who};
 
 const DECISION_FORM: &str = "decision-form";
 const DECISION_REQUESTED: &str = "decision-requested";
@@ -1177,10 +1177,10 @@ const NOWHERE: &str = "this execution has no Conversation, so a decision form wi
      nowhere to go: name the post with `on`";
 const OWED_BECAUSE: &str = "a decision only the owner can make";
 const FORM_BECAUSE: &str = "decisions only the owner can make";
-const NOTE_TAIL: &str = "; one decision form, on no post yet: it goes on your answer post when \
-     that is written, and until then is shown only in Needs You; each question is answered on its \
-     own, in one of its options or the owner's own words; it is not an answer and obliges nobody \
-     to agree";
+const NOTE_ON_NO_POST: &str = "; one decision form, on no post yet: it goes on your answer post \
+     when that is written, and until then is shown only in Needs You";
+const NOTE_TAIL: &str = "; each question is answered on its own, in one of its options or the \
+     owner's own words; it is not an answer and obliges nobody to agree";
 
 /// The `request_decision` branch: `validate_batch`, then `_write_decision_form` for a form on no
 /// post yet.
@@ -1202,15 +1202,58 @@ pub(crate) fn request_decision(
         return Ok(plain_refusal(NO_REQUEST.into()));
     };
     // `on`: `str(args.get("on") or "").strip() or None`.
-    match args.get("on") {
+    let on: Option<String> = match args.get("on") {
         Some(v) if v.truthy() => match v {
-            Py::Str(s) if s.trim_matches(is_py_space).is_empty() => {}
-            _ => return fwd("`on` (a post's thread placement and versions)"),
+            Py::Str(s) => Some(s.trim_matches(is_py_space).to_owned()).filter(|s| !s.is_empty()),
+            _ => return fwd("an `on` `str()` would spell"),
         },
-        _ => {}
-    }
-    let Some(here) = w.here.clone() else {
-        return Ok(plain_refusal(NOWHERE.into()));
+        _ => None,
+    };
+    let here = match &on {
+        // The form goes on a post: in its Conversation, within the carried work's thread, and
+        // only where this execution may act.
+        Some(on) => {
+            let post = rec.entry(on)?.filter(|e| {
+                e.family.as_deref() == Some("entry") && e.def_name.as_deref() == Some(CONTRIBUTION)
+            });
+            let conversation = match post {
+                Some(_) => crate::thread_placement::conversation_of(rec, on)?,
+                None => None,
+            };
+            let Some(conversation) = conversation.filter(|c| !c.is_empty()) else {
+                return Ok(plain_refusal(format!(
+                    "{} is not a post in a Conversation, so a decision form cannot be put on it",
+                    repr(on)?
+                )));
+            };
+            if rec.presented(on)?.is_none_or(|now| now.deleted) {
+                return fwd("a deleted post, whose refusal is Python's");
+            }
+            if let Some(misplaced) = crate::thread_placement::placement_refusal(
+                rec,
+                &parent,
+                on,
+                Some(&w.actor),
+                "put a decision form there",
+            )? {
+                return Ok(plain_refusal(misplaced));
+            }
+            if let Err(refused) = crate::conversation_interactions::check_where(
+                rec,
+                grant,
+                Some(&conversation),
+                false,
+                &w,
+                "request_decision",
+            )? {
+                return Ok(refused);
+            }
+            conversation
+        }
+        None => match w.here.clone() {
+            Some(here) => here,
+            None => return Ok(plain_refusal(NOWHERE.into())),
+        },
     };
     let form_because = match args.get("because") {
         Some(Py::Str(s)) if !s.is_empty() => s.clone(),
@@ -1235,7 +1278,7 @@ pub(crate) fn request_decision(
         .unwrap_or_else(|| asked_by.clone());
     // ONE DECISION FORM PER RUN: a form of this run still waiting for its answer post takes these
     // questions (`_pending_form_of_run`), which is Python's.
-    if let Some(exe) = grant.execution.as_deref().filter(|e| !e.is_empty()) {
+    if let Some(exe) = grant.execution.as_deref().filter(|e| !e.is_empty() && on.is_none()) {
         for a in rec.of_execution(exe)? {
             if a.is(DECISION_FORM)
                 && a.caused_by.as_deref() == Some(&parent)
@@ -1252,14 +1295,14 @@ pub(crate) fn request_decision(
         &w.actor,
         DECISION_FORM,
         Some(&here),
-        None,
+        on.as_deref(),
         run,
         Py::str(form_because),
         Some(&parent),
         Vec::new(),
         pyjson::dict([
             ("questions", Py::int(questions.len())),
-            ("on", Py::None),
+            ("on", Py::opt_str(on.as_deref())),
             ("requester", asked_by.clone()),
         ]),
     )?;
@@ -1298,7 +1341,7 @@ pub(crate) fn request_decision(
             &w.actor,
             EXPECTATION,
             Some(&here),
-            None,
+            on.as_deref(),
             None,
             Py::str(&because),
             Some(&parent),
@@ -1336,7 +1379,7 @@ pub(crate) fn request_decision(
         &w.actor,
         DECISION_REQUESTED,
         Some(&here),
-        None,
+        on.as_deref(),
         run,
         Py::None,
         Some(&parent),
@@ -1346,8 +1389,8 @@ pub(crate) fn request_decision(
     let mut body = pyjson::dict([
         ("ok", Py::Bool(true)),
         ("form", Py::str(&form)),
-        ("post", Py::None),
-        ("pending", Py::Bool(true)),
+        ("post", Py::opt_str(on.as_deref())),
+        ("pending", Py::Bool(on.is_none())),
         ("of", of),
         ("requester", asked_by),
         ("questions", Py::List(drawn)),
@@ -1367,7 +1410,11 @@ pub(crate) fn request_decision(
     } else {
         "recorded as owed BY the requester, because this record names no owner"
     };
-    body.set("note", Py::str(format!("{lead}{NOTE_TAIL}")));
+    let placed = match &on {
+        Some(on) => format!("; one decision form on post {on}"),
+        None => NOTE_ON_NO_POST.to_owned(),
+    };
+    body.set("note", Py::str(format!("{lead}{placed}{NOTE_TAIL}")));
     let mut all: Vec<String> = Vec::new();
     for (_, found) in &questions {
         for x in found {
