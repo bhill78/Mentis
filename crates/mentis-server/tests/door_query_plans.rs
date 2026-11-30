@@ -729,6 +729,11 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_server::conversation_interactions::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }
+    // And native resumption (`resumption::STATEMENTS`): who awaits a request, by the reference
+    // index and the acts written after its mark. Its other reads are `artifacts`' point reads.
+    for sql in mentis_server::resumption::STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
     // And a native Magnet activation's atomic commit: claim and stable-key candidates are bounded
     // by act, an ordinary operation key by actor, and every other read is a point or chain-head look.
     for sql in mentis_server::front::activate::NATIVE_COMMIT_STATEMENTS {

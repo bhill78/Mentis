@@ -1,0 +1,525 @@
+//! Native resumption (`mentis_server::resumption`) against Python's
+//! (`Conversations.claim_resumption`, `dispatch.resume_if_ready`): one script on two copies of one
+//! seeded Brain, the same answer for every step and every row of every table the same, chain
+//! hashes included. Then: what Rust leaves unread and says so, concurrent claims of one
+//! completion, and the tenfold-history guard.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use mentis_record::pyjson;
+use mentis_record::write::{ActRecord, Writer, WriterConfig};
+use mentis_server::resumption;
+use serde_json::{Value, json};
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
+}
+
+/// The UI build the seed's form blocks are checked with.
+fn dist() -> PathBuf {
+    PathBuf::from(std::env::var_os("MENTIS_R1_FIXTURES").expect("MENTIS_R1_FIXTURES"))
+        .join("py-b8e324c")
+        .join("apps")
+        .join("fluid-web")
+        .join("dist")
+}
+
+fn python() -> Command {
+    let exe =
+        std::env::var_os("MENTIS_PARITY_PYTHON").expect("MENTIS_PARITY_PYTHON names the oracle");
+    let mut c = Command::new(exe);
+    c.current_dir(repo_root())
+        .env("PYTHONPATH", repo_root())
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .env("PYTHONIOENCODING", "utf-8")
+        .env("MENTIS_FLUID_DIST", dist());
+    c
+}
+
+fn side(args: &[&str]) -> String {
+    let script = repo_root().join("crates/mentis-server/tests/support/resumption_side.py");
+    let done = python().arg(script).args(args).output().unwrap();
+    assert!(
+        done.status.success(),
+        "Python: {}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    String::from_utf8(done.stdout).unwrap()
+}
+
+fn grow_unrelated(root: &Path, count: usize) -> Value {
+    let script = repo_root().join("crates/mentis-server/tests/support/object_reads_side.py");
+    let done = python()
+        .arg(script)
+        .arg("grow-unrelated")
+        .arg(root)
+        .arg(count.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        done.status.success(),
+        "Python: {}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    serde_json::from_slice(&done.stdout).unwrap()
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let d = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("resumption-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn seeded(name: &str) -> (PathBuf, Value) {
+    let root = scratch(name).join("base");
+    let made = python()
+        .arg("-c")
+        .arg("import sys\nfrom mentis.api import create_corpus\ncreate_corpus(sys.argv[1]).close()")
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let ids = serde_json::from_str(&side(&["seed", root.to_str().unwrap()])).unwrap();
+    (root, ids)
+}
+
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let t = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy(&e.path(), &t);
+        } else {
+            std::fs::copy(e.path(), t).unwrap();
+        }
+    }
+}
+
+const T0: f64 = 1_795_000_100.5;
+
+/// The script: each step with the clock and the ids its writes take.
+struct Script<'a> {
+    ids: &'a Value,
+    steps: Vec<Value>,
+}
+
+impl Script<'_> {
+    fn id(&self, key: &str) -> String {
+        self.ids[key]
+            .as_str()
+            .unwrap_or_else(|| panic!("the seed names {key}"))
+            .to_owned()
+    }
+
+    fn push(&mut self, mut step: Value) -> String {
+        let n = self.steps.len() + 1;
+        step["at"] = json!(T0 + n as f64);
+        step["ids"] = json!((0..6).map(|i| format!("opr-step{n:04}x{i}")).collect::<Vec<_>>());
+        self.steps.push(step);
+        format!("opr-step{n:04}x0")
+    }
+
+    /// `claim_resumption(parent, event={"kind": "child-ended", "expectation": ended})`.
+    fn claim(&mut self, parent: &str, ended: &str) {
+        let (parent, ended) = (self.id(parent), self.id(ended));
+        self.push(json!({"op": "claim", "parent": parent,
+            "event": {"kind": "child-ended", "expectation": ended}}));
+    }
+
+    fn after_run(&mut self, expectation: &str) {
+        let expectation = self.id(expectation);
+        self.push(json!({"op": "after_run", "expectation": expectation}));
+    }
+
+    /// One act between two claims; answers its id.
+    fn act(&mut self, actor: &str, act: &str, caused_by: &str, execution: Option<&str>) -> String {
+        let record = json!({"actor": actor, "act": act, "conversation": self.id("c1"),
+            "execution": execution, "runtime": execution.map(|_| "claude"),
+            "caused_by": caused_by, "about": [], "detail": {"terminal": "reported_done"}});
+        self.push(json!({"op": "act", "record": record}))
+    }
+}
+
+fn steps(ids: &Value) -> Vec<Value> {
+    let mut s = Script {
+        ids,
+        steps: Vec::new(),
+    };
+    let (coach, builder) = (s.id("coach"), s.id("builder"));
+    // One child handed back: resumed once, not again while that resumption has not started,
+    // not while its run is going, and not on results that run already had.
+    s.claim("one", "one_c");
+    s.claim("one", "one_c");
+    let one = s.id("one");
+    let again = s.act(&coach, "execution-started", &one, Some("E-one-again"));
+    s.claim("one", "one_c");
+    s.act(&coach, "result-returned", &again, Some("E-one-again"));
+    s.claim("one", "one_c");
+    // Two children: held while one runs, resumed when it ends.
+    s.claim("two", "two_a");
+    let run = s.id("two_b_run");
+    s.act(&builder, "result-returned", &run, Some("E-two_b"));
+    s.claim("two", "two_b");
+    s.claim("unstarted", "unstarted_c");
+    // Acted on alone, beside a runner.
+    s.claim("alone", "alone_a");
+    for (work, ended) in [
+        ("met", "met_c"),
+        ("live", "live_c"),
+        ("parked", "parked_c"),
+        ("bare", "bare"),
+        ("failed", "failed_c"),
+        ("refused", "refused_c"),
+        ("recovered", "recovered_c"),
+        ("interrupted", "interrupted_c"),
+        ("moved", "moved_c"),
+        ("file", "file_c"),
+        ("cut", "cut_c"),
+        ("halted", "halted_c"),
+        ("asked", "asked_c"),
+        ("answered", "answered_c"),
+        ("withdrew", "withdrew_c"),
+        ("formed", "formed_f_q0"),
+        ("forming", "forming_f_q0"),
+        ("permitted", "permitted_c"),
+        ("kidform", "kidform_c"),
+        ("aw_met", "aw_met_o"),
+        ("aw_child", "aw_child_o"),
+        ("aw_stop", "aw_stop_o"),
+        ("aw_run", "aw_run_o"),
+        ("aw_rec", "aw_rec_o"),
+        ("aw_gone", "aw_gone_o"),
+        ("ch_a", "ch_b"),
+        ("aw_pause", "aw_pause_o"),
+        ("told", "told_c"),
+        ("told", "told_c"),
+        ("early", "early"),
+        ("going", "going_c"),
+        ("gone", "gone_c"),
+        ("cont_new", "cont_new_b"),
+        ("input", "input_q"),
+        ("input_open", "input_open_c"),
+        ("helper", "helper"),
+        ("helper", "helper"),
+        ("helper_stopped", "helper_stopped"),
+        // Not requests at all.
+        ("one_run", "one_c"),
+    ] {
+        s.claim(work, ended);
+    }
+    s.push(json!({"op": "claim", "parent": "opr-nothing",
+        "event": {"kind": "child-ended", "expectation": "opr-nothing"}}));
+    // The end of a run asks: the work its request was raised under, itself, and what awaits it.
+    s.after_run("ran_c");
+    s.after_run("ran_c");
+    // Awaited work whose run now ends, leaving it stopped: what waited on it resumes.
+    let run = s.id("aw_run_o_run");
+    s.act(&coach, "result-returned", &run, Some("E-aw_run_o"));
+    s.after_run("aw_run_o");
+    // A chain: the last one's run ends, so the one waiting on it resumes; the first still waits
+    // on that one, which is now about to run.
+    let run = s.id("ch_c_run");
+    s.act(&coach, "result-returned", &run, Some("E-ch_c"));
+    s.after_run("ch_c");
+    s.claim("ch_a", "ch_b");
+    // The live work's own run ends: what it was refused for stops applying.
+    let run = s.id("live_run");
+    s.act(&coach, "result-returned", &run, Some("E-live"));
+    s.after_run("live");
+    // Nothing waits on these.
+    s.after_run("bare");
+    s.push(json!({"op": "after_run", "expectation": "opr-nothing"}));
+    s.steps
+}
+
+fn py(v: &Value) -> pyjson::Py {
+    pyjson::loads(&v.to_string()).unwrap()
+}
+
+fn text(v: &Value) -> Option<String> {
+    v.as_str().map(str::to_owned)
+}
+
+fn rust_answer(writer: &Writer, root: &Path, s: &Value) -> Value {
+    let at = s["at"].as_f64().unwrap();
+    let mut ids: Vec<String> = s["ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i.as_str().unwrap().to_owned())
+        .collect();
+    match s["op"].as_str().unwrap() {
+        "claim" => {
+            let got = resumption::claim_once(
+                writer,
+                root,
+                s["parent"].as_str().unwrap(),
+                py(&s["event"]),
+                at,
+                ids.remove(0),
+            )
+            .expect("the claim's transaction");
+            match got {
+                Ok(act) => json!({"act": act}),
+                Err(why) => json!({"unread": why}),
+            }
+        }
+        "after_run" => {
+            let after = resumption::after_run(
+                writer,
+                root,
+                s["expectation"].as_str().unwrap(),
+                &mut || at,
+                &mut |_| ids.remove(0),
+            )
+            .expect("the run's end is read");
+            assert!(after.unread.is_empty(), "left unread: {:?}", after.unread);
+            json!({"resumed": after.resumed.iter().map(|(_, act)| act.clone()).collect::<Vec<_>>()})
+        }
+        "act" => {
+            let r = &s["record"];
+            let done = writer
+                .append_act(ActRecord {
+                    id: ids.remove(0),
+                    at,
+                    actor: text(&r["actor"]).unwrap(),
+                    act: text(&r["act"]).unwrap(),
+                    conversation: text(&r["conversation"]),
+                    turn: None,
+                    execution: text(&r["execution"]),
+                    runtime: text(&r["runtime"]),
+                    because: None,
+                    caused_by: text(&r["caused_by"]),
+                    about: Some(py(&r["about"])),
+                    detail: Some(py(&r["detail"])),
+                })
+                .expect("the act is appended");
+            json!({"act": done.id})
+        }
+        other => panic!("no such step: {other}"),
+    }
+}
+
+const ROWS: &str = r#"
+import sqlite3, sys, json
+c = sqlite3.connect(sys.argv[1])
+out = {}
+def enc(x): return {'$bytes': x.hex()} if isinstance(x, bytes) else str(x)
+for (t,) in c.execute("SELECT name FROM sqlite_master WHERE type='table'"):
+    out[t] = sorted(json.dumps(list(r), default=enc) for r in c.execute(f'SELECT * FROM "{t}"'))
+print(json.dumps(out))
+"#;
+
+/// Every row of every table.
+fn rows(root: &Path) -> BTreeMap<String, Vec<String>> {
+    let out = python()
+        .arg("-c")
+        .arg(ROWS)
+        .arg(root.join("corpus.db"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+fn same_rows(a: &Path, b: &Path) {
+    let (pr, rr) = (rows(a), rows(b));
+    assert_eq!(pr.keys().collect::<Vec<_>>(), rr.keys().collect::<Vec<_>>());
+    for (t, p) in &pr {
+        let r = &rr[t];
+        for (p, r) in p.iter().zip(r) {
+            assert_eq!(p, r, "one {t} row, column for column");
+        }
+        assert_eq!(p.len(), r.len(), "the same number of {t} rows");
+    }
+}
+
+fn resumed(root: &Path) -> usize {
+    rows(root)["operational"]
+        .iter()
+        .filter(|row| row.contains("\"work-resumed\""))
+        .count()
+}
+
+#[test]
+fn rust_resumes_work_as_python_does() {
+    let (base, ids) = seeded("parity");
+    let (a, b) = (base.with_file_name("python"), base.with_file_name("rust"));
+    copy(&base, &a);
+    copy(&base, &b);
+    let steps = steps(&ids);
+    let file = base.with_file_name("steps.json");
+    std::fs::write(&file, Value::from(steps.clone()).to_string()).unwrap();
+    let python_says: Vec<Value> =
+        serde_json::from_str(&side(&["run", a.to_str().unwrap(), file.to_str().unwrap()])).unwrap();
+    let (writer, task) = Writer::open(&b, WriterConfig::default()).unwrap();
+    let rust_says: Vec<Value> = steps.iter().map(|s| rust_answer(&writer, &b, s)).collect();
+    drop(writer);
+    task.join();
+    let name = |id: &str| {
+        ids.as_object()
+            .unwrap()
+            .iter()
+            .find(|(_, v)| v.as_str() == Some(id))
+            .map_or(id.to_owned(), |(k, _)| k.clone())
+    };
+    let (mut made, mut not) = (0, 0);
+    let mut differ = Vec::new();
+    for (i, (p, r)) in python_says.iter().zip(&rust_says).enumerate() {
+        let s = &steps[i];
+        let what = s["parent"]
+            .as_str()
+            .or(s["expectation"].as_str())
+            .unwrap_or("");
+        println!("step {i} {} {}: python {p} rust {r}", s["op"], name(what));
+        if p != r {
+            differ.push(format!("step {i} {} {}: python {p} rust {r}", s["op"], name(what)));
+        }
+        match s["op"].as_str().unwrap() {
+            "claim" if p["act"].is_null() => not += 1,
+            "claim" => made += 1,
+            "after_run" => made += p["resumed"].as_array().map_or(0, Vec::len),
+            _ => {}
+        }
+    }
+    assert!(differ.is_empty(), "the two sides answer alike:\n{}", differ.join("\n"));
+    assert_eq!(python_says.len(), rust_says.len());
+    println!("{made} resumptions recorded, {not} claims that recorded nothing");
+    assert!(made >= 20 && not >= 20, "the script covers both answers");
+    same_rows(&a, &b);
+}
+
+/// An input whose set holds the owner's own words is Python's to hand over (`accounting`):
+/// nothing is written by the claim, and the end of a run says so in the record.
+#[test]
+fn what_rust_does_not_read_it_says() {
+    let (base, ids) = seeded("unread");
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let before = rows(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let event = py(&json!({"kind": "own-run-ended", "expectation": s("input_words")}));
+    let got = resumption::claim_once(&writer, &base, &s("input_words"), event, T0, "opr-x".into())
+        .unwrap();
+    assert!(got.is_err(), "left to Python: {got:?}");
+    drop(writer);
+    task.join();
+    assert_eq!(before, rows(&base), "a claim left unread writes nothing");
+
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let mut n = 0;
+    let after = resumption::after_run(&writer, &base, &s("input_words"), &mut || T0, &mut |_| {
+        n += 1;
+        format!("opr-unread-{n}")
+    })
+    .unwrap();
+    drop(writer);
+    task.join();
+    assert!(after.resumed.is_empty());
+    assert_eq!(after.unread.len(), 1, "{after:?}");
+    assert_eq!(after.unread[0].0, s("input_words"));
+    let noticed: Vec<String> = rows(&base)["operational"]
+        .iter()
+        .filter(|row| row.contains("\"problem-noticed\""))
+        .cloned()
+        .collect();
+    assert_eq!(noticed.len(), 1, "said once in the record: {noticed:?}");
+    assert!(noticed[0].contains(&s("input_words")));
+    assert_eq!(resumed(&base), 0);
+}
+
+/// Two children finishing at the same moment: exactly one writes the act, the others find it.
+#[test]
+fn concurrent_claims_of_one_completion_resume_once() {
+    let (base, ids) = seeded("concurrent");
+    let (parent, child) = (
+        ids["one"].as_str().unwrap().to_owned(),
+        ids["one_c"].as_str().unwrap().to_owned(),
+    );
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let handles: Vec<_> = (0..16)
+        .map(|n| {
+            let (writer, root, parent, child) =
+                (writer.clone(), base.clone(), parent.clone(), child.clone());
+            std::thread::spawn(move || {
+                let event = py(&json!({"kind": "child-ended", "expectation": child}));
+                resumption::claim_once(&writer, &root, &parent, event, T0, format!("opr-conc-{n}"))
+                    .unwrap()
+                    .unwrap()
+            })
+        })
+        .collect();
+    let made: Vec<String> = handles
+        .into_iter()
+        .filter_map(|h| h.join().unwrap())
+        .collect();
+    drop(writer);
+    task.join();
+    assert_eq!(made.len(), 1, "one claim wrote it: {made:?}");
+    assert_eq!(resumed(&base), 1);
+}
+
+#[test]
+fn resumption_cost_is_independent_of_tenfold_unrelated_history() {
+    let (base, ids) = seeded("tenfold");
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let (small_root, large_root) = (base.with_file_name("small"), base.with_file_name("large"));
+    copy(&base, &small_root);
+    copy(&base, &large_root);
+    // A resumption that reads the most (awaited work that paused), a child's form, claims that
+    // record nothing, and the end of a run.
+    let run = |root: &Path| {
+        let (writer, task) = Writer::open(root, WriterConfig::default()).unwrap();
+        let started = Instant::now();
+        let mut said = Vec::new();
+        for (n, work) in ["aw_pause", "kidform", "aw_run", "ch_a"].into_iter().enumerate() {
+            let event = py(&json!({"kind": "child-ended", "expectation": s(work)}));
+            let got = resumption::claim_once(
+                &writer,
+                root,
+                &s(work),
+                event,
+                T0,
+                format!("opr-cost-{n}"),
+            );
+            said.push(json!(got.unwrap().unwrap()));
+        }
+        let mut n = 0;
+        let after = resumption::after_run(&writer, root, &s("ran_c"), &mut || T0, &mut |_| {
+            n += 1;
+            format!("opr-cost-after-{n}")
+        })
+        .unwrap();
+        said.push(json!(after.resumed));
+        let elapsed = started.elapsed();
+        drop(writer);
+        task.join();
+        (said, elapsed)
+    };
+    let (before, small) = run(&small_root);
+    let grown = grow_unrelated(&large_root, 2_000);
+    assert_eq!(grown["turns"], 2_000);
+    let (after, large) = run(&large_root);
+    assert_eq!(after, before, "unrelated history cannot change what resumes");
+    eprintln!(
+        "resumption over +{} unrelated Turns: {:?} -> {:?}",
+        grown["turns"], small, large
+    );
+    assert!(
+        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+        "tenfold unrelated-history guard: {small:?} -> {large:?}"
+    );
+}
