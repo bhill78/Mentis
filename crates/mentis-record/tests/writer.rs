@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use mentis_record::pyjson::Py;
 use mentis_record::write::{ActRecord, WriteError, Writer, WriterConfig, WriterRefused};
-use mentis_record::{Flow, OpenRefused, Param, Value, canonical, row_hash};
+use mentis_record::{BrainOpener, Flow, OpenRefused, Param, Value, canonical, row_hash};
 use rusqlite::Connection;
 use support::{run_python, scratch_dir};
 
@@ -233,6 +233,47 @@ fn what_python_could_not_read_back_is_refused_before_anything_is_written() {
         writer.append_act(rec),
         Err(WriteError::Unsure { .. })
     ));
+    drop(writer);
+    task.join();
+}
+
+/// RELEASE GATE (owner, 2026-11-30): the search index without its upkeep is never written.
+#[test]
+fn the_writer_refuses_the_search_index_without_its_upkeep_and_names_the_repair() {
+    for held in ["4", "5"] {
+        let root = scratch_dir(&format!("writer-index-{held}")).join("brain");
+        run_python(
+            "import sys\nfrom mentis.spine import migrations as M\n\
+             M.create_brain(sys.argv[1], ms=M.MIGRATIONS[:int(sys.argv[2])])",
+            &[root.to_str().unwrap(), held],
+        );
+        let refused = Writer::open(&root, WriterConfig::default()).err().unwrap();
+        assert!(
+            matches!(
+                refused,
+                WriterRefused::Open(OpenRefused::SearchIndexUnrepaired { .. })
+            ),
+            "{refused:?}"
+        );
+        let said = refused.to_string();
+        for named in ["0006-entry-fts-upkeep", "--apply", "remediate-erasure"] {
+            assert!(said.contains(named), "{said}");
+        }
+        // it is still read, and the repair opens it
+        assert!(mentis_record::Brain::open(&root).is_ok());
+        mentis_record::migrate(&root).unwrap();
+        let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+        drop(writer);
+        task.join();
+    }
+    // a Brain from before the index is written as before (a rollback's, production's)
+    let root = scratch_dir("writer-index-3").join("brain");
+    run_python(
+        "import sys\nfrom mentis.spine import migrations as M\n\
+         M.create_brain(sys.argv[1], ms=M.MIGRATIONS[:3])",
+        &[root.to_str().unwrap()],
+    );
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
     drop(writer);
     task.join();
 }

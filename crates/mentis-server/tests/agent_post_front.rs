@@ -261,6 +261,29 @@ async fn the_python_free_front_records_an_agent_post_and_runs_it() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
+    // Answering a decision a run asked closes its form, and the work it held resumes and runs.
+    let answer = json!({"author": ids["owner"], "parts": [{"type": "text", "text": "yes"}],
+        "text": "yes", "addressed_to": [], "topics": [], "because": null, "action": "record-only",
+        "conversation": ids["c1"], "op": "front-answer", "dispatch": [],
+        "replies_to": ids["worded_post"],
+        "chose": {"expectation": ids["worded_q0"], "option": 0, "label": "yes"}});
+    let (status, answered) = post(address, &brain, &answer).await;
+    assert_eq!(status, 200, "{answered}");
+    assert!(
+        answered["operation"]["resumed"][0].is_string(),
+        "the closed form resumed its work: {answered}"
+    );
+    let held = ids["worded_work"].as_str().unwrap().to_owned();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while completed(reader.as_ref(), &held).is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "the resumed work never returned a result: {:#?}",
+            under(reader.as_ref(), &held)
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
     // A shape this core doesn't own yet says so, and writes nothing.
     let mut richer = body.clone();
     richer["op"] = json!("front-2");

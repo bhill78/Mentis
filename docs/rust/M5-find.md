@@ -24,6 +24,9 @@ serves `find` only after the current schema is present at the door.
 
 ## `0006-entry-fts-upkeep`: two defects of 0004, corrected
 
+The release-blocking closure of the second one -- gates, the release safeguard, upgrades and the
+remediation of affected Brains -- is [`M5-erasure.md`](M5-erasure.md).
+
 **A Brain must not adopt 0004 without 0006.** Both were found on 2026-11-30, before either reached
 DAY-TO-DAY.
 

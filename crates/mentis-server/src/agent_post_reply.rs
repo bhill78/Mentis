@@ -913,21 +913,25 @@ fn enclosing_work(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Option<String>>
     Ok(None)
 }
 
-/// A reply on a post that asked a question may be what a claim of met was waiting for: reconcile
-/// the pending claim of the work each such question was asked under, and of every work waiting on
-/// it (`reconcile_held_by`).
+/// A claim of met an open question was holding is reconciled again once it is answered
+/// (`reconcile_held_by`): the question a choice answered or withdrew, and every question asked on
+/// the post replied to. For each, the work it was asked under and every work waiting on it.
 pub(crate) fn reconcile_answered(
     rec: &mut Rec<'_, '_>,
-    replies_to: &str,
+    chosen: Option<String>,
+    replies_to: Option<&str>,
     now: f64,
     new_id: &mut dyn FnMut(&str) -> String,
 ) -> R<()> {
-    let mut questions: Vec<String> = Vec::new();
-    for a in rec.on_turn(replies_to)? {
-        if a.is(EXPECTATION)
-            && a.detail_get("expects")?.and_then(Py::as_str) == Some("decision")
-        {
-            questions.push(a.id);
+    let mut questions: Vec<String> = chosen.into_iter().collect();
+    if let Some(replies_to) = replies_to {
+        for a in rec.on_turn(replies_to)? {
+            if a.is(EXPECTATION)
+                && a.detail_get("expects")?.and_then(Py::as_str) == Some("decision")
+                && !questions.contains(&a.id)
+            {
+                questions.push(a.id);
+            }
         }
     }
     for question in questions {

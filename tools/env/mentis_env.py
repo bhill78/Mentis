@@ -82,6 +82,75 @@ class Failed(Exception):
     """Something was changed and did not finish; the words say what is left."""
 
 
+# -- the search index and permanent deletion ----------------------------------------
+#
+# OWNER, 2026-11-30 (release-blocking): from `0004-entry-fts` until `0006-entry-fts-upkeep`
+# permanently deleted words stayed in the database file. A serving release never exposes 0004
+# or 0005 without 0006: such a release is not built, deployed, promoted, rolled back to or
+# started, and no release goes onto a Brain left at 0004/0005 unless it brings 0006. The Linux
+# tool (`tools/linux/mentis_linux.py`) uses these same rules.
+
+FTS_MIGRATIONS = ("0004-entry-fts", "0005-entry-fts-plan")
+FTS_UPKEEP = "0006-entry-fts-upkeep"
+#: the Brain schema versions that hold the index without its upkeep, and the one that has it
+FTS_UNREPAIRED_VERSIONS = (4, 5)
+FTS_UPKEEP_VERSION = 6
+
+
+def release_exposes_unrepaired_index(migrations) -> str | None:
+    """Why a release declaring these migrations may never serve, or None."""
+    got = set(migrations or ())
+    if got & set(FTS_MIGRATIONS) and FTS_UPKEEP not in got:
+        return (f"it declares {', '.join(sorted(got & set(FTS_MIGRATIONS)))} without "
+                f"{FTS_UPKEEP}: under it permanently deleted words stay in the database "
+                f"file, so no release like it is ever served (merge {FTS_UPKEEP} and build "
+                f"from that commit)")
+    return None
+
+
+def brain_erasure_findings(migrations, plan: dict | None, applying: bool,
+                           accept_incomplete: str | None = None) -> list[str]:
+    """What stops a release declaring `migrations` from serving a Brain whose
+    `mentis.migrate --plan` is `plan`, applying its pending migrations when `applying`.
+    `accept_incomplete` (the owner's words) admits only the last case: going back to a release
+    that predates the erasure fix, on a Brain that is repaired."""
+    why = release_exposes_unrepaired_index(migrations)
+    if why:
+        return [why]
+    plan = plan or {}
+    at = plan.get("from_version")
+    if not isinstance(at, int):
+        return []
+    after = plan.get("to_version") if applying and plan.get("migrations") else at
+    if after in FTS_UNREPAIRED_VERSIONS:
+        return [f"the Brain is at schema version {at} ({', '.join(FTS_MIGRATIONS)[:60]} without "
+                f"{FTS_UPKEEP}) and this switch would leave it there: only a release that brings "
+                f"{FTS_UPKEEP} may serve it, applying it with the switch; then run `python -m "
+                f"mentis.brain remediate-erasure <brain>` with the server stopped"]
+    if (after or 0) >= FTS_UPKEEP_VERSION and migrations and FTS_UPKEEP not in set(migrations)             and not (accept_incomplete or "").strip():
+        return [f"the Brain has the search index ({FTS_MIGRATIONS[0]}) and this release predates "
+                f"{FTS_UPKEEP}: while it serves, a permanent deletion would leave the erased words "
+                f"in the database file. Fix forward; going back anyway needs "
+                f"--accept-incomplete-erasure \"why\", and `remediate-erasure` afterwards"]
+    return []
+
+
+def declared_migrations(manifest: dict) -> list:
+    """The migrations a release's manifest declares. A manifest from before they were listed
+    says only its schema target: the list that target implies, as far as these rules read it."""
+    listed = ((manifest.get("components") or {}).get("backend") or {}).get("migrations")
+    if listed:
+        return listed
+    target = (manifest.get("migration") or {}).get("schema_target") or 0
+    named = {1: "0001-adopt", 4: FTS_MIGRATIONS[0], 5: FTS_MIGRATIONS[1], 6: FTS_UPKEEP}
+    return [name for version, name in named.items() if target >= version]
+
+
+def release_migrations(cfg: "Config", rid: str) -> list:
+    """The migrations release `rid` declares, from its manifest."""
+    return declared_migrations(cfg.release(rid))
+
+
 # -- small things -------------------------------------------------------------------
 
 def now() -> str:
@@ -1258,6 +1327,9 @@ def cmd_build(cfg: Config, a) -> int:
         shutil.copy2(code / "tools" / "release_modernize" / "route-table.json", stage / "route-table.json")
 
         schema = json.loads(run([cfg.python, "-B", "-X", "utf8", "-c", SCHEMA, code]).stdout)
+        why = release_exposes_unrepaired_index(schema.get("migrations"))
+        if why:
+            raise Refused(f"no release is built from {commit[:12]}: {why}")
         components = {
             "backend": {"commit": commit, "digest": backend_digest(code), **schema},
             "frontend": {"commit": commit, "digest": dist_digest(dist), **dist_how,
@@ -2085,7 +2157,7 @@ def _needs_migration(planned: dict) -> bool:
 
 def switch(cfg: Config, name: str, rid: str, *, why: str, approved: str | None,
            interrupt_runs: bool, migrate: bool, extra: dict | None = None,
-           wait_for_runs: float = 0.0) -> dict:
+           wait_for_runs: float = 0.0, accept_incomplete_erasure: str | None = None) -> dict:
     """Stop `name`, start it on release `rid`, verify what answers IS that release, record it.
     A start that does not verify goes back to the release that was OBSERVED before the stop.
 
@@ -2134,6 +2206,14 @@ def switch(cfg: Config, name: str, rid: str, *, why: str, approved: str | None,
         raise Refused(f"{name}'s Brain has problems release {rid} will not migrate over: "
                       f"{planned['plan']['problems']}")
     needs = bool(planned and _needs_migration(planned))
+    exposed = brain_erasure_findings(release_migrations(cfg, rid),
+                                     planned["plan"] if planned else None, needs and migrate,
+                                     accept_incomplete_erasure)
+    if exposed:
+        raise Refused(f"release {rid} is not served on {name}: {'; '.join(exposed)}. Nothing was "
+                      f"changed")
+    if (accept_incomplete_erasure or "").strip():
+        extra = {**(extra or {}), "accepted_incomplete_erasure": accept_incomplete_erasure}
     if needs and not migrate:
         raise Refused(f"release {rid} would migrate {name}'s Brain ({json.dumps(planned['plan'])[:400]}): "
                       f"pass --migrate to allow it. A migrated Brain may not open under the previous release")
@@ -2706,7 +2786,8 @@ def _rollback_locked(cfg: Config, a) -> int:
                             why=f"rolled back from {current}"
                                 + (f" (REMOVES integrated work: {removes})" if removes else ""),
                             approved=a.owner_approved, interrupt_runs=a.interrupt_runs, migrate=False,
-                            wait_for_runs=getattr(a, "wait_for_runs", 0.0)),
+                            wait_for_runs=getattr(a, "wait_for_runs", 0.0),
+                            accept_incomplete_erasure=getattr(a, "accept_incomplete_erasure", None)),
                      indent=1))
     return 0
 
@@ -2723,6 +2804,9 @@ def cmd_start(cfg: Config, a) -> int:
     if _answering(env):
         print(f"{env['label']} already answers at http://127.0.0.1:{env['port']}")
         return 0
+    why = release_exposes_unrepaired_index(release_migrations(cfg, rid))
+    if why:
+        raise Refused(f"release {rid} is not started on {a.environment}: {why}")
     try:
         start_env(cfg, env, rid)
         _verified_on(cfg, a.environment, rid)
@@ -2877,6 +2961,10 @@ def main(argv=None) -> int:
     r.add_argument("--to")
     r.add_argument("--removes", help="on a test environment, what integrated work going back "
                                      "removes and why; recorded with the release")
+    r.add_argument("--accept-incomplete-erasure", metavar="WHY",
+                   help="go back to a release that predates 0006-entry-fts-upkeep on a Brain "
+                        "with the search index: permanent deletions then leave words in the "
+                        "database file until `remediate-erasure`; recorded with the release")
     sa = sub.add_parser("start")
     sa.add_argument("environment")
     sa.add_argument("--owner-approved")

@@ -885,6 +885,16 @@ def target(ms=None) -> int:
     return ms[-1].to_version if ms else 0
 
 
+def search_index_unrepaired(ids) -> bool:
+    """Whether a ledger (its rows) or a list of migration ids holds the search
+    index of 0004 (or 0005) without the upkeep of 0006: permanently deleted
+    words then stay in the database file. No release serves that (owner,
+    2026-11-30; `tools/env/mentis_env.py`, `tools/linux/mentis_linux.py`)."""
+    got = {r["id"] if isinstance(r, dict) else r for r in (ids or ())}
+    return bool(got & {ENTRY_FTS.id, ENTRY_FTS_PLAN.id}) \
+        and ENTRY_FTS_UPKEEP.id not in got
+
+
 #: the triggers every adopted Brain must have, by name
 PROTECTED_TRIGGERS = tuple(sorted(
     re.search(r"TRIGGER IF NOT EXISTS (\w+)", s).group(1)
@@ -1140,6 +1150,14 @@ class Status:
                     f"read-only. Run `python -m mentis.migrate \"{root or '<brain>'}\""
                     f" --plan`, then `--apply`, to adopt it")
         if self.state == NEEDS_MIGRATE:
+            if search_index_unrepaired(self.ledger):
+                at = root or "<brain>"
+                return (f"Brain{where} ran {ENTRY_FTS.id} without "
+                        f"{ENTRY_FTS_UPKEEP.id} and is not opened for writing: "
+                        f"its search index would keep erased words in its "
+                        f"files. Repair, with the server stopped: `python -m "
+                        f"mentis.migrate \"{at}\" --apply`, then `python -m "
+                        f"mentis.brain remediate-erasure \"{at}\"`")
             return (f"Brain{where} is at schema version {self.version}; this "
                     f"Mentis needs {self.target}. It is opened read-only. Run "
                     f"`python -m mentis.migrate \"{root or '<brain>'}\" --plan`")

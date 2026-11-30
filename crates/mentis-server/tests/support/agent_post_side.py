@@ -218,6 +218,48 @@ def _earlier_work(cv, corpus, owner, people, c1, c4, review_p):
                   detail={"terminal": "reported_done"})
     assert C.reconcile(cv, asking, claim)["recorded"] == "pending"
 
+    # Decisions asked under work, as forms and as posts of their own.
+    options = [{"label": "yes"}, {"label": "no, keep it"}]
+
+    def form(name, asker, parent, count=1, permission=False):
+        post = say(asker, f"decide {name}", to=[owner])
+        detail = {"questions": []}
+        if permission:
+            detail["permission"] = True
+        made = cv.record_act(actor=asker, act="decision-form", conversation=c1, turn=post,
+                             caused_by=parent, detail=detail)
+        out[name + "_post"] = post
+        for n in range(count):
+            out[f"{name}_q{n}"] = cv.expect(
+                post, of=owner, kind="decision", by=asker, caused_by=parent,
+                detail={"form": made, "index": n, "question": f"{name} {n}?",
+                        "options": options})
+
+    for name, execution in (("formed", "exe-0000000000000007"), ("worded", "exe-0000000000000008"),
+                            ("dropped", "exe-0000000000000009"), ("open", "exe-000000000000000a")):
+        _, parent = work(name + "_work", coach)
+        run(name + "_work", parent, coach, execution)
+        form(name, coach, parent, count=2 if name == "formed" else 1)
+    form("permitted", coach, out["open_work"], permission=True)
+    # A child that asked and returned: the answer resumes the work it returns to.
+    _, over = work("over_work", coach)
+    run("over_work", over, coach, "exe-000000000000000b")
+    turn = say(coach, "part of that", to=[checker])
+    child = cv.expect(turn, of=checker, kind="result", by=coach, caused_by=over,
+                      detail={"returns_to": coach})
+    cv.record_act(actor=coach, act="work-delegated", conversation=c1, turn=turn,
+                  caused_by=over, about=[child], detail={"participant": checker})
+    out["asker_turn"], out["asker"] = turn, child
+    run("asker", child, checker, "exe-000000000000000c")
+    form("handed_form", checker, child)
+    # A decision asked as its own post, with options and without.
+    for name, said in (("single", options), ("bare", None), ("single2", options)):
+        _, parent = work(name + "_work", coach)
+        asked_on = say(coach, f"{name}?", to=[owner])
+        out[name + "_post"] = asked_on
+        out[name] = cv.expect(asked_on, of=owner, kind="decision", by=coach, caused_by=parent,
+                              detail={"options": said} if said else {})
+
     # Two authorised requests on one post.
     both = say(owner, "two pieces", to=[checker])
     for name in ("first", "second"):

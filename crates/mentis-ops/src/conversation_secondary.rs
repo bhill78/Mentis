@@ -5,8 +5,10 @@
 //! inspector and the delivery log it scans) is read.
 //!
 //! **Python's exact value, or pending.** A Turn this can't answer exactly is named in `pending` with
-//! nothing said of it, and the client reads it from Python. Pending today: an edited or deleted line
-//! (`presented` and a deletion's empty `returned_with`), a body without lists of parts and addressees,
+//! nothing said of it, and the client reads it from Python. An edited or deleted Turn asked by its
+//! own id is answered: these three fields are read from that Turn's own record and acts, and a
+//! deleted Turn returned nothing. Pending today: a later version asked by its own id (`presented`
+//! says what its line reads as), a body without lists of parts and addressees,
 //! an id that is no Turn, a later addressing with no actor, a failure observation this can't read or
 //! that two observations could answer, a returned artifact with no Brain to look in, an ask whose
 //! answer might continue authorised work (`continues_work` true is `continuation_candidates`'s, with
@@ -196,7 +198,7 @@ impl ConversationSecondary<'_> {
             .filter(|id| turns.contains_key(*id))
             .cloned()
             .collect();
-        edited_lines(scope, &live, pending)?;
+        let deleted = lines(scope, &live, pending)?.deleted;
         turns.retain(|id, _| !pending.has(id));
         let ids: Vec<String> = shown
             .iter()
@@ -206,7 +208,13 @@ impl ConversationSecondary<'_> {
 
         let acts = turn_acts(scope, &ids)?;
 
-        let returned = self.returned(scope, &ids, pending)?;
+        // A DELETED TURN SHOWS NOTHING AS CURRENTLY USABLE, what its run returned included.
+        let standing: Vec<String> = ids
+            .iter()
+            .filter(|id| !deleted.contains(*id))
+            .cloned()
+            .collect();
+        let returned = self.returned(scope, &standing, pending)?;
         let addressees = addressees(scope, &ids, &turns, &acts, pending)?;
         let expectations = expectations(scope, &ids, &turns, &acts, overlay, pending)?;
 
@@ -440,25 +448,42 @@ fn read_turns(
     Ok(out)
 }
 
-/// An edited or deleted line, or a later version asked by its own id: `presented` is Python's.
-fn edited_lines(
+/// What has happened to the lines of Turns asked by their own ids.
+#[derive(Default)]
+struct Lines {
+    /// Those a deletion ends.
+    deleted: HashSet<String>,
+    /// Those edited or deleted.
+    changed: Vec<String>,
+}
+
+/// The lines of `ids`. A later version asked by its own id is pending: what its line reads as
+/// there is `presented`'s.
+fn lines(
     scope: &mut dyn ReadScope,
     ids: &[String],
     pending: &mut Pending,
-) -> Result<(), OpError> {
+) -> Result<Lines, OpError> {
+    let mut out = Lines::default();
     if ids.is_empty() {
-        return Ok(());
+        return Ok(out);
     }
     let asked: Vec<Id> = ids.iter().cloned().map(Id).collect();
     let lines = lines_of(scope, &asked)?;
     for id in &asked {
         match lines.get(id) {
-            Some(line)
-                if line.root == id.0 && line.versions.len() == 1 && line.deletion.is_none() => {}
-            _ => pending.add(&id.0, "an edited or deleted Turn's line"),
+            Some(line) if line.root == id.0 => {
+                if line.deletion.is_some() {
+                    out.deleted.insert(id.0.clone());
+                }
+                if line.deletion.is_some() || line.versions.len() > 1 {
+                    out.changed.push(id.0.clone());
+                }
+            }
+            _ => pending.add(&id.0, "a later version's line"),
         }
     }
-    Ok(())
+    Ok(out)
 }
 
 /// `corpus.operational(turn=)` of each, in append order. One statement.
@@ -722,7 +747,9 @@ pub(crate) fn original_addressee_status(
         })
         .cloned()
         .collect();
-    edited_lines(scope, &addressed, &mut pending)?;
+    for id in lines(scope, &addressed, &mut pending)?.changed {
+        pending.add(&id, "an edited or deleted Turn's line");
+    }
     turns.retain(|id, turn| !turn.addressed_to.is_empty() && !pending.has(id));
     let live: Vec<String> = ids
         .iter()

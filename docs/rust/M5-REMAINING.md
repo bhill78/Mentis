@@ -45,16 +45,13 @@ Native target shapes, in order (each richer element stays a compat forward until
    `repository`, `reach`, `yield_to_review`'s `review_of` inputs; Python's refusal words for an
    invalid consent; and a consent on a continuation whose work has a run open, which needs the
    native recheck of live runs (`consent._after_set`, an M4 seam).
-4. **Done:** `ask-mentis` intake and its permission object. Still forwarded (mandatory): a reply
-   `follow_up_target` hands straight to open work (`attach_at_posting`: attach, claim the
-   resumption, resume the carrier), and `resume_intake` (M4).
-5. `chose` (decision answers, withdrawals, reconsiderations) on posts.
-
-**Dependency: native resumption (`claim_resumption`).** Answering a decision form
-(`resume_closed_form`), handing a reply to open work (`attach_at_posting`) and the `answer` op on
-an owner form all end in resuming work. The M3 lane built it natively on 2026-11-30
-(`rust-m3-rest` `614b25b3`, `resumption.rs`); item 5 here and the follow-up hand-over of item 4
-follow once that is integrated. Until then they forward.
+4. **Done:** `ask-mentis` intake, its permission object, and the reply `follow_up_target` hands
+   straight to open work. Still forwarded (mandatory): such a hand-over carrying a Permission Mode
+   (live-run recheck, M4), and `resume_intake` (M4).
+5. **Done:** `chose` — answers, withdrawals and the resumption a closed form starts
+   (`agent_post_chose.rs`, on the native claim). Still forwarded (mandatory): reconsideration and
+   recovery questions (they dispatch pursued findings or retries), and answers to a run's
+   permission question (a live run waits on them: M4's permission seam).
 
 ### 1.2 The production posting door (mandatory)
 
@@ -89,7 +86,7 @@ Every read below is native for the bounded shape; these are the shapes that stil
 |---|---|---|
 | `GET /api/conversations/<id>` legacy form (`batch=`, no `window=`) | the entire legacy aggregate read; it becomes native piecewise as the seams below close | Python `handle_get` legacy branch; Quiet uses `window=` |
 | window (`window=N`, `recent/before/around/after`) | `pending` Turns: a line `presented` can't read, a body without a list of parts or a non-object part, an anchor whose view isn't ported, an artifact whose Admission isn't readable (none on TEST's five largest, 2026-11-29) | `mentis-ops::conversation_window`; pending ids are served through `/api/turns` |
-| secondary (`window=secondary`, and `/api/turns?ids=&fields=`) | an edited or deleted line, a non-Turn id or a body without parts/addressees lists, an ask whose answer may continue authorised work (`continues_work`), an answering reply `presented` can't read, a later addressing/failure observation ambiguity, an unreadable batch member (ask state, decision form, returned artifact) | `mentis-ops::conversation_secondary` |
+| secondary (`window=secondary`, and `/api/turns?ids=&fields=`) | a later version asked by its own id, a non-Turn id or a body without parts/addressees lists, an ask whose answer may continue authorised work (`continues_work`), an answering reply `presented` can't read, a later addressing/failure observation ambiguity, an unreadable batch member (ask state, decision form, returned artifact) | `mentis-ops::conversation_secondary` |
 | thread (`GET /api/conversations/<id>/thread/<root>`) | a thread over 512 Turns (was 64), and any member whose Turn view isn't exact (edited/deleted, non-text parts, unported anchor/artifact shapes) | `mentis-ops::views::ThreadView` |
 | `GET /api/conversations/<id>/linked` | more than 64 active links; edited/deleted or non-text linked Turns; Topic filings, parents, anchors, recovery/discovered-work/ask shapes; unreadable returned artifacts | `mentis-ops::conversation_live::ConversationLinked` |
 | `GET /api/conversations/<id>/awaiting`, `/failures` | edited/deleted addressed Turns; ambiguous or unreadable failure evidence | `conversation_live::ConversationResponses` |
@@ -194,11 +191,13 @@ report", head `38ebeec1`).
 
 ## Port order (mandatory families)
 
-1. **Agent request post** (§1.1 slice 1, with §1.2's door): the Python-free core's missing core
-   loop. Behind `MENTIS_RUST_WRITES` (new `posting` family) while Python is attached; the
-   no-Python route table gains it with `python_handler: false`.
+1. **Mostly done** — posting through `/fluid/api/posts` (§1.1 items 1-5: record-only, requests,
+   replies, permissions, unaddressed requests and their hand-over, choices). Behind
+   `MENTIS_RUST_WRITES` family `posting` while Python is attached. Left: §1.1's residual forwards
+   (execution mode, stated requirements, repository/reach, reconsideration/recovery/permission
+   questions, live-run consent recheck) and the production door (§1.2).
 2. **Thread/linked/read seams of ordinary shape** (§2: edited/deleted Turns,
-   `continues_work` asks, >64 links, topic+thread/ids).
+   `continues_work` asks, >64 links, topic+thread/ids). Threads are native to 512 Turns.
 3. **Brief live overlay + delegated trees + forms + detailed briefs** (§3), then **recall mixed
    ranks** with maintained ranking statistics (needs its own additive migration).
 4. **Forms family**: `answer`, `timer`, fillable-block `find` hits (§4, §5).

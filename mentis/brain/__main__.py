@@ -5,6 +5,7 @@
     python -m mentis.brain verify <brain>
     python -m mentis.brain reconcile <brain>
     python -m mentis.brain rebuild-derived <brain>
+    python -m mentis.brain remediate-erasure <brain> [--report FILE] [--evidence-backup DIR] [--verify-only]
     python -m mentis.brain backup <brain> [--dest DIR] [--portable]
     python -m mentis.brain verify-backup <backup> [--brain BRAIN]
     python -m mentis.brain restore-plan <brain> <backup>
@@ -74,6 +75,18 @@ def main(argv=None) -> int:
                    help="complete or reverse an interrupted restore")
     r.add_argument("--reverse", action="store_true",
                    help="with --resume: put the quarantined Brain back")
+    m = sub.add_parser("remediate-erasure", help="rewrite a Brain that ran "
+                       "0004-entry-fts so erased words are in none of its "
+                       "files, and verify it (`mentis.spine.remediation`)")
+    m.add_argument("brain")
+    m.add_argument("--report", default=None, help="also write the report here "
+                   "(outside the Brain)")
+    m.add_argument("--evidence-backup", action="append", default=[],
+                   metavar="DIR", help="an earlier backup of this Brain: the "
+                   "words its copies of the erased rows hold are searched for "
+                   "too (read-only; repeatable)")
+    m.add_argument("--verify-only", action="store_true",
+                   help="check the Brain as it is and change nothing")
     d = sub.add_parser("discard-quarantine")
     d.add_argument("brain")
     d.add_argument("quarantine")
@@ -124,6 +137,8 @@ def main(argv=None) -> int:
         if a.cmd == "rebuild-derived":
             _print(migrations.rebuild_derived(root))
             return 0
+        if a.cmd == "remediate-erasure":
+            return _remediate(a, root)
         from mentis.spine import backup
         if a.cmd == "backup":
             _print(backup.backup(root, dest=a.dest, portable=a.portable))
@@ -173,6 +188,35 @@ def main(argv=None) -> int:
             return 3
         raise
     return 2
+
+
+def _remediate(a, root) -> int:
+    from mentis.spine import remediation
+    report_at = os.path.abspath(a.report) if a.report else None
+    if report_at and report_at.startswith(root + os.sep):
+        print("remediate-erasure refused: the report is written outside the "
+              "Brain", file=sys.stderr)
+        return 2
+    try:
+        out = remediation.remediate(root, verify_only=a.verify_only,
+                                    evidence_backups=a.evidence_backup)
+    except remediation.Refused as exc:
+        print(f"remediate-erasure refused: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:                                 # noqa: BLE001
+        from mentis.spine import brainlock, migrations
+        if isinstance(exc, (migrations.BrainMissing, brainlock.BrainBusy,
+                            migrations.MigrationRefused)):
+            raise
+        print("remediate-erasure failed part way; each step is its own "
+              f"transaction, so run it again: {type(exc).__name__}: {exc}",
+              file=sys.stderr)
+        return 3
+    if report_at:
+        with open(report_at, "w", encoding="utf-8") as fh:
+            json.dump(out, fh, indent=2, default=str)
+    _print(out)
+    return 0 if out["ok"] else 1
 
 
 def _exchange(a, root) -> int:
