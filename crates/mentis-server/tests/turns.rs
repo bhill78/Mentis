@@ -1103,19 +1103,20 @@ fn steps(ids: &Value) -> Vec<Value> {
     // one decision form on the reply, once; a run that asked its own gets no other and no
     // warning; work an agent asked for gets the warning only.
     let written = "Which should I do?\n\n- Keep the cache\n- Drop it";
+    let pc = |key: &str| answering(ids, key);
     let first = json!({"text": written, "op_key": "pc1"});
-    step(&r("pc1"), "respond", first.clone());
-    step(&r("pc1"), "respond", first);
-    step(&r("pc2"), "respond", json!({"op_key": "pc2",
+    step(&pc("pc1"), "respond", first.clone());
+    step(&pc("pc1"), "respond", first);
+    step(&pc("pc2"), "respond", json!({"op_key": "pc2",
         "text": "Pick one:\n\n- A) one\n- B) two\n\nShall I go on with the first?"}));
-    step(&r("pc3"), "respond",
+    step(&pc("pc3"), "respond",
          json!({"text": "All set.\n\nShould I merge it now?", "op_key": "pc3"}));
-    step(&r("pc4"), "respond", json!({"text": "Done.\n\nShould I merge it now?",
+    step(&pc("pc4"), "respond", json!({"text": "Done.\n\nShould I merge it now?",
         "fulfils": true, "op_key": "pc4"}));
-    step(&r("pc5"), "request_decision", one_choice("pc5a"));
-    step(&r("pc5"), "respond", json!({"text": written, "op_key": "pc5"}));
-    step(&r("pca"), "respond", json!({"text": written, "op_key": "pca"}));
-    step(&r("pc6"), "respond", json!({"op_key": "pc6",
+    step(&pc("pc5"), "request_decision", one_choice("pc5a"));
+    step(&pc("pc5"), "respond", json!({"text": written, "op_key": "pc5"}));
+    step(&pc("pca"), "respond", json!({"text": written, "op_key": "pca"}));
+    step(&pc("pc6"), "respond", json!({"op_key": "pc6",
         "text": "Done:\n\n- warmed\n- measured\n\n```checklist\n- [ ] a\n- [ ] b\n```"}));
 
     // A session's discovered work: only under a request it carries, written with the session's
