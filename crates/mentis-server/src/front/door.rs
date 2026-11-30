@@ -26,6 +26,7 @@ use crate::artifacts;
 use crate::leases;
 use crate::object_worker_reads;
 use crate::turns;
+use crate::orient;
 use crate::worker_reads::{self, MOVED, Read};
 
 /// The writer couldn't take a write just now: nothing was written, and it is answered busy.
@@ -130,6 +131,7 @@ fn asked(head: &Head, shared: &Shared, body: &[u8]) -> Result<Asked, &'static st
         Some(Value::String(op))
             if MOVED.contains(&op.as_str())
                 || object_worker_reads::MOVED.contains(&op.as_str())
+                || orient::MOVED.contains(&op.as_str())
                 || (leases::MOVED.contains(&op.as_str()) && shared.writes("leases"))
                 || (artifacts::MOVED.contains(&op.as_str()) && shared.writes("artifacts"))
                 || turn_writes(shared, op) =>
@@ -295,6 +297,28 @@ pub(super) async fn answer(
             match lease_answer(&op, &args, &granted, shared).await {
                 Ok(answered) => answered,
                 Err(why) => return forward_or_busy(why),
+            }
+        } else if allowed.contains(&op.as_str()) && orient::MOVED.contains(&op.as_str()) {
+            let record = shared.context.record.clone();
+            let here = granted
+                .grant()
+                .identity
+                .as_ref()
+                .and_then(|identity| identity.conversation.clone());
+            let patience = shared.flights.lanes().read_patience(super::lanes::Lane::Agent);
+            let read = tokio::task::spawn_blocking(move || {
+                crate::pressure::within(patience, || orient::read(&args, &*record, here.as_deref()))
+            })
+            .await;
+            match read {
+                Ok(Read::Body(body)) => (200, String::from_utf8_lossy(&body).into_owned()),
+                Ok(Read::NotOwned) => return Door::Forward("not owned"),
+                Ok(Read::Unavailable) => return Door::Forward("record unreadable"),
+                Ok(Read::Busy) => return Door::Busy(READ_BUSY),
+                Err(panicked) => {
+                    say(&format!("worker read panicked: {panicked}"));
+                    return Door::Forward("not owned");
+                }
             }
         } else if allowed.contains(&op.as_str()) && object_worker_reads::MOVED.contains(&op.as_str()) {
             let record = shared.context.record.clone();

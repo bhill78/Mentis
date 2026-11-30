@@ -649,6 +649,17 @@ def seed(root, disputed=False):
            "named_req": named_req, "named_post": named_post, "stray": stray,
            "follow_reply": follow_reply, "met_req": met_req, "met_post": met_post,
            "elsewhere": elsewhere}
+    # Replies that write a choice instead of asking it: the owner's own work, and (`pca`) work
+    # another agent asked for, whose choice is not the owner's to make.
+    for key in ("pc1", "pc2", "pc3", "pc4", "pc5", "pc6"):
+        answerable(key, f"@Coach choose {key}", ops=["respond"])
+    asker = cv.create_participant("@Asker")
+    at = cv.say(c1, asker, [text("@Coach another agent asks")])
+    agent_asked = cv.expect(at, of=coach, kind="result", by=asker)
+    cv.grant_authority(agent_asked, ["respond"], by=asker, source="explicit", because="asked")
+    agent_run = cv.record_act(actor=coach, act="execution-started", conversation=c1, turn=at,
+                              execution="E-pca", runtime="claude", caused_by=agent_asked)
+    runs["pca"] = {"exp": agent_asked, "run": agent_run, "exe": "E-pca", "turn": at}
     corpus.close()
     print(json.dumps({
         "arm": arm, "fu_req": fu_req, "fu_req2": fu_req2, "fu_child": fu_child,

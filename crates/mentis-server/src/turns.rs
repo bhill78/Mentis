@@ -1965,15 +1965,12 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
     )? {
         return Ok(refused);
     }
-    // Read of the Turn as posted: a claim's block is replaced by its line before it is.
-    if render_report::could_hold_a_choice(&said.text) {
-        return fwd("a reply that could hold a written choice (prose_decisions)");
-    }
-    // AND ONE THAT ENDS ASKING THE OWNER'S LEAVE ("Should I merge it now?") is asked as a
-    // decision form too (`prose_decisions.leave_asked`): raised by Python.
-    if render_report::could_end_asking_leave(&said.text) {
-        return fwd("a reply that could end asking leave (prose_decisions)");
-    }
+    // WHAT THE REPLY WRITES AS A CHOICE, OR ENDS ASKING LEAVE FOR (`prose_decisions`): read of
+    // the Turn as posted (a claim's block is replaced by its line first), and before anything is
+    // written, so a text the native reader can't read forwards whole.
+    let Ok(questions) = mentis_ops::choices::questions_in(&[&said.text]) else {
+        return fwd("a reply whose written choices only Python reads (prose_decisions)");
+    };
     let turn = say(rec, world, &here, &w.actor, parts, Some(&own_turn), &w.wrote, Vec::new())?;
     let mut said_detail = pyjson::dict([
         ("run", Py::str(&run)),
@@ -2036,7 +2033,38 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
     } else {
         body.set("note", Py::str(RESPOND_NOTE));
     }
+    // A CHOICE FOR THE OWNER IS ASKED, as a decision form on the reply, where the run has asked
+    // none of its own (`raise_from_reply`), after the reply and its claim; the rendering says so,
+    // or warns of a choice written and not asked (`render_check.with_choices`).
+    let raised = crate::mars::run_reply::raised_decision(rec, &execution)?;
+    let asked = if raised
+        || questions.is_empty()
+        || questions.len() > crate::mars::run_reply::QUESTIONS_MAX
+    {
+        None
+    } else {
+        let asking = ActRecord {
+            actor: w.actor.clone(),
+            caused_by: Some(parent.clone()),
+            execution: grant.execution.clone(),
+            runtime: grant.runtime.clone(),
+            ..ActRecord::default()
+        };
+        let now = world.now;
+        crate::mars::run_reply::write_form(
+            rec,
+            &asking,
+            &turn,
+            &questions,
+            &mut || now,
+            &mut *world.new_id,
+        )?
+    };
+    let rendering = render_report::with_choices(rendering, &said.text, raised, asked.as_deref());
     body.set("rendering", rendering);
+    if let Some(form) = asked {
+        body.set("asked_as_decision_form", Py::str(form));
+    }
     Ok(Answer { status: 200, body })
 }
 
