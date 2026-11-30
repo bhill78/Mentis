@@ -1100,6 +1100,34 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&cli, "contribute", json!({"kind": "observation", "text": "for that request",
         "under": s("s_req"), "authorized_by": {"source": "request", "request": s("s_req")},
         "op_key": "cu_auth"}));
+    // `request_decision` with `on`: a form put on a post of the carried work's thread; any other
+    // post is refused in words that say where it may go.
+    let deciding = grant(&s("coach"), "E-p2", ids["runs"]["p2"]["exp"].as_str(), &c1);
+    for (n, post) in [
+        json!(a("p2_inside")),
+        ids["runs"]["p2"]["turn"].clone(),
+        json!(format!("  {}\n", a("p2_inside"))),
+        json!(a("stray")),
+        json!(a("elsewhere")),
+        json!(s("workflow")),
+        json!("ent-ffffffffffff"),
+        json!("   "),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut asked = one_choice(&format!("on{n}"));
+        asked["on"] = post;
+        step(&deciding, "request_decision", asked.clone());
+        if n == 0 {
+            step(&deciding, "request_decision", asked);
+        }
+    }
+    let mut nowhere = deciding.clone();
+    nowhere["conversation"] = Value::Null;
+    let mut asked = one_choice("on_nowhere");
+    asked["on"] = json!(a("p2_inside"));
+    step(&nowhere, "request_decision", asked);
     // What each side pins for an arm: the token it draws and the address the server answers at.
     for (n, s) in out.iter_mut().enumerate() {
         if s["op"] == "arm_detached" {
@@ -2519,17 +2547,14 @@ fn what_rust_forwards_it_leaves_unwritten() {
     ] {
         cases.push((g, args));
     }
-    // `request_decision`: a placement, a run's waiting form, a request that isn't an expectation,
-    // JSON text `json.loads` reads and `pyjson` can't hold (a lone surrogate).
+    // `request_decision`: a run's waiting form, a request that isn't an expectation, JSON text
+    // `json.loads` reads and `pyjson` can't hold (a lone surrogate).
     let asker = |exe: &str| grant(&s("coach"), exe, Some(&s("plain")), &c1);
     let f7 = &ids["runs"]["f7"];
     let waiting = grant(&s("coach"), f7["exe"].as_str().unwrap(), f7["exp"].as_str(), &c1);
-    let mut on = one_choice("h1");
-    on["on"] = other.clone();
     let mut lone = one_choice("h2");
     lone["options"] = json!("[{\"label\": \"\\ud800\", \"consequence\": \"x\"}]");
     for (g, args) in [
-        (asker("E-h1"), on),
         (asker("E-h2"), lone),
         (waiting, one_choice("h4")),
         (grant(&s("coach"), "E-h7", Some(&c1), &c1), one_choice("h7")),
