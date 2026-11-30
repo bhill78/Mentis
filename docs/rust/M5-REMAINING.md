@@ -48,13 +48,10 @@ Native target shapes, in order (each richer element stays a compat forward until
 4. **Done:** `ask-mentis` intake and its permission object. Still forwarded (mandatory): a reply
    `follow_up_target` hands straight to open work (`attach_at_posting`: attach, claim the
    resumption, resume the carrier), and `resume_intake` (M4).
-5. `chose` (decision answers, withdrawals, reconsiderations) on posts.
-
-**Dependency: native resumption (`claim_resumption`).** Answering a decision form
-(`resume_closed_form`), handing a reply to open work (`attach_at_posting`) and the `answer` op on
-an owner form all end in resuming work. The M3 lane built it natively on 2026-11-30
-(`rust-m3-rest` `614b25b3`, `resumption.rs`); item 5 here and the follow-up hand-over of item 4
-follow once that is integrated. Until then they forward.
+5. **Done:** `chose` — answers, withdrawals and the resumption a closed form starts
+   (`agent_post_chose.rs`, on the native claim). Still forwarded (mandatory): reconsideration and
+   recovery questions (they dispatch pursued findings or retries), and answers to a run's
+   permission question (a live run waits on them: M4's permission seam).
 
 ### 1.2 The production posting door (mandatory)
 

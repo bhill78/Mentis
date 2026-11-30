@@ -661,6 +661,24 @@ pub(super) fn hand_off(shared: &Shared, writer: mentis_record::write::Writer, ex
     );
 }
 
+/// A request resumed by its `work-resumed` act, dispatched to whoever carries it now.
+pub(super) fn hand_off_resumed(
+    shared: &Shared,
+    writer: mentis_record::write::Writer,
+    work: String,
+    act: String,
+) {
+    let logged = format!("resume {work} ({act})");
+    spawn(
+        writer,
+        work,
+        ReleaseLaunch::from_shared(shared),
+        Vec::new(),
+        Some(act),
+        logged,
+    );
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spawn(
     writer: mentis_record::write::Writer,

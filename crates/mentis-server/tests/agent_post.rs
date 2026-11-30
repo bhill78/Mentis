@@ -16,7 +16,9 @@ use mentis_server::agent_post::{self, Decision};
 use mentis_server::mars::NodeOffer;
 use serde_json::{Map, Value, json};
 
-const T0: f64 = 1_795_000_100.5;
+/// The posts' moments: after everything the seed wrote (it writes at the real clock), so what a
+/// post answers is newer than the runs it may resume.
+const T0: f64 = 1_900_000_100.5;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
@@ -183,7 +185,10 @@ fn rust_answer(writer: &Writer, root: &Path, step: &Value) -> (Value, bool) {
     let answer = match said {
         Ok(Decision::Posted(posted)) => {
             let answer = agent_post::answer(conversation, &posted, None);
-            json!({"status": 200, "dispatch": posted.dispatch,
+            // Python hands the resumed work to dispatch after what the post asks for.
+            let mut dispatch = posted.dispatch.clone();
+            dispatch.extend(posted.resumed.iter().map(|(work, _)| work.clone()));
+            json!({"status": 200, "dispatch": dispatch,
                    "answer": serde_json::from_str::<Value>(&answer.dumps()).unwrap()})
         }
         Ok(Decision::Refused { status, body }) => json!({"status": status,
@@ -362,7 +367,92 @@ fn steps(ids: &Value) -> Vec<Value> {
     permissions(ids, &mut out);
     unaddressed(ids, &mut out);
     recorded(ids, &mut out);
+    choices(ids, &mut out);
     numbered(out)
+}
+
+/// Answers, withdrawals and their refusals: forms that close and resume work, questions asked
+/// as their own posts, and an answer that also asks for work.
+fn choices(ids: &Value, out: &mut Vec<(Value, Value)>) {
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let (owner, c1) = (s("owner"), s("c1"));
+    let on = |post: &str, chose: Value| json!({"replies_to": s(post), "chose": chose});
+    let pick = |q: &str, option: i64| json!({"expectation": s(q), "option": option});
+    let words = |q: &str| json!({"expectation": s(q)});
+    let withdraw = |q: &str| json!({"expectation": s(q), "withdraw": true});
+    let steps: Vec<(&str, String, Value)> = vec![
+        ("c1", owner.clone(), on("formed_post", pick("formed_q0", 0))),
+        ("c2", owner.clone(), on("formed_post", pick("formed_q0", 1))),
+        ("c3", owner.clone(), on("formed_post", pick("formed_q1", 7))),
+        (
+            "c4",
+            owner.clone(),
+            on("formed_post", json!({"expectation": s("formed_q1"), "option": 1, "label": "yes"})),
+        ),
+        ("c5", s("coach"), on("formed_post", pick("formed_q1", 1))),
+        ("c6", owner.clone(), on("done_result", pick("formed_q1", 1))),
+        (
+            "c7",
+            owner.clone(),
+            on("formed_post", json!({"expectation": s("formed_q1"), "option": 1,
+                "label": "no, keep it"})),
+        ),
+        // In the owner's own words, asking back; blank words are no answer.
+        (
+            "c8",
+            owner.clone(),
+            json!({"replies_to": s("worded_post"), "chose": words("worded_q0"),
+                   "text": "  ", "parts": [{"type": "text", "text": "  "}]}),
+        ),
+        (
+            "c9",
+            owner.clone(),
+            json!({"replies_to": s("worded_post"), "chose": words("worded_q0"),
+                   "text": "What does it cost?",
+                   "parts": [{"type": "text", "text": "What does it cost?"}]}),
+        ),
+        ("c10", s("coach"), on("dropped_post", withdraw("dropped_q0"))),
+        (
+            "c11",
+            owner.clone(),
+            json!({"replies_to": s("dropped_post"), "chose": withdraw("dropped_q0"),
+                   "dispatch": [who(&s("coach"), json!({}))]}),
+        ),
+        (
+            "c12",
+            owner.clone(),
+            on("dropped_post", json!({"expectation": s("dropped_q0"), "withdraw": false})),
+        ),
+        (
+            "c13",
+            owner.clone(),
+            on("dropped_post", json!({"expectation": s("dropped_q0"), "withdraw": true,
+                "option": 0})),
+        ),
+        ("c14", owner.clone(), on("dropped_post", withdraw("dropped_q0"))),
+        ("c15", owner.clone(), on("dropped_post", withdraw("dropped_q0"))),
+        ("c16", owner.clone(), on("handed_form_post", pick("handed_form_q0", 0))),
+        ("c17", owner.clone(), on("single_post", pick("single", 1))),
+        ("c18", owner.clone(), on("single_post", withdraw("single"))),
+        ("c19", owner.clone(), on("bare_post", pick("bare", 0))),
+        ("c20", owner.clone(), on("bare_post", withdraw("ordinary"))),
+        ("c21", owner.clone(), on("bare_post", json!({"expectation": "opr-000000000000"}))),
+        ("c22", owner.clone(), on("bare_post", json!("yes"))),
+        ("c23", owner.clone(), on("single2_post", pick("bare", 0))),
+    ];
+    for (op, author, extra) in steps {
+        out.push((note(&c1, &author, op, extra), json!({})));
+    }
+    // An answer that also asks the carrier on.
+    let mut asking = reply(
+        &c1,
+        &owner,
+        &s("single2_post"),
+        json!([who(&s("coach"), json!({}))]),
+        "c24",
+    );
+    asking["chose"] = pick("single2", 0);
+    out.push((asking, json!({})));
 }
 
 /// The composer's body for a post that only records, `extra` over it.
@@ -673,6 +763,9 @@ fn an_agent_post_is_recorded_as_python_s_door_records_it() {
         "inherited_tier",
         "reconciled_from",
         "record-only",
+        "work-resumed",
+        "decision-answered",
+        "asked-back",
     ] {
         let mark = if mark == "continued-bound" {
             // `constraint_of` of a runtime kept from the work continued.
@@ -691,6 +784,13 @@ fn an_agent_post_is_recorded_as_python_s_door_records_it() {
             .count(),
         2,
         "both answered questions let the claim they held be recorded met"
+    );
+    assert_eq!(
+        acts.iter()
+            .filter(|row| row.contains("\"work-resumed\""))
+            .count(),
+        4,
+        "each closed form resumed its work once"
     );
     assert!(
         python_says
@@ -746,7 +846,7 @@ fn what_an_agent_post_forwards_writes_nothing() {
     // Shapes the module doesn't own are refused before the record is touched.
     for (key, value) in [
         ("replies_to", json!("")),
-        ("chose", json!({"expectation": "opr-1"})),
+
         ("governed", json!([s("discipline")])),
         ("requires", json!(["drive_browser"])),
         ("magnet_context", json!({})),
@@ -781,7 +881,6 @@ fn what_an_agent_post_forwards_writes_nothing() {
     for (key, value) in [
         ("dispatch", json!([who(&s("coach"), json!({}))])),
         ("requires", json!(["drive_browser"])),
-        ("chose", json!({"expectation": "opr-1"})),
         ("governed", json!("none")),
     ] {
         let mut body = ask_mentis(&c1, &owner, "f5", json!({}));
@@ -790,7 +889,6 @@ fn what_an_agent_post_forwards_writes_nothing() {
     }
     for (key, value) in [
         ("ask_mentis", json!({"coordinate": true})),
-        ("chose", json!({"expectation": "opr-1"})),
         ("dispatch", json!("coach")),
         ("parts", json!([{"type": "artifact", "ref": "staged:sha256:00", "text": "x"}])),
         ("parts", json!([{"type": "turn", "ref": "staged:sha256:00", "text": "x"}])),
@@ -845,6 +943,16 @@ fn what_an_agent_post_forwards_writes_nothing() {
     let step = json!({"body": handed, "at": T0, "ids": (0..12).map(|i| format!("h-{i}")).collect::<Vec<_>>()});
     let said = decide(&writer, &base, &step, None).unwrap();
     assert!(matches!(said, Decision::Forward(_)), "a handed reply: {said:?}");
+    let permission = note(
+        &c1,
+        &owner,
+        "f7",
+        json!({"replies_to": s("permitted_post"),
+               "chose": {"expectation": s("permitted_q0"), "option": 0}}),
+    );
+    let step = json!({"body": permission, "at": T0, "ids": (0..12).map(|i| format!("p-{i}")).collect::<Vec<_>>()});
+    let said = decide(&writer, &base, &step, None).unwrap();
+    assert!(matches!(said, Decision::Forward(_)), "a permission answer: {said:?}");
     // A declared default that must be judged writes nothing until it is.
     let body = post(
         &c1,

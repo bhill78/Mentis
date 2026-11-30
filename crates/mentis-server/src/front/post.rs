@@ -133,8 +133,10 @@ pub async fn post(
     };
     // A worker grant on a post names the run that wrote it, which Python observes; without a
     // native dispatcher nothing here could start what a post asks of an agent.
+    // A choice may resume work, which only a native dispatcher could start.
+    let asks = agent_post::addresses_an_agent(&body) || body.get("chose").is_some_and(|c| !c.is_null());
     let owned = head.get("Authorization").is_none()
-        && if agent_post::addresses_an_agent(&body) {
+        && if asks {
             shared.native_dispatch() && (core || shared.writes(FAMILY))
         } else {
             core || plain(&body) || shared.writes(FAMILY)
@@ -258,6 +260,9 @@ async fn record(
                 // failures, so what is owed is never left without a run or a recorded reason.
                 for expectation in posted.dispatch {
                     super::dispatch::hand_off(shared, writer.clone(), expectation);
+                }
+                for (work, act) in posted.resumed {
+                    super::dispatch::hand_off_resumed(shared, writer.clone(), work, act);
                 }
                 return response(200, &answer, client_closes);
             }

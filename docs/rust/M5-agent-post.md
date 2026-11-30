@@ -50,6 +50,17 @@ it is named in `refused`. This also corrects the earlier plain door, which recor
 without reconciling a claim its question held, wrote it even under a worker's grant, and refused
 (in its own words) a reply across Conversations that Python records.
 
+## Answering and withdrawing (`chose`)
+
+A post that chooses an option, answers a form's question in the author's words, or withdraws a
+question (`crates/mentis-server/src/agent_post_chose.rs`): `chosen`, `withdrawal_refusal` and
+`form_answer_refusal` in Python's words; `turn-said` keeps `chose`; the `decision-answered` or
+`expectation-met` act; a closed form resumes the work that asked, or the work a returned child
+returns to, once, through the native claim (`resume_closed_form`, with the questions the owner
+could not act on as asked), dispatched natively after the commit; and the held claims are
+reconciled. Needs native dispatch. Forwarded: a reconsideration of findings, a recovery
+(empty-run) question, a run's permission question or a lapsed one.
+
 ## A request addressed to nobody
 
 `ask-mentis` with no `dispatch` spec: `ask_mentis` (the owner's `reach`, `coordinate`, `consent`,

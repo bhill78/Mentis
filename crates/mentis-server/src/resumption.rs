@@ -1764,6 +1764,146 @@ pub fn claim_once(
         .map_err(|error| format!("the resumption claim failed: {error}"))
 }
 
+/// A question's state, as answering or withdrawing it reads it (`expectation_state`).
+pub(crate) struct QuestionState {
+    /// `expected_of`: who it was asked of.
+    pub(crate) of: Option<String>,
+    /// `response_present`.
+    pub(crate) closed: bool,
+    /// The reply that answered a form's question.
+    pub(crate) answered: Option<Py>,
+    /// The act that withdrew it.
+    pub(crate) withdrawn: Option<Py>,
+    pub(crate) lapsed: bool,
+}
+
+pub(crate) fn question_state(rec: &mut Rec<'_, '_>, expectation: &str) -> R<QuestionState> {
+    let state = Reading::new(rec).state(expectation)?;
+    let of = |value: &Py, key: &str| {
+        (*value != Py::None).then(|| value.get(key).cloned().unwrap_or(Py::None))
+    };
+    Ok(QuestionState {
+        of: state.carrier,
+        closed: state.present,
+        answered: of(&state.answer, "reply"),
+        withdrawn: of(&state.withdrawn, "act"),
+        lapsed: state.lapsed != Py::None,
+    })
+}
+
+/// `posting.asks_back`: whether an answer in the owner's own words reads as a question back.
+fn asks_back(words: &str) -> bool {
+    const ASKING: [&str; 7] = ["how", "what", "why", "which", "where", "can", "could"];
+    let words: Vec<&str> = words
+        .split(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let (Some(first), Some(last)) = (words.first(), words.last()) else {
+        return false;
+    };
+    let first = first.trim_matches([',', ':', ';', '.', '!']).to_lowercase();
+    last.ends_with('?') || ASKING.contains(&first.as_str())
+}
+
+/// `posting.resume_closed_form`: if the question's decision form is now closed, resume the work
+/// that asked it -- or, for a delegated asker that has already returned, the work it returns to --
+/// once, through the one claim. `(work resumed, its act)`.
+pub(crate) fn resume_closed_form(
+    rec: &mut Rec<'_, '_>,
+    expectation: &str,
+    now: f64,
+    new_id: &mut dyn FnMut(&str) -> String,
+) -> R<Option<(String, String)>> {
+    let Some(exp) = rec.act(Some(expectation))? else {
+        return Ok(None);
+    };
+    let Some(form) = exp.detail_text("form")? else {
+        return Ok(None);
+    };
+    let Some(act) = rec.act(Some(&form))?.filter(|a| a.is(DECISION_FORM)) else {
+        return Ok(None);
+    };
+    let Some(request) = act.caused_by.clone().filter(|c| !c.is_empty()) else {
+        return Ok(None);
+    };
+    let mut reading = Reading::new(rec);
+    let read = reading.form(&act)?;
+    if !read.closed {
+        return Ok(None);
+    }
+    let returns_to = match reading.rec.act(Some(&request))? {
+        Some(asker) if says(&asker, "returns_to")? => {
+            asker.caused_by.clone().filter(|c| !c.is_empty())
+        }
+        _ => None,
+    };
+    let returned = returns_to.is_some() && reading.child(&request)?.state == "returned";
+    let target = match returns_to {
+        Some(parent) if returned => parent,
+        _ => request.clone(),
+    };
+    // The questions the owner could not act on as asked (`unanswerable_as_asked`).
+    let mut restate = Vec::new();
+    for question in &read.questions {
+        let because = question
+            .withdrawn
+            .get("because")
+            .and_then(Py::as_str)
+            .map(str::trim)
+            .filter(|said| !said.is_empty());
+        let said = |why: &str, words: &str| {
+            pyjson::dict([
+                ("question", Py::str(&question.expectation)),
+                ("why", Py::str(why)),
+                (
+                    "owner_said",
+                    Py::str(words.trim().chars().take(2000).collect::<String>()),
+                ),
+            ])
+        };
+        if let Some(because) = because {
+            restate.push(said("withdrawn", because));
+        } else if question.answer.get("words").is_some_and(Py::truthy)
+            && let Some(reply) = question.answer.get("reply").and_then(Py::as_str)
+        {
+            let Some(entry) = reading.rec.entry(reply)? else {
+                continue;
+            };
+            let Some(Py::List(parts)) = entry.body.get("parts") else {
+                return fwd("an answer whose parts Python reads");
+            };
+            let words: String = parts
+                .iter()
+                .filter(|part| {
+                    matches!(
+                        part.get("type").and_then(Py::as_str),
+                        Some("text" | "topic" | "turn" | "conversation" | "acquired" | "object")
+                    )
+                })
+                .filter_map(|part| part.get("text").and_then(Py::as_str))
+                .collect();
+            if asks_back(&words) {
+                restate.push(said("asked-back", &words));
+            }
+        }
+    }
+    let mut event = pyjson::dict([
+        ("kind", Py::str("decision-form-closed")),
+        ("form", Py::str(&form)),
+        ("expectation", Py::str(expectation)),
+        ("asked_by", Py::str(&request)),
+        ("question", Py::str(expectation)),
+        (
+            "resumes",
+            Py::str(if returned { "parent" } else { "asker" }),
+        ),
+    ]);
+    if !restate.is_empty() {
+        event.set("restate", Py::List(restate));
+    }
+    Ok(claim(rec, &target, event, now, new_id)?.map(|claimed| (target, claimed)))
+}
+
 /// What a run's end resumed, and what it could not read.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AfterRun {

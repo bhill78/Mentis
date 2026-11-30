@@ -29,10 +29,12 @@ use mentis_record::write::{ActRecord, EntryRecord, Txn, WriteError, Writer};
 use mentis_record::{Flow, Param};
 use serde_json::{Map, Value as Json};
 
+use crate::agent_post_chose::{self as choosing, Choice};
 use crate::agent_post_intake::{self as intake, Designated};
 use crate::agent_post_reply::{self as reply, Plan, Requirements, Said};
 use crate::artifacts::{R, Rec, Stop, fwd, py_repr, standings, text_col};
 use crate::mars::{NodeOffer, admission, auth, model, quota, selection};
+use crate::resumption;
 use crate::turns::{CONTRIBUTION, IN_CONVERSATION, definition, links_from, owner};
 
 pub const ACTION: &str = "ask-participant";
@@ -122,6 +124,8 @@ pub struct Asked {
     because: Option<String>,
     specs: Vec<Spec>,
     action: Action,
+    /// The decision this post chooses, answers or withdraws, as sent.
+    chose: Option<Py>,
     op: Option<String>,
     /// What the operation key's digest covers (`keyed_request`).
     request: Py,
@@ -160,6 +164,8 @@ pub struct Posted {
     pub operation: Py,
     /// The requests recorded now, each to be handed to dispatch once. Empty on a replay.
     pub dispatch: Vec<String>,
+    /// The work a closed decision form resumes, as `(work, its work-resumed act)`.
+    pub resumed: Vec<(String, String)>,
     /// The Conversation's current name.
     pub home_name: String,
 }
@@ -336,7 +342,8 @@ fn part(value: &Json) -> Option<Py> {
 
 /// The body of a post, when it is the shape this module owns.
 pub fn asked(body: &Json) -> Option<Asked> {
-    const ALLOWED: [&str; 13] = [
+    const ALLOWED: [&str; 14] = [
+        "chose",
         "ask_mentis",
         "governed",
         "conversation",
@@ -462,6 +469,7 @@ pub fn asked(body: &Json) -> Option<Asked> {
         parts,
         specs,
         action,
+        chose: said(object.get("chose"))?,
         op,
         request: json_py(&Json::Object(keyed))?,
     })
@@ -1334,6 +1342,53 @@ fn intake_plan(
     }))
 }
 
+/// The acts a choice records: the decision's `expectation-met` for a withdrawal, or the
+/// `decision-answered` that closes one question of a form. Returns that act, if either.
+fn chose(
+    rec: &mut Rec<'_, '_>,
+    world: &mut World<'_>,
+    asked: &Asked,
+    choice: &Choice,
+    turn: &str,
+) -> R<Option<String>> {
+    let (what, because, detail) = if let Some(reason) = &choice.withdraws {
+        (
+            "expectation-met",
+            reason.clone(),
+            dict([("withdrawn", Py::Bool(true)), ("reply", Py::str(turn))]),
+        )
+    } else if choice.answers {
+        let mut detail = dict([("reply", Py::str(turn))]);
+        for key in ["option", "label", "words"] {
+            if let Some(value) = choice.chose.get(key) {
+                detail.set(key, value.clone());
+            }
+        }
+        (
+            "decision-answered",
+            "answered by the person it was asked of".to_owned(),
+            detail,
+        )
+    } else {
+        return Ok(None);
+    };
+    let recorded = (world.new_id)("opr");
+    rec.tx.append_act(&ActRecord {
+        id: recorded.clone(),
+        at: world.now,
+        actor: asked.author.clone(),
+        act: what.into(),
+        conversation: choice.conversation.clone(),
+        turn: choice.asked_on.clone(),
+        because: Some(because),
+        caused_by: Some(choice.expectation.clone()),
+        about: Some(Py::List(vec![Py::str(turn)])),
+        detail: Some(detail),
+        ..ActRecord::default()
+    })?;
+    Ok(Some(recorded))
+}
+
 /// `ask_mentis`: what is owed first, unassigned, then who carries it. Returns what the answer
 /// gains and the request to hand to dispatch.
 fn ask_mentis(
@@ -1373,7 +1428,9 @@ fn ask_mentis(
     detail.push(("requires".into(), intake::requires()));
     // A reply to work already carried is handed to it, when the record leaves nothing to judge
     // and the author said nothing of this request that the work doesn't carry on.
-    let own_word = plan.governed.is_some()
+    // A decision answer resumes through its own path, never also as a follow-up.
+    let own_word = asked.chose.is_some()
+        || plan.governed.is_some()
         || plan
             .permissions
             .iter()
@@ -1538,6 +1595,7 @@ fn decide(rec: &mut Rec<'_, '_>, asked: &Asked, world: &mut World<'_>) -> R<Deci
             return Ok(Decision::Posted(Box::new(Posted {
                 operation,
                 dispatch: Vec::new(),
+                resumed: Vec::new(),
                 home_name: home_name(rec, cid)?,
             })));
         }
@@ -1599,6 +1657,16 @@ fn decide(rec: &mut Rec<'_, '_>, asked: &Asked, world: &mut World<'_>) -> R<Deci
         },
         _ => None,
     };
+    // What the post chooses, checked before anything is written.
+    let words = asked
+        .parts
+        .iter()
+        .filter(|part| part.get("type").and_then(Py::as_str) == Some("text"))
+        .map(|part| part.get("text").and_then(Py::as_str).unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim()
+        .to_owned();
     // What each spec continues and requires, judged before anything is written: one refusal
     // refuses the whole post.
     let mut plans = Vec::new();
@@ -1608,6 +1676,25 @@ fn decide(rec: &mut Rec<'_, '_>, asked: &Asked, world: &mut World<'_>) -> R<Deci
             Err(body) => return Ok(refusal(body)),
         }
     }
+    let choice = match &asked.chose {
+        Some(chose) => {
+            let said = choosing::Said {
+                chose,
+                replies_to: asked.replies_to.as_deref(),
+                author: &asked.author,
+                words: &words,
+                asks_work: match &asked.action {
+                    Action::RecordOnly(ignored) => ignored.contains(&"dispatch"),
+                    _ => true,
+                },
+            };
+            match choosing::choice(rec, &said)? {
+                Ok(choice) => Some(choice),
+                Err(body) => return Ok(refusal(body)),
+            }
+        }
+        None => None,
+    };
     let mut writable = vec![cid];
     writable.extend(asked.replies_to.as_deref());
     rec.tx.ensure_writable(&writable)?;
@@ -1670,8 +1757,18 @@ fn decide(rec: &mut Rec<'_, '_>, asked: &Asked, world: &mut World<'_>) -> R<Deci
         asked.because.clone(),
         None,
         Vec::new(),
-        dict([("action", Py::str(asked.action()))]),
+        {
+            let mut detail = dict([("action", Py::str(asked.action()))]);
+            if let Some(choice) = &choice {
+                detail.set("chose", choice.chose.clone());
+            }
+            detail
+        },
     )?;
+    let chosen = match &choice {
+        Some(choice) => Some(chose(rec, world, asked, choice, &turn)?),
+        None => None,
+    };
     let mut owed = Vec::new();
     let mut authority = Vec::new();
     let mut warnings: Vec<&str> = Vec::new();
@@ -1725,10 +1822,51 @@ fn decide(rec: &mut Rec<'_, '_>, asked: &Asked, world: &mut World<'_>) -> R<Deci
         }
         owed.extend(request);
     }
-    if let Some(to) = asked.replies_to.as_deref() {
-        rec.forget();
-        reply::reconcile_answered(rec, to, world.now, &mut *world.new_id)?;
+    let mut resumed = Vec::new();
+    if let (Some(choice), Some(recorded)) = (&choice, chosen) {
+        let key = if choice.withdraws.is_some() {
+            "withdrawn"
+        } else {
+            "answered"
+        };
+        if let Some(recorded) = &recorded {
+            operation.set(
+                key,
+                dict([
+                    ("expectation", Py::str(&choice.expectation)),
+                    ("act", Py::str(recorded)),
+                ]),
+            );
+            // The last question of a form closing resumes the work that asked it, once, after
+            // anything this reply itself continues was owed.
+            if choice.answers || choice.form {
+                rec.forget();
+                if let Some((work, claimed)) = resumption::resume_closed_form(
+                    rec,
+                    &choice.expectation,
+                    world.now,
+                    &mut *world.new_id,
+                )? {
+                    operation.set("resumed", Py::List(vec![Py::str(&claimed)]));
+                    resumed.push((work, claimed));
+                }
+            }
+        }
     }
+    // A claim of met an open question was holding is reconciled again, now that it is answered:
+    // the form's question chosen or withdrawn, or one asked on the post replied to.
+    rec.forget();
+    let cleared = choice
+        .as_ref()
+        .filter(|c| c.answers || c.withdraws.is_some())
+        .map(|c| c.expectation.clone());
+    reply::reconcile_answered(
+        rec,
+        cleared,
+        asked.replies_to.as_deref(),
+        world.now,
+        &mut *world.new_id,
+    )?;
     if let Some(op) = asked.op.as_deref() {
         // `anchors.record_outcome`: on no Turn, about the record ids the answer names.
         let about = match &operation {
@@ -1759,6 +1897,7 @@ fn decide(rec: &mut Rec<'_, '_>, asked: &Asked, world: &mut World<'_>) -> R<Deci
     Ok(Decision::Posted(Box::new(Posted {
         operation,
         dispatch: owed,
+        resumed,
         home_name,
     })))
 }
