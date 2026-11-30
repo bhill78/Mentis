@@ -1093,10 +1093,11 @@ async fn a_timed_out_dial_backs_off_as_a_refused_one_does() {
     }
 }
 
-fn test_node_offer(node: &str, node_order: usize, backends: Value, capacity: Value) -> NodeOffer {
+fn test_node_offer(node: &str, backends: Value, capacity: Value) -> NodeOffer {
     NodeOffer {
         node: node.into(),
-        node_order,
+        generation: 0,
+        facts: None,
         backends: serde_json::from_value(backends).unwrap(),
         capacity: serde_json::from_value(capacity).unwrap(),
         backends_error: None,
@@ -1110,13 +1111,11 @@ fn node_selection_skips_unauthenticated_host_and_lands_on_ready_linked_node() {
     let offers = vec![
         test_node_offer(
             LOCAL,
-            0,
             json!([{"id": "claude", "available": true, "authenticated": false}]),
             json!({"claude": {"state": "available"}}),
         ),
         test_node_offer(
             "node-devbox",
-            1,
             json!([{"id": "claude", "available": true, "authenticated": true}]),
             json!({"claude": {"state": "available"}}),
         ),
@@ -1132,13 +1131,11 @@ fn node_selection_refuses_when_neither_host_nor_node_is_authenticated() {
     let offers = vec![
         test_node_offer(
             LOCAL,
-            0,
             json!([{"id": "claude", "available": true, "authenticated": false}]),
             json!({"claude": {"state": "available"}}),
         ),
         test_node_offer(
             "node-devbox",
-            1,
             json!([{"id": "claude", "available": true, "authenticated": false}]),
             json!({"claude": {"state": "available"}}),
         ),
@@ -1205,13 +1202,7 @@ fn auth_holds_persist_and_clear_on_reported_done() {
         })
         .unwrap();
 
-    let mut holds = Vec::new();
-    writer
-        .run(|tx| {
-            holds = auth::read(tx, now).unwrap();
-            Ok(())
-        })
-        .unwrap();
+    let holds = writer.run(move |tx| auth::read(tx, now)).unwrap();
 
     assert_eq!(holds.len(), 1);
     assert_eq!(holds[0].node, "node-devbox");
@@ -1249,14 +1240,9 @@ fn auth_holds_persist_and_clear_on_reported_done() {
         })
         .unwrap();
 
-    writer
-        .run(|tx| {
-            holds = auth::read(tx, 950.0).unwrap();
-            Ok(())
-        })
-        .unwrap();
+    let holds2 = writer.run(|tx| auth::read(tx, 950.0)).unwrap();
 
-    assert!(holds.is_empty(), "success on node-devbox cleared the auth hold");
+    assert!(holds2.is_empty(), "success on node-devbox cleared the auth hold");
 
     drop(writer);
     task.join();
