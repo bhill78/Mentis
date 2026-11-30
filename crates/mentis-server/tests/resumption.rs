@@ -147,6 +147,13 @@ impl Script<'_> {
         self.push(json!({"op": "after_run", "expectation": expectation}));
     }
 
+    /// `dispatch._reconcile_at_end` for the run `E-{key}` of this work.
+    fn at_end(&mut self, key: &str) {
+        let expectation = self.id(key);
+        self.push(json!({"op": "at_end", "expectation": expectation,
+            "execution": format!("E-{key}")}));
+    }
+
     /// `POST /api/detached/{op}/report` with this body.
     fn report(&mut self, operation: &str, body: Value) {
         self.push(json!({"op": "report", "operation": operation, "body": body}));
@@ -248,6 +255,23 @@ fn steps(ids: &Value) -> Vec<Value> {
     s.act(&coach, "result-returned", &run, Some("E-live"));
     s.after_run("live");
     reports(&mut s);
+    // A run's end reconciles the claim that run made: met; held by how it ended, by what is still
+    // out, by a run still going; and nothing for another execution's claim, a claim short of met
+    // or no claim. Asked twice, it writes once.
+    for key in [
+        "end_met",
+        "end_met",
+        "end_because",
+        "end_failed",
+        "end_failed",
+        "end_pieces",
+        "end_live",
+        "end_other",
+        "end_partly",
+        "end_none",
+    ] {
+        s.at_end(key);
+    }
     // Nothing waits on these.
     s.after_run("bare");
     s.push(json!({"op": "after_run", "expectation": "opr-nothing"}));
@@ -355,6 +379,17 @@ fn rust_answer(writer: &Writer, root: &Path, s: &Value) -> Value {
             .expect("the run's end is read");
             assert!(after.unread.is_empty(), "left unread: {:?}", after.unread);
             json!({"resumed": after.resumed.iter().map(|(_, act)| act.clone()).collect::<Vec<_>>()})
+        }
+        "at_end" => {
+            mentis_server::mars::completion::reconcile_at_end_with(
+                writer,
+                s["expectation"].as_str().unwrap().to_owned(),
+                s["execution"].as_str().unwrap().to_owned(),
+                at,
+                move |_| ids.remove(0),
+            )
+            .expect("the run's claim is read");
+            json!({"asked": true})
         }
         "report" => {
             let (root, operation, body) = (

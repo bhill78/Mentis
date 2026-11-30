@@ -195,13 +195,60 @@ fn reconcile_if_pending(rec: &mut Rec<'_, '_>, expectation: &str, clock: &mut Cl
     {
         return Ok(());
     }
-    let Some(end) = run_end(rec, &own, &claim)? else {
+    reconcile_met(rec, expectation, &own, &claim, clock)
+}
+
+/// `dispatch._reconcile_at_end`: a run has ended, so the newest claim about its request is
+/// reconciled when that execution made it (a `respond` claim held because the run was still
+/// going). Python asks this however the run ended: a failure keeps the claim pending, said why.
+pub(crate) fn reconcile_at_end(
+    rec: &mut Rec<'_, '_>,
+    expectation: &str,
+    execution: &str,
+    now: f64,
+    new_id: &mut dyn FnMut(&str) -> String,
+) -> R<()> {
+    let own = crate::outcomes::own_acts(rec, expectation)?;
+    let Some(claim) = own
+        .iter()
+        .filter(|act| act.is("outcome-claimed") && act.caused_by.as_deref() == Some(expectation))
+        .max_by_key(|act| act.seq)
+        .cloned()
+    else {
+        return Ok(());
+    };
+    if claim.execution.as_deref() != Some(execution)
+        || claim.detail_get("result")?.and_then(Py::as_str) != Some("met")
+        || own.iter().any(|act| act.is("expectation-met"))
+    {
+        return Ok(());
+    }
+    reconcile_met(rec, expectation, &own, &claim, &mut Clock { now, new_id })
+}
+
+/// `completion._reconcile_met` of a claim of met nothing has met yet: met where no rule holds it,
+/// else pending, written only when the reasons differ from the last said.
+fn reconcile_met(
+    rec: &mut Rec<'_, '_>,
+    expectation: &str,
+    own: &[Act],
+    claim: &Act,
+    clock: &mut Clock<'_>,
+) -> R<()> {
+    let pending: Vec<&Act> = own
+        .iter()
+        .filter(|act| {
+            act.is("outcome-pending")
+                && act.detail_get("claim").ok().flatten().and_then(Py::as_str) == Some(&claim.id)
+        })
+        .collect();
+    let Some(end) = run_end(rec, own, claim)? else {
         return Ok(());
     };
     let Some(exp) = rec.expectation(Some(expectation))? else {
         return Ok(());
     };
-    let (reasons, notes) = crate::outcomes::native_reasons(rec, &exp, &claim, &end)?;
+    let (reasons, notes) = crate::outcomes::native_reasons(rec, &exp, claim, &end)?;
     if reasons.is_empty() {
         let reply = claim
             .detail_get("reply_turn")?
@@ -271,13 +318,9 @@ fn reconcile_if_pending(rec: &mut Rec<'_, '_>, expectation: &str, clock: &mut Cl
         )?;
         return Ok(());
     }
-    let last = pending
-        .into_iter()
-        .max_by_key(|act| act.seq)
-        .expect("not empty");
-    let same =
-        last.detail_get("reasons")? == Some(&Py::List(reasons.iter().map(Py::str).collect()));
-    if same {
+    if let Some(last) = pending.into_iter().max_by_key(|act| act.seq)
+        && last.detail_get("reasons")? == Some(&Py::List(reasons.iter().map(Py::str).collect()))
+    {
         return Ok(());
     }
     let mut detail = pyjson::dict([

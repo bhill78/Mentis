@@ -333,6 +333,42 @@ pub fn claim_after_end(
         .map_err(|error| format!("the native outcome claim was not committed: {error}"))
 }
 
+/// The claim a native run made through `respond`, reconciled now that the run has ended, however
+/// it ended (`dispatch._reconcile_at_end`). A shape the reconciliation does not read writes
+/// nothing and is reported.
+pub fn reconcile_at_end(writer: &Writer, start: &ActRecord) -> Result<(), String> {
+    let expectation = start.caused_by.clone().unwrap_or_default();
+    let execution = start.execution.clone().unwrap_or_default();
+    if expectation.is_empty() || execution.is_empty() {
+        return Ok(());
+    }
+    reconcile_at_end_with(writer, expectation, execution, now(), fresh)
+}
+
+/// [`reconcile_at_end`] with the caller's clock and fresh ids, as the oracle pins them.
+pub fn reconcile_at_end_with(
+    writer: &Writer,
+    expectation: String,
+    execution: String,
+    at: f64,
+    mut new_id: impl FnMut(&str) -> String + Send + 'static,
+) -> Result<(), String> {
+    writer
+        .run(move |tx| {
+            let root = std::path::Path::new("");
+            let mut rec = crate::artifacts::Rec::new(tx, root);
+            crate::review_writes::reconcile_at_end(
+                &mut rec,
+                &expectation,
+                &execution,
+                at,
+                &mut new_id,
+            )
+            .map_err(write_stop)
+        })
+        .map_err(|error| format!("the run's claim was not reconciled at its end: {error}"))
+}
+
 /// Re-evaluate native pending claims after record facts change. Candidates are read newest-first in
 /// bounded pages, without letting a page of already-settled or unchanged claims starve older work.
 /// The claim, request, exact run and end are all reopened inside the writer transaction; a review

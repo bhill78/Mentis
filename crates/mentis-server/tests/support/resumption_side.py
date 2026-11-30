@@ -363,6 +363,38 @@ def seed(root):
             cv.record_act(actor=owner, act="execution-stop-asked", conversation=c1,
                           caused_by=out[key + "_run"])
 
+    # Claims a run made while it was going (`respond`), for `at_end` steps.
+    def claimed(key, *, by=None, result="met", ended=True, results=None, because="done"):
+        exe = f"E-{key}"
+        reply = cv.say(c1, coach, [text(f"claimed: {key}")], replies_to=out[key + "_turn"])
+        detail = {"result": result, "summary": f"  did {key}\n now ", "evidence": [],
+                  "claimed_by": by or exe, "runtime": "claude", "participant": coach,
+                  "via": "respond", "reply_turn": reply, "because": because,
+                  "result_kind": "done"}
+        if results is not None:
+            detail["results"] = results
+        cv.record_act(actor=coach, act="outcome-claimed", conversation=c1, turn=reply,
+                      execution=by or exe, runtime="claude", caused_by=out[key],
+                      about=[out[key]], because=because, detail=detail)
+
+    work("end_met")
+    claimed("end_met", results=[])
+    work("end_because", ended=True)
+    claimed("end_because", because=None)
+    work("end_failed", ended=False)
+    claimed("end_failed")
+    end(out["end_failed_run"], coach, "E-end_failed", act="delivery-failed", detail={},
+        because="the runtime gave up")
+    child(work("end_pieces"), "end_pieces_c", how="running")
+    claimed("end_pieces")
+    work("end_live", ended=False)
+    claimed("end_live")
+    work("end_other")
+    claimed("end_other", by="E-somebody-else")
+    work("end_partly")
+    claimed("end_partly", result="partly")
+    work("end_none")
+
     armed("report")
     armed("report_stopped", stopped=True)
     armed("report_live", ended=False)
@@ -453,6 +485,9 @@ def run(root, steps_file):
             out.append({"resumed": made})
         elif s["op"] == "act":
             out.append({"act": cv.record_act(**s["record"])})
+        elif s["op"] == "at_end":
+            dispatch._reconcile_at_end(cv, s["expectation"], s["execution"])
+            out.append({"asked": True})
         elif s["op"] == "report":
             from mentis.operational import detached
             try:
