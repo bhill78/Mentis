@@ -146,7 +146,7 @@ def test_remediation_applies_0006_removes_the_words_and_verifies(test_shaped, tm
     # looked at only: it says what is wrong and writes no record
     looked = R.remediate(root, verify_only=True, evidence_backups=[ids["evidence"]])
     assert not looked["ok"]
-    for name in ("no word in a database file that live content does not account for",
+    for name in ("no index segment holds a term live content does not",
                  "no erased row's words, as an earlier backup holds them, in a database file"):
         assert not looked["checks"][name]["ok"], looked["checks"]
     assert world.records(root) == before
@@ -159,7 +159,8 @@ def test_remediation_applies_0006_removes_the_words_and_verifies(test_shaped, tm
     assert report["migrations_applied"] == ["0006-entry-fts-upkeep"]
     assert report["erased_words_from_evidence_backups"] > 0
     assert report["before"]["words_live_content_does_not_account_for"] > 0
-    assert report["before"]["of_them_erased_words_an_evidence_backup_shows"] > 0
+    assert report["before"]["erased_words_of_an_evidence_backup_in_database_files"] > 0
+    assert report["checks"]["no word in a database file that live content does not account for"]
     assert report["found_in_other_files"]["files"] == {}, report["found_in_other_files"]
     assert report["checks"]["files, credentials and sessions unchanged"]["found"]["compared"]
     world.assert_gone(root, gone)

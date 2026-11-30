@@ -21,7 +21,8 @@ anything has the Brain open):
      written again from live pages only) and truncates the log again;
   5. VERIFIES, and trusts nothing it did: no free page, an empty log, no index
      row saying what no live record says, both index vocabularies equal to
-     vocabularies built again from live content, no word in a database file
+     vocabularies built again from live content, no term in any index segment
+     (read from its pages) that live content lacks, no word in a database file
      that a reference holding only live content does not account for, no erased
      row's words (as an earlier backup holds them) there, erased files' bytes
      gone, `integrity_check`, the record chain, and every other row and file byte
@@ -29,7 +30,8 @@ anything has the Brain open):
 
 Only the search indexes (derived) and the ledger's migration rows change. A
 second run does the same work and reports the same. `--verify-only` runs step 5
-against the Brain as it is and changes no row.
+against the Brain as it is and changes no row; it leaves out the account of
+every byte, which holds only right after a rebuild.
 
 WHAT IT CANNOT REACH is said in the report: copies made while the Brain was
 affected (backups, snapshots, exports, test copies) keep what they held.
@@ -222,6 +224,55 @@ def vocabulary_findings(conn, table: str) -> dict:
             "terms": conn.execute(f"SELECT COUNT(*) FROM {main}").fetchone()[0]}
 
 
+def _varint(block: bytes, at: int) -> tuple:
+    """SQLite's variable-length integer at `at`, and where it ends."""
+    value = 0
+    for i in range(8):
+        byte = block[at + i]
+        value = (value << 7) | (byte & 0x7F)
+        if not byte & 0x80:
+            return value, at + i + 1
+    return (value << 8) | block[at + 8], at + 9
+
+
+def segment_terms(conn, table: str) -> set:
+    """Every term physically in `table`'s segments, read from their leaf pages
+    (FTS5's documented layout, `fts5_index.c`): a superset of the vocabulary
+    `fts5vocab` shows, which hides the terms of rows rewritten or deleted since
+    their segment was last merged. A page this cannot read is an error, never
+    skipped.
+
+    A leaf is `%_data` row `segment << 37 | page`: two bytes of the first rowid's
+    offset, two of where the page index starts, the entries, then the page index
+    -- the terms' offsets as varint deltas. A page's first term is whole; each
+    later one is a shared-prefix length and the rest."""
+    out = set()
+    for rowid, block in conn.execute(
+            f"SELECT id, block FROM main.{table}_data WHERE id > 10"):
+        if (rowid >> 31) & 63:
+            continue               # a doclist index page or an interior level
+        end = len(block)
+        footer = int.from_bytes(block[2:4], "big")
+        if not 4 <= footer <= end:
+            raise ValueError(f"{table}_data row {rowid} is not a leaf this reads")
+        at, offset, last = footer, 0, None
+        while at < end:
+            delta, at = _varint(block, at)
+            offset += delta
+            if last is None:
+                prefix, here = 0, offset
+            else:
+                prefix, here = _varint(block, offset)
+            size, here = _varint(block, here)
+            if here + size > footer or (last is not None and prefix > len(last)):
+                raise ValueError(f"{table}_data row {rowid} is not a leaf this "
+                                 "reads")
+            last = (last[:prefix] if prefix else b"") + block[here:here + size]
+            # the first byte says which index: '0' is the whole terms' own
+            out.add(last[1:].decode("utf-8", "replace"))
+    return out
+
+
 def _record_tables(conn) -> list:
     """Every ordinary table: not a virtual table, not one of its shadows."""
     rows = conn.execute("SELECT name, sql FROM main.sqlite_master WHERE type = "
@@ -340,15 +391,16 @@ def _words_in(path: str, words: set) -> set:
     return {w.decode() for w in found}
 
 
-def _unaccounted(conn, root: str, where: str) -> set:
-    """The words the database files' bytes read as that a database holding only
-    live content does not account for.
+def _raw_words(conn, root: str, where: str) -> tuple:
+    """(the words the database files' bytes read as, the words of a database
+    holding only live content).
 
     The reference is a copy of the live rows (`VACUUM INTO`: no free page, no
     freed space) whose two search indexes are then built again from live content,
     and which is written out again. What the Brain's files say and it does not is
-    stale: words in index segments not yet merged, in free pages, in freed space
-    or in the log -- found without knowing what was erased."""
+    stale -- words in free pages, in freed space or in the log -- found without
+    knowing what was erased. Right after a rebuild the two are laid out alike;
+    an index written to since packs live words differently, in fragments."""
     seen: set = set()
     for name in DB_FILES:
         if name.endswith("-shm"):
@@ -373,11 +425,26 @@ def _unaccounted(conn, root: str, where: str) -> set:
                 ref.execute("VACUUM")
         finally:
             ref.close()
+        reference: set = set()
         for got in _runs(image):
-            seen.difference_update(got)
+            reference.update(got)
     finally:
         shutil.rmtree(box, ignore_errors=True)
-    return {w.decode() for w in seen}
+    return ({w.decode() for w in seen}, {w.decode() for w in reference})
+
+
+def _unaccounted(seen: set, reference: set) -> set:
+    """The words of `seen` the reference does not account for. A value at the end
+    of one cell reads on into the next one's header bytes, which may be letters
+    or digits: a word at most two bytes longer than one the reference holds, at
+    either end, is that."""
+    out = set()
+    for word in seen - reference:
+        if not any(word[a:len(word) - b] in reference
+                   for a in range(3) for b in range(3)
+                   if (a or b) and len(word) - a - b >= WORD_LEAST):
+            out.add(word)
+    return out
 
 
 def _file_digests(root: str) -> dict:
@@ -455,9 +522,11 @@ def _erased_files(conn, root: str) -> list:
     return sorted(d for d in gone - live if held.path(root, d).exists())
 
 
-def _checks(store, root: str, where: str, recovered: set) -> dict:
+def _checks(store, root: str, where: str, recovered: set,
+            rebuilt: bool) -> dict:
     """Step 5, on the Brain as it is. Reads only (its own scratch aside).
-    `recovered` are the words earlier backups show erased rows held."""
+    `recovered` are the words earlier backups show erased rows held; `rebuilt`
+    says the indexes were just rebuilt, so every byte can be held to account."""
     conn = store._conn
     checks = {}
 
@@ -473,24 +542,34 @@ def _checks(store, root: str, where: str, recovered: set) -> dict:
     check("every index row is live content",
           all(not any(v.values()) for v in rows.values()), rows)
     with _Scratch(conn, where):
-        vocab = {}
+        vocab, physical = {}, {}
         for table in INDEXES:
             _live_index(conn, table)
             vocab[table] = vocabulary_findings(conn, table)
+            live = _vocab(conn, "live", table)
+            extra = segment_terms(conn, table) - {
+                r[0] for r in conn.execute(f"SELECT term FROM {live}")}
+            physical[table] = {"count": len(extra),
+                               "terms": sorted(extra)[:NAMED]}
     check("index vocabulary is the live vocabulary", all(
         not (v["differs_from_live"] or v["live_not_held"]
              or v["terms_no_live_content_has"]) for v in vocab.values()), vocab)
-    stale = _unaccounted(conn, root, where)
-    check("no word in a database file that live content does not account for",
-          not stale, {"count": len(stale), "words": sorted(stale)[:NAMED]})
+    check("no index segment holds a term live content does not",
+          not any(v["count"] for v in physical.values()), physical)
+    seen, reference = _raw_words(conn, root, where)
+    if rebuilt:
+        stale = _unaccounted(seen, reference)
+        check("no word in a database file that live content does not account "
+              "for", not stale,
+              {"count": len(stale), "words": sorted(stale)[:NAMED]})
     database, elsewhere = {}, {}
     for path in _files(root):
         got = _words_in(path, recovered)
         if not got:
             continue
         if _is_db(root, path):
-            # a live word of another shape may read the same; stale ones do not
-            got &= stale
+            # bytes a database of live content reads the same are not the word
+            got -= reference
             if got:
                 database[path] = got
         else:
@@ -508,7 +587,7 @@ def _checks(store, root: str, where: str, recovered: set) -> dict:
         "streams": chain.get("streams")})
     files = _erased_files(conn, root)
     check("erased files' bytes are gone", not files, files[:NAMED])
-    return {"checks": checks, "elsewhere": elsewhere, "stale": len(stale)}
+    return {"checks": checks, "elsewhere": elsewhere}
 
 
 # -- the run -------------------------------------------------------------------------
@@ -595,11 +674,12 @@ def remediate(root: str, *, evidence_backups=(), verify_only: bool = False,
         tables_before = _table_digests(conn, upto)
         if not verify_only:
             # 1. what the files say that live content does not, before
-            stale = _unaccounted(conn, root, where)
+            seen, reference = _raw_words(conn, root, where)
             report["before"] = {
-                "words_live_content_does_not_account_for": len(stale),
-                "of_them_erased_words_an_evidence_backup_shows":
-                    len(stale & recovered)}
+                "words_live_content_does_not_account_for":
+                    len(_unaccounted(seen, reference)),
+                "erased_words_of_an_evidence_backup_in_database_files":
+                    len((seen - reference) & recovered)}
             stop("measured")
             # 2. the pending migrations, 0006 among them
             report["migrations_applied"] = []
@@ -622,7 +702,7 @@ def remediate(root: str, *, evidence_backups=(), verify_only: bool = False,
             stop("vacuumed")
             _checkpoint(conn)
         # 5. verify
-        verified = _checks(store, root, where, recovered)
+        verified = _checks(store, root, where, recovered, not verify_only)
         checks = verified["checks"]
         tables_after = _table_digests(conn, upto)
         changed = sorted(t for t in set(tables_before) | set(tables_after)
