@@ -1111,10 +1111,10 @@ fn could_claim(text: &str) -> bool {
 
 /// The `respond` branch, for a reply that claims nothing and writes no choice: the run's identity
 /// checked against the record, one answer per run, the reply under the request's own post, its
-/// `turn-said`, and `_operate`'s rendering. A claim (`outcome`, `fulfils`, an outcome block) is
-/// completion's reconciliation and can start work, so it forwards, decided before anything is
-/// written; so does a written choice (`prose_decisions` raises a decision form from it) and a
-/// form waiting for this run's answer post.
+/// `turn-said`, any decision form of the run waiting for this post attached to it, and
+/// `_operate`'s rendering. A claim (`outcome`, `fulfils`, an outcome block) is completion's
+/// reconciliation and can start work, so it forwards, decided before anything is written; so does
+/// a written choice (`prose_decisions` raises a decision form from it).
 fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_>) -> R<Answer> {
     // The door's admission comes first, as Python's door asks it before `_operate`.
     if !admitted(rec, grant, "respond")? {

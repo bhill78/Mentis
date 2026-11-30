@@ -134,6 +134,10 @@ Progress after the inventory commit:
 - `request_decision` with `on` is native: the post must be a Turn in a Conversation, within
   the carried work's thread and where the execution may act; a deleted post still forwards.
 
+- `respond` attaches the run's waiting decision forms to its answer post natively
+  (`attach_pending_forms`). Still forwarded: a reply that claims an outcome or could hold a
+  written choice, and a second `request_decision` that folds into a waiting form.
+
 The remaining baseline count is therefore **15 still-Python names**.
 
 ## M4 blockers that are now removed
