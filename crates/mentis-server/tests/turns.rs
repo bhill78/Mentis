@@ -2227,6 +2227,7 @@ fn sixteen_at_once(name: &str, make: impl Fn(&Value) -> (Value, Value), op: &str
                 let (writer, w, g, args) = (writer.clone(), w.clone(), g.clone(), args.clone());
                 scope.spawn(move || {
                     let step = json!({"grant": g, "op": op, "args": args, "at": T0,
+                        "token": format!("token-{i:02}"),
                         "ids": (0..8).map(|n| format!("m{i:02}-{n}")).collect::<Vec<_>>()});
                     rust_answer(&writer, &w, &step)
                 })
@@ -2579,4 +2580,93 @@ fn a_reserved_summon_forwards_and_writes_nothing() {
     drop(writer);
     task.join();
     assert_eq!(rows(&base), before, "nothing written");
+}
+
+#[test]
+fn concurrent_arms_of_one_key_are_recorded_once_and_the_token_is_never_kept() {
+    sixteen_at_once(
+        "concurrent-arm",
+        |ids| {
+            let g = answering(ids, "r1");
+            (
+                g,
+                json!({"what": "a watcher", "result_location": "/tmp/w.log",
+                       "arming_post": ids["arm"]["promise"], "op_key": "same"}),
+            )
+        },
+        "arm_detached",
+        "detached-armed",
+    );
+}
+
+#[test]
+fn an_arm_answers_its_token_once_and_records_only_its_digest() {
+    let (base, ids) = seeded("arm-token");
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let step = |token: &str, ids_from: &str| {
+        json!({"grant": answering(&ids, "r1"), "op": "arm_detached",
+               "args": {"what": "a watcher", "result_location": "/tmp/w.log",
+                        "arming_post": ids["arm"]["promise"], "op_key": "once"},
+               "at": T0, "token": token, "answers_at": "http://127.0.0.1:8780",
+               "ids": (0..8).map(|n| format!("{ids_from}-{n}")).collect::<Vec<_>>()})
+    };
+    let first = rust_answer(&writer, &w, &step("secret-token-one", "a"));
+    let again = rust_answer(&writer, &w, &step("secret-token-two", "b"));
+    drop(writer);
+    task.join();
+    assert_eq!(first["body"]["report_token"], json!("secret-token-one"), "{first}");
+    assert_eq!(again["body"]["replayed"], json!(true), "{again}");
+    assert_eq!(again["body"]["operation"], first["body"]["operation"]);
+    assert!(again["body"].get("report_token").is_none(), "{again}");
+    assert_eq!(again["body"]["token_unavailable"], json!(true));
+    for (table, held) in rows(&base) {
+        assert!(
+            !held.iter().any(|r| r.contains("secret-token")),
+            "no row of {table} holds the token"
+        );
+    }
+}
+
+#[test]
+fn arm_detached_cost_is_independent_of_tenfold_unrelated_history() {
+    let (base, ids) = seeded("arm-tenfold");
+    // One arm that is recorded, and one refused with the listing of where the run may place.
+    for (name, post, status) in [("held", "promise", 200), ("refused", "stray", 403)] {
+        let probe = json!({
+            "grant": answering(&ids, "r1"), "op": "arm_detached",
+            "args": {"what": "cost check", "result_location": "/tmp/c.log",
+                     "arming_post": ids["arm"][post], "op_key": "arm-cost"},
+            "at": T0, "token": "token-cost", "answers_at": "http://127.0.0.1:8780",
+            "ids": (0..8).map(|n| format!("arm-{n}")).collect::<Vec<_>>()
+        });
+        let small_root = base.with_file_name(format!("{name}-small"));
+        let large_root = base.with_file_name(format!("{name}-large"));
+        copy(&base, &small_root);
+        copy(&base, &large_root);
+        let run = |root: &Path| {
+            let w = window(root);
+            let (writer, task) = Writer::open(root, WriterConfig::default()).unwrap();
+            let started = Instant::now();
+            let answer = rust_answer(&writer, &w, &probe);
+            let elapsed = started.elapsed();
+            drop(writer);
+            task.join();
+            (answer, elapsed)
+        };
+        let (before, small) = run(&small_root);
+        assert_eq!(before["status"], status, "{before}");
+        let grown = grow_unrelated(&large_root, 2_000);
+        assert_eq!(grown["turns"], 2_000);
+        let (after, large) = run(&large_root);
+        assert_eq!(after, before, "unrelated history cannot change an arm");
+        eprintln!(
+            "arm_detached ({name}) over +{} unrelated Turns: {:?} -> {:?}",
+            grown["turns"], small, large
+        );
+        assert!(
+            large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+            "tenfold unrelated-history guard: {small:?} -> {large:?}"
+        );
+    }
 }
