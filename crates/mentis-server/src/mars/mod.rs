@@ -224,6 +224,9 @@ pub struct DeliveryEvidence {
     pub acknowledged: bool,
     pub sent_at: Option<f64>,
     pub acknowledged_at: Option<f64>,
+    /// What the acknowledgement was read from: the first update after the send
+    /// (`session_update`), else the turn's own result (`prompt_result`).
+    pub acknowledged_by: Option<&'static str>,
 }
 
 /// The instants of a native run's boundary with MARS, named as Python's `MarsExecution` and
@@ -388,6 +391,7 @@ impl NativeSession {
             acknowledged: false,
             sent_at: None,
             acknowledged_at: None,
+            acknowledged_by: None,
         };
         self.cleanup().await;
         self.outcome.channel_truncated = self.client.dropped.load(Ordering::Relaxed);
@@ -597,7 +601,11 @@ impl NativeTurn {
             }
             Ok(answer) => {
                 self.session.outcome.delivery.state = DeliveryState::Failed;
-                self.session.outcome.error = Some(error_from_answer("prompt", answer.clone()));
+                let error = error_from_answer("prompt", answer.clone());
+                // Said as Python's send says an answered refusal (`SendBoundary.after_failure`).
+                self.session.outcome.delivery.detail =
+                    Some(format!("RequestError: {}", error.message));
+                self.session.outcome.error = Some(error);
                 self.session.outcome.answer = Some(answer);
             }
             Err(error) => {
@@ -616,7 +624,24 @@ impl NativeTurn {
         }
         self.session.outcome.delivery.acknowledged = self.session.outcome.acknowledged;
         if self.session.outcome.delivery.acknowledged {
-            self.session.outcome.delivery.acknowledged_at = Some(now());
+            // THE EARLIEST EVIDENCE THE BYTES ARRIVED: the first update after the send.
+            let sent = self.session.outcome.delivery.sent_at;
+            let first = self
+                .session
+                .outcome
+                .updates
+                .iter()
+                .find(|update| sent.is_some_and(|sent| update.at >= sent))
+                .map(|update| update.at);
+            self.session.outcome.delivery.acknowledged_at = Some(first.unwrap_or_else(now));
+            // An answered refusal is no acknowledgement of the bytes: only an update, or the
+            // turn's own result.
+            let answered = self.session.outcome.delivery.state == DeliveryState::Supplied;
+            self.session.outcome.delivery.acknowledged_by = match (first, answered) {
+                (Some(_), _) => Some("session_update"),
+                (None, true) => Some("prompt_result"),
+                (None, false) => None,
+            };
         }
         observe_delivery(&mut self.spec.on_delivery, &self.session.outcome.delivery);
         self.session.cleanup().await;
@@ -1203,6 +1228,7 @@ impl Mars {
                 acknowledged: false,
                 sent_at: None,
                 acknowledged_at: None,
+                acknowledged_by: None,
             },
             error: None,
             cleanup_error: None,

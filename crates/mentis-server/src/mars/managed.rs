@@ -97,7 +97,9 @@ pub fn prepare(
     let brain = brain.into();
     let grant = native_grants::managed_from_start(&brain, start, &frozen, delivered)?;
     let brain = grant.corpus.clone();
-    let grant_py = grant_to_py(&grant)?;
+    // The grant as the record names it: Python's says the Brain it is for by its path.
+    let mut grant_py = grant_to_py(&grant)?;
+    grant_py.set("corpus", Py::str(root.as_ref().to_string_lossy()));
     let identity = Identity {
         root: root.as_ref().to_path_buf(),
         brain: required_text(brain, "serving Brain")?,
@@ -153,7 +155,12 @@ pub fn prepare(
     let expected = reservation.clone();
     let mut prior = std::collections::HashSet::new();
     let on_delivery: DeliveryObserver = Box::new(move |evidence| {
-        let mut state = evidence.state;
+        // A send that was acknowledged arrived, however the run ended afterwards.
+        let reported = match evidence.state {
+            DeliveryState::Failed if evidence.acknowledged_by.is_some() => DeliveryState::Supplied,
+            state => state,
+        };
+        let mut state = reported;
         if matches!(state, DeliveryState::Sent | DeliveryState::Supplied)
             && (evidence.reservation.as_ref() != Some(&expected)
                 || (state == DeliveryState::Supplied && !evidence.acknowledged))
@@ -164,8 +171,11 @@ pub fn prepare(
         if !prior.insert(state_name) {
             return;
         }
-        let detail = delivery_detail(evidence, state);
-        let reason = evidence.detail.clone();
+        let detail = delivery_detail(evidence, reported);
+        let reason = evidence
+            .detail
+            .clone()
+            .filter(|_| reported != DeliveryState::Supplied);
         // This is deliberately synchronous: when the observer returns successfully, its audit is
         // flushed by the writer. A failure cannot manufacture supplied evidence; startup recovery
         // can still see the committed reservation and the run's retained transport outcome.
@@ -246,6 +256,11 @@ fn grant_to_py(grant: &Grant) -> Result<Py, String> {
             grant.delivered.as_ref().map_or(Py::None, |values| {
                 Py::List(values.iter().map(Py::str).collect())
             }),
+        ),
+        ("corpus", Py::str(&grant.corpus)),
+        (
+            "persona",
+            identity.persona.as_ref().map_or(Py::None, Py::str),
         ),
     ]))
 }
@@ -1218,10 +1233,12 @@ fn audit(
         ("grant", i.grant.clone()),
         ("send", Py::int(1)),
         ("run", Py::str(&i.run)),
-        ("phase", Py::str("delivery")),
     ]);
+    // The reservation names what was prepared; every later report is of the delivery.
     if state == "reserved" {
         detail.set("prepared_payloads", i.payloads.clone());
+    } else {
+        detail.set("phase", Py::str("delivery"));
     }
     if let Some(extra) = extra
         && let Py::Dict(fields) = extra
@@ -1267,7 +1284,13 @@ fn audit_prepared(tx: &mut Txn<'_>, i: &Identity) -> Result<(), WriteError> {
     }
     detail.set("grant", Py::None);
     detail.set("run", Py::str(&i.run));
-    detail.set("requested_grant", i.grant.clone());
+    // THE GRANT ASKED FOR, before one is live: the live grant's own members (the Brain, the
+    // execution and what was delivered) are not part of what dispatch asks.
+    let mut requested = i.grant.clone();
+    for member in ["corpus", "instance", "delivered"] {
+        remove(&mut requested, member);
+    }
+    detail.set("requested_grant", requested);
     detail.set("prepared_payloads", i.payloads.clone());
     detail.set("phase", Py::str("composition"));
     tx.append_act(&ActRecord {
@@ -1309,9 +1332,13 @@ fn reservation_exists(tx: &mut Txn<'_>, i: &Identity) -> Result<bool, WriteError
     Ok(found)
 }
 
-fn delivery_detail(e: &DeliveryEvidence, state: DeliveryState) -> Py {
+/// The report of what became of one send, as Python's `_delivery` keeps it.
+fn delivery_detail(e: &DeliveryEvidence, reported: DeliveryState) -> Py {
+    let basis = e
+        .acknowledged_by
+        .filter(|_| reported == DeliveryState::Supplied && e.acknowledged);
     pyjson::dict([
-        ("reported_state", Py::str(delivery_name(e.state))),
+        ("reported_state", Py::str(delivery_name(reported))),
         (
             "reservation",
             e.reservation
@@ -1319,18 +1346,14 @@ fn delivery_detail(e: &DeliveryEvidence, state: DeliveryState) -> Py {
                 .and_then(value_to_py)
                 .unwrap_or(Py::None),
         ),
+        ("delivery_at", Py::Float(now())),
         ("sent_at", e.sent_at.map_or(Py::None, Py::Float)),
-        (
-            "acknowledged",
-            if state == DeliveryState::Supplied && e.acknowledged {
-                Py::str("native_prompt")
-            } else {
-                Py::None
-            },
-        ),
+        ("acknowledged", basis.map_or(Py::None, Py::str)),
         (
             "acknowledged_at",
-            e.acknowledged_at.map_or(Py::None, Py::Float),
+            e.acknowledged_at
+                .filter(|_| basis.is_some())
+                .map_or(Py::None, Py::Float),
         ),
     ])
 }

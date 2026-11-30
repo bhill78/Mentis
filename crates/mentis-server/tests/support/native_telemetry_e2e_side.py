@@ -76,33 +76,12 @@ OPEN = {
 # Python's payload: see m4select-STATUS "Native prompt" for what still differs.
 OPEN["prompt"] = "native prompt composition is not Python's payload"
 # THE MANAGED REQUEST'S DELIVERY AUDIT (`magnet-context-execution`, `mars/managed.rs`), compared act
-# by act now that native records Python's four stages (prepared, reserved, sent/failed, supplied):
+# by act: only the digests of the prepared payload differ, because the prompts do.
 OPEN.update({
     "after.magnet-context-execution[0].detail.prepared_payloads.full": "the prompts differ (see the `prompt` entry): their digests do too",
-    "after.magnet-context-execution[0].detail.requested_grant.persona": "native grant record lacks `persona`",
-    "after.magnet-context-execution[0].detail.requested_grant.delivered": "native grant record carries `delivered`, Python's grant basis does not",
-    "after.magnet-context-execution[0].detail.requested_grant.instance": "native grant record carries `instance`, Python's grant basis does not",
-    "after.magnet-context-execution[1].detail.grant.corpus": "native grant record lacks `corpus`",
-    "after.magnet-context-execution[1].detail.grant.persona": "native grant record lacks `persona`",
     "after.magnet-context-execution[1].detail.prepared_payloads.full": "the prompts differ (see the `prompt` entry): their digests do too",
-    "after.magnet-context-execution[1].detail.phase": "native says phase `delivery` on the reservation; Python says none",
-    "after.magnet-context-execution[2].detail.delivery_at": "native keeps no instant for the delivery report",
-    "after.magnet-context-execution[2].detail.grant.corpus": "native grant record lacks `corpus`",
-    "after.magnet-context-execution[2].detail.grant.persona": "native grant record lacks `persona`",
-    "after.magnet-context-execution[2].detail.reservation.grant.corpus": "native grant record lacks `corpus`",
-    "after.magnet-context-execution[2].detail.reservation.grant.persona": "native grant record lacks `persona`",
     "after.magnet-context-execution[2].detail.reservation.prepared_payloads.full": "the prompts differ (see the `prompt` entry): their digests do too",
-    "after.magnet-context-execution[3].detail.acknowledged": "native says `native_prompt` where Python says what acknowledged it (`session_update`)",
-    "after.magnet-context-execution[3].detail.delivery_at": "native keeps no instant for the delivery report",
-    "after.magnet-context-execution[3].detail.grant.corpus": "native grant record lacks `corpus`",
-    "after.magnet-context-execution[3].detail.grant.persona": "native grant record lacks `persona`",
-    "after.magnet-context-execution[3].detail.reservation.grant.corpus": "native grant record lacks `corpus`",
-    "after.magnet-context-execution[3].detail.reservation.grant.persona": "native grant record lacks `persona`",
     "after.magnet-context-execution[3].detail.reservation.prepared_payloads.full": "the prompts differ (see the `prompt` entry): their digests do too",
-    "after.magnet-context-execution[3].detail.reported_state": "a turn that fails after its prompt was acknowledged is `failed` natively, `supplied` in Python",
-    "after.magnet-context-execution[3].detail.state": "a turn that fails after its prompt was acknowledged is `failed` natively, `supplied` in Python",
-    "after.magnet-context-execution[3].because": "native records no reason on a failed delivery report",
-    "after.magnet-context-execution[3].detail.acknowledged_at": "native stamps acknowledged_at where Python's prompt was never acknowledged",
 })
 # THE SELECTION RECORD. Native keeps its node-then-runtime record (`because`, `considered`,
 # `placement`, `model`, `preferred_*`); Python's candidate account (the need, every model candidate
@@ -365,7 +344,8 @@ def _compare(native_root: str, python_root: str) -> None:
         case = pathlib.Path(native_root).name
         pathlib.Path(dump).mkdir(parents=True, exist_ok=True)
         (pathlib.Path(dump) / f"{case}.json").write_text(json.dumps(
-            {side: {name: run[name] for name in ("start", "end")}
+            {side: {"start": run["start"], "end": run["end"],
+                    "audit": [a for a in run["after"] if a["act"] == AUDIT]}
              for side, run in (("native", native), ("python", python))},
             indent=1, sort_keys=True, default=str), encoding="utf-8")
     for name in ("start", "end"):
