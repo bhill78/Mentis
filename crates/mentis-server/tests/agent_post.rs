@@ -1,0 +1,422 @@
+//! The post that asks an agent for work (`mentis_server::agent_post` on the M2 writer) against
+//! Python's door (`fluid.commands.write_post`, which is `posting.post`): one script on two copies
+//! of one seeded Brain, the same status and answer for every post, the same requests handed to
+//! dispatch, and every row of every table the same, chain hashes included. Then: what Rust
+//! forwards, with nothing written, and the cost against unrelated history.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use mentis_record::write::{WriteError, Writer, WriterConfig};
+use mentis_server::agent_post::{self, Decision};
+use mentis_server::mars::NodeOffer;
+use serde_json::{Map, Value, json};
+
+const T0: f64 = 1_795_000_100.5;
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
+}
+
+fn python() -> Command {
+    let exe =
+        std::env::var_os("MENTIS_PARITY_PYTHON").expect("MENTIS_PARITY_PYTHON names the oracle");
+    let fixtures =
+        PathBuf::from(std::env::var_os("MENTIS_R1_FIXTURES").expect("MENTIS_R1_FIXTURES"));
+    let mut c = Command::new(exe);
+    c.current_dir(repo_root())
+        .env("PYTHONPATH", repo_root())
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .env("PYTHONIOENCODING", "utf-8")
+        .env("MENTIS_FLUID_DIST", fixtures.join("py-b8e324c/apps/fluid-web/dist"));
+    c
+}
+
+fn ran(mut command: Command) -> String {
+    let done = command.output().unwrap();
+    assert!(
+        done.status.success(),
+        "Python: {}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    String::from_utf8(done.stdout).unwrap()
+}
+
+fn side(args: &[&str]) -> String {
+    let mut c = python();
+    c.arg(repo_root().join("crates/mentis-server/tests/support/agent_post_side.py"))
+        .args(args);
+    ran(c)
+}
+
+fn seeded(name: &str) -> (PathBuf, Value) {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("agent-post-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let root = dir.join("base");
+    let mut made = python();
+    made.arg("-c")
+        .arg("import sys\nfrom mentis.api import create_corpus\ncreate_corpus(sys.argv[1]).close()")
+        .arg(&root);
+    ran(made);
+    let ids = serde_json::from_str(&side(&["seed", root.to_str().unwrap()])).unwrap();
+    (root, ids)
+}
+
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let t = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy(&e.path(), &t);
+        } else {
+            std::fs::copy(e.path(), t).unwrap();
+        }
+    }
+}
+
+/// Every row of every table.
+fn rows(root: &Path) -> BTreeMap<String, Vec<String>> {
+    let mut c = python();
+    c.arg("-c")
+        .arg(
+            "import sqlite3, sys, json\nc = sqlite3.connect(sys.argv[1])\nout = {}\n\
+             def enc(x): return {'$bytes': x.hex()} if isinstance(x, bytes) else str(x)\n\
+             for (t,) in c.execute(\"SELECT name FROM sqlite_master WHERE type='table'\"):\n\
+             \x20   out[t] = sorted(json.dumps(list(r), default=enc) for r in c.execute(f'SELECT * FROM \"{t}\"'))\n\
+             print(json.dumps(out))",
+        )
+        .arg(root.join("corpus.db"));
+    serde_json::from_str(&ran(c)).unwrap()
+}
+
+fn same_rows(a: &Path, b: &Path) {
+    let (pr, rr) = (rows(a), rows(b));
+    assert_eq!(pr.keys().collect::<Vec<_>>(), rr.keys().collect::<Vec<_>>());
+    for (t, p) in &pr {
+        let r = &rr[t];
+        for (p, r) in p.iter().zip(r) {
+            assert_eq!(p, r, "one {t} row, column for column");
+        }
+        assert_eq!(p.len(), r.len(), "the same number of {t} rows");
+    }
+}
+
+/// The catalogues a step's `judge` describes, as the execution node would report them.
+fn offers(judge: &Value) -> Vec<NodeOffer> {
+    let backends = ["claude", "codex"]
+        .map(|runtime| {
+            let unavailable = judge["unavailable"]
+                .as_array()
+                .is_some_and(|names| names.iter().any(|n| n == runtime));
+            let lacks = judge["lacks"][runtime].as_array().cloned().unwrap_or_default();
+            json!({"id": runtime, "available": !unavailable, "capabilities": ["invoke_headless"],
+                   "lacks": lacks, "supports": {"mcp": ["stdio"]}})
+        })
+        .to_vec();
+    vec![NodeOffer {
+        node: "local".into(),
+        generation: 0,
+        facts: None,
+        backends,
+        capacity: json!({}),
+        backends_error: None,
+        capacity_error: None,
+    }]
+}
+
+fn ids_of(step: &Value) -> Vec<String> {
+    step["ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i.as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn decide(writer: &Writer, root: &Path, step: &Value, given: Option<Vec<NodeOffer>>) -> Result<Decision, WriteError> {
+    let asked = agent_post::asked(&step["body"])
+        .unwrap_or_else(|| panic!("a shape the module owns: {}", step["body"]));
+    let mut ids = ids_of(step).into_iter();
+    agent_post::run(
+        writer,
+        asked,
+        root.to_path_buf(),
+        step["at"].as_f64().unwrap(),
+        Box::new(move |_| ids.next().expect("an id the step gave")),
+        given,
+    )
+}
+
+/// The front's two passes: the catalogues are given only when a declared default must be judged.
+fn rust_answer(writer: &Writer, root: &Path, step: &Value) -> (Value, bool) {
+    let mut judged = false;
+    let mut said = decide(writer, root, step, None);
+    if matches!(said, Ok(Decision::NeedsOffers)) {
+        judged = true;
+        said = decide(writer, root, step, Some(offers(&step["judge"])));
+    }
+    let conversation = step["body"]["conversation"].as_str().unwrap();
+    let answer = match said {
+        Ok(Decision::Posted(posted)) => {
+            let answer = agent_post::answer(conversation, &posted, None);
+            json!({"status": 200, "dispatch": posted.dispatch,
+                   "answer": serde_json::from_str::<Value>(&answer.dumps()).unwrap()})
+        }
+        Ok(Decision::Refused { status, body }) => json!({"status": status,
+            "body": serde_json::from_str::<Value>(&body.dumps()).unwrap()}),
+        Ok(other) => panic!("a post the module owns was {other:?}: {step}"),
+        Err(WriteError::NotWritable { .. }) => json!({"status": 409}),
+        Err(error) => panic!("{error}: {step}"),
+    };
+    (answer, judged)
+}
+
+fn post(conversation: &str, author: &str, text: &str, dispatch: Value, op: &str) -> Value {
+    let addressed: Vec<Value> = dispatch
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|spec| spec["participant"].clone())
+        .collect();
+    // The composer's own body (`apps/fluid-web/src/composer/draft.ts`, `bodyOf`).
+    json!({"author": author, "parts": [{"type": "text", "text": text}], "text": text,
+           "addressed_to": addressed, "topics": [], "because": null,
+           "action": "ask-participant", "dispatch": dispatch, "conversation": conversation,
+           "op": op})
+}
+
+/// One addressee as the composer sends them, `extra` over its nulls.
+fn who(participant: &str, extra: Value) -> Value {
+    let mut spec = Map::new();
+    for (key, value) in [
+        ("participant", json!(participant)),
+        ("runtime", Value::Null),
+        ("model", Value::Null),
+        ("effort", Value::Null),
+        ("persona", Value::Null),
+        ("new_instance", json!(false)),
+        ("coordinate", json!(false)),
+    ] {
+        spec.insert(key.into(), value);
+    }
+    for (key, value) in extra.as_object().unwrap() {
+        spec.insert(key.clone(), value.clone());
+    }
+    Value::Object(spec)
+}
+
+fn steps(ids: &Value) -> Vec<Value> {
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let (owner, c1) = (s("owner"), s("c1"));
+    let one = |name: &str, extra: Value| json!([who(&s(name), extra)]);
+    let mut out: Vec<(Value, Value)> = Vec::new();
+    let mut filed = post(&c1, &owner, "Tidy the cache", one("coach", json!({})), "k1");
+    filed["topics"] = json!([s("t1"), s("t2"), s("t1")]);
+    out.push((filed.clone(), json!({})));
+    out.push((filed.clone(), json!({})));
+    let mut other = filed.clone();
+    other["text"] = json!("Tidy another cache");
+    out.push((other, json!({})));
+    let ask = |who_: &str, extra: Value, op: &str| {
+        post(&c1, &owner, &format!("work {op}"), one(who_, extra), op)
+    };
+    out.push((
+        ask(
+            "checker",
+            json!({"coordinate": true, "runtime": "codex", "model": "gpt-x", "effort": "high"}),
+            "k2",
+        ),
+        json!({}),
+    ));
+    out.push((ask("coach", json!({"persona": "none", "model": "opus"}), "k3"), json!({})));
+    out.push((
+        ask("coach", json!({"persona": format!("  {} ", s("chosen_p")), "effort": "low"}), "k4"),
+        json!({}),
+    ));
+    out.push((ask("coach", json!({"persona": s("review_p")}), "k5"), json!({})));
+    out.push((
+        post(
+            &c1,
+            &owner,
+            "two of you",
+            json!([who(&s("plain"), json!({})), who(&s("intake"), json!({"coordinate": true}))]),
+            "k6",
+        ),
+        json!({}),
+    ));
+    // Somebody other than the owner: no Persona they didn't name.
+    out.push((
+        post(&c1, &s("coach"), "please check", one("checker", json!({})), "k7"),
+        json!({}),
+    ));
+    out.push((ask("builder", json!({}), "k8"), json!({})));
+    out.push((ask("builder", json!({}), "k9"), json!({"unavailable": ["claude"]})));
+    out.push((
+        ask("builder", json!({"model": "opus"}), "k10"),
+        json!({"unavailable": ["claude"]}),
+    ));
+    out.push((ask("auto", json!({"effort": "max"}), "k11"), json!({})));
+    out.push((ask("auto", json!({}), "k12"), json!({})));
+    for (name, op) in [("several", "k13"), ("stale", "k14"), ("plain", "k15")] {
+        out.push((ask(name, json!({}), op), json!({})));
+    }
+    // A declared default judged by what governs here requires: in full, and by reference only.
+    let here = |conversation: &str, who_: &str, extra: Value, op: &str| {
+        post(conversation, &owner, "check the page", one(who_, extra), op)
+    };
+    let lacks = json!({"lacks": {"claude": ["drive_browser"]}});
+    out.push((here(&s("c4"), "builder", json!({"model": "m"}), "k16"), lacks.clone()));
+    out.push((here(&s("c4"), "builder", json!({"model": "m"}), "k17"), json!({})));
+    out.push((here(&s("c6"), "builder", json!({"model": "m"}), "k18"), lacks.clone()));
+    // What the Persona carries requires, and nothing when the Persona isn't worn.
+    let build = json!({"lacks": {"claude": ["build_ui"]}});
+    out.push((here(&c1, "carried", json!({"model": "m"}), "k19"), build.clone()));
+    out.push((here(&c1, "carried", json!({"model": "m", "persona": "none"}), "k20"), build));
+    out.push((here(&s("c5"), "coach", json!({}), "k21"), json!({})));
+    out.push((here(&s("c2"), "coach", json!({}), "k22"), json!({})));
+    out.push((here("ent-000000000000", "coach", json!({}), "k23"), json!({})));
+    let mut bare = here(&c1, "gem", json!({}), "k24");
+    bare.as_object_mut().unwrap().remove("parts");
+    bare["because"] = json!("said why");
+    out.push((bare, json!({})));
+    let mut unkeyed = here(&c1, "coach", json!({}), "k25");
+    unkeyed.as_object_mut().unwrap().remove("op");
+    unkeyed.as_object_mut().unwrap().remove("topics");
+    out.push((unkeyed, json!({})));
+    out.into_iter()
+        .enumerate()
+        .map(|(n, (body, judge))| {
+            json!({"body": body, "judge": judge, "at": T0 + n as f64,
+                   "ids": (0..24).map(|i| format!("id-{n:04}-{i}")).collect::<Vec<_>>()})
+        })
+        .collect()
+}
+
+#[test]
+fn an_agent_post_is_recorded_as_python_s_door_records_it() {
+    let (base, ids) = seeded("parity");
+    let (a, b) = (base.with_file_name("python"), base.with_file_name("rust"));
+    copy(&base, &a);
+    copy(&base, &b);
+    let steps = steps(&ids);
+    let file = base.with_file_name("steps.json");
+    std::fs::write(&file, Value::from(steps.clone()).to_string()).unwrap();
+    let python_says: Vec<Value> =
+        serde_json::from_str(&side(&["run", a.to_str().unwrap(), file.to_str().unwrap()])).unwrap();
+    let (writer, task) = Writer::open(&b, WriterConfig::default()).unwrap();
+    let mut judged = 0;
+    for (i, step) in steps.iter().enumerate() {
+        let (mut rust, asked) = rust_answer(&writer, &b, step);
+        judged += usize::from(asked);
+        if rust["status"] == 409 {
+            rust = json!({"status": 409});
+        }
+        assert_eq!(python_says[i], rust, "step {i}: {step}");
+        println!(
+            "step {i} {}: {} {}",
+            step["body"]["op"], rust["status"], rust["body"]["error"]
+        );
+    }
+    drop(writer);
+    task.join();
+    assert!(judged >= 6, "the declared defaults were judged: {judged}");
+    same_rows(&a, &b);
+}
+
+#[test]
+fn what_an_agent_post_forwards_writes_nothing() {
+    let (base, ids) = seeded("forwards");
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let (owner, c1) = (s("owner"), s("c1"));
+    let plain = post(&c1, &owner, "work", json!([who(&s("coach"), json!({}))]), "f1");
+    // Shapes the module doesn't own are refused before the record is touched.
+    for (key, value) in [
+        ("replies_to", json!(s("c1"))),
+        ("chose", json!({"expectation": "opr-1"})),
+        ("governed", json!([s("discipline")])),
+        ("requires", json!(["drive_browser"])),
+        ("magnet_context", json!({})),
+        ("parts", json!([{"type": "turn", "ref": s("c1")}])),
+        ("topics", Value::Null),
+        ("dispatch", json!([])),
+        ("dispatch", json!([who(&s("coach"), json!({"consent": {"mode": "all"}}))])),
+        ("dispatch", json!([who(&s("coach"), json!({"follow_up": "unrestricted"}))])),
+        ("dispatch", json!([who(&s("coach"), json!({"execution_mode": "sandboxed"}))])),
+        ("dispatch", json!([who(&s("coach"), json!({"governed": []}))])),
+        ("dispatch", json!([who(&s("coach"), json!({"authority": []}))])),
+    ] {
+        let mut body = plain.clone();
+        body[key] = value;
+        assert!(agent_post::asked(&body).is_none(), "{key}: {body}");
+    }
+    // Shapes it reads, whose facts Python words.
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let before = rows(&base);
+    for (key, value) in [
+        ("conversation", json!(s("renamed"))),
+        ("author", json!(c1)),
+        ("topics", json!([s("elsewhere")])),
+        ("dispatch", json!([who(&c1, json!({}))])),
+    ] {
+        let mut body = plain.clone();
+        body[key] = value;
+        let step = json!({"body": body, "at": T0, "ids": (0..12).map(|i| format!("f-{i}")).collect::<Vec<_>>()});
+        let said = decide(&writer, &base, &step, None).unwrap();
+        assert!(matches!(said, Decision::Forward(_)), "{key}: {said:?}");
+    }
+    // A declared default that must be judged writes nothing until it is.
+    let body = post(&c1, &owner, "work", json!([who(&s("coach"), json!({})), who(&s("builder"), json!({}))]), "f2");
+    let step = json!({"body": body, "at": T0, "ids": (0..24).map(|i| format!("j-{i}")).collect::<Vec<_>>()});
+    assert!(matches!(decide(&writer, &base, &step, None).unwrap(), Decision::NeedsOffers));
+    drop(writer);
+    task.join();
+    assert_eq!(before, rows(&base), "nothing was written");
+}
+
+#[test]
+fn agent_post_cost_is_independent_of_tenfold_unrelated_history() {
+    let (base, ids) = seeded("tenfold");
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let time = |phase: &str| {
+        let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+        let mut best = Duration::MAX;
+        for attempt in 0..5 {
+            let key = format!("{phase}-{attempt}");
+            let body = post(
+                &s("c4"),
+                &s("owner"),
+                "history cost",
+                json!([who(&s("builder"), json!({})), who(&s("plain"), json!({"coordinate": true}))]),
+                &key,
+            );
+            let step = json!({"body": body, "judge": {}, "at": T0 + f64::from(attempt),
+                "ids": (0..24).map(|i| format!("{key}-{i}")).collect::<Vec<_>>()});
+            let started = Instant::now();
+            let said = decide(&writer, &base, &step, Some(offers(&step["judge"]))).unwrap();
+            best = best.min(started.elapsed());
+            assert!(matches!(said, Decision::Posted(_)), "{said:?}");
+        }
+        drop(writer);
+        task.join();
+        best
+    };
+    let small = time("small");
+    let mut grow = python();
+    grow.arg(repo_root().join("crates/mentis-server/tests/support/object_reads_side.py"))
+        .arg("grow-unrelated")
+        .arg(&base)
+        .arg("2000");
+    let grown: Value = serde_json::from_str(&ran(grow)).unwrap();
+    assert_eq!(grown["turns"], 2_000);
+    let large = time("large");
+    eprintln!("agent post over +2000 unrelated Turns: {small:?} -> {large:?}");
+    assert!(
+        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+        "tenfold unrelated-history guard: {small:?} -> {large:?}"
+    );
+}

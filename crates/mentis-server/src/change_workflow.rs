@@ -42,7 +42,7 @@ fn is_workflow(rec: &mut Rec<'_, '_>, entry_id: &str) -> R<bool> {
 }
 
 /// Follow the supersession line forward to find the current version of an entry.
-fn current_entry(rec: &mut Rec<'_, '_>, start: &str) -> R<String> {
+pub(crate) fn current_entry(rec: &mut Rec<'_, '_>, start: &str) -> R<String> {
     let mut cur = start.to_owned();
     let mut seen = Vec::new();
     while !seen.contains(&cur) {

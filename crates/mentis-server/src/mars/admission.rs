@@ -423,7 +423,7 @@ fn persona_name(rec: &mut Rec<'_, '_>, persona: Option<&str>) -> Result<String, 
         .unwrap_or_default())
 }
 
-fn runtime_default(
+pub(crate) fn runtime_default(
     rec: &mut Rec<'_, '_>,
     participant: &str,
 ) -> Result<Option<RuntimeDefault>, WriteError> {
@@ -547,7 +547,7 @@ fn runtime_binding(
     Ok((None, Some("auto".into()), None, None))
 }
 
-fn governing_components(
+pub(crate) fn governing_components(
     rec: &mut Rec<'_, '_>,
     conversation: &str,
     persona: Option<&str>,
@@ -610,7 +610,7 @@ fn governing_components(
     Ok(out)
 }
 
-fn placed_at(rec: &mut Rec<'_, '_>, destination: &str) -> Result<Vec<String>, WriteError> {
+pub(crate) fn placed_at(rec: &mut Rec<'_, '_>, destination: &str) -> Result<Vec<String>, WriteError> {
     let links = rec
         .links_to(destination, "scoped-to")
         .map_err(policy_read)?;
@@ -901,7 +901,7 @@ fn managed_context(rec: &mut Rec<'_, '_>, turn: &str) -> Result<Option<Py>, Writ
     }
 }
 
-fn model_need(routing: Option<&Py>) -> Result<model::Need, WriteError> {
+pub(crate) fn model_need(routing: Option<&Py>) -> Result<model::Need, WriteError> {
     let routing = routing.filter(|value| matches!(value, Py::Dict(_)));
     let forced: Vec<String> = ["review", "authority_sensitive"]
         .into_iter()
