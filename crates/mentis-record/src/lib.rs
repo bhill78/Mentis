@@ -278,6 +278,12 @@ pub enum OpenRefused {
     DeletionsNotHeld {
         detail: String,
     },
+    /// The ledger holds `0004-entry-fts` or `0005-entry-fts-plan` without
+    /// `0006-entry-fts-upkeep`: the writer refuses it, since a write would keep erased words in
+    /// the Brain's files (`open.rs`, `search_index_unrepaired`). Readers are not refused.
+    SearchIndexUnrepaired {
+        root: String,
+    },
 }
 
 impl fmt::Display for OpenRefused {
@@ -300,6 +306,10 @@ impl fmt::Display for OpenRefused {
                 write!(f, "the Brain could not be read: {detail}")
             }
             OpenRefused::DeletionsNotHeld { detail } => f.write_str(detail),
+            OpenRefused::SearchIndexUnrepaired { root } => write!(
+                f,
+                "the Brain at {root} ran 0004-entry-fts without 0006-entry-fts-upkeep and is                  not opened for writing: its search index would keep erased words in its files.                  Repair, with the server stopped: `python -m mentis.migrate \"{root}\" --apply`                  (or `mentis brain migrate --brain \"{root}\"`), then `python -m mentis.brain                  remediate-erasure \"{root}\"`"
+            ),
         }
     }
 }
