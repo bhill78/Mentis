@@ -71,7 +71,7 @@ pub(crate) fn conversation_of(rec: &mut Rec<'_, '_>, entry: &str) -> R<Option<St
 }
 
 /// `requests_of_post`: the requests a post recorded or answered, as `(expectation, recorded)`.
-fn requests_of_post(rec: &mut Rec<'_, '_>, turn: &str) -> R<Vec<(String, bool)>> {
+pub(crate) fn requests_of_post(rec: &mut Rec<'_, '_>, turn: &str) -> R<Vec<(String, bool)>> {
     if turn.is_empty() {
         return Ok(Vec::new());
     }

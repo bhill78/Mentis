@@ -346,6 +346,7 @@ fn steps(ids: &Value) -> Vec<Value> {
     unkeyed.as_object_mut().unwrap().remove("op");
     unkeyed.as_object_mut().unwrap().remove("topics");
     out.push((unkeyed, json!({})));
+    replies(ids, &mut out);
     out.into_iter()
         .enumerate()
         .map(|(n, (body, judge))| {
@@ -353,6 +354,89 @@ fn steps(ids: &Value) -> Vec<Value> {
                    "ids": (0..24).map(|i| format!("id-{n:04}-{i}")).collect::<Vec<_>>()})
         })
         .collect()
+}
+
+/// One reply asking for work: the composer's body with the post it answers.
+fn reply(
+    conversation: &str,
+    author: &str,
+    to: &str,
+    dispatch: Value,
+    op: &str,
+) -> Value {
+    let mut body = post(conversation, author, &format!("then {op}"), dispatch, op);
+    body["replies_to"] = json!(to);
+    body
+}
+
+/// The replies: each way a reply continues work, or doesn't.
+fn replies(ids: &Value, out: &mut Vec<(Value, Value)>) {
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let (owner, c1) = (s("owner"), s("c1"));
+    let mut ask = |to: &str, specs: &[(&str, Value)], op: &str, judge: Value| {
+        let dispatch: Vec<Value> = specs
+            .iter()
+            .map(|(name, extra)| who(&s(name), extra.clone()))
+            .collect();
+        out.push((
+            reply(&c1, &owner, &s(to), Value::from(dispatch), op),
+            judge,
+        ));
+    };
+    let plain = || json!({});
+    let organise = || json!({"coordinate": true});
+    ask("ordinary_turn", &[("coach", plain())], "r1", plain());
+    ask("ordinary_turn", &[("coach", organise())], "r2", plain());
+    ask("authorised_turn", &[("coach", plain())], "r3", plain());
+    ask("done_result", &[("coach", plain())], "r4", plain());
+    ask("follow", &[("coach", plain())], "r5", plain());
+    ask("done_result", &[("checker", plain())], "r6", plain());
+    let lacks = json!({"lacks": {"claude": ["build_ui"]}});
+    ask("governed_result", &[("builder", plain())], "r7", lacks.clone());
+    ask("governed_result", &[("builder", plain())], "r8", plain());
+    ask("loose_result", &[("builder", plain())], "r9", lacks);
+    ask("stated_turn", &[("auto", plain())], "r10", plain());
+    ask("question", &[("coach", plain())], "r11", plain());
+    ask("question", &[("coach", plain())], "r12", plain());
+    ask("both", &[("checker", plain())], "r13", plain());
+    ask("both", &[("coach", plain()), ("checker", plain())], "r14", plain());
+    ask("both", &[("checker", organise())], "r15", plain());
+    ask("handed", &[("checker", plain())], "r16", plain());
+    ask("handed", &[("coach", plain())], "r17", plain());
+    ask("away_turn", &[("coach", plain())], "r18", plain());
+    ask("review_turn", &[("checker", plain())], "r19", plain());
+    ask("done_result", &[("checker", json!({"runtime": "codex"}))], "r20", plain());
+    ask(
+        "authorised_turn",
+        &[("coach", organise()), ("builder", json!({"effort": "high"}))],
+        "r21",
+        plain(),
+    );
+    ask("plain_question", &[("coach", plain())], "r24", plain());
+    // The same reply again is the same post.
+    let again = out.iter().find(|(body, _)| body["op"] == "r4").unwrap().clone();
+    out.push(again);
+    // Somebody other than the owner, and a reply to a post that asked nothing.
+    out.push((
+        reply(
+            &c1,
+            &s("coach"),
+            &s("ordinary_turn"),
+            json!([who(&s("checker"), json!({}))]),
+            "r22",
+        ),
+        json!({}),
+    ));
+    out.push((
+        reply(
+            &c1,
+            &owner,
+            &s("silent"),
+            json!([who(&s("coach"), json!({}))]),
+            "r23",
+        ),
+        json!({}),
+    ));
 }
 
 #[test]
@@ -384,6 +468,35 @@ fn an_agent_post_is_recorded_as_python_s_door_records_it() {
     task.join();
     assert!(judged >= 6, "the declared defaults were judged: {judged}");
     same_rows(&a, &b);
+    // The replies took every path they are here for, in the record both doors wrote alike.
+    let written = rows(&b);
+    let acts = &written["operational"];
+    for mark in [
+        "continues the author's authorised request",
+        "continues the author's request",
+        "governed_continues",
+        "continued-bound",
+        "in_reply_to",
+        "inherited_tier",
+        "reconciled_from",
+    ] {
+        let mark = if mark == "continued-bound" {
+            // `constraint_of` of a runtime kept from the work continued.
+            "\\\"continues\\\": \\\"opr-"
+        } else {
+            mark
+        };
+        assert!(
+            acts.iter().any(|row| row.contains(mark)),
+            "a reply recorded {mark}"
+        );
+    }
+    assert!(
+        python_says
+            .iter()
+            .any(|said| said["answer"]["operation"]["requirement_warnings"].is_array()),
+        "a reply was warned of what it keeps"
+    );
 }
 
 #[test]
@@ -400,7 +513,7 @@ fn what_an_agent_post_forwards_writes_nothing() {
     );
     // Shapes the module doesn't own are refused before the record is touched.
     for (key, value) in [
-        ("replies_to", json!(s("c1"))),
+        ("replies_to", json!("")),
         ("chose", json!({"expectation": "opr-1"})),
         ("governed", json!([s("discipline")])),
         ("requires", json!(["drive_browser"])),
@@ -437,6 +550,8 @@ fn what_an_agent_post_forwards_writes_nothing() {
     let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
     let before = rows(&base);
     for (key, value) in [
+        ("replies_to", json!(c1)),
+        ("replies_to", json!("ent-000000000000")),
         ("conversation", json!(s("renamed"))),
         ("author", json!(c1)),
         ("topics", json!([s("elsewhere")])),
@@ -491,15 +606,32 @@ fn agent_post_cost_is_independent_of_tenfold_unrelated_history() {
                 ]),
                 &key,
             );
-            let step = json!({"body": body, "judge": {}, "at": T0 + f64::from(attempt),
-                "ids": (0..24).map(|i| format!("{key}-{i}")).collect::<Vec<_>>()});
-            let before = steps.load(Ordering::Relaxed);
-            let started = Instant::now();
-            let said = decide(&writer, &base, &step, Some(offers(&step["judge"]))).unwrap();
-            best = best.min(started.elapsed());
+            // A reply that continues work, and one that answers a question asked under work.
+            let replying = [("c1", "done_result", "coach"), ("c1", "question", "coach")]
+                .map(|(home, to, carrier)| {
+                    reply(
+                        &s(home),
+                        &s("owner"),
+                        &s(to),
+                        json!([who(&s(carrier), json!({}))]),
+                        &format!("{key}-{to}"),
+                    )
+                });
+            let mut spent = 0;
+            let mut took = Duration::ZERO;
+            for (n, body) in [body].into_iter().chain(replying).enumerate() {
+                let step = json!({"body": body, "judge": {}, "at": T0 + f64::from(attempt),
+                    "ids": (0..24).map(|i| format!("{key}-{n}-{i}")).collect::<Vec<_>>()});
+                let before = steps.load(Ordering::Relaxed);
+                let started = Instant::now();
+                let said = decide(&writer, &base, &step, Some(offers(&step["judge"]))).unwrap();
+                took += started.elapsed();
+                spent += steps.load(Ordering::Relaxed) - before;
+                assert!(matches!(said, Decision::Posted(_)), "{said:?}");
+            }
+            best = best.min(took);
             // The least of five: the index merges its segments in some writes and not others.
-            least = least.min(steps.load(Ordering::Relaxed) - before);
-            assert!(matches!(said, Decision::Posted(_)), "{said:?}");
+            least = least.min(spent);
         }
         drop(writer);
         task.join();

@@ -79,6 +79,23 @@ fn completed(reader: &dyn RecordReader, request: &str) -> Option<String> {
     answer
 }
 
+/// The Turn the request's result was returned on.
+fn answered_on(reader: &dyn RecordReader, request: &str) -> Option<String> {
+    let mut scope = reader.read_scope(ReadClass::Foreground).ok()?;
+    let mut turn = None;
+    scope
+        .query(
+            "SELECT r.turn FROM operational s JOIN operational r ON r.caused_by = s.id              WHERE s.act = 'execution-started' AND s.caused_by = ?1                AND r.act = 'result-returned' AND r.turn IS NOT NULL ORDER BY r.seq DESC LIMIT 1",
+            &[Param::Text(request)],
+            &mut |row| {
+                turn = row.value(0)?.text().map(str::to_owned);
+                Ok(Flow::Stop)
+            },
+        )
+        .ok()?;
+    turn
+}
+
 /// Everything recorded under the request, for a failure to say what happened.
 fn under(reader: &dyn RecordReader, request: &str) -> Vec<String> {
     let mut scope = reader.read_scope(ReadClass::Foreground).unwrap();
@@ -202,6 +219,28 @@ async fn the_python_free_front_records_an_agent_post_and_runs_it() {
     assert_eq!(replayed["post"], answer["post"]);
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(starts(&under(reader.as_ref(), &request)), before);
+
+    // A reply to the returned answer continues that work, and its request runs too.
+    let returned = answered_on(reader.as_ref(), &request).expect("the result's Turn");
+    let mut reply = body.clone();
+    reply["op"] = json!("front-reply");
+    reply["replies_to"] = json!(returned);
+    let (status, replied) = post(address, &brain, &reply).await;
+    assert_eq!(status, 200, "{replied}");
+    let follow_up = replied["expectations"][0].as_str().unwrap().to_owned();
+    assert!(
+        replied["operation"]["authority"][&follow_up]["continues"].is_null(),
+        "ordinary work is not continued as authorised work: {replied}"
+    );
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while completed(reader.as_ref(), &follow_up).is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "the reply's request never returned a result: {:#?}",
+            under(reader.as_ref(), &follow_up)
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 
     // A shape this core doesn't own yet says so, and writes nothing.
     let mut richer = body.clone();

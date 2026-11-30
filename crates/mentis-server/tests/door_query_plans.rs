@@ -758,6 +758,9 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_server::agent_post::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }
+    for sql in mentis_server::agent_post_reply::STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
     for sql in [
         mentis_server::mars::admission::RUNTIME_DEFAULTS_READ,
         mentis_server::mars::admission::ENTRIES_OF_KIND,

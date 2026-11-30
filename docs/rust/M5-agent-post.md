@@ -1,8 +1,9 @@
 # The post that asks an agent, natively
 
-`POST /fluid/api/posts` with `action: "ask-participant"` for **new work** is recorded by Rust
-(`crates/mentis-server/src/agent_post.rs`) and handed to native dispatch once it is durable. Before
-this, the Python-free core could not record a new owner request for an agent (m7offline2 finding 1).
+`POST /fluid/api/posts` with `action: "ask-participant"`, for **new work** or a **reply**, is
+recorded by Rust (`crates/mentis-server/src/agent_post.rs`, `agent_post_reply.rs`) and handed to
+native dispatch once it is durable. Before this, the Python-free core could not record a new owner
+request for an agent (m7offline2 finding 1).
 
 ## When Rust owns it
 
@@ -20,14 +21,41 @@ a request nothing could ever start is not recorded as asked.
 
 ## Owned shape
 
-Plain text parts (or `text`); `addressed_to`; `topics` of this Conversation; `because`; `op`; and
-one or more `dispatch` specs, each naming a current Participant with optional `runtime`, `model`,
-`effort`, `persona` (an id or `none`), `new_instance` and `coordinate`.
+Plain text parts (or `text`); `replies_to` a Turn that stands; `addressed_to`; `topics` of this
+Conversation; `because`; `op`; and one or more `dispatch` specs, each naming a current Participant
+with optional `runtime`, `model`, `effort`, `persona` (an id or `none`), `new_instance` and
+`coordinate`.
 
-Still forwarded: `replies_to` (a reply may continue work), `chose`, `requires`, `governed`,
-`follow_up`, `consent`, `execution_mode`, `authority`, `continues`, `repository`, `reach`,
-artifact/reference/anchor parts, a later version of a Conversation, an author or addressee who is
-not a current Participant, a Topic of another Conversation, conflicting Magnet claims.
+Still forwarded: `chose`, `requires`, `governed`, `follow_up`, `consent`, `execution_mode`,
+`authority`, `continues`, `repository`, `reach`, the stated requirement fields (`solution`,
+`reasoning`, `relation`, `difficulty`, …), artifact/reference/anchor parts, a reply to deleted
+material or to something that isn't a Turn, a later version of a Conversation, an author or
+addressee who is not a current Participant, a Topic of another Conversation, conflicting Magnet
+claims, and an answered question whose held claim names a run that recorded no end.
+
+## What a reply adds
+
+All read from the record, before anything is written where Python decides it there:
+
+- the open request it continues (`continuation_candidates`): replying on the work's post, on its
+  result, or answering a question it asked; two candidates are refused in Python's words;
+  `coordinate` also reaches ordinary open work;
+- the authority granted: the continued work's, as it is in force now, or the author's grant;
+- the requirements inherited from the work the reply continues or answers, one reply further,
+  within the Conversation, with Python's warning (`requirements.derive`, `routing_inputs`);
+- the Workflow and the runtime the continued request had (the runtime only, never model or
+  effort), and `in_reply_to` on the request;
+- the pending claim of met that a replied-to question was holding, reconciled in the same
+  transaction.
+
+Python's post-commit permission recheck (`consent._after_set`) has nothing to do in this shape:
+the only authority word a spec can say here is `coordinate`, which widens, and consent is not
+stated.
+
+**Corrected on the way:** native completion read a question as open until a `decision-answered`,
+`expectation-met` or withdrawal act named it. Python also counts a plain reply from whoever was
+asked, and an awaited input marked ready (`response_present`). Native reconciliation now asks the
+same state the reads answer, so a claim no longer stays pending after the owner has replied.
 
 ## What is recorded
 
@@ -51,9 +79,11 @@ Rust, whoever recorded the post.
 
 ## Verified
 
-- `tests/agent_post.rs`: 27 posts through Python's door and Rust's on two copies of one Brain: same
-  status and answer, same requests dispatched, every row of every table the same (chain hashes
-  included); forwarded shapes write nothing; cost over 2,000 unrelated Turns.
+- `tests/agent_post.rs`: 52 posts, 25 of them replies, through Python's door and Rust's on two
+  copies of one Brain: same status and answer, same requests dispatched, every row of every table
+  the same (chain hashes included); forwarded shapes write nothing; cost of new work, a
+  continuation and an answered question over 2,000 unrelated Turns.
 - `tests/agent_post_front.rs`: the Python-free front records a post and its request runs to
-  `result-returned` through a real MARS stand-in process; the replay starts nothing.
+  `result-returned` through a real MARS stand-in process, a reply to that result runs too, and the
+  replay starts nothing.
 - `tests/door_query_plans.rs`: every statement indexed.

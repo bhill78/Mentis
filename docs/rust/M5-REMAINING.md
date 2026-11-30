@@ -21,7 +21,8 @@ No forward may be declared optional to avoid porting a record feature.
 
 The native posting door is `POST /fluid/api/posts` (`crates/mentis-server/src/front/post.rs`), for
 two shapes: the plain `record-only` post (`text`, optional `replies_to` and `op`), and
-`ask-participant` for new work (`crates/mentis-server/src/agent_post.rs`, `M5-agent-post.md`).
+`ask-participant` for new work or a reply that may continue work
+(`crates/mentis-server/src/agent_post.rs`, `agent_post_reply.rs`, `M5-agent-post.md`).
 Everything else about posting forwards.
 
 ### 1.1 A request addressed to an agent — the owner-asked work path (mandatory; m7offline2 finding)
@@ -36,8 +37,10 @@ Native target shapes, in order (each richer element stays a compat forward until
 1. **Done** — `ask-participant` for new work, as the composer sends it: plain text parts, Topics,
    one or more specs with named runtime/model/effort, Persona selection and `coordinate`, the
    declared-default judge, and the native dispatch hand-off (`M5-agent-post.md`).
-2. `replies_to` with no continuation candidates; then continuations (`posting.continuation`,
-   `continued_request`, inherited requirements and Workflows).
+2. **Done** — `replies_to`: continuations (`posting.continuation`, `continued_request`, inherited
+   requirements, Workflows and runtime), `in_reply_to`, and the claim a replied-to question was
+   holding. Residual forwards, mandatory and listed with §1.3: a reply to deleted material
+   (Python's refusal words) or to a non-Turn entry.
 3. `governed` references, `consent`, `follow_up`, `execution_mode`, `authority`,
    `requires`/`difficulty`, `repository`, `reach`, and `yield_to_review`'s `review_of` inputs.
 4. `ask-mentis` intake (`intake_carrier`, `follow_up_target`/`attach_at_posting`,

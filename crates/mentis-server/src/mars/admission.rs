@@ -477,6 +477,31 @@ pub(crate) fn runtime_default(
     }))
 }
 
+/// `dispatch.recorded_runtime`: the runtime a request is already bound to, which work continuing
+/// it keeps (the runtime and nothing else).
+pub(crate) fn recorded_runtime(
+    rec: &mut Rec<'_, '_>,
+    expectation: &str,
+) -> Result<Option<String>, WriteError> {
+    let Some(own) = rec.act(Some(expectation)).map_err(policy_read)? else {
+        return Ok(None);
+    };
+    let children = rec.children(expectation).map_err(policy_read)?;
+    let scope = picked_scope(&children).unwrap_or(&own);
+    let constraints = object(
+        scope.detail_get("constraints").map_err(policy_read)?,
+        "constraints",
+    )?;
+    let constraints = match constraints {
+        Some(constraints) => Some(constraints),
+        None => object(
+            own.detail_get("constraints").map_err(policy_read)?,
+            "constraints",
+        )?,
+    };
+    Ok(runtime_binding(&children, constraints.as_ref(), expectation)?.0)
+}
+
 fn runtime_binding(
     children: &[Act],
     constraints: Option<&Py>,

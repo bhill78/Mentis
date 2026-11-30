@@ -317,6 +317,26 @@ pub(crate) fn act(
     about: Vec<Py>,
     detail: Py,
 ) -> R<String> {
+    let (now, new_id) = (world.now, &mut *world.new_id);
+    act_at(rec, now, new_id, actor, what, conversation, turn, run, because, caused_by, about, detail)
+}
+
+/// [`act`] for a writer that has a clock and fresh ids but no worker call's world.
+#[allow(clippy::too_many_arguments, reason = "the act's own columns")]
+pub(crate) fn act_at(
+    rec: &mut Rec<'_, '_>,
+    now: f64,
+    new_id: &mut dyn FnMut(&str) -> String,
+    actor: &str,
+    what: &str,
+    conversation: Option<&str>,
+    turn: Option<&str>,
+    run: Option<(&Option<String>, &Option<String>)>,
+    because: Py,
+    caused_by: Option<&str>,
+    about: Vec<Py>,
+    detail: Py,
+) -> R<String> {
     let because = match because {
         Py::None => None,
         Py::Str(s) => Some(s),
@@ -333,10 +353,10 @@ pub(crate) fn act(
             runtime = runtime.filter(|r| !r.is_empty()).or(an.runtime.clone());
         }
     }
-    let id = (world.new_id)("opr");
+    let id = new_id("opr");
     rec.tx.append_act(&ActRecord {
         id: id.clone(),
-        at: world.now,
+        at: now,
         actor: actor.into(),
         act: what.into(),
         conversation: conversation.map(str::to_owned),
@@ -810,7 +830,7 @@ fn seq_of(rec: &mut Rec<'_, '_>, id: &str) -> R<Option<i64>> {
 }
 
 /// `authority_of(expectation)`: (operations, source).
-fn authority_of(rec: &mut Rec<'_, '_>, expectation: &str) -> R<(Vec<String>, Option<String>)> {
+pub(crate) fn authority_of(rec: &mut Rec<'_, '_>, expectation: &str) -> R<(Vec<String>, Option<String>)> {
     let Some(exp) = rec.act(Some(expectation))? else {
         return Ok((Vec::new(), None));
     };
