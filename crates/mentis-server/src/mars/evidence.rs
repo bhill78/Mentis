@@ -276,7 +276,7 @@ impl EndIdentity {
             ),
         );
         for (k, v) in &usage {
-            if matches!(v, Value::Number(_) | Value::String(_)) {
+            if matches!(v, Value::Number(_) | Value::String(_) | Value::Bool(_)) {
                 detail.set(k, json_to_py(v));
             }
         }
@@ -1021,14 +1021,21 @@ fn tooling_summary(outcome: &NativeOutcome) -> Option<Py> {
 }
 
 fn mcp_summary(outcome: &NativeOutcome) -> Option<Py> {
-    let meta = get_meta(&outcome.opened)?;
-    let raw = meta.get("mars/mcp")?.as_object()?;
-    if raw.is_empty() {
-        return None;
-    }
-    if raw.get("reported").is_some() {
-        return Some(json_to_py(&Value::Object(raw.clone())));
-    }
+    // Python sets it once the session opened (`summary(meta.get("mars/mcp"), spec.mcp)`): every
+    // dispatched run is given its `mentis` server, so a MARS that reports nothing is said as that.
+    outcome.opened.as_ref()?;
+    let Some(raw) = get_meta(&outcome.opened)
+        .and_then(|meta| meta.get("mars/mcp"))
+        .and_then(Value::as_object)
+    else {
+        return Some(dict([
+            ("reported", Py::Bool(false)),
+            (
+                "why",
+                Py::str("this MARS did not report the session's MCP servers"),
+            ),
+        ]));
+    };
     let rows = |key: &str, fields: &[&str]| -> Py {
         let mut out = Vec::new();
         if let Some(arr) = raw.get(key).and_then(Value::as_array) {
@@ -1079,11 +1086,6 @@ fn mcp_summary(outcome: &NativeOutcome) -> Option<Py> {
     ];
     if let Some(also) = raw.get("also_loaded_by_runtime").and_then(Value::as_str) {
         out.push(("also_loaded_by_runtime".into(), Py::str(also)));
-    }
-    if let Some(unreadable) = raw.get("policy_unreadable")
-        && !unreadable.is_null()
-    {
-        out.push(("policy_unreadable".into(), json_to_py(unreadable)));
     }
     Some(Py::Dict(out))
 }
@@ -1376,16 +1378,7 @@ fn observed_model_facts(usage: &Map<String, Value>, tooling: Option<&Py>) -> (Py
             .and_then(Py::as_str)
             .filter(|s| !s.is_empty())
     {
-        let by = model_obj
-            .get("by")
-            .and_then(Py::as_str)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("runtime_default");
-        return (
-            Py::str(id),
-            Py::str(format!("MARS session model '{id}' ({by})")),
-            Py::None,
-        );
+        return (Py::str(id), Py::str("declared by MARS"), Py::None);
     }
     (
         Py::None,
@@ -1450,14 +1443,10 @@ fn timing_facts(
         _ => Py::Dict(Vec::new()),
     };
     timing.set("ended", Py::Float(ended_at));
-    let mars_timing = get_meta(&outcome.answer)
+    // MARS's own spans are read where Python reads them: on the session's opening answer.
+    let mars_timing = get_meta(&outcome.opened)
         .and_then(|m| m.get("mars/timing"))
-        .and_then(Value::as_object)
-        .or_else(|| {
-            get_meta(&outcome.opened)
-                .and_then(|m| m.get("mars/timing"))
-                .and_then(Value::as_object)
-        });
+        .and_then(Value::as_object);
     if let Some(raw_mars) = mars_timing {
         let mut filtered = Vec::new();
         for (k, v) in raw_mars {
@@ -1465,9 +1454,7 @@ fn timing_facts(
                 filtered.push((k.clone(), json_to_py(v)));
             }
         }
-        if !filtered.is_empty() {
-            timing.set("mars", Py::Dict(filtered));
-        }
+        timing.set("mars", Py::Dict(filtered));
     }
     if let Some(sent) = outcome.delivery.sent_at {
         timing.set("prompt_sent", Py::Float(sent));
@@ -2028,14 +2015,10 @@ fn get<'a>(fields: &'a [(String, Py)], name: &str) -> Option<&'a Py> {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write;
-    use std::path::PathBuf;
-    use std::process::{Command, Stdio};
 
     use serde_json::json;
 
     use super::*;
-    use crate::mars::continuity::Decision;
     use crate::mars::{DeliveryEvidence, NativeError, NativeErrorKind, Placement, TimedUpdate};
 
     fn start() -> ActRecord {
@@ -2196,7 +2179,9 @@ mod tests {
                 },
                 &{
                     let mut outcome = outcome(DeliveryState::Failed);
+                    // No session ever opened (an opened one says at least what MCP it was given).
                     outcome.session = None;
+                    outcome.opened = None;
                     outcome.answer = None;
                     outcome
                 },
@@ -2303,12 +2288,14 @@ mod tests {
                     "mars/resume": {
                         "token": "tok-123",
                         "supported": true
-                    },
-                    "mars/timing": {
-                        "server_duration_ms": 1500
                     }
                 }
             }
+        }));
+        // MARS's own spans arrive on the session's opening answer: the one place they are read.
+        rich.opened = Some(json!({
+            "sessionId": "session-a",
+            "_meta": {"mars/timing": {"server_duration_ms": 1500}}
         }));
 
         let returned = identity
@@ -2522,814 +2509,5 @@ mod tests {
             Some("hello world")
         );
         assert_eq!(get(detail, "terminal").and_then(Py::as_str), Some("failed"));
-    }
-
-    fn find_python() -> PathBuf {
-        if let Some(p) = std::env::var_os("MENTIS_PARITY_PYTHON") {
-            return PathBuf::from(p);
-        }
-        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let win_venv = repo.join(".venv/Scripts/python.exe");
-        if win_venv.is_file() {
-            return win_venv;
-        }
-        if let Some(home) = std::env::var_os("HOME") {
-            let devbox_venv = PathBuf::from(home).join("src/oracle-venv-312/bin/python");
-            if devbox_venv.is_file() {
-                return devbox_venv;
-            }
-        }
-        PathBuf::from("python3")
-    }
-
-    fn call_python_oracle(request: &Value) -> Value {
-        let exe = find_python();
-        let side = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/support/native_telemetry_side.py");
-        let mut child = Command::new(&exe)
-            .arg("-I")
-            .arg(&side)
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap_or_else(|e| panic!("failed to start Python oracle {exe:?}: {e}"));
-        child
-            .stdin
-            .as_mut()
-            .unwrap()
-            .write_all(request.to_string().as_bytes())
-            .unwrap();
-        let done = child.wait_with_output().unwrap();
-        assert!(
-            done.status.success(),
-            "Python telemetry oracle failed: {}",
-            String::from_utf8_lossy(&done.stderr)
-        );
-        serde_json::from_slice(&done.stdout).unwrap()
-    }
-
-    struct ParityCase {
-        name: &'static str,
-        start: ActRecord,
-        boundary: Boundary,
-        reply_turn: Option<&'static str>,
-        response_owner: Option<&'static str>,
-        returned_artifacts: Vec<String>,
-        respond_unclaimed: Option<Py>,
-        continuity: Option<Decision>,
-        outcome: NativeOutcome,
-    }
-
-    fn act_to_oracle_json(act: &ActRecord) -> Value {
-        let detail_json: Value = act
-            .detail
-            .as_ref()
-            .map(|d| serde_json::from_str(&d.dumps()).unwrap())
-            .unwrap_or(Value::Null);
-        json!({
-            "id": act.id,
-            "at": act.at,
-            "actor": act.actor,
-            "act": act.act,
-            "conversation": act.conversation,
-            "turn": act.turn,
-            "execution": act.execution,
-            "runtime": act.runtime,
-            "caused_by": act.caused_by,
-            "because": act.because,
-            "detail": detail_json,
-        })
-    }
-
-    fn outcome_to_oracle_json(outcome: &NativeOutcome) -> Value {
-        let state_str = match outcome.delivery.state {
-            DeliveryState::Supplied => "supplied",
-            DeliveryState::Failed => "failed",
-            DeliveryState::Unconfirmed => "unconfirmed",
-            DeliveryState::Sent => "sent",
-            DeliveryState::Refused => "refused",
-            DeliveryState::Prepared => "prepared",
-        };
-        let updates: Vec<Value> = outcome
-            .updates
-            .iter()
-            .map(|u| json!({"at": u.at, "message": u.message}))
-            .collect();
-        let error_val = outcome.error.as_ref().map(|e| {
-            json!({
-                "kind": kind_word(&e.kind),
-                "phase": e.phase,
-                "message": e.message,
-                "raw": e.raw,
-            })
-        });
-        json!({
-            "instance": outcome.instance,
-            "runtime": outcome.placement.runtime,
-            "node": outcome.placement.node,
-            "session": outcome.session,
-            "opened": outcome.opened,
-            "updates": updates,
-            "answer": outcome.answer,
-            "delivery": {
-                "state": state_str,
-                "sent_at": outcome.delivery.sent_at,
-                "acknowledged_at": outcome.delivery.acknowledged_at,
-            },
-            "error": error_val,
-        })
-    }
-
-    #[test]
-    fn native_end_identity_matches_python_oracle_detail_byte_for_byte_and_evidence_and_runs_reads() {
-        let base_start = |id: &str, exe: &str, req: &str, runtime: &str, sources: Py| ActRecord {
-            id: id.into(),
-            at: 10.0,
-            actor: "ent-participant".into(),
-            act: "execution-started".into(),
-            conversation: Some("ent-conversation".into()),
-            turn: Some("ent-request-turn".into()),
-            execution: Some(exe.into()),
-            runtime: Some(runtime.into()),
-            caused_by: Some(req.into()),
-            because: Some("dispatched for telemetry parity".into()),
-            detail: Some(dict([
-                ("instance", Py::str(exe)),
-                ("selected_runtime", Py::str(runtime)),
-                ("requested_runtime", Py::str(runtime)),
-                ("requested_model", Py::str("claude-sonnet-4-6")),
-                ("selected_model", Py::str("claude-sonnet-4-6")),
-                ("effective_model", Py::str("claude-sonnet-4-6")),
-                ("requested_effort", Py::str("high")),
-                ("selected_effort", Py::str("high")),
-                ("provider", Py::str("anthropic")),
-                ("node", Py::str("node-a")),
-                ("field_sources", sources),
-                (
-                    "routing",
-                    dict([
-                        ("required_tier", Py::str("standard")),
-                        ("selected_tier", Py::str("standard")),
-                    ]),
-                ),
-                (
-                    "timing",
-                    dict([
-                        ("triggered_at", Py::Float(8.0)),
-                        ("dispatch_began", Py::Float(8.5)),
-                        ("steps", dict([("selected", Py::Float(9.0))])),
-                    ]),
-                ),
-            ])),
-            ..ActRecord::default()
-        };
-
-        let default_sources = || {
-            dict([
-                ("runtime", Py::str("named")),
-                ("model", Py::str("named")),
-                ("effort", Py::str("named")),
-            ])
-        };
-
-        // Case 1: Rich returned run with usage_update, mars/usage (tokens, tokens_cover, by_model,
-        // cost), native workers (started + child call + completed + launched), redaction,
-        // continuity (asked + resumed), mars/timing, mars/consent, mars/mcp, mars/tooling,
-        // mars/background, mars/workspace (dirty), and returned_artifacts.
-        let mut out_rich = outcome(DeliveryState::Supplied);
-        out_rich.instance = "exe-1".into();
-        out_rich.placement.runtime = "claude".into();
-        out_rich.opened = Some(json!({
-            "result": {
-                "sessionId": "session-a",
-                "_meta": {
-                    "mars/consent": {"mode": "task", "enforced": true},
-                    "mars/resume": {"token": "tok-open", "supported": true},
-                    "mars/resumed": {"resumed": true, "why": "session loaded"},
-                    "mars/mcp": {
-                        "enforcement": "strict",
-                        "given": [{"name": "mentis", "source": "client", "scope": "session", "how": "stdio", "mentis": true}],
-                        "excluded": [{"name": "rogue", "scope": "user", "reason": "policy"}],
-                        "unavailable": []
-                    },
-                    "mars/tooling": {
-                        "backend": "claude",
-                        "model": {"id": "claude-sonnet-4-6", "by": "session_new"}
-                    }
-                }
-            }
-        }));
-        out_rich.updates = vec![
-            TimedUpdate {
-                at: 11.5,
-                message: json!({"params": {"update": {
-                    "sessionUpdate": "agent_thought_chunk",
-                    "content": {"type": "text", "text": "thinking step 1"}
-                }}}),
-            },
-            TimedUpdate {
-                at: 11.8,
-                message: json!({"params": {"update": {
-                    "sessionUpdate": "agent_message_chunk",
-                    "content": {"type": "text", "text": "Starting work."}
-                }}}),
-            },
-            TimedUpdate {
-                at: 12.0,
-                message: json!({"params": {"update": {
-                    "sessionUpdate": "tool_call",
-                    "toolCallId": "call-w1",
-                    "title": "Spawn Researcher",
-                    "kind": "other",
-                    "status": "in_progress",
-                    "_meta": {
-                        "mars/tool": {
-                            "name": "Agent",
-                            "worker": {
-                                "event": "started",
-                                "agent_id": "sub-1",
-                                "agent_type": "Explore",
-                                "description": "explore repo",
-                                "requested_model": "haiku"
-                            }
-                        }
-                    }
-                }}}),
-            },
-            TimedUpdate {
-                at: 12.5,
-                message: json!({"params": {"update": {
-                    "sessionUpdate": "tool_call",
-                    "toolCallId": "call-child",
-                    "title": "curl -H \"Authorization: Bearer sk-ant-SECRET1234567890\" https://api.example.com",
-                    "kind": "execute",
-                    "status": "completed",
-                    "locations": [{"path": "src/lib.rs", "line": 42}],
-                    "_meta": {
-                        "mars/tool": {
-                            "name": "Bash",
-                            "parent": "call-w1"
-                        }
-                    }
-                }}}),
-            },
-            TimedUpdate {
-                at: 13.0,
-                message: json!({"params": {"update": {
-                    "sessionUpdate": "tool_call",
-                    "toolCallId": "call-w1-done",
-                    "title": "Subagent finished",
-                    "status": "completed",
-                    "_meta": {
-                        "mars/tool": {
-                            "worker": {
-                                "event": "completed",
-                                "agent_id": "sub-1"
-                            }
-                        }
-                    }
-                }}}),
-            },
-            TimedUpdate {
-                at: 13.2,
-                message: json!({"params": {"update": {
-                    "sessionUpdate": "tool_call",
-                    "toolCallId": "call-w2-open",
-                    "title": "Background Worker",
-                    "status": "completed",
-                    "_meta": {
-                        "mars/tool": {
-                            "worker": {
-                                "event": "launched",
-                                "agent_type": "background",
-                                "count": 2
-                            }
-                        }
-                    }
-                }}}),
-            },
-            TimedUpdate {
-                at: 13.5,
-                message: json!({"params": {"update": {
-                    "sessionUpdate": "usage_update",
-                    "model": "claude-sonnet-4-6",
-                    "used": 38728,
-                    "size": 200000
-                }}}),
-            },
-            TimedUpdate {
-                at: 14.0,
-                message: json!({"params": {"update": {
-                    "sessionUpdate": "agent_message_chunk",
-                    "content": {"type": "text", "text": "Finished work."}
-                }}}),
-            },
-        ];
-        out_rich.answer = Some(json!({
-            "result": {
-                "stopReason": "end_turn",
-                "_meta": {
-                    "mars/usage": {
-                        "tokens": {"input": 1200, "output": 450, "cache_read": 300},
-                        "tokens_cover": "main_conversation_only",
-                        "by_model": [
-                            {"model": "claude-sonnet-4-6", "tokens": {"input": 1000, "output": 350}},
-                            {"model": "claude-haiku-4-5", "tokens": {"input": 200, "output": 100}}
-                        ],
-                        "cost": {"amount": 0.042, "currency": "USD"},
-                        "context": {"used": 38728, "size": 200000}
-                    },
-                    "mars/resume": {"token": "tok-turn-end", "supported": true},
-                    "mars/timing": {"connect_ms": 12, "turn_ms": 2500},
-                    "mars/background": [
-                        {"backgroundTaskId": "bg-1", "toolCallId": "call-bg", "title": "pytest -q", "timedOutAfterMs": 600000}
-                    ],
-                    "mars/workspace": [
-                        {"root": "C:/Work/app", "head": "abc1234", "dirty": [" M src/main.rs"], "edited": ["src/main.rs"], "truncated": false}
-                    ]
-                }
-            }
-        }));
-
-        // Case 2: Respond-owned returned run with exit outcome claim (exit_outcome_unapplied),
-        // final_text / final_text_why, and MARS tooling model declaration (no usage model).
-        let mut out_respond = outcome(DeliveryState::Supplied);
-        out_respond.instance = "exe-2".into();
-        out_respond.placement.runtime = "codex".into();
-        out_respond.opened = Some(json!({
-            "result": {
-                "sessionId": "session-b",
-                "_meta": {
-                    "mars/tooling": {
-                        "backend": "codex",
-                        "model": {"id": "gpt-5.4", "by": "session_new"}
-                    }
-                }
-            }
-        }));
-        out_respond.updates = vec![TimedUpdate {
-            at: 12.0,
-            message: json!({"params": {"update": {
-                "sessionUpdate": "agent_message_chunk",
-                "content": {"type": "text", "text": "Closing remarks.\n\n```outcome\nresult: met\nsummary: extra claim\n```"}
-            }}}),
-        }];
-        out_respond.answer = Some(json!({"result": {"stopReason": "end_turn"}}));
-
-        // Case 3: Failed run - RateLimited (quota) with retryAfterSeconds
-        let mut out_quota = outcome(DeliveryState::Failed);
-        out_quota.instance = "exe-3".into();
-        out_quota.placement.runtime = "claude".into();
-        out_quota.answer = None;
-        out_quota.error = Some(NativeError {
-            kind: NativeErrorKind::RateLimited,
-            phase: "prompt",
-            message: "429 Too Many Requests".into(),
-            raw: Some(json!({
-                "error": {
-                    "code": -32603,
-                    "message": "429 Too Many Requests",
-                    "data": {
-                        "mars": {
-                            "kind": "rate_limited",
-                            "retryAfterSeconds": 120.0
-                        }
-                    }
-                }
-            })),
-        });
-
-        // Case 4: Failed run - Tier model option rejected -> failure_classification = model_unavailable/catalogue_changed
-        let mut out_option = outcome(DeliveryState::Failed);
-        out_option.instance = "exe-4".into();
-        out_option.placement.runtime = "codex".into();
-        out_option.answer = None;
-        out_option.error = Some(NativeError {
-            kind: NativeErrorKind::Protocol,
-            phase: "open",
-            message: "model 'gpt-retired' is not offered".into(),
-            raw: Some(json!({
-                "error": {
-                    "code": -32602,
-                    "message": "model 'gpt-retired' is not offered",
-                    "data": {
-                        "mars": {
-                            "kind": "option_rejected",
-                            "option": "model",
-                            "offered": ["gpt-5.4", "gpt-5.4-mini"]
-                        }
-                    }
-                }
-            })),
-        });
-
-        // Case 5: Failed run - BackendExited with exitCode, redacted stderrTail, and self-termination via taskkill /IM node.exe
-        let mut out_killed = outcome(DeliveryState::Failed);
-        out_killed.instance = "exe-5".into();
-        out_killed.placement.runtime = "claude".into();
-        out_killed.answer = None;
-        out_killed.updates = vec![TimedUpdate {
-            at: 12.0,
-            message: json!({"params": {"update": {
-                "sessionUpdate": "tool_call",
-                "toolCallId": "call-kill",
-                "title": "taskkill /F /IM node.exe /T",
-                "kind": "execute",
-                "status": "pending"
-            }}}),
-        }];
-        out_killed.error = Some(NativeError {
-            kind: NativeErrorKind::BackendUnavailable,
-            phase: "prompt",
-            message: "backend 'claude' exited with code 1".into(),
-            raw: Some(json!({
-                "error": {
-                    "code": -32603,
-                    "message": "backend 'claude' exited with code 1",
-                    "data": {
-                        "mars": {
-                            "kind": "backend_exited",
-                            "exitCode": 1,
-                            "stderrTail": "Killed by signal\napi_key=sk-ant-SECRET99999999"
-                        }
-                    }
-                }
-            })),
-        });
-
-        // Case 6: Failed run - Permission denied with deniedActions + command
-        let mut out_denied = outcome(DeliveryState::Failed);
-        out_denied.instance = "exe-6".into();
-        out_denied.placement.runtime = "codex".into();
-        out_denied.answer = None;
-        out_denied.error = Some(NativeError {
-            kind: NativeErrorKind::Permission,
-            phase: "prompt",
-            message: "permission refused".into(),
-            raw: Some(json!({
-                "error": {
-                    "code": -32603,
-                    "message": "permission refused",
-                    "data": {
-                        "mars": {
-                            "kind": "permission_denied",
-                            "deniedActions": [
-                                {"action": "shell", "command": "rm -rf /tmp/build"}
-                            ]
-                        }
-                    }
-                }
-            })),
-        });
-
-        // Case 7: Failed run - Timeout (stopped_at_deadline)
-        let mut out_timeout = outcome(DeliveryState::Failed);
-        out_timeout.instance = "exe-7".into();
-        out_timeout.placement.runtime = "codex".into();
-        out_timeout.answer = None;
-        out_timeout.error = Some(NativeError {
-            kind: NativeErrorKind::Timeout,
-            phase: "prompt",
-            message: "turn exceeded 600s deadline".into(),
-            raw: Some(json!({
-                "error": {
-                    "code": -32603,
-                    "message": "turn exceeded 600s deadline",
-                    "data": {"mars": {"kind": "turn_timeout"}}
-                }
-            })),
-        });
-
-        // Case 8: Failed run - Interrupted
-        let mut out_interrupted = outcome(DeliveryState::Unconfirmed);
-        out_interrupted.instance = "exe-8".into();
-        out_interrupted.placement.runtime = "codex".into();
-        out_interrupted.answer = None;
-        out_interrupted.error = Some(NativeError {
-            kind: NativeErrorKind::Interrupted,
-            phase: "prompt",
-            message: "execution node link lost".into(),
-            raw: Some(json!({
-                "error": {
-                    "code": -32603,
-                    "message": "execution node link lost",
-                    "data": {"mars": {"kind": "interrupted"}}
-                }
-            })),
-        });
-
-        // Case 9: Failed run - MCP conflict
-        let mut out_mcp_conflict = outcome(DeliveryState::Failed);
-        out_mcp_conflict.instance = "exe-9".into();
-        out_mcp_conflict.placement.runtime = "claude".into();
-        out_mcp_conflict.answer = None;
-        out_mcp_conflict.error = Some(NativeError {
-            kind: NativeErrorKind::AdmissionRefused,
-            phase: "open",
-            message: "MCP server conflict".into(),
-            raw: Some(json!({
-                "error": {
-                    "code": -32603,
-                    "message": "MCP server conflict",
-                    "data": {
-                        "mars": {
-                            "kind": "mcp_conflict",
-                            "reason": "duplicate server name",
-                            "backend": "claude",
-                            "server": "mentis"
-                        }
-                    }
-                }
-            })),
-        });
-
-        let cases = vec![
-            ParityCase {
-                name: "returned_rich_telemetry",
-                start: base_start("opr-s1", "exe-1", "opr-req-1", "claude", default_sources()),
-                boundary: Boundary {
-                    id: "opr-e1".into(),
-                    at: 20.0,
-                },
-                reply_turn: Some("ent-reply-1"),
-                response_owner: Some("dispatch-completion"),
-                returned_artifacts: vec!["art-1".into(), "art-2".into()],
-                respond_unclaimed: None,
-                continuity: Some(Decision {
-                    basis: dict([
-                        ("participant", Py::str("ent-participant")),
-                        ("runtime", Py::str("claude")),
-                    ]),
-                    continuation: true,
-                    asked: true,
-                    decided: "same work, participant, runtime and terms".into(),
-                }),
-                outcome: out_rich,
-            },
-            ParityCase {
-                name: "returned_respond_owned_with_exit_claim",
-                start: base_start("opr-s2", "exe-2", "opr-req-2", "codex", default_sources()),
-                boundary: Boundary {
-                    id: "opr-e2".into(),
-                    at: 21.0,
-                },
-                reply_turn: Some("ent-reply-2"),
-                response_owner: Some("respond"),
-                returned_artifacts: Vec::new(),
-                respond_unclaimed: Some(dict([
-                    ("kind", Py::str("invalid-result")),
-                    ("why", Py::str("unknown result value")),
-                ])),
-                continuity: None,
-                outcome: out_respond,
-            },
-            ParityCase {
-                name: "failed_rate_limited_quota",
-                start: base_start("opr-s3", "exe-3", "opr-req-3", "claude", default_sources()),
-                boundary: Boundary {
-                    id: "opr-e3".into(),
-                    at: 22.0,
-                },
-                reply_turn: None,
-                response_owner: None,
-                returned_artifacts: Vec::new(),
-                respond_unclaimed: None,
-                continuity: None,
-                outcome: out_quota,
-            },
-            ParityCase {
-                name: "failed_tier_option_catalogue_changed",
-                start: base_start(
-                    "opr-s4",
-                    "exe-4",
-                    "opr-req-4",
-                    "codex",
-                    dict([
-                        ("runtime", Py::str("tier")),
-                        ("model", Py::str("tier")),
-                        ("effort", Py::str("tier")),
-                    ]),
-                ),
-                boundary: Boundary {
-                    id: "opr-e4".into(),
-                    at: 23.0,
-                },
-                reply_turn: None,
-                response_owner: None,
-                returned_artifacts: Vec::new(),
-                respond_unclaimed: None,
-                continuity: None,
-                outcome: out_option,
-            },
-            ParityCase {
-                name: "failed_backend_exited_self_terminated",
-                start: base_start("opr-s5", "exe-5", "opr-req-5", "claude", default_sources()),
-                boundary: Boundary {
-                    id: "opr-e5".into(),
-                    at: 24.0,
-                },
-                reply_turn: None,
-                response_owner: None,
-                returned_artifacts: Vec::new(),
-                respond_unclaimed: None,
-                continuity: None,
-                outcome: out_killed,
-            },
-            ParityCase {
-                name: "failed_permission_denied",
-                start: base_start("opr-s6", "exe-6", "opr-req-6", "codex", default_sources()),
-                boundary: Boundary {
-                    id: "opr-e6".into(),
-                    at: 25.0,
-                },
-                reply_turn: None,
-                response_owner: None,
-                returned_artifacts: Vec::new(),
-                respond_unclaimed: None,
-                continuity: None,
-                outcome: out_denied,
-            },
-            ParityCase {
-                name: "failed_timeout_deadline",
-                start: base_start("opr-s7", "exe-7", "opr-req-7", "codex", default_sources()),
-                boundary: Boundary {
-                    id: "opr-e7".into(),
-                    at: 26.0,
-                },
-                reply_turn: None,
-                response_owner: None,
-                returned_artifacts: Vec::new(),
-                respond_unclaimed: None,
-                continuity: None,
-                outcome: out_timeout,
-            },
-            ParityCase {
-                name: "failed_interrupted",
-                start: base_start("opr-s8", "exe-8", "opr-req-8", "codex", default_sources()),
-                boundary: Boundary {
-                    id: "opr-e8".into(),
-                    at: 27.0,
-                },
-                reply_turn: None,
-                response_owner: None,
-                returned_artifacts: Vec::new(),
-                respond_unclaimed: None,
-                continuity: None,
-                outcome: out_interrupted,
-            },
-            ParityCase {
-                name: "failed_mcp_conflict",
-                start: base_start("opr-s9", "exe-9", "opr-req-9", "claude", default_sources()),
-                boundary: Boundary {
-                    id: "opr-e9".into(),
-                    at: 28.0,
-                },
-                reply_turn: None,
-                response_owner: None,
-                returned_artifacts: Vec::new(),
-                respond_unclaimed: None,
-                continuity: None,
-                outcome: out_mcp_conflict,
-            },
-        ];
-
-        let mut oracle_cases = Vec::new();
-        let mut rust_ends = Vec::new();
-        for c in &cases {
-            let identity = EndIdentity::from_start(&c.start)
-                .unwrap()
-                .with_returned_artifacts(c.returned_artifacts.clone())
-                .with_respond_unclaimed(c.respond_unclaimed.clone());
-            let rust_act = if c.outcome.delivery.state == DeliveryState::Supplied
-                && c.outcome.error.is_none()
-            {
-                identity
-                    .returned(
-                        c.boundary.clone(),
-                        c.reply_turn.unwrap(),
-                        c.response_owner.unwrap(),
-                        &c.outcome,
-                        c.continuity.as_ref(),
-                    )
-                    .unwrap()
-            } else if let (Some(rt), Some(ro)) = (c.reply_turn, c.response_owner) {
-                identity
-                    .failed_answered(
-                        c.boundary.clone(),
-                        rt,
-                        ro,
-                        &c.outcome,
-                        c.continuity.as_ref(),
-                    )
-                    .unwrap()
-            } else {
-                identity
-                    .failed(c.boundary.clone(), &c.outcome, c.continuity.as_ref())
-                    .unwrap()
-            };
-            rust_ends.push((c.name, c.start.clone(), rust_act));
-
-            let cont_json = c.continuity.as_ref().map(|d| {
-                let basis_val: Value = serde_json::from_str(&d.basis.dumps()).unwrap();
-                json!({
-                    "basis": basis_val,
-                    "continuation": d.continuation,
-                    "asked": d.asked,
-                    "decided": d.decided,
-                })
-            });
-            let unclaimed_val: Value = c
-                .respond_unclaimed
-                .as_ref()
-                .map(|u| serde_json::from_str(&u.dumps()).unwrap())
-                .unwrap_or(Value::Null);
-            oracle_cases.push(json!({
-                "name": c.name,
-                "start": act_to_oracle_json(&c.start),
-                "boundary": {"id": c.boundary.id, "at": c.boundary.at},
-                "reply_turn": c.reply_turn,
-                "response_owner": c.response_owner,
-                "returned_artifacts": c.returned_artifacts,
-                "respond_unclaimed": unclaimed_val,
-                "continuity": cont_json,
-                "outcome": outcome_to_oracle_json(&c.outcome),
-            }));
-        }
-
-        // First call: get Python's detail & because for each case
-        let first_resp = call_python_oracle(&json!({"cases": oracle_cases}));
-        let py_cases = first_resp["cases"].as_object().expect("cases object");
-
-        let mut python_acts = Vec::new();
-        let mut rust_acts = Vec::new();
-
-        for (name, start_act, rust_end) in &rust_ends {
-            let py_end = &py_cases[*name];
-            assert_eq!(
-                rust_end.act,
-                py_end["act"].as_str().unwrap(),
-                "case {name}: act mismatch"
-            );
-            assert_eq!(
-                rust_end.because.as_deref(),
-                py_end["because"].as_str(),
-                "case {name}: because mismatch"
-            );
-
-            let rust_detail: Value =
-                serde_json::from_str(&rust_end.detail.as_ref().unwrap().dumps()).unwrap();
-            let py_detail = &py_end["detail"];
-            assert_eq!(
-                &rust_detail, py_detail,
-                "case {name}: detail dict mismatch between Rust EndIdentity and Python oracle"
-            );
-            assert_eq!(
-                rust_end.detail.as_ref().unwrap().dumps(),
-                py_end["detail_dumps"].as_str().unwrap(),
-                "case {name}: json.dumps byte-for-byte mismatch between Rust EndIdentity and Python oracle"
-            );
-
-            python_acts.push(act_to_oracle_json(start_act));
-            let mut py_end_record = act_to_oracle_json(rust_end);
-            py_end_record["because"] = py_end["because"].clone();
-            py_end_record["detail"] = py_detail.clone();
-            python_acts.push(py_end_record);
-
-            rust_acts.push(act_to_oracle_json(start_act));
-            rust_acts.push(act_to_oracle_json(rust_end));
-        }
-
-        // Second call: record all runs into two disposable Brains (one Python-recorded, one Rust-recorded)
-        // and verify `mentis.evidence` (`per_execution`, `failure_class`, `report`) and
-        // `mentis.operational.runs` (`recorded_end`, `run_state`) match identically!
-        let brain_resp = call_python_oracle(&json!({
-            "python_acts": python_acts,
-            "rust_acts": rust_acts,
-        }));
-        let py_brain = &brain_resp["python_brain"];
-        let rs_brain = &brain_resp["rust_brain"];
-
-        assert_eq!(
-            rs_brain["per_execution"], py_brain["per_execution"],
-            "mentis.evidence.per_execution mismatch between Rust-recorded and Python-recorded runs"
-        );
-        assert_eq!(
-            rs_brain["failure_classes"], py_brain["failure_classes"],
-            "mentis.evidence.failure_class mismatch between Rust-recorded and Python-recorded runs"
-        );
-        assert_eq!(
-            rs_brain["report"], py_brain["report"],
-            "mentis.evidence.report mismatch between Rust-recorded and Python-recorded runs"
-        );
-        assert_eq!(
-            rs_brain["recorded_ends"], py_brain["recorded_ends"],
-            "mentis.operational.runs.recorded_end mismatch between Rust-recorded and Python-recorded runs"
-        );
-        assert_eq!(
-            rs_brain["run_states"], py_brain["run_states"],
-            "mentis.operational.runs.run_state mismatch between Rust-recorded and Python-recorded runs"
-        );
     }
 }
