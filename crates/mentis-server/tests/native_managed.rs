@@ -1721,7 +1721,9 @@ fn accepted_snapshot_start_reservation_and_acknowledgement_are_one_boundary() {
         sent_at: Some(1_796_100_101.0),
         acknowledged_at: Some(1_796_100_102.0),
     });
-    assert_eq!(count(&writer, "magnet-context-execution", None), 4);
+    // prepared (composition, with the start) + reserved + sent + unconfirmed + supplied, as Python
+    // audits a managed delivery.
+    assert_eq!(count(&writer, "magnet-context-execution", None), 5);
     let plan_before = reservation_plan(&writer);
     assert!(
         plan_before

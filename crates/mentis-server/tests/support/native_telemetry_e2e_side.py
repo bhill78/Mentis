@@ -77,10 +77,36 @@ OPEN = {
     # of the Workflow-change handling at all (authority_widened, authority_line, pending carrier
     # change): see m4select-STATUS "Found: Workflow change".
     "end.detail.runtime_session.workflow": "native signs another input than the Workflow-change line",
-    # Not telemetry: the managed request's delivery audit. Python records prepared, reserved, sent
-    # and supplied; native records three stages (`mars/managed.rs`).
-    "after.magnet-context-execution": "managed delivery audit has one fewer stage natively",
 }
+# THE MANAGED REQUEST'S DELIVERY AUDIT (`magnet-context-execution`, `mars/managed.rs`), compared act
+# by act now that native records Python's four stages (prepared, reserved, sent/failed, supplied):
+OPEN.update({
+    "after.magnet-context-execution[0].detail.prepared_payloads.full": "the full payload digests differ; NOT established whether beyond the run-specific ids the prompt carries (the oracle sees digests, not text)",
+    "after.magnet-context-execution[0].detail.requested_grant.persona": "native grant record lacks `persona`",
+    "after.magnet-context-execution[0].detail.requested_grant.delivered": "native grant record carries `delivered`, Python's grant basis does not",
+    "after.magnet-context-execution[0].detail.requested_grant.instance": "native grant record carries `instance`, Python's grant basis does not",
+    "after.magnet-context-execution[1].detail.grant.corpus": "native grant record lacks `corpus`",
+    "after.magnet-context-execution[1].detail.grant.persona": "native grant record lacks `persona`",
+    "after.magnet-context-execution[1].detail.prepared_payloads.full": "the full payload digests differ; NOT established whether beyond the run-specific ids the prompt carries (the oracle sees digests, not text)",
+    "after.magnet-context-execution[1].detail.phase": "native says phase `delivery` on the reservation; Python says none",
+    "after.magnet-context-execution[2].detail.delivery_at": "native keeps no instant for the delivery report",
+    "after.magnet-context-execution[2].detail.grant.corpus": "native grant record lacks `corpus`",
+    "after.magnet-context-execution[2].detail.grant.persona": "native grant record lacks `persona`",
+    "after.magnet-context-execution[2].detail.reservation.grant.corpus": "native grant record lacks `corpus`",
+    "after.magnet-context-execution[2].detail.reservation.grant.persona": "native grant record lacks `persona`",
+    "after.magnet-context-execution[2].detail.reservation.prepared_payloads.full": "the full payload digests differ; NOT established whether beyond the run-specific ids the prompt carries (the oracle sees digests, not text)",
+    "after.magnet-context-execution[3].detail.acknowledged": "native says `native_prompt` where Python says what acknowledged it (`session_update`)",
+    "after.magnet-context-execution[3].detail.delivery_at": "native keeps no instant for the delivery report",
+    "after.magnet-context-execution[3].detail.grant.corpus": "native grant record lacks `corpus`",
+    "after.magnet-context-execution[3].detail.grant.persona": "native grant record lacks `persona`",
+    "after.magnet-context-execution[3].detail.reservation.grant.corpus": "native grant record lacks `corpus`",
+    "after.magnet-context-execution[3].detail.reservation.grant.persona": "native grant record lacks `persona`",
+    "after.magnet-context-execution[3].detail.reservation.prepared_payloads.full": "the full payload digests differ; NOT established whether beyond the run-specific ids the prompt carries (the oracle sees digests, not text)",
+    "after.magnet-context-execution[3].detail.reported_state": "a turn that fails after its prompt was acknowledged is `failed` natively, `supplied` in Python",
+    "after.magnet-context-execution[3].detail.state": "a turn that fails after its prompt was acknowledged is `failed` natively, `supplied` in Python",
+    "after.magnet-context-execution[3].because": "native records no reason on a failed delivery report",
+    "after.magnet-context-execution[3].detail.acknowledged_at": "native stamps acknowledged_at where Python's prompt was never acknowledged",
+})
 # Mentis's tooling record (`mentis/execution/tooling.py`), which Python keeps under
 # `runtime_evidence.tooling`; native keeps MARS's raw `mars/tooling` there.
 _TOOLING = ("additional_directories", "command_cwd", "consent", "cwd", "disciplines",

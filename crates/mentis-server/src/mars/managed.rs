@@ -125,6 +125,10 @@ pub fn prepare(
     let reserved = identity.clone();
     let after_start: StartCommit = Box::new(move |tx| {
         // `execution-started` was appended immediately before this callback in this transaction.
+        // THE COMPOSED PAYLOAD, as Python audits it once composition is done and before the send
+        // gate (`MC.audit(..., "prepared", phase="composition")`): no grant is live yet, so it
+        // says the grant asked for and what was prepared; then the reservation.
+        audit_prepared(tx, &reserved)?;
         audit(
             tx,
             &reserved,
@@ -1241,6 +1245,46 @@ fn audit(
         execution: Some(i.execution.clone()),
         caused_by: Some(i.request.clone()),
         because: reason.map(str::to_owned),
+        detail: Some(detail),
+        ..ActRecord::default()
+    })?;
+    Ok(())
+}
+
+/// `MC.audit(cv, managed, "prepared", grant=None, run=started, requested_grant=grant_basis,
+/// prepared_payloads=..., phase="composition")`.
+fn audit_prepared(tx: &mut Txn<'_>, i: &Identity) -> Result<(), WriteError> {
+    let mut detail = pyjson::dict([("state", Py::str("prepared"))]);
+    for field in [
+        "op",
+        "authored_version",
+        "authored_parts_digest",
+        "text_digest",
+        "context_digest",
+        "policy",
+    ] {
+        detail.set(field, clone_field(&i.frozen, field).map_err(refused)?);
+    }
+    detail.set("grant", Py::None);
+    detail.set("run", Py::str(&i.run));
+    detail.set("requested_grant", i.grant.clone());
+    detail.set("prepared_payloads", i.payloads.clone());
+    detail.set("phase", Py::str("composition"));
+    tx.append_act(&ActRecord {
+        id: fresh_id(),
+        at: now(),
+        actor: i
+            .frozen
+            .get("author")
+            .and_then(Py::as_str)
+            .unwrap_or("mentis")
+            .into(),
+        act: AUDIT.into(),
+        conversation: Some(i.conversation.clone()),
+        turn: Some(i.turn.clone()),
+        execution: Some(i.execution.clone()),
+        caused_by: Some(i.request.clone()),
+        because: None,
         detail: Some(detail),
         ..ActRecord::default()
     })?;
