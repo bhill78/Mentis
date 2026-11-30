@@ -53,12 +53,14 @@ pub const MOVED: [&str; 21] = [
     "summon_participant",
     "attach_follow_up",
     "change_workflow",
+    "anchor",
+    "react",
 ];
 
 /// The ops this module answers for a hand-started session (`manual-session`) too, with the
 /// session's annotations on every act (`_session_annotations`).
 /// (`request_input` is not among them: `permitted` gives a session no wait of its own.)
-pub const SESSION_SERVED: [&str; 15] = [
+pub const SESSION_SERVED: [&str; 17] = [
     "contribute",
     "record_material",
     "challenge",
@@ -74,6 +76,8 @@ pub const SESSION_SERVED: [&str; 15] = [
     "summon_participant",
     "attach_follow_up",
     "change_workflow",
+    "anchor",
+    "react",
 ];
 
 /// The ops whose admission the owner's later word can change (`ORGANISES`): the door doesn't
@@ -102,6 +106,7 @@ pub fn family(op: &str) -> Option<&'static str> {
         "summon_participant" => Some("summon_participant"),
         "attach_follow_up" => Some("follow_ups"),
         "change_workflow" => Some("workflow_writes"),
+        "anchor" | "react" => Some("conversation_interactions"),
         "record_request" => Some("record_request"),
         "take_up" => Some("take_up"),
         "request_input" => Some("request_input"),
@@ -1269,6 +1274,8 @@ fn run(rec: &mut Rec<'_, '_>, op: &str, grant: &Grant, args: &Py, world: &mut Wo
         "summon_participant" => crate::summon_participant::summon_participant(rec, grant, args, world),
         "attach_follow_up" => crate::follow_ups::attach_follow_up(rec, grant, args, world),
         "change_workflow" => crate::change_workflow::change_workflow(rec, grant, args, world),
+        "anchor" => crate::conversation_interactions::anchor(rec, grant, args, world),
+        "react" => crate::conversation_interactions::react(rec, grant, args, world),
         _ => fwd("not a Turn op this answers"),
     }
 }
