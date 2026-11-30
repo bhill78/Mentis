@@ -662,7 +662,7 @@ fn check_where(
         return Ok(Ok(()));
     }
 
-    let here_desc = match w.here.as_deref() {
+    let _here_desc = match w.here.as_deref() {
         Some(h) => repr(h)?,
         None => "None".to_owned(),
     };
