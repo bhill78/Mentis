@@ -362,6 +362,7 @@ def seed(root, disputed=False):
     placed = answerable("p1", "@Coach answer where asked", ops=["respond"])
     placed_inside = post("a note in the thread", runs["p1"]["turn"])
     answerable("p2", "@Coach record how it went", ops=["propose_material"])
+    answerable("p3", "@Coach ask and then answer", ops=["respond"])
     p2_inside = post("what was tried", runs["p2"]["turn"])
     arm = {"placed_inside": placed_inside, "p2_inside": p2_inside,
            "promise": promise, "answered": answered, "delegated": delegated,

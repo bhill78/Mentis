@@ -130,6 +130,7 @@ pub(crate) const SUPERSEDES: &str = "supersedes";
 pub(crate) const EXPECTATION: &str = "expectation-recorded";
 const DISCOVERED: &str = "work-discovered";
 const FOLLOW_UP_ATTACHED: &str = "follow-up-attached";
+const DECISION_FORM_ATTACHED: &str = "decision-form-attached";
 
 const MAY_PURSUE_NOTE: &str = "kept and unassigned. The owner's follow-up permission covers it: it \
      can be picked up with delegate(expectation=...) without asking; nothing starts unless it is";
@@ -1110,10 +1111,10 @@ fn could_claim(text: &str) -> bool {
 
 /// The `respond` branch, for a reply that claims nothing and writes no choice: the run's identity
 /// checked against the record, one answer per run, the reply under the request's own post, its
-/// `turn-said`, and `_operate`'s rendering. A claim (`outcome`, `fulfils`, an outcome block) is
-/// completion's reconciliation and can start work, so it forwards, decided before anything is
-/// written; so does a written choice (`prose_decisions` raises a decision form from it) and a
-/// form waiting for this run's answer post.
+/// `turn-said`, any decision form of the run waiting for this post attached to it, and
+/// `_operate`'s rendering. A claim (`outcome`, `fulfils`, an outcome block) is completion's
+/// reconciliation and can start work, so it forwards, decided before anything is written; so does
+/// a written choice (`prose_decisions` raises a decision form from it).
 fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_>) -> R<Answer> {
     // The door's admission comes first, as Python's door asks it before `_operate`.
     if !admitted(rec, grant, "respond")? {
@@ -1227,11 +1228,6 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
     if render_report::could_hold_a_choice(&text) {
         return fwd("a reply that could hold a written choice (prose_decisions)");
     }
-    for a in rec.of_execution(&execution)? {
-        if a.is(DECISION_FORM) && a.turn.as_deref().is_none_or(str::is_empty) {
-            return fwd("a decision form waiting for this run's answer post");
-        }
-    }
     let turn = say(rec, world, &here, &w.actor, parts, Some(&own_turn), &w.wrote, Vec::new())?;
     let said_act = act(
         rec,
@@ -1250,18 +1246,63 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
             ("answers_turn", Py::str(&own_turn)),
         ]),
     )?;
+    // THIS IS THE RUN'S ANSWER POST, so a decision form it asked with no `on` goes on it now.
+    let attached = attach_pending_forms(rec, world, &execution, &turn, &w.actor)?;
     let rendering = rendering(rec, world, &text)?;
-    Ok(Answer {
-        status: 200,
-        body: pyjson::dict([
-            ("ok", Py::Bool(true)),
-            ("turn", Py::str(&turn)),
-            ("expectation", Py::str(&parent)),
-            ("said_act", Py::str(said_act)),
-            ("note", Py::str(RESPOND_NOTE)),
-            ("rendering", rendering),
-        ]),
-    })
+    let mut body = pyjson::dict([
+        ("ok", Py::Bool(true)),
+        ("turn", Py::str(&turn)),
+        ("expectation", Py::str(&parent)),
+        ("said_act", Py::str(said_act)),
+    ]);
+    if !attached.is_empty() {
+        body.set(
+            "decision_forms",
+            Py::List(attached.iter().map(Py::str).collect()),
+        );
+    }
+    body.set("note", Py::str(RESPOND_NOTE));
+    body.set("rendering", rendering);
+    Ok(Answer { status: 200, body })
+}
+
+/// `attach_pending_forms`: every decision form this execution asked with no `on`, and that is on
+/// no post yet, goes on `turn`, once: a form already on a post is never moved.
+fn attach_pending_forms(
+    rec: &mut Rec<'_, '_>,
+    world: &mut World<'_>,
+    execution: &str,
+    turn: &str,
+    actor: &str,
+) -> R<Vec<String>> {
+    let mut made = Vec::new();
+    for a in rec.of_execution(execution)? {
+        if !a.is(DECISION_FORM) || a.turn.as_deref().is_some_and(|t| !t.is_empty()) {
+            continue;
+        }
+        let already = rec.children(&a.id)?.into_iter().any(|c| {
+            c.is(DECISION_FORM_ATTACHED) && c.turn.as_deref().is_some_and(|t| !t.is_empty())
+        });
+        if already {
+            continue;
+        }
+        let conversation = crate::thread_placement::conversation_of(rec, turn)?;
+        act(
+            rec,
+            world,
+            actor,
+            DECISION_FORM_ATTACHED,
+            conversation.as_deref(),
+            Some(turn),
+            Some((&Some(execution.to_owned()), &None)),
+            Py::str("the run that asked it wrote its answer post"),
+            Some(&a.id),
+            Vec::new(),
+            pyjson::dict([("form", Py::str(&a.id)), ("post", Py::str(turn))]),
+        )?;
+        made.push(a.id);
+    }
+    Ok(made)
 }
 
 /// `worker.SESSION_UNDER`: what a hand-started session may call with `under`.
