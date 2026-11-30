@@ -41,6 +41,12 @@ ACCEPTED = {
     "start.detail.selection_inputs": "native node-then-runtime selection record (M4 contract)",
     "start.detail.selection_because": "native node-then-runtime selection record (M4 contract)",
     "start.detail.dispatch_admission": "native admission projection, checked again in the start transaction",
+    # `timing.steps` names each dispatcher's OWN steps so a slow segment can be attributed: Python's
+    # are its (workflow_checked, summoned, condensed, ...), native's are its (offers_read,
+    # admission_read). The named instants beside them (triggered_at, dispatch_began,
+    # selection_started, selection_done, ended, prompt_sent, first_event, last_event) are compared.
+    "start.detail.timing.steps": "each dispatcher's own steps",
+    "end.detail.timing.steps": "each dispatcher's own steps",
 }
 
 #: OPEN: native does not yet record what the Python dispatcher records. Each is a parity defect that
@@ -52,15 +58,10 @@ OPEN = {
     "start.detail.field_binding": "field provenance (dispatch.field_provenance) is not ported",
     "start.detail.field_sources": "field provenance (dispatch.field_provenance) is not ported",
     "start.detail.routing": "Python records its tier routing; native only what the request carried",
-    "start.detail.timing": "the native start records no clock spans",
+    "start.detail.timing.started_recorded": "the native start is appended later than it is composed; no instant kept",
     "end.detail.field_sources": "from the start's field provenance; failure_classification depends on it",
     "end.detail.routing": "from the start's routing",
-    "end.detail.timing.triggered_at": "from the start's clock spans",
-    "end.detail.timing.dispatch_began": "from the start's clock spans",
-    "end.detail.timing.selection_started": "from the start's clock spans",
-    "end.detail.timing.selection_done": "from the start's clock spans",
     "end.detail.timing.started_recorded": "from the start's clock spans",
-    "end.detail.timing.steps": "from the start's clock spans",
     "end.detail.timing.session_opened": "NativeOutcome keeps no instant for the session's opening",
     "end.detail.runtime_evidence.tooling": "native keeps MARS's raw mars/tooling, not Mentis's tooling record",
     "end.detail.rendering": "the reply's render check (web.render_check) is not ported",

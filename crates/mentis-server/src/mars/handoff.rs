@@ -43,13 +43,35 @@ pub struct Prepared {
     pub dispatch: PreparedDispatch,
 }
 
+/// The instants the caller holds from before the hand-off began (`detail.timing`, as Python's
+/// dispatch clock names them): when the dispatch was asked for, when it began, and when the
+/// execution nodes' offers had been read. Epoch seconds; absent where the caller has none.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Asked {
+    pub triggered_at: Option<f64>,
+    pub dispatch_began: Option<f64>,
+    pub offers_read: Option<f64>,
+}
+
 /// Compose a fresh native run from the request's current durable facts.
 pub fn compose(
     writer: &Writer,
     expectation: impl Into<String>,
     environment: Environment<'_>,
 ) -> Result<Prepared, String> {
+    compose_timed(writer, expectation, environment, Asked::default())
+}
+
+/// [`compose`], with the caller's own instants recorded in the start's `timing`.
+pub fn compose_timed(
+    writer: &Writer,
+    expectation: impl Into<String>,
+    environment: Environment<'_>,
+    asked: Asked,
+) -> Result<Prepared, String> {
+    let composing = now();
     let authored = admission::read(writer, environment.root, expectation)?;
+    let admission_read = now();
     if authored.resumed_from.as_deref() != environment.resumed_from {
         return Err("the native continuation hand-off does not match the record's unconsumed work-resumed act".into());
     }
@@ -112,7 +134,7 @@ pub fn compose(
     } else {
         authored.runtime_binding.clone()
     };
-    let request = production::Request {
+    let mut request = production::Request {
         identity: StartIdentity {
             id: run,
             at: now(),
@@ -188,6 +210,7 @@ pub fn compose(
         continuity_previous: previous,
         resumed_from: environment.resumed_from.is_some(),
     };
+    let selection_started = now();
     let selected = match production::select_dispatch(
         environment.offers,
         &request.selection,
@@ -199,6 +222,22 @@ pub fn compose(
             return Err(refusal);
         }
     };
+    // WHERE THE TIME WENT BEFORE THE START (`detail.timing`): Python's names where the instant
+    // means the same thing, and this dispatcher's own steps under `steps`. The run's end adds the
+    // boundary's and MARS's (`evidence::timing_facts`).
+    let began = asked.dispatch_began.unwrap_or(composing);
+    let mut steps = Vec::new();
+    if let Some(at) = asked.offers_read {
+        steps.push(("offers_read".to_owned(), Py::Float(at)));
+    }
+    steps.push(("admission_read".to_owned(), Py::Float(admission_read)));
+    request.context.timing = Some(pyjson::dict([
+        ("triggered_at", Py::Float(asked.triggered_at.unwrap_or(began))),
+        ("dispatch_began", Py::Float(began)),
+        ("steps", Py::Dict(steps)),
+        ("selection_started", Py::Float(selection_started)),
+        ("selection_done", Py::Float(now())),
+    ]));
     let dispatch = match production::compose_decided(
         environment.offers,
         environment.grants,

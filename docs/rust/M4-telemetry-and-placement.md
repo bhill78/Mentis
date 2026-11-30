@@ -39,8 +39,9 @@ For all seven endings, natively and in Python alike: `terminal`, `error`, `exit_
 `tokens`, `tokens_cover`, `tokens_by_model`, `cost`, `context_used`, `context_size`, the usage scalars
 (`used`, `size`), `observed_model` / `_how` / `_why_not`, `observed_effort` / `_why_not`,
 `observed_provider` / `_how`, `session_ref`, `runtime_session` (token, backend, supported and the
-basis members other than the three below), `timing.ended` / `prompt_sent` / `first_event` /
-`last_event` / `mars`, and in `runtime_evidence`: `stop_reason`, `error_kind`, `error`,
+basis members other than the three below), `timing.triggered_at` / `dispatch_began` /
+`selection_started` / `selection_done` / `ended` / `prompt_sent` / `first_event` / `last_event` /
+`mars` (the same instants named the same way; their values are each run's own clock), and in `runtime_evidence`: `stop_reason`, `error_kind`, `error`,
 `backend_exit_code`, `stderr_tail` (redacted), `session_id`, `started_at`, `finished_at`,
 `retry_after_s`, `resets_at`, `option`, `offered`, `denied`, `runtime_session`, `mcp`.
 
@@ -51,6 +52,7 @@ basis members other than the three below), `timing.ended` / `prompt_sent` / `fir
 | `end.detail.timing.loop_entered`, `.connected`, `.perform_called` | instants of Python's own event loop; the native dispatcher has no such loop or queue |
 | `end.detail.reasoning_items` | Python records null under MARS; native has counted `agent_thought_chunk` updates since M4's first end act |
 | `start.detail.selection`, `.selection_inputs`, `.selection_because`, `.dispatch_admission` | native selection is node first, then runtime, and records that decision in its own shape |
+| `start.detail.timing.steps`, `end.detail.timing.steps` | each dispatcher names its own steps there (native: `offers_read`, `admission_read`); the named instants beside them are compared |
 
 ## Open differences (parity defects M4 still owes)
 
@@ -58,7 +60,7 @@ The test lists each (`OPEN` in the side script) so that everything else is pinne
 
 | Path | What is missing natively |
 | --- | --- |
-| `start.detail.timing`, and so `end.detail.timing.triggered_at`, `.dispatch_began`, `.selection_started`, `.selection_done`, `.started_recorded`, `.steps` | the native start records no clock spans |
+| `start.detail.timing.started_recorded`, `end.detail.timing.started_recorded` | the native start is appended later than it is composed, and no instant is kept for it |
 | `end.detail.timing.session_opened` | `NativeOutcome` keeps no instant for the session's opening |
 | `start.detail.field_binding`, `start.detail.field_sources`, `end.detail.field_sources` | `dispatch.field_provenance` is not ported; without it `failure_classification` (`option_failure`) can never be derived for a tier-chosen option |
 | `start.detail.routing`, `end.detail.routing` | Python records its tier routing; native records only what the request carried |
