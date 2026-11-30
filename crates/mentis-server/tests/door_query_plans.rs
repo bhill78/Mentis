@@ -800,6 +800,11 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_server::turns::INPUT_STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }
+    // And the fills' (`turns::FILL_STATEMENTS`): a block's sets and members, its post's line, and
+    // every timer set for time spent (`def_name`-indexed).
+    for sql in mentis_server::turns::FILL_STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
     // And `record_outcome`'s (`turns::OUTCOME_STATEMENTS`): the record's challenges, the links
     // that close one, and whether a carrier was ever delivered anything.
     for sql in mentis_server::turns::OUTCOME_STATEMENTS {
