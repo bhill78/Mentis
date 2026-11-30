@@ -1,0 +1,199 @@
+# M5 remaining: every route and op that can still forward to Python
+
+Coordinator requirement (2026-11-30 01:00, `builders/m5find.md`): M5 is complete when its Python
+routes are retired (MIGRATION-PLAN.md M5 row: posting, fields, threads, composition, condensation,
+brief, recall, find, governance read and write; `conversation/*`, `fluid` commands). This document
+is the inventory of what still forwards, the exact shapes that forward, and for each whether it is a
+**mandatory core path** or an **optional capability** under the Python boundary in RULES.md.
+
+Mechanics of a forward, for every entry below: the Rust front answers what it owns and returns
+`NotOwned` for the rest; with Python attached the request is proxied byte for byte; in the
+Python-free core the same shape is answered as an unavailable capability (503), never sent to a dead
+upstream. "Forward" below always means this seam.
+
+Classification rule applied (RULES.md, owner 2026-11-29): a shape is **mandatory core** when the
+Mentis core must do it without Python — posting, conversation and thread reading, retrieval,
+composition and governance over the record. A shape is an **optional capability** only when it
+depends on Python's ecosystem (Sources/document acquisition) and already degrades as "unavailable".
+No forward may be declared optional to avoid porting a record feature.
+
+## 1. Posting — MANDATORY CORE
+
+The native posting door is `POST /fluid/api/posts` (`crates/mentis-server/src/front/post.rs`), for
+two shapes: the plain `record-only` post (`text`, optional `replies_to` and `op`), and
+`ask-participant` for new work (`crates/mentis-server/src/agent_post.rs`, `M5-agent-post.md`).
+Everything else about posting forwards.
+
+### 1.1 A request addressed to an agent — the owner-asked work path (mandatory; m7offline2 finding)
+
+The Python-free core cannot record a new owner request for an agent: a post with
+`action: "ask-participant"` or `"ask-mentis"`, or any `dispatch` spec, answers 503 without Python.
+This is the core loop of the product (posting that addresses an agent → expectation recorded →
+dispatch), so it is the first mandatory family.
+
+Native target shapes, in order (each richer element stays a compat forward until owned):
+
+1. **Done** — `ask-participant` for new work, as the composer sends it: plain text parts, Topics,
+   one or more specs with named runtime/model/effort, Persona selection and `coordinate`, the
+   declared-default judge, and the native dispatch hand-off (`M5-agent-post.md`).
+2. `replies_to` with no continuation candidates; then continuations (`posting.continuation`,
+   `continued_request`, inherited requirements and Workflows).
+3. `governed` references, `consent`, `follow_up`, `execution_mode`, `authority`,
+   `requires`/`difficulty`, `repository`, `reach`, and `yield_to_review`'s `review_of` inputs.
+4. `ask-mentis` intake (`intake_carrier`, `follow_up_target`/`attach_at_posting`,
+   `carry_unaddressed` with join/assign/`grant_authority(AUTHORITY)`), then `ask_mentis`
+   permission objects.
+5. `chose` (decision answers, withdrawals, reconsiderations) on posts.
+
+### 1.2 The production posting door (mandatory)
+
+`POST /api/conversations/<id>/turns` has no Rust route at all; every post through it forwards.
+It is the same `posting.post` operation behind another door, so it lands with §1.1, not as separate
+work.
+
+### 1.3 Richer post bodies (mandatory)
+
+`parts` beyond one plain-text part, `addressed_to` without dispatch, `topics` filing, `because`,
+staged artifact submissions (`artifacts.staged_parts`/`submit_staged`), anchor parts
+(`anchors.check_parts`), object references (`objectref.refusal`) and the inert/deleted-reference
+refusals (`inert_refusal`) all forward today. Anchors and inert/version refusals are record reads
+that exist in Rust for the read side; staged submissions attach to the artifacts family.
+
+### 1.4 Fluid post commands (mandatory)
+
+`POST /fluid/api/posts/<id>/address` (late addressing and `ask-participant` on an existing Turn),
+`.../edit`, `.../delete`, `.../topics`, `.../unfile`, `.../move`, `.../reactions`,
+`.../comments` (anchored replies), `.../deep-dives` and `DELETE /fluid/api/reactions/<id>` are
+Python-only routes (`mentis/fluid/commands.py`). The `anchor`/`react` *worker ops* are native
+(`conversation_interactions`); the owner-facing routes are not. `POST /fluid/api/requests` (managed
+Magnet requests) is the M6/M4 managed door, not M5.
+
+## 2. Conversation and Turn reads — MANDATORY CORE seams
+
+Every read below is native for the bounded shape; these are the shapes that still forward:
+
+| Route | Shapes that forward whole | Where the seam lives |
+|---|---|---|
+| `GET /api/conversations/<id>` legacy form (`batch=`, no `window=`) | the entire legacy aggregate read; it becomes native piecewise as the seams below close | Python `handle_get` legacy branch; Quiet uses `window=` |
+| window (`window=N`, `recent/before/around/after`) | `pending` Turns: a line `presented` can't read, a body without a list of parts or a non-object part, an anchor whose view isn't ported, an artifact whose Admission isn't readable (none on TEST's five largest, 2026-11-29) | `mentis-ops::conversation_window`; pending ids are served through `/api/turns` |
+| secondary (`window=secondary`, and `/api/turns?ids=&fields=`) | an edited or deleted line, a non-Turn id or a body without parts/addressees lists, an ask whose answer may continue authorised work (`continues_work`), an answering reply `presented` can't read, a later addressing/failure observation ambiguity, an unreadable batch member (ask state, decision form, returned artifact) | `mentis-ops::conversation_secondary` |
+| thread (`GET /api/conversations/<id>/thread/<root>`) | **a thread over 64 Turns**, and any member whose Turn view isn't exact (edited/deleted, non-text parts, unported anchor/artifact shapes) | `mentis-ops::views::ThreadView` (`views.rs:1417`) |
+| `GET /api/conversations/<id>/linked` | more than 64 active links; edited/deleted or non-text linked Turns; Topic filings, parents, anchors, recovery/discovered-work/ask shapes; unreadable returned artifacts | `mentis-ops::conversation_live::ConversationLinked` |
+| `GET /api/conversations/<id>/awaiting`, `/failures` | edited/deleted addressed Turns; ambiguous or unreadable failure evidence | `conversation_live::ConversationResponses` |
+| `GET /api/conversations/<id>/owed` | an obligation state the shared projection cannot read | `conversation_live` owed projection |
+| `GET /api/conversations/<id>/instructions` | an exotic structured declared-field value Rust cannot spell as Python renders it | `conversation_live::ConversationInstructions` |
+| window topic focus | `topic=` combined with `window=thread` or `window=ids`; `around=` naming a Turn not of the Topic (Python's named refusal) | `conversation_window` topic path |
+| `GET /api/turns?ids=&fields=` | any pending Turn (Python keeps its per-id exception rows) | `TurnFields` |
+
+Of these, the ordinary shapes — edited/deleted Turns, threads over 64, more-than-64 links, the
+`continues_work` ask — are mandatory: they occur in normal use of any long-lived Conversation.
+Truly unportable renderings (a Python exception path as the answer) remain Python's own words by
+design and are the narrowest possible residual.
+
+## 3. Composition: `recall` and `brief` — MANDATORY CORE seams
+
+`recall` (worker op) is native for: no-overlap answers, simple and formed governing material,
+Workflow/Discipline guidance, plain adopted knowledge with provably equivalent (newest-first)
+ranking, plain recorded experience, recording provenance, ordinary basis, adoption status, outcomes,
+modern challenges, derived neighbourhoods and `why_this_holds` evidence. Still forwarding whole
+(`mentis-ops::recall`):
+
+- **Mixed, non-equivalent corpus-statistical ranks.** Python orders unequal matches by BM25 over
+  corpus-wide term frequency and median propositional length; scanning unrelated material would
+  violate the scoped-cost rule. Closing this needs transactionally maintained ranking statistics
+  (or a proved equivalent indexed statistic) in an additive migration, with tenfold coverage.
+  MANDATORY: retrieval accuracy is not tradeable (RULES.md), and mixed-rank questions are ordinary.
+- More than 64 FTS candidates for a question's tokens (bounded-candidate proof breaks).
+- Links outside the owned vocabulary on a matched entry (any `KNOWLEDGE_LINK` not in the ported
+  set), legacy objection-to-evidence `supports` links, and a recording act Python prefers that Rust
+  cannot resolve.
+
+`brief` (worker op) is native for ordinary compact briefs over the kept per-Conversation
+`ConversationWork` candidate view. Still forwarding whole (`mentis-ops::brief`):
+
+- **Durable open runs** (a run recorded `execution-started` with no end changes CurrentWork
+  ordering `unknown` vs `in_flight`): needs the checked Rust live overlay plumbed into this
+  composer. MANDATORY — an open run is the normal state while work happens.
+- **Deeper or answered delegated trees** (nested delegation, a delegated child already answered or
+  failed). MANDATORY.
+- **Forms in outstanding work** (a fillable block on a carried post). MANDATORY.
+- **Rich Turn titles** (non-plain text in the work Turn's title rendering). MANDATORY.
+- **`detail: true` briefs** (the detailed form). MANDATORY.
+- Rich Persona/Workflow/expectation/current-work shapes in the durable caller composition.
+  MANDATORY where ordinary (a carried Workflow), forwarded only while unported.
+
+## 4. `find` — seams
+
+Native: identity, coordinates, record names, title and prose retrieval over the FTS5 indexes with
+progressive expansion (`docs/rust/M5-find.md`). Still forwarding:
+
+- **One- and two-character substring questions.** FTS5 trigram postings cannot prove completeness
+  below three characters, so Rust forwards rather than answer partially. MANDATORY (retrieval
+  completeness): needs a bounded completeness proof for short needles (e.g. a candidate scan
+  confined to the trigram index's vocabulary, or an accepted documented widening of the seam with
+  owner sign-off — decision to record when the family is picked up).
+- **A matching Turn carrying a fillable block.** Python's render rules add block and field hits to
+  the answer. MANDATORY with the forms family (§5 `answer`).
+- **A Brain with a declared Source.** OPTIONAL CAPABILITY, declared: acquired-source content is the
+  Sources capability (M6 host), which stays on the Python boundary and degrades as unavailable.
+  This forward may remain.
+
+## 5. Worker ops still forwarded in M5's scope — MANDATORY CORE
+
+Two ops on the agent door belong to M5's posting/governance surface and still forward
+(`mentis/worker.py`; neither is in `worker_reads::MOVED`, `object_worker_reads::MOVED`, or any
+`turns::family`):
+
+- **`answer`** — record one field's value of a fillable block (or refuse), including the
+  on-an-owner-form path that records P2b's interpretation instead. Forms are core conversation
+  features; `request_decision` is already native, so answers must be too.
+- **`timer`** — read a timer block / time spent, and mark the owner's timer on the owner's explicit
+  direction (`timers.timer_state`/`time_spent`/`mark`).
+
+Not M5 (tracked by their own rows, listed so nothing is double-counted): `orient`,
+`work_overview`, `delegate`, `await_work`, `arm_detached`, `deep_dive`, `resume_intake`,
+`workspace_objects` are M4 (dispatch/live state); `sources`, `source_history`, `source_links`,
+`read_source`, `search_sources`, `write_source` are M6. `record_verdict` is native
+(`review_evidence`); `attach_follow_up` is native (`follow_ups`); `change_workflow` is native
+(`workflow_writes`); `summon_participant`, `anchor`, `react` are native.
+
+## 6. Governance routes — MANDATORY CORE (M5 row: "governance read and write")
+
+None of these has a Rust route today; each forwards (503 without Python). They are record reads and
+writes over `entry`/`operational`, in scope for M5's row:
+
+- Reads: `GET /api/governance/history`, `/standing`, `/execution`, `/applies`, `/conditions`,
+  `/deliveries`, `/questions`, `/since`, `/disputes`, `/subjects`, `/authoring`, `GET
+  /api/governed`, `GET /api/ladder/<id>`, `GET /api/suitability` (and its per-item form).
+- The composition preview `GET /api/context` (the condensation engine's public door — the
+  "condensation" half of the M5 row) and `GET /api/context-cache` (its statistics).
+- Writes: `POST /api/suitability/<id>/establish|decline|supersede` (owner governance decisions over
+  the ladder; the worker-side `propose_suitability` is already native).
+
+Adjacent, not M5: `/api/owed`, `/api/work*` and `/api/gravity` read the kept CurrentWork/live model
+and belong to M4's row; `/api/governance/arrive` (POST) should be classified when the governance
+family is picked up (read the code before promising it either way).
+
+## 7. Evidence — done
+
+`GET /api/evidence/models` is native with no forwarding shapes (family checkpoint "model evidence
+report", head `38ebeec1`).
+
+## Port order (mandatory families)
+
+1. **Agent request post** (§1.1 slice 1, with §1.2's door): the Python-free core's missing core
+   loop. Behind `MENTIS_RUST_WRITES` (new `posting` family) while Python is attached; the
+   no-Python route table gains it with `python_handler: false`.
+2. **Thread/linked/read seams of ordinary shape** (§2: >64 threads, edited/deleted Turns,
+   `continues_work` asks, >64 links, topic+thread/ids).
+3. **Brief live overlay + delegated trees + forms + detailed briefs** (§3), then **recall mixed
+   ranks** with maintained ranking statistics (needs its own additive migration).
+4. **Forms family**: `answer`, `timer`, fillable-block `find` hits (§4, §5).
+5. **Governance routes** (§6), reads then suitability writes.
+6. **Richer post bodies and Fluid post commands** (§1.3, §1.4), then legacy aggregate retirement
+   when its pieces no longer forward.
+
+Completion rule: when this document's mandatory sections are all native (each with oracle parity,
+EXPLAIN-indexed statements and tenfold guards) and the remaining forwards are exactly the declared
+optional capabilities, M5's Python routes can be retired family by family and the lane claims
+READY FOR INTEGRATION with this document's final state.

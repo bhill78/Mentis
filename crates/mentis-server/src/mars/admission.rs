@@ -24,6 +24,8 @@ const REASSIGNED: &str = "work-reassigned";
 const RETRIED: &str = "work-retried";
 const RUNTIME_BOUND: &str = "runtime-bound";
 const ROUTED: &str = "agent-request-routed";
+pub const ENTRIES_OF_KIND: &str =
+    "SELECT id FROM entry WHERE family = 'entry' AND def_name = ?1 ORDER BY seq";
 pub const RUNTIME_DEFAULTS_READ: &str = "SELECT id, body, recorded_at FROM entry \
      WHERE def_name = 'runtime-default' ORDER BY seq";
 
@@ -423,7 +425,7 @@ fn persona_name(rec: &mut Rec<'_, '_>, persona: Option<&str>) -> Result<String, 
         .unwrap_or_default())
 }
 
-fn runtime_default(
+pub(crate) fn runtime_default(
     rec: &mut Rec<'_, '_>,
     participant: &str,
 ) -> Result<Option<RuntimeDefault>, WriteError> {
@@ -547,7 +549,7 @@ fn runtime_binding(
     Ok((None, Some("auto".into()), None, None))
 }
 
-fn governing_components(
+pub(crate) fn governing_components(
     rec: &mut Rec<'_, '_>,
     conversation: &str,
     persona: Option<&str>,
@@ -610,7 +612,7 @@ fn governing_components(
     Ok(out)
 }
 
-fn placed_at(rec: &mut Rec<'_, '_>, destination: &str) -> Result<Vec<String>, WriteError> {
+pub(crate) fn placed_at(rec: &mut Rec<'_, '_>, destination: &str) -> Result<Vec<String>, WriteError> {
     let links = rec
         .links_to(destination, "scoped-to")
         .map_err(policy_read)?;
@@ -624,9 +626,8 @@ fn placed_at(rec: &mut Rec<'_, '_>, destination: &str) -> Result<Vec<String>, Wr
 }
 
 fn entries_of_kind(rec: &mut Rec<'_, '_>, kind: &str) -> Result<Vec<String>, WriteError> {
-    const IDS: &str = "SELECT id FROM entry WHERE family = 'entry' AND def_name = ?1 ORDER BY seq";
     let mut ids = Vec::new();
-    rec.tx.query(IDS, &[Param::Text(kind)], &mut |row| {
+    rec.tx.query(ENTRIES_OF_KIND, &[Param::Text(kind)], &mut |row| {
         if let Some(id) = row.value(0)?.text() {
             ids.push(id.to_owned());
         }
@@ -901,7 +902,7 @@ fn managed_context(rec: &mut Rec<'_, '_>, turn: &str) -> Result<Option<Py>, Writ
     }
 }
 
-fn model_need(routing: Option<&Py>) -> Result<model::Need, WriteError> {
+pub(crate) fn model_need(routing: Option<&Py>) -> Result<model::Need, WriteError> {
     let routing = routing.filter(|value| matches!(value, Py::Dict(_)));
     let forced: Vec<String> = ["review", "authority_sensitive"]
         .into_iter()
