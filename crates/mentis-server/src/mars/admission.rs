@@ -148,11 +148,20 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         .map(|act| act.seq)
         .max()
         .unwrap_or_default();
-    let resumed_from = children
+    // A CONTINUATION IS A RESUMPTION `claim_resumption` RECORDED. `resume_intake` writes the same
+    // act name for a request intake could not assign (detail `resumes`, the unresolved act): that
+    // request has never run, its dispatch carries no `resumed_from`, and Python's dispatcher ran
+    // it as a first run. Read as a continuation it could never start: the hand-off would not
+    // match the record.
+    let mut resumed_from = None;
+    for act in children
         .iter()
         .filter(|act| act.is("work-resumed") && act.seq > latest_start)
-        .max_by_key(|act| act.seq)
-        .map(|act| act.id.clone());
+    {
+        if act.detail_get("resumes").map_err(policy_read)?.is_none() {
+            resumed_from = Some(act.id.clone());
+        }
+    }
     let resume_detail = resumed_from.as_ref().and_then(|id| {
         children
             .iter()

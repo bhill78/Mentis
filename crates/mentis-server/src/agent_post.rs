@@ -490,6 +490,11 @@ fn stands(rec: &mut Rec<'_, '_>, id: &str) -> R<bool> {
     Ok(standings(rec, &[id.to_owned()])?.get(id).is_some_and(|s| s.0))
 }
 
+/// Whether a Magnet claims this Conversation, so a request in it is a managed one.
+pub(crate) fn claimed_by_a_magnet(rec: &mut Rec<'_, '_>, conversation: &str) -> R<bool> {
+    Ok(magnet_of(rec, conversation)?.is_some())
+}
+
 /// The one Magnet this Conversation is claimed by, `Ok(None)` for none.
 fn magnet_of(rec: &mut Rec<'_, '_>, conversation: &str) -> R<Option<String>> {
     let mut magnets = BTreeSet::new();

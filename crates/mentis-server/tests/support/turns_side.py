@@ -465,6 +465,29 @@ def seed(root, disputed=False):
     cv.record_act(actor=coach, act="execution-started", conversation=c1, turn=dat,
                   execution="E-files", runtime="claude", caused_by=with_files)
     os.remove(_held.path(root, made[2][1]))
+    # Requests intake could not assign when they were asked (nobody was designated then), and
+    # the designation made since: one to resume, one somebody replied to meanwhile, one already
+    # carried, one claimed met, one whose owner declined coordination.
+    def unassigned(words, detail=None):
+        t = cv.say(c1, owner, [text(words)])
+        e = cv.expect(t, of=None, kind="result", by=owner,
+                      detail={"requires": ["call_mentis_tools"], **(detail or {})})
+        u = cv.record_act(actor=owner, act="assignment-unresolved", conversation=c1, turn=t,
+                          caused_by=e, because="no Participant is designated to carry requests "
+                                               "addressed to nobody in this Brain",
+                          detail={"reason": "none in force", "candidates": []})
+        return e, t, u
+    in_open, in_open_turn, in_open_act = unassigned("please look at the logs")
+    in_replied, in_replied_turn, _ = unassigned("and the metrics")
+    cv.say(c1, coach, [text("on it")], replies_to=in_replied_turn)
+    in_carried, _, _ = unassigned("and the alerts")
+    cv.assign(in_carried, builder, by=owner)
+    in_met, in_met_turn, _ = unassigned("and the dashboards")
+    cv.record_act(actor=owner, act="expectation-met", conversation=c1, turn=in_met_turn,
+                  caused_by=in_met)
+    in_plain, _, _ = unassigned("no coordinating, please", {"coordinate": False})
+    intake_persona = cv.define_persona("Intake", "Carry what is addressed to nobody.")
+    designation = cv.designate_intake_carrier(coach, intake_persona, attributed_to=owner)
     from mentis import session_identity
     cli_agent = _id(corpus.write(
         kind="participant", body={"alias": "@cli-real",
@@ -516,7 +539,9 @@ def seed(root, disputed=False):
     print(json.dumps({
         "arm": arm, "fu_req": fu_req, "fu_req2": fu_req2, "fu_child": fu_child,
         "fu_done": fu_done, "gone_req": gone_req, "care": care, "maker": maker,
-        "build_workflow": build_workflow, "cli_agent": cli_agent, "manual": manual, "declares": declares, "rv_done": rv_done, "rv_dirty": rv_dirty, "ra_first": ra_first, "with_files": with_files,
+        "build_workflow": build_workflow, "cli_agent": cli_agent, "manual": manual, "declares": declares, "rv_done": rv_done, "rv_dirty": rv_dirty, "ra_first": ra_first, "with_files": with_files, "in_open": in_open, "in_replied": in_replied,
+        "in_carried": in_carried, "in_met": in_met, "in_plain": in_plain,
+        "in_open_act": in_open_act, "designation": designation,
         "files": [m[0] for m in made],
         "owner": owner, "coach": coach, "builder": builder, "c1": c1, "c2": c2, "c3": c3,
         "plain": plain, "deep": deep, "finding": finding, "free": free, "widened": widened,

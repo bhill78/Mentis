@@ -1353,6 +1353,35 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&none, op, to(json!({}), "dl_none"));
     let parked = grant(&s("coach"), "E-dl-parked", Some(&s("s_parked")), &c1);
     step(&parked, op, to(json!({}), "dl_parked"));
+    // `resume_intake`: a coordinating run carries a request intake could not assign, as itself.
+    let op = "resume_intake";
+    let mut coordinating = grant(&s("coach"), "E-coord", Some(&s("coord_req")), &c1);
+    coordinating["scope"] = json!("organising");
+    coordinating["operations"] = json!(["coordinate"]);
+    let resume = |which: Value, key: &str| json!({"expectation": which, "op_key": key});
+    // Resumed once: the resumption, the assignment naming it, the request's authority, and its
+    // dispatch for the door. Again, it is carried and is refused; its resend is the first answer.
+    step(&coordinating, op, resume(json!(format!(" {} ", s("in_open"))), "ri1"));
+    step(&coordinating, op, resume(json!(format!(" {} ", s("in_open"))), "ri1"));
+    step(&coordinating, op, resume(json!(s("in_open")), "ri2"));
+    // The owner declined coordination for one: it is carried with no authority to organise.
+    step(&coordinating, op, resume(json!(s("in_plain")), "ri3"));
+    // What is refused, each for its own reason, with nothing written.
+    for (n, which) in [
+        json!(s("in_replied")),
+        json!(s("in_carried")),
+        json!(s("in_met")),
+        json!(s("plain")),
+        json!("opr-ffffffffffff"),
+        json!(s("in_open_act")),
+        json!(""),
+        Value::Null,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        step(&coordinating, op, resume(which, &format!("ri_no{n}")));
+    }
     // What each side pins for an arm: the token it draws and the address the server answers at.
     for (n, s) in out.iter_mut().enumerate() {
         if s["op"] == "arm_detached" {
@@ -3313,4 +3342,87 @@ fn delegate_cost_is_independent_of_tenfold_unrelated_history() {
         large <= small.saturating_mul(10).max(Duration::from_millis(50)),
         "tenfold unrelated-history guard: {small:?} -> {large:?}"
     );
+}
+
+/// `resume_intake` leaves to Python what it does not read, with nothing written: every request
+/// at once, and a hand-started session.
+#[test]
+fn what_resume_intake_forwards_it_leaves_unwritten() {
+    let (base, ids) = seeded("resume-intake-forward");
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let mut coordinating = grant(&s("coach"), "E-coord", Some(&s("coord_req")), &s("c1"));
+    coordinating["scope"] = json!("organising");
+    coordinating["operations"] = json!(["coordinate"]);
+    let mut session = coordinating.clone();
+    session["scope"] = json!("manual-session");
+    // A run whose request the record grants no `coordinate`: what its grant was minted with is
+    // not what decides (the authority in force is), so this is a request with none.
+    let uncoordinated = grant(&s("coach"), "E-plain", Some(&s("plain")), &s("c1"));
+    let cases = [
+        (coordinating.clone(), json!({"expectation": "all", "op_key": "rf1"})),
+        (coordinating.clone(), json!({"expectation": ["a"], "op_key": "rf2"})),
+        (session, json!({"expectation": s("in_open"), "op_key": "rf3"})),
+        // Not admitted by the authority in force: Python's door words that refusal.
+        (uncoordinated, json!({"expectation": s("in_open"), "op_key": "rf4"})),
+    ];
+    let before = rows(&base);
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    for (i, (g, args)) in cases.iter().enumerate() {
+        let step = json!({"grant": g, "op": "resume_intake", "args": args, "at": T0,
+                          "ids": (0..20).map(|n| format!("rf{i}-{n}")).collect::<Vec<_>>()});
+        let got = rust_answer(&writer, &w, &step);
+        assert!(got.get("forwarded").is_some(), "case {i} forwards: {got}");
+        println!("case {i}: {}", got["forwarded"]);
+    }
+    drop(writer);
+    task.join();
+    assert_eq!(rows(&base), before, "nothing written");
+}
+
+/// Two coordinating runs resuming one request at the same moment: exactly one carries it, and the
+/// other is told it is already assigned. Idempotent by the record, not by a key.
+#[test]
+fn concurrent_resumptions_of_one_intake_request_assign_it_once() {
+    let (base, ids) = seeded("resume-intake-concurrent");
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let mut coordinating = grant(&s("coach"), "E-coord", Some(&s("coord_req")), &s("c1"));
+    coordinating["scope"] = json!("organising");
+    coordinating["operations"] = json!(["coordinate"]);
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let writer = Arc::new(writer);
+    let answers: Vec<Value> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..16)
+            .map(|i| {
+                let (writer, w, g, which) =
+                    (writer.clone(), w.clone(), coordinating.clone(), s("in_open"));
+                scope.spawn(move || {
+                    let step = json!({"grant": g, "op": "resume_intake",
+                        "args": {"expectation": which, "op_key": format!("each-{i}")}, "at": T0,
+                        "ids": (0..8).map(|n| format!("ri{i:02}-{n}")).collect::<Vec<_>>()});
+                    rust_answer(&writer, &w, &step)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    drop(writer);
+    task.join();
+    let resumed: Vec<&Value> = answers
+        .iter()
+        .filter(|a| a["body"]["resumed"] == json!(true))
+        .collect();
+    assert_eq!(resumed.len(), 1, "one resumption: {answers:?}");
+    for a in answers.iter().filter(|a| a["body"]["resumed"] != json!(true)) {
+        assert!(
+            a["body"]["error"].as_str().unwrap().contains("already assigned"),
+            "{a}"
+        );
+    }
+    let assigned = rows(&base)["operational"]
+        .iter()
+        .filter(|r| r.contains("\"expectation-assigned\"") && r.contains(&s("in_open")))
+        .count();
+    assert_eq!(assigned, 1, "assigned once");
 }

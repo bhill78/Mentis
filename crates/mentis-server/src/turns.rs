@@ -31,7 +31,7 @@ use crate::artifacts::{
 use crate::leases::{Answer, Forward, plain_refusal, structured};
 
 /// The ops this module answers.
-pub const MOVED: [&str; 27] = [
+pub const MOVED: [&str; 28] = [
     "record_discovered_work",
     "respond",
     "request_decision",
@@ -59,6 +59,7 @@ pub const MOVED: [&str; 27] = [
     "arm_detached",
     "await_work",
     "delegate",
+    "resume_intake",
 ];
 
 /// The ops this module answers for a hand-started session (`manual-session`) too, with the
@@ -89,7 +90,7 @@ pub const SESSION_SERVED: [&str; 18] = [
 /// refuse them from the mirror's operations; the job reads the authority in force and forwards
 /// what it doesn't admit, so Python words the refusal.
 pub fn admits_in_job(op: &str) -> bool {
-    matches!(op, "respond" | "open_conversation" | "open_topic" | "summon_participant" | "attach_follow_up" | "change_workflow" | "deep_dive")
+    matches!(op, "respond" | "open_conversation" | "open_topic" | "summon_participant" | "attach_follow_up" | "change_workflow" | "deep_dive" | "resume_intake")
 }
 
 /// The `MENTIS_RUST_WRITES` family each op is opted into by.
@@ -113,6 +114,7 @@ pub fn family(op: &str) -> Option<&'static str> {
         "arm_detached" => Some("detached"),
         "await_work" => Some("waits"),
         "delegate" => Some("delegation"),
+        "resume_intake" => Some("resume_intake"),
         "change_workflow" => Some("workflow_writes"),
         "anchor" | "react" | "deep_dive" => Some("conversation_interactions"),
         "record_request" => Some("record_request"),
@@ -1460,6 +1462,7 @@ fn run(rec: &mut Rec<'_, '_>, op: &str, grant: &Grant, args: &Py, world: &mut Wo
         "arm_detached" => crate::detached::arm_detached(rec, grant, args, world),
         "await_work" => crate::waits::await_work(rec, grant, args, world),
         "delegate" => crate::delegate::delegate(rec, grant, args, world),
+        "resume_intake" => crate::resume_intake::resume_intake(rec, grant, args, world),
         _ => fwd("not a Turn op this answers"),
     }
 }
