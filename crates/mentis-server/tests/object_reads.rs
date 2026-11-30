@@ -544,6 +544,50 @@ fn brief_durable_agent_matches_python() {
 }
 
 #[test]
+fn orient_of_a_conversation_is_python_s_answer() {
+    let (brain, world) = world();
+    let record = Brain::open(brain).unwrap();
+    let ask = |conversation: Value, grant: Option<&str>| {
+        let args = Map::from_iter([("conversation".to_owned(), conversation)]);
+        mentis_server::orient::read(&args, &record, grant)
+    };
+    let id = |key: &str| world["world"][key].as_str().unwrap().to_owned();
+    let mut equal = 0;
+    for (named, grant) in [
+        (id("owed_home"), None),
+        (id("owed_home"), Some(id("owed_home"))),
+        (id("known"), Some(id("second"))),
+        (format!("  {}
+", id("second")), None),
+        (id("owner"), None),
+        ("ent-ffffffffffff".to_owned(), Some(id("known"))),
+        (" ent-ffffffffffff ".to_owned(), None),
+        ("   ".to_owned(), None),
+    ] {
+        let expected = side(&[
+            "orient",
+            brain.to_str().unwrap(),
+            &named,
+            grant.as_deref().unwrap_or(""),
+        ]);
+        let Read::Body(got) = ask(json!(named), grant.as_deref()) else {
+            panic!("orient({named:?}) is native: Python says {expected}")
+        };
+        assert_eq!(String::from_utf8(got).unwrap(), expected.trim(), "{named:?} {grant:?}");
+        equal += 1;
+    }
+    assert_eq!(equal, 8);
+    // The whole-Brain orientation, and an argument only Python's truth decides, forward.
+    for forwarded in [Value::Null, json!(""), json!(false), json!(7), json!([])] {
+        assert_eq!(ask(forwarded.clone(), None), Read::NotOwned, "{forwarded}");
+    }
+    assert_eq!(
+        mentis_server::orient::read(&Map::new(), &record, None),
+        Read::NotOwned
+    );
+}
+
+#[test]
 fn compact_brief_without_recorded_work_matches_python() {
     let (brain, world) = world();
     let context = context(brain);
