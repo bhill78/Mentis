@@ -40,7 +40,7 @@ SEEDS = {
     "topic": "ZQTOPICg4v7 lanternfish",
     "file": "ZQFILENAMEi6u8-mossglade.txt",
     "bytes": "ZQBYTESm8p0 undertow",
-    "material": "ZQMATERIALo1q2 saltmarsh",
+    "material": "ZQMATERIALo1q2 fenwarbler",
     "detail": "ZQDETAILs3t4 emberglass",
 }
 #: the words of a second Conversation, deleted later; none is part of another
@@ -183,6 +183,9 @@ def build(root: str, *, extra_posts: int = 0) -> dict:
     root = str(root)
     M.create_brain(root)
     built = fixture.build(root)
+    # a seed the fixture's own content said would prove nothing
+    clash = found_in_files(root, seeded_words() | seeded_words(LATER_SEEDS) | words(KEPT))
+    assert clash == {}, clash
     ids = {"root": root, "me": built["who"]["@brian"], "who": built["who"]}
     with World(root) as w:
         ids["doomed"] = conversation(w.cv, w.corpus, ids["me"], ids["who"], SEEDS,

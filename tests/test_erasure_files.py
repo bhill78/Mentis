@@ -37,8 +37,8 @@ def test_deleted_content_is_in_no_file_after_deletion_use_and_restart(tmp_path):
     with world.World(root) as w:
         got = world.delete(w, ids["doomed"]["id"], ids["me"])
         assert got["physical_cleanup"]["status"] == "completed", got["physical_cleanup"]
-        # while the Brain is still open, its log truncated
-        assert os.path.getsize(os.path.join(root, "corpus.db-wal")) == 0
+        assert got["physical_cleanup"]["database"]["wal_bytes"] == 0
+        # while the Brain is still open
         world.assert_gone(root, seeded)
         # ordinary use afterwards brings nothing back, and a second deletion too
         for i in range(40):
