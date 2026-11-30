@@ -689,6 +689,7 @@ mod tests {
                 acknowledged: true,
                 sent_at: Some(1.0),
                 acknowledged_at: Some(2.0),
+                acknowledged_by: None,
             },
             error: None,
             cleanup_error: None,

@@ -2116,6 +2116,7 @@ mod tests {
                 acknowledged: true,
                 sent_at: Some(11.0),
                 acknowledged_at: Some(12.0),
+                acknowledged_by: None,
             },
             error: None,
             cleanup_error: None,
