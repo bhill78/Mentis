@@ -1,8 +1,13 @@
 //! Durable evidence for a dispatch that failed before an execution existed.
 
+use std::path::Path;
+
 use mentis_record::pyjson::{self, Py};
 use mentis_record::write::{ActRecord, Appended, WriteError, Writer};
 use mentis_record::{Flow, Param};
+
+use crate::artifacts::{Act, Rec, Stop};
+use crate::session_work::assigned_carrier;
 
 pub struct BeforeStartFailure {
     pub writer: Writer,
@@ -127,6 +132,104 @@ impl BeforeStartFailure {
                 tx.append_act(&record)
             })
             .map_err(|error| format!("before-start failure was not committed: {error}"))
+    }
+}
+
+/// A resumed dispatch that failed with nothing recorded (`dispatch._failed_before_start`): the
+/// failure is written under the work, so its `work-resumed` is not left pending and the work is not
+/// silently owed. Decided in one writer transaction; `None`, with nothing written, where the record
+/// already says what became of that hand-off: it started, a before-start failure was recorded, a
+/// newer resumption replaced it, or it is held for a deployment and still waiting to be released.
+pub fn unstarted_resumption(
+    writer: &Writer,
+    root: &Path,
+    request: &str,
+    resumed_from: &str,
+    id: String,
+    at: f64,
+    error: &str,
+) -> Result<Option<Appended>, String> {
+    let (root, request, resumed_from) = (
+        root.to_path_buf(),
+        request.to_owned(),
+        resumed_from.to_owned(),
+    );
+    let error = if error.is_empty() {
+        "the resumed run could not be started".to_owned()
+    } else {
+        error.to_owned()
+    };
+    writer
+        .run(move |tx| {
+            let record = {
+                let mut rec = Rec::new(tx, &root);
+                let Some(exp) = rec.expectation(Some(&request)).map_err(unread)? else {
+                    return Ok(None);
+                };
+                let children = rec.children(&request).map_err(unread)?;
+                let Some(resumed) = children
+                    .iter()
+                    .find(|act| act.id == resumed_from && act.is("work-resumed"))
+                else {
+                    return Ok(None);
+                };
+                for act in children.iter().filter(|act| act.seq > resumed.seq) {
+                    if act.is("execution-started")
+                        || act.is("delivery-failed")
+                        || (act.is("work-resumed")
+                            && act.detail_get("resumes").map_err(unread)?.is_none())
+                    {
+                        return Ok(None);
+                    }
+                    if act.is(super::holds::HELD) && !hold_settled(&children, &act.id) {
+                        return Ok(None);
+                    }
+                }
+                let participant = assigned_carrier(&mut rec, &exp)
+                    .map_err(unread)?
+                    .0
+                    .filter(|carrier| !carrier.is_empty())
+                    .unwrap_or_else(|| "mentis".into());
+                record(
+                    FailureIdentity {
+                        id,
+                        at,
+                        participant,
+                        conversation: exp.conversation.clone().unwrap_or_default(),
+                        turn: exp.turn.clone().unwrap_or_default(),
+                        request: request.clone(),
+                    },
+                    "handoff",
+                    error,
+                    pyjson::dict([
+                        ("runtime", Py::None),
+                        ("model", Py::None),
+                        ("effort", Py::None),
+                        ("requires", Py::List(Vec::new())),
+                    ]),
+                    None,
+                    String::new(),
+                )
+                .map_err(refused)?
+            };
+            tx.append_act(&record).map(Some)
+        })
+        .map_err(|error| format!("the resumed run's failure was not recorded: {error}"))
+}
+
+/// Whether a hold has been released or ended, so nothing still waits to start from it. Both acts
+/// are the request's own and name the hold in `about`.
+fn hold_settled(children: &[Act], hold: &str) -> bool {
+    children.iter().any(|act| {
+        (act.is(super::holds::RELEASED) || act.is(super::holds::HOLD_ENDED))
+            && matches!(&act.about, Py::List(about) if about.iter().any(|a| a.as_str() == Some(hold)))
+    })
+}
+
+fn unread(stop: Stop) -> WriteError {
+    match stop {
+        Stop::Forward(detail) => refused(format!("the record has {detail}")),
+        Stop::Write(error) => error,
     }
 }
 

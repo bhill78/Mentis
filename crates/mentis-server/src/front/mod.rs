@@ -10,6 +10,7 @@ pub mod answers;
 pub mod brain;
 pub mod checks;
 mod connection;
+mod detached_door;
 mod door;
 pub mod flights;
 pub mod forward;

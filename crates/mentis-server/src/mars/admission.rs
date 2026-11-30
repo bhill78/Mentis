@@ -165,12 +165,20 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         .filter(|work| !work.trim().is_empty())
         .ok_or_else(|| refused("the request's authored Turn is deleted or empty"))?;
     let children = rec.children(expectation).map_err(policy_read)?;
-    let latest_start = children
-        .iter()
-        .filter(|act| act.is("execution-started"))
-        .map(|act| act.seq)
-        .max()
-        .unwrap_or_default();
+    // What used up the last hand-off: a start, or a failure recorded before one. After either, the
+    // next dispatch of this request is not that resumption (a retry is a fresh run).
+    let mut spent = 0;
+    for act in &children {
+        let used = act.is("execution-started")
+            || (act.is("delivery-failed")
+                && act
+                    .detail_get("before_execution_started")
+                    .map_err(policy_read)?
+                    == Some(&Py::Bool(true)));
+        if used {
+            spent = spent.max(act.seq);
+        }
+    }
     // A CONTINUATION IS A RESUMPTION `claim_resumption` RECORDED. `resume_intake` writes the same
     // act name for a request intake could not assign (detail `resumes`, the unresolved act): that
     // request has never run, its dispatch carries no `resumed_from`, and Python's dispatcher ran
@@ -179,7 +187,7 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
     let mut resumed_from = None;
     for act in children
         .iter()
-        .filter(|act| act.is("work-resumed") && act.seq > latest_start)
+        .filter(|act| act.is("work-resumed") && act.seq > spent)
     {
         if act.detail_get("resumes").map_err(policy_read)?.is_none() {
             resumed_from = Some(act.id.clone());

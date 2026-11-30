@@ -729,10 +729,13 @@ async fn perform(
         expectation.clone(),
         launch.clone(),
         child_of,
-        resumed_from,
+        resumed_from.clone(),
         triggered_at,
     )
     .await;
+    if let (Err(error), Some(act)) = (&ended, resumed_from) {
+        record_unstarted(&writer, &launch.root, &expectation, act, error).await;
+    }
     match &ended {
         // Halted for a narrowed consent: its work has not ended, so nothing waiting on it
         // resumes and no claim it holds is reconciled; it may run again at once.
@@ -750,6 +753,37 @@ async fn perform(
         }
     }
     ended.map(|_| ())
+}
+
+/// A resumed run that could not be started says so under the work, so its `work-resumed` is not
+/// left pending (`mars::failure::unstarted_resumption`, which writes nothing where the record
+/// already says what became of it).
+async fn record_unstarted(
+    writer: &mentis_record::write::Writer,
+    root: &std::path::Path,
+    expectation: &str,
+    resumed_from: String,
+    error: &str,
+) {
+    let (writer, root) = (writer.clone(), root.to_path_buf());
+    let (expectation, error) = (expectation.to_owned(), error.to_owned());
+    let recorded = tokio::task::spawn_blocking(move || {
+        crate::mars::failure::unstarted_resumption(
+            &writer,
+            &root,
+            &expectation,
+            &resumed_from,
+            fresh("opr"),
+            epoch(),
+            &error,
+        )
+    })
+    .await;
+    match recorded {
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => say(&error),
+        Err(error) => say(&format!("recording an unstarted resumption panicked: {error}")),
+    }
 }
 
 /// How one dispatch left its work.
