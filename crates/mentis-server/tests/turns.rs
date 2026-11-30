@@ -665,7 +665,7 @@ fn steps(ids: &Value) -> Vec<Value> {
     // Another actor reacting to the same anchor:
     step(&free, op, json!({"anchor": anchor_id, "token": "heart", "op_key": "re3"}));
     // Actor attempting to change someone else's reaction: refused
-    let r3_id = format!("id-{(n):04}-0");
+    let r3_id = format!("id-{n:04}-0");
     step(&plain, op, json!({"anchor": anchor_id, "token": "eyes", "changes": r3_id, "op_key": "re_someone_else"}));
     // Session reacting in conversation it didn't open: refused
     step(&cli, op, json!({"anchor": anchor_id, "token": "+1", "op_key": "re_session_refused"}));
