@@ -338,6 +338,12 @@ Progress after the inventory commit:
   the session's annotations on every act; refused natively in Python's words otherwise. TEST's
   record showed 335 of these in ten days.
 
+- **`record_outcome` beside an open challenge (2026-11-30).** It forwarded while any challenge
+  stood open anywhere (`learning._contested` composes the brief's governance). Only material whose
+  Kind declares it directs work (`knowing == "how"`, any version) can ever be among what governs,
+  so a challenge to anything else is now ruled natively; one to such material still forwards (M5).
+  TEST's two open challenges were both to posts; its front log showed 258 such forwards.
+
 The remaining baseline count is therefore **12 still-Python names** (`delegate` keeps the
 forwarded shapes above).
 

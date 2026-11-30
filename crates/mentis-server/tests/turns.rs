@@ -1043,8 +1043,8 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&cli, "record_outcome", close("s_req", "of2"));
 
     // A challenge records its own established objection note and evidence on the dispute. It
-    // changes no standing and revokes nothing. These go last because an open challenge is an
-    // intentional compatibility-forward boundary for record_outcome.
+    // changes no standing and revokes nothing. These go late because an open challenge to
+    // material that could govern work (the Persona below) forwards every later record_outcome.
     let op = "challenge";
     let disputed = json!({"target": ids["runs"]["r1"]["turn"],
                           "because": "  measurements disagree  ",
@@ -1052,6 +1052,9 @@ fn steps(ids: &Value) -> Vec<Value> {
                                        ids["runs"]["r1"]["turn"]], "op_key": "g1"});
     let challenge_step = step(&material, op, disputed.clone());
     step(&material, op, disputed);
+    // A challenge to a post governs nothing, whoever's work it is: the outcome stays native, and
+    // the learning hook rules it as Python does.
+    step(&cli, "record_outcome", close("s_after", "ch1"));
     step(&material, op, json!({"target": c1, "because": "different", "op_key": "g1"}));
     step(&bare, op, json!({"target": c1, "because": "session objection",
                            "op_key": "g2"}));
@@ -2943,8 +2946,9 @@ fn concurrent_summons_of_one_key_are_recorded_once() {
     );
 }
 
-/// An open challenge anywhere in the record: which governing material a session's brief supplies
-/// is composition's (Python's), so the learning hook's `_contested` is Python's to answer.
+/// An open challenge to material that could govern work (here the Persona): which of it a
+/// session's brief supplies is composition's (Python's), so the learning hook's `_contested` is
+/// Python's to answer. (A challenge to a post is native: `ch1` in the parity script.)
 #[test]
 fn an_open_challenge_leaves_the_outcome_to_python() {
     let (base, ids) = seeded_with("disputed", &["disputed"]);

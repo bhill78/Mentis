@@ -167,9 +167,9 @@ pub const STATEMENTS: [&str; 4] = [DEFINITION, LINKS_FROM, OWNER, SEQ_OF];
 pub const INPUT_STATEMENTS: [&str; 1] = crate::inputs::STATEMENTS;
 
 /// `record_outcome`'s own (`outcomes.rs`).
-pub const OUTCOME_STATEMENTS: [&str; 4] = crate::outcomes::STATEMENTS;
+pub const OUTCOME_STATEMENTS: [&str; 5] = crate::outcomes::STATEMENTS;
 /// Review-pass reconciliation uses the same indexed completion reads as `record_outcome`.
-pub const REVIEW_STATEMENTS: [&str; 4] = crate::outcomes::STATEMENTS;
+pub const REVIEW_STATEMENTS: [&str; 5] = crate::outcomes::STATEMENTS;
 /// Material-ladder reads that run in the writer transaction.
 pub const LADDER_STATEMENTS: [&str; 3] = crate::ladder_writes::STATEMENTS;
 /// Thread placement's own (`thread_placement.rs`).
