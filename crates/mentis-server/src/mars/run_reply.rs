@@ -19,7 +19,7 @@ use crate::turns::{DECISION_FORM, EXPECTATION, act_at, owner};
 const DECISION_REQUESTED: &str = "decision-requested";
 const FORM_BECAUSE: &str = "choices written in the reply instead of asked";
 /// `worker.DECISION_QUESTIONS_MAX`.
-const QUESTIONS_MAX: usize = 20;
+pub(crate) const QUESTIONS_MAX: usize = 20;
 
 /// A clock for the acts written here, each after the last.
 type Clock = fn() -> f64;
@@ -102,7 +102,7 @@ pub fn check(
     render_report::with_choices(report, text, raised, asked.as_deref())
 }
 
-fn raised_decision(rec: &mut Rec<'_, '_>, execution: &str) -> R<bool> {
+pub(crate) fn raised_decision(rec: &mut Rec<'_, '_>, execution: &str) -> R<bool> {
     Ok(!execution.is_empty()
         && rec
             .of_execution(execution)?
@@ -131,18 +131,21 @@ fn raise(
     let reply = reply.to_owned();
     writer.run(move |tx| {
         let mut rec = Rec::new(tx, &root);
-        write_form(&mut rec, &start, &reply, &questions, now, new_id).map_err(refused)
+        let (mut at, mut ids) = (now, new_id);
+        write_form(&mut rec, &start, &reply, &questions, &mut at, &mut ids).map_err(refused)
     })
 }
 
 /// `worker._write_decision_form` as the prose path calls it: on the reply, never folded.
-fn write_form(
+/// `start` says who asks, for which request and in which execution: a run's start act, or
+/// `respond`'s grant.
+pub(crate) fn write_form(
     rec: &mut Rec<'_, '_>,
     start: &ActRecord,
     reply: &str,
     questions: &[Question],
-    now: Clock,
-    new_id: Ids,
+    now: &mut dyn FnMut() -> f64,
+    ids: &mut dyn FnMut(&str) -> String,
 ) -> R<Option<String>> {
     let actor = start.actor.clone();
     let Some(parent) = start.caused_by.clone().filter(|p| !p.is_empty()) else {
@@ -177,11 +180,10 @@ fn write_form(
     }
     let run = (start.execution.clone(), start.runtime.clone());
     let asked_by = Py::opt_str(requested_by.as_deref());
-    let mut ids = new_id;
     let form = act_at(
         rec,
         now(),
-        &mut ids,
+        &mut *ids,
         &actor,
         DECISION_FORM,
         Some(&conversation),
@@ -220,7 +222,7 @@ fn write_form(
         expectations.push(act_at(
             rec,
             now(),
-            &mut ids,
+            &mut *ids,
             &actor,
             EXPECTATION,
             Some(&conversation),
@@ -237,7 +239,7 @@ fn write_form(
     act_at(
         rec,
         now(),
-        &mut ids,
+        &mut *ids,
         &actor,
         DECISION_REQUESTED,
         Some(&conversation),

@@ -1099,6 +1099,25 @@ fn steps(ids: &Value) -> Vec<Value> {
         "regarding": [run_act], "op_key": "rgd0"}));
     step(&material, "challenge", json!({"target": s("persona"), "because": "seen otherwise",
         "regarding": [s("plain"), turn_ref], "op_key": "rgd1"}));
+    // A choice written into a reply instead of asked (`prose_decisions`): asked of the owner as
+    // one decision form on the reply, once; a run that asked its own gets no other and no
+    // warning; work an agent asked for gets the warning only.
+    let written = "Which should I do?\n\n- Keep the cache\n- Drop it";
+    let first = json!({"text": written, "op_key": "pc1"});
+    step(&r("pc1"), "respond", first.clone());
+    step(&r("pc1"), "respond", first);
+    step(&r("pc2"), "respond", json!({"op_key": "pc2",
+        "text": "Pick one:\n\n- A) one\n- B) two\n\nShall I go on with the first?"}));
+    step(&r("pc3"), "respond",
+         json!({"text": "All set.\n\nShould I merge it now?", "op_key": "pc3"}));
+    step(&r("pc4"), "respond", json!({"text": "Done.\n\nShould I merge it now?",
+        "fulfils": true, "op_key": "pc4"}));
+    step(&r("pc5"), "request_decision", one_choice("pc5a"));
+    step(&r("pc5"), "respond", json!({"text": written, "op_key": "pc5"}));
+    step(&r("pca"), "respond", json!({"text": written, "op_key": "pca"}));
+    step(&r("pc6"), "respond", json!({"op_key": "pc6",
+        "text": "Done:\n\n- warmed\n- measured\n\n```checklist\n- [ ] a\n- [ ] b\n```"}));
+
     // A session's discovered work: only under a request it carries, written with the session's
     // own annotations; every other shape refused in Python's words.
     let found_by_session = |under: Value, work: &str, key: &str| {
@@ -1842,6 +1861,12 @@ fn the_rust_door_writes_turns_as_python_s_door_does() {
         assert!(answered(written)[0]["expectation"].is_string(), "{written}");
     }
     assert!(answered("ch1")[0]["claim"].is_string(), "closed beside a challenged post");
+    for asked in ["pc1", "pc2", "pc3", "pc4"] {
+        assert!(answered(asked)[0]["asked_as_decision_form"].is_string(), "{asked}");
+    }
+    for not_asked in ["pc5", "pca", "pc6"] {
+        assert!(answered(not_asked)[0]["asked_as_decision_form"].is_null(), "{not_asked}");
+    }
     assert!(refused("sd3-5").contains("not a request a hand-started session recorded"));
     assert!(refused("sd3-7").contains("this execution carries no request"));
     println!("{} steps equal: {said:?}", rust_says.len());
@@ -3011,9 +3036,8 @@ fn what_rust_forwards_it_leaves_unwritten() {
             r("f2"),
             json!({"text": "done \u{200b}\n\n```outcome\nresult: met\n```", "op_key": "g2b"}),
         ),
-        (r("f3"), json!({"text": "Which?\n\n- one\n- two", "op_key": "g3"})),
-        (r("f3"), json!({"text": "- A) one\n- B) two", "op_key": "g3b"})),
-        (r("f3"), json!({"text": "All set.\n\nShould I merge it now?", "op_key": "g3c"})),
+        // (A written choice, and a reply ending asking leave, are asked natively now: `pc*` in
+        // the parity script.)
         (
             r("f4"),
             json!({"parts": [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}],
