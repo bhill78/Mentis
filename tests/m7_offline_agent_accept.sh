@@ -8,13 +8,13 @@
 #   RUNTIME_ARCHIVE        mentis-runtime-offline-*.tar.gz, beside its .sha256
 #   LOCAL_ARCHIVE          mentis-localmodel-offline-*.tar.gz, beside its .sha256 (optional)
 #   LOCAL_MODEL            the model it carries (default qwen2.5:0.5b)
-#   MENTIS_ORACLE_PYTHON   host Python with the repository's packages, to make the fixture Brain
+#   MENTIS_ORACLE_PYTHON   any host Python 3, to read the evidence (it never writes the Brain)
 #   OUT                    a new directory for the evidence
 #
-# The fixture Brain stands for an existing installation's Brain moved offline: the Python-free
-# core has no door yet that records an owner's request for an agent (see seed_requests.py).
-# Each request is handed to native dispatch through the loopback hand-off, with the boot secret
-# read from the running server's own environment.
+# Everything is the installed product's own: `mentis brain create`, the owner's setup, an agent
+# Participant added and each request posted through the owner's doors, which hand it to native
+# dispatch. Only the check that stopped work does not start again hands a request to dispatch
+# directly, through the loopback hand-off with the boot secret from the server's environment.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -23,7 +23,7 @@ image=${MENTIS_OFFLINE_IMAGE:?name the verification image}
 runtime=${RUNTIME_ARCHIVE:?name the runtime package}
 localpkg=${LOCAL_ARCHIVE:-}
 model=${LOCAL_MODEL:-qwen2.5:0.5b}
-oracle=${MENTIS_ORACLE_PYTHON:?name a Python that can make the fixture Brain}
+oracle=${MENTIS_ORACLE_PYTHON:?name a host Python 3 to read the evidence}
 out=${OUT:?name a new evidence directory}
 config=/srv/mentis/installed/config/mentis.json
 client=/verify/busybox
@@ -68,22 +68,17 @@ inside /bin/sh -c 'cd /opt/mentis-runtime && for sums in *SHA256SUMS; do sha256s
     >"$out/installed-checksums.txt" || fail "an unpacked runtime file does not match its checksum"
 docker exec -u 0 "$name" rm -rf /srv/mentis/transfer
 
-# 2. Install Mentis from its own package, and bring the existing Brain.
+# 2. Install Mentis from its own package and create its Brain.
 inside /transfer/install/bin/mentis install \
     --package /transfer/install --root /srv/mentis/installed --mode standalone --portable >"$out/install.txt"
-set -- --request "answer=mentis-test=Say the offline answer." \
-    --request "hold=mentis-test=OFFLINE_OWNER_STOP_HOLD: work until the owner stops it." \
-    --request "remote=claude=This asks a remote runtime that an air-gapped machine cannot reach."
-if [ -n "$localpkg" ]; then
-    set -- "$@" --request "local=local/$model=What is two plus three? Reply with one short sentence."
-fi
-PYTHONDONTWRITEBYTECODE=1 "$oracle" "$here/offline/seed_requests.py" "$out/seed-brain" "$@" >"$out/seeded.json"
-field() { "$oracle" -I -c 'import json,sys
+inside /srv/mentis/installed/app/bin/mentis brain create --config "$config" >"$out/brain-create.json"
+# One value of a JSON file: `value FILE KEY...`.
+value() { "$oracle" -I -c 'import json,sys
 value=json.load(open(sys.argv[1]))
-for key in sys.argv[2:]: value=value[key]
-print(value)' "$out/seeded.json" "$@"; }
-docker cp "$out/seed-brain" "$name:/srv/mentis/installed/data/brain"
-docker exec -u 0 "$name" chown -R mentis:mentis /srv/mentis/installed/data/brain
+for key in sys.argv[2:]: value=value[int(key)] if isinstance(value, list) else value[key]
+print(value)' "$@"; }
+owner_id=$(value "$out/brain-create.json" owner)
+conversation=$(value "$out/brain-create.json" conversation)
 
 # 3. Start the local model server (if carried) and Mentis, each traced.
 trace="/verify/strace -f -qq -yy -e trace=connect,sendto,sendmsg,sendmmsg,write,writev"
@@ -123,6 +118,25 @@ token=$(docker exec -e MENTIS_OFFLINE_PASSPHRASE="$passphrase" "$name" \
     /srv/mentis/installed/app/bin/mentis owner token --config "$config" \
     --passphrase-env MENTIS_OFFLINE_PASSPHRASE)
 owner="Authorization: Bearer $token"
+# The JSON body of a whole HTTP response, into a file.
+json_body() { sed '1,/^\r\{0,1\}$/d' >"$1"; }
+request POST "/api/conversations/$conversation/participants" \
+    "{\"alias\":\"@offline\",\"about\":\"offline acceptance agent\",\"author\":\"$owner_id\",\"op\":\"offline-add\"}" \
+    "$owner" >"$out/add-agent.http"
+grep -q '^HTTP/1.1 200' "$out/add-agent.http" && grep -q '"created":[[:space:]]*true' "$out/add-agent.http" ||
+    fail "the agent could not be added: $(cat "$out/add-agent.http")"
+json_body "$out/add-agent.json" <"$out/add-agent.http"
+agent=$(value "$out/add-agent.json" participant)
+requests=
+# The owner asks the agent: `ask NAME RUNTIME MODEL_JSON WORDS`; sets `asked` to the request.
+ask() {
+    request POST /fluid/api/posts "{\"conversation\":\"$conversation\",\"author\":\"$owner_id\",\"text\":\"$4\",\"parts\":[{\"type\":\"text\",\"text\":\"$4\"}],\"addressed_to\":[\"$agent\"],\"topics\":[],\"because\":null,\"action\":\"ask-participant\",\"op\":\"offline-$1\",\"dispatch\":[{\"participant\":\"$agent\",\"runtime\":\"$2\",\"model\":$3,\"effort\":null,\"persona\":null,\"new_instance\":false,\"coordinate\":false}]}" \
+        "$owner" >"$out/ask-$1.http"
+    grep -q '^HTTP/1.1 200' "$out/ask-$1.http" || fail "the $1 request was not recorded: $(cat "$out/ask-$1.http")"
+    json_body "$out/ask-$1.json" <"$out/ask-$1.http"
+    asked=$(value "$out/ask-$1.json" expectations 0) || fail "the $1 post owes nothing: $(cat "$out/ask-$1.http")"
+    requests="$requests${requests:+,}\"$1\":\"$asked\""
+}
 server_pid=$(inside "$client" pgrep mentis-server | head -n 1)
 [ -n "$server_pid" ] || fail "no server process"
 secret=$(inside /bin/sh -c "tr '\\0' '\\n' </proc/$server_pid/environ" | sed -n 's/^MENTIS_BOOT_SECRET=//p')
@@ -133,7 +147,6 @@ dispatch() { # request id
         grep -q '^HTTP/1.1 202' || fail "native dispatch did not accept $1"
 }
 working() { request GET /api/working '' "$owner"; }
-conversation=$(field conversation)
 search() { request GET "/fluid/api/search?conversation=$conversation&q=$1" '' "$owner"; }
 idle() { working | grep -q '"open":[[:space:]]*\[\]'; }
 wait_idle() { # seconds what
@@ -152,9 +165,9 @@ acts() {
 refused() { acts "$1" | grep '^delivery-failed'; }
 
 # 4. Request -> native dispatch -> MARS -> local runtime -> answer.
-answer=$(field requests answer)
 begun=$(now)
-dispatch "$answer"
+ask answer mentis-test null 'Say the offline answer.'
+answer=$asked
 until search offline%20local%20runtime%20answer | grep -q 'offline local runtime answer'; do
     if why=$(refused "$answer"); then fail "the answer was refused: $why"; fi
     [ $(($(now) - begun)) -lt 60 ] || fail "no answer within 60 s"
@@ -164,9 +177,9 @@ answered_after=$(($(now) - begun))
 wait_idle 30 "the answered request"
 
 # 5. An owner stop, on a run that would otherwise never end.
-hold=$(field requests hold)
 begun=$(now)
-dispatch "$hold"
+ask hold mentis-test null 'OFFLINE_OWNER_STOP_HOLD: work until the owner stops it.'
+hold=$asked
 until working | tee "$out/working-held.http" | grep -q '"state":[[:space:]]*"running"'; do
     if why=$(refused "$hold"); then fail "the held request was refused: $why"; fi
     [ $(($(now) - begun)) -lt 60 ] || fail "the held run never started"
@@ -186,9 +199,9 @@ acts "$hold" >"$out/hold-acts.txt"
 
 # 6. A remote runtime is unavailable promptly. Native dispatch refuses it in the server's log;
 # unlike Python it records nothing against the request (reported in record.json).
-remote=$(field requests remote)
 begun=$(now)
-dispatch "$remote"
+ask remote claude null 'This asks a remote runtime that an air-gapped machine cannot reach.'
+remote=$asked
 until inside grep "native dispatch $remote refused" /srv/mentis/server.log >"$out/remote-refused.txt"; do
     [ $(($(now) - begun)) -lt 15 ] || fail "a remote runtime was not refused within 15 s"
     sleep 1
@@ -199,9 +212,9 @@ idle || fail "a remote runtime has an open run"
 # 7. A real local model answers.
 local_after=
 if [ -n "$localpkg" ]; then
-    local_request=$(field requests local)
     begun=$(now)
-    dispatch "$local_request"
+    ask local local "\"$model\"" 'What is two plus three? Reply with one short sentence.'
+    local_request=$asked
     seen=
     until acts "$local_request" >"$out/local-acts.txt" &&
         grep -Eq '^(result-returned|delivery-failed)' "$out/local-acts.txt"; do
@@ -251,6 +264,8 @@ fi
     fail "a process reached beyond loopback: see network.json"
 local_flag=
 [ -z "$localpkg" ] || local_flag=--local-model
+printf '{"owner":"%s","agent":"%s","conversation":"%s","requests":{%s}}\n' \
+    "$owner_id" "$agent" "$conversation" "$requests" >"$out/seeded.json"
 "$oracle" -I "$here/offline/check_agent_record.py" record "$out/brain-after" "$out/seeded.json" $local_flag \
     >"$out/record.json" || fail "the record is not as expected"
 
