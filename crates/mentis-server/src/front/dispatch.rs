@@ -34,6 +34,10 @@ struct ReleaseLaunch {
     bridge: String,
     via: String,
     process: String,
+    /// The server's Window, for the render check of a reply a run's end writes.
+    window: std::sync::Arc<mentis_ops::window::Window>,
+    /// Python's private port and the boot secret, for what a run's end still asks of it.
+    python: (std::net::SocketAddr, String),
 }
 
 impl ReleaseLaunch {
@@ -49,6 +53,8 @@ impl ReleaseLaunch {
             bridge: shared.native_bridge.clone(),
             via: shared.native_via.clone(),
             process: shared.native_process.clone(),
+            window: shared.context.window.clone(),
+            python: (shared.upstream, shared.secret.clone()),
         }
     }
 }
@@ -739,8 +745,8 @@ async fn perform(
     match &ended {
         // Halted for a narrowed consent: its work has not ended, so nothing waiting on it
         // resumes and no claim it holds is reconciled; it may run again at once.
-        Ok(Ran::Held) | Ok(Ran::Ended(Restart::Held)) => {}
-        Ok(Ran::Ended(Restart::Again { request })) => spawn(
+        Ok(Ran::Held) | Ok(Ran::Ended(Restart::Held, _)) => {}
+        Ok(Ran::Ended(Restart::Again { request }, _)) => spawn(
             writer,
             request.clone(),
             launch,
@@ -748,8 +754,15 @@ async fn perform(
             None,
             format!("restart {request} under the consent now in force"),
         ),
-        Ok(Ran::Ended(Restart::Ordinary)) | Err(_) => {
-            resume_waiting(writer, launch, expectation).await;
+        Ok(Ran::Ended(Restart::Ordinary, started)) => {
+            let python = launch.python.clone();
+            resume_waiting(writer, launch, expectation.clone()).await;
+            ask_learning(python, expectation, started.clone()).await;
+        }
+        Err(_) => {
+            let python = launch.python.clone();
+            resume_waiting(writer, launch, expectation.clone()).await;
+            ask_learning(python, expectation, None).await;
         }
     }
     ended.map(|_| ())
@@ -790,8 +803,31 @@ async fn record_unstarted(
 enum Ran {
     /// The start was held for a deployment: nothing ran.
     Held,
-    Ended(Restart),
+    /// How it ended, and the run's `execution-started` act where one was committed.
+    Ended(Restart, Option<String>),
 }
+
+/// DID THIS WORK GO IN A WAY WORTH UNDERSTANDING (`learning.after_run`)? Asked of Python, which
+/// still owns that reading, after what resumes is claimed and however the run ended. A BRIDGE,
+/// retired when the reading is native. A server with no Python behind it says so and goes on.
+async fn ask_learning(
+    python: (std::net::SocketAddr, String),
+    expectation: String,
+    started: Option<String>,
+) {
+    let body = json!({"expectation": expectation, "execution": started}).to_string();
+    let asked = tokio::task::spawn_blocking(move || {
+        super::session_door::private_post(python.0, &python.1, LEARNING_PATH, &body)
+    })
+    .await;
+    if !matches!(asked, Ok(true)) {
+        say(&format!(
+            "the learning evaluation after {expectation} was not asked: Python did not take it"
+        ));
+    }
+}
+
+const LEARNING_PATH: &str = "/private/learning";
 
 /// `dispatch.resume_if_ready`: a claim of met this run's ending was holding is reconciled first,
 /// so work recorded met now is not run again; then each piece of work the record says resumes is
@@ -873,6 +909,8 @@ async fn run_once(
         bridge,
         via,
         process,
+        window,
+        python,
     } = launch;
     let resumed = resumed_from.is_some();
     let offers = mars.offers().await;
@@ -931,7 +969,8 @@ async fn run_once(
         )
     })
     .await
-    .map_err(|error| format!("binding the native lifecycle panicked: {error}"))??;
+    .map_err(|error| format!("binding the native lifecycle panicked: {error}"))??
+    .checking_replies(window.clone());
     let run = lifecycle.start.record.id.clone();
     let outcome = lifecycle
         .dispatch(
@@ -950,6 +989,7 @@ async fn run_once(
                     "the run ended but its evidence did not commit: {error}"
                 ));
             }
+            let started = outcome.start.is_some().then(|| run.clone());
             let restart = if outcome.start.is_some() {
                 let writer = writer.clone();
                 tokio::task::spawn_blocking(move || {
@@ -965,7 +1005,7 @@ async fn run_once(
             } else {
                 Restart::Ordinary
             };
-            (Ran::Ended(restart), expired)
+            (Ran::Ended(restart, started), expired)
         }
         production::DispatchOutcome::Held { expired, .. } => (Ran::Held, expired),
     };
@@ -983,6 +1023,8 @@ async fn run_once(
                 bridge,
                 via,
                 process,
+                window,
+                python,
             },
             "passed its bound",
         )

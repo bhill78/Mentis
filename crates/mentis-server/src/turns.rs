@@ -1456,7 +1456,7 @@ fn record_discovered_work(
 
 const AUTHORITY_GRANTED: &str = "authority-granted";
 const TURN_SAID: &str = "turn-said";
-const DECISION_FORM: &str = "decision-form";
+pub(crate) const DECISION_FORM: &str = "decision-form";
 /// `Conversations.LEGACY_AUTHORITY`.
 const LEGACY_AUTHORITY: [(&str, &str); 1] = [("delegate", "coordinate")];
 
@@ -1989,7 +1989,8 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
         said_detail,
     )?;
     // THIS IS THE RUN'S ANSWER POST, so a decision form it asked with no `on` goes on it now.
-    let attached = attach_pending_forms(rec, world, &execution, &turn, &w.actor)?;
+    let attached =
+        attach_pending_forms(rec, world.now, &mut *world.new_id, &execution, &turn, &w.actor)?;
     let rendering = rendering(rec, world, &said.text)?;
     let mut body = pyjson::dict([
         ("ok", Py::Bool(true)),
@@ -2028,9 +2029,10 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
 
 /// `attach_pending_forms`: every decision form this execution asked with no `on`, and that is on
 /// no post yet, goes on `turn`, once: a form already on a post is never moved.
-fn attach_pending_forms(
+pub(crate) fn attach_pending_forms(
     rec: &mut Rec<'_, '_>,
-    world: &mut World<'_>,
+    now: f64,
+    new_id: &mut dyn FnMut(&str) -> String,
     execution: &str,
     turn: &str,
     actor: &str,
@@ -2047,9 +2049,10 @@ fn attach_pending_forms(
             continue;
         }
         let conversation = crate::thread_placement::conversation_of(rec, turn)?;
-        act(
+        act_at(
             rec,
-            world,
+            now,
+            new_id,
             actor,
             DECISION_FORM_ATTACHED,
             conversation.as_deref(),

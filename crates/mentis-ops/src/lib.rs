@@ -14,6 +14,7 @@ pub mod asked;
 pub mod brief;
 pub mod capabilities;
 pub mod changes;
+pub mod choices;
 pub mod consent;
 pub mod conversation_live;
 pub mod conversation_secondary;

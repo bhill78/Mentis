@@ -65,13 +65,16 @@ ACCEPTED["end.detail.timing.steps.condensed"] = (
     "native composition renders governing material in the same pass as `composed`; nothing to time apart")
 ACCEPTED["end.detail.timing.steps.start_committed"] = (
     "native commits the start at the first-send gate (durable.rs), the instant `prompt_sent` records")
+# A REFUSAL BEFORE A START is worded by the selector that made it: native names each node's each
+# runtime and why it was not eligible (owner, 2026-11-29); `refusal.failure_class` is compared.
+ACCEPTED["refusal.delivery-failed.because"] = (
+    "native node-then-runtime refusal words (owner requirement: why, per runtime)")
+ACCEPTED["refusal.delivery-failed.detail.traceback"] = "a Python traceback; native has none to give"
 
 #: OPEN: native does not yet record what the Python dispatcher records. Each is a parity defect M4
 #: still owes; listed so the test pins everything else and a new difference cannot hide among
 #: them. Remove an entry when its fix lands (the test says when one no longer differs).
-OPEN = {
-    "end.detail.rendering": "the reply's render check (web.render_check) is not ported",
-}
+OPEN = {}
 # WHAT THE RUN IS TOLD. The native prompt (`mars/prompt.rs` and `mars/tooling.rs`) is not yet
 # Python's payload: see m4select-STATUS "Native prompt" for what still differs.
 OPEN["prompt"] = "native prompt composition is not Python's payload"
@@ -152,8 +155,10 @@ def _run(root: str, seeded: dict) -> dict:
         None,
     )
     if start is None:
-        return {"start": None, "end": None,
-                "acts": [a["act"] for a in acts if a.get("caused_by") == seeded["request"]]}
+        # REFUSED BEFORE ANYTHING STARTED: what was recorded under the request.
+        under = [a for a in acts if a.get("caused_by") == seeded["request"]]
+        return {"start": None, "end": None, "under": under,
+                "acts": [a["act"] for a in under], "roles": _roles(root, seeded, acts)}
     end = next((a for a in acts if a["act"] in END_ACTS and a["caused_by"] == start["id"]), None)
     after = [a for a in acts if a["seq"] > start["seq"]]
     return {"start": start, "end": end, "after": after, "roles": _roles(root, seeded, acts)}
@@ -330,6 +335,10 @@ def _compare(native_root: str, python_root: str) -> None:
     native = _run(native_root, seeds["native"])
     python = _run(python_root, seeds["python"])
     out: list[dict] = []
+    if native["start"] is None and python["start"] is None:
+        _compare_refusals(native, python, out)
+        _report(out)
+        return
     for side, run in (("native", native), ("python", python)):
         if run["start"] is None or run["end"] is None:
             print(json.dumps({"differences": [{"path": side, "what": "no start or no end act",
@@ -410,6 +419,29 @@ def _compare(native_root: str, python_root: str) -> None:
     python_read = _reads(python_root, seeds["python"], python)
     _diff(nn(native_read), pn(python_read), "read", out)
 
+    _report(out)
+
+
+def _compare_refusals(native: dict, python: dict, out: list) -> None:
+    """Both refused before a start: every act under the request, column by column."""
+    nn, pn = _Norm(native["roles"]), _Norm(python["roles"])
+    n_names = [a["act"] for a in native["under"]]
+    p_names = [a["act"] for a in python["under"]]
+    if n_names != p_names or not p_names:
+        out.append({"path": "refusal", "what": "acts under the request differ",
+                    "native": [nn(a["detail"]) for a in native["under"]] or n_names,
+                    "python": [pn(a["detail"]) for a in python["under"]] or p_names})
+        return
+    from mentis.evidence import failure_class
+
+    for a, b in zip(native["under"], python["under"]):
+        _compare_acts(a, b, nn, pn, f"refusal.{a['act']}", out)
+        # THE EVIDENCE READERS CLASSIFY BOTH ALIKE, whatever words say it.
+        if a["act"] == "delivery-failed":
+            _diff(failure_class(a), failure_class(b), "refusal.failure_class", out)
+
+
+def _report(out: list) -> None:
     accepted, still_open, differences = [], [], []
     for d in out:
         if d["path"] in ACCEPTED:

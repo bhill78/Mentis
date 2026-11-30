@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use mentis_record::{Flow, Param, ReadClass, RecordReader};
@@ -20,6 +21,76 @@ fn python() -> PathBuf {
     std::env::var_os("MENTIS_PARITY_PYTHON")
         .map(PathBuf::from)
         .expect("MENTIS_PARITY_PYTHON names the oracle")
+}
+
+/// Python's private port, stood in: what it was asked about runs' ends, each answered `ok`.
+fn private_port() -> (std::net::SocketAddr, Arc<Mutex<Vec<Value>>>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let held = asked.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let held = held.clone();
+            std::thread::spawn(move || {
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let (mut got, mut chunk) = (Vec::new(), [0u8; 4096]);
+                loop {
+                    let Ok(n) = stream.read(&mut chunk) else {
+                        return;
+                    };
+                    got.extend_from_slice(&chunk[..n]);
+                    let text = String::from_utf8_lossy(&got).into_owned();
+                    let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                        if n == 0 {
+                            return;
+                        }
+                        continue;
+                    };
+                    let length: usize = head
+                        .lines()
+                        .find_map(|line| line.strip_prefix("Content-Length: "))
+                        .and_then(|length| length.trim().parse().ok())
+                        .unwrap_or(0);
+                    if body.len() < length && n > 0 {
+                        continue;
+                    }
+                    if head.starts_with("POST /private/learning ") {
+                        assert!(head.contains(&format!("X-Mentis-Boot-Secret: {SECRET}")));
+                        held.lock()
+                            .unwrap()
+                            .push(serde_json::from_str(body).unwrap());
+                    }
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                          Content-Length: 12\r\nConnection: close\r\n\r\n{\"ok\": true}",
+                    );
+                    return;
+                }
+            });
+        }
+    });
+    (address, asked)
+}
+
+fn started_act(reader: &dyn RecordReader, request: &str) -> Option<String> {
+    let mut scope = reader.read_scope(ReadClass::Foreground).unwrap();
+    let mut id = None;
+    scope
+        .query(
+            "SELECT id FROM operational WHERE act = 'execution-started' AND caused_by = ?1",
+            &[Param::Text(request)],
+            &mut |row| {
+                id = row.value(0)?.text().map(str::to_owned);
+                Ok(Flow::Stop)
+            },
+        )
+        .unwrap();
+    id
 }
 
 fn seed_brain() -> (PathBuf, Value) {
@@ -136,13 +207,14 @@ async fn launch_selected_native_dispatch_drains_releases_and_completes_through_l
 
     // This integration-test binary contains one test, so its launch setting cannot race another.
     unsafe { std::env::set_var("MENTIS_DISPATCH", "rust") };
+    let (upstream, learned) = private_port();
     let running = front::start_with(
         Config {
             brain: root.clone(),
             workspace: root.clone(),
             host: "127.0.0.1".into(),
             port: 0,
-            upstream: "127.0.0.1:9".parse().unwrap(),
+            upstream,
             dist,
             route_table: None,
             secret: SECRET.into(),
@@ -206,6 +278,10 @@ async fn launch_selected_native_dispatch_drains_releases_and_completes_through_l
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     assert!(completed(reader.as_ref(), &request).is_none());
+    assert!(
+        learned.lock().unwrap().is_empty(),
+        "a held start's work has not ended: nothing is asked of it"
+    );
     let cleared = post(
         address,
         "/api/server/drain",
@@ -233,6 +309,24 @@ async fn launch_selected_native_dispatch_drains_releases_and_completes_through_l
     assert!(answer.starts_with("native stand-in answer\n\n```outcome"));
     assert_eq!(act_count(reader.as_ref(), "outcome-claimed"), 1);
     assert_eq!(act_count(reader.as_ref(), "expectation-met"), 1);
+
+    // THE RUN'S END ASKS THE LEARNING QUESTION, once, naming the request and the run's start.
+    let asked_deadline = Instant::now() + Duration::from_secs(10);
+    while learned.lock().unwrap().is_empty() {
+        assert!(
+            Instant::now() < asked_deadline,
+            "the run's end asked no learning evaluation"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        *learned.lock().unwrap(),
+        [serde_json::json!({
+            "expectation": request,
+            "execution": started_act(reader.as_ref(), &request).unwrap(),
+        })]
+    );
 
     let refused = post(
         address,

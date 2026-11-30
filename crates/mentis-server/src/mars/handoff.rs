@@ -226,6 +226,11 @@ pub fn compose_timed(
         after_start_steps: Vec::new(),
         provenance: super::provenance::said(writer, authored.constraints.as_ref())?,
     };
+    // WHAT WAS BOUND, for a refusal after it (`requested` on `delivery-failed`).
+    let bound = Bound {
+        source: request.decision.runtime_source.clone(),
+        routing: request.context.routing.clone(),
+    };
     let selection_started = now();
     let selected = match production::select_dispatch(
         environment.offers,
@@ -234,7 +239,7 @@ pub fn compose_timed(
     ) {
         Ok(selected) => selected,
         Err(refusal) => {
-            let _ = record_before_start_failure(writer, &authored, "selection-or-summon", &refusal);
+            let _ = record_before_start_failure(writer, &authored, Some(&bound), "selection-or-summon", &refusal);
             return Err(refusal);
         }
     };
@@ -262,13 +267,13 @@ pub fn compose_timed(
     let mut after_start = vec![("composition_began".to_owned(), Py::Float(composition_began))];
     if let Some(widened) = authored.workflow_widened.as_deref() {
         let because = format!("PermissionError: {widened}");
-        let _ = record_before_start_failure(writer, &authored, "workflow-authority", &because);
+        let _ = record_before_start_failure(writer, &authored, None, "workflow-authority", &because);
         return Err(because);
     }
     let prompt = match prompt::compose(&authored) {
         Ok(prompt) => prompt,
         Err(error) => {
-            let _ = record_before_start_failure(writer, &authored, "selection-or-summon", &error);
+            let _ = record_before_start_failure(writer, &authored, Some(&bound), "selection-or-summon", &error);
             return Err(error);
         }
     };
@@ -296,12 +301,12 @@ pub fn compose_timed(
     ) {
         Ok(dispatch) => dispatch.with_disciplines(disciplines),
         Err(error) => {
-            let _ = record_before_start_failure(writer, &authored, "selection-or-summon", &error);
+            let _ = record_before_start_failure(writer, &authored, Some(&bound), "selection-or-summon", &error);
             return Err(error);
         }
     };
     if let Some(refusal) = dispatch.node_refusal(writer)? {
-        let _ = record_before_start_failure(writer, &authored, "selection-or-summon", &refusal);
+        let _ = record_before_start_failure(writer, &authored, Some(&bound), "selection-or-summon", &refusal);
         return Err(refusal);
     }
     Ok(Prepared {
@@ -333,9 +338,16 @@ fn delivered_disciplines(authored: &Authored) -> Vec<super::tooling::Discipline>
         .collect()
 }
 
+/// The runtime binding and tier routing a refusal after binding records.
+struct Bound {
+    source: Option<String>,
+    routing: Option<Py>,
+}
+
 fn record_before_start_failure(
     writer: &Writer,
     authored: &Authored,
+    bound: Option<&Bound>,
     stage: &str,
     error: &str,
 ) -> Result<mentis_record::write::Appended, String> {
@@ -355,6 +367,12 @@ fn record_before_start_failure(
     let mut requested = requested;
     if let Some(node) = authored.node.as_deref() {
         requested.set("node", Py::str(node));
+    }
+    if let Some(bound) = bound {
+        requested.set("runtime_source", Py::opt_str(bound.source.as_deref()));
+        if let Some(routing) = bound.routing.as_ref() {
+            requested.set("routing", routing.clone());
+        }
     }
     let record = super::failure::record(
         super::failure::FailureIdentity {

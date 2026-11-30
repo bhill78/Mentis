@@ -24,7 +24,7 @@ def seed(root: str) -> None:
     cv.join(owner, conversation, attributed_to=owner)
     cv.join(agent, conversation, attributed_to=owner)
     words = "Use this exact managed request."
-    if mode == "non-ascii":
+    if mode and mode.startswith("non-ascii"):
         # A managed message outside ASCII: its digests are of the characters themselves.
         words = "R\u00e9pondez \u2014 use this exact \u201cmanaged\u201d request \U0001F600."
     parts = [text(words)]
@@ -149,6 +149,26 @@ def seed(root: str) -> None:
             basis=turn,
             node="local" if mode == "named-node-local" else "laptop",
         )
+    if mode == "non-ascii-need":
+        # A REQUEST THAT SAYS WHAT IT NEEDS, recorded as a post records it.
+        from mentis.web.dispatch import routing_inputs, work_requirements
+
+        needed, _, _ = work_requirements(
+            cv, solution="open", reasoning="deep")
+        request_detail["routing"] = routing_inputs(cv, requirements=needed)
+    if mode == "non-ascii-quota":
+        # THE ONLY RUNTIME IS HELD by a quota failure the record holds: nothing can start.
+        reset = time.time() + 3600
+        held = cv.record_act(
+            actor=agent, act="execution-started", conversation=conversation, turn=turn,
+            execution="exe-quota-held", runtime="native-stand-in",
+            caused_by="opr-quota-request-held", detail={})
+        cv.record_act(
+            actor=agent, act="delivery-failed", conversation=conversation, turn=turn,
+            execution="exe-quota-held", runtime="native-stand-in", caused_by=held,
+            detail={"runtime_evidence": {"error_kind": "rate_limited", "resets_at": reset}})
+    if mode == "non-ascii-capability":
+        request_detail["requires"] = ["telemetry-unheard-of"]
     if mode == "remote":
         if len(sys.argv) < 4:
             raise ValueError("remote mode needs the execution node workspace")

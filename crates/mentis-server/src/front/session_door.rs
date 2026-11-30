@@ -187,7 +187,7 @@ fn job(
 }
 
 /// `POST` to Python's private port, with the boot secret: whether it answered `200 {"ok": true}`.
-fn private_post(upstream: SocketAddr, secret: &str, path: &str, body: &str) -> bool {
+pub(super) fn private_post(upstream: SocketAddr, secret: &str, path: &str, body: &str) -> bool {
     let started = Instant::now();
     let left = || {
         ADOPT_WITHIN

@@ -752,6 +752,172 @@ pub fn of_posted_text(
     Ok(got)
 }
 
+// -- the reply a run's end writes -------------------------------------------------------------
+//
+// `dispatch`'s completion path: `render_check.of_turn` of the reply it wrote, then
+// `with_choices`. Never fails: what could not be checked is said as not checked, as Python's
+// `check` does. In three steps so that the engine runs before a writer's transaction is taken.
+
+/// `render_check.check(text)`: the report on one text, or why there is none.
+pub fn check_of_text(text: &str, window: &Window) -> Py {
+    let not_checked = |why: String| {
+        dict([
+            ("checked", Py::Bool(false)),
+            ("why_not", Py::Str(why.chars().take(600).collect())),
+        ])
+    };
+    let length = text.chars().count();
+    if length > MAX_CHARS {
+        return not_checked(format!(
+            "the text is {length} characters; the check reads at most {MAX_CHARS}"
+        ));
+    }
+    let bundle = match mentis_extract::Bundle::read(window.bundle_path()) {
+        Ok(bundle) => bundle,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return not_checked(format!(
+                "the render check is not built: {} is missing (it is written by the UI build)",
+                window.bundle_text()
+            ));
+        }
+        Err(error) => return not_checked(format!("the render check failed: {error}")),
+    };
+    let answer = match window.engines.check(&bundle, text) {
+        Ok(answer) => answer,
+        Err(error) => return not_checked(format!("the render check failed: {error}")),
+    };
+    let Some(report) = pyjson::loads(&answer).filter(well_formed) else {
+        return not_checked("the render check returned a malformed report".into());
+    };
+    let mut got = dict([("checked", Py::Bool(true))]);
+    if let Py::Dict(fields) = report {
+        for (name, value) in fields {
+            if name != "types" {
+                got.set(&name, value);
+            }
+        }
+    }
+    match renderer(window, &bundle) {
+        Ok(renderer) => got.set("renderer", renderer),
+        Err(error) => return not_checked(format!("the render check failed: {error}")),
+    }
+    got
+}
+
+/// `about_unresolved(report, corpus)`: the report as it stands where the record cannot be read.
+pub fn about_of_written(report: Py, scope: &mut dyn ReadScope) -> Py {
+    if report.get("checked") != Some(&Py::Bool(true)) {
+        return report;
+    }
+    with_about_in(report.clone(), scope).unwrap_or(report)
+}
+
+/// `render_check.said(report)` of a posted Turn.
+pub fn said_of_posted(report: &Py) -> Option<String> {
+    if report.get("checked") != Some(&Py::Bool(true)) {
+        let why = report
+            .get("why_not")
+            .and_then(Py::as_str)
+            .filter(|why| !why.is_empty())
+            .unwrap_or("no reason was given");
+        return Some(format!(
+            "Posted as written. Its Markdown was NOT checked for rendering: {why}"
+        ));
+    }
+    said_as(report, true)
+}
+
+/// `render_check.CHOICE_SAYS` / `CHOICE_ASKED` and their fixes.
+fn choice_message(kind: &str, options: usize, asked: Option<&str>) -> (String, &'static str) {
+    match asked {
+        Some(form) => (
+            format!(
+                "a choice for the owner is written here as a {kind} of {options} options; this \
+                 run raised no decision, so Mentis asked it as decision form {form}, owed by the \
+                 owner, on this post"
+            ),
+            "Next time ask it with request_decision and leave the options out of the reply.",
+        ),
+        None => (
+            format!(
+                "a choice for the owner is written here as a {kind} of {options} options, and \
+                 this run has raised no decision: nothing waits for the answer and the owner \
+                 cannot answer it where it is asked"
+            ),
+            "Ask it with request_decision (one question, or several at once in `questions`, each \
+             with its options) and leave the options out of the reply.",
+        ),
+    }
+}
+
+/// `render_check.with_choices` of a posted Turn of one text part: a warning for each choice
+/// written into it, when the run raised no decision (`raised`) or Mentis asked it (`asked`).
+pub fn with_choices(mut report: Py, text: &str, raised: bool, asked: Option<&str>) -> Py {
+    let Ok(found) = crate::choices::find(text) else {
+        return report;
+    };
+    if found.is_empty() || (asked.is_none() && raised) {
+        return report;
+    }
+    let problems: Vec<Py> = found
+        .iter()
+        .map(|choice| {
+            let (message, fix) = choice_message(choice.kind, choice.items.len(), asked);
+            let mut problem = dict([
+                ("block", Py::str("prose")),
+                ("type", Py::str("choice")),
+                ("line", Py::int(choice.line)),
+                ("where", Py::str("choice")),
+                ("severity", Py::str("warning")),
+                ("message", Py::Str(message)),
+                ("fix", Py::str(fix)),
+                ("from", Py::str("decision-check")),
+            ]);
+            if let Some(form) = asked {
+                problem.set("asked_as", Py::str(form));
+            }
+            problem
+        })
+        .collect();
+    if report.get("checked") == Some(&Py::Bool(true)) && well_formed(&report) {
+        let mut all = report
+            .get("problems")
+            .and_then(Py::as_list)
+            .unwrap_or(&[])
+            .to_vec();
+        let warnings = match report.get("warnings") {
+            Some(Py::Int(held)) => held.parse::<usize>().unwrap_or(0),
+            _ => 0,
+        } + problems.len();
+        all.extend(problems);
+        report.set("problems", Py::List(all));
+        report.set("warnings", Py::int(warnings));
+        if let Some(words) = said_as(&report, true) {
+            report.set("note", Py::Str(words));
+        }
+        return report;
+    }
+    let mut lines: Vec<String> = report
+        .get("note")
+        .and_then(Py::as_str)
+        .filter(|note| !note.is_empty())
+        .map(str::to_owned)
+        .into_iter()
+        .collect();
+    lines.push("A choice written instead of asked:".into());
+    for problem in &problems {
+        lines.push(format!(
+            "- line {}: {}. Fix: {}",
+            digits(problem.get("line")),
+            said_of(problem.get("message")),
+            said_of(problem.get("fix")),
+        ));
+    }
+    report.set("choices", Py::List(problems));
+    report.set("note", Py::Str(lines.join("\n")));
+    report
+}
+
 /// `_result`'s `check_rendering` branch, and the door's `with_choices` of it, where neither can say
 /// anything here that this doesn't. `args` is `payload["args"]`.
 pub fn check_rendering(
