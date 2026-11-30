@@ -51,6 +51,7 @@ pub mod permissions;
 pub mod policy;
 pub mod production;
 pub mod prompt;
+pub mod provenance;
 pub mod quota;
 pub mod recovery;
 pub mod reply;

@@ -281,7 +281,7 @@ fn declared_path(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Option<String>> 
 }
 
 /// `cv.activity_named(expectation)`: the newest assigning act that says, else the request's own.
-fn activity_named(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Option<String>> {
+pub(crate) fn activity_named(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Option<String>> {
     let mut acts = rec.children(expectation)?;
     if acts.iter().any(|a| a.at.is_nan()) {
         return fwd("an act whose `at` isn't a number");
@@ -1287,6 +1287,7 @@ pub(crate) fn delegate(
             persona: persona.as_deref(),
             repository: repository.as_ref(),
             requirements: required.requirements.as_ref(),
+            ..Routing::default()
         },
     )?;
     let tier = routed

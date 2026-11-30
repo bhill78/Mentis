@@ -70,13 +70,6 @@ ACCEPTED["end.detail.timing.steps.start_committed"] = (
 #: still owes; listed so the test pins everything else and a new difference cannot hide among
 #: them. Remove an entry when its fix lands (the test says when one no longer differs).
 OPEN = {
-    "start.detail.field_binding": "field provenance (dispatch.field_provenance) is not ported",
-    "start.detail.field_sources": "field provenance (dispatch.field_provenance) is not ported",
-    "end.detail.field_sources.runtime": "from the start's field provenance; failure_classification depends on it",
-    "end.detail.field_sources.model": "from the start's field provenance",
-    "end.detail.field_sources.effort": "from the start's field provenance",
-    "start.detail.routing": "Python records its tier routing (routing_now + decided keys); native only what the request carried",
-    "end.detail.routing": "from the start's routing",
     "end.detail.rendering": "the reply's render check (web.render_check) is not ported",
     # WHAT THE SESSION WAS OPENED UNDER (`web.continuity.basis`), kept beside its resume token.
     "end.detail.runtime_session.context": "native context lacks the managed-context digest segment",

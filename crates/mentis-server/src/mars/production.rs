@@ -84,6 +84,8 @@ pub struct Request {
     /// Steps timed after the start's instant (`timing.steps`, as Python's dispatch clock names
     /// them). The end act records them; the start, recorded with its own instant, does not.
     pub after_start_steps: Vec<(String, Py)>,
+    /// What the request said about its fields, with the owner check read (`field_provenance`).
+    pub provenance: super::provenance::Said,
 }
 
 pub struct PreparedDispatch {
@@ -656,6 +658,62 @@ pub fn compose_decided(
         None
     };
     request.decision.model_chosen_by_caller = request.selection.model.is_some();
+    // WHAT SELECTION DECIDED OF THE WORK'S ROUTING (Python's `routed_record`).
+    if let Some(routed) = request.context.routing.take() {
+        let informed = informed(offers, &selected, &request.selection)?;
+        let floor = selected
+            .model
+            .as_ref()
+            .is_some_and(|model| model.effort_floor_unverified);
+        request.context.routing = Some(super::provenance::decided(
+            routed,
+            informed,
+            floor,
+            request.selection.effort.is_some(),
+        ));
+    }
+    // WHERE EACH FIELD CAME FROM AND HOW IT BINDS (`dispatch.field_provenance`). The binding is
+    // `resolve_runtime`'s: one the record already holds (`recorded_runtime`) cites no
+    // declaration; a Participant's default applied now cites its declaration.
+    let bound = if request.selection.runtime.is_some() {
+        super::provenance::Binding {
+            runtime: request.selection.runtime.clone(),
+            source: request.decision.runtime_source.clone(),
+            act: request.decision.runtime_binding.clone(),
+            declaration: None,
+        }
+    } else if selected.preferred_used {
+        super::provenance::Binding {
+            runtime: Some(selected.placement.runtime.clone()),
+            source: request.decision.runtime_source.clone(),
+            act: request.decision.runtime_binding.clone(),
+            declaration: request
+                .selection
+                .preference_existing_binding
+                .is_none()
+                .then(|| request.selection.preference_basis.clone())
+                .flatten(),
+        }
+    } else {
+        super::provenance::Binding::default()
+    };
+    let field_binding = super::provenance::record(
+        &request.provenance,
+        &bound,
+        request.decision.requested_model.as_deref(),
+        request.decision.requested_effort.as_deref(),
+        &super::provenance::Filled {
+            runtime: Some(selected.placement.runtime.clone()),
+            model: selected.model.as_ref().and_then(|model| model.model.clone()),
+            effort: selected.model.as_ref().and_then(|model| model.effort.clone()),
+            // Native selection places no tier tuple (`routingModels`): nothing is ever
+            // `selected_tier`, so a runtime it chose is `automatic`.
+            tier_met: false,
+        },
+        request.context.routing.as_ref(),
+    );
+    request.context.field_sources = Some(super::provenance::sources(&field_binding));
+    request.context.field_binding = Some(field_binding);
     request.decision.selection_inputs = to_py(&selected)?;
     request.decision.selection_because = selected.because.join("; ");
     request.context.workspace = Some(workspace.clone());
@@ -739,6 +797,40 @@ pub fn compose_decided(
         resumed_from: request.resumed_from,
         after_start_steps: request.after_start_steps,
     })
+}
+
+/// Python's `active` (`service.select`): whether a standing statement speaks of any model a
+/// capability-eligible runtime offers (`_informed`), or, for exploratory work, whether one lists a
+/// model to explore. Eligible: every runtime native selection did not exclude, the named-only
+/// ones aside.
+fn informed(
+    offers: &[NodeOffer],
+    selected: &selection::Decision,
+    request: &selection::Request,
+) -> Result<bool, String> {
+    let Some(need) = request.need.as_ref() else {
+        return Ok(false);
+    };
+    for considered in &selected.considered {
+        if considered.outcome == "excluded" || selection::NAMED_ONLY.contains(&considered.runtime.as_str()) {
+            continue;
+        }
+        let Some(backend) = offers
+            .iter()
+            .filter(|offer| offer.node == considered.node)
+            .flat_map(|offer| offer.backends.iter())
+            .find(|backend| backend.get("id").and_then(Value::as_str) == Some(considered.runtime.as_str()))
+        else {
+            continue;
+        };
+        let rows = super::model::judged(backend, &request.standing, need, None, None)?;
+        if rows.iter().any(|row| row.by.is_some())
+            || (request.exploratory && rows.iter().any(|row| row.candidate.model.is_some()))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn runtime_binding(
@@ -905,6 +997,7 @@ mod tests {
             continuity_previous: crate::mars::continuity::Previous::default(),
             resumed_from: false,
             after_start_steps: Vec::new(),
+            provenance: Default::default(),
         }
     }
 

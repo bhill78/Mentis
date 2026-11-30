@@ -170,7 +170,15 @@ pub fn compose_timed(
             admission: Some(authored.projection.clone()),
             persona: authored.persona.clone(),
             requires: authored.requires.clone(),
-            routing: authored.routing.clone(),
+            // THE WORK'S TIER ROUTING NOW (`dispatch.routing_now`, the default tier filled);
+            // composition adds what selection decided of it.
+            routing: Some(super::provenance::routing_now(
+                writer,
+                &authored.expectation,
+                authored.routing.as_ref(),
+                authored.persona.as_deref(),
+                authored.repository.as_ref(),
+            )?),
             requirements,
             requested_node: authored.node.clone(),
             ..StartContext::default()
@@ -213,6 +221,7 @@ pub fn compose_timed(
         continuity_previous: previous,
         resumed_from: environment.resumed_from.is_some(),
         after_start_steps: Vec::new(),
+        provenance: super::provenance::said(writer, authored.constraints.as_ref())?,
     };
     let selection_started = now();
     let selected = match production::select_dispatch(

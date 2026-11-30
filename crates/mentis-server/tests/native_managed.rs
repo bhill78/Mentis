@@ -1528,6 +1528,7 @@ fn production_composition_owns_the_managed_gate_permission_and_delivery_hooks() 
             continuity_previous: mentis_server::mars::continuity::Previous::default(),
             resumed_from: false,
             after_start_steps: Vec::new(),
+            provenance: Default::default(),
         },
     )
     .unwrap();
