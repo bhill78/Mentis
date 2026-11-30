@@ -28,7 +28,7 @@ use mentis_record::{Flow, Param};
 use crate::artifacts::{
     Act, Grant, InTxn, R, Rec, Stop, fwd, is_finding, standings, text_arg, text_col, under_refused,
 };
-use crate::leases::{Answer, Forward, plain_refusal, structured};
+use crate::leases::{Answer, Forward, is_py_space, plain_refusal, structured};
 
 /// The ops this module answers.
 pub const MOVED: [&str; 28] = [
@@ -575,6 +575,516 @@ pub(crate) fn file_under(
         }
         Some(_) => fwd("a Topic of another Conversation, whose home Python asks first"),
     }
+}
+
+/// `_show_follow_ups`: show a run the owner's follow-ups it was not given, instead of what it was
+/// about to do, and record that it was shown them (`follow-up-shown`), so they are not handed to
+/// the same work again when the run ends. The answer's body; `then` says what was not done.
+pub(crate) fn show_follow_ups(
+    rec: &mut Rec<'_, '_>,
+    world: &mut World<'_>,
+    grant: &Grant,
+    actor: &str,
+    parent: &str,
+    unseen: &[String],
+    then: &str,
+) -> R<Py> {
+    let mut shown = Vec::new();
+    for attached in unseen {
+        let request = match rec.act(Some(attached))? {
+            Some(act) => act.detail_get("request")?.cloned().unwrap_or(Py::None),
+            None => return fwd("a follow-up the record does not hold"),
+        };
+        // `dispatch.request_words`: the words of the post it was asked on, as Mentis shows it
+        // now; nothing for a deleted one. A request Fluid routed is worded by Python.
+        let words = match request.as_str().filter(|r| !r.is_empty()) {
+            None => String::new(),
+            Some(request) => match rec.act(Some(request))? {
+                None => String::new(),
+                Some(asked_for) => match asked_for.turn.clone().filter(|t| !t.is_empty()) {
+                    None => String::new(),
+                    Some(turn) => {
+                        if rec.on_turn(&turn)?.iter().any(|a| a.is("agent-request-routed")) {
+                            return fwd("a routed follow-up, whose words Python reads");
+                        }
+                        if let Some(conversation) =
+                            asked_for.conversation.as_deref().filter(|c| !c.is_empty())
+                            && crate::agent_post::claimed_by_a_magnet(rec, conversation)?
+                        {
+                            return fwd("a follow-up in a Magnet's Conversation");
+                        }
+                        rec.presented_flow_text(&turn)?.unwrap_or_default()
+                    }
+                },
+            },
+        };
+        shown.push(pyjson::dict([
+            ("attached", Py::str(attached)),
+            ("request", request),
+            ("words", Py::str(words)),
+        ]));
+    }
+    act(
+        rec,
+        world,
+        actor,
+        "follow-up-shown",
+        None,
+        None,
+        Some((&grant.execution, &grant.runtime)),
+        Py::None,
+        Some(parent),
+        unseen.iter().map(Py::str).collect(),
+        pyjson::dict([("follow_ups", Py::List(unseen.iter().map(Py::str).collect()))]),
+    )?;
+    Ok(pyjson::dict([
+        ("ok", Py::Bool(false)),
+        (
+            "why",
+            Py::str(format!(
+                "the owner gave a follow-up on this work after this run was given its \
+                 instructions; it is their latest word on it. {then}"
+            )),
+        ),
+        ("follow_ups", Py::List(shown)),
+    ]))
+}
+
+// -- a claim made with a reply (`completion`) -------------------------------------------------------
+
+/// The claim a reply makes: `{result, summary, evidence[], owner_wait?, extra?}`.
+struct Claimed {
+    result: &'static str,
+    summary: String,
+    evidence: Vec<String>,
+    owner_wait: Option<String>,
+    extra: Vec<(String, String)>,
+}
+
+/// `completion.normalize_result`: `met` | `partly` | `not-met`, or `None` for anything else.
+/// `Err` for a value Python would spell with `str()`, or words outside ASCII.
+fn claimed_result(value: Option<&Py>) -> R<Option<&'static str>> {
+    let said = match value {
+        None => return Ok(None),
+        Some(v) if !v.truthy() => return Ok(None),
+        Some(Py::Str(said)) => said,
+        Some(_) => return fwd("an outcome result `str()` would spell"),
+    };
+    if !said.is_ascii() {
+        return fwd("an outcome result outside ASCII");
+    }
+    let head = said.split('#').next().unwrap_or_default();
+    let lowered = head.trim_matches(is_py_space).to_ascii_lowercase();
+    // `re.sub(r"[\s_]+", "-", text).strip("-.")`
+    let mut word = String::new();
+    let mut joined = false;
+    for c in lowered.chars() {
+        if c == '_' || is_py_space(c) {
+            if !joined {
+                word.push('-');
+            }
+            joined = true;
+        } else {
+            word.push(c);
+            joined = false;
+        }
+    }
+    Ok(match word.trim_matches(['-', '.']) {
+        "met" | "done" | "complete" | "completed" | "yes" => Some("met"),
+        "partly" | "partial" | "partially" | "partly-met" | "partially-met" => Some("partly"),
+        "not-met" | "notmet" | "not" | "no" | "not-done" | "failed" | "blocked" | "abandoned"
+        | "unmet" => Some("not-met"),
+        _ => None,
+    })
+}
+
+/// `completion.normalize(given, default_result=..)` of `respond`'s own `outcome`: the claim, or
+/// `None` where it names no result. An approval, a key this does not read, and a value Python
+/// would spell with `str()` forward.
+fn claimed_by_argument(given: Option<&Py>, fulfils: bool) -> R<Option<Claimed>> {
+    let empty = Py::Dict(Vec::new());
+    let outcome = match given {
+        Some(d) if d.is_dict() => d,
+        _ => &empty,
+    };
+    let Py::Dict(fields) = outcome else {
+        return fwd("an outcome that isn't an object");
+    };
+    for (key, _) in fields {
+        if !["result", "summary", "evidence", "owner_wait"].contains(&key.as_str()) {
+            return fwd("an outcome with an approval, or a key kept under `extra`");
+        }
+    }
+    let result = match claimed_result(outcome.get("result"))? {
+        Some(result) => result,
+        None if fulfils => "met",
+        None => return Ok(None),
+    };
+    let line = |value: Option<&Py>, limit: usize| -> R<String> {
+        match value {
+            None | Some(Py::None) => Ok(String::new()),
+            Some(Py::Str(text)) => Ok(crate::outcomes::claim_line(text, limit)),
+            Some(_) => fwd("an outcome's words `str()` would spell"),
+        }
+    };
+    let mut evidence = Vec::new();
+    match outcome.get("evidence") {
+        None => {}
+        Some(v) if !v.truthy() => {}
+        Some(Py::Str(one)) => evidence.push(one.clone()),
+        Some(Py::List(items)) => {
+            for item in items {
+                match item {
+                    Py::Str(text) => evidence.push(text.clone()),
+                    _ => return fwd("evidence `str()` would spell"),
+                }
+            }
+        }
+        Some(_) => return fwd("evidence that isn't a list"),
+    }
+    let evidence: Vec<String> = evidence
+        .iter()
+        .filter(|e| !e.trim_matches(is_py_space).is_empty())
+        .map(|e| crate::outcomes::claim_line(e, 300))
+        .take(50)
+        .collect();
+    let owner_wait = match outcome.get("owner_wait") {
+        Some(v) if v.truthy() => Some(line(Some(v), 1000)?),
+        _ => None,
+    };
+    Ok(Some(Claimed {
+        result,
+        summary: line(outcome.get("summary"), 1000)?,
+        evidence,
+        owner_wait,
+        extra: Vec::new(),
+    }))
+}
+
+/// What a reply's claim adds to its Turn and its `turn-said`, and the claim itself.
+struct ReplyClaim {
+    claimed: Option<Claimed>,
+    /// `{kind, why}` of a block that is not a valid claim.
+    unclaimed: Option<Py>,
+    /// The text posted: the caller's, or theirs with the block's one-line rendering.
+    text: String,
+    /// `(said_span, appended)` where Mentis added its own rendering.
+    spans: Option<(Py, Py)>,
+}
+
+const PENDING_ACT: &str = "outcome-pending";
+const NO_CONTINUATION: &str = "stopped: nothing will resume it. Record delegate with \
+    resume_on_return, await_work, request_decision/request_input, or arm_detached; or name the \
+    future owner's action in owner_wait. A promise in prose does not schedule a check.";
+
+/// The claim this response makes, if it makes one: `outcome` / `fulfils`, else an outcome block
+/// ending its text (`completion.inspect`). `Ok(Err(refusal))` for a claim refused in words.
+fn reply_claim(
+    rec: &mut Rec<'_, '_>,
+    args: &Py,
+    text: &str,
+    actor: &str,
+) -> R<Result<ReplyClaim, Answer>> {
+    let fulfils = args.get("fulfils").is_some_and(Py::truthy);
+    if args.get("outcome").is_some_and(|o| *o != Py::None) || fulfils {
+        let Some(claimed) = claimed_by_argument(args.get("outcome"), fulfils)? else {
+            return Ok(Err(plain_refusal(
+                "`outcome.result` is met, partly or not-met".into(),
+            )));
+        };
+        if fulfils && claimed.result != "met" {
+            return Ok(Err(plain_refusal(
+                "`fulfils` claims the request met; say `outcome.result` partly or not-met \
+                 without it"
+                    .into(),
+            )));
+        }
+        return Ok(Ok(ReplyClaim {
+            claimed: Some(claimed),
+            unclaimed: None,
+            text: text.to_owned(),
+            spans: None,
+        }));
+    }
+    if !could_claim(text) {
+        return Ok(Ok(ReplyClaim {
+            claimed: None,
+            unclaimed: None,
+            text: text.to_owned(),
+            spans: None,
+        }));
+    }
+    // A block's words are clipped to one printable line by Python's own tables: a reply holding
+    // anything those would drop is read there.
+    if text
+        .chars()
+        .any(|c| !(c == '\n' || c == '\r' || c == '\t' || mentis_record::pyunicode::isprintable(c)))
+    {
+        return fwd("an outcome block beside text Python's tables clip");
+    }
+    let seen = crate::mars::outcome::inspect(text);
+    if let Some(unclaimed) = seen.unclaimed {
+        return Ok(Ok(ReplyClaim {
+            claimed: None,
+            unclaimed: Some(pyjson::dict([
+                ("kind", Py::str(unclaimed.kind)),
+                ("why", Py::str(unclaimed.why)),
+            ])),
+            text: text.to_owned(),
+            spans: None,
+        }));
+    }
+    let Some(got) = seen.claim else {
+        return Ok(Ok(ReplyClaim {
+            claimed: None,
+            unclaimed: None,
+            text: text.to_owned(),
+            spans: None,
+        }));
+    };
+    if got.approval.is_some() {
+        return fwd("an outcome block presenting work for approval (decision_approval.bind)");
+    }
+    if got.extra.len() > 1 {
+        return fwd("an outcome block with several keys kept under `extra`, in Python's order");
+    }
+    let result = match got.result.as_str() {
+        "met" => "met",
+        "partly" => "partly",
+        "not-met" => "not-met",
+        _ => return fwd("an outcome block's result this can't read"),
+    };
+    // `with_rendering(rest, got, alias)`: the run's text first, rstripped, then the line.
+    let line = got.rendered(&crate::contribute::alias(rec, actor)?);
+    let rest = seen.text;
+    let run_said = if rest.trim_matches(is_py_space).is_empty() {
+        String::new()
+    } else {
+        rest.trim_end_matches(is_py_space).to_owned()
+    };
+    let rendered = if run_said.is_empty() {
+        line
+    } else {
+        format!("{run_said}\n\n{line}")
+    };
+    let start = run_said.chars().count() as i64;
+    let end = rendered.chars().count() as i64;
+    let spans = (
+        pyjson::dict([
+            ("part", Py::int(0)),
+            ("start", Py::int(0)),
+            ("end", Py::int(start)),
+        ]),
+        pyjson::dict([
+            ("part", Py::int(0)),
+            ("start", Py::int(start)),
+            ("end", Py::int(end)),
+            ("what", Py::str("outcome-claim")),
+        ]),
+    );
+    Ok(Ok(ReplyClaim {
+        claimed: Some(Claimed {
+            result,
+            summary: got.summary,
+            evidence: got.evidence,
+            owner_wait: got.owner_wait,
+            extra: got.extra.into_iter().collect(),
+        }),
+        unclaimed: None,
+        text: rendered,
+        spans: Some(spans),
+    }))
+}
+
+/// `completion.claim` then `completion.reconcile` for this run's reply: the `outcome-claimed`
+/// act, and what the record makes of it. A claim of met by a run still going is pending (its run
+/// has not ended), and is reconciled again when the run ends; `expectation-met` is never written
+/// here. Sets `claim`, `reconciled`, `fulfilled_by` and `note` on the answer.
+#[allow(clippy::too_many_arguments, reason = "the claim's own facts")]
+fn claim_with_reply(
+    rec: &mut Rec<'_, '_>,
+    world: &mut World<'_>,
+    grant: &Grant,
+    args: &Py,
+    claimed: &Claimed,
+    results: &[String],
+    request: &Act,
+    actor: &str,
+    execution: &str,
+    here: &str,
+    turn: &str,
+    body: &mut Py,
+) -> R<()> {
+    let parent = request.id.as_str();
+    // What the caller may say beside it, which reconciliation reads (`TRUSTED`).
+    let said = |key: &str| -> R<Option<Py>> {
+        match args.get(key) {
+            None => Ok(None),
+            Some(v) if !v.truthy() => Ok(None),
+            Some(Py::Str(text)) => Ok(Some(Py::str(text))),
+            Some(_) => fwd("a claim's `because` or `result_kind` that isn't text"),
+        }
+    };
+    let (because, result_kind) = (said("because")?, said("result_kind")?);
+    rec.forget();
+    let mut detail = pyjson::dict([("result", Py::str(claimed.result))]);
+    let mut continuation = Py::None;
+    let mut stopped = false;
+    if claimed.result == "partly" {
+        continuation = crate::resumption::continuation(
+            rec,
+            request,
+            claimed.owner_wait.as_deref(),
+            world.now,
+        )?;
+        stopped = !continuation.get("recorded").is_some_and(Py::truthy);
+        detail.set("continuation", continuation.clone());
+        detail.set("no_continuation", Py::Bool(stopped));
+    }
+    if let Some(wait) = &claimed.owner_wait {
+        detail.set("owner_wait", Py::str(wait));
+    }
+    detail.set("summary", Py::str(&claimed.summary));
+    detail.set("evidence", Py::List(claimed.evidence.iter().map(Py::str).collect()));
+    if !claimed.extra.is_empty() {
+        detail.set(
+            "extra",
+            Py::Dict(claimed.extra.iter().map(|(k, v)| (k.clone(), Py::str(v))).collect()),
+        );
+    }
+    if let Some(because) = &because {
+        detail.set("because", because.clone());
+    }
+    if let Some(kind) = &result_kind {
+        detail.set("result_kind", kind.clone());
+    }
+    if !results.is_empty() {
+        detail.set("results", Py::List(results.iter().map(Py::str).collect()));
+    }
+    detail.set("claimed_by", Py::str(execution));
+    detail.set("runtime", Py::opt_str(grant.runtime.as_deref()));
+    detail.set("participant", Py::str(actor));
+    detail.set("via", Py::str("respond"));
+    detail.set("reply_turn", Py::str(turn));
+    // What keeps a claim of met pending, read before the claim is written: it is the newest
+    // write, so nothing read here is after it.
+    let met = claimed.result == "met";
+    let mut already_met = false;
+    let (mut reasons, mut notes) = (Vec::new(), Vec::new());
+    if met {
+        already_met = crate::outcomes::own_acts(rec, parent)?.iter().any(|a| a.is("expectation-met"));
+        if !already_met {
+            (reasons, notes) = crate::outcomes::claim_reasons(
+                rec,
+                request,
+                Some(actor),
+                Some(execution),
+                None,
+                world.now,
+            )?;
+        }
+    }
+    let summary_or = if claimed.summary.is_empty() {
+        format!("claimed {}", claimed.result)
+    } else {
+        claimed.summary.clone()
+    };
+    let claim = act(
+        rec,
+        world,
+        actor,
+        "outcome-claimed",
+        Some(here),
+        Some(turn),
+        Some((&grant.execution, &grant.runtime)),
+        Py::str(crate::outcomes::claim_line(&summary_or, 400)),
+        Some(parent),
+        vec![Py::str(parent)],
+        detail,
+    )?;
+    let strs = |items: &[String]| Py::List(items.iter().map(Py::str).collect());
+    let (reconciled, note) = if !met {
+        let mut reconciled = pyjson::dict([
+            ("recorded", Py::str(claimed.result)),
+            ("reasons", Py::List(Vec::new())),
+            (
+                "notes",
+                Py::List(if stopped { vec![Py::str(NO_CONTINUATION)] } else { Vec::new() }),
+            ),
+            ("act", Py::None),
+        ]);
+        if claimed.result == "partly" {
+            reconciled.set("no_continuation", Py::Bool(stopped));
+            reconciled.set("continuation", continuation);
+        }
+        let mut note = format!("recorded as {}; the request stays open", claimed.result);
+        if stopped {
+            note.push_str(". ");
+            note.push_str(NO_CONTINUATION);
+        }
+        (reconciled, note)
+    } else if already_met {
+        // Met by another path already: the claim stands beside it.
+        (
+            pyjson::dict([
+                ("recorded", Py::str("met")),
+                ("reasons", Py::List(Vec::new())),
+                ("notes", Py::List(Vec::new())),
+                ("act", Py::None),
+                ("already", Py::Bool(true)),
+            ]),
+            "the objective is recorded met".to_owned(),
+        )
+    } else {
+        let mut pending = pyjson::dict([
+            ("claim", Py::str(&claim)),
+            ("reasons", strs(&reasons)),
+        ]);
+        if !notes.is_empty() {
+            pending.set("notes", strs(&notes));
+        }
+        let held = act(
+            rec,
+            world,
+            "mentis",
+            PENDING_ACT,
+            Some(here),
+            Some(turn),
+            None,
+            Py::str(format!("claimed met; pending: {}", reasons[0])),
+            Some(parent),
+            vec![Py::str(parent), Py::str(&claim)],
+            pending,
+        )?;
+        let mut note = format!(
+            "pending: {}. It is reconciled again when this run ends",
+            reasons.join("; ")
+        );
+        if !notes.is_empty() {
+            note.push_str(". ");
+            note.push_str(&notes.join("; "));
+        }
+        (
+            pyjson::dict([
+                ("recorded", Py::str("pending")),
+                ("reasons", strs(&reasons)),
+                ("notes", strs(&notes)),
+                ("act", Py::str(held)),
+            ]),
+            note,
+        )
+    };
+    body.set("claim", Py::str(&claim));
+    body.set("reconciled", reconciled);
+    // `expectation-met` is reconciliation's to write, when the run ends.
+    body.set("fulfilled_by", Py::None);
+    body.set(
+        "note",
+        Py::str(format!(
+            "recorded as this execution's claim, not as verified work; {note}"
+        )),
+    );
+    Ok(())
 }
 
 // -- follow-up permission, read from the record in the job -----------------------------------------
@@ -1313,15 +1823,80 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
         }
         _ => return fwd("parts other than one plain text part"),
     };
-    if args.get("outcome").is_some_and(|o| *o != Py::None)
-        || args.get("fulfils").is_some_and(Py::truthy)
-        || could_claim(&text)
-    {
-        return fwd("an outcome claim (completion's reconciliation)");
+    // AN OUTCOME CLAIM, if this response makes one (`completion`): only ever about this run's own
+    // request. Refused or read before anything is written.
+    let said = match reply_claim(rec, args, &text, &w.actor)? {
+        Ok(said) => said,
+        Err(refused) => return Ok(refused),
+    };
+    if said.claimed.as_ref().is_some_and(|c| c.result == "met") {
+        // A FOLLOW-UP THIS RUN WAS NOT GIVEN is shown before the work is claimed met, as before
+        // a delegation: claimed met, nothing would ever hand it over. Shown once.
+        let unseen = crate::mars::recovery::unseen_follow_ups(rec, &request, &execution)?;
+        if !unseen.is_empty() {
+            let body = show_follow_ups(
+                rec,
+                world,
+                grant,
+                &w.actor,
+                &parent,
+                &unseen,
+                "Nothing was posted and the work is not claimed met. Read it, reconcile it, \
+                 then respond again.",
+            )?;
+            return Ok(Answer { status: 200, body });
+        }
+        // WORK WAITING ON AN UNANSWERED DECISION IS NOT ANSWERED WORK, nor is work waiting for
+        // input the owner has not marked ready: marking it met is what makes it unanswerable.
+        let (decisions, inputs) = crate::resumption::open_asks(rec, &parent)?;
+        if !decisions.is_empty() {
+            return Ok(plain_refusal(format!(
+                "this work is waiting on a decision you asked for and nobody has answered yet \
+                 ({}), so it cannot be recorded as answered. Marking it met is what stops the \
+                 answer continuing it: nothing withdraws that, and the paths that carry work on \
+                 from an answer pass over work already claimed done. Respond WITHOUT `fulfils` \
+                 to say where things stand and leave the request open.",
+                decisions.join(", ")
+            )));
+        }
+        if !inputs.is_empty() {
+            return Ok(plain_refusal(format!(
+                "this work is waiting for input you asked for and the owner has not marked it \
+                 ready yet ({}), so it cannot be recorded as answered: marking it met is what \
+                 stops their Done resuming it. Respond WITHOUT `fulfils` to say where things \
+                 stand and leave the request open.",
+                inputs.join(", ")
+            )));
+        }
     }
-    if args.get("results").is_some_and(Py::truthy) {
-        return fwd("`results` (cited support)");
+    // `results` name what answers the request, chosen by this caller, now, as support: nothing
+    // new is built on deleted material (`inert_refusal`, whose words are Python's). Kept with a
+    // claim, which reconciliation reads; a reply that claims nothing says nothing with them.
+    let mut results: Vec<String> = Vec::new();
+    match args.get("results") {
+        None => {}
+        Some(v) if !v.truthy() => {}
+        Some(Py::List(items)) => {
+            for item in items {
+                match item {
+                    Py::Str(result) if !result.is_empty() => results.push(result.clone()),
+                    v if !v.truthy() => {}
+                    _ => return fwd("a result `str()` would spell"),
+                }
+            }
+        }
+        Some(_) => return fwd("results that aren't a list"),
     }
+    for result in &results {
+        if !crate::delegate::usable(rec, result)? {
+            return fwd("a result that is deleted, or is not held material (inert_refusal)");
+        }
+    }
+    let parts = if said.spans.is_some() {
+        vec![pyjson::dict([("type", Py::str("text")), ("text", Py::str(&said.text))])]
+    } else {
+        parts
+    };
     if let Some(refused) = crate::thread_placement::refuse_answer_placement(
         rec,
         args,
@@ -1331,10 +1906,24 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
     )? {
         return Ok(refused);
     }
-    if render_report::could_hold_a_choice(&text) {
+    // Read of the Turn as posted: a claim's block is replaced by its line before it is.
+    if render_report::could_hold_a_choice(&said.text) {
         return fwd("a reply that could hold a written choice (prose_decisions)");
     }
     let turn = say(rec, world, &here, &w.actor, parts, Some(&own_turn), &w.wrote, Vec::new())?;
+    let mut said_detail = pyjson::dict([
+        ("run", Py::str(&run)),
+        ("answers_request", Py::str(&parent)),
+        ("answers_turn", Py::str(&own_turn)),
+    ]);
+    if let Some(unclaimed) = &said.unclaimed {
+        said_detail.set("outcome_unclaimed", unclaimed.clone());
+    }
+    // Which characters of this reply the caller wrote, where Mentis added its claim rendering.
+    if let Some((said_span, appended)) = &said.spans {
+        said_detail.set("said_span", said_span.clone());
+        said_detail.set("appended", Py::List(vec![appended.clone()]));
+    }
     let said_act = act(
         rec,
         world,
@@ -1346,15 +1935,11 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
         Py::str("this execution's answer to the request it carries"),
         Some(&parent),
         Vec::new(),
-        pyjson::dict([
-            ("run", Py::str(&run)),
-            ("answers_request", Py::str(&parent)),
-            ("answers_turn", Py::str(&own_turn)),
-        ]),
+        said_detail,
     )?;
     // THIS IS THE RUN'S ANSWER POST, so a decision form it asked with no `on` goes on it now.
     let attached = attach_pending_forms(rec, world, &execution, &turn, &w.actor)?;
-    let rendering = rendering(rec, world, &text)?;
+    let rendering = rendering(rec, world, &said.text)?;
     let mut body = pyjson::dict([
         ("ok", Py::Bool(true)),
         ("turn", Py::str(&turn)),
@@ -1367,7 +1952,25 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
             Py::List(attached.iter().map(Py::str).collect()),
         );
     }
-    body.set("note", Py::str(RESPOND_NOTE));
+    if let Some(claimed) = &said.claimed {
+        claim_with_reply(
+            rec, world, grant, args, claimed, &results, &request, &w.actor, &execution, &here,
+            &turn, &mut body,
+        )?;
+    } else if let Some(unclaimed) = &said.unclaimed {
+        let why = unclaimed.get("why").and_then(Py::as_str).unwrap_or_default().to_owned();
+        body.set("outcome_unclaimed", unclaimed.clone());
+        body.set(
+            "note",
+            Py::str(format!(
+                "a reply, posted as written; it claims no outcome because {why}. The \
+                 expectation is left open; to claim, end a reply with a valid outcome block or \
+                 pass `outcome`"
+            )),
+        );
+    } else {
+        body.set("note", Py::str(RESPOND_NOTE));
+    }
     body.set("rendering", rendering);
     Ok(Answer { status: 200, body })
 }
