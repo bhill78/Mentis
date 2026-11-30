@@ -1910,6 +1910,11 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
     if render_report::could_hold_a_choice(&said.text) {
         return fwd("a reply that could hold a written choice (prose_decisions)");
     }
+    // AND ONE THAT ENDS ASKING THE OWNER'S LEAVE ("Should I merge it now?") is asked as a
+    // decision form too (`prose_decisions.leave_asked`): raised by Python.
+    if render_report::could_end_asking_leave(&said.text) {
+        return fwd("a reply that could end asking leave (prose_decisions)");
+    }
     let turn = say(rec, world, &here, &w.actor, parts, Some(&own_turn), &w.wrote, Vec::new())?;
     let mut said_detail = pyjson::dict([
         ("run", Py::str(&run)),

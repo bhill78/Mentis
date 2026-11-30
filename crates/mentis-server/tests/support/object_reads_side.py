@@ -738,10 +738,20 @@ def wire(brain):
     asked("check_rendering", "forward: a NUL", {"text": "a\0b"})
     asked("check_rendering", "nothing given", {}, {"text": ""}, {"text": None}, {"syntax": ""},
           {"text": "", "syntax": ""}, {"text": None, "syntax": None})
-    asked("check_rendering", "forward: a list", {"text": "- a\n- b"}, {"text": "pick one:\n1. a\n2. b"},
+    # A list that could be a written choice is Python's to read (`choices.find`): one its lead-in
+    # asks for, one followed by the question, one whose items are lettered, a checklist block.
+    asked("check_rendering", "forward: a list", {"text": "pick one:\n1. a\n2. b"},
           {"text": "Which should I do?\n- this\n- that"},
+          {"text": "- this\n- that\n\nWhich should I do?"},
+          {"text": "Here they are.\n- A) this\n- B) that"},
           {"text": "```checklist version=1 name=c title=\"Choose one\"\n- [ ] a\n- [ ] b\n```"},
-          {"text": "- a\n- b\n\nx" * 3}, {"text": "x" * 400_001 + "\n- a\n- b"})
+          {"text": "x" * 400_001 + "\nChoose:\n- a\n- b"})
+    # A list nothing asks about holds no choice, and is checked here: these were forwarded while
+    # any two list items were (`forward: a list`), and are compared with Python's answer now.
+    asked("check_rendering", "a list that asks nothing", {"text": "- a\n- b"},
+          {"text": "- a\n- b\n\nx" * 3}, {"text": "x" * 400_001 + "\n- a\n- b"},
+          {"text": "Done:\n\n1. built it\n2. tested it\n\nI picked the fast path and decided to keep it."},
+          {"text": "Which one?\nIt was this:\n* a\n* b"})
     asked("check_rendering", "forward: syntax", {"syntax": "chart"}, {"syntax": "all"}, {"syntax": "nothing"})
     asked("check_rendering", "forward: odd", {"text": 5}, {"text": 0}, {"text": ["x"]}, {"text": True},
           {"syntax": 5}, {"syntax": 0}, {"text": "", "syntax": 1})
