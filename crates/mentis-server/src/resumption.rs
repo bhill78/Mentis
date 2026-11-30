@@ -159,6 +159,12 @@ fn live_executions(mine: &[Act]) -> Vec<String> {
     live
 }
 
+/// `expectation_state(..)["live_execution"]`, from one request's own acts: the executions whose
+/// starts no end has closed, sorted.
+pub(crate) fn live_runs(own: &[Act]) -> Vec<String> {
+    live_executions(own)
+}
+
 /// One marked-ready that answers an input.
 #[derive(Clone)]
 struct Ready {

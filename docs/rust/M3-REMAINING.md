@@ -68,7 +68,7 @@ Status has three meanings:
 | `react` | Rust-owned | `conversation_interactions`; anchor reaction writer with change tracing and ownership enforcement. |
 | `deep_dive` | Rust-owned | `conversation_interactions`; child conversation opener linked to anchor with opening turn and causal acts. |
 | `attach_follow_up` | Rust-owned | `follow_ups`; hands follow-up requests to open work and claims its resumption natively (`resumption::claim`); the door starts the resumed work. A follow-up carrying a Permission Mode still forwards (`consent._after_set`). |
-| `resume_intake` | Still Python | M4 continuation family using native dispatch. |
+| `resume_intake` | Rust-owned | `resume_intake`; a coordinating run carries one request intake could not assign, as itself: the resumption, the requester's assignment naming it, the request's authority, and its dispatch for the door. `"all"`, sessions and managed requests forward. |
 | `respond` | Rust-owned | `respond`; close outcome, choice, placement and dispatch variants now that M4 is native. |
 | `record_material` | Rust-owned | `ladder_writes`; close `regarding`/outcome placement compatibility forwards. |
 | `request_adoption` | Rust-owned | `ladder_writes`; close uncommon revision/evidence compatibility forwards. |
@@ -210,7 +210,24 @@ Progress after the inventory commit:
   TEST's last 400 delegations 89 name a runtime: that is the next shape to port, and it needs
   the MARS catalogue in the job (`_named_runtime_lacks`, the judge, `_default_tier_words`).
 
-The remaining baseline count is therefore **13 still-Python names** (`delegate` keeps the
+- **`resume_intake` (2026-11-30).** Native in `resume_intake.rs` over the native intake
+  designation (`agent_post_intake::designated`): every refusal `_resume_refusal` gives (not a
+  request, not one intake left unassigned, already assigned, claimed met, replied to, a run
+  live), then one keyed transaction -- `work-resumed` by the resuming Participant citing the
+  `assignment-unresolved` act, the carrier's place in the Conversation, `expectation-assigned`
+  by the requester naming the resumption, and `authority-granted` (nothing where the owner
+  declined coordination). The door starts the request.
+
+  With it, a defect in native admission is fixed (`mars/admission.rs`): a request resumed from
+  intake could never start under native dispatch, because its `work-resumed` act was read as a
+  continuation hand-off that the dispatch (which carries no `resumed_from`) did not match. Only
+  a resumption `claim_resumption` recorded is a continuation now; an intake resumption is a
+  first run, as Python's dispatcher ran it.
+
+  Forwarded: `"all"` (every unassigned request at once), a hand-started session, a request
+  Fluid routed or in a Magnet's Conversation, and a request whose Turn was deleted.
+
+The remaining baseline count is therefore **12 still-Python names** (`delegate` keeps the
 forwarded shapes above).
 
 ## M4 blockers that are now removed
