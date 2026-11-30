@@ -84,7 +84,7 @@ impl Drop for Python {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_native_run_s_forwarded_call_is_admitted_by_its_own_grant_and_no_other() {
-    let (root, seeded) = seed_brain();
+    let (root, _) = seed_brain();
     let dist = root.join("dist");
     std::fs::create_dir_all(&dist).unwrap();
     std::fs::write(dist.join("index.html"), "<index>").unwrap();
@@ -155,10 +155,15 @@ async fn a_native_run_s_forwarded_call_is_admitted_by_its_own_grant_and_no_other
         may.contains(&"orient") && may.contains(&"delegate"),
         "{may:?}"
     );
-    assert!(
-        !may.contains(&"request_adoption") && !may.contains(&"establish"),
-        "{may:?}"
-    );
+    // The work was granted no organising operation, so the run may do none.
+    for organising in [
+        "open_conversation",
+        "open_topic",
+        "summon_participant",
+        "resume_intake",
+    ] {
+        assert!(!may.contains(&organising), "{may:?}");
+    }
     // A token nobody holds, saying a grant for itself: the front takes the header out.
     assert_eq!(said["forged"]["status"], 403, "{said}");
     assert!(
