@@ -11,71 +11,105 @@ every difference between them after naming what cannot be equal:
 record ids (by their role), wall-clock instants and the stand-in's process id. Key order is not
 compared: the record stores every detail with sorted keys, whichever language wrote it. `ACCEPTED`
 lists the differences that are by design and `OPEN` the parity defects not yet fixed, each with its
-reason; anything else fails the test that calls this.
+reason, by EXACT path; anything else fails the test that calls this, and so does an entry no case
+shows any more. Ids are named by their role in each Brain (act name and ordinal, entry definition
+and ordinal), so a reference to the wrong record differs; the ORDER of every two instants both
+sides record is compared; every act after the start is compared column by column, and so is the
+reply Turn.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import re
 import sqlite3
 import sys
+import time
 
 REPO = pathlib.Path(__file__).resolve().parents[4]
 STAND_IN = REPO / "tests" / "fakes" / "mars_telemetry_stand_in.py"
 
 END_ACTS = ("result-returned", "delivery-failed")
 
-#: BY DESIGN: differences somebody decided. Path prefix -> reason.
+#: BY DESIGN: differences somebody decided. EXACT paths (no prefix covers another) -> reason.
+#: An entry no case shows any more fails the test: the list says exactly what differs.
 ACCEPTED = {
-    # Python's event-loop instants: when the run entered MarsExecution's loop, when its connection
-    # was ready and when `perform` was called. The native dispatcher has no such loop or queue.
-    "end.detail.timing.loop_entered": "Python event-loop instant; no native counterpart",
-    "end.detail.timing.connected": "Python event-loop instant; no native counterpart",
-    "end.detail.timing.perform_called": "Python event-loop instant; no native counterpart",
-    # Python counts no reasoning under MARS (always null); native has counted thought chunks since
-    # M4's first native end act.
+    # Python's event-loop instant: when the run entered MarsExecution's asyncio loop (how long it
+    # queued for that loop). The native dispatcher has no such loop; `perform_called`,
+    # `connected` and `session_opened`, which mean the same on both, are compared.
+    "end.detail.timing.loop_entered": "Python event-loop queueing instant; no native loop",
+    # Python counts no reasoning under MARS (always null); native counts the agent_thought_chunk
+    # updates MARS relayed (each streamed thought chunk is one), since M4's first native end act.
+    # Not api/types.py's "reasoning items" (a runtime's reasoning blocks): a count of chunks.
     "end.detail.reasoning_items": "native counts agent_thought_chunk updates; Python records null",
-    # Native selection is node first, then runtime, and records that decision in its own shape
-    # (docs/rust/contracts/m4-dispatch.json); Python's ranking record has no node.
-    "start.detail.selection": "native node-then-runtime selection record (M4 contract)",
-    "start.detail.selection_inputs": "native node-then-runtime selection record (M4 contract)",
-    "start.detail.selection_because": "native node-then-runtime selection record (M4 contract)",
     "start.detail.dispatch_admission": "native admission projection, checked again in the start transaction",
-    # `timing.steps` names each dispatcher's OWN steps so a slow segment can be attributed: Python's
-    # are its (workflow_checked, summoned, condensed, ...), native's are its (offers_read,
-    # admission_read). The named instants beside them (triggered_at, dispatch_began,
-    # selection_started, selection_done, ended, prompt_sent, first_event, last_event) are compared.
-    "start.detail.timing.steps": "each dispatcher's own steps",
-    "end.detail.timing.steps": "each dispatcher's own steps",
+    "start.detail.selection_because": "native node-then-runtime selection words (M4 contract)",
 }
 
-#: OPEN: native does not yet record what the Python dispatcher records. Each is a parity defect that
-#: M4 still owes; listed so the test pins everything else and a new difference cannot hide among
-#: them. Remove an entry when its fix lands.
+# `timing.steps` NAMES: each dispatcher's own steps, so a slow segment can be attributed. Python
+# times each read it makes before selection separately; native reads them in one admission
+# transaction (`admission_read`) after the execution nodes' offers (`offers_read`). Between the
+# start and the prompt both time `composition_began`, `composed` and `payload_built`.
+_PY_READ_STEPS = ("address_made", "continuity_decided", "requirements_read", "runtime_bound",
+                  "scope_read", "summoned", "withdrawal_checked", "workflow_checked",
+                  "workspace_read")
+for _act in ("start", "end"):
+    for _step in _PY_READ_STEPS:
+        ACCEPTED[f"{_act}.detail.timing.steps.{_step}"] = (
+            "Python times this read on its own; native reads it inside `admission_read`")
+    for _step in ("admission_read", "offers_read"):
+        ACCEPTED[f"{_act}.detail.timing.steps.{_step}"] = "native's own pre-selection step"
+ACCEPTED["end.detail.timing.steps.condensed"] = (
+    "native composition renders governing material in the same pass as `composed`; nothing to time apart")
+ACCEPTED["end.detail.timing.steps.start_committed"] = (
+    "native commits the start at the first-send gate (durable.rs), the instant `prompt_sent` records")
+
+#: OPEN: native does not yet record what the Python dispatcher records. Each is a parity defect M4
+#: still owes; listed so the test pins everything else and a new difference cannot hide among
+#: them. Remove an entry when its fix lands (the test says when one no longer differs).
 OPEN = {
     "start.detail.field_binding": "field provenance (dispatch.field_provenance) is not ported",
     "start.detail.field_sources": "field provenance (dispatch.field_provenance) is not ported",
-    "start.detail.routing": "Python records its tier routing; native only what the request carried",
-    "start.detail.timing.started_recorded": "the native start is appended later than it is composed; no instant kept",
-    "end.detail.field_sources": "from the start's field provenance; failure_classification depends on it",
+    "end.detail.field_sources.runtime": "from the start's field provenance; failure_classification depends on it",
+    "end.detail.field_sources.model": "from the start's field provenance",
+    "end.detail.field_sources.effort": "from the start's field provenance",
+    "start.detail.routing": "Python records its tier routing (routing_now + decided keys); native only what the request carried",
     "end.detail.routing": "from the start's routing",
-    "end.detail.timing.started_recorded": "from the start's clock spans",
-    "end.detail.timing.session_opened": "NativeOutcome keeps no instant for the session's opening",
-    "end.detail.runtime_evidence.tooling": "native keeps MARS's raw mars/tooling, not Mentis's tooling record",
-    "read.recorded_end.runtime_evidence.tooling": "the same tooling record, as `runs.recorded_end` returns it",
     "end.detail.rendering": "the reply's render check (web.render_check) is not ported",
-    # WHAT THE SESSION WAS OPENED UNDER (`web.continuity.basis`), kept beside its resume token. The
-    # native basis is compared with native ones, so native runs continue each other; a session the
-    # Python dispatcher opened is not continued natively (a fresh session, the safe direction).
-    "end.detail.runtime_session.consent": "native consent signature differs from continuity.consent_signature",
+    # WHAT THE SESSION WAS OPENED UNDER (`web.continuity.basis`), kept beside its resume token.
     "end.detail.runtime_session.context": "native context lacks the managed-context digest segment",
     "end.detail.runtime_session.workflow": "native Workflow-line signature differs",
     # Not telemetry: the managed request's delivery audit. Python records prepared, reserved, sent
     # and supplied; native records three stages (`mars/managed.rs`).
     "after.magnet-context-execution": "managed delivery audit has one fewer stage natively",
 }
+# Mentis's tooling record (`mentis/execution/tooling.py`), which Python keeps under
+# `runtime_evidence.tooling`; native keeps MARS's raw `mars/tooling` there.
+_TOOLING = ("additional_directories", "command_cwd", "consent", "cwd", "disciplines",
+            "escalations_to", "execution_mode", "limitations", "mcp_not_given", "mcp_notes",
+            "mcp_servers", "native_edit", "permission_enforcement", "reported_by_mars", "sandbox",
+            "secrets_refused", "secrets_refused_all", "shell", "tools", "version")
+for _where in ("end.detail.runtime_evidence.tooling", "read.recorded_end.runtime_evidence.tooling"):
+    for _field in _TOOLING:
+        OPEN[f"{_where}.{_field}"] = "Mentis's tooling record (execution.tooling) is not ported"
+# THE SELECTION RECORD. Native keeps its node-then-runtime record (`because`, `considered`,
+# `placement`, `model`, `preferred_*`); Python's candidate account (the need, every model candidate
+# with its suitability verdict, the ranking and its inputs) is not yet recorded beside it.
+for _field in ("candidates", "need"):
+    OPEN[f"start.detail.selection.{_field}"] = "Python's model candidate account is not recorded natively"
+for _field in ("because", "considered", "model", "placement", "preferred_runtime", "preferred_used"):
+    ACCEPTED[f"start.detail.selection.{_field}"] = "native node-then-runtime selection record, kept beside Python's"
+for _field in ("avoid", "backends", "candidates", "capacity", "capacity_age", "difficulty",
+               "effective_model", "effort", "eligible", "evaluated_at", "excluded", "holds",
+               "last_selected", "prefer", "ranking", "requires", "routing", "runtime",
+               "selection", "timing"):
+    OPEN[f"start.detail.selection_inputs.{_field}"] = "Python's selection inputs are not recorded natively"
+for _field in ("because", "placement", "preferred_runtime", "preferred_used"):
+    ACCEPTED[f"start.detail.selection_inputs.{_field}"] = "native node-then-runtime selection input, kept beside Python's"
+for _field in ("considered", "model"):
+    OPEN[f"start.detail.selection_inputs.{_field}"] = "native value where Python records its own candidate account"
 
 
 def _dispatch(root: str, case: str) -> None:
@@ -86,9 +120,12 @@ def _dispatch(root: str, case: str) -> None:
 
     execution = MarsExecution([sys.executable, str(STAND_IN), "--case", case])
     st = web._State(root, workspace=root, execution=execution)
+    # WHEN IT WAS ASKED FOR, as production's `dispatch_soon` gives it: before the dispatch began.
+    triggered_at = time.time()
     try:
         result = D.dispatch(
             st,
+            triggered_at=triggered_at,
             conversation=seeded["conversation"],
             turn=seeded["turn"],
             participant=seeded["agent"],
@@ -129,17 +166,51 @@ def _run(root: str, seeded: dict) -> dict:
         return {"start": None, "end": None,
                 "acts": [a["act"] for a in acts if a.get("caused_by") == seeded["request"]]}
     end = next((a for a in acts if a["act"] in END_ACTS and a["caused_by"] == start["id"]), None)
-    after = [a["act"] for a in acts if a["seq"] > start["seq"]]
+    after = [a for a in acts if a["seq"] > start["seq"]]
+    return {"start": start, "end": end, "after": after, "roles": _roles(root, seeded, acts)}
+
+
+def _roles(root: str, seeded: dict, acts: list[dict]) -> dict:
+    """Every record id the Brain holds, named by its ROLE: the seeded names first, then each act by
+    its name and ordinal among acts of that name, each execution by its ordinal and each entry by
+    its definition and ordinal. The record in the same role gets the same name on each side, so a
+    reference to the wrong record shows as a difference instead of normalising away."""
     roles = {seeded[name]: f"<{name}>" for name in ("owner", "agent", "conversation", "turn", "request")
              if isinstance(seeded.get(name), str)}
-    roles[start["id"]] = "<start>"
-    if start.get("execution"):
-        roles[start["execution"]] = "<execution>"
-    if end is not None:
-        roles[end["id"]] = "<end>"
-        if end["act"] == "result-returned" and end.get("turn"):
-            roles.setdefault(end["turn"], "<reply>")
-    return {"start": start, "end": end, "after": after, "roles": roles}
+    seen: dict[str, int] = {}
+
+    def name(key: str, value) -> None:
+        if not isinstance(value, str) or not value or value in roles:
+            return
+        seen[key] = seen.get(key, 0) + 1
+        roles[value] = f"<{key}#{seen[key]}>"
+
+    for act in acts:
+        name(act["act"], act["id"])
+        name("execution", act.get("execution"))
+    db = sqlite3.connect(f"file:{pathlib.Path(root) / 'corpus.db'}?mode=ro", uri=True)
+    try:
+        for oid, def_name in db.execute("SELECT id, def_name FROM entry ORDER BY seq"):
+            name(f"entry:{def_name}", oid)
+    finally:
+        db.close()
+    return roles
+
+
+def _entry(root: str, oid) -> dict | None:
+    if not oid:
+        return None
+    db = sqlite3.connect(f"file:{pathlib.Path(root) / 'corpus.db'}?mode=ro", uri=True)
+    try:
+        row = db.execute("SELECT family, def_name, body, attributed_to, written_by FROM entry "
+                         "WHERE id = ?", (oid,)).fetchone()
+    finally:
+        db.close()
+    if row is None:
+        return None
+    family, def_name, body, attributed_to, written_by = row
+    return {"family": family, "def_name": def_name, "body": json.loads(body),
+            "attributed_to": attributed_to, "written_by": written_by}
 
 
 def _reads(root: str, seeded: dict, run: dict) -> dict:
@@ -165,24 +236,46 @@ def _reads(root: str, seeded: dict, run: dict) -> dict:
 
 
 ID = re.compile(r"\b(opr|ent|lnk|exe|art|ins|grant|ses)-[0-9a-f]{6,}\b")
+UUID = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b")
+SHORT = re.compile(r"(?<![0-9a-f-])[0-9a-f]{8}(?![0-9a-f-])")
 SESSION = re.compile(r"\btest-\d+-(\d+)\b")
 
 
-def _norm(value, roles):
-    if isinstance(value, bool) or value is None or isinstance(value, int):
+class _Norm:
+    """Names ids by role. An id the Brain does not hold as a record (a run handle, a MARS session)
+    is named by its first appearance in a sorted-key walk, so equal shapes name it alike and a
+    reference that points somewhere else still differs."""
+
+    def __init__(self, roles: dict) -> None:
+        self.roles = dict(roles)
+        self.unknown = 0
+        # An execution id's first eight characters name it too (`written_by`: runtime/xxxxxxxx).
+        self.short = {k[:8]: f"{v}[:8]" for k, v in roles.items()
+                      if isinstance(k, str) and UUID.fullmatch(k)}
+
+    def _id(self, text: str, kind: str) -> str:
+        if text not in self.roles:
+            self.unknown += 1
+            self.roles[text] = f"<{kind}?{self.unknown}>"
+        return self.roles[text]
+
+    def __call__(self, value):
+        if isinstance(value, bool) or value is None or isinstance(value, int):
+            return value
+        if isinstance(value, float):
+            return "<clock>" if value > 1_000_000_000 else value
+        if isinstance(value, str):
+            if value in self.roles:
+                return self.roles[value]
+            value = ID.sub(lambda m: self._id(m.group(0), m.group(1)), value)
+            value = UUID.sub(lambda m: self._id(m.group(0), "uuid"), value)
+            value = SHORT.sub(lambda m: self.short.get(m.group(0), m.group(0)), value)
+            return SESSION.sub(r"test-<pid>-\1", value)
+        if isinstance(value, list):
+            return [self(v) for v in value]
+        if isinstance(value, dict):
+            return {k: self(value[k]) for k in sorted(value)}
         return value
-    if isinstance(value, float):
-        return "<clock>" if value > 1_000_000_000 else value
-    if isinstance(value, str):
-        if value in roles:
-            return roles[value]
-        value = ID.sub(lambda m: roles.get(m.group(0), f"<{m.group(1)}>"), value)
-        return SESSION.sub(r"test-<pid>-\1", value)
-    if isinstance(value, list):
-        return [_norm(v, roles) for v in value]
-    if isinstance(value, dict):
-        return {k: _norm(v, roles) for k, v in value.items()}
-    return value
 
 
 def _diff(native, python, path, out) -> None:
@@ -201,6 +294,48 @@ def _diff(native, python, path, out) -> None:
         out.append({"path": path, "what": "value", "native": native, "python": python})
 
 
+def _instants(prefix: str, value, out: dict) -> None:
+    if isinstance(value, float) and value > 1_000_000_000:
+        out[prefix] = value
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            _instants(f"{prefix}.{k}", v, out)
+    elif isinstance(value, list):
+        for n, v in enumerate(value):
+            _instants(f"{prefix}[{n}]", v, out)
+
+
+def _order(native: dict, python: dict, out: list) -> None:
+    """Instants are not compared by value, but their ORDER is: for every two instants both sides
+    record, the one Python records first (or at the same moment) is so natively too."""
+    shared = sorted(set(native) & set(python))
+    rel = {-1: "<", 0: "=", 1: ">"}
+    for i, a in enumerate(shared):
+        for b in shared[i + 1:]:
+            pa = (python[a] > python[b]) - (python[a] < python[b])
+            na = (native[a] > native[b]) - (native[a] < native[b])
+            if pa != na:
+                out.append({"path": f"order:{a} ? {b}", "what": "instant order",
+                            "native": rel[na], "python": rel[pa]})
+
+
+AUDIT = "magnet-context-execution"
+COLUMNS = ("act", "actor", "conversation", "turn", "execution", "runtime", "caused_by", "because",
+           "about", "detail")
+
+
+def _column(act: dict, column: str):
+    value = act.get(column)
+    if column == "about" and isinstance(value, str):
+        return json.loads(value)
+    return value
+
+
+def _compare_acts(a: dict, b: dict, nn, pn, path: str, out: list) -> None:
+    for column in COLUMNS:
+        _diff(nn(_column(a, column)), pn(_column(b, column)), f"{path}.{column}", out)
+
+
 def _compare(native_root: str, python_root: str) -> None:
     seeds = json.loads(sys.stdin.read())
     native = _run(native_root, seeds["native"])
@@ -209,42 +344,77 @@ def _compare(native_root: str, python_root: str) -> None:
     for side, run in (("native", native), ("python", python)):
         if run["start"] is None or run["end"] is None:
             print(json.dumps({"differences": [{"path": side, "what": "no start or no end act",
-                                               "acts": run.get("after") or run.get("acts")}],
+                                               "acts": [a["act"] for a in run.get("after") or []]
+                                               or run.get("acts")}],
                               "accepted": [], "open": []}))
             return
+    nn, pn = _Norm(native["roles"]), _Norm(python["roles"])
+    # FOR WHOEVER INVESTIGATES A DIFFERENCE: both runs' start and end acts, written out whole.
+    dump = os.environ.get("MENTIS_TELEMETRY_DUMP")
+    if dump:
+        case = pathlib.Path(native_root).name
+        pathlib.Path(dump).mkdir(parents=True, exist_ok=True)
+        (pathlib.Path(dump) / f"{case}.json").write_text(json.dumps(
+            {side: {name: run[name] for name in ("start", "end")}
+             for side, run in (("native", native), ("python", python))},
+            indent=1, sort_keys=True, default=str), encoding="utf-8")
     for name in ("start", "end"):
-        a, b = native[name], python[name]
-        for column in ("act", "actor", "conversation", "turn", "execution", "runtime", "caused_by",
-                       "because", "detail"):
-            _diff(_norm(a.get(column), native["roles"]), _norm(b.get(column), python["roles"]),
-                  f"{name}.{column}", out)
+        _compare_acts(native[name], python[name], nn, pn, name, out)
+    # Every act after the start, in order, every column. The managed delivery audit is paired
+    # within its own kind.
+    skip_n = {native["start"]["id"], native["end"]["id"]}
+    skip_p = {python["start"]["id"], python["end"]["id"]}
+    n_rest = [a for a in native["after"] if a["id"] not in skip_n and a["act"] != AUDIT]
+    p_rest = [a for a in python["after"] if a["id"] not in skip_p and a["act"] != AUDIT]
+    n_names = [a["act"] for a in n_rest]
+    p_names = [a["act"] for a in p_rest]
+    if n_names != p_names:
+        out.append({"path": "after", "what": "acts after the start differ",
+                    "native": n_names, "python": p_names})
+    else:
+        for i, (a, b) in enumerate(zip(n_rest, p_rest)):
+            label = a["act"] if n_names.count(a["act"]) == 1 else f"{a['act']}[{i}]"
+            _compare_acts(a, b, nn, pn, f"after.{label}", out)
+    n_audit = [a for a in native["after"] if a["act"] == AUDIT]
+    p_audit = [a for a in python["after"] if a["act"] == AUDIT]
+    if len(n_audit) != len(p_audit):
+        out.append({"path": "after." + AUDIT, "what": "count",
+                    "native": [nn(a["detail"]) for a in n_audit],
+                    "python": [pn(a["detail"]) for a in p_audit]})
+    else:
+        for i, (a, b) in enumerate(zip(n_audit, p_audit)):
+            _compare_acts(a, b, nn, pn, f"after.{AUDIT}[{i}]", out)
+    # The reply Turn itself (what the run's end wrote into the Conversation), body and authorship.
+    if native["end"].get("turn") or python["end"].get("turn"):
+        _diff(nn(_entry(native_root, native["end"].get("turn"))),
+              pn(_entry(python_root, python["end"].get("turn"))), "reply", out)
+    # Instant order across the start, the end and their act instants.
+    n_at: dict = {}
+    p_at: dict = {}
+    for name in ("start", "end"):
+        for run, into in ((native, n_at), (python, p_at)):
+            _instants(f"{name}.at", run[name]["at"], into)
+            _instants(f"{name}.detail", run[name]["detail"], into)
+    _order(n_at, p_at, out)
     # THE READERS, over each Brain as it was recorded: a native run must read as a Python one does.
     native_read = _reads(native_root, seeds["native"], native)
     python_read = _reads(python_root, seeds["python"], python)
-    _diff(_norm(native_read, native["roles"]), _norm(python_read, python["roles"]), "read", out)
-
-    def listed(table, path):
-        return next((prefix for prefix in table
-                     if path == prefix or path.startswith(prefix + ".") or path.startswith(prefix + "[")),
-                    None)
+    _diff(nn(native_read), pn(python_read), "read", out)
 
     accepted, still_open, differences = [], [], []
     for d in out:
-        if listed(ACCEPTED, d["path"]):
-            accepted.append(listed(ACCEPTED, d["path"]))
-        elif listed(OPEN, d["path"]):
-            still_open.append(listed(OPEN, d["path"]))
+        if d["path"] in ACCEPTED:
+            accepted.append(d["path"])
+        elif d["path"] in OPEN:
+            still_open.append(d["path"])
         else:
             differences.append(d)
-    # The acts recorded after the start, in order. The managed delivery audit is counted apart.
-    audit = "magnet-context-execution"
-    if native["after"].count(audit) != python["after"].count(audit):
-        still_open.append("after." + audit)
     print(json.dumps({"differences": differences, "accepted": sorted(set(accepted)),
-                      "open": sorted(set(still_open)),
-                      "native_after": [a for a in native["after"] if a != audit],
-                      "python_after": [a for a in python["after"] if a != audit]},
-                     ensure_ascii=False))
+                      "open": sorted(set(still_open))}, ensure_ascii=False))
+
+
+def _tables() -> None:
+    print(json.dumps({"accepted": sorted(ACCEPTED), "open": sorted(OPEN)}))
 
 
 def main() -> None:
@@ -252,6 +422,8 @@ def main() -> None:
         _dispatch(sys.argv[2], sys.argv[3])
     elif sys.argv[1] == "compare":
         _compare(sys.argv[2], sys.argv[3])
+    elif sys.argv[1] == "tables":
+        _tables()
     else:
         raise SystemExit(f"unknown mode {sys.argv[1]!r}")
 

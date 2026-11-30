@@ -209,6 +209,7 @@ async fn native_run_end_acts_match_the_python_dispatcher_over_the_same_mars_tran
     // This integration-test binary contains one test, so its launch setting cannot race another.
     unsafe { std::env::set_var("MENTIS_DISPATCH", "rust") };
     let mut failures = Vec::new();
+    let mut hit = std::collections::BTreeSet::new();
     for case in CASES {
         let (native_root, python_root, native_seed) = native_run(case).await;
         let python_seed = native_seed.clone();
@@ -242,14 +243,25 @@ async fn native_run_end_acts_match_the_python_dispatcher_over_the_same_mars_tran
                     .join("\n")
             ));
         }
-        if compared["native_after"] != compared["python_after"] {
-            failures.push(format!(
-                "case {case}: acts after the start differ\n  native: {}\n  python: {}",
-                compared["native_after"], compared["python_after"]
-            ));
+        for listed in ["accepted", "open"] {
+            for path in compared[listed].as_array().cloned().unwrap_or_default() {
+                hit.insert(path.as_str().unwrap_or_default().to_owned());
+            }
         }
         let _ = std::fs::remove_dir_all(native_root);
         let _ = std::fs::remove_dir_all(python_root);
+    }
+    // A listed difference no case shows any more is stale: the lists say exactly what differs.
+    let tables = oracle("native_telemetry_e2e_side.py", &["tables"], "");
+    for listed in ["accepted", "open"] {
+        for path in tables[listed].as_array().cloned().unwrap_or_default() {
+            let path = path.as_str().unwrap_or_default();
+            if !hit.contains(path) {
+                failures.push(format!(
+                    "{listed} entry {path:?} no longer differs in any case: remove it"
+                ));
+            }
+        }
     }
     assert!(
         failures.is_empty(),
