@@ -242,6 +242,11 @@ pub(crate) fn attach_follow_up(
 
     Ok(Answer {
         status: 200,
-        body: pyjson::dict(body_pairs),
+        body: Py::Dict(
+            body_pairs
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v))
+                .collect(),
+        ),
     })
 }
