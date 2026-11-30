@@ -1128,6 +1128,14 @@ fn steps(ids: &Value) -> Vec<Value> {
     let mut asked = one_choice("on_nowhere");
     asked["on"] = json!(a("p2_inside"));
     step(&nowhere, "request_decision", asked);
+    // `respond` is the run's answer post: a decision form it asked with no `on` goes on it,
+    // once.
+    let answering_form = answering(ids, "p3");
+    step(&answering_form, "request_decision", one_choice("af_ask"));
+    step(&answering_form, "respond", json!({"text": "asked, and here is where things stand",
+                                             "op_key": "af_answer"}));
+    step(&answering(ids, "f7"), "respond", json!({"text": "the seeded form goes on this",
+                                                  "op_key": "af_seeded"}));
     // What each side pins for an arm: the token it draws and the address the server answers at.
     for (n, s) in out.iter_mut().enumerate() {
         if s["op"] == "arm_detached" {
@@ -2540,7 +2548,8 @@ fn what_rust_forwards_it_leaves_unwritten() {
         ),
         // (`replies_to` another post is refused natively now: `pl*` in the parity script.)
         (r("f6"), json!({"text": "cited", "results": ["ent-x"], "op_key": "g6"})),
-        (r("f7"), json!({"text": "with a form waiting", "op_key": "g7"})),
+        // (A form waiting for the answer post is attached natively now: `af*` in the parity
+        // script.)
         (unrun, json!({"text": "no run", "op_key": "g8"})),
         (r("narrow"), json!({"text": "narrowed away", "op_key": "g9"})),
     ] {
