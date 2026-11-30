@@ -349,7 +349,9 @@ def seed(root):
 
         def read(proposes, start, end):
             return responses.interpret(cv, sid, words=said, by=coach, proposes=proposes,
-                                       passage={"start": start, "end": end})["interpretation"]
+                                       passage={"start": start, "end": end,
+                                                "excerpt": "tonight at nine"[start:end]}
+                                       )["interpretation"]
 
         if key == "input_read":
             yes = read({"type": "set-field", "field": "when", "value": "21:00"}, 8, 15)
