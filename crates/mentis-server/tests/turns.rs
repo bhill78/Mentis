@@ -1160,6 +1160,45 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&folding, "request_decision", json!({"questions": fits, "op_key": "fo_full"}));
     step(&folding, "respond", json!({"text": "all asked", "op_key": "fo_answer"}));
     step(&folding, "request_decision", one_choice("fo4"));
+    // `await_work`: the carried request waits on other work still moving; what the record alone
+    // refuses is refused in Python's words.
+    let op = "await_work";
+    let waiter = answering(ids, "w1");
+    let on = |run: &str| ids["runs"][run]["exp"].clone();
+    let awaited = |expectation: Value, key: &str| {
+        json!({"expectation": expectation, "because": "it comes first", "op_key": key})
+    };
+    // A run open on it; none yet; the same wait again, which records nothing.
+    step(&waiter, op, awaited(on("w2"), "aw1"));
+    step(&waiter, op, awaited(on("w2"), "aw1"));
+    step(&waiter, op, awaited(on("w2"), "aw2"));
+    step(&waiter, op, json!({"expectation": format!("  {}\n", s("deep")), "op_key": "aw3"}));
+    // A circle, direct and through other work; itself; what it was raised under.
+    step(&answering(ids, "w2"), op, awaited(on("w1"), "aw_circle"));
+    step(&answering(ids, "w3"), op, awaited(on("w1"), "aw4"));
+    step(&answering(ids, "w2"), op, awaited(on("w3"), "aw_through"));
+    let raised = grant(&s("builder"), "E-raised", Some(&a("raised")), &c1);
+    step(&raised, op, awaited(on("w4"), "aw_up"));
+    for (n, expectation) in [
+        on("w1"),
+        json!(""),
+        json!("   "),
+        Value::Null,
+        json!("opr-ffffffffffff"),
+        ids["runs"]["w2"]["run"].clone(),
+        json!(a("asked_decision")),
+        json!(a("met_req")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        step(&waiter, op, awaited(expectation, &format!("aw_bad{n}")));
+    }
+    step(&none, op, awaited(on("w2"), "aw_none"));
+    let nobody = grant(&s("coach"), "E-nobody", Some(&c1), &c1);
+    step(&nobody, op, awaited(on("w2"), "aw_nobody"));
+    // Work nobody carries is awaited with no carrier to name.
+    step(&waiter, op, json!({"expectation": s("t_free"), "op_key": "aw_unassigned"}));
     // What each side pins for an arm: the token it draws and the address the server answers at.
     for (n, s) in out.iter_mut().enumerate() {
         if s["op"] == "arm_detached" {
@@ -2831,4 +2870,74 @@ fn arm_detached_cost_is_independent_of_tenfold_unrelated_history() {
             "tenfold unrelated-history guard: {small:?} -> {large:?}"
         );
     }
+}
+
+#[test]
+fn concurrent_waits_on_work_of_one_key_are_recorded_once() {
+    sixteen_at_once(
+        "concurrent-await",
+        |ids| {
+            (
+                answering(ids, "w1"),
+                json!({"expectation": ids["runs"]["w2"]["exp"], "op_key": "same"}),
+            )
+        },
+        "await_work",
+        "work-awaited",
+    );
+}
+
+#[test]
+fn a_wait_on_work_whose_runs_ended_is_python_s_to_read_and_writes_nothing() {
+    let (base, ids) = seeded("await-ended");
+    let before = rows(&base);
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let answer = rust_answer(&writer, &w, &json!({
+        "grant": answering(&ids, "w1"), "op": "await_work",
+        "args": {"expectation": ids["reviewed_work"], "op_key": "ended"}, "at": T0,
+        "ids": (0..8).map(|n| format!("aw-{n}")).collect::<Vec<_>>()
+    }));
+    drop(writer);
+    task.join();
+    assert!(answer.get("forwarded").is_some(), "{answer}");
+    assert_eq!(rows(&base), before, "nothing written");
+}
+
+#[test]
+fn await_work_cost_is_independent_of_tenfold_unrelated_history() {
+    let (base, ids) = seeded("await-tenfold");
+    let probe = json!({
+        "grant": answering(&ids, "w1"), "op": "await_work",
+        "args": {"expectation": ids["runs"]["w2"]["exp"], "op_key": "await-cost"}, "at": T0,
+        "ids": (0..8).map(|n| format!("awc-{n}")).collect::<Vec<_>>()
+    });
+    let small_root = base.with_file_name("await-small");
+    let large_root = base.with_file_name("await-large");
+    copy(&base, &small_root);
+    copy(&base, &large_root);
+    let run = |root: &Path| {
+        let w = window(root);
+        let (writer, task) = Writer::open(root, WriterConfig::default()).unwrap();
+        let started = Instant::now();
+        let answer = rust_answer(&writer, &w, &probe);
+        let elapsed = started.elapsed();
+        drop(writer);
+        task.join();
+        (answer, elapsed)
+    };
+    let (before, small) = run(&small_root);
+    assert_eq!(before["status"], 200, "{before}");
+    let grown = grow_unrelated(&large_root, 2_000);
+    assert_eq!(grown["turns"], 2_000);
+    let (after, large) = run(&large_root);
+    assert_eq!(after, before, "unrelated history cannot change a wait");
+    eprintln!(
+        "await_work over +{} unrelated Turns: {:?} -> {:?}",
+        grown["turns"], small, large
+    );
+    assert!(
+        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+        "tenfold unrelated-history guard: {small:?} -> {large:?}"
+    );
 }
