@@ -295,19 +295,22 @@ def segment_terms(conn, table: str) -> set:
 
 def _written_free_pages(root: str) -> list:
     """The database file's free pages that hold anything: a writer with
-    `secure_delete` leaves every one zero, its trunk pages their list only."""
+    `secure_delete` leaves every one zero, a trunk page holding page numbers
+    only (its list, and entries since taken from it)."""
     out = []
     with open(os.path.join(root, DB), "rb") as fh:
         head = fh.read(100)
         size = int.from_bytes(head[16:18], "big")
         size = 65536 if size == 1 else size
+        pages = int.from_bytes(head[28:32], "big")
         trunk, seen = int.from_bytes(head[32:36], "big"), set()
         while trunk and trunk not in seen:
             seen.add(trunk)
             fh.seek((trunk - 1) * size)
             page = fh.read(size)
             count = int.from_bytes(page[4:8], "big")
-            if page[8 + 4 * count:].strip(b"\0"):
+            if any(int.from_bytes(page[i:i + 4], "big") > pages
+                   for i in range(8 + 4 * count, size - 3, 4)):
                 out.append(trunk)
             for i in range(count):
                 leaf = int.from_bytes(page[8 + 4 * i:12 + 4 * i], "big")
