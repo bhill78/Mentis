@@ -8,7 +8,7 @@
 use mentis_record::pyjson::{self, Py};
 use mentis_record::write::EntryRecord;
 
-use crate::artifacts::{Grant, R, Rec, fwd};
+use crate::artifacts::{Grant, R, Rec, fwd, repr};
 use crate::leases::{Answer, plain_refusal, structured};
 use crate::session_grant::{alias_problem, participants, reserved};
 use crate::turns::{CONVERSATION, World, act, admitted, link, who};
@@ -134,11 +134,12 @@ pub(crate) fn summon_participant(
             if Some(asked) == here.as_deref() {
                 asked.to_owned()
             } else {
+                let asked_repr = repr(asked)?;
                 let Some(dest) = rec.entry(asked)? else {
-                    return Ok(plain_refusal(format!("{asked:?} is not a Conversation in this record")));
+                    return Ok(plain_refusal(format!("{asked_repr} is not a Conversation in this record")));
                 };
                 if dest.def_name.as_deref() != Some(CONVERSATION) {
-                    return Ok(plain_refusal(format!("{asked:?} is not a Conversation in this record")));
+                    return Ok(plain_refusal(format!("{asked_repr} is not a Conversation in this record")));
                 }
                 let mine = if session {
                     rec.of_execution(grant.execution.as_deref().unwrap_or(""))?
@@ -154,11 +155,14 @@ pub(crate) fn summon_participant(
                         .collect::<Vec<_>>()
                 };
                 if !mine.iter().any(|c| c == asked) {
-                    let here_desc = here.as_deref().map(|h| format!("{h:?}")).unwrap_or_else(|| "None".to_owned());
+                    let here_desc = match here.as_deref() {
+                        Some(h) => repr(h)?,
+                        None => "None".to_owned(),
+                    };
                     let msg = format!(
-                        "this execution was dispatched into {here_desc} and may act there, or in a Conversation it opened itself under this request. {asked:?} is neither. Open one, or return the need."
+                        "this execution was dispatched into {here_desc} and may act there, or in a Conversation it opened itself under this request. {asked_repr} is neither. Open one, or return the need."
                     );
-                    let why = format!("{asked:?} is not a Conversation this execution was dispatched into or opened itself");
+                    let why = format!("{asked_repr} is not a Conversation this execution was dispatched into or opened itself");
                     return Ok(structured_refusal(
                         "summon_participant",
                         "place",
