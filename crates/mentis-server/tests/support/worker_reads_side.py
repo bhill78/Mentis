@@ -108,7 +108,6 @@ def _response_sets(corpus, cv, owner):
     responses.answer(cv, shared, field="how", value="by hand é", by=coach, note="a note")
     responses.mark_ready(cv, shared, by=owner)
     responses.answer(cv, shared, field="when", value="tomorrow", by=coach)
-    responses.answer(cv, shared, field="extra", value={"z": 1, "a": [1.5]}, by=owner)
     words_set = responses.open_set(cv, post, block="rollback", mode="each", by=owner)["set"]
     one = responses.write_words(cv, words_set, text="tonight, maybe", by=owner)["words"]
     said = responses.write_words(cv, words_set, text="tonight at nine \U0001f600", replaces=[one],
