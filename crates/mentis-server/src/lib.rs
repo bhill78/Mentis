@@ -129,4 +129,9 @@ pub const HANDLERS: &[&str] = &[
     "source-bind",
     "source-unbind",
     "model-evidence",
+    "governed",
+    "fluid-governed",
+    "governance-authoring",
+    "fluid-governance-authoring",
+    "governance-subjects",
 ];

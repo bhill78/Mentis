@@ -1,0 +1,107 @@
+//! The owner's governance reads: `/api/governed`, `/api/governance/*` and their Fluid doors. Each
+//! maps a request onto `mentis_ops`; the op says what Python says.
+
+use std::time::Instant;
+
+use mentis_ops::governance::authoring::{AuthoringListing, Subjects};
+use mentis_ops::governed::{Governed, GovernedArgs};
+use mentis_ops::python::{self, PythonInt};
+use mentis_ops::{Cursor, ReadClass, ReadRequest};
+use mentis_record::READ_SCOPE_LIMIT;
+
+use super::query::Query;
+use super::r41::{failed, run};
+use super::{Ask, Context, Door, Reply, Route};
+use crate::{pressure, worker_reads};
+
+pub const GOVERNED: Route = Route {
+    name: "governed",
+    door: Door::Api,
+    answer: governed,
+};
+pub const FLUID_GOVERNED: Route = Route {
+    name: "fluid-governed",
+    door: Door::FluidGet,
+    answer: governed,
+};
+pub const AUTHORING: Route = Route {
+    name: "governance-authoring",
+    door: Door::Api,
+    answer: authoring,
+};
+pub const FLUID_AUTHORING: Route = Route {
+    name: "fluid-governance-authoring",
+    door: Door::FluidGet,
+    answer: authoring,
+};
+pub const SUBJECTS: Route = Route {
+    name: "governance-subjects",
+    door: Door::Api,
+    answer: subjects,
+};
+
+/// `register.MAX_LIMIT`.
+const GOVERNED_MOST: i128 = 1000;
+
+fn governed(context: &Context, ask: &Ask) -> Reply {
+    if !matches!(ask.path.as_str(), "/api/governed" | "/fluid/api/governed") {
+        return Reply::NotOwned;
+    }
+    let Some(query) = Query::parse(&ask.query) else {
+        return Reply::NotOwned;
+    };
+    let sent = query.first("limit");
+    // `_limit`: what isn't a whole number in range is refused by the register, after the group and
+    // the Kind have been read, so it travels as the 0 the register refuses.
+    let limit = match sent.map(python::int) {
+        None => None,
+        Some(PythonInt::Unsure) => return Reply::NotOwned,
+        Some(PythonInt::Value(n)) if (1..=GOVERNED_MOST).contains(&n) => u32::try_from(n).ok(),
+        Some(_) => Some(0),
+    };
+    let args = GovernedArgs {
+        kind: query.first("kind").map(str::to_owned),
+        q: query.first("q").map(str::to_owned),
+        state: query.first("state").map(str::to_owned),
+    };
+    let cursor = query.first("cursor").map(|cursor| Cursor(cursor.to_owned()));
+    let done = pressure::patiently(pressure::patience(), || {
+        mentis_ops::run(
+            &Governed,
+            &*context.record,
+            ReadClass::Foreground,
+            &ReadRequest {
+                args: args.clone(),
+                cursor: cursor.clone(),
+                limit,
+                deadline: Instant::now() + READ_SCOPE_LIMIT,
+            },
+        )
+    });
+    match worker_reads::governed_body(done, sent) {
+        Ok(Some(body)) => Reply::Answer {
+            status: 200,
+            content_type: "application/json",
+            body,
+        },
+        Ok(None) => Reply::NotOwned,
+        Err(error) => failed(error),
+    }
+}
+
+fn authoring(context: &Context, ask: &Ask) -> Reply {
+    if !matches!(
+        ask.path.as_str(),
+        "/api/governance/authoring" | "/fluid/api/governance/authoring"
+    ) {
+        return Reply::NotOwned;
+    }
+    run(context, &AuthoringListing, (), None, false)
+}
+
+fn subjects(context: &Context, ask: &Ask) -> Reply {
+    if ask.path != "/api/governance/subjects" {
+        return Reply::NotOwned;
+    }
+    run(context, &Subjects, (), None, false)
+}

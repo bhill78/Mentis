@@ -18,7 +18,7 @@
 mod condense;
 mod knowledge;
 mod orientation;
-mod reader;
+pub(crate) mod reader;
 mod said;
 
 use std::collections::{BTreeMap, HashMap, HashSet};

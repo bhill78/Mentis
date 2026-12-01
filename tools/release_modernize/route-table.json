@@ -362,6 +362,36 @@
       "owner": "rust"
     },
     {
+      "id": "governed",
+      "method": "GET",
+      "path": "/api/governed",
+      "owner": "rust"
+    },
+    {
+      "id": "fluid-governed",
+      "method": "GET",
+      "path": "/fluid/api/governed",
+      "owner": "rust"
+    },
+    {
+      "id": "governance-authoring",
+      "method": "GET",
+      "path": "/api/governance/authoring",
+      "owner": "rust"
+    },
+    {
+      "id": "fluid-governance-authoring",
+      "method": "GET",
+      "path": "/fluid/api/governance/authoring",
+      "owner": "rust"
+    },
+    {
+      "id": "governance-subjects",
+      "method": "GET",
+      "path": "/api/governance/subjects",
+      "owner": "rust"
+    },
+    {
       "id": "api",
       "method": "GET",
       "path": "/api/*",

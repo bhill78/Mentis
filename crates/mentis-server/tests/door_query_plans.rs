@@ -793,6 +793,10 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_server::leases::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }
+    // The owner's governance reads (`governance::statements`).
+    for sql in mentis_ops::governance::statements() {
+        statements.entry(sql.to_owned()).or_default();
+    }
     // Whether the run a draft is checked for has asked a decision (`render_report::STATEMENTS`).
     for sql in mentis_ops::render_report::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
