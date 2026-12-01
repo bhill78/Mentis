@@ -771,7 +771,8 @@ fn file_topics(
             dict([("name", Py::str(name)), ("about", Py::str(""))]),
             by,
             Some(UNATTRIBUTED),
-            None,
+            // `create_and_establish` says a person made it
+            Some("human"),
         )?;
         append_link(
             rec,
@@ -1427,12 +1428,7 @@ fn address_post(
     }))
 }
 
-fn decide(
-    rec: &mut Rec<'_, '_>,
-    cmd: &Command,
-    body: &Json,
-    world: &mut World<'_>,
-) -> R<Decision> {
+fn decide(rec: &mut Rec<'_, '_>, cmd: &Command, body: &Json, world: &mut World<'_>) -> R<Decision> {
     if !body.is_object() {
         return Ok(bad_request("the body is a JSON object"));
     }

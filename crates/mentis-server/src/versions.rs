@@ -24,7 +24,7 @@ const PARTICIPANT: &str = "participant";
 const REACTS_TO: &str = "reacts-to";
 const ESTABLISHES: &str = "establishes";
 
-const ENTRY_ROW: &str = "SELECT family, def_name, link_from, link_to, link_relation, body, \
+const ENTRY_ROW: &str = "SELECT family, def_name, link_from, link_relation, body, \
     attributed_to, written_by, recorded_at FROM entry WHERE id = ?1";
 const SUPERSEDES_REASON: &str = "SELECT body FROM entry WHERE link_from = ?1 AND link_to = ?2 \
     AND link_relation = (SELECT json_extract(body, '$.relation') FROM entry \
@@ -42,7 +42,6 @@ pub(crate) struct Row {
     pub(crate) family: Option<String>,
     pub(crate) def_name: Option<String>,
     pub(crate) link_from: Option<String>,
-    pub(crate) link_to: Option<String>,
     pub(crate) link_relation: Option<String>,
     pub(crate) body: Py,
     pub(crate) attributed_to: Option<String>,
@@ -71,11 +70,11 @@ pub(crate) fn entry_row(rec: &mut Rec<'_, '_>, id: &str) -> R<Option<Row>> {
     let mut got = None;
     let mut odd = false;
     rec.tx.query(ENTRY_ROW, &[Param::Text(id)], &mut |row| {
-        let Some(body) = json_col(row, 5)? else {
+        let Some(body) = json_col(row, 4)? else {
             odd = true;
             return Ok(Flow::Stop);
         };
-        let recorded_at = match row.value(8)? {
+        let recorded_at = match row.value(7)? {
             Value::Real(x) => x,
             Value::Integer(n) => n as f64,
             _ => 0.0,
@@ -84,11 +83,10 @@ pub(crate) fn entry_row(rec: &mut Rec<'_, '_>, id: &str) -> R<Option<Row>> {
             family: text_col(row, 0)?,
             def_name: text_col(row, 1)?,
             link_from: text_col(row, 2)?,
-            link_to: text_col(row, 3)?,
-            link_relation: text_col(row, 4)?,
+            link_relation: text_col(row, 3)?,
             body,
-            attributed_to: text_col(row, 6)?,
-            written_by: text_col(row, 7)?,
+            attributed_to: text_col(row, 5)?,
+            written_by: text_col(row, 6)?,
             recorded_at,
         });
         Ok(Flow::Stop)
