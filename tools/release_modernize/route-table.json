@@ -344,6 +344,12 @@
       "owner": "rust"
     },
     {
+      "id": "work-detail",
+      "method": "GET",
+      "path": "/api/work/{}",
+      "owner": "rust"
+    },
+    {
       "id": "source-plan",
       "method": "POST",
       "path": "/api/sources/plan",
