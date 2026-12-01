@@ -62,12 +62,16 @@ Native target shapes, in order (each richer element stays a compat forward until
 ### 1.3 Richer post bodies (mandatory)
 
 Text, inline references by id (`topic`, `turn`, `conversation`, `acquired`), anchor parts
-(`anchors.check_parts`: an anchored reply, or the opening Turn of a dive), `addressed_to`, `topics`
-and `because` are native, and a reply or reference to deleted material is refused in Python's words
-(`versions.inert_refusal`). Still forwarding: staged artifact submissions
-(`artifacts.staged_parts`/`submit_staged`), object references (`objectref.refusal`), a reply to
-something that isn't a Turn, and a post carrying a worker grant (Python observes which run wrote
-it). Staged submissions attach to the artifacts family.
+(`anchors.check_parts`: an anchored reply, or the opening Turn of a dive), staged attachments,
+`addressed_to`, `topics` and `because` are native, and a reply or reference to deleted material is
+refused in Python's words (`versions.inert_refusal`). Attaching is native on both halves
+(2026-12-01): `POST /api/artifacts` stages the bytes (`front::stage`; routes
+`artifact-stage[-compat]`, write family `artifacts` while Python is attached) and the post door
+submits them in the post's own transaction (`artifacts::submit_staged`), a ref whose bytes never
+arrived refused as production answers it. Still forwarding: object references
+(`objectref.refusal`), a reply to something that isn't a Turn, a staged part carrying other fields
+than the composer's (`type`, `ref`, `media_type`, `alt`, `text`), a claimed media type Rust can't
+read as Python does, and a post carrying a worker grant (Python observes which run wrote it).
 
 ### 1.4 Fluid post commands — done (`M5-fluid-commands.md`)
 
