@@ -134,6 +134,8 @@ pub struct Window {
     pub(crate) root: PathBuf,
     /// `render_check.BUNDLE`.
     bundle: PathBuf,
+    /// Which delivery records named each item, for the Ladder's reads.
+    pub delivered: crate::governance::delivered::Index,
 }
 
 impl Window {
@@ -145,6 +147,7 @@ impl Window {
             verified: Mutex::new(HashMap::new()),
             root: root.to_path_buf(),
             bundle: dist.join(mentis_extract::BUNDLE_FILE),
+            delivered: Default::default(),
         }
     }
 

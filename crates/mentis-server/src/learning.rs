@@ -1794,6 +1794,8 @@ pub struct Opened {
     made: Py,
     /// The `dispatch_soon` keywords that start it.
     dispatch: Py,
+    /// The brief it asks, as the run is told it.
+    pub words: String,
 }
 
 fn json(values: &[Py]) -> Vec<serde_json::Value> {
@@ -1993,6 +1995,7 @@ fn open(
         carrier: who,
         made,
         dispatch,
+        words,
     }))
 }
 

@@ -15,10 +15,11 @@
 //! The knowledge channel (material chosen by the question, `_knowledge_channel`) is composed by
 //! [`crate::recall`]'s ranking; see [`knowledge`].
 
+mod carried;
 mod condense;
 mod knowledge;
 mod orientation;
-mod reader;
+pub(crate) mod reader;
 mod said;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -28,11 +29,16 @@ use mentis_record::ReadScope;
 use crate::pyjson::{Py, dict};
 use crate::{OpError, python};
 
+pub use carried::already_carried;
 pub use condense::{Delivery, Level, Repository, condense, recorded, render};
 use reader::{Reader, not_owned, stripped_or_empty, text_of};
 
 /// The statements this module adds to the door-wide plan guard.
-pub const STATEMENTS: &[&[&str]] = &[reader::STATEMENTS, orientation::STATEMENTS];
+pub const STATEMENTS: &[&[&str]] = &[
+    reader::STATEMENTS,
+    orientation::STATEMENTS,
+    carried::STATEMENTS,
+];
 
 pub const WHOLE_BRAIN_SCOPE: &str = "whole-brain";
 const PERSONA_SCOPE: &str = "invocation:persona";

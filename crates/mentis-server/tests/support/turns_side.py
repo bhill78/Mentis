@@ -713,9 +713,12 @@ def door(surface, corpus, op, args, grant):
                    for k, v in out.items()}
         elif isinstance(out, dict) and out.get("dispatches"):
             # What the route takes out of the answer and hands the native dispatcher
-            # (`dispatch_soon`): the request and its `work-resumed` hand-off, nothing else.
+            # (`dispatch_soon`): the request and its `work-resumed` hand-off, and of a first
+            # run why and in what words. A resumption's words are read from the record.
             out = {**out, "dispatches": [
-                {"expectation": kw.get("expectation"), "resumed_from": kw.get("resumed_from")}
+                {"expectation": kw.get("expectation"), "resumed_from": kw.get("resumed_from"),
+                 **({} if kw.get("resumed_from") else
+                    {"because": kw.get("because"), "work": kw.get("work")})}
                 for kw in out["dispatches"]]}
         return {"status": 200, "body": json.loads(json.dumps(out, default=str))}
     except worker.NotPermitted as exc:

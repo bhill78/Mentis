@@ -330,7 +330,12 @@ def run(root, steps_file):
         if status == 200:
             answer = {k: answer[k] for k in answer if k != "cursor"}
             out.append({"status": status, "answer": answer,
-                        "dispatch": [kw["expectation"] for kw in later]})
+                        # Why and in what words each first run is asked; a resumption's are
+                        # read from the record at its dispatch.
+                        "dispatch": [[kw["expectation"]] + (
+                            [None, None] if kw.get("resumed_from")
+                            else [kw.get("because"), kw.get("work")])
+                            for kw in later]})
         else:
             out.append({"status": status, "body": answer})
     print(json.dumps(out))

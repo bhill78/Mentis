@@ -308,6 +308,12 @@
       "owner": "rust"
     },
     {
+      "id": "capacity",
+      "method": "GET",
+      "path": "/api/capacity",
+      "owner": "rust"
+    },
+    {
       "id": "source-plan",
       "method": "POST",
       "path": "/api/sources/plan",
@@ -359,6 +365,162 @@
       "id": "model-evidence",
       "method": "GET",
       "path": "/api/evidence/models",
+      "owner": "rust"
+    },
+    {
+      "id": "governed",
+      "method": "GET",
+      "path": "/api/governed",
+      "owner": "rust"
+    },
+    {
+      "id": "fluid-governed",
+      "method": "GET",
+      "path": "/fluid/api/governed",
+      "owner": "rust"
+    },
+    {
+      "id": "governance-authoring",
+      "method": "GET",
+      "path": "/api/governance/authoring",
+      "owner": "rust"
+    },
+    {
+      "id": "fluid-governance-authoring",
+      "method": "GET",
+      "path": "/fluid/api/governance/authoring",
+      "owner": "rust"
+    },
+    {
+      "id": "governance-subjects",
+      "method": "GET",
+      "path": "/api/governance/subjects",
+      "owner": "rust"
+    },
+    {
+      "id": "ladder-item",
+      "method": "GET",
+      "path": "/api/ladder/items/{}",
+      "owner": "rust"
+    },
+    {
+      "id": "ladder-items",
+      "method": "GET",
+      "path": "/api/ladder/items",
+      "owner": "rust"
+    },
+    {
+      "id": "ladder-adopted",
+      "method": "GET",
+      "path": "/api/ladder/adopted",
+      "owner": "rust"
+    },
+    {
+      "id": "ladder-browse",
+      "method": "GET",
+      "path": "/api/ladder/browse",
+      "owner": "rust"
+    },
+    {
+      "id": "ladder-adoption",
+      "method": "GET",
+      "path": "/api/ladder/adoption",
+      "owner": "rust"
+    },
+    {
+      "id": "ladder-resolve",
+      "method": "GET",
+      "path": "/api/ladder/resolve",
+      "owner": "rust"
+    },
+    {
+      "id": "ladder-summaries-missing",
+      "method": "GET",
+      "path": "/api/ladder/summaries/missing",
+      "owner": "rust"
+    },
+    {
+      "id": "suitability",
+      "method": "GET",
+      "path": "/api/suitability",
+      "owner": "rust"
+    },
+    {
+      "id": "suitability-new-compat",
+      "method": "POST",
+      "path": "/api/suitability",
+      "owner": "rust"
+    },
+    {
+      "id": "suitability-decide-compat",
+      "method": "POST",
+      "path": "/api/suitability/{}/{}",
+      "owner": "rust"
+    },
+    {
+      "id": "governance-history",
+      "method": "GET",
+      "path": "/api/governance/history",
+      "owner": "rust"
+    },
+    {
+      "id": "governance-standing",
+      "method": "GET",
+      "path": "/api/governance/standing",
+      "owner": "rust"
+    },
+    {
+      "id": "governance-disputes",
+      "method": "GET",
+      "path": "/api/governance/disputes",
+      "owner": "rust"
+    },
+    {
+      "id": "governance-applies",
+      "method": "GET",
+      "path": "/api/governance/applies",
+      "owner": "rust"
+    },
+    {
+      "id": "governance-conditions",
+      "method": "GET",
+      "path": "/api/governance/conditions",
+      "owner": "rust"
+    },
+    {
+      "id": "governance-execution",
+      "method": "GET",
+      "path": "/api/governance/execution",
+      "owner": "rust"
+    },
+    {
+      "id": "governance-deliveries",
+      "method": "GET",
+      "path": "/api/governance/deliveries",
+      "owner": "rust"
+    },
+    {
+      "id": "governance-questions",
+      "method": "GET",
+      "path": "/api/governance/questions",
+      "owner": "rust"
+    },
+    {
+      "id": "governance-since",
+      "method": "GET",
+      "path": "/api/governance/since",
+      "owner": "rust"
+    },
+    {
+      "id": "governance-arrive-compat",
+      "method": "POST",
+      "path": "/api/governance/arrive",
+      "owner": "rust"
+    },
+    {
+      "id": "brain-identity",
+      "method": "GET",
+      "path": "/api/brain",
       "owner": "rust"
     },
     {

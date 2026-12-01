@@ -51,6 +51,7 @@ FILE_DOORS = {
     "mentis-server/src/session_grant.rs": (1, "`/dev/urandom`, read-only, on unix, for a session grant's token bytes"),
     "mentis-server/src/route_table.rs": (2, "`--route-table`'s file"),
     "mentis-server/src/front/mod.rs": (1, "the digest of `--route-table`'s file"),
+    "mentis-server/src/handlers/brain.rs": (1, "`mentis-corpus.json`, the manifest beside the record, `root.join(MARKER)`, read-only"),
     "mentis-server/src/handlers/magnet.rs": (1, "`presentation/magnets/<id>.json` under the Brain, `<id>` checked against `mag-[A-Za-z0-9_-]`, read-only"),
     "mentis-server/src/magnet_scope.rs": (1, "`presentation/magnets/<id>.json` under the Brain, `<id>` checked against `mag-[A-Za-z0-9_-]{1,60}` (`parsed`), read-only: the Magnet a confined run's scope is read from"),
     "mentis-server/src/front/activate.rs": (
@@ -116,6 +117,9 @@ FILE_DOORS = {
         1, "a validated `presentation/magnets/<id>.json` definition under the Brain, read-only, "
            "rechecked transactionally by native managed-context admission"),
     "mentis-server/src/logs.rs": (6, "`front.log`/`python.log` in the run directory: appended to, rotated to numbered copies"),
+    "mentis-ops/src/governance/summaries.rs": (
+        1, "`presentation/record-summaries.json` under the Brain, the list rows' kept sentences, "
+           "read-only"),
     "mentis-server/src/workspace_objects.rs": (
         1, "`presentation/fluid-workspaces/<id>.json` under the Brain, `<id>` checked as `wsp-[a-z0-9_-]`, "
            "a plain file (never a link) of at most 256 KiB, read-only"),

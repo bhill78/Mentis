@@ -570,6 +570,7 @@ mod tests {
             persona: None,
             review: false,
             avoid_runtime: None,
+            review_said: String::new(),
             review_default_yields: false,
             runtime_default: None,
             runtime: None,

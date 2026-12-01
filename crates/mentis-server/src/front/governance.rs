@@ -1,0 +1,91 @@
+//! `POST /api/suitability[/<id>/establish|decline|supersede]` and `/api/governance/arrive` at
+//! the front: the owner's governance writes, recorded by [`crate::governance_writes`] in one writer
+//! job. The caller has passed the owner's door. The no-Python route table owns them outright; with
+//! Python attached only where `MENTIS_RUST_WRITES` names `governance`.
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use mentis_record::pyjson::{self, Py};
+use tokio::net::TcpStream;
+
+use super::Shared;
+use super::door::{self, read_body};
+use super::grants::BODY_LOOK;
+use super::head::Head;
+use super::post::{Ended, another_brain, brain_changed, response, write_refused};
+use crate::governance_writes::{self, Decision};
+
+/// The `MENTIS_RUST_WRITES` family that opts a front with Python attached into this door.
+const FAMILY: &str = "governance";
+
+/// `core`: no Python answers what this doesn't own.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the connection's own state, as the post door takes it"
+)]
+pub async fn post(
+    client: &mut TcpStream,
+    head: &Head,
+    target: &str,
+    buffer: &mut Vec<u8>,
+    still_unread: &mut bool,
+    shared: &Shared,
+    client_closes: bool,
+    core: bool,
+) -> Ended {
+    // Python reads the path without its query.
+    let path = target.split(['?', '#']).next().unwrap_or(target);
+    if !(core || shared.writes(FAMILY))
+        || head.get("Expect").is_some()
+        || head.has_value("Transfer-Encoding")
+        || !head.has_value("Content-Length")
+        || head.content_length() > BODY_LOOK
+        // A body is JSON by its declared type; no body is `{}`.
+        || (head.content_length() > 0
+            && head
+                .get("Content-Type")
+                .and_then(|value| value.split(';').next())
+                .is_none_or(|value| !value.trim().eq_ignore_ascii_case("application/json")))
+    {
+        return Ended::NotOwned;
+    }
+    let length = head.content_length() as usize;
+    if !read_body(client, buffer, length).await {
+        return Ended::ClientGone;
+    }
+    let body = if length == 0 {
+        Some(Py::Dict(Vec::new()))
+    } else {
+        std::str::from_utf8(&buffer[..length])
+            .ok()
+            .and_then(pyjson::loads)
+    };
+    let Some(asked) = body.and_then(|body| governance_writes::asked(path, &body)) else {
+        return Ended::NotOwned;
+    };
+    let Some(writer) = shared.writer() else {
+        return Ended::NotOwned;
+    };
+    let ended = if another_brain(head, shared) {
+        response(409, &brain_changed(), client_closes)
+    } else {
+        let root = shared.mirror.brain().to_path_buf();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0.0, |elapsed| elapsed.as_secs_f64());
+        let ran = tokio::task::spawn_blocking(move || {
+            governance_writes::run(&writer, asked, root, now, Box::new(door::new_id))
+        })
+        .await;
+        match ran {
+            Ok(Ok(Decision::Answered(answer))) => response(200, &answer, client_closes),
+            Ok(Ok(Decision::Refused(refused))) => response(400, &refused, client_closes),
+            Ok(Ok(Decision::Forward(_))) => return Ended::NotOwned,
+            Ok(Err(error)) => write_refused(error, client_closes),
+            Err(_) => return Ended::NotOwned,
+        }
+    };
+    buffer.drain(..length);
+    *still_unread = false;
+    ended
+}

@@ -301,6 +301,37 @@ fn json_text(words: &str) -> String {
     out
 }
 
+/// The whole 403 body of the door's "not admissible" refusal: [`not_permitted_words`] and the fields
+/// Python's door raises it with (`web._routes`, `NotPermitted(op=, boundary="scope", why=, recovery=,
+/// who=)`), as `mentis.refusal.body` answers a structured refusal. Same preconditions as the words.
+pub fn not_permitted_body(op: &str, scope: Option<&str>, allowed: &[&str]) -> String {
+    let words = not_permitted_words(op, scope, allowed);
+    let why = format!(
+        "{} is not among the operations scope {} admits",
+        repr(op),
+        scope.map_or_else(|| "None".to_owned(), repr)
+    );
+    let mut recovery = Vec::new();
+    if allowed.contains(&"contribute") {
+        recovery.push("contribute(kind, text): a hand-started session keeps what it found without a request");
+    }
+    if allowed.contains(&"delegate") {
+        recovery.push("delegate the work to whoever's role it is");
+    }
+    recovery.push("return the need in your answer");
+    let recovery: Vec<String> = recovery.into_iter().map(json_text).collect();
+    // `op or None`.
+    let op = if op.is_empty() { "null".to_owned() } else { json_text(op) };
+    format!(
+        "{{\"error\": {}, \"kind\": \"PermissionError\", \"refusal\": {{\"op\": {op}, \
+         \"boundary\": \"scope\", \"why\": {}, \"recovery\": [{}], \"who\": {}}}}}",
+        json_text(&words),
+        json_text(&why),
+        recovery.join(", "),
+        json_text("the owner, by asking for the work under a request that grants it"),
+    )
+}
+
 /// The 403's body, `web/__init__.py:7104`. `NotPermitted` is a `PermissionError`, and that `except`
 /// says the base class's name whichever was raised, so both refusals carry this `kind`.
 pub fn refused_body(words: &str) -> String {

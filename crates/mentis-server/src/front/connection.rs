@@ -362,6 +362,15 @@ async fn request(
         return (give(client, answer).await, "refused".into());
     }
 
+    // A WRITE FROM ANOTHER ORIGIN, refused before anything else is looked at, as Python's
+    // `do_POST` refuses it (`_refused_origin`), at every door the front answers itself.
+    if method == "POST"
+        && owner_http::owns(&method, &path)
+        && let Some(answer) = refused_origin(&head, shared, body_unread)
+    {
+        return (give(client, answer).await, "refused".into());
+    }
+
     // Owner login and first-run setup belong to the Rust process, not to the Brain route table.
     // They stay available in both compatibility and Python-free releases.
     if owner_http::owns(&method, &path) {
@@ -455,6 +464,15 @@ async fn request(
         }
         let answer = answers::capability_unavailable(capability, body_unread);
         return (give(client, answer).await, format!("{filed}:unavailable"));
+    }
+    // The same first check for a POST this front answers natively (Python makes it for the rest).
+    if method == "POST"
+        && (matches!(decision, Decision::Rust { .. })
+            || path == super::session_door::PATH
+            || path == super::session_door::END_PATH)
+        && let Some(answer) = refused_origin(&head, shared, body_unread)
+    {
+        return (give(client, answer).await, format!("{filed}:refused"));
     }
     if method == "POST"
         && (path == super::session_door::PATH || path == super::session_door::END_PATH)
@@ -746,12 +764,23 @@ async fn request(
                 | "conversation-turns-compat"
                 | "conversation-participants"
                 | "conversation-participants-compat"
+                | "suitability-new"
+                | "suitability-new-compat"
+                | "suitability-decide"
+                | "suitability-decide-compat"
+                | "governance-arrive"
+                | "governance-arrive-compat"
         )
         && method == "POST"
-        && (path == "/fluid/api/posts" || handler.starts_with("conversation-"))
+        && (path == "/fluid/api/posts"
+            || handler.starts_with("conversation-")
+            || handler.starts_with("suitability-")
+            || handler.starts_with("governance-arrive"))
     {
         let participants = handler.starts_with("conversation-participants");
-        let door = if handler.starts_with("conversation-") {
+        let governance =
+            handler.starts_with("suitability-") || handler.starts_with("governance-arrive");
+        let door = if handler.starts_with("conversation-") || governance {
             handlers::Door::Api
         } else {
             handlers::Door::FluidPost
@@ -773,8 +802,11 @@ async fn request(
         let core = matches!(
             handler,
             "record-only-post" | "conversation-turns" | "conversation-participants"
-        );
-        let ended = if participants {
+        ) || (governance && !handler.ends_with("-compat"));
+        let ended = if governance {
+            super::governance::post(client, &head, &target, buffer, still_unread, shared,
+                                     client_closes, core).await
+        } else if participants {
             super::participants::post(client, &head, &target, buffer, still_unread, shared,
                                       client_closes, core).await
         } else {
@@ -787,7 +819,9 @@ async fn request(
                 return (Next::End, format!("{filed}:client gone")),
             super::post::Ended::NotOwned if core => {
                 discard(client, buffer, &head, still_unread).await;
-                let capability = if participants {
+                let capability = if governance {
+                    "governance-write-shape"
+                } else if participants {
                     "participant-shape"
                 } else {
                     "record-only-post-shape"
@@ -842,6 +876,29 @@ async fn request(
             }
         }
     }
+    // `/api/capacity` asks MARS, so it is answered here, behind the route's own door.
+    if let Decision::Rust { handler } = decision
+        && handler == super::capacity::HANDLER
+        && method == "GET"
+        && shared.mars.configured()
+        && let Some(route) = handlers::find(handler)
+    {
+        let refused = door_refuses(route.door, &head, &method, &path, body_unread, shared);
+        if head.expects_continue() {
+            let _ = client.write_all(CONTINUE).await;
+        }
+        let answer = match refused {
+            Some(refused) => refused,
+            None => {
+                let body = shared.capacity.answer(&shared.mars).await;
+                answers::send(200, "application/json", &body, body_unread, client_closes)
+            }
+        };
+        if answer.closes && !head.has_value("Transfer-Encoding") {
+            discard(client, buffer, &head, still_unread).await;
+        }
+        return (give(client, answer).await, filed);
+    }
     if let Decision::Rust { handler } = decision
         && method == "GET"
         && let Some(route) = handlers::find(handler)
@@ -855,7 +912,9 @@ async fn request(
             }
             return (give(client, answer).await, filed);
         }
-        if handler == "model-evidence" && !shared.owner_write.admits_write(&head) {
+        if matches!(handler, "model-evidence" | "suitability")
+            && !shared.owner_write.admits_write(&head)
+        {
             if head.expects_continue() {
                 let _ = client.write_all(CONTINUE).await;
             }
@@ -1180,6 +1239,23 @@ async fn node_private(
 }
 
 /// The refusals of the door a route replaced, in its order.
+/// Python's `_refused_origin` (`owner_auth.origin_refusal`): a 403 for a state-changing request
+/// whose `Origin` is not this server's. A request whose Host is refused is left to that refusal,
+/// which Python makes first and every door here makes too.
+fn refused_origin(head: &Head, shared: &Shared, body_unread: bool) -> Option<Written> {
+    if !checks::host_allowed(head.get("Host"), &shared.allowed_hosts) {
+        return None;
+    }
+    let why = owner::origin_refusal(
+        head,
+        shared.owner.is_some(),
+        shared.owner_public_origin.as_deref(),
+        |host| checks::host_allowed(Some(host), &shared.allowed_hosts),
+    )?;
+    let body = serde_json::json!({"error": why, "kind": "PermissionError"});
+    Some(answers::send_json(403, &body.to_string(), body_unread, true))
+}
+
 fn door_refuses(
     door: handlers::Door,
     head: &Head,

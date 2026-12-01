@@ -62,6 +62,18 @@ pub const MOVED: [&str; 28] = [
     "resume_intake",
 ];
 
+/// The writes of a Magnet's one exchange (`scope.EXCHANGE_WRITES`) this module answers for a
+/// Magnet-scoped grant too, each confined first in its own job (`magnet_scope::decide`). `answer`
+/// and `return_artifact` are other modules'.
+pub const MAGNET_SERVED: [&str; 6] = [
+    "respond",
+    "request_decision",
+    "request_input",
+    "anchor",
+    "react",
+    "record_discovered_work",
+];
+
 /// The ops this module answers for a hand-started session (`manual-session`) too, with the
 /// session's annotations on every act (`_session_annotations`).
 /// (`request_input` is not among them: `permitted` gives a session no wait of its own.)
@@ -189,7 +201,13 @@ pub struct World<'a> {
     pub report_at: Option<&'a str>,
     /// `secrets.token_urlsafe(32)`, or `None` where the OS gives no randomness.
     pub token: &'a dyn Fn() -> Option<String>,
+    /// The nodes' catalogues, given to a second job only when the first forwarded
+    /// [`NEEDS_OFFERS`] (a runtime to judge against what MARS reports: `delegate`).
+    pub offers: Option<&'a [crate::mars::NodeOffer]>,
 }
+
+/// The forward that asks the door for the catalogues and a second job (nothing was written).
+pub const NEEDS_OFFERS: &str = "a runtime to judge against the MARS catalogue";
 
 pub(crate) fn definition(rec: &mut Rec<'_, '_>, name: &str) -> R<Option<(i64, Py)>> {
     let mut got = None;
@@ -2216,8 +2234,10 @@ fn decide(
         return Ok(Err(Forward("not a Turn op this answers")));
     }
     let session = grant.scope == SESSION_SCOPE;
+    let magnet = crate::magnet_scope::parsed(&grant.scope).is_some();
     if !matches!(grant.scope.as_str(), "worker" | "organising")
         && !(session && SESSION_SERVED.contains(&op))
+        && !(magnet && MAGNET_SERVED.contains(&op))
     {
         return Ok(Err(Forward("a scope whose reach is Python's")));
     }
@@ -2243,7 +2263,7 @@ fn decide(
         .map(|an| Py::Dict(an.extra.clone()));
     let now = world.now;
     let (window, bundle) = (world.window, world.bundle);
-    let (report_at, token) = (world.report_at, world.token);
+    let (report_at, token, offers) = (world.report_at, world.token, world.offers);
     let ids = std::cell::RefCell::new(&mut *world.new_id);
     let mut forwarded: Option<Forward> = None;
     let mut status = 200;
@@ -2274,7 +2294,39 @@ fn decide(
             bundle,
             report_at,
             token,
+            offers,
         };
+        // A MAGNET-SCOPED CALL IS CONFINED FIRST, inside the key's transaction and after its look
+        // (`_operation`'s `_magnet_confined`, run by `keyed`): a resend of a recorded write replays
+        // whatever the confinement would now say, and a refusal records nothing.
+        if magnet {
+            let granted = crate::magnet_scope::Granted {
+                scope: &grant.scope,
+                expectation: grant.expectation.as_deref(),
+                run: grant.run.as_deref(),
+            };
+            match crate::magnet_scope::decide(tx, root, &granted, op, plain)? {
+                crate::magnet_scope::Decision::Allowed => {}
+                crate::magnet_scope::Decision::Refused(why) => {
+                    let refused = crate::leases::structured_with_message(
+                        op,
+                        "place",
+                        why.clone(),
+                        crate::magnet_scope::RECOVERY.iter().map(|r| (*r).to_owned()).collect(),
+                        Some(crate::magnet_scope::WHO.to_owned()),
+                        why,
+                    );
+                    status = refused.status;
+                    return Ok(Err(refused.body));
+                }
+                crate::magnet_scope::Decision::Python(why) => {
+                    forwarded = Some(Forward(why));
+                    return Err(WriteError::Refused {
+                        detail: "forwarded to Python".into(),
+                    });
+                }
+            }
+        }
         let mut rec = Rec::new(tx, root);
         rec.annotation = annotation.clone();
         let ran = run(&mut rec, op, grant, plain, &mut inner);
@@ -2412,6 +2464,8 @@ pub struct Dispatch {
     /// The request of the run that made it, for a delegated child: child work of a run this
     /// server carries starts while it drains.
     pub child_of: Option<String>,
+    /// Why it is started and in whose words, where the op says either.
+    pub said: crate::mars::handoff::CallerSaid,
 }
 
 /// What the door starts after an op's write is durable (`web._routes`: `out.pop("dispatches")`
@@ -2435,6 +2489,11 @@ pub fn take_dispatches(body: &mut Py) -> Vec<Dispatch> {
                 expectation: text(one, "expectation")?,
                 resumed_from: text(one, "resumed_from"),
                 child_of: text(one, "child_of"),
+                said: crate::mars::handoff::CallerSaid {
+                    because: text(one, "because"),
+                    work: text(one, "work"),
+                    question: text(one, "question"),
+                },
             })
         })
         .collect()

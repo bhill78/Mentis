@@ -134,7 +134,7 @@ fn acts(r: &mut Reader<'_>, sql: &'static str, ids: &[&str]) -> Result<Vec<Act>,
 
 /// `threads.owner_replied_later`: the owner's latest reply in the line of work `expectation`
 /// started, carried as a request: `(turn, request)`.
-fn owner_replied_later(
+pub(super) fn owner_replied_later(
     r: &mut Reader<'_>,
     expectation: &str,
     owner: &str,

@@ -110,6 +110,7 @@ release since then (the last `activity`/`working` forwards, `availability:record
 |---|---|---|
 | `GET /fluid/api/needs-you/items` | every item with its `questions` (`expectation_state` with `latest_activity`, live executions from the held overlay); a record that names no owner answers Python's `_no_owner` (also on `home/needs-you` and `needs-you?post=`) | a stored value Python must present (unparseable JSON, a form or response set that isn't a reference, a body without parts, a post `presented` can't read, a non-text block name), a question whose state the shared projection can't read; a read with no live state held |
 | `GET /fluid/api/needs-you?ids=` | as before | a record that names no owner (Python reads each request whoever carries it) |
+| `GET /api/brain?identity=1` (2026-12-01; Quiet Chat reads it on every load, and without Python it was 503 `python-capability-host-api`) | `corpus_path`, `corpus_id`, and the manifest's `corpus_name`/`corpus_role` (any JSON value, `or None`); no manifest and a newer `corpus_version` answer Python's `corpus_name_why_not` words. Route `brain-identity` in all three route tables | `/api/brain` without `identity` (the orientation: Python only); a manifest that can't be read, isn't UTF-8 JSON or isn't an object (Python's words are an exception's text); a Brain path `os.path.abspath` might rewrite (not absolute, `/` on Windows, UNC, doubled or trailing separators, `.`/`..`, trailing dot or space) |
 
 The remaining residuals are Python exception paths as answers, one anchor-reaction shape and the
 size bounds. Mandatory and still open: the window topic focus combinations and the legacy
@@ -184,20 +185,34 @@ Not M5 (tracked by their own rows, listed so nothing is double-counted): `orient
 
 ## 6. Governance routes — MANDATORY CORE (M5 row: "governance read and write")
 
-None of these has a Rust route today; each forwards (503 without Python). They are record reads and
-writes over `entry`/`operational`, in scope for M5's row:
+Native (lane m5gov; `mentis-ops::governance`, `front/governance.rs`, `governance_writes.rs`), each
+byte for byte against Python's route on a changed seed (`tests/governance_reads.rs`,
+`tests/governance_writes.rs`), its statements in the plan guard, and the owner's door in front:
 
-- Reads: `GET /api/governance/history`, `/standing`, `/execution`, `/applies`, `/conditions`,
-  `/deliveries`, `/questions`, `/since`, `/disputes`, `/subjects`, `/authoring`, `GET
-  /api/governed`, `GET /api/ladder/<id>`, `GET /api/suitability` (and its per-item form).
-- The composition preview `GET /api/context` (the condensation engine's public door — the
-  "condensation" half of the M5 row) and `GET /api/context-cache` (its statistics).
-- Writes: `POST /api/suitability/<id>/establish|decline|supersede` (owner governance decisions over
-  the ladder; the worker-side `propose_suitability` is already native).
+- Reads: `GET /api/governed` and `/fluid/api/governed`; `/api/governance/authoring` (and Fluid's),
+  `/subjects`, `/history`, `/standing`, `/disputes`, `/applies`, `/conditions`, `/execution`,
+  `/deliveries`, `/questions`, `/since`; `GET /api/ladder/items`, `/items/{id}`, `/adopted`,
+  `/browse` (every view, `needs-you` by Home's rule), `/adoption`, `/resolve`,
+  `/summaries/missing`; `GET /api/suitability`.
+- Writes, behind `MENTIS_RUST_WRITES` family `governance` while Python is attached and owned
+  outright by the no-Python table: `POST /api/suitability`,
+  `/api/suitability/<id>/establish|decline|supersede`, `POST /api/governance/arrive`.
 
-Adjacent, not M5: `/api/owed`, `/api/work*` and `/api/gravity` read the kept CurrentWork/live model
-and belong to M4's row; `/api/governance/arrive` (POST) should be classified when the governance
-family is picked up (read the code before promising it either way).
+Which delivery records named an item has no index in the record. The front keeps one beside the
+reader, built once and brought forward by `delivery.seq` (`governance::delivered`);
+`behavioural_sources` are never rewritten, so what it holds stays true.
+
+Still forwarding whole, all compatibility seams:
+
+- Ladder: `/api/ladder/resolve` of an `adm-` reference, an item path that isn't a plain id or names
+  what the reference index doesn't hold (`def-`), and values Python raises on or reads its own way
+  (a time or number in another spelling, a body that isn't an object).
+- `POST /api/ladder/summaries*` (the owner's presentation sidecar writes) and
+  `POST /api/ladder/vocabulary` (the owner's one-time vocabulary repair).
+
+Not this section's: `/api/context` and `/api/context-cache` are the composer's public door (lane
+m4select owns the composer). `/api/owed`, `/api/work*` and `/api/gravity` read the kept
+CurrentWork/live model and belong to M4's row.
 
 ## 7. Evidence — done
 
@@ -216,7 +231,7 @@ report", head `38ebeec1`).
 3. **Brief live overlay + delegated trees + forms + detailed briefs** (§3), then **recall mixed
    ranks** with maintained ranking statistics (needs its own additive migration).
 4. **Forms family**: `answer`, `timer`, fillable-block `find` hits (§4, §5).
-5. **Governance routes** (§6), reads then suitability writes.
+5. **Done** — governance routes (§6), but for its listed seams.
 6. **Richer post bodies and Fluid post commands** (§1.3, §1.4), then legacy aggregate retirement
    when its pieces no longer forward.
 
