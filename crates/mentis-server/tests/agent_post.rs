@@ -1149,8 +1149,12 @@ fn what_an_agent_post_forwards_writes_nothing() {
 fn agent_post_cost_is_independent_of_tenfold_unrelated_history() {
     let (base, ids) = seeded("tenfold");
     let s = |k: &str| ids[k].as_str().unwrap().to_owned();
-    let time = |phase: &str| {
-        let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    // Both phases start from the seeded Brain, one of them grown: the posts a phase makes are its
+    // Conversations' own history, which this guard doesn't ask about.
+    let larger = base.with_file_name("larger");
+    copy(&base, &larger);
+    let time = |brain: &Path, phase: &str| {
+        let (writer, task) = Writer::open(brain, WriterConfig::default()).unwrap();
         // The writer's SQLite instructions, triggers and the search index's included: a count
         // that a walk of unrelated history raises, however fast the machine.
         let steps = Arc::new(AtomicU64::new(0));
@@ -1190,7 +1194,7 @@ fn agent_post_cost_is_independent_of_tenfold_unrelated_history() {
                     "ids": (0..24).map(|i| format!("{key}-{n}-{i}")).collect::<Vec<_>>()});
                 let before = steps.load(Ordering::Relaxed);
                 let started = Instant::now();
-                let said = decide(&writer, &base, &step, Some(offers(&step["judge"]))).unwrap();
+                let said = decide(&writer, brain, &step, Some(offers(&step["judge"]))).unwrap();
                 took += started.elapsed();
                 spent += steps.load(Ordering::Relaxed) - before;
                 assert!(matches!(said, Decision::Posted(_)), "{said:?}");
@@ -1203,15 +1207,15 @@ fn agent_post_cost_is_independent_of_tenfold_unrelated_history() {
         task.join();
         (best, least)
     };
-    let (small, small_steps) = time("small");
+    let (small, small_steps) = time(&base, "small");
     let mut grow = python();
     grow.arg(repo_root().join("crates/mentis-server/tests/support/object_reads_side.py"))
         .arg("grow-unrelated")
-        .arg(&base)
+        .arg(&larger)
         .arg("2000");
     let grown: Value = serde_json::from_str(&ran(grow)).unwrap();
     assert_eq!(grown["turns"], 2_000);
-    let (large, large_steps) = time("large");
+    let (large, large_steps) = time(&larger, "large");
     eprintln!(
         "agent post over +2000 unrelated Turns: {small:?} -> {large:?},          {small_steps} -> {large_steps} instructions"
     );
