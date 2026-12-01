@@ -1093,7 +1093,7 @@ const ESTABLISHING: &str = "SELECT DISTINCT def_name FROM entry WHERE family = '
 /// The links of one Relation, by `idx_entry_definition` (a link's definition is its Relation).
 const LINKS_OF: &str = "SELECT link_to, recorded_at FROM entry WHERE def_name = ?1 AND link_relation = ?1 ORDER BY seq";
 
-pub const STATEMENTS: [&str; 4] = [ESTABLISHING, LINKS_OF, DELIVERED_FOR, DISPUTES_OF];
+pub const STATEMENTS: [&str; 5] = [ESTABLISHING, LINKS_OF, DELIVERED_FOR, DISPUTES_OF, KEY_ACT];
 
 /// `knowledge.tokens_of` without `_FUNCTION_WORDS`: the question's content words.
 fn content_words(question: &str) -> R<Vec<String>> {
@@ -1698,9 +1698,9 @@ fn legacy(kind: &str) -> Option<&'static str> {
 }
 
 /// `learning._previously`: the evaluation already opened on this request about this same event.
-fn previously(rec: &mut Rec<'_, '_>, exp: &Act, signal: &Py) -> R<bool> {
+fn previously(rec: &mut Rec<'_, '_>, exp: &Act, signal: &Py) -> R<Option<String>> {
     let Some(subject) = signal.get("subject").filter(|s| s.truthy()) else {
-        return Ok(false);
+        return Ok(None);
     };
     let parts = refs(Some(subject))?;
     let name = field(signal, "signal").unwrap_or_default();
@@ -1713,7 +1713,7 @@ fn previously(rec: &mut Rec<'_, '_>, exp: &Act, signal: &Py) -> R<bool> {
                 continue;
             }
             if was.get("subject") == Some(subject) {
-                return Ok(true);
+                return Ok(Some(ev.id.clone()));
             }
             let words = parts.first().and_then(|k| legacy(k));
             if let (Some(words), Some(second)) = (words, parts.get(1))
@@ -1729,19 +1729,43 @@ fn previously(rec: &mut Rec<'_, '_>, exp: &Act, signal: &Py) -> R<bool> {
                     Some(_) => return fwd("an evaluation's because that isn't text"),
                 };
                 if first == Some(second.as_str()) && because.starts_with(words) {
-                    return Ok(true);
+                    return Ok(Some(ev.id.clone()));
                 }
             }
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
-/// `learning._already`: this event's key, or an evaluation already opened about it.
-fn already(rec: &mut Rec<'_, '_>, exp: &Act, signal: &Py) -> R<bool> {
+/// A key's act (`opkeys.find`, its id): by the indexed `caused_by`, as `opkeys::BY_KEY` reads.
+const KEY_ACT: &str =
+    "SELECT id, detail FROM operational WHERE caused_by = ?1 AND act = ?2 ORDER BY seq";
+
+/// `learning._already`: this event's key act, or the evaluation already opened about it.
+fn already(rec: &mut Rec<'_, '_>, exp: &Act, signal: &Py) -> R<Option<String>> {
     let name = key_name(signal)?;
-    if opkeys::find(rec.tx, &opkeys::key_ref(&exp.id, &name), &name)?.is_some() {
-        return Ok(true);
+    let reference = opkeys::key_ref(&exp.id, &name);
+    let (mut found, mut unreadable) = (None, false);
+    rec.tx.query(
+        KEY_ACT,
+        &[Param::Text(&reference), Param::Text(opkeys::KEYED)],
+        &mut |row| {
+            match json_col(row, 1)? {
+                Some(d) if d.get("op").and_then(Py::as_str) == Some(name.as_str()) => {
+                    found = text_col(row, 0)?;
+                    return Ok(Flow::Stop);
+                }
+                Some(_) => {}
+                None => unreadable = true,
+            }
+            Ok(Flow::Continue)
+        },
+    )?;
+    if found.is_none() && unreadable {
+        return fwd("a keyed act this can't read as Python does");
+    }
+    if found.is_some() {
+        return Ok(found);
     }
     previously(rec, exp, signal)
 }
@@ -1756,6 +1780,8 @@ pub struct Considered {
     pub deduped: Vec<String>,
     /// The evaluation opened, its act and Turn, and who carries it.
     pub opened: Option<Opened>,
+    /// `consider`'s answer as Python gives it, `dispatches` included.
+    pub answer: Py,
 }
 
 #[derive(Debug, Clone)]
@@ -1764,6 +1790,10 @@ pub struct Opened {
     pub act: String,
     pub turn: String,
     pub carrier: String,
+    /// `_open`'s answer without its `work`, as `consider` lists it in `opened`.
+    made: Py,
+    /// The `dispatch_soon` keywords that start it.
+    dispatch: Py,
 }
 
 fn json(values: &[Py]) -> Vec<serde_json::Value> {
@@ -1794,7 +1824,7 @@ fn open(
     };
     let mut fresh = Vec::new();
     for s in noticed {
-        if !already(rec, exp, &s)? {
+        if already(rec, exp, &s)?.is_none() {
             fresh.push(s);
         }
     }
@@ -1931,12 +1961,75 @@ fn open(
         )?;
     }
     rec.forget();
+    let persona = exp.detail_get("persona")?.cloned().unwrap_or(Py::None);
+    let made = pyjson::dict([
+        ("signals", Py::List(fresh.clone())),
+        ("signal", Py::str(&name)),
+        ("reading", Py::str(&reading)),
+        ("evaluation", Py::str(&asked)),
+        ("act", Py::str(&act)),
+        ("turn", Py::str(&turn)),
+        ("carrier", Py::str(&who)),
+        ("conversation", Py::str(&conversation)),
+        ("persona", persona.clone()),
+        ("evidence", texts(&evidence)),
+    ]);
+    let dispatch = pyjson::dict([
+        ("conversation", Py::str(&conversation)),
+        ("turn", Py::str(&turn)),
+        ("participant", Py::str(&who)),
+        ("work", Py::str(&words)),
+        ("persona", persona),
+        ("expectation", Py::str(&asked)),
+        (
+            "because",
+            Py::str(format!("learning evaluation opened by {act}")),
+        ),
+    ]);
     Ok(Some(Opened {
         evaluation: asked,
         act,
         turn,
         carrier: who,
+        made,
+        dispatch,
     }))
+}
+
+/// `learning.consider`'s answer, in its own key order: `why` last, where one is said.
+fn answer_of(
+    expectation: &str,
+    trigger: &str,
+    got: Option<&Signals>,
+    opened: Option<&Opened>,
+    deduped: &[Py],
+    why: Option<&str>,
+) -> Py {
+    let (fired, ruled_out) = match got {
+        Some(g) => (g.fired.clone(), g.ruled_out.clone()),
+        None => (Vec::new(), Vec::new()),
+    };
+    let mut out = pyjson::dict([
+        ("request", Py::str(expectation)),
+        ("trigger", Py::str(trigger)),
+        ("evaluated", Py::Bool(opened.is_some())),
+        ("fired", Py::List(fired)),
+        ("ruled_out", Py::List(ruled_out)),
+        ("unread", Py::List(Vec::new())),
+        (
+            "opened",
+            Py::List(opened.map(|o| o.made.clone()).into_iter().collect()),
+        ),
+        ("deduped", Py::List(deduped.to_vec())),
+        (
+            "dispatches",
+            Py::List(opened.map(|o| o.dispatch.clone()).into_iter().collect()),
+        ),
+    ]);
+    if let Some(why) = why {
+        out.set("why", Py::str(why));
+    }
+    out
 }
 
 /// `learning.consider(cv, expectation, trigger=..., execution=...)`, inside one writer job.
@@ -1948,41 +2041,49 @@ fn consider(
     now: f64,
     new_id: &mut dyn FnMut(&str) -> String,
 ) -> R<Considered> {
-    let mut out = Considered {
-        why: None,
-        fired: Vec::new(),
-        ruled_out: Vec::new(),
-        deduped: Vec::new(),
-        opened: None,
-    };
+    let done =
+        |got: Option<&Signals>, opened: Option<Opened>, deduped: Vec<Py>, why: Option<&str>| {
+            let answer = answer_of(expectation, trigger, got, opened.as_ref(), &deduped, why);
+            Considered {
+                why: why.map(str::to_owned),
+                fired: got.map(|g| json(&g.fired)).unwrap_or_default(),
+                ruled_out: got.map(|g| json(&g.ruled_out)).unwrap_or_default(),
+                deduped: deduped
+                    .iter()
+                    .map(|d| field(d, "signal").unwrap_or_default().to_owned())
+                    .collect(),
+                opened,
+                answer,
+            }
+        };
     let Some(exp) = rec.act(Some(expectation))? else {
         return fwd("a request the learning hook can't read");
     };
     if says(&exp, MARK)? {
-        out.why = Some(IS_EVALUATION.into());
-        return Ok(out);
+        return Ok(done(None, None, Vec::new(), Some(IS_EVALUATION)));
     }
     if !exp.is(EXPECTATION) {
         return fwd("a run of something that isn't a request");
     }
     let got = signals(rec, &exp)?;
-    out.fired = json(&got.fired);
-    out.ruled_out = json(&got.ruled_out);
     if got.fired.is_empty() {
-        out.why = Some(NO_SIGNAL.into());
-        return Ok(out);
+        return Ok(done(Some(&got), None, Vec::new(), Some(NO_SIGNAL)));
     }
-    let mut fresh = Vec::new();
-    for s in got.fired {
-        if already(rec, &exp, &s)? {
-            out.deduped
-                .push(field(&s, "signal").unwrap_or_default().to_owned());
-        } else {
-            fresh.push(s);
+    let (mut fresh, mut deduped) = (Vec::new(), Vec::new());
+    for s in &got.fired {
+        match already(rec, &exp, s)? {
+            Some(key) => deduped.push(pyjson::dict([
+                ("signal", Py::str(field(s, "signal").unwrap_or_default())),
+                ("key", Py::str(key)),
+                ("why", Py::str("already evaluated this event")),
+            ])),
+            None => fresh.push(s.clone()),
         }
     }
-    if !fresh.is_empty() {
-        out.opened = open(
+    let opened = if fresh.is_empty() {
+        None
+    } else {
+        open(
             rec,
             &exp,
             fresh,
@@ -1991,9 +2092,9 @@ fn consider(
             execution,
             now,
             new_id,
-        )?;
-    }
-    Ok(out)
+        )?
+    };
+    Ok(done(Some(&got), opened, deduped, None))
 }
 
 /// What a run's end did about learning.
@@ -2050,28 +2151,18 @@ pub fn after_run(
     }
 }
 
-/// `learning.after_outcome(cv, expectation)`'s answer, where nothing fires: what it ruled out. A
-/// signal that fires opens an evaluation whose dispatches go back in the door's answer: Python's.
-pub(crate) fn after_outcome(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Py> {
-    let Some(exp) = rec.expectation(Some(expectation))? else {
+/// `learning.after_outcome(cv, expectation, execution=...)` inside `record_outcome`'s job, after
+/// its key: the reading, and the evaluation it opens. Its answer is Python's, `dispatches`
+/// included -- the caller takes them out for the door, which starts them after the commit.
+pub(crate) fn after_outcome(
+    rec: &mut Rec<'_, '_>,
+    expectation: &str,
+    execution: Option<&str>,
+    now: f64,
+    new_id: &mut dyn FnMut(&str) -> String,
+) -> R<Py> {
+    if rec.expectation(Some(expectation))?.is_none() {
         return fwd("a request the learning hook can't read");
-    };
-    if says(&exp, MARK)? {
-        return fwd("a learning evaluation's own outcome");
     }
-    let got = signals(rec, &exp)?;
-    if !got.fired.is_empty() {
-        return fwd("a learning signal fires (its evaluation's dispatches are the door's answer)");
-    }
-    Ok(pyjson::dict([
-        ("request", Py::str(expectation)),
-        ("trigger", Py::str("outcome-recorded")),
-        ("evaluated", Py::Bool(false)),
-        ("fired", Py::List(Vec::new())),
-        ("ruled_out", Py::List(got.ruled_out)),
-        ("unread", Py::List(Vec::new())),
-        ("opened", Py::List(Vec::new())),
-        ("deduped", Py::List(Vec::new())),
-        ("why", Py::str(NO_SIGNAL)),
-    ]))
+    Ok(consider(rec, expectation, "outcome-recorded", execution, now, new_id)?.answer)
 }

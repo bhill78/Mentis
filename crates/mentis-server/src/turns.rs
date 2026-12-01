@@ -2311,8 +2311,34 @@ fn decide(
     if let (Keyed::Ran(body), Some((expectation, text))) = (&got, after) {
         let mut body = body.clone();
         let mut rec = Rec::new(tx, root);
-        let tail = crate::learning::after_outcome(&mut rec, &expectation).and_then(|learned| {
+        // The evaluation's acts carry the session's annotation, as everything `_operation` writes.
+        rec.annotation = annotation.clone();
+        let mut next = |p: &str| (ids.borrow_mut())(p);
+        let learned = crate::learning::after_outcome(
+            &mut rec,
+            &expectation,
+            grant.execution.as_deref(),
+            now,
+            &mut next,
+        );
+        let tail = learned.and_then(|mut learned| {
+            // `{k: v for k, v in learned.items() if k != "dispatches"}`, and the dispatches beside.
+            let dispatches = crate::turns::take_dispatches_raw(&mut learned);
             body.set("learning", learned);
+            // What the route hands the native dispatcher (`dispatch_soon`): the request, and no
+            // `work-resumed` hand-off.
+            if let Some(Py::List(d)) = dispatches.as_ref().filter(|d| d.truthy()) {
+                let handed = d
+                    .iter()
+                    .map(|kw| {
+                        pyjson::dict([
+                            ("expectation", kw.get("expectation").cloned().unwrap_or(Py::None)),
+                            ("resumed_from", Py::None),
+                        ])
+                    })
+                    .collect();
+                body.set("dispatches", Py::List(handed));
+            }
             rendering(&mut rec, world, &text)
         });
         return match tail {
@@ -2402,6 +2428,15 @@ pub fn take_dispatches(body: &mut Py) -> Vec<Dispatch> {
             })
         })
         .collect()
+}
+
+/// A dict's `dispatches`, taken out as it is (`learned.pop("dispatches")`).
+pub(crate) fn take_dispatches_raw(body: &mut Py) -> Option<Py> {
+    let Py::Dict(items) = body else {
+        return None;
+    };
+    let at = items.iter().position(|(key, _)| key == "dispatches")?;
+    Some(items.remove(at).1)
 }
 
 /// `worker.SESSION_SCOPE`.
