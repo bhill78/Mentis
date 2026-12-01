@@ -2,18 +2,19 @@
 //! carried, as the agent door asks it before it hands that request on or words it.
 //!
 //! `mars::managed` re-reads the same snapshot at the send boundary and answers in its own words;
-//! this answers in Python's. Whatever it cannot word exactly (a collected-record reference, an
-//! edited or deleted asking post, deleted material a reference or handover names, numbers Python's
-//! canonical form refuses) forwards, before anything is written.
+//! this answers in Python's. Whatever it cannot word exactly (a selected saved question, which
+//! is read with the Magnet's definition; a collected-record reference; an edited or deleted asking
+//! post; deleted material a reference or handover names; numbers Python's canonical form refuses)
+//! forwards, before anything is written.
 
 use std::path::Path;
 
 use mentis_record::pyjson::{self, Py};
-use mentis_record::{Flow, Param};
+use mentis_record::Flow;
 use sha2::{Digest, Sha256};
 
 use crate::artifacts::{R, Rec, fwd, in_conversation};
-use crate::mars::managed::{PERSPECTIVE_EVENT_READ, PERSPECTIVE_HOME_READ, canonical};
+use crate::mars::managed::canonical;
 
 const ROUTED: &str = "agent-request-routed";
 pub(crate) const AUDIT: &str = "magnet-context-execution";
@@ -503,7 +504,7 @@ fn check(
     }
     let selector = get("selector");
     gate(&selector)?;
-    selections(rec, context, conversation, &selector, expectation)?;
+    selections(rec, conversation, &selector, expectation)?;
     if let Some(handover) = context.get("input_handover").filter(|h| h.truthy()) {
         let Some(post) = handover.get("post").and_then(Py::as_str) else {
             return forward("an input handover naming no post");
@@ -535,15 +536,13 @@ fn check(
     Ok(())
 }
 
-/// `_artifact(.., intentional)`: the artifact held at exactly this digest, and, for one the owner
-/// did not select on purpose, reachable in this Conversation.
+/// `_artifact(..)`: the artifact held at exactly this digest and reachable in this Conversation.
 fn artifact(
     rec: &mut Rec<'_, '_>,
     named: &str,
     expected: &str,
     conversation: Option<&str>,
     reader: Option<&str>,
-    intentional: bool,
 ) -> Check {
     if !rec.held_exact(named, Some(expected))? || crate::artifacts::deleted_from(rec, named)? {
         return Err(refuse(
@@ -553,40 +552,15 @@ fn artifact(
             Vec::new(),
         ));
     }
-    if !intentional && let Err(why) = in_conversation(rec, conversation, named, reader)? {
+    if let Err(why) = in_conversation(rec, conversation, named, reader)? {
         return Err(refuse("restricted-reference", &why, 403, Vec::new()));
     }
     Ok(())
 }
 
-/// The newest of one Perspective event, as `(seq, detail)`.
-fn event(
-    rec: &mut Rec<'_, '_>,
-    magnet: &str,
-    perspective: &str,
-    event: &str,
-) -> R<Option<(i64, Py)>> {
-    let mut got = None;
-    rec.tx.query(
-        PERSPECTIVE_EVENT_READ,
-        &[
-            Param::Text(magnet),
-            Param::Text(perspective),
-            Param::Text(event),
-        ],
-        &mut |row| {
-            let seq = row.value(0)?.integer().unwrap_or(-1);
-            got = row.value(1)?.text().and_then(pyjson::loads).map(|d| (seq, d));
-            Ok(Flow::Stop)
-        },
-    )?;
-    Ok(got)
-}
-
 /// `_selections(cv, magnet, conversation, selected, expectation=..)`, for what it refuses.
 fn selections(
     rec: &mut Rec<'_, '_>,
-    context: &Py,
     conversation: Option<&str>,
     selected: &Py,
     expectation: Option<&str>,
@@ -596,62 +570,8 @@ fn selections(
     else {
         return forward("a selector missing its members");
     };
-    let Some(magnet) = context.get("magnet").and_then(Py::as_str) else {
-        return forward("a managed context naming no Magnet");
-    };
     if !matches!(perspective, Py::None) {
-        let (Some(id), Some(question_ref), Some(question_digest)) = (
-            perspective.get("id").and_then(Py::as_str),
-            perspective.get("question_ref").and_then(Py::as_str),
-            perspective.get("question_digest").and_then(Py::as_str),
-        ) else {
-            return forward("a selected Perspective missing its members");
-        };
-        let created = event(rec, magnet, id, "created")?;
-        let question = event(rec, magnet, id, "question")?;
-        let retired = event(rec, magnet, id, "retired")?;
-        let resumed = event(rec, magnet, id, "resumed")?;
-        let mut home = None;
-        rec.tx
-            .query(PERSPECTIVE_HOME_READ, &[Param::Text(id)], &mut |row| {
-                home = row.value(0)?.text().map(str::to_owned);
-                Ok(Flow::Stop)
-            })
-            .map_err(crate::artifacts::Stop::from)?;
-        let live = retired
-            .as_ref()
-            .is_none_or(|(at, _)| resumed.as_ref().is_some_and(|(r, _)| r >= at));
-        let stale = || {
-            refuse(
-                "stale-perspective",
-                "this saved question changed or is unavailable",
-                409,
-                Vec::new(),
-            )
-        };
-        let Some((_, question)) = question else {
-            return Err(stale());
-        };
-        let snapshot = field(&question, "snapshot");
-        if created.is_none()
-            || home.as_deref() != conversation
-            || !live
-            || snapshot.get("ref").and_then(Py::as_str) != Some(question_ref)
-            || snapshot.get("digest").and_then(Py::as_str) != Some(question_digest)
-        {
-            return Err(stale());
-        }
-        artifact(
-            rec,
-            question_ref,
-            question_digest,
-            conversation,
-            expectation,
-            true,
-        )?;
-        if question.get("data").and_then(|d| d.get("text")).is_none() {
-            return forward("a saved question with no words");
-        }
+        return forward("a selected saved question, read with the Magnet's definition");
     }
     let Some(references) = references.as_list() else {
         return forward("selected references that aren't a list");
@@ -705,7 +625,7 @@ fn selections(
                     ));
                 }
             }
-            "artifact" => artifact(rec, named, wanted, conversation, expectation, false)?,
+            "artifact" => artifact(rec, named, wanted, conversation, expectation)?,
             _ => return forward("a selected collected record, whose membership Python reads"),
         }
     }

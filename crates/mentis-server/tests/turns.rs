@@ -3820,7 +3820,6 @@ fn the_rust_door_accepts_managed_requests_as_python_s_door_does() {
         ("away_post", "restricted-reference"),
         ("away_artifact", "restricted-reference"),
         ("wrong_digest", "unavailable-reference"),
-        ("retired", "stale-perspective"),
         ("elsewhere_brain", "wrong-brain"),
         ("bad_digest", "invalid-managed-context"),
         ("bad_alias", "invalid-managed-context"),
@@ -3894,10 +3893,12 @@ fn the_rust_door_accepts_managed_requests_as_python_s_door_does() {
             assert_eq!(p, r, "one {table} row, column for column");
         }
     }
-    // What is left: an edited asking post forwards, alone and among `"all"`, nothing written.
+    // What is left: a saved question and an edited asking post forward, alone and among `"all"`,
+    // nothing written.
     let before = rows(&work);
     let (writer, task) = Writer::open(&work, WriterConfig::default()).unwrap();
-    for (n, which) in [s("edited"), "all".to_owned()].iter().enumerate() {
+    let left = [s("edited"), s("asking"), s("retired"), "all".to_owned()];
+    for (n, which) in left.iter().enumerate() {
         let step = numbered(900 + n, &coordinating, "resume_intake", resume(which, format!("f{n}")));
         let got = rust_answer(&writer, &w, &step);
         assert!(got.get("forwarded").is_some(), "{which} forwards: {got}");
@@ -3971,7 +3972,7 @@ fn the_rust_door_sweeps_managed_requests_as_python_s_door_does() {
         .iter()
         .map(|r| r["expectation"].as_str().unwrap())
         .collect();
-    let want: Vec<&str> = ["legacy", "plain", "accented", "referring", "asking"]
+    let want: Vec<&str> = ["legacy", "plain", "accented", "referring"]
         .iter()
         .map(|k| ids[*k].as_str().unwrap())
         .collect();

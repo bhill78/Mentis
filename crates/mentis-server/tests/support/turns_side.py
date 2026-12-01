@@ -921,7 +921,8 @@ def seed_managed(root, unedited=False):
     edited = unassigned("edited", "as first asked")
     if unedited:
         # Nothing among `"all"` that only Python words.
-        cv.assign(out["edited"], builder, by=owner)
+        for key in ("edited", "asking", "retired"):
+            cv.assign(out[key], builder, by=owner)
     else:
         versions.edit(cv, edited, by=owner, text="asked otherwise")
     intake = cv.define_persona("Intake", "Carry what is addressed to nobody.")
