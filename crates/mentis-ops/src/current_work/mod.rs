@@ -227,7 +227,10 @@ impl CurrentWork {
         let mut items = Items::default();
         let every: Vec<Arc<crate::acts::Act>> = trunks.in_order().cloned().collect();
         let started = wall();
-        items.apply(self.project(reader, &every, started, &relations)?);
+        // kept a batch at a time: what a batch's items read is compacted before the next is read
+        for chunk in every.chunks(PROJECT_BATCH) {
+            items.apply(self.project(reader, chunk, started, &relations)?);
+        }
         *self.model.write().unwrap_or_else(|e| e.into_inner()) = Some(Model {
             cursor,
             obligations,
