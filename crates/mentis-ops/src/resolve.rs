@@ -8,8 +8,9 @@
 //!   [`Shape::Observation`]), and the door reads what stands behind it.
 //! - **The render engine.** A Turn with a fillable block or a response set, and a response set. Those
 //!   wait for R2's `extract`, and there will be no second extraction.
-//! - **Anchors.** An Anchor, a Turn holding an anchor part, and a Conversation opened from one. They
-//!   are read by selector, grapheme and every reactor's own line, and this release keeps them.
+//! - **Anchored material.** A Turn holding an anchor part and a Conversation opened from one say
+//!   where that anchor leads, which this release keeps. An Anchor itself is named here
+//!   ([`Shape::Anchor`]) and the door adds its view and interactions.
 //! - **Lines of work.** A Turn that recorded or answered a request, or replies to one that did:
 //!   Python says the work it belongs to (`work`, `in_reply_to`; `threads.py`, Workstream R), which
 //!   no op here reads yet. A Turn's `replies_to` and `replies` references are said here.
@@ -183,6 +184,9 @@ pub enum Shape {
     /// An acquired observation of a Bulk Source. Its provenance and what stands behind it are the
     /// door's to add (`reading.provenance`).
     Observation {},
+    /// An Anchor. Its view and everything attached to it are the door's to add
+    /// (`annotations::anchor_resolved`).
+    Anchor {},
 }
 
 /// What a Link joins.
@@ -350,10 +354,13 @@ fn read_one(scope: &mut dyn ReadScope, reference: &str) -> Result<Resolved, OpEr
     };
     let kind = head.kind.as_deref();
 
-    // Kinds this release keeps with Python, before anything else is read for them.
+    // Kinds this release keeps with Python, before anything else is read for them. An entry of
+    // the Kind `anchor` that isn't a node of it (a definition, a link) is Python's too.
     match kind {
         Some("response-set") => return Err(forward("a response set: the render engine")),
-        Some("anchor") => return Err(forward("an Anchor")),
+        Some("anchor") if head.family.as_deref() != Some("entry") || head.relation.is_some() => {
+            return Err(forward("an Anchor"));
+        }
         _ => {}
     }
 
@@ -409,6 +416,7 @@ fn read_one(scope: &mut dyn ReadScope, reference: &str) -> Result<Resolved, OpEr
                 },
             )
         }
+        Some("anchor") => ("an Anchor".to_owned(), Shape::Anchor {}),
         Some("topic") => (
             "a Topic".to_owned(),
             a_topic(scope, reference, &reading, &near)?,

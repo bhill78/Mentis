@@ -7,9 +7,7 @@
 //! in, and a current one that isn't stored has a state only the Python process that would make it
 //! knows (pending, transient, unavailable or missing), so that read forwards.
 
-use std::io::Read as _;
-
-use super::read::{Kept, bulk_admission, digest_of, held_path, is_extractor_id, is_purged, stored};
+use super::read::{Kept, bulk_admission, digest_of, held_head, is_extractor_id, is_purged, stored};
 use super::*;
 
 const PRODUCED_BY: &str = "SELECT link_from FROM entry WHERE link_to = ?1 \
@@ -252,21 +250,6 @@ fn said(
     Ok(Ok(out.0))
 }
 
-/// `engine.head`: the first bytes of the held file, or none where there is no file.
-fn head(root: &Path, digest: &str) -> Result<Vec<u8>, Forward> {
-    let mut head = Vec::new();
-    match std::fs::File::open(held_path(root, digest)) {
-        Ok(file) => {
-            file.take(HEAD_BYTES)
-                .read_to_end(&mut head)
-                .map_err(|_| Forward::Case)?;
-            Ok(head)
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(head),
-        Err(_) => Err(Forward::Case),
-    }
-}
-
 /// `reading.extractions`: the current ones configured for the observation's type, then any other
 /// identity the store holds for the same bytes.
 fn extractions(root: &Path, entry: &Observed) -> Result<Vec<Object>, Forward> {
@@ -284,7 +267,7 @@ fn extractions(root: &Path, entry: &Observed) -> Result<Vec<Object>, Forward> {
         .obs
         .says("payload_type", read::PDF_TYPE)
         .map_err(|_| Forward::Case)?;
-    let head = head(root, &digest)?;
+    let head = held_head(root, &digest, HEAD_BYTES)?;
     let mut out = Vec::new();
     let mut seen = None;
     if pdf && head.starts_with(read::PDF_SIGNATURE) {

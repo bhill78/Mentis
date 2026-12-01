@@ -374,7 +374,10 @@ fn every_entry_resolves_as_python_s_or_goes_to_python() {
                 // An acquired observation's provenance and what stands behind it are the door's
                 // too, as is saying one is no Bulk Source acquisition (`source_reads` compares it).
                 let row = resolve_row_as_python_s(only(&answer));
-                if row["what"] == json!("an acquired observation") {
+                if row["what"] == json!("an acquired observation")
+                    || row["what"] == json!("an Anchor")
+                {
+                    // (An Anchor's view says `deleted` as a fact of its own.)
                     let fields = python.as_object_mut().unwrap();
                     fields.retain(|key, _| row.get(key).is_some());
                     fields.insert("what".to_owned(), row["what"].clone());
@@ -414,6 +417,7 @@ fn every_entry_resolves_as_python_s_or_goes_to_python() {
         "{same:?}"
     );
     assert!(same.contains_key("a held artifact"), "{same:?}");
+    assert!(same.contains_key("an Anchor"), "{same:?}");
     assert!(
         same.contains_key("an acquired observation") || same.contains_key("an Admission"),
         "{same:?}"
@@ -422,7 +426,6 @@ fn every_entry_resolves_as_python_s_or_goes_to_python() {
         "a response set: the render engine",
         "a Turn with a response set: the render engine",
         "a Turn with a fillable block: the render engine",
-        "an Anchor",
         "a Turn holding an anchor part",
     ] {
         assert!(

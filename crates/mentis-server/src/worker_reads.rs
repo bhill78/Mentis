@@ -29,7 +29,7 @@ use mentis_ops::pyjson::Py;
 use mentis_ops::stored::{Object, Stored};
 use mentis_ops::window::Window;
 use mentis_ops::{Cursor, OpError, ReadAnswer, ReadClass, ReadOp, ReadRequest, python};
-use mentis_record::{READ_SCOPE_LIMIT, RecordReader};
+use mentis_record::{READ_SCOPE_LIMIT, ReadScope, RecordReader};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
@@ -611,6 +611,23 @@ fn standing_sentence(row: &Resolved, knowing: &str) -> &'static str {
     }
 }
 
+/// What `resolve` says of an Anchor: its view as it resolves now, and everything attached.
+fn anchor(out: &mut Dict, reference: &str, record: &dyn RecordReader) -> Result<(), Forward> {
+    let mut scope = record
+        .read_scope(ReadClass::Agent)
+        .map_err(OpError::from)?;
+    let (view, interactions) =
+        mentis_ops::annotations::anchor_resolved(scope.as_mut(), reference)?;
+    let Py::Dict(fields) = view else {
+        return Err(Forward::Case);
+    };
+    for (key, value) in &fields {
+        out.put(key, stored_py(value)?);
+    }
+    out.put("interactions", stored_py(&interactions)?);
+    Ok(())
+}
+
 /// What `resolve` says of an acquired observation (B7): its provenance, what stands behind its
 /// bytes, and its label as its name. One that is no Bulk Source acquisition is said as an
 /// Admission, with why.
@@ -747,6 +764,12 @@ fn resolve(
                 out.put(key, value.clone());
             }
         }
+    }
+    if matches!(row.shape, Shape::Anchor {}) {
+        if row.knowing.is_some() {
+            return Err(Forward::Case);
+        }
+        anchor(&mut out, reference, record)?;
     }
     if matches!(row.shape, Shape::Artifact {} | Shape::Observation {}) {
         // A Kind that says what it knows would put its sentence after these: Python's to order.

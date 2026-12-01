@@ -565,118 +565,7 @@ pub(crate) fn anchor_rows(
                 .push(link.from.as_str());
         }
         let aids: Vec<&str> = on_posts.iter().map(|l| l.from.as_str()).collect();
-        let roots = reads::first_to(&reads::links_from(scope, ANCHORS_IN, &aids)?);
-        let root_ids: Vec<&str> = roots.values().map(String::as_str).collect();
-        let homes = reads::homes_of(scope, &root_ids)?;
-
-        let reacting = reads::links_to(scope, REACTS_TO, &aids)?;
-        let mut reactions: HashMap<String, Vec<String>> = HashMap::new();
-        for link in &reacting {
-            reactions
-                .entry(link.to.clone())
-                .or_default()
-                .push(link.from.clone());
-        }
-        let reaction_ids: Vec<&str> = reacting.iter().map(|l| l.from.as_str()).collect();
-        let replying = reads::links_to(scope, reads::REPLIES_TO, &root_ids)?;
-        let mut replies: HashMap<String, Vec<String>> = HashMap::new();
-        for link in &replying {
-            replies
-                .entry(link.to.clone())
-                .or_default()
-                .push(link.from.clone());
-        }
-        let opened = reads::links_to(scope, OPENED_FROM, &aids)?;
-        let mut dives: HashMap<String, Vec<String>> = HashMap::new();
-        for link in &opened {
-            dives
-                .entry(link.to.clone())
-                .or_default()
-                .push(link.from.clone());
-        }
-
-        let mut first: Vec<&str> = aids.clone();
-        first.extend(reaction_ids.iter().copied());
-        first.extend(root_ids.iter().copied());
-        first.extend(replying.iter().map(|l| l.from.as_str()));
-        let mut held = entries(scope, &first)?;
-
-        let versions: Vec<String> = aids
-            .iter()
-            .filter_map(|aid| held.get(*aid))
-            .filter_map(|a| a.body.get("selector"))
-            .filter_map(|s| s.get("version"))
-            .filter_map(Py::as_str)
-            .map(str::to_owned)
-            .collect();
-        let version_refs: Vec<&str> = versions.iter().map(String::as_str).collect();
-        held.extend(entries(scope, &version_refs)?);
-
-        let actors: Vec<String> = reaction_ids
-            .iter()
-            .filter_map(|id| held.get(*id))
-            .filter_map(|r| r.by.clone())
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .collect();
-        let actor_refs: Vec<&str> = actors.iter().map(String::as_str).collect();
-        let changes = own_changes(scope, &actor_refs)?;
-
-        let mut wanted: HashSet<String> = HashSet::new();
-        wanted.extend(root_ids.iter().map(|id| (*id).to_owned()));
-        wanted.extend(
-            versions
-                .iter()
-                .filter(|v| {
-                    held.get(*v)
-                        .is_some_and(|e| e.family == "entry" && !e.is_link)
-                })
-                .cloned(),
-        );
-        wanted.extend(reaction_ids.iter().map(|id| (*id).to_owned()));
-        wanted.extend(replying.iter().map(|l| l.from.clone()));
-        for own in changes.values() {
-            for (old, new) in &own.0 {
-                wanted.insert(old.clone());
-                wanted.insert(new.clone());
-            }
-        }
-        let wanted: Vec<Id> = wanted.into_iter().map(Id).collect();
-        let now = mentis_rules::now_reads(scope, &wanted)?;
-
-        let mut superseding = Vec::new();
-        if !reaction_ids.is_empty() {
-            let list = mentis_rules::id_list(reaction_ids.iter().copied());
-            scope.query(SUPERSEDING, &[Param::Text(&list)], &mut |r| {
-                superseding.push((
-                    reads::text(r, 0)?.unwrap_or_default(),
-                    reads::text(r, 1)?.unwrap_or_default(),
-                ));
-                Ok(Flow::Continue)
-            })?;
-        }
-        let mut people = actors;
-        people.extend(
-            reaction_ids
-                .iter()
-                .filter_map(|id| now.get(&Id((*id).to_owned())))
-                .filter_map(|r| r.deleted.as_ref())
-                .filter_map(|d| d.by.as_ref().map(|b| b.0.clone())),
-        );
-        let aliases = alias_map(scope, people)?;
-
-        let read = Read {
-            roots,
-            homes,
-            entries: held,
-            now,
-            reactions,
-            replies,
-            dives,
-            changes,
-            superseding,
-            aliases,
-        };
+        let read = read_anchors(scope, &aids)?;
         let mut shown = Vec::with_capacity(posts.len());
         let mut missing = Vec::new();
         for id in asked {
@@ -691,6 +580,141 @@ pub(crate) fn anchor_rows(
             shown.push(((*id).to_owned(), Py::List(rows)));
         }
         Ok((shown, missing))
+}
+
+/// Everything attached to these anchors, read together: where each sits, its reactions and each
+/// reactor's own line, the replies to its Turn and the Conversations opened from it.
+fn read_anchors(scope: &mut dyn ReadScope, aids: &[&str]) -> Result<Read, OpError> {
+    let roots = reads::first_to(&reads::links_from(scope, ANCHORS_IN, &aids)?);
+    let root_ids: Vec<&str> = roots.values().map(String::as_str).collect();
+    let homes = reads::homes_of(scope, &root_ids)?;
+
+    let reacting = reads::links_to(scope, REACTS_TO, &aids)?;
+    let mut reactions: HashMap<String, Vec<String>> = HashMap::new();
+    for link in &reacting {
+        reactions
+            .entry(link.to.clone())
+            .or_default()
+            .push(link.from.clone());
+    }
+    let reaction_ids: Vec<&str> = reacting.iter().map(|l| l.from.as_str()).collect();
+    let replying = reads::links_to(scope, reads::REPLIES_TO, &root_ids)?;
+    let mut replies: HashMap<String, Vec<String>> = HashMap::new();
+    for link in &replying {
+        replies
+            .entry(link.to.clone())
+            .or_default()
+            .push(link.from.clone());
+    }
+    let opened = reads::links_to(scope, OPENED_FROM, &aids)?;
+    let mut dives: HashMap<String, Vec<String>> = HashMap::new();
+    for link in &opened {
+        dives
+            .entry(link.to.clone())
+            .or_default()
+            .push(link.from.clone());
+    }
+
+    let mut first: Vec<&str> = aids.to_vec();
+    first.extend(reaction_ids.iter().copied());
+    first.extend(root_ids.iter().copied());
+    first.extend(replying.iter().map(|l| l.from.as_str()));
+    let mut held = entries(scope, &first)?;
+
+    let versions: Vec<String> = aids
+        .iter()
+        .filter_map(|aid| held.get(*aid))
+        .filter_map(|a| a.body.get("selector"))
+        .filter_map(|s| s.get("version"))
+        .filter_map(Py::as_str)
+        .map(str::to_owned)
+        .collect();
+    let version_refs: Vec<&str> = versions.iter().map(String::as_str).collect();
+    held.extend(entries(scope, &version_refs)?);
+
+    let actors: Vec<String> = reaction_ids
+        .iter()
+        .filter_map(|id| held.get(*id))
+        .filter_map(|r| r.by.clone())
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    let actor_refs: Vec<&str> = actors.iter().map(String::as_str).collect();
+    let changes = own_changes(scope, &actor_refs)?;
+
+    let mut wanted: HashSet<String> = HashSet::new();
+    wanted.extend(root_ids.iter().map(|id| (*id).to_owned()));
+    wanted.extend(
+        versions
+            .iter()
+            .filter(|v| {
+                held.get(*v)
+                    .is_some_and(|e| e.family == "entry" && !e.is_link)
+            })
+            .cloned(),
+    );
+    wanted.extend(reaction_ids.iter().map(|id| (*id).to_owned()));
+    wanted.extend(replying.iter().map(|l| l.from.clone()));
+    for own in changes.values() {
+        for (old, new) in &own.0 {
+            wanted.insert(old.clone());
+            wanted.insert(new.clone());
+        }
+    }
+    let wanted: Vec<Id> = wanted.into_iter().map(Id).collect();
+    let now = mentis_rules::now_reads(scope, &wanted)?;
+
+    let mut superseding = Vec::new();
+    if !reaction_ids.is_empty() {
+        let list = mentis_rules::id_list(reaction_ids.iter().copied());
+        scope.query(SUPERSEDING, &[Param::Text(&list)], &mut |r| {
+            superseding.push((
+                reads::text(r, 0)?.unwrap_or_default(),
+                reads::text(r, 1)?.unwrap_or_default(),
+            ));
+            Ok(Flow::Continue)
+        })?;
+    }
+    let mut people = actors;
+    people.extend(
+        reaction_ids
+            .iter()
+            .filter_map(|id| now.get(&Id((*id).to_owned())))
+            .filter_map(|r| r.deleted.as_ref())
+            .filter_map(|d| d.by.as_ref().map(|b| b.0.clone())),
+    );
+    let aliases = alias_map(scope, people)?;
+
+    let read = Read {
+        roots,
+        homes,
+        entries: held,
+        now,
+        reactions,
+        replies,
+        dives,
+        changes,
+        superseding,
+        aliases,
+    };
+    Ok(read)
+}
+
+/// What `resolve` says of an Anchor (`worker.resolve`): `anchors.view`'s fields, then
+/// `interactions`. An anchor the record holds as nothing else Python refuses forwards.
+pub fn anchor_resolved(scope: &mut dyn ReadScope, aid: &str) -> Result<(Py, Py), OpError> {
+    let read = read_anchors(scope, &[aid])?;
+    let view = view(&read, aid)?;
+    let row = anchor_row(&read, aid)?;
+    let held = |key: &str| row.get(key).cloned().unwrap_or(Py::None);
+    let interactions = dict([
+        ("anchor", Py::str(aid)),
+        ("reactions", held("history")),
+        ("current", held("reactions")),
+        ("replies", held("replies")),
+        ("deep_dives", held("deep_dives")),
+    ]);
+    Ok((view, interactions))
 }
 
 /// The keys `anchors.annotate_part` adds to an anchor part, or `Err` where Python has to say.

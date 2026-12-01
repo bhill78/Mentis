@@ -33,7 +33,7 @@ FILE_DOOR = re.compile(
 #: Every door in what ships, by file, with how many it may have and where its path comes from. A
 #: file may have fewer. A new one is a person's decision that its path can't be the database.
 FILE_DOORS = {
-    "mentis-server/src/source_reads/read.rs": (2, "`read_source`, read-only: a held file under the Brain's `artifacts/sha256/<two hex>/<digest>` (the digest 64 hex from the Admission's locator), digest-checked, and the three files of a stored extraction under `derived/extractions/<digest>/<validated extractor id>/`"),
+    "mentis-server/src/source_reads/read.rs": (3, "`read_source`, read-only: a held file under the Brain's `artifacts/sha256/<two hex>/<digest>` (the digest 64 hex from the Admission's locator), digest-checked, the three files of a stored extraction under `derived/extractions/<digest>/<validated extractor id>/`, and, for `resolve` of an acquired observation, the first bytes of the same held file"),
     "mentis-record/src/write/checkpoint.rs": (1, "no file: the `extern \"C\"` WAL hook SQLite calls after each commit; the log's size is a `metadata` of the path `write/mod.rs` joins"),
     "mentis-record/examples/write_sequence.rs": (1, "the ops file its command line names, read-only, for the parity proof"),
     "mentis-record/src/lock.rs": (3, "`.mentis.lock`, `root.join(OPEN_LOCK)`, through its shared and exclusive lock constructors, and the writer's `.mentis.writer.lock`, `root.join(WRITER_LOCK)`, for locking only"),
