@@ -1064,43 +1064,31 @@ _GRAM_SUPERSEDES = (
     "SELECT json_extract(body, '$.relation') FROM entry WHERE family = "
     "'definition' AND json_extract(body, '$.substrate_role') = 'supersedes' "
     "ORDER BY seq LIMIT 1")
+_GRAM_TEXT_ONE_LINE = " ".join(_GRAM_TEXT.split())
+_GRAM_TITLE_ONE_LINE = " ".join(_GRAM_TITLE.split())
+_GRAM_ERASED = ("CASE WHEN json_extract(NEW.body, '$.erased') IS NOT NULL "
+                "THEN '' ELSE {} END")
 _GRAM_TRIGGERS = (
     "CREATE TRIGGER entry_gram_insert AFTER INSERT ON entry WHEN NEW.family = "
-    "'entry' AND NEW.def_name IN " + _GRAM_KINDS + " BEGIN
-    "
-    + _gram_part("NEW.seq", _GRAM_TITLE.replace("
-", " "), 1) + ";
-    "
-    + _gram_part("NEW.seq", _GRAM_TEXT.replace("
-", " "), 0) + ";
-END",
+    "'entry' AND NEW.def_name IN " + _GRAM_KINDS + " BEGIN\n    "
+    + _gram_part("NEW.seq", _GRAM_TITLE_ONE_LINE, 1) + ";\n    "
+    + _gram_part("NEW.seq", _GRAM_TEXT_ONE_LINE, 0) + ";\nEND",
     "CREATE TRIGGER entry_gram_supersede AFTER INSERT ON entry WHEN "
     "NEW.link_relation IS NOT NULL AND NEW.link_relation = (" + _GRAM_SUPERSEDES
-    + ") BEGIN
-    DELETE FROM entry_gram WHERE seq = (SELECT seq FROM entry "
+    + ") BEGIN\n    DELETE FROM entry_gram WHERE seq = (SELECT seq FROM entry "
     "WHERE id = NEW.link_to AND family = 'entry' AND def_name IN "
-    + _GRAM_KINDS + ");
-    INSERT OR IGNORE INTO entry_gram(gram, seq, title) "
+    + _GRAM_KINDS + ");\n    INSERT OR IGNORE INTO entry_gram(gram, seq, title) "
     "SELECT g.gram, t.seq, g.title FROM entry t JOIN entry_gram g ON g.seq = "
     "(SELECT seq FROM entry WHERE id = NEW.link_from) WHERE t.id = "
     "NEW.link_to AND t.family = 'entry' AND t.def_name IN " + _GRAM_KINDS
-    + ";
-END",
+    + ";\nEND",
     "CREATE TRIGGER entry_gram_erasure AFTER UPDATE OF body ON entry WHEN "
     "NEW.family = 'entry' AND NEW.def_name IN " + _GRAM_KINDS
-    + " BEGIN
-    DELETE FROM entry_gram WHERE seq = NEW.seq;
-    "
-    + _gram_part("NEW.seq", "CASE WHEN json_extract(NEW.body, '$.erased') IS "
-                 "NOT NULL THEN '' ELSE " + _GRAM_TITLE.replace("
-", " ")
-                 + " END", 1) + ";
-    "
-    + _gram_part("NEW.seq", "CASE WHEN json_extract(NEW.body, '$.erased') IS "
-                 "NOT NULL THEN '' ELSE " + _GRAM_TEXT.replace("
-", " ")
-                 + " END", 0) + ";
-END",
+    + " BEGIN\n    DELETE FROM entry_gram WHERE seq = NEW.seq;\n    "
+    + _gram_part("NEW.seq", _GRAM_ERASED.format(_GRAM_TITLE_ONE_LINE), 1)
+    + ";\n    "
+    + _gram_part("NEW.seq", _GRAM_ERASED.format(_GRAM_TEXT_ONE_LINE), 0)
+    + ";\nEND",
 )
 _FIND_GRAMS = _GRAM_TABLES + _GRAM_BACKFILL + _GRAM_TRIGGERS
 
