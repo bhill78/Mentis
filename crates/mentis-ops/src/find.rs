@@ -82,7 +82,13 @@ const FTS_CANDIDATES: &str = "WITH RECURSIVE superseding(relation) AS ( \
        SELECT n.rowid, n.ref, n.kind, n.conversation FROM line n \
         WHERE NOT EXISTS (SELECT 1 FROM entry l, superseding s \
           WHERE l.link_from = n.ref AND l.link_relation = s.relation)) \
-     SELECT h.ref, h.kind, COALESCE(h.conversation, root.conversation) \
+     SELECT h.ref, h.kind, COALESCE(h.conversation, root.conversation), \
+            (SELECT seq FROM entry WHERE id = h.ref), \
+            COALESCE((SELECT seq FROM entry WHERE id = COALESCE(h.conversation, \
+                      root.conversation)), \
+                     CASE WHEN h.kind = 'conversation' THEN \
+                          (SELECT seq FROM entry WHERE id = h.ref) END, \
+                     9223372036854775807) \
       FROM roots h LEFT JOIN entry_fts root \
         ON root.rowid = (SELECT seq FROM entry WHERE id = h.ref) \
       ORDER BY COALESCE((SELECT seq FROM entry WHERE id = COALESCE(h.conversation, \
@@ -111,7 +117,13 @@ const FTS_TRIGRAM_CANDIDATES: &str = "WITH RECURSIVE superseding(relation) AS ( 
        SELECT n.rowid, n.ref, n.kind, n.conversation FROM line n \
         WHERE NOT EXISTS (SELECT 1 FROM entry l, superseding s \
           WHERE l.link_from = n.ref AND l.link_relation = s.relation)) \
-     SELECT h.ref, h.kind, COALESCE(h.conversation, root.conversation) \
+     SELECT h.ref, h.kind, COALESCE(h.conversation, root.conversation), \
+            (SELECT seq FROM entry WHERE id = h.ref), \
+            COALESCE((SELECT seq FROM entry WHERE id = COALESCE(h.conversation, \
+                      root.conversation)), \
+                     CASE WHEN h.kind = 'conversation' THEN \
+                          (SELECT seq FROM entry WHERE id = h.ref) END, \
+                     9223372036854775807) \
       FROM roots h LEFT JOIN entry_fts_trigram root \
         ON root.rowid = (SELECT seq FROM entry WHERE id = h.ref) \
       ORDER BY COALESCE((SELECT seq FROM entry WHERE id = COALESCE(h.conversation, \
@@ -146,7 +158,13 @@ const GRAM_CANDIDATES: &str = "WITH RECURSIVE superseding(relation) AS ( \
        SELECT n.rowid, n.ref, n.kind, n.conversation FROM line n \
         WHERE NOT EXISTS (SELECT 1 FROM entry l, superseding s \
           WHERE l.link_from = n.ref AND l.link_relation = s.relation)) \
-     SELECT h.ref, h.kind, COALESCE(h.conversation, root.conversation) \
+     SELECT h.ref, h.kind, COALESCE(h.conversation, root.conversation), \
+            (SELECT seq FROM entry WHERE id = h.ref), \
+            COALESCE((SELECT seq FROM entry WHERE id = COALESCE(h.conversation, \
+                      root.conversation)), \
+                     CASE WHEN h.kind = 'conversation' THEN \
+                          (SELECT seq FROM entry WHERE id = h.ref) END, \
+                     9223372036854775807) \
       FROM roots h LEFT JOIN entry_fts_trigram root \
         ON root.rowid = (SELECT seq FROM entry WHERE id = h.ref) \
       ORDER BY COALESCE((SELECT seq FROM entry WHERE id = COALESCE(h.conversation, \
@@ -229,6 +247,10 @@ struct Candidate {
     id: String,
     kind: String,
     conversation: Option<String>,
+    /// The entry's place in the record, and its Conversation's (its own, for a Conversation): the
+    /// order `all_participants` and `all_conversations` walk them in, which the answer follows.
+    seq: i64,
+    group: i64,
 }
 
 fn quoted(term: &str) -> String {
@@ -287,6 +309,8 @@ fn indexed_candidates(
                     id: text(row, 0)?.unwrap_or_default(),
                     kind: text(row, 1)?.unwrap_or_default(),
                     conversation: text(row, 2)?,
+                    seq: number(row, 3)?.unwrap_or(i64::MAX),
+                    group: number(row, 4)?.unwrap_or(i64::MAX),
                 });
                 Ok(Flow::Continue)
             };
@@ -845,6 +869,17 @@ pub fn record_hits_in(
     let mut participants = Vec::new();
     let mut named = Vec::new();
     let mut turn_candidates = Vec::new();
+    // Progressive expansion finds a name by its words before its substrings; Python lists
+    // Participants as they were added and each Conversation before its own Topics.
+    let mut candidates = candidates;
+    candidates.sort_by_key(|candidate| {
+        (
+            candidate.kind != PARTICIPANT,
+            candidate.group,
+            candidate.kind != CONVERSATION,
+            candidate.seq,
+        )
+    });
     for candidate in candidates {
         let Some(reading) = readings.get(&Id(candidate.id.clone())) else {
             continue;
