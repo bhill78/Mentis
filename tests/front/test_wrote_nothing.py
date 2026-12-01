@@ -115,6 +115,9 @@ FILE_DOORS = {
         1, "a validated `presentation/magnets/<id>.json` definition under the Brain, read-only, "
            "rechecked transactionally by native managed-context admission"),
     "mentis-server/src/logs.rs": (6, "`front.log`/`python.log` in the run directory: appended to, rotated to numbered copies"),
+    "mentis-server/src/workspace_objects.rs": (
+        1, "`presentation/fluid-workspaces/<id>.json` under the Brain, `<id>` checked as `wsp-[a-z0-9_-]`, "
+           "a plain file (never a link) of at most 256 KiB, read-only"),
     "mentis-mcp/src/files.rs": (2, "the agent's workspace: a file it names for `return_artifact` (resolved and confined "
                                    "to its workroot), and an artifact's bytes saved there for `read_artifact`"),
     "mentis-mcp/src/lib.rs": (1, "`/etc/hostname`, read-only, for the session's claimed host"),
