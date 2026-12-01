@@ -640,6 +640,7 @@ fn compact_brief_heads_work_as_python_does() {
     let args = Map::from_iter([("conversation".to_owned(), json!(conversation))]);
     let identity = object_worker_reads::ReadIdentity {
         participant: Some(participant.to_owned()),
+        execution: None,
     };
     let got = object_worker_reads::read("brief", &args, &record, &window, &identity);
     let Read::Body(got) = got else {
