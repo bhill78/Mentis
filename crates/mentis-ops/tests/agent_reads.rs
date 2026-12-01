@@ -19,7 +19,7 @@ use mentis_ops::governed::{Governed, GovernedArgs};
 use mentis_ops::history::{History, HistoryArgs};
 use mentis_ops::kinds::{Kinds, KindsArgs};
 use mentis_ops::owner_decisions::{OwnerDecisions, OwnerDecisionsArgs};
-use mentis_ops::resolve::{Resolve, ResolveArgs, Shape};
+use mentis_ops::resolve::{Resolve, ResolveArgs};
 use mentis_ops::set_changes::{SetChanges, SetChangesArgs};
 use mentis_ops::{Cursor, Id, OpError, ReadAnswer, ReadClass, ReadOp, ReadRequest};
 use mentis_record::{Brain, BrainOpener, RecordError, RecordReader};
@@ -364,7 +364,7 @@ fn every_entry_resolves_as_python_s_or_goes_to_python() {
                 let mut python = want["answer"].clone();
                 // What stands behind a held file is read beside the record: the door's to add
                 // (`mentis-server`'s `worker_reads` test compares it).
-                if matches!(only(&answer).shape, Shape::Artifact {}) {
+                if python["what"] == json!("a held artifact") {
                     let fields = python.as_object_mut().unwrap();
                     assert!(fields.remove("artifact").is_some(), "{reference}");
                     if fields.remove("note").is_some() {
