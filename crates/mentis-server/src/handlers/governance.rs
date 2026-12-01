@@ -153,6 +153,26 @@ pub const READ_SINCE: Route = Route {
     door: Door::Api,
     answer: governance_read,
 };
+pub const SUMMARIES: Route = Route {
+    name: "ladder-summaries",
+    door: Door::Api,
+    answer: front_owned,
+};
+pub const SUMMARIES_COMPAT: Route = Route {
+    name: "ladder-summaries-compat",
+    door: Door::Api,
+    answer: front_owned,
+};
+pub const SUMMARY: Route = Route {
+    name: "ladder-summary",
+    door: Door::Api,
+    answer: front_owned,
+};
+pub const SUMMARY_COMPAT: Route = Route {
+    name: "ladder-summary-compat",
+    door: Door::Api,
+    answer: front_owned,
+};
 pub const ARRIVE: Route = Route {
     name: "governance-arrive",
     door: Door::Api,
