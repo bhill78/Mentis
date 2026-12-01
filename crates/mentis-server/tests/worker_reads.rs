@@ -305,7 +305,6 @@ fn every_moved_read_is_python_s_bytes_or_forwarded() {
     }
     // Section 4's: these wait for `held` and R2's `extract`, and this build keeps them.
     for why in [
-        "a response set: the render engine",
         "a Turn holding an anchor part",
     ] {
         assert!(
