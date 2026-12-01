@@ -10,7 +10,7 @@
 | `/fluid/api/posts/<id>/topics`, `/unfile`, `/move` | `filing` -> `/api/turns/<id>/...` | `fluid_commands` |
 | `/fluid/api/posts/<id>/reactions` | `_anchored` + `anchors.react` | `anchors::react` |
 | `/fluid/api/posts/<id>/deep-dives` | `_anchored` + `anchors.deep_dive` | `anchors::deep_dive` |
-| `/fluid/api/posts/<id>/comments` | `_anchored` + `posting.post` | `anchors` + `agent_post::decide` |
+| `/fluid/api/posts/<id>/comments` | `_anchored` + `posting.post` | `anchors` + `agent_post::decide` (a plain anchored post) |
 | `/fluid/api/posts/<id>/address` | `address_post` -> `posting.address` | `fluid_commands` + `agent_post::owe_addressed` |
 
 ## One implementation, two doors

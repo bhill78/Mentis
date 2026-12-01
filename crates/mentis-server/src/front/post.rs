@@ -452,8 +452,8 @@ async fn record_fluid_command(
             CmdDecision::Refused { status, body } => return response(status, &body, client_closes),
             CmdDecision::Done(mut done) => {
                 done.body.set("cursor", change_cursor(at));
-                for expectation in done.dispatch {
-                    super::dispatch::hand_off(shared, writer.clone(), expectation);
+                for (expectation, said) in done.dispatch {
+                    super::dispatch::hand_off(shared, writer.clone(), expectation, said);
                 }
                 return response(200, &done.body, client_closes);
             }

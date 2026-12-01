@@ -30,6 +30,7 @@ use crate::anchors::{self, Clock, Doer, Held, anchor_turn, conversation_of};
 use crate::artifacts::{InTxn, R, Rec, Stop, fwd, text_col};
 use crate::leases::{Answer, is_py_space};
 use crate::mars::NodeOffer;
+use crate::mars::handoff::CallerSaid;
 use crate::turns::{CONTRIBUTION, CONVERSATION, SUPERSEDES, links_from};
 use crate::versions::{
     self, Row, UNATTRIBUTED, append_act, append_entry, append_link, entry_row, inert_refusal,
@@ -106,7 +107,8 @@ pub fn addresses_an_agent(cmd: &Command, body: &Json) -> bool {
 #[derive(Clone, Debug)]
 pub struct Done {
     pub body: Py,
-    pub dispatch: Vec<String>,
+    /// The requests recorded now, each to be handed to dispatch once with what the door says of it.
+    pub dispatch: Vec<(String, CallerSaid)>,
 }
 
 #[derive(Clone, Debug)]
@@ -1402,13 +1404,26 @@ fn address_post(
     ]);
     let mut dispatch = Vec::new();
     if action == ASK_PARTICIPANT {
+        // The run is told the post's words, and the sender's reason after them.
+        let Some(mut work) = rec.presented_flow_text(tid)? else {
+            return fwd("an addressed Turn this can't present");
+        };
+        if let Some(why) = because.as_deref().filter(|why| !why.is_empty()) {
+            work.push_str("\n\nRequest from the sender:\n");
+            work.push_str(why);
+        }
         let Ok(exp) = agent_post::owe_addressed(rec, world, &cid, tid, &by, participant, because)?
         else {
             return Ok(Decision::NeedsOffers);
         };
         out.set("dispatched", Py::int(1));
         out.set("expectation", Py::str(&exp));
-        dispatch.push(exp);
+        let said = CallerSaid {
+            because: Some("the sender asked this participant to act on an existing turn".into()),
+            work: Some(work),
+            question: None,
+        };
+        dispatch.push((exp, said));
     }
     if op_truthy && let Some(op) = op_val.and_then(Json::as_str) {
         record_keyed_outcome(rec, world, &by, op, &request, &out, Some(&cid))?;

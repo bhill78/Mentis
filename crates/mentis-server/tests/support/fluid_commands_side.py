@@ -165,7 +165,8 @@ def run(root, steps_file):
                 {
                     "status": status,
                     "answer": answer,
-                    "dispatch": [kw["expectation"] for kw in later],
+                    "dispatch": [[kw["expectation"], kw.get("because"), kw.get("work")]
+                                 for kw in later],
                 }
             )
         else:

@@ -1691,6 +1691,7 @@ pub(crate) fn owe_addressed(
         replies_to: None,
         topics: Vec::new(),
         because,
+        text: None,
         specs: Vec::new(),
         action: Action::AskParticipant,
         chose: None,

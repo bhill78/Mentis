@@ -180,7 +180,9 @@ fn rust_answer(writer: &Writer, root: &Path, step: &Value) -> (Value, bool) {
         Ok(Decision::Done(done)) => {
             json!({
                 "status": 200,
-                "dispatch": done.dispatch,
+                "dispatch": done.dispatch.iter()
+                    .map(|(exp, said)| json!([exp, said.because, said.work]))
+                    .collect::<Vec<_>>(),
                 "answer": serde_json::from_str::<Value>(&done.body.dumps()).unwrap(),
             })
         }
