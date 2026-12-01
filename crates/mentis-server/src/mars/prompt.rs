@@ -22,6 +22,18 @@ pub struct Composition {
 }
 
 pub fn compose(authored: &Authored) -> Result<Composition, String> {
+    compose_with(authored, None)
+}
+
+/// [`compose`], told what governs the run by the governance composer
+/// ([`super::governance::compose`]): its rendered text stands where the governing material is
+/// said, its governing ids are what the run was delivered, and the step the work was delegated
+/// for gives the task its `Done when`. Without one (a shape the composer does not read yet) the
+/// governing material is rendered from the admission's own read, as before.
+pub fn compose_with(
+    authored: &Authored,
+    governing: Option<&super::governance::Composed>,
+) -> Result<Composition, String> {
     let original = authored.work.trim_matches('\n');
     // WHAT IT WAS RESUMED WITH, in Python's words; the act's own detail where a record they
     // name is not read here.
@@ -42,10 +54,21 @@ pub fn compose(authored: &Authored) -> Result<Composition, String> {
         .as_ref()
         .map(|restarted| restarted_work(restarted, work));
     let work = restarted.as_deref().unwrap_or(work);
-    let task = task_block(work, None, &authored.replying);
+    let done_when = governing.and_then(|composed| composed.done_when.as_deref());
+    let task = task_block(work, done_when, &authored.replying);
     let mut governance = Vec::new();
     let mut delivered = Vec::new();
-    for component in &authored.governing {
+    if let Some(composed) = governing {
+        if !composed.rendered.is_empty() {
+            governance.push(composed.rendered.clone());
+        }
+        delivered = composed.delivered.clone();
+    }
+    for component in authored
+        .governing
+        .iter()
+        .filter(|_| governing.is_none())
+    {
         let qualifier = if component.governs { "governs · " } else { "" };
         let persona = if component.persona {
             " (the Persona this run operates as)"
@@ -81,7 +104,7 @@ pub fn compose(authored: &Authored) -> Result<Composition, String> {
         governance.push(changed.clone());
     }
     let notes = unruled(&format!("{}{situation}", governance.join("\n\n")));
-    let closing = closing_block(work, None);
+    let closing = closing_block(work, done_when);
     let mut sections = vec![task.clone()];
     if authored.resumed_from.is_some() {
         sections.push(restoration(original, authored.previous_reply.as_ref()));

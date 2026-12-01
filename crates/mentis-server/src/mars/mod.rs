@@ -40,6 +40,7 @@ pub mod coordinator;
 pub mod drain;
 pub mod durable;
 pub mod evidence;
+pub mod governance;
 pub mod failure;
 pub mod handoff;
 pub mod holds;

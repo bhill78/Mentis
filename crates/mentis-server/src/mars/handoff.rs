@@ -39,6 +39,8 @@ pub struct Environment<'a> {
 
 pub struct Prepared {
     pub authored: Authored,
+    /// What was composed as governing this run, for its delivery record.
+    pub governance: Option<super::governance::Composed>,
     pub prompt: prompt::Composition,
     pub dispatch: PreparedDispatch,
 }
@@ -287,7 +289,28 @@ pub fn compose_timed(
         let _ = record_before_start_failure(writer, &authored, None, "workflow-authority", &because);
         return Err(because);
     }
-    let prompt = match prompt::compose(&authored) {
+    // WHAT GOVERNS THE RUN, composed once: the prompt says it, the grant names it and the delivery
+    // record keeps it. A shape the composer does not read yet is said, and the governing material
+    // is then rendered from the admission's own read.
+    let governance = match super::governance::compose(writer, environment.root, &authored) {
+        Ok(composed) => {
+            if let Some(why) = composed.knowledge_unread.as_deref() {
+                eprintln!(
+                    "native dispatch of {}: what the Brain knows about this work is not in its prompt ({why})",
+                    authored.expectation
+                );
+            }
+            Some(composed)
+        }
+        Err(why) => {
+            eprintln!(
+                "native dispatch of {}: governance was not composed natively ({why}); the governing material is rendered without its orientation",
+                authored.expectation
+            );
+            None
+        }
+    };
+    let prompt = match prompt::compose_with(&authored, governance.as_ref()) {
         Ok(prompt) => prompt,
         Err(error) => {
             let _ = record_before_start_failure(writer, &authored, Some(&bound), "selection-or-summon", &error);
@@ -328,6 +351,7 @@ pub fn compose_timed(
     }
     Ok(Prepared {
         authored,
+        governance,
         prompt,
         dispatch,
     })

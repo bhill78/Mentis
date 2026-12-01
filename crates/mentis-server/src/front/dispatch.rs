@@ -952,6 +952,7 @@ async fn run_once(
     )?;
     let handoff::Prepared {
         authored,
+        governance,
         prompt,
         dispatch,
     } = prepared;
@@ -1000,6 +1001,34 @@ async fn run_once(
                 return Err(format!(
                     "the run ended but its evidence did not commit: {error}"
                 ));
+            }
+            // WHAT CROSSED TO THE RUN, recorded once it has ended (`record_delivery`): only for a
+            // run whose agent session opened (Python's `outcome.started`; a managed exchange, one
+            // whose context was supplied), and only what the governance composer composed for it.
+            let crossed = outcome.start.is_some()
+                && (authored.managed.is_some()
+                    || crate::mars::evidence::is_started(&outcome.outcome));
+            if let (Some(composed), Some(end), true) =
+                (governance.as_ref(), outcome.end.as_ref(), crossed)
+            {
+                let (writer, composed, authored, end) = (
+                    writer.clone(),
+                    composed.clone(),
+                    authored.clone(),
+                    end.appended.id.clone(),
+                );
+                let id = super::door::new_id("dlv");
+                let recorded = tokio::task::spawn_blocking(move || {
+                    crate::mars::governance::record_delivery(
+                        &writer, id, &composed, &authored, &end, epoch(),
+                    )
+                })
+                .await;
+                match recorded {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(error)) => say(&error),
+                    Err(error) => say(&format!("recording the delivery panicked: {error}")),
+                }
             }
             let started = outcome.start.is_some().then(|| run.clone());
             let restart = if outcome.start.is_some() {
