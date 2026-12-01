@@ -94,21 +94,15 @@ def _response_sets(corpus, cv, owner):
     coach = cv.create_participant("@r1-coach")
     cv.join(owner, place)
     cv.join(coach, place)
-    post = cv.say(place, coach, [{"type": "text", "text": (
-        "Fill in the window.
 
-```form version=1 name=cutover
-"
-        "when: text \"When may it start?\" required
-"
-        "how: text \"How?\"
-```
+    def form(name, *fields):
+        return f'```form version=1 name={name}\n' + "\n".join(fields) + "\n```"
 
-"
-        "```form version=1 name=rollback
-"
-        "how: text \"How is it rolled back?\" required
-```")}], addressed_to=[owner])
+    when = 'when: text "When may it start?" required'
+    how = 'how: text "How?"'
+    post = cv.say(place, coach, [{"type": "text", "text": "Fill in the window.\n\n" + form(
+        "cutover", when, how) + "\n\n" + form("rollback", 'how: text "How is it rolled back?" required')}],
+        addressed_to=[owner])
     shared = responses.open_set(cv, post, block="cutover", by=coach)["set"]
     responses.answer(cv, shared, field="when", value="tonight", by=owner)
     responses.answer(cv, shared, field="how", value="by hand é", by=coach, note="a note")
@@ -117,7 +111,7 @@ def _response_sets(corpus, cv, owner):
     responses.answer(cv, shared, field="extra", value={"z": 1, "a": [1.5]}, by=owner)
     words_set = responses.open_set(cv, post, block="rollback", mode="each", by=owner)["set"]
     one = responses.write_words(cv, words_set, text="tonight, maybe", by=owner)["words"]
-    said = responses.write_words(cv, words_set, text="tonight at nine 😀", replaces=[one],
+    said = responses.write_words(cv, words_set, text="tonight at nine \U0001f600", replaces=[one],
                                  by=owner)["words"]
 
     def read(proposes, start, end):
@@ -132,18 +126,8 @@ def _response_sets(corpus, cv, owner):
     responses.reply(cv, no, outcome="declined", by=owner, reason="not eight")
     read({"type": "set-field", "field": "how", "value": "later"}, 0, 15)
     responses.answer(cv, words_set, field="how", value="by hand", by=owner)
-    versions.edit(cv, post, text="Changed.
-
-```form version=1 name=cutover
-"
-                  "when: text \"When may it start?\" required
-```", by=coach)
-    gone = cv.say(place, coach, [{"type": "text", "text": (
-        "Gone.
-
-```form version=1 name=cutover
-when: text \"When?\" required
-```")}])
+    versions.edit(cv, post, text="Changed.\n\n" + form("cutover", when), by=coach)
+    gone = cv.say(place, coach, [{"type": "text", "text": "Gone.\n\n" + form("cutover", when)}])
     deleted_set = responses.open_set(cv, gone, block="cutover", by=coach)["set"]
     responses.answer(cv, deleted_set, field="when", value="never", by=owner)
     versions.delete(cv, gone, by=coach, because="withdrawn")

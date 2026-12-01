@@ -364,6 +364,11 @@ fn read_one(scope: &mut dyn ReadScope, reference: &str) -> Result<Resolved, OpEr
     // Kinds this release keeps with Python, before anything else is read for them. An entry of
     // the Kind `anchor` that isn't a node of it (a definition, a link) is Python's too.
     match kind {
+        Some("response-set")
+            if head.family.as_deref() != Some("entry") || head.relation.is_some() =>
+        {
+            return Err(forward("a response set that isn't a node of its Kind"));
+        }
         Some("anchor") if head.family.as_deref() != Some("entry") || head.relation.is_some() => {
             return Err(forward("an Anchor"));
         }
