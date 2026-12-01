@@ -19,6 +19,9 @@ use mentis_record::pyjson::{self, Py};
 use crate::artifacts::{Grant, R, Rec, fwd, py_repr, repr};
 use crate::leases::{Answer, is_py_space, plain_refusal, structured};
 use crate::turns::{EXPECTATION, World, act, admitted, link, say_handing, who};
+
+/// `cv.assign`'s act.
+const ASSIGNED: &str = "expectation-assigned";
 use crate::work_routing::{Routing, Work};
 
 /// `worker.MAX_REFERENCES`.
@@ -63,7 +66,72 @@ const DIFFICULTIES: [&str; 6] = [
 const TIERS: [&str; 3] = ["economy", "coding", "frontier"];
 
 /// The arguments this port does not read at all: each forwards, before anything is read.
-const FORWARDED: [(&str, &str); 1] = [("expectation", "picked-up discovered work")];
+const FORWARDED: [(&str, &str); 0] = [];
+
+/// `_where(asked)`: the Conversation this run was dispatched into, or one it opened itself under
+/// this request; `Err` with the place refusal Python words otherwise. A grant naming no
+/// Conversation forwards.
+fn where_(
+    rec: &mut Rec<'_, '_>,
+    w: &crate::turns::Who,
+    asked: Option<&str>,
+    parent: &str,
+) -> R<Result<String, Answer>> {
+    let Some(here) = w.here.clone().filter(|h| !h.is_empty()) else {
+        return fwd("a grant naming no Conversation");
+    };
+    let Some(asked) = asked.filter(|a| !a.is_empty() && *a != here) else {
+        return Ok(Ok(here));
+    };
+    let quoted = repr(asked)?;
+    if !crate::session_work::is_kind(rec, asked, "conversation")? {
+        return Ok(Err(plain_refusal(format!(
+            "{quoted} is not a Conversation in this record"
+        ))));
+    }
+    let opened = rec.children(parent)?.into_iter().any(|a| {
+        a.is("conversation-opened") && a.conversation.as_deref() == Some(asked)
+    });
+    if !opened {
+        return Ok(Err(crate::summon_participant::structured_refusal(
+            "delegate",
+            "place",
+            format!(
+                "this execution was dispatched into {} and may act there, or in a Conversation it \
+                 opened itself under this request. {quoted} is neither. Open one, or return the \
+                 need.",
+                repr(&here)?
+            ),
+            format!(
+                "{quoted} is not a Conversation this execution was dispatched into or opened itself"
+            ),
+            vec![
+                "name the Conversation you were dispatched into (or none)".into(),
+                "open_conversation(name) and act there".into(),
+                "return the need in your answer".into(),
+            ],
+            Some(
+                "whoever may act in that Conversation, by doing it themselves or handing you work \
+                 there"
+                    .into(),
+            ),
+        )));
+    }
+    Ok(Ok(asked.to_owned()))
+}
+
+/// [`where_`] asked quietly: `None` where it would refuse or forward.
+fn where_quietly(
+    rec: &mut Rec<'_, '_>,
+    w: &crate::turns::Who,
+    asked: Option<&str>,
+    parent: &str,
+) -> R<Option<String>> {
+    if w.here.as_deref().is_none_or(str::is_empty) {
+        return Ok(None);
+    }
+    Ok(where_(rec, w, asked, parent)?.ok())
+}
 
 /// `_child_conversation(None)`: the Conversation the child will run in, asked as the write asks
 /// it (`_where(args["conversation"])`), or `None` where that write would refuse (its words are the
@@ -635,6 +703,37 @@ pub(crate) fn delegate(
                 .into(),
         ));
     }
+    // PICKING UP DISCOVERED WORK nobody carries is coordinating (`may_coordinate`): it takes
+    // `coordinate` in the authority in force on the request this run carries, or the owner's
+    // follow-up permission on that work's own line (`pursuit_permitted`, the same origin).
+    let picked = Some(stripped(args, "expectation")?).filter(|p| !p.is_empty());
+    let mut permitted = false;
+    if let Some(picked) = &picked {
+        let held = match (grant.scope.as_str(), grant.expectation.as_deref()) {
+            ("organising" | "worker", Some(exp)) if !exp.is_empty() => {
+                crate::turns::authority_in_force(rec, exp)?
+            }
+            _ => grant.operations.clone().unwrap_or_default(),
+        };
+        let coordinates = held.iter().any(|op| op == "coordinate");
+        if let Some(exp) = rec.expectation(Some(picked))?
+            && let Some(origin) = crate::session_work::pursuit_permitted(rec, &exp)?
+        {
+            permitted = crate::session_work::discovery(rec, &parent)?.0 == origin;
+        }
+        if !coordinates && !permitted {
+            return Ok(plain_refusal(
+                "picking up discovered work widens what this run was asked to do: it takes on \
+                 work this run does not carry, which is coordinating, and the request it carries \
+                 was not granted `coordinate`. Hand on part of the work you carry instead -- with \
+                 whatever runtime, model, effort or participant it needs -- or leave this \
+                 recorded for whoever coordinates the work to pick up. If the request you carry \
+                 is the owner's follow-up about open work you also carry, hand it to that work \
+                 with attach_follow_up: its own run then continues it"
+                    .into(),
+            ));
+        }
+    }
     // A requirement must be something a runtime can declare.
     let stated = args.get("requires").is_some_and(|v| *v != Py::None);
     let mut requires: Vec<String> = match args.get("requires") {
@@ -691,6 +790,13 @@ pub(crate) fn delegate(
         },
         Some(_) => return fwd("an execution mode that isn't text"),
     };
+    if picked.is_some() && child_mode.is_some() {
+        return Ok(plain_refusal(
+            "execution_mode is stated on a new delegation; picked-up discovered work runs in its \
+             runtime's default"
+                .into(),
+        ));
+    }
     // What the brief itself says it needs, only when the delegation said nothing about it.
     let mut inferred: Vec<String> = Vec::new();
     if !stated {
@@ -1428,7 +1534,13 @@ pub(crate) fn delegate(
     let (_, author, _) =
         crate::mars::admission::review_signal(rec, persona.as_deref(), repository.as_ref())
             .map_err(crate::artifacts::Stop::Write)?;
-    let child_conversation = child_conversation(rec, &w, args, &parent)?;
+    let child_conversation = match &picked {
+        Some(picked) => match rec.expectation(Some(picked))? {
+            Some(exp) => where_quietly(rec, &w, exp.conversation.as_deref(), &parent)?,
+            None => None,
+        },
+        None => child_conversation(rec, &w, args, &parent)?,
+    };
     let named_governed: Vec<String> = governed.clone().unwrap_or_default();
     let mut judged_requires = requires.clone();
     if let Some(child) = &child_conversation {
@@ -1517,8 +1629,15 @@ pub(crate) fn delegate(
             }
         }
     }
-    // Nothing says how hard this is, so its run gets the soft default tier, and is told so.
-    if !tier {
+    // Nothing says how hard this is, so its run gets the soft default tier, and is told so;
+    // discovered work picked up keeps whatever its own request recorded.
+    let picked_routed = match &picked {
+        Some(picked) => rec
+            .act(Some(picked))?
+            .is_some_and(|a| matches!(a.detail.get("routing"), Some(v) if v.truthy())),
+        None => false,
+    };
+    if !tier && !picked_routed {
         let place = match runtime.as_deref() {
             None => String::new(),
             Some(rt) => {
@@ -1579,59 +1698,6 @@ pub(crate) fn delegate(
     } else {
         None
     };
-    // Where it is said: the Conversation this run was dispatched into.
-    let Some(conversation) = w.here.clone().filter(|h| !h.is_empty()) else {
-        return fwd("a grant naming no Conversation");
-    };
-    // Or one this execution opened itself under this request: read from the record, never
-    // claimed (`_where`).
-    let asked_conversation = match args.get("conversation") {
-        None => String::new(),
-        Some(v) if !v.truthy() => String::new(),
-        Some(Py::Str(asked)) => asked.clone(),
-        Some(_) => return fwd("a Conversation named by something that isn't an id"),
-    };
-    let dispatched_into = conversation.clone();
-    let conversation = if asked_conversation.is_empty() || asked_conversation == conversation {
-        conversation
-    } else {
-        let quoted = repr(&asked_conversation)?;
-        if !crate::session_work::is_kind(rec, &asked_conversation, "conversation")? {
-            return Ok(plain_refusal(format!(
-                "{quoted} is not a Conversation in this record"
-            )));
-        }
-        let opened = rec.children(&parent)?.into_iter().any(|a| {
-            a.is("conversation-opened") && a.conversation.as_deref() == Some(&asked_conversation)
-        });
-        if !opened {
-            return Ok(crate::summon_participant::structured_refusal(
-                "delegate",
-                "place",
-                format!(
-                    "this execution was dispatched into {} and may act there, or in a \
-                     Conversation it opened itself under this request. {quoted} is neither. Open \
-                     one, or return the need.",
-                    repr(&dispatched_into)?
-                ),
-                format!(
-                    "{quoted} is not a Conversation this execution was dispatched into or opened \
-                     itself"
-                ),
-                vec![
-                    "name the Conversation you were dispatched into (or none)".into(),
-                    "open_conversation(name) and act there".into(),
-                    "return the need in your answer".into(),
-                ],
-                Some(
-                    "whoever may act in that Conversation, by doing it themselves or handing you \
-                     work there"
-                        .into(),
-                ),
-            ));
-        }
-        asked_conversation
-    };
     // A restricted child: its returns are its own. The restriction says why.
     let restricted = args.get("restricted").is_some_and(Py::truthy);
     let restricted_because = match args.get("restricted_because") {
@@ -1648,6 +1714,204 @@ pub(crate) fn delegate(
         Some(v) if !v.truthy() => Py::None,
         Some(v @ Py::Str(_)) => v.clone(),
         Some(_) => return fwd("a because that isn't text"),
+    };
+    // PICKING UP DISCOVERED WORK, AS ITSELF: assigned where it stands, keeping its identity, the
+    // Turn that described it, who found it and under what. One claim, in this transaction.
+    if let Some(picked) = picked.clone() {
+        let quoted = repr(&picked)?;
+        let Some(exp) = rec.expectation(Some(&picked))? else {
+            return Ok(plain_refusal(format!("{quoted} is not a request in this record")));
+        };
+        if !crate::artifacts::is_finding(rec, &exp)? {
+            return Ok(plain_refusal(format!(
+                "{quoted} is not discovered work in this record"
+            )));
+        }
+        if crate::session_work::assigned_carrier(rec, &exp)?.0.is_some() {
+            return Ok(plain_refusal(format!(
+                "{quoted} is already carried; picking it up again would take it from whoever has it"
+            )));
+        }
+        // Only what the owner chose to pursue, or what their permission covers.
+        if !permitted && crate::session_work::owner_selected(rec, &picked)?.is_none() {
+            return Ok(plain_refusal(format!(
+                "{quoted} is a finding the owner has not chosen to pursue, and their follow-up \
+                 permission does not cover it. It stays recorded; the owner is asked about it \
+                 once the work it was found under is finished"
+            )));
+        }
+        let conversation = match where_(rec, &w, exp.conversation.as_deref(), &parent)? {
+            Ok(conversation) => conversation,
+            Err(refused) => return Ok(refused),
+        };
+        // (The claim and the owner's word are asked again in Python's transaction; this job is
+        // one transaction, so what was read above is what stands.)
+        link(
+            rec,
+            world,
+            &target,
+            &conversation,
+            "participates-in",
+            "takes part",
+            &w.actor,
+            &w.wrote,
+        )?;
+        let mut parts = vec![pyjson::dict([
+            ("type", Py::str("text")),
+            ("text", Py::str(&work)),
+        ])];
+        parts.extend(handed_parts);
+        let turn = say_handing(
+            rec,
+            world,
+            &conversation,
+            &w.actor,
+            parts,
+            exp.turn.as_deref(),
+            &w.wrote,
+            vec![Py::str(&target)],
+        )?;
+        let assign_because = match args.get("because") {
+            Some(v) if v.truthy() => match v {
+                Py::Str(said) => said.clone(),
+                _ => return fwd("a because that isn't text"),
+            },
+            _ => "picked up discovered work".to_owned(),
+        };
+        let mut detail = pyjson::dict([
+            ("picked_up_under", Py::str(&parent)),
+            ("execution", Py::opt_str(grant.execution.as_deref())),
+        ]);
+        if !reach.is_empty() {
+            detail.set("reach", Py::str(&reach));
+        }
+        if let Some(repository) = &repository {
+            detail.set("repository", repository.clone());
+        }
+        if let Some(governed) = &governed {
+            detail.set("governed", strs(governed));
+        }
+        if let Some(activity) = &activity {
+            detail.set("activity", Py::str(activity));
+        }
+        if !references.is_empty() {
+            detail.set("references", strs(&references));
+        }
+        if let Some(constrained) = &constrained {
+            detail.set("constraints", constrained.clone());
+        }
+        if let Some(routed) = &routed {
+            detail.set("routing", routed.clone());
+        }
+        if let Some(reassessment) = &reassessment {
+            detail.set("reassessment", reassessment.clone());
+        }
+        act(
+            rec,
+            world,
+            &w.actor,
+            ASSIGNED,
+            exp.conversation.as_deref(),
+            exp.turn.as_deref(),
+            None,
+            Py::str(assign_because),
+            Some(&picked),
+            vec![Py::str(&target)],
+            detail,
+        )?;
+        if restricted {
+            let id = (world.new_id)("opr");
+            crate::artifacts::restrict(rec, &picked, &w.actor, &restricted_because, world.now, id)?;
+        }
+        let mut delegated = pyjson::dict([
+            ("participant", Py::str(&target)),
+            ("persona", Py::opt_str(persona.as_deref())),
+            ("picked_up", Py::Bool(true)),
+        ]);
+        if let Some(activity) = &activity {
+            delegated.set("activity", Py::str(activity));
+        }
+        for (key, value) in &provenance {
+            delegated.set(key, value.clone());
+        }
+        delegated.set("artifacts", strs(&artifacts));
+        delegated.set(
+            "reach",
+            Py::str(if reach.is_empty() { "work" } else { &reach }),
+        );
+        delegated.set("restricted", Py::Bool(restricted));
+        delegated.set("constraints", constrained.clone().unwrap_or(Py::None));
+        if let Some(routed) = &routed {
+            delegated.set("routing", routed.clone());
+        }
+        if let Some(reassessment) = &reassessment {
+            delegated.set("reassessment", reassessment.clone());
+        }
+        delegated.set("requires", strs(&requires));
+        if !inferred.is_empty() {
+            delegated.set("requires_inferred", strs(&inferred));
+        }
+        if !references.is_empty() {
+            delegated.set("references", strs(&references));
+        }
+        delegated.set(
+            "return_expected",
+            Py::Bool(args.get("return_to_me").is_some_and(Py::truthy)),
+        );
+        let delegation = act(
+            rec,
+            world,
+            &w.actor,
+            "work-delegated",
+            Some(&conversation),
+            Some(&turn),
+            Some((&grant.execution, &grant.runtime)),
+            Py::None,
+            Some(&parent),
+            vec![Py::str(&picked)],
+            delegated,
+        )?;
+        let mut body = pyjson::dict([
+            ("ok", Py::Bool(true)),
+            ("turn", Py::str(&turn)),
+            ("expectation", Py::str(&picked)),
+            ("delegation", Py::str(&delegation)),
+            ("conversation", Py::str(&conversation)),
+            ("parent_expectation", Py::str(&parent)),
+            ("picked_up", Py::Bool(true)),
+        ]);
+        for (key, value) in provenance {
+            body.set(key, value);
+        }
+        if !warnings.is_empty() {
+            body.set("warnings", strs(&warnings));
+        }
+        body.set(
+            "dispatches",
+            Py::List(vec![pyjson::dict([
+                ("expectation", Py::str(&picked)),
+                ("resumed_from", Py::None),
+                ("child_of", Py::str(&parent)),
+            ])]),
+        );
+        body.set(
+            "note",
+            Py::str("the same expectation, now assigned; the parent is NOT satisfied by this"),
+        );
+        rec.rendered_after = Some(work);
+        return Ok(Answer { status: 200, body });
+    }
+    // Where it is said: the Conversation this run was dispatched into, or one this execution opened
+    // itself under this request (`_where`).
+    let asked_conversation = match args.get("conversation") {
+        None => None,
+        Some(v) if !v.truthy() => None,
+        Some(Py::Str(asked)) => Some(asked.clone()),
+        Some(_) => return fwd("a Conversation named by something that isn't an id"),
+    };
+    let conversation = match where_(rec, &w, asked_conversation.as_deref(), &parent)? {
+        Ok(conversation) => conversation,
+        Err(refused) => return Ok(refused),
     };
     let expects = match args.get("expects") {
         None => "result".to_owned(),

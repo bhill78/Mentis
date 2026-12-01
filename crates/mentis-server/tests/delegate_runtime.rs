@@ -333,6 +333,47 @@ fn a_delegation_s_runtime_model_and_effort_are_python_s() {
         steps.push(json!({"grant": under_finding, "op": "delegate", "args": args,
                           "at": T0 + n as f64, "ids": ids, "catalogue": ok}));
     }
+    // Picking up discovered work: coordinating, so only under `coordinate` (the coordinated
+    // request's run) or the owner's permission; only what the owner chose to pursue; once.
+    let coordinating = json!({"participant": ids["coach"], "instance": "E-coord",
+        "runtime": "claude", "scope": "worker", "expectation": ids["coord_req"],
+        "conversation": ids["c1"], "delivered": []});
+    let pick = |what: &Value, extra: Value| {
+        let mut args = json!({"participant": builder, "work": "pursue the finding",
+                              "expectation": what});
+        for (k, v) in extra.as_object().unwrap() {
+            args[k] = v.clone();
+        }
+        args
+    };
+    let mut picks: Vec<(Value, Value)> = vec![
+        (handing.clone(), pick(&ids["t_chosen"], json!({}))),
+        (coordinating.clone(), pick(&ids["t_chosen"], json!({"execution_mode": "sandboxed"}))),
+        (coordinating.clone(), pick(&json!("opr-ffffffffffff"), json!({}))),
+        (coordinating.clone(), pick(&ids["coord_req"], json!({}))),
+        (coordinating.clone(), pick(&ids["t_carried"], json!({}))),
+        (coordinating.clone(), pick(&ids["t_free"], json!({}))),
+        (coordinating.clone(), pick(&ids["t_dismissed"], json!({}))),
+    ];
+    picks.push((coordinating.clone(), pick(&ids["t_chosen"], json!({"runtime": "codex",
+        "reach": "work", "return_to_me": true, "because": "the owner chose it",
+        "references": [ids["runs"]["dg"]["turn"]], "restricted": true,
+        "restricted_because": "its own"}))));
+    // (A Conversation named is not where a pick-up goes: the discovered request's own is.)
+    picks.push((coordinating.clone(), pick(&ids["t_chosen"], json!({"conversation": "ent-000000000000"}))));
+    for (g, args) in picks {
+        let n = steps.len();
+        let mut args = args;
+        args["op_key"] = json!(format!("pk-{n}"));
+        let ids: Vec<String> = (0..24).map(|j| format!("opr-{n:04}{j:02}b9c8d7")).collect();
+        steps.push(json!({"grant": g, "op": "delegate", "args": args,
+                          "at": T0 + n as f64, "ids": ids, "catalogue": ok}));
+    }
+    let picked_once = steps.len() - 2;
+    // (The full pick-up is the one before the last: the last finds it carried.)
+    let mut resent = steps[picked_once].clone();
+    resent["at"] = json!(T0 + 6000.0);
+    steps.push(resent);
     // A resend of the first: replayed, nothing judged or written again.
     let mut again = steps[0].clone();
     again["at"] = json!(T0 + 5000.0);
@@ -381,6 +422,8 @@ fn a_delegation_s_runtime_model_and_effort_are_python_s() {
     // (with its declaration), and a model and effort cited on a basis.
     let operational = rr["operational"].join("\n");
     for said in [
+        r#"\"picked_up_under\": "#,
+        r#"\"picked_up\": true"#,
         r#"\"execution_mode\": {\"ack\": null, \"mode\": \"sandboxed\""#,
         r#"\"source\": \"named\""#,
         r#"\"source\": \"participant-default\""#,

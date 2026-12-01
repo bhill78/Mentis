@@ -3419,7 +3419,7 @@ fn what_delegate_forwards_it_leaves_unwritten() {
         args
     };
     let cases = [
-        (g.clone(), to(json!({"expectation": s("t_free")}))),
+        // (Picked-up discovered work is answered natively: `tests/delegate_runtime.rs`.)
         // (A stated execution mode is answered natively: `tests/delegate_runtime.rs`.)
         (g.clone(), to(json!({"artifacts": "adm-000000000001"}))),
         // A named runtime asks the door for the catalogues first (`NEEDS_OFFERS`), with nothing
