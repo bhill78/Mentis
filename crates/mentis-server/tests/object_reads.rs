@@ -15,21 +15,23 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use mentis_ops::current_work::CurrentWork;
 use mentis_ops::post_search::{self, SearchAsk};
+use mentis_ops::pyjson::Py;
 use mentis_ops::window::Window;
 use mentis_ops::{OpError, ReadClass};
 use mentis_record::{Brain, BrainOpener, RecordReader};
+use mentis_server::brief_op;
 use mentis_server::front::snapshot::Snapshots;
 use mentis_server::handlers::{self, Ask, Context, Reply};
 use mentis_server::mars::runs::Runs;
 use mentis_server::object_worker_reads;
+use mentis_server::work_items::{KeptItems, Observed};
 use mentis_server::worker_reads::Read;
 use serde_json::{Map, Value, json};
 
-const NO_IDENTITY: object_worker_reads::ReadIdentity = object_worker_reads::ReadIdentity {
-    participant: None,
-    execution: None,
-};
+const NO_IDENTITY: object_worker_reads::ReadIdentity =
+    object_worker_reads::ReadIdentity { execution: None };
 
 fn dist() -> PathBuf {
     support::fixtures()
@@ -86,7 +88,6 @@ fn context(brain: &Path) -> Context {
         window: Arc::new(Window::new(brain, &dist())),
         runs: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
         needs_you: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
-        conversation_work: Arc::new(mentis_ops::working_views::Registry::new(8)),
     current_work: mentis_ops::current_work::CurrentWork::new(),
     }
 }
@@ -141,20 +142,18 @@ fn every_read_is_python_s_bytes_or_forwarded() {
             let args: Map<String, Value> = case["args"].as_object().unwrap().clone();
             // A case's run, where it names one: Python's `with_choices` is told the same.
             let identity = object_worker_reads::ReadIdentity {
-                participant: None,
                 execution: case
                     .get("execution")
                     .and_then(Value::as_str)
                     .map(str::to_owned),
             };
-            let got = match object_worker_reads::read(
-                op,
-                &args,
-                &*context.record,
-                &context.window,
-                &identity,
-            )
-            {
+            // `brief` is composed for the grant's Participant; these grants name none.
+            let got = if brief_op::MOVED.contains(&op) {
+                brief_read(brain, &args, None)
+            } else {
+                object_worker_reads::read(op, &args, &*context.record, &context.window, &identity)
+            };
+            let got = match got {
                 Read::Body(body) => {
                     Some((200, String::from_utf8(body).expect("an answer is UTF-8")))
                 }
@@ -448,10 +447,105 @@ fn recall_cost_is_independent_of_tenfold_unrelated_history() {
     }
 }
 
+/// `brief` as the door asks it, for `participant` and no request, over the kept current work of
+/// a server whose MARS holds nothing.
+fn brief_read(root: &Path, args: &Map<String, Value>, participant: Option<&str>) -> Read {
+    let record = Brain::open(root).unwrap();
+    let kept = CurrentWork::new();
+    kept.set_projector(KeptItems::observing(
+        root.to_path_buf(),
+        Arc::new(Observed::none),
+    ));
+    kept.refresh(&record).unwrap();
+    brief_op::read_brief(
+        args,
+        &record,
+        &kept,
+        root,
+        &brief_op::Asker {
+            participant: participant.map(str::to_owned),
+            ..Default::default()
+        },
+    )
+}
+
+/// The compact brief of `conversation` for `participant`, equal to Python's.
+fn compact_brief_is_pythons(root: &Path, conversation: &str, participant: &str) {
+    let expected = side(&[
+        "compact-brief",
+        root.to_str().unwrap(),
+        conversation,
+        participant,
+    ]);
+    let args = Map::from_iter([("conversation".to_owned(), json!(conversation))]);
+    let got = brief_read(root, &args, Some(participant));
+    let Read::Body(got) = got else {
+        panic!("{got:?}: Python says {expected}")
+    };
+    assert_eq!(String::from_utf8(got).unwrap(), expected.trim());
+}
+
+/// A compact brief's cost on a copy of `root` grown by unrelated history: the same answer, in no
+/// more than ten times the time.
+fn brief_cost_holds(
+    root: &Path,
+    name: &str,
+    args: &Map<String, Value>,
+    participant: Option<&str>,
+) {
+    let small_root = root.with_file_name(format!("{name}-small"));
+    let large_root = root.with_file_name(format!("{name}-large"));
+    copy_dir(root, &small_root);
+    copy_dir(root, &large_root);
+    let grown: Value = serde_json::from_str(&side(&[
+        "grow-unrelated",
+        large_root.to_str().unwrap(),
+        "2000",
+    ]))
+    .unwrap();
+    assert_eq!(grown["turns"], 2000);
+    let run = |root: &Path| {
+        let record = Brain::open(root).unwrap();
+        let kept = CurrentWork::new();
+        kept.set_projector(KeptItems::observing(
+            root.to_path_buf(),
+            Arc::new(Observed::none),
+        ));
+        // The keeper's build, which no request waits for.
+        kept.refresh(&record).unwrap();
+        let asker = brief_op::Asker {
+            participant: participant.map(str::to_owned),
+            ..Default::default()
+        };
+        let mut best = Duration::MAX;
+        let mut answer = None;
+        for _ in 0..5 {
+            let started = Instant::now();
+            let got = brief_op::read_brief(args, &record, &kept, root, &asker);
+            best = best.min(started.elapsed());
+            answer = Some(match got {
+                Read::Body(body) => body,
+                other => panic!("{name} forwarded: {other:?}"),
+            });
+        }
+        (answer.unwrap(), best)
+    };
+    let (before, small) = run(&small_root);
+    let (after, large) = run(&large_root);
+    assert_eq!(after, before, "unrelated history cannot change the brief");
+    eprintln!(
+        "{name} over +{} unrelated Turns: {small:?} -> {large:?}",
+        grown["turns"]
+    );
+    assert!(
+        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+        "tenfold unrelated-history guard ({name}): {small:?} -> {large:?}"
+    );
+}
+
 #[test]
 fn brief_uses_only_the_checked_grant_identity() {
     let (brain, world) = world();
-    let context = context(brain);
     let conversation = world["world"]["owed_home"].as_str().unwrap();
     let owner = world["world"]["owner"].as_str().unwrap();
     let args = Map::from_iter([
@@ -459,14 +553,7 @@ fn brief_uses_only_the_checked_grant_identity() {
         // A caller-supplied Participant is never identity.
         ("participant".to_owned(), json!(owner)),
     ]);
-    let missing = object_worker_reads::read(
-        "brief",
-        &args,
-        &*context.record,
-        &context.window,
-        &NO_IDENTITY,
-    );
-    let Read::Body(missing) = missing else {
+    let Read::Body(missing) = brief_read(brain, &args, None) else {
         panic!("a missing identity is refused in Rust")
     };
     assert!(
@@ -474,22 +561,7 @@ fn brief_uses_only_the_checked_grant_identity() {
             .unwrap()
             .contains("grant names no Participant")
     );
-
-    let checked = object_worker_reads::ReadIdentity {
-        participant: Some(owner.to_owned()),
-        execution: None,
-    };
-    assert_eq!(
-        object_worker_reads::read(
-            "brief",
-            &args,
-            &*context.record,
-            &context.window,
-            &checked,
-        ),
-        Read::NotOwned,
-        "this valid rich brief forwards until its CurrentWork shape is native"
-    );
+    compact_brief_is_pythons(brain, conversation, owner);
 }
 
 #[test]
@@ -538,23 +610,39 @@ fn brief_prepared_blocks_match_python() {
 #[test]
 fn brief_durable_agent_matches_python() {
     let (brain, world) = world();
-    // `known` carries ordinary placed governance but none of the richer evidence trailer that the
-    // `owed_home` recall fixture deliberately exercises. That richer caller composition forwards.
-    let conversation = world["world"]["known"].as_str().unwrap();
     let participant = world["world"]["owner"].as_str().unwrap();
-    let expected: Value = serde_json::from_str(&side(&[
-        "prepared",
-        brain.to_str().unwrap(),
-        conversation,
-        participant,
-    ]))
-    .unwrap();
-    let record = Brain::open(brain).unwrap();
-    let got =
-        mentis_ops::brief::durable_agent(&record, ReadClass::Agent, conversation, participant)
-            .unwrap();
-    let got: Value = serde_json::from_str(&got.dumps()).unwrap();
-    assert_eq!(got, expected["mine"], "caller-specific durable brief");
+    // `known` holds ordinary placed governance; `owed_home` the richer evidence trailer too.
+    for name in ["known", "owed_home"] {
+        let conversation = world["world"][name].as_str().unwrap();
+        let expected: Value = serde_json::from_str(&side(&[
+            "prepared",
+            brain.to_str().unwrap(),
+            conversation,
+            participant,
+        ]))
+        .unwrap();
+        let record = Brain::open(brain).unwrap();
+        let mut scope = record.read_scope(ReadClass::Agent).unwrap();
+        let got = mentis_ops::brief::delivered(
+            scope.as_mut(),
+            brain,
+            &mentis_ops::compose::Args {
+                conversation,
+                participant,
+                ..Default::default()
+            },
+            mentis_ops::compose::Repository::Unstated,
+        )
+        .unwrap();
+        let said = |value: Py| -> Value { serde_json::from_str(&value.dumps()).unwrap() };
+        assert_eq!(json!(got.delivered), expected["mine"]["delivered"], "{name}");
+        assert_eq!(said(Py::List(got.levels)), expected["mine"]["levels"], "{name}");
+        assert_eq!(
+            said(Py::List(got.withheld)),
+            expected["mine"]["withheld"],
+            "{name}"
+        );
+    }
 }
 
 #[test]
@@ -630,59 +718,22 @@ fn compact_brief_heads_work_as_python_does() {
     on_brain("change", &brain);
     let made: Value =
         serde_json::from_str(&side(&["brief-titles", brain.to_str().unwrap()])).unwrap();
-    let conversation = made["conversation"].as_str().unwrap();
-    let participant = made["owner"].as_str().unwrap();
-    let expected = side(&[
-        "compact-brief",
-        brain.to_str().unwrap(),
-        conversation,
-        participant,
-    ]);
-    let record = Brain::open(&brain).unwrap();
-    let window = Window::new(&brain, &dist());
-    let args = Map::from_iter([("conversation".to_owned(), json!(conversation))]);
-    let identity = object_worker_reads::ReadIdentity {
-        participant: Some(participant.to_owned()),
-        execution: None,
-    };
-    let got = object_worker_reads::read("brief", &args, &record, &window, &identity);
-    let Read::Body(got) = got else {
-        panic!("{got:?}: Python says {expected}")
-    };
-    assert_eq!(String::from_utf8(got).unwrap(), expected.trim());
+    compact_brief_is_pythons(
+        &brain,
+        made["conversation"].as_str().unwrap(),
+        made["owner"].as_str().unwrap(),
+    );
 }
 
 #[test]
 fn compact_brief_without_recorded_work_matches_python() {
     let (brain, world) = world();
-    let context = context(brain);
-    // `second` has posts and participants but has never recorded an expectation, so the kept
-    // candidate view proves that CurrentWork's outstanding list is genuinely empty.
-    let conversation = world["world"]["second"].as_str().unwrap();
-    let participant = world["world"]["owner"].as_str().unwrap();
-    let expected = side(&[
-        "compact-brief",
-        brain.to_str().unwrap(),
-        conversation,
-        participant,
-    ]);
-    let args = Map::from_iter([("conversation".to_owned(), json!(conversation))]);
-    let identity = object_worker_reads::ReadIdentity {
-        participant: Some(participant.to_owned()),
-        execution: None,
-    };
-    let got = object_worker_reads::read_kept(
-        "brief",
-        &args,
-        &*context.record,
-        &context.window,
-        &identity,
-        &context.conversation_work,
+    // `second` has posts and participants but has never recorded an expectation.
+    compact_brief_is_pythons(
+        brain,
+        world["world"]["second"].as_str().unwrap(),
+        world["world"]["owner"].as_str().unwrap(),
     );
-    let Read::Body(got) = got else {
-        panic!("an ordinary empty-work compact brief is native: {got:?}")
-    };
-    assert_eq!(String::from_utf8(got).unwrap(), expected.trim());
 }
 
 #[test]
@@ -691,51 +742,23 @@ fn compact_brief_projects_ordinary_pending_and_met_work() {
     on_brain("change", &brain);
     let made: Value =
         serde_json::from_str(&side(&["brief-work", brain.to_str().unwrap()])).unwrap();
-    let conversation = made["conversation"].as_str().unwrap();
-    let participant = made["owner"].as_str().unwrap();
-    let expected = side(&[
-        "compact-brief",
-        brain.to_str().unwrap(),
-        conversation,
-        participant,
-    ]);
-    let record = Brain::open(&brain).unwrap();
-    let window = Window::new(&brain, &dist());
-    let registry =
-        mentis_ops::working_views::Registry::<mentis_ops::working_views::ConversationWork>::new(8);
-    let args = Map::from_iter([("conversation".to_owned(), json!(conversation))]);
-    let identity = object_worker_reads::ReadIdentity {
-        participant: Some(participant.to_owned()),
-        execution: None,
-    };
-    let got =
-        object_worker_reads::read_kept("brief", &args, &record, &window, &identity, &registry);
-    let Read::Body(got) = got else {
-        panic!("ordinary non-empty compact brief is native: {got:?}")
-    };
-    assert_eq!(String::from_utf8(got).unwrap(), expected.trim());
+    compact_brief_is_pythons(
+        &brain,
+        made["conversation"].as_str().unwrap(),
+        made["owner"].as_str().unwrap(),
+    );
 }
 
 #[test]
-fn compact_brief_with_a_durable_open_run_keeps_the_live_overlay_seam() {
+fn compact_brief_with_a_durable_open_run_matches_python() {
     let brain = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "brief-open-run");
     on_brain("change", &brain);
     let made: Value =
         serde_json::from_str(&side(&["brief-open-run", brain.to_str().unwrap()])).unwrap();
-    let conversation = made["conversation"].as_str().unwrap();
-    let participant = made["owner"].as_str().unwrap();
-    let record = Brain::open(&brain).unwrap();
-    let window = Window::new(&brain, &dist());
-    let registry = mentis_ops::working_views::Registry::new(8);
-    let args = Map::from_iter([("conversation".to_owned(), json!(conversation))]);
-    let identity = object_worker_reads::ReadIdentity {
-        participant: Some(participant.to_owned()),
-        execution: None,
-    };
-    assert_eq!(
-        object_worker_reads::read_kept("brief", &args, &record, &window, &identity, &registry,),
-        Read::NotOwned,
-        "live observation decides the run's CurrentWork group and ordering",
+    compact_brief_is_pythons(
+        &brain,
+        made["conversation"].as_str().unwrap(),
+        made["owner"].as_str().unwrap(),
     );
 }
 
@@ -744,54 +767,8 @@ fn compact_brief_ordinary_work_is_independent_of_tenfold_unrelated_history() {
     let brain = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "brief-work-cost");
     on_brain("change", &brain);
     let made: Value = serde_json::from_str(&side(&["brief-work", brain.to_str().unwrap()])).unwrap();
-    let conversation = made["conversation"].as_str().unwrap().to_owned();
-    let participant = made["owner"].as_str().unwrap().to_owned();
-    let small_root = brain.with_file_name("brief-work-small");
-    let large_root = brain.with_file_name("brief-work-large");
-    copy_dir(&brain, &small_root);
-    copy_dir(&brain, &large_root);
-    let grown: Value = serde_json::from_str(&side(&[
-        "grow-unrelated",
-        large_root.to_str().unwrap(),
-        "2000",
-    ]))
-    .unwrap();
-
-    let run = |root: &Path| {
-        let record = Brain::open(root).unwrap();
-        let window = Window::new(root, &dist());
-        let registry = mentis_ops::working_views::Registry::new(8);
-        let args = Map::from_iter([("conversation".to_owned(), json!(&conversation))]);
-        let identity = object_worker_reads::ReadIdentity {
-            participant: Some(participant.clone()),
-            execution: None,
-        };
-        let started = Instant::now();
-        let got = object_worker_reads::read_kept(
-            "brief",
-            &args,
-            &record,
-            &window,
-            &identity,
-            &registry,
-        );
-        let took = started.elapsed();
-        let Read::Body(body) = got else {
-            panic!("ordinary-work compact brief forwarded: {got:?}")
-        };
-        (body, took)
-    };
-    let (before, small) = run(&small_root);
-    let (after, large) = run(&large_root);
-    assert_eq!(after, before, "unrelated history cannot change the brief");
-    eprintln!(
-        "ordinary-work compact brief over +{} unrelated Turns: {:?} -> {:?}",
-        grown["turns"], small, large
-    );
-    assert!(
-        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
-        "tenfold unrelated-history guard: {small:?} -> {large:?}"
-    );
+    let args = Map::from_iter([("conversation".to_owned(), made["conversation"].clone())]);
+    brief_cost_holds(&brain, "brief-work", &args, made["owner"].as_str());
 }
 
 #[test]
@@ -800,54 +777,8 @@ fn compact_brief_empty_work_is_independent_of_tenfold_unrelated_history() {
     on_brain("change", &brain);
     let world: Value =
         serde_json::from_slice(&std::fs::read(brain.join("r5-1-world.json")).unwrap()).unwrap();
-    let conversation = world["second"].as_str().unwrap().to_owned();
-    let participant = world["owner"].as_str().unwrap().to_owned();
-    let small_root = brain.with_file_name("brief-empty-work-small");
-    let large_root = brain.with_file_name("brief-empty-work-large");
-    copy_dir(&brain, &small_root);
-    copy_dir(&brain, &large_root);
-    let grown: Value = serde_json::from_str(&side(&[
-        "grow-unrelated",
-        large_root.to_str().unwrap(),
-        "2000",
-    ]))
-    .unwrap();
-
-    let run = |root: &Path| {
-        let record = Brain::open(root).unwrap();
-        let window = Window::new(root, &dist());
-        let registry = mentis_ops::working_views::Registry::new(8);
-        let args = Map::from_iter([("conversation".to_owned(), json!(&conversation))]);
-        let identity = object_worker_reads::ReadIdentity {
-            participant: Some(participant.clone()),
-            execution: None,
-        };
-        let started = Instant::now();
-        let got = object_worker_reads::read_kept(
-            "brief",
-            &args,
-            &record,
-            &window,
-            &identity,
-            &registry,
-        );
-        let took = started.elapsed();
-        let Read::Body(body) = got else {
-            panic!("empty-work compact brief forwarded: {got:?}")
-        };
-        (body, took)
-    };
-    let (before, small) = run(&small_root);
-    let (after, large) = run(&large_root);
-    assert_eq!(after, before, "unrelated history cannot change the brief");
-    eprintln!(
-        "empty-work compact brief over +{} unrelated Turns: {:?} -> {:?}",
-        grown["turns"], small, large
-    );
-    assert!(
-        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
-        "tenfold unrelated-history guard: {small:?} -> {large:?}"
-    );
+    let args = Map::from_iter([("conversation".to_owned(), world["second"].clone())]);
+    brief_cost_holds(&brain, "brief-empty-work", &args, world["owner"].as_str());
 }
 
 #[test]
@@ -856,53 +787,11 @@ fn brief_durable_agent_is_independent_of_tenfold_unrelated_history() {
     on_brain("change", &brain);
     let world: Value =
         serde_json::from_slice(&std::fs::read(brain.join("r5-1-world.json")).unwrap()).unwrap();
-    let conversation = world["known"].as_str().unwrap();
-    let participant = world["owner"].as_str().unwrap();
-    let small_root = brain.with_file_name("brief-agent-small");
-    let large_root = brain.with_file_name("brief-agent-large");
-    copy_dir(&brain, &small_root);
-    copy_dir(&brain, &large_root);
-
-    let run = |root: &Path| {
-        let record = Brain::open(root).unwrap();
-        let mut best = Duration::MAX;
-        let mut answer = None;
-        for _ in 0..5 {
-            let started = Instant::now();
-            let got = mentis_ops::brief::durable_agent(
-                &record,
-                ReadClass::Agent,
-                conversation,
-                participant,
-            )
-            .unwrap()
-            .dumps();
-            best = best.min(started.elapsed());
-            answer = Some(got);
-        }
-        (answer.unwrap(), best)
-    };
-    let (before, small) = run(&small_root);
-    let grown: Value = serde_json::from_str(&side(&[
-        "grow-unrelated",
-        large_root.to_str().unwrap(),
-        "2000",
-    ]))
-    .unwrap();
-    assert_eq!(grown["turns"], 2000);
-    let (after, large) = run(&large_root);
-    assert_eq!(
-        after, before,
-        "unrelated history cannot change the caller-specific brief"
-    );
-    eprintln!(
-        "brief caller composition over +{} unrelated Turns: {:?} -> {:?}",
-        grown["turns"], small, large
-    );
-    assert!(
-        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
-        "tenfold unrelated-history guard: {small:?} -> {large:?}"
-    );
+    let args = Map::from_iter([
+        ("conversation".to_owned(), world["known"].clone()),
+        ("work".to_owned(), json!("the release notes")),
+    ]);
+    brief_cost_holds(&brain, "brief-agent", &args, world["owner"].as_str());
 }
 
 #[test]
@@ -962,54 +851,8 @@ fn brief_refusal_cost_is_independent_of_tenfold_unrelated_history() {
     on_brain("change", &brain);
     let world: Value =
         serde_json::from_slice(&std::fs::read(brain.join("r5-1-world.json")).unwrap()).unwrap();
-    let args = Map::from_iter([(
-        "conversation".to_owned(),
-        world["owed_home"].clone(),
-    )]);
-    let small_root = brain.with_file_name("brief-small");
-    let large_root = brain.with_file_name("brief-large");
-    copy_dir(&brain, &small_root);
-    copy_dir(&brain, &large_root);
-
-    let run = |root: &Path| {
-        let context = context(root);
-        let mut best = Duration::MAX;
-        let mut answer = None;
-        for _ in 0..5 {
-            let started = Instant::now();
-            let got = object_worker_reads::read(
-                "brief",
-                &args,
-                &*context.record,
-                &context.window,
-                &NO_IDENTITY,
-            );
-            best = best.min(started.elapsed());
-            answer = Some(match got {
-                Read::Body(body) => body,
-                other => panic!("brief refusal not answered: {other:?}"),
-            });
-        }
-        (answer.unwrap(), best)
-    };
-    let (before, small) = run(&small_root);
-    let grown: Value = serde_json::from_str(&side(&[
-        "grow-unrelated",
-        large_root.to_str().unwrap(),
-        "2000",
-    ]))
-    .unwrap();
-    assert_eq!(grown["turns"], 2000);
-    let (after, large) = run(&large_root);
-    assert_eq!(after, before, "unrelated history cannot change brief refusal");
-    eprintln!(
-        "brief refusal over +{} unrelated Turns: {:?} -> {:?}",
-        grown["turns"], small, large
-    );
-    assert!(
-        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
-        "tenfold unrelated-history guard: {small:?} -> {large:?}"
-    );
+    let args = Map::from_iter([("conversation".to_owned(), world["owed_home"].clone())]);
+    brief_cost_holds(&brain, "brief-refusal", &args, None);
 }
 
 #[test]
@@ -1228,7 +1071,6 @@ fn a_missing_bundle_forwards_what_needs_it_and_answers_what_does_not() {
         window: Arc::new(Window::new(brain, "no-such-dist".as_ref())),
         runs: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
         needs_you: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
-        conversation_work: Arc::new(mentis_ops::working_views::Registry::new(8)),
     current_work: mentis_ops::current_work::CurrentWork::new(),
     };
     let mut args = Map::new();
@@ -1354,7 +1196,6 @@ fn a_real_brain_copy_says_the_same() {
             let op = case["op"].as_str().unwrap();
             let args = case["args"].as_object().unwrap();
             let identity = object_worker_reads::ReadIdentity {
-                participant: None,
                 execution: case
                     .get("execution")
                     .and_then(Value::as_str)

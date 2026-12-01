@@ -144,7 +144,7 @@ fn standing_workflow(rec: &mut Rec<'_, '_>, asked: &str) -> R<Result<String, Ans
 
 /// `cv.governed_named(expectation)`: the newest assignment saying `governed`, else the
 /// request's own detail.
-fn governed_named(rec: &mut Rec<'_, '_>, exp: &Act) -> R<Vec<String>> {
+pub(crate) fn governed_named(rec: &mut Rec<'_, '_>, exp: &Act) -> R<Vec<String>> {
     let mut acts = rec.children(&exp.id)?;
     acts.sort_by(|x, y| y.at.total_cmp(&x.at));
     let says = |a: &Act| {
@@ -174,7 +174,7 @@ fn listed_strings(py: Option<&Py>) -> R<Vec<String>> {
 }
 
 /// The Workflow-kind references among `refs`, in order.
-fn workflows_of(rec: &mut Rec<'_, '_>, refs: &[String]) -> R<Vec<String>> {
+pub(crate) fn workflows_of(rec: &mut Rec<'_, '_>, refs: &[String]) -> R<Vec<String>> {
     let mut out = Vec::new();
     for r in refs {
         if is_workflow(rec, r)? && !out.contains(r) {

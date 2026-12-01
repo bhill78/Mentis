@@ -25,6 +25,7 @@ use super::tail::{self, OnFiles, Refused, SEND_BOUND, Tailed};
 use super::{Shared, say};
 use crate::artifacts;
 use crate::leases;
+use crate::brief_op;
 use crate::object_worker_reads;
 use crate::source_reads;
 use crate::source_write;
@@ -135,6 +136,7 @@ fn asked(head: &Head, shared: &Shared, body: &[u8]) -> Result<Asked, &'static st
         Some(Value::String(op))
             if MOVED.contains(&op.as_str())
                 || object_worker_reads::MOVED.contains(&op.as_str())
+                || brief_op::MOVED.contains(&op.as_str())
                 || source_reads::MOVED.contains(&op.as_str())
                 || (op == source_write::OP && shared.writes(source_write::FAMILY))
                 || orient::MOVED.contains(&op.as_str())
@@ -423,13 +425,7 @@ pub(super) async fn answer(
         } else if allowed.contains(&op.as_str()) && object_worker_reads::MOVED.contains(&op.as_str()) {
             let record = shared.context.record.clone();
             let window = shared.context.window.clone();
-            let conversation_work = shared.context.conversation_work.clone();
             let identity = object_worker_reads::ReadIdentity {
-                participant: granted
-                    .grant()
-                    .identity
-                    .as_ref()
-                    .and_then(|identity| identity.participant.clone()),
                 execution: granted
                     .grant()
                     .identity
@@ -439,9 +435,35 @@ pub(super) async fn answer(
             let patience = shared.flights.lanes().read_patience(super::lanes::Lane::Agent);
             let read = tokio::task::spawn_blocking(move || {
                 crate::pressure::within(patience, || {
-                    object_worker_reads::read_kept(
-                        &op, &args, &*record, &window, &identity, &conversation_work,
-                    )
+                    object_worker_reads::read(&op, &args, &*record, &window, &identity)
+                })
+            })
+            .await;
+            match read {
+                Ok(Read::Body(body)) => (200, String::from_utf8_lossy(&body).into_owned()),
+                Ok(Read::NotOwned) => return Door::Forward("not owned"),
+                Ok(Read::Unavailable) => return Door::Forward("record unreadable"),
+                Ok(Read::Busy) => return Door::Busy(READ_BUSY),
+                Err(panicked) => {
+                    say(&format!("worker read panicked: {panicked}"));
+                    return Door::Forward("not owned");
+                }
+            }
+        } else if allowed.contains(&op.as_str()) && brief_op::MOVED.contains(&op.as_str()) {
+            // COMPOSED FOR WHOEVER THE GRANT NAMES, over the kept current work
+            let record = shared.context.record.clone();
+            let kept = shared.context.current_work.clone();
+            let root = shared.context.brain.clone();
+            let identity = granted.grant().identity.clone().unwrap_or_default();
+            let asker = brief_op::Asker {
+                participant: identity.participant,
+                conversation: identity.conversation,
+                expectation: identity.expectation,
+            };
+            let patience = shared.flights.lanes().read_patience(super::lanes::Lane::Agent);
+            let read = tokio::task::spawn_blocking(move || {
+                crate::pressure::within(patience, || {
+                    brief_op::read_brief(&args, &*record, &kept, &root, &asker)
                 })
             })
             .await;

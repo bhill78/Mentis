@@ -185,26 +185,12 @@ pub fn read(
         *v = Py::int(group_n[i]);
     }
     counts.push(("all".into(), Py::int(items.len())));
-    let newest = |item: &Py| -> String {
-        let met = if item.get("group").and_then(Py::as_str) == Some("completed") {
-            item.get("met_at").filter(|m| m.truthy()).and_then(Py::as_str)
-        } else {
-            None
-        };
-        met.or_else(|| item.get("last_activity_at").filter(|l| l.truthy()).and_then(Py::as_str))
-            .unwrap_or("")
-            .to_owned()
-    };
-    let mut outstanding: Vec<&(usize, Py)> = items
+    let mut items = items;
+    ordered(&mut items);
+    let outstanding: Vec<&(usize, Py)> = items
         .iter()
         .filter(|(_, i)| !matches!(i.get("objective_met"), Some(Py::Bool(true))))
         .collect();
-    outstanding.sort_by_key(|(pos, _)| *pos);
-    outstanding.sort_by(|a, b| newest(&b.1).cmp(&newest(&a.1)));
-    outstanding.sort_by_key(|(_, i)| {
-        let g = i.get("group").and_then(Py::as_str).unwrap_or("");
-        GROUPS.iter().position(|x| *x == g).unwrap_or(GROUPS.len())
-    });
 
     // -- each item shown, and whether the owner has since replied past it --------------------------
     let Ok(mut scope) = record.read_scope(ReadClass::Agent) else {
@@ -275,6 +261,28 @@ pub fn read(
     Read::Body(body.dumps().into_bytes())
 }
 
+/// `wo._newest`: when an item last moved, as the overview orders it.
+fn newest(item: &Py) -> &str {
+    let said = |field: &str| item.get(field).filter(|at| at.truthy()).and_then(Py::as_str);
+    let met = if item.get("group").and_then(Py::as_str) == Some("completed") {
+        said("met_at")
+    } else {
+        None
+    };
+    met.or_else(|| said("last_activity_at")).unwrap_or("")
+}
+
+/// `CurrentWork.order`: by group, newest first, then trunk order. Each item with its trunk's
+/// position.
+pub(crate) fn ordered(items: &mut [(usize, Py)]) {
+    items.sort_by_key(|(position, _)| *position);
+    items.sort_by(|a, b| newest(&b.1).cmp(newest(&a.1)));
+    items.sort_by_key(|(_, item)| {
+        let group = item.get("group").and_then(Py::as_str).unwrap_or("");
+        GROUPS.iter().position(|x| *x == group).unwrap_or(GROUPS.len())
+    });
+}
+
 /// `threads._subtree(cv, exp_id, budget)`: the request and those delegated under it, breadth
 /// first.
 fn subtree(rec: &mut Rec<'_, '_>, exp: &str, budget: usize) -> R<Vec<String>> {
@@ -334,7 +342,7 @@ fn answers_to(rec: &mut Rec<'_, '_>, exp: &str) -> R<Vec<String>> {
 
 /// `threads.owner_replied_later(cv, expectation, owner)`: the owner's latest reply in the line of
 /// work this request started, carried as a request -- `{turn, request, at, via}` -- or `None`.
-fn owner_replied_later(
+pub(crate) fn owner_replied_later(
     rec: &mut Rec<'_, '_>,
     expectation: &str,
     owner: Option<&str>,

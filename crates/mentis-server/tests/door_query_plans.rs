@@ -1121,8 +1121,11 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_server::mars::governance::STATEMENTS {
         statements.entry((*sql).to_owned()).or_default();
     }
-    // Brief's durable composition and bounded ordinary CurrentWork projection.
-    for sql in mentis_ops::brief::STATEMENTS {
+    // Brief's record composition and the door's own reads.
+    for sql in mentis_ops::brief::STATEMENTS
+        .iter()
+        .chain(mentis_server::brief_op::STATEMENTS)
+    {
         statements.entry((*sql).to_owned()).or_default();
     }
     // A Turn view's delivery reads (thread and Turn views).

@@ -575,15 +575,18 @@ fn refusal(why: impl Into<String>) -> Py {
     ])
 }
 
-/// `standing_material(…, PERSONA_KIND, by_name=True)`: the standing Persona meant, as the answer
-/// names it, or why there is none.
-fn persona_worn(
+/// `standing_material(surface, ref, kind, by_name=…)`: the standing `kind` entry `ref` means, as
+/// an answer names it (`{entry, [named, superseded_by, note,] name}`), or why there is none. An id
+/// is followed forward; a name, where one may be given, is exact and matches standing entries only.
+pub fn standing_material(
     scope: &mut dyn ReadScope,
     asked: &str,
+    kind: &str,
+    by_name: bool,
 ) -> Result<Result<(String, Py), String>, OpError> {
     let reference = python::strip(asked);
     if reference.is_empty() {
-        return Ok(Err("name a persona".to_owned()));
+        return Ok(Err(format!("name a {kind}")));
     }
     let got = if reference.starts_with("ent-") {
         ladder::entries(scope, &[reference.to_owned()])?.remove(reference)
@@ -593,13 +596,13 @@ fn persona_worn(
     let mut out: Vec<(&str, Py)> = Vec::new();
     let entry = match got {
         Some(held) => {
-            if held.kind.as_deref() != Some("persona") || held.is_link {
-                let kind = match held.kind.as_deref() {
-                    Some(kind) => shown(kind)?,
+            if held.kind.as_deref() != Some(kind) || held.is_link {
+                let held_as = match held.kind.as_deref() {
+                    Some(held_as) => shown(held_as)?,
                     None => "None".to_owned(),
                 };
                 return Ok(Err(format!(
-                    "{reference} is {kind} material, not a persona"
+                    "{reference} is {held_as} material, not a {kind}"
                 )));
             }
             let current = compose::current_of(scope, reference)?;
@@ -625,9 +628,11 @@ fn persona_worn(
         }
         None => {
             let mut named = Vec::new();
-            for held in nodes_of(scope, &["persona"])? {
-                if held.field("name")?.and_then(Py::as_str) == Some(reference) {
-                    named.push(held.id);
+            if by_name {
+                for held in nodes_of(scope, &[kind])? {
+                    if held.field("name")?.and_then(Py::as_str) == Some(reference) {
+                        named.push(held.id);
+                    }
                 }
             }
             let standing = ladder::standing(scope, &named)?;
@@ -635,10 +640,15 @@ fn persona_worn(
             if named.len() != 1 {
                 let quoted = shown(reference)?;
                 return Ok(Err(if named.is_empty() {
-                    format!("{quoted} is no standing persona in this record (an id or its exact name)")
+                    let how = if by_name {
+                        " (an id or its exact name)"
+                    } else {
+                        " (its id)"
+                    };
+                    format!("{quoted} is no standing {kind} in this record{how}")
                 } else {
                     format!(
-                        "{} standing personas are named {quoted} ({}); name one by id",
+                        "{} standing {kind}s are named {quoted} ({}); name one by id",
                         named.len(),
                         named.join(", ")
                     )
@@ -679,7 +689,7 @@ impl Recall<'_> {
     fn answer(&self, scope: &mut dyn ReadScope, args: &RecallArgs) -> Result<Py, OpError> {
         let wearing = match &args.persona {
             None => None,
-            Some(asked) => match persona_worn(scope, asked)? {
+            Some(asked) => match standing_material(scope, asked, "persona", true)? {
                 Ok(wearing) => Some(wearing),
                 Err(why) => return Ok(refusal(why)),
             },

@@ -620,7 +620,6 @@ fn r4_2_routes_answer_a_markerless_overlay_and_mark_only_what_it_changed() {
         window: Arc::new(Window::new(&brain, &no_dist)),
         runs: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
         needs_you: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
-        conversation_work: Arc::new(mentis_ops::working_views::Registry::new(1)),
     current_work: mentis_ops::current_work::CurrentWork::new(),
     };
     let asking = |route: &str, path: &str, query: String| {
@@ -693,7 +692,6 @@ fn held_live_state_is_answered_from_and_marked_never_forwarded() {
             window: Arc::new(Window::new(&brain, &no_dist)),
             runs: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
             needs_you: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
-            conversation_work: Arc::new(mentis_ops::working_views::Registry::new(1)),
         current_work: mentis_ops::current_work::CurrentWork::new(),
         }
     };
@@ -791,7 +789,6 @@ async fn a_busy_record_is_waited_on_and_answered_within_the_budget_not_forwarded
         window: Arc::new(Window::new(&brain, &no_dist)),
         runs: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
         needs_you: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
-        conversation_work: Arc::new(mentis_ops::working_views::Registry::new(1)),
     current_work: mentis_ops::current_work::CurrentWork::new(),
     };
     let ask = Ask {
