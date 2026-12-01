@@ -1045,6 +1045,10 @@ pub(crate) fn home_name(rec: &mut Rec<'_, '_>, conversation: &str) -> R<String> 
 
 /// `cv.turn_number`: a Turn's place among `conversation`'s, in `(recorded_at, seq)` order.
 pub(crate) fn number_in(rec: &mut Rec<'_, '_>, conversation: &str, turn: &str) -> R<Option<i64>> {
+    // the same members in the same order as `NUMBER` ranks, read once for many readings
+    if let Some(places) = rec.shared_places_of(conversation)? {
+        return Ok(places.number(turn));
+    }
     let mut number = None;
     rec.tx.query(
         NUMBER,

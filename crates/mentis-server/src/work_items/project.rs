@@ -61,6 +61,28 @@ const FOLDABLE: [&str; 6] = [
 ];
 const DEADLINE_MOST_S: f64 = 6.0 * 3600.0;
 
+/// Where projecting spends its time, in microseconds, by section of an item (a measurement):
+/// trunk status, origin and counts, result index, work tree, decisions, executions, awaited
+/// work, agents, stage, own acts, detached, continuation.
+static SECTIONS_US: [std::sync::atomic::AtomicU64; 20] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 20];
+
+pub(crate) fn section(at: usize, since: std::time::Instant) -> std::time::Instant {
+    SECTIONS_US[at].fetch_add(
+        since.elapsed().as_micros() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    std::time::Instant::now()
+}
+
+/// What each section has taken (a measurement).
+pub fn sections_us() -> Vec<u64> {
+    SECTIONS_US
+        .iter()
+        .map(|s| s.load(std::sync::atomic::Ordering::Relaxed))
+        .collect()
+}
+
 /// One trunk projected, with what a scoped read places it by.
 #[derive(Clone, Debug)]
 pub(crate) struct Item {
@@ -528,7 +550,9 @@ impl Ctx {
         depth: usize,
         now: f64,
     ) -> R<Item> {
+        let mut at = std::time::Instant::now();
         let ts = trunk_status(rec, &act.id, viewer, observed, now)?;
+        at = section(0, at);
         let state = ts.state.clone();
         let origin = match self.link(rec, act.turn.as_deref(), act.conversation.as_deref())? {
             Some(link) => link,
@@ -549,8 +573,10 @@ impl Ctx {
         let Some(relations) = self.relations.clone() else {
             return fwd("the pick-ups and carried completions aren't read here");
         };
+        at = section(1, at);
         let (result_index, result_deps) =
             super::results::structural(self, rec, &relations, act)?;
+        at = section(2, at);
         self.result_deps.extend(result_deps);
         let update_turns = result_index.get("update_turns").cloned().unwrap_or(Py::None);
         let mut base = pyjson::dict([
@@ -588,6 +614,7 @@ impl Ctx {
             base.set("proposed_by_alias", by_alias);
         }
 
+        at = section(3, at);
         // -- the work tree ----------------------------------------------------------
         let mut everything = vec![act.clone()];
         everything.extend(descendants(rec, &act.id)?);
@@ -621,6 +648,7 @@ impl Ctx {
             };
             decisions.push((d.id.clone(), s.response_present, s.expected_of.clone()));
         }
+        at = section(4, at);
         let decisions_open = match viewer {
             Some(viewer) => decisions
                 .iter()
@@ -670,6 +698,7 @@ impl Ctx {
                 }
             ));
         }
+        at = section(5, at);
         let c = counts(&execs);
         let (seen, seen_why) = if v == "started-no-end" {
             let (s, w) = seen_open(&execs, &act.id, observed);
@@ -725,6 +754,7 @@ impl Ctx {
         } else {
             (None, None)
         };
+        at = section(6, at);
         if awaits == Some("unknown") {
             why.insert(0, awaits_why.clone().unwrap_or_default());
             words_state.set("why", Py::opt_str(awaits_why.as_deref()));
@@ -783,6 +813,7 @@ impl Ctx {
             agent_names.push(name(rec, Some(p))?);
         }
         let last_at = ts.last_act.get("value").and_then(|v| v.get("at")).cloned();
+        at = section(7, at);
 
         // -- stage: where the work stands ---------------------------------------------
         let exec_rows: Vec<(String, &'static str, bool, Option<String>)> = execs
@@ -807,6 +838,7 @@ impl Ctx {
             };
             stage_of(act, &inputs, &mut reads, &mut self.stage_git)?
         };
+        at = section(8, at);
         let own_met_at = {
             let own = crate::outcomes::own_acts(rec, &act.id)?;
             let mut mets: Vec<&Act> = own.iter().filter(|a| a.is("expectation-met")).collect();
@@ -866,9 +898,12 @@ impl Ctx {
         );
         item.set("_seen", Py::opt_str(seen));
         item.set("_awaits", Py::opt_str(awaits));
+        at = section(9, at);
         let detached = self.detached(rec, &act.id, now)?;
         item.set("detached", detached);
+        at = section(10, at);
         self.continued(rec, m, act, &mut item, viewer, observed, depth, now)?;
+        section(11, at);
         let last_at = match last_at {
             Some(Py::Float(at)) => Some(at),
             _ => None,
