@@ -365,9 +365,41 @@ impl<'s> Source<'_, 's> {
         }
     }
 
-    /// Whether this reads beside the writer.
-    pub(crate) fn is_reading(&self) -> bool {
-        matches!(self, Source::Read(_))
+}
+
+/// A [`Rec`]'s source as a `ReadScope`, for the readers `mentis-ops` and `mentis-rules` share
+/// (`expectation_state` at its full width, presented versions): the transaction's own reads in a
+/// job, the scope's beside the writer.
+pub(crate) struct SourceScope<'a, 't, 's> {
+    source: &'a mut Source<'t, 's>,
+    n: u32,
+}
+
+impl ReadScope for SourceScope<'_, '_, '_> {
+    fn position(&self) -> Position {
+        match &*self.source {
+            Source::Write(_) => Position::default(),
+            Source::Read(scope) => scope.position(),
+        }
+    }
+
+    fn query(
+        &mut self,
+        sql: &'static str,
+        params: &[Param<'_>],
+        each: &mut dyn FnMut(&dyn Row) -> Result<Flow, RecordError>,
+    ) -> Result<(), RecordError> {
+        self.n += 1;
+        match &mut *self.source {
+            Source::Write(tx) => tx.query(sql, params, each).map_err(|e| RecordError::Sqlite {
+                detail: e.to_string(),
+            }),
+            Source::Read(scope) => scope.query(sql, params, each),
+        }
+    }
+
+    fn statements(&self) -> u32 {
+        self.n
     }
 }
 
@@ -434,6 +466,14 @@ impl<'t, 's> Rec<'t, 's> {
     /// A `Rec` reading beside the writer, at `scope`'s position. It never writes.
     pub(crate) fn reading(scope: &'t mut dyn ReadScope, root: &Path) -> Self {
         Rec::over(Source::Read(scope), root)
+    }
+
+    /// This `Rec`'s source, as a read scope (see [`SourceScope`]).
+    pub(crate) fn scope(&mut self) -> SourceScope<'_, 't, 's> {
+        SourceScope {
+            source: &mut self.tx,
+            n: 0,
+        }
     }
 
     fn over(tx: Source<'t, 's>, root: &Path) -> Self {

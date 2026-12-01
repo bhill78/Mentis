@@ -59,6 +59,7 @@ pub mod source_runs;
 pub mod source_service;
 pub mod source_sweep;
 pub mod turns;
+pub mod work_items;
 pub mod work_routing;
 pub mod worker_reads;
 pub mod workspace_objects;

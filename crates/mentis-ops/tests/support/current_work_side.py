@@ -191,10 +191,54 @@ class Work:
     def conversation_renamed(self):
         self.cv.rename_conversation(self._cid(), self._words("Renamed"), by=self.owner)
 
+    def run_recovered(self):
+        self._run_end("result-recovered", because="its waiter died")
+
+    def claim_partly(self):
+        exp = self._pick(self.requests)
+        self.cv.record_act(actor=self.doer, act="outcome-claimed", conversation=self._cid(exp),
+                           caused_by=exp, about=[exp],
+                           detail={"result": "partly", "summary": self._words("half"),
+                                   "claimed_by": f"inst-{self.n}"})
+
+    def claim_not_met(self):
+        exp = self._pick(self.requests)
+        self.cv.record_act(actor=self.doer, act="outcome-claimed", conversation=self._cid(exp),
+                           caused_by=exp, about=[exp],
+                           detail={"result": "not-met", "summary": self._words("no")})
+
+    def delegated_back(self):
+        """A child delegated to be handed back: the work waits on it (`returns_to`)."""
+        parent = self._pick(self.requests)
+        cid = self._cid(parent)
+        turn = self.cv.say(cid, self.doer, [text(self._words("a part to return"))])
+        child = self.cv.expect(turn, of=self.other, kind="result", by=self.doer,
+                               caused_by=parent, conversation=cid,
+                               detail={"returns_to": parent})
+        self.cv.record_act(actor=self.doer, act="work-delegated", conversation=cid,
+                           caused_by=parent, about=[child])
+        self.requests.append(child)
+
+    def continued(self):
+        """The owner continues a request: theirs, under it, with authority whose origin is it."""
+        work = self._pick(self.requests)
+        act = self.cv._act(work)
+        if act is None or act.get("actor") != self.owner:
+            raise ValueError("only the requester continues it")
+        cid = self._cid(work)
+        turn = self.cv.say(cid, self.owner, [text(self._words("go on"))])
+        cont = self.cv.expect(turn, of=self.doer, kind="result", by=self.owner,
+                              caused_by=work, conversation=cid)
+        self.cv.record_act(actor=self.owner, act="authority-granted", conversation=cid,
+                           caused_by=cont, detail={"operations": [], "source": "continued",
+                                                   "origin": work})
+        self.requests.append(cont)
+
     TRANSITIONS = ("request", "reply", "run_started", "run_ended", "run_failed", "claim", "met",
                    "withdrawn", "delegated", "reassigned", "awaited", "decision", "answered",
                    "form", "form_answered", "turn_edited", "turn_deleted",
-                   "conversation_renamed")
+                   "conversation_renamed", "run_recovered", "claim_partly",
+                   "claim_not_met", "delegated_back", "continued")
 
 
 def step(brain, state, seed, name):
@@ -232,6 +276,26 @@ def owed(brain):
             out[f"{p} {limit}"] = json.dumps(owed_by(cv, p, limit=limit, owed=rows),
                                              default=str)
     print(json.dumps(out))
+
+
+def status(brain):
+    """`trunk_status` of every trunk, as an item reads it, for the record's owner."""
+    from mentis.operational.work import trunk_status
+    cv = _cv(brain)
+    model = cw.CurrentWork(cv, None).current(wait=True)
+    viewer = wo.owner_of(cv)
+    out = {}
+    for t in model.trunks:
+        try:
+            ts = trunk_status(cv, t, viewer=viewer, runtime=cw.RUNTIME)
+        except Exception as exc:                          # noqa: BLE001
+            out[t] = f"error: {type(exc).__name__}: {exc}"
+            continue
+        out[t] = json.dumps({"state": ts["state"], "you_owe": ts["you_owe"],
+                             "children": ts["children"], "last_act": ts["last_act"],
+                             "carrier": ts["carrier"]["value"]["participant"]},
+                            default=str)
+    print(json.dumps({"viewer": viewer, "items": out}))
 
 
 if __name__ == "__main__":
