@@ -288,3 +288,10 @@ Differences by construction: the run's held workspace (Python's `agents_observe`
 is read from the record (`execution-restart-asked` with no run end); the questions "waited on" are the run's permission
 forms with no answer recorded when the change came, awaited up to 3 s. Test: `tests/run_consent.rs` (33 requests, answers
 and the `consent-set` rows equal Python's).
+
+## Open owner decision: `expectation_states` of a turnless request
+
+`expectation_states` compares a request that has no Turn with every reply its responder ever wrote (Python's
+`_replies_to(None)`), so a turnless decision reads as "answered" once its responder has replied anywhere. Native forwards it
+(`brief`, `work_overview`). Porting it faithfully is history-sized; changing it changes what Needs You shows. Owner decision:
+what should Needs You show for a turnless request? Not a lane task until decided.
