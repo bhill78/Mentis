@@ -536,10 +536,10 @@ fn newest_persona<'a>(acts: impl Iterator<Item = &'a Act>) -> Option<String> {
 
 /// What a run's record says of review separation.
 #[derive(Default)]
-struct ReviewSignal {
+pub(crate) struct ReviewSignal {
     review: bool,
     said: String,
-    avoid_runtime: Option<String>,
+    pub(crate) avoid_runtime: Option<String>,
     default_yields: bool,
 }
 

@@ -1390,9 +1390,10 @@ pub(crate) fn delegate(
     // stays as named; otherwise the target's declared default binds when it could take this work
     // now, judged against the catalogues (asked for by a second job: `turns::NEEDS_OFFERS`), and
     // gives way to independent review.
-    let (_, author, _) =
+    let author =
         crate::mars::admission::review_signal(rec, persona.as_deref(), repository.as_ref())
-            .map_err(crate::artifacts::Stop::Write)?;
+            .map_err(crate::artifacts::Stop::Write)?
+            .avoid_runtime;
     let child_conversation = child_conversation(rec, &w, args, &parent)?;
     let named_governed: Vec<String> = governed.clone().unwrap_or_default();
     let mut judged_requires = requires.clone();
