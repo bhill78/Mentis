@@ -157,4 +157,5 @@ pub const HANDLERS: &[&str] = &[
     "governance-since",
     "governance-arrive",
     "governance-arrive-compat",
+    "brain-identity",
 ];
