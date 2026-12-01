@@ -807,6 +807,22 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
                 "conversation": conversation
             })),
         ),
+        // Every statement the knowledge channel, the Persona's name and the whole-Brain form read.
+        (
+            "recall",
+            args(json!({
+                "work": "the release record and its route",
+                "conversation": conversation
+            })),
+        ),
+        (
+            "recall",
+            args(json!({"work": "the release record and its route", "persona": "Builder"})),
+        ),
+        (
+            "recall",
+            args(json!({"work": "the release record and its route"})),
+        ),
     ];
     for r in [&conversation, &turn, &participant, &act] {
         asked.push(("resolve", args(json!({"ref": r}))));
@@ -1089,7 +1105,7 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
         statements.entry(sql.to_owned()).or_default();
     }
     // A recalled material entry reaches its recording act by candidate id and the act's unique id.
-    for sql in mentis_ops::recall::STATEMENTS {
+    for sql in mentis_ops::recall::STATEMENTS.iter().copied().flatten() {
         statements.entry((*sql).to_owned()).or_default();
     }
     // The governance composer: what a run is told governs it, keyed by its Conversation, its

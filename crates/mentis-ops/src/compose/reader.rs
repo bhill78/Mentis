@@ -144,7 +144,11 @@ impl<'a> Reader<'a> {
         for (id, family, kind, body, relation, from, attributed_to) in raw {
             let body = match body.as_deref() {
                 None => Py::None,
-                Some(body) => loads(body).ok_or_else(|| not_owned("a body that is not JSON"))?,
+                Some(raw) => crate::erased_shape(
+                    kind.as_deref(),
+                    raw,
+                    loads(raw).ok_or_else(|| not_owned("a body that is not JSON"))?,
+                ),
             };
             self.entries.insert(
                 id.clone(),

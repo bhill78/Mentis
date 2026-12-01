@@ -52,6 +52,13 @@ pub const LEDGER: &[(&str, &str)] = &[
         "0006-entry-fts-upkeep",
         "de77713520b8dc7b82ef7544d67af0e3642ac0940da5fbed4c9da98b26a3f072",
     ),
+    // `recall`'s ranking statistics: the words and lengths of what states something, kept by
+    // triggers in every writer's transaction. Additive, min_reader 2: a Brain without it is read
+    // as before and `recall` doesn't rank there.
+    (
+        "0007-recall-index",
+        "2e2ef3de02ac6fc29c9187fb2d4b3b30915b58e2e8d05639c2feaf36c267d6d6",
+    ),
 ];
 
 /// The schema version this build reads to: the last of [`LEDGER`]. A Brain at a later version is
