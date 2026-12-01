@@ -728,7 +728,7 @@ def wire(brain):
           {"work": "quasarrequested", "conversation": w["owed_home"]},
           {"work": "quasardeclined", "conversation": w["owed_home"]})
     asked("recall", "whole brain", {"work": "a durable record"},
-          {"work": "a durable record", "limit": 2}, {"work": "a durable record", "limit": "2"},
+          {"work": "a durable record", "limit": 2}, {"work": "a durable record", "limit": "4"},
           {"work": "quasarcluster quasarexperience", "limit": "3"})
     asked("recall", "composition forwarded", {"work": 3})
 

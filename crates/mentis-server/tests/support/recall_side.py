@@ -20,7 +20,7 @@ import sys
 from mentis import artifacts, worker
 from mentis.api import brain as api_brain, create_corpus, open_corpus
 from mentis.bootstrap import baseline
-from mentis.conversation import erasure, ladder_writes, text, versions
+from mentis.conversation import erasure, knowledge, ladder_writes, text, versions
 from mentis.spine import held
 
 #: Words that are substrings of one another, so a posting list is not a word list.
@@ -329,8 +329,12 @@ def seed(root):
             {"work": work, "limit": 1, "persona": "Nobody"},
     )):
         _ask(surface, cases, f"arguments {n}", args)
+    # `knowledge.considered`, which learning reads: every standing match, unbounded, in order
+    asked = list(questions) + [" ".join(rng.choice(WORDS) for _ in range(rng.choice((1, 3, 6))))
+                               for _ in range(40)]
+    found = {q: [row["entry"] for row in knowledge.considered(corpus, q)] for q in asked}
     corpus.close()
-    print(json.dumps({"cases": cases, "home": home}))
+    print(json.dumps({"cases": cases, "home": home, "considered": found}))
 
 
 def grow(root, count):

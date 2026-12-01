@@ -19,12 +19,15 @@ mod rank;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
-use mentis_record::{Flow, Param, READ_SCOPE_LIMIT, ReadClass, ReadScope, RecordReader};
+use mentis_record::{
+    Flow, Id, Param, READ_SCOPE_LIMIT, ReadClass, ReadScope, RecordReader,
+};
+use mentis_rules::Standing;
 
 use crate::compose::{self, Args as Composed, Frame};
 use crate::pyjson::{Py, dict};
 use crate::python;
-use crate::vocabulary::Vocabulary;
+use crate::vocabulary::{KindDefinition, Vocabulary};
 use crate::window::Window;
 use crate::window::reads::text;
 use crate::{Budget, OpError, ReadAnswer, ReadOp, ReadRequest, run};
@@ -161,24 +164,27 @@ fn statement_text(held: &ladder::Held) -> Result<Option<String>, OpError> {
     })
 }
 
-/// `Conversations._knowledge_channel`: what the question brings, adopted first and then
-/// experience, and what it brought and cut. `files` is the Brain's directory, for the words a
-/// cited artifact range quotes; without it such a quote is Python's.
-pub(crate) fn channel(
-    scope: &mut dyn ReadScope,
-    question: &str,
-    files: Option<&Path>,
-) -> Result<(Vec<Brought>, Vec<Py>), OpError> {
-    let said = said_tokens(question);
-    let wanted = tokens(question);
+/// `knowledge._matching`'s rows in Python's order, with what decides each one's tier.
+struct Ranked {
+    ids: Vec<String>,
+    held: HashMap<String, ladder::Held>,
+    standing: HashMap<Id, Standing>,
+    /// Which of them are the words of an act.
+    acts: HashSet<String>,
+    vocabulary: Vocabulary,
+    kinds: BTreeMap<String, KindDefinition>,
+}
+
+/// What the question's content words reach, ranked. `None` where they reach nothing.
+fn ranked(scope: &mut dyn ReadScope, wanted: &[String]) -> Result<Option<Ranked>, OpError> {
     if wanted.is_empty() {
-        return Ok((Vec::new(), Vec::new()));
+        return Ok(None);
     }
     let vocabulary = Vocabulary::read(scope)?;
     let kinds = vocabulary.kinds()?;
-    let found = rank::matching(scope, &wanted, &kinds)?;
+    let found = rank::matching(scope, wanted, &kinds)?;
     if found.is_empty() {
-        return Ok((Vec::new(), Vec::new()));
+        return Ok(None);
     }
     let seqs: Vec<i64> = found.iter().map(|candidate| candidate.seq).collect();
     let mut held: HashMap<String, ladder::Held> = HashMap::with_capacity(found.len());
@@ -207,13 +213,56 @@ pub(crate) fn channel(
             .then_with(|| right.2.total_cmp(&left.2))
             .then_with(|| left.0.seq.cmp(&right.0.seq))
     });
-    let ids: Vec<String> = ordered.iter().map(|(_, id, _)| id.clone()).collect();
-    let mut standing = ladder::standing(scope, &ids)?;
+    let ids: Vec<String> = ordered.into_iter().map(|(_, id, _)| id).collect();
+    let standing = ladder::standing(scope, &ids)?;
     let acts = ladder::act_words(scope, &ids)?;
-    let matched = |id: &str| -> Result<Match, OpError> {
+    Ok(Some(Ranked {
+        ids,
+        held,
+        standing,
+        acts,
+        vocabulary,
+        kinds,
+    }))
+}
+
+/// `knowledge.considered`: all the standing propositional material whose words overlap the
+/// question, the words of acts left out, in order. Unbounded: the caller owns any budget, since
+/// only it can say what it left out.
+pub fn considered(scope: &mut dyn ReadScope, question: &str) -> Result<Vec<String>, OpError> {
+    Ok(match ranked(scope, &tokens(question))? {
+        None => Vec::new(),
+        Some(found) => found
+            .ids
+            .into_iter()
+            .filter(|id| ladder::stands(&found.standing, id) && !found.acts.contains(id))
+            .collect(),
+    })
+}
+
+/// `Conversations._knowledge_channel`: what the question brings, adopted first and then
+/// experience, and what it brought and cut. `files` is the Brain's directory, for the words a
+/// cited artifact range quotes; without it such a quote is Python's.
+pub(crate) fn channel(
+    scope: &mut dyn ReadScope,
+    question: &str,
+    files: Option<&Path>,
+) -> Result<(Vec<Brought>, Vec<Py>), OpError> {
+    let said = said_tokens(question);
+    let Some(Ranked {
+        ids,
+        mut held,
+        mut standing,
+        acts,
+        vocabulary,
+        kinds,
+    }) = ranked(scope, &tokens(question))?
+    else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+    let matched = |held: &HashMap<String, ladder::Held>, id: &str| -> Result<Match, OpError> {
         let entry = &held[id];
-        let body = &entry.body;
-        let lowered = rank::statement(body)?.ok_or_else(|| OpError::NotOwned {
+        let lowered = rank::statement(&entry.body)?.ok_or_else(|| OpError::NotOwned {
             why: "recall: an indexed statement that says nothing".into(),
         })?;
         Ok(Match {
@@ -239,7 +288,7 @@ pub(crate) fn channel(
         }
         rank_of += 1;
         seen.insert(id.clone());
-        let row = matched(id)?;
+        let row = matched(&held, id)?;
         if rank_of > ADOPTED_BOUND {
             withheld.push(cut(
                 &row.kind,
@@ -261,7 +310,7 @@ pub(crate) fn channel(
         if !seen.insert(id.clone()) {
             continue;
         }
-        let row = matched(id)?;
+        let row = matched(&held, id)?;
         if acts.contains(id) {
             withheld.push(dict([
                 ("source_kind", Py::str(&row.kind)),

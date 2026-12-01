@@ -135,12 +135,19 @@ fn read_entries(
 ) -> Result<Vec<Held>, OpError> {
     let mut out = Vec::new();
     scope.query(sql, &[Param::Text(list)], &mut |row| {
+        let kind = text(row, 2)?;
+        let raw = text(row, 4)?;
+        let body = decoded(raw.clone())?;
+        let body = match raw.as_deref() {
+            Some(raw) => crate::erased_shape(kind.as_deref(), raw, body),
+            None => body,
+        };
         out.push(Held {
             id: text(row, 0)?.unwrap_or_default(),
             family: text(row, 1)?.unwrap_or_default(),
-            kind: text(row, 2)?,
+            kind,
             version: whole(row.value(3)?),
-            body: decoded(text(row, 4)?)?,
+            body,
             seq: whole(row.value(5)?).unwrap_or_default(),
             attributed_to: text(row, 6)?,
             recorded_at: reads::number(row, 7)?,
@@ -920,6 +927,14 @@ fn recorded_by(
             }
         }
     }
+    let conversations: Vec<String> = conversations.into_iter().collect();
+    // A permanently deleted Conversation reads under the name every reader is handed for it.
+    let deleted: HashMap<String, Held> = entries(scope, &conversations)?
+        .into_iter()
+        .filter(|(_, held)| {
+            held.kind.as_deref() == Some("conversation") && held.body.get("erased").is_some()
+        })
+        .collect();
     let named: Vec<Id> = conversations.into_iter().map(Id).collect();
     let names = mentis_rules::name_reads(scope, &named)?;
     let worn = entries(scope, &personas.into_iter().collect::<Vec<_>>())?;
@@ -936,6 +951,9 @@ fn recorded_by(
         });
         let conversation_name = match conversation.filter(|id| !id.is_empty()) {
             None => Py::None,
+            Some(id) if deleted.contains_key(id) => {
+                deleted[id].field("name")?.cloned().unwrap_or(Py::None)
+            }
             Some(id) => match names.get(&Id(id.to_owned())) {
                 Some(mentis_rules::NameRead::Named(name)) => Py::str(name),
                 Some(mentis_rules::NameRead::Unnamed) | None => Py::None,

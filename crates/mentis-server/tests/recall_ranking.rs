@@ -10,8 +10,9 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use mentis_ops::ReadClass;
 use mentis_ops::window::Window;
-use mentis_record::{Brain, BrainOpener};
+use mentis_record::{Brain, BrainOpener, RecordReader};
 use mentis_server::object_worker_reads;
 use mentis_server::worker_reads::Read;
 use serde_json::{Map, Value};
@@ -138,6 +139,23 @@ fn every_recall_answers_as_python_does() {
     ] {
         assert!(compared.contains(needle), "no answer compared held {needle}");
     }
+}
+
+#[test]
+fn considered_material_is_python_s_in_python_s_order() {
+    let (root, seeded) = world();
+    let record = Brain::open(root).unwrap();
+    let asked = seeded["considered"].as_object().unwrap();
+    assert!(asked.len() >= 50, "the oracle lost questions: {}", asked.len());
+    let mut longest = 0;
+    for (question, python) in asked {
+        let mut scope = record.read_scope(ReadClass::Agent).unwrap();
+        let rust = mentis_ops::recall::considered(&mut *scope, question).unwrap();
+        longest = longest.max(rust.len());
+        assert_eq!(serde_json::json!(rust), *python, "{question:?}");
+    }
+    // Past any delivery bound: nothing is cut here.
+    assert!(longest > 12, "no question reached much: {longest}");
 }
 
 fn copy_dir(from: &Path, to: &Path) {

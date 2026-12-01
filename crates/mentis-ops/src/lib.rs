@@ -207,6 +207,34 @@ pub fn is_erased(value: mentis_record::Value<'_>) -> bool {
         .is_some()
 }
 
+/// `store._erased_body`: an erased body as every Python reader is handed it -- the shape its
+/// Kind's readers expect, empty, saying which deletion erased it. Any other body is itself.
+/// `raw` is the row's text, `body` what it parsed to.
+pub(crate) fn erased_shape(def_name: Option<&str>, raw: &str, body: pyjson::Py) -> pyjson::Py {
+    use pyjson::{Py, dict};
+    if !raw.starts_with("{\"erased\":\"") {
+        return body;
+    }
+    let Some(act) = body.get("erased").cloned() else {
+        return body;
+    };
+    let mut shaped = match def_name {
+        Some("conversation") => dict([
+            ("name", Py::str("Deleted conversation")),
+            ("about", Py::str("")),
+        ]),
+        Some("contribution") => dict([
+            ("parts", Py::List(Vec::new())),
+            ("addressed_to", Py::List(Vec::new())),
+        ]),
+        Some("topic") => dict([("name", Py::str("Deleted topic")), ("about", Py::str(""))]),
+        Some("admission") => dict([("content", Py::str("erased"))]),
+        _ => Py::Dict(Vec::new()),
+    };
+    shaped.set("erased", act);
+    shaped
+}
+
 /// A scope that goes no further once its request's deadline has passed: no statement starts, and a
 /// running one stops at its next row. What it can't stop is a statement between two rows, which
 /// only the scope's own limit ends. It also notes whether any row it gave held erased content.
