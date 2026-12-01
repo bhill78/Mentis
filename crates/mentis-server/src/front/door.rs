@@ -401,6 +401,13 @@ pub(super) async fn answer(
                     return Door::Forward("not owned");
                 }
             }
+        } else if matches!(granted.grant().scope.as_str(), "worker" | "organising")
+            && rules::permitted(Some("organising"), None).contains(&op.as_str())
+        {
+            // THE AUTHORITY IN FORCE, NOT THE MINTED OPERATIONS (`_authority_now`): the owner may
+            // have widened this work's authority since its grant was minted, so an organising op
+            // the minted grant lacks is Python's to admit or word (secverify area 2).
+            return Door::Forward("an organising op the minted grant lacks");
         } else {
             let words = rules::not_permitted_words(&op, Some(&granted.grant().scope), &allowed);
             (403, rules::refused_body(&words))

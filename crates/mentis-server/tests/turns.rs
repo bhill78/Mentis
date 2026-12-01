@@ -3725,3 +3725,40 @@ fn concurrent_resumptions_of_one_intake_request_assign_it_once() {
         .count();
     assert_eq!(assigned, 1, "assigned once");
 }
+
+/// SECVERIFY (area 2, authority at the native door). `propose_material` is an organising
+/// operation (`ORGANISES`): Python's door holds a run to the authority IN FORCE
+/// (`_authority_now`) before `permitted`, so a run minted with it, whose request the owner has
+/// since narrowed (here: a request the record grants no organising authority at all), is
+/// refused. The Rust door took the minted operations and its job read nothing more, so it
+/// wrote the material. It must forward with nothing written, as every other organising op does.
+#[test]
+fn propose_material_is_held_to_the_authority_in_force_not_the_minted_grant() {
+    let (base, ids) = seeded("propose-material-narrowed");
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let mut minted = grant(&s("coach"), "E-plain", Some(&s("plain")), &s("c1"));
+    minted["scope"] = json!("organising");
+    minted["operations"] = json!(["propose_material"]);
+    let step = json!({"grant": minted, "op": "propose_material",
+        "args": {"kind": "note", "body": {"text": "kept anyway"}, "op_key": "pm-narrowed"},
+        "at": T0, "ids": (0..20).map(|n| format!("pmn-{n}")).collect::<Vec<_>>()});
+    // Python's door: not admitted.
+    let a = base.with_file_name("python");
+    copy(&base, &a);
+    let file = base.with_file_name("narrowed.json");
+    std::fs::write(&file, Value::from(vec![step.clone()]).to_string()).unwrap();
+    let python_says: Vec<Value> =
+        serde_json::from_str(&side(&["run", a.to_str().unwrap(), file.to_str().unwrap()])).unwrap();
+    assert_eq!(python_says, vec![json!({"status": "not admitted"})]);
+    // The Rust job: forwards, nothing written.
+    let before = rows(&base);
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let got = rust_answer(&writer, &w, &step);
+    drop(writer);
+    task.join();
+    assert!(got.get("forwarded").is_some(), "forwards: {got}");
+    assert_eq!(rows(&base), before, "nothing written");
+    // And the door hands it to the job rather than deciding from the minted operations.
+    assert!(turns::admits_in_job("propose_material"));
+}
