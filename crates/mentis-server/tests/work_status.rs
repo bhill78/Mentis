@@ -321,8 +321,10 @@ fn git(dir: &Path, args: &[&str]) -> String {
 
 fn commit(dir: &Path, n: usize) -> String {
     let body = "the same paragraph every commit carries, so a repack deltifies them. ".repeat(40);
-    std::fs::write(dir.join("f.txt"), format!("{n}\n")).unwrap();
-    git(dir, &["add", "f.txt"]);
+    // each run of commits its own file (0s main, 10s side, 20s feature...): merges never conflict
+    let file = format!("f{}.txt", n / 10);
+    std::fs::write(dir.join(&file), format!("{n}\n")).unwrap();
+    git(dir, &["add", &file]);
     git(dir, &["commit", "-q", "-m", &format!("change {n}\n\n{body}")]);
     git(dir, &["rev-parse", "HEAD"])
 }
@@ -360,6 +362,10 @@ fn repository(at: &Path) -> Vec<String> {
 
 /// Every trunk's item, Rust's (knowing what Python says the server runs) beside Python's.
 /// Returns (compared, how many were staged from git).
+/// Every stage an item reached through git's answers (section 5), across the run.
+static STAGES: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
 fn items_as_python(dir: &Path, why: &str, env: &[(&str, &str)]) -> (usize, usize) {
     let said: Json =
         serde_json::from_str(&side_with(&["items", &dir.to_string_lossy()], env)).unwrap();
@@ -392,8 +398,16 @@ fn items_as_python(dir: &Path, why: &str, env: &[(&str, &str)]) -> (usize, usize
             Ok(rust) => {
                 assert_eq!(rust, python, "{why}: {trunk}");
                 compared += 1;
-                if rust.contains("\"target\":") || rust.contains("git could not say") {
+                if rust.contains("\"target\":")
+                    || rust.contains("git could not say")
+                    || rust.contains("which repository holds them")
+                {
                     staged += 1;
+                    let item: Json = serde_json::from_str(&rust).unwrap();
+                    println!("staged from git: {}", item["stage_words"]);
+                    if rust.contains("\"target\":") || rust.contains("git could not say") {
+                        STAGES.lock().unwrap().insert(item["stage"].to_string());
+                    }
                 }
             }
             Err(not_here) => forwarded.push(format!("{trunk}: {not_here} / python: {python:.80}")),
@@ -411,10 +425,11 @@ fn run_git(seed: u64) {
     let repo = dir.with_file_name(format!("work-stage-git-{seed}-repo"));
     let shas = repository(&repo);
     let repo_text = repo.to_string_lossy().into_owned();
-    // what the server runs: a commit on main, so some work reads deployed and some not
+    // what the server runs: main with the feature merged (not side, nor what comes after), so
+    // some work reads deployed and some not
     let env = [
         ("MENTIS_STAGE_REPO", repo_text.as_str()),
-        ("MENTIS_STAGE_DEPLOYED", shas[2].as_str()),
+        ("MENTIS_STAGE_DEPLOYED", shas[8].as_str()),
     ];
     let brain_dir = dir.to_string_lossy().into_owned();
     let state = dir.with_file_name(format!("work-stage-git-{seed}.pickle"));
@@ -424,9 +439,14 @@ fn run_git(seed: u64) {
         side_with(&["step", &brain_dir, &state, &seed_text, "init"], &env).trim(),
         "true"
     );
-    // produced work weighted: each git transition four times beside every other transition once
-    let mut steps: Vec<&str> = order(seed, 0);
-    for _ in 0..4 {
+    // produced work weighted: each git transition ten times beside the work around it twice
+    // no decisions or forms here: an owed decision is said before the stage reads git
+    let around = [
+        "request", "request", "request", "delegated", "delegated_back", "run_started",
+        "run_ended", "run_failed", "claim", "met", "withdrawn", "reply", "continued",
+    ];
+    let mut steps: Vec<&str> = around.iter().chain(around.iter()).copied().collect();
+    for _ in 0..10 {
         steps.extend(GIT_TRANSITIONS);
     }
     let mut mix = seed.wrapping_mul(2862933555777941757).wrapping_add(3037000493);
@@ -468,11 +488,17 @@ fn run_git(seed: u64) {
         compared += c;
         staged += s;
     }
-    println!("produced work, seed {seed}: {compared} items compared, {staged} staged from git");
+    let stages = STAGES.lock().unwrap().clone();
+    println!(
+        "produced work, seed {seed}: {compared} items compared, {staged} staged from git;          stages reached through git: {stages:?}"
+    );
     assert!(staged > 20, "items staged from git: {staged}");
 }
 
 #[test]
 fn produced_work_is_staged_from_git_as_python_stages_it() {
     run_git(5);
+    run_git(8);
+    let stages = STAGES.lock().unwrap().clone();
+    assert!(stages.len() >= 4, "stages read from git: {stages:?}");
 }

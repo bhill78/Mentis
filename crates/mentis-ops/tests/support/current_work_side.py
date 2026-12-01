@@ -275,10 +275,13 @@ class Work:
                                    "integration_target": self.rng.choice(
                                        ["main", "side", None, "mentis/x", "nosuch"]),
                                    "base_commit": self.rng.choice(shas + [None])})
+        self.worktrees = getattr(self, "worktrees", []) + [exp]
 
     def committed(self):
         repo, shas = self._git()
-        exp = self._pick(self.requests)
+        # mostly where a worktree was provisioned, so the stage has a repository to read
+        held = getattr(self, "worktrees", [])
+        exp = self._pick(held if held and self.rng.random() < 0.85 else self.requests)
         self.cv.record_act(actor=self.doer, act="worktree-committed",
                            conversation=self._cid(exp), caused_by=exp,
                            detail={"commit": self.rng.choice(shas + [self.MISSING])})
