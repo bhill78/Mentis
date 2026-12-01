@@ -804,17 +804,20 @@ def seed_managed(root, unedited=False):
 
     def hold(conversation, words, name="note.txt"):
         """Bytes the owner attached to a Turn of this Conversation: (admission, digest)."""
-        made = artifacts.hold(corpus, cv, words.encode(), act=artifacts.SUBMITTED, actor=owner,
-                              source="upload", door="upload", claimed_name=name,
-                              claimed_media_type="text/plain")
-        adm = made["admission"]
-        turn = cv.say(conversation, owner,
-                      [text(words), {"type": "file", "ref": adm, "media_type": "text/plain"}])
-        artifacts.record_generated(
-            corpus, cv, adm, act=artifacts.SUBMITTED, actor=owner, conversation=conversation,
-            turn=turn, because="attached by its author to this Turn",
-            detail={"digest": made["digest"], "size": made["size"], "claimed_name": name})
-        return adm, made["digest"]
+        data = words.encode()
+        with corpus.atomic():
+            digest_, _ = held.put(root, data)
+            adm = artifacts.admit_generated(
+                corpus, digest_, len(data), source=f"submission:{owner}", door="human-ingress",
+                name=name, media_type="text/plain", actor=owner)
+            turn = cv.say(conversation, owner,
+                          [text(words), {"type": "file", "ref": adm, "alt": name}])
+            artifacts.record_generated(
+                corpus, cv, adm, act=artifacts.SUBMITTED, actor=owner,
+                conversation=conversation, turn=turn,
+                because="attached by its author to this Turn",
+                detail={"digest": digest_, "size": len(data), "claimed_name": name})
+        return adm, digest_
 
     def routed(turn, parts, conversation, *, references=(), perspective=None, change=None,
                after=None, context=True, writer=owner):
@@ -883,7 +886,8 @@ def seed_managed(root, unedited=False):
     unassigned("wrong_digest", "bytes that changed",
                references=[{**held_ref, "digest": "0" * 64}])
     saved = []
-    for name, retired in (("A saved question", False), ("A retired question", True)):
+    for name, retired in (() if unedited else
+                          (("A saved question", False), ("A retired question", True))):
         t = cv.open_topic(m1, name, attributed_to=owner)
         q, q_digest = hold(m1, f"question: {name}", "question.json")
         events = [("created", {"data": {"name": "q"}}),
@@ -896,8 +900,9 @@ def seed_managed(root, unedited=False):
                           about=[t], detail={"magnet": MAGNET, "perspective": t,
                                              "event": event, **more})
         saved.append({"id": t, "question_ref": q, "question_digest": q_digest})
-    unassigned("asking", "answer the saved question", perspective=saved[0])
-    unassigned("retired", "answer the retired question", perspective=saved[1])
+    if saved:
+        unassigned("asking", "answer the saved question", perspective=saved[0])
+        unassigned("retired", "answer the retired question", perspective=saved[1])
     unassigned("elsewhere_brain", "from another Brain", change=lambda c: c.update(
         brain="corpus-x@0000000000000000", brain_instance="corpus-x@0000000000000000"))
     unassigned("bad_digest", "a context that changed",
@@ -917,13 +922,10 @@ def seed_managed(root, unedited=False):
                parts=[text("an attachment gone"),
                       {"type": "file", "ref": lost, "media_type": "text/plain"}])
     os.remove(held.path(root, lost_digest))
-    # A request edited after it was accepted: refused naming a version only Python reads.
-    edited = unassigned("edited", "as first asked")
-    if unedited:
-        # Nothing among `"all"` that only Python words.
-        for key in ("edited", "asking", "retired"):
-            cv.assign(out[key], builder, by=owner)
-    else:
+    # A request edited after it was accepted: refused naming a version only Python reads. With
+    # `unedited`, nothing among `"all"` is only Python's to word.
+    if not unedited:
+        edited = unassigned("edited", "as first asked")
         versions.edit(cv, edited, by=owner, text="asked otherwise")
     intake = cv.define_persona("Intake", "Carry what is addressed to nobody.")
     out["designation"] = cv.designate_intake_carrier(coach, intake, attributed_to=owner)
