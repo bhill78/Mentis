@@ -351,7 +351,7 @@ pub(crate) fn progress(
         }
         let mut line: HashSet<String> = {
             let mut scope = rec.scope();
-            mentis_rules::history_of(&mut scope, &mentis_record::Id(id.clone()))
+            mentis_ops::rules::history_of(&mut scope, &mentis_record::Id(id.clone()))
                 .map_err(refused)?
                 .into_iter()
                 .collect()
