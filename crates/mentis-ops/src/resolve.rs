@@ -266,6 +266,10 @@ fn held_admission(
     let body = Object::exactly(body)?;
     let envelope = Object::or_empty(body.get_or_null("envelope").text())?;
     let acquired = envelope.is_truthy("bulk_source")?;
+    // `observation(e)` of a truthy value that is no object raises in Python.
+    if acquired && !envelope.get_or_null("bulk_source").text().starts_with('{') {
+        return Err(forward("an observation that isn't an object"));
+    }
     let held = body.says("content", "held")?;
     if !acquired && !held {
         return Ok(None);
