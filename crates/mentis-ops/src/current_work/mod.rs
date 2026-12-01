@@ -246,8 +246,9 @@ impl CurrentWork {
                 .items
                 .due(clock)
         });
-        // A MERGE OR A DEPLOY WRITES NOTHING: items that asked git, every `GIT_S`
-        let git: Vec<String> = self.with(|model| {
+        // A MERGE OR A DEPLOY WRITES NOTHING: every `GIT_S`, what items asked git is asked again,
+        // and those whose answer differs are projected again
+        let asking: Vec<Arc<items::Projected>> = self.with(|model| {
             let model = model.expect("an update is asked only of a model");
             if clock - model.git_at >= items::GIT_S {
                 model.items.git()
@@ -255,7 +256,11 @@ impl CurrentWork {
                 Vec::new()
             }
         });
-        let git_due = !git.is_empty();
+        let git_due = !asking.is_empty();
+        let git: Vec<String> = match self.projector() {
+            Some(projector) if git_due => projector.git_moved(&asking),
+            _ => Vec::new(),
+        };
         // WHAT THIS PROCESS OBSERVES OF RUNS MOVES WITH NO WRITE (`rtsig`)
         let observed = self.projector().and_then(|p| p.observation());
         let (moved, handles) = self.with(|model| {
@@ -268,7 +273,12 @@ impl CurrentWork {
             }
             (moved, handles)
         });
-        if now == cursor && due.is_empty() && !moved && !git_due {
+        if now == cursor && due.is_empty() && !moved && git.is_empty() {
+            if git_due
+                && let Some(model) = self.model.write().unwrap_or_else(|e| e.into_inner()).as_mut()
+            {
+                model.git_at = clock;
+            }
             return Ok(());
         }
         let Some(tail) = since(scope.as_mut(), cursor, CAP)? else {
@@ -402,6 +412,13 @@ impl CurrentWork {
         *gate.lock().unwrap_or_else(|e| e.into_inner()) += 1;
         changed.notify_all();
         got
+    }
+
+    /// Make the pass that asks git again due now (a test, a measurement).
+    pub fn git_overdue(&self) {
+        if let Some(model) = self.model.write().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            model.git_at = 0.0;
+        }
     }
 
     /// Whether the items are projected with what this process observes of runs.

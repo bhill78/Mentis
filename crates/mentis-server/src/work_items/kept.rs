@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use mentis_ops::OpError;
 use mentis_ops::acts::Act as OpsAct;
-use mentis_ops::current_work::items::{Below, Projected, Projector};
+use mentis_ops::current_work::items::{Below, GitAsked, GitQuestion, Projected, Projector};
 use mentis_ops::current_work::relations::Relations;
 use mentis_record::pyjson::Py;
 use mentis_record::{Flow, Param, ReadScope};
@@ -64,7 +64,8 @@ impl KeptItems {
 
     /// What the server runs (`stage.deployed_commit()`: `code.commit`, `code.commit_why_not`), as
     /// `front::deployed` reads it from the code root at start.
-    /// Items that asked git are projected again within `GIT_S` of it.
+    /// Set before the first build: an item whose stage needed it and didn't have it is not
+    /// projected again for its coming.
     pub fn set_deployed(&self, deployed: Deployed) {
         *self.deployed.write().unwrap_or_else(|e| e.into_inner()) = Some(deployed);
     }
@@ -290,6 +291,18 @@ impl KeptItems {
             .details
             .iter()
             .any(|a| a.is("execution-started") && !ended.contains(a.id.as_str()));
+        let mut git = ctx.stage_git.git.take_asked();
+        // THE RECORD FAILED A PROJECTION THAT ASKED GIT: it is read again at the next git pass,
+        // as Python reads every item that asked git again
+        if matches!(got, Err(Stop::Write(_))) && ctx.stage_git.used {
+            git.push(GitAsked {
+                question: GitQuestion::Tip {
+                    repo: String::new(),
+                    rev: String::new(),
+                },
+                said: "".into(),
+            });
+        }
         let got = match got {
             Ok(_) if moves && observed.faulty => Err(Stop::Forward(
                 "a run observation this can't read, which this item's words depend on",
@@ -308,7 +321,7 @@ impl KeptItems {
                     under,
                     due,
                     moves,
-                    git: ctx.stage_git.used,
+                    git,
                     scope: tree,
                 }
             }
@@ -318,7 +331,7 @@ impl KeptItems {
                 under,
                 due: None,
                 moves,
-                git: ctx.stage_git.used,
+                git,
                 scope: Vec::new(),
             },
         }
@@ -339,6 +352,16 @@ impl Projector for KeptItems {
             .iter()
             .map(|t| self.one(scope, t, viewer.as_deref(), &observed, now, relations))
             .collect())
+    }
+
+    fn git_moved(&self, asked: &[Arc<Projected>]) -> Vec<String> {
+        // ONE PASS ASKS EACH QUESTION ONCE, however many items asked it
+        let mut git = crate::git_read::Git::default();
+        asked
+            .iter()
+            .filter(|p| !p.git.iter().all(|said| git.still(said)))
+            .map(|p| p.id.clone())
+            .collect()
     }
 
     fn runtime_why_not(&self) -> Option<String> {

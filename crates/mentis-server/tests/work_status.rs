@@ -12,7 +12,11 @@ mod support;
 use std::path::Path;
 
 use mentis_record::{Brain, BrainOpener, ReadClass, RecordReader};
-use mentis_server::work_items::{project_json, project_json_deployed, trunk_status_json};
+use mentis_ops::current_work::CurrentWork;
+use mentis_server::git_read::counts;
+use mentis_server::work_items::{
+    KeptItems, project_json, project_json_deployed, trunk_status_json,
+};
 use serde_json::Value as Json;
 
 const TRANSITIONS: [&str; 30] = [
@@ -499,6 +503,51 @@ fn run_git(seed: u64) {
         "produced work, seed {seed}: {compared} items compared, {staged} staged from git;          stages reached through git: {stages:?}"
     );
     assert!(staged > 20, "items staged from git: {staged}");
+    kept_through_git(&dir, &repo, &shas[8]);
+}
+
+/// The kept model's git pass: with the repository unchanged nothing is read again and nothing is
+/// projected; moved, the items whose answers differ are projected, and the model is then what a
+/// fresh build holds.
+fn kept_through_git(dir: &Path, repo: &Path, deployed: &str) {
+    let brain = Brain::open(dir).unwrap();
+    let items = KeptItems::new(dir.to_path_buf());
+    items.set_deployed((Some(deployed.to_owned()), None));
+    let kept = CurrentWork::new();
+    kept.set_projector(items);
+    kept.refresh(&brain).unwrap();
+    let asked = kept.with(|m| m.expect("built").items.git().len()) as u64;
+    assert!(asked > 3, "items that asked git: {asked}");
+    let pass = || {
+        let (was, read) = (kept.stats().projected, counts());
+        kept.git_overdue();
+        kept.refresh(&brain).unwrap();
+        let now = counts();
+        (
+            kept.stats().projected - was,
+            (now.objects - read.objects, now.indexes - read.indexes),
+        )
+    };
+    for _ in 0..3 {
+        assert_eq!(pass(), (0, (0, 0)), "an idle pass with an unchanged repository");
+    }
+    let mut moved = 0;
+    for step in 0..2 {
+        if step == 0 {
+            commit(repo, 60);
+        } else {
+            // work not yet in main arrives there: items' stages move with no write
+            git(repo, &["merge", "-q", "--no-ff", "-X", "theirs", "-m", "side again", "side"]);
+            commit(repo, 61);
+        }
+        let (projected, _) = pass();
+        assert!(projected > 0 && projected <= asked, "{projected} of {asked}");
+        moved += projected;
+        assert_eq!(pass(), (0, (0, 0)), "and then at rest");
+        kept.git_overdue();
+        assert_eq!(kept.reconcile(&brain).unwrap(), Vec::<String>::new(), "step {step}");
+    }
+    println!("git passes projected {moved} items; {asked} asked git");
 }
 
 #[test]

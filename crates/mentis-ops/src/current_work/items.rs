@@ -13,8 +13,11 @@
 //! `stage.RESUME_GRACE_S`) carries when that ends ([`Projected::due`]); the next pass after it
 //! projects the item again, once.
 //!
-//! **Git.** A merge or a deploy writes nothing to the record: an item whose stage asked git
-//! ([`Projected::git`]) is projected again every [`GIT_S`] (`current_work.GIT_S`).
+//! **Git.** A merge or a deploy writes nothing to the record. Each item holds what its stage asked
+//! git and what git said ([`Projected::git`]); every [`GIT_S`] (`current_work.GIT_S`) those
+//! questions are asked again, each once a pass, and an item is projected again only where an
+//! answer differs ([`Projector::git_moved`]). Python projects every such item again; with the
+//! record and the answers the same, a projection is the same.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -38,11 +41,32 @@ pub struct Projected {
     /// A run in its tree that no end names (`_project`'s `rt`): what this process observes of runs
     /// can move it with no write.
     pub moves: bool,
-    /// Its stage asked git (`ctx.git_used`).
-    pub git: bool,
+    /// What its stage asked git (`ctx.git_used`), each question once, with git's answer.
+    pub git: Vec<GitAsked>,
     /// The trunk and every act under it (`[act, *ctx.descendants(act)]`, the model's `below`), as
     /// much of each as a scoped read asks (`_in_scope`, `_left_out_unseen`).
     pub scope: Vec<Below>,
+}
+
+/// A question an item's stage asks git of a repository.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum GitQuestion {
+    /// Where `rev` points.
+    Tip { repo: String, rev: String },
+    /// Whether `commit` is in `tip`'s history.
+    Contains {
+        repo: String,
+        tip: String,
+        commit: String,
+    },
+}
+
+/// A question and what git said then. An empty `said` is no answer of git's: the item is
+/// projected again at the next pass.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitAsked {
+    pub question: GitQuestion,
+    pub said: Box<str>,
 }
 
 /// One act of a trunk's tree, as the `active_since` ledger reads it.
@@ -61,7 +85,7 @@ pub struct Below {
     pub no_continuation: bool,
 }
 
-/// How often items whose stage asked git are projected again (s).
+/// How often what items asked git is asked again (s).
 pub const GIT_S: f64 = 60.0;
 
 /// What projects the items: the server's, over its own readers.
@@ -79,6 +103,12 @@ pub trait Projector: Send + Sync {
     /// The Turns a reply link to `turn` changes the reply counts of: `turn` and every Turn above
     /// it in its thread (`_thread_above`).
     fn thread_above(&self, scope: &mut dyn ReadScope, turn: &str) -> Result<Vec<String>, OpError>;
+
+    /// Of these items, which asked git a question it now answers otherwise: those are projected
+    /// again. A projector that cannot ask again names them all.
+    fn git_moved(&self, asked: &[Arc<Projected>]) -> Vec<String> {
+        asked.iter().map(|p| p.id.clone()).collect()
+    }
 
     /// The first entry of `id`'s supersession line: what a name is kept under (`_root_of`).
     fn root_of(&self, scope: &mut dyn ReadScope, id: &str) -> Result<String, OpError>;
@@ -138,11 +168,11 @@ impl Items {
     }
 
     /// The items whose stage asked git.
-    pub fn git(&self) -> Vec<String> {
+    pub fn git(&self) -> Vec<Arc<Projected>> {
         self.held
             .values()
-            .filter(|p| p.git)
-            .map(|p| p.id.clone())
+            .filter(|p| !p.git.is_empty())
+            .cloned()
             .collect()
     }
 

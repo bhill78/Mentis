@@ -20,11 +20,32 @@ pub mod objects;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use mentis_ops::current_work::items::{GitAsked, GitQuestion};
 use mentis_record::pyunicode::isspace;
 
 use objects::{Kind, Miss, Oid, Store, hex, parse_hex, tag_target};
+
+/// What reading repositories has cost this process: ref files read, objects read from a store
+/// (loose or packed, a delta's bases included), pack indexes opened.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub files: u64,
+    pub objects: u64,
+    pub indexes: u64,
+}
+
+static FILES: AtomicU64 = AtomicU64::new(0);
+
+pub fn counts() -> Counts {
+    Counts {
+        files: FILES.load(Ordering::Relaxed),
+        objects: objects::OBJECTS.load(Ordering::Relaxed),
+        indexes: objects::INDEXES.load(Ordering::Relaxed),
+    }
+}
 
 /// What git would answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,6 +111,7 @@ fn plain(p: PathBuf) -> PathBuf {
 /// UTF-8 makes Python raise something else; it reads as None here too and only a ref that
 /// could not be read follows from it, so the caller is never told less than git would.
 fn read_text(p: &Path) -> Option<String> {
+    FILES.fetch_add(1, Ordering::Relaxed);
     let bytes = std::fs::read(p).ok()?;
     let text = String::from_utf8(bytes).ok()?;
     // text mode: universal newlines
@@ -235,10 +257,16 @@ fn peel(common: &Path, oid: Oid) -> Answer<String> {
         Err(w) => return Answer::Unsure(w),
     };
     let mut s = store.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(commit) = s.peeled(&oid) {
+        return Answer::Is(hex(&commit));
+    }
     let mut at = oid;
     for _ in 0..8 {
         match s.read(&at) {
-            Ok((Kind::Commit, _)) => return Answer::Is(hex(&at)),
+            Ok((Kind::Commit, _)) => {
+                s.keep_peeled(oid, at);
+                return Answer::Is(hex(&at));
+            }
             Ok((Kind::Tag, body)) => match tag_target(&body) {
                 Some((next, _)) => at = next,
                 None => return unsure("a tag this reader cannot read"),
@@ -313,6 +341,13 @@ impl Refs {
 
 /// `Git.contains`: whether `commit` is `tip` or one of its ancestors.
 pub fn contains(repo: &str, tip: &str, commit: &str) -> Answer<bool> {
+    contains_in(&mut HashMap::new(), repo, tip, commit)
+}
+
+/// What alters each repository's history, looked at once for a [`Git`].
+type Altered = HashMap<PathBuf, Option<String>>;
+
+fn contains_in(altered: &mut Altered, repo: &str, tip: &str, commit: &str) -> Answer<bool> {
     if tip.is_empty() {
         return Answer::Why("no commit to look in".into());
     }
@@ -324,8 +359,11 @@ pub fn contains(repo: &str, tip: &str, commit: &str) -> Answer<bool> {
         Ok(d) => d,
         Err(a) => return recast(a),
     };
-    if let Some(why) = history_altered(&common) {
-        return Answer::Unsure(why);
+    if let Some(why) = altered
+        .entry(common.clone())
+        .or_insert_with(|| history_altered(&common))
+    {
+        return Answer::Unsure(why.clone());
     }
     let store = match store(&common) {
         Ok(s) => s,
@@ -341,22 +379,11 @@ pub fn contains(repo: &str, tip: &str, commit: &str) -> Answer<bool> {
     let Some(want) = want else {
         return Answer::Is(false);
     };
-    let mut seen: std::collections::HashSet<Oid> = std::collections::HashSet::new();
-    let mut todo = vec![from];
-    while let Some(c) = todo.pop() {
-        if c == want {
-            return Answer::Is(true);
-        }
-        if !seen.insert(c) {
-            continue;
-        }
-        match s.parents(&c) {
-            Ok(ps) => todo.extend(ps.into_iter().filter(|p| !seen.contains(p))),
-            Err(Miss::Absent) => return unsure(format!("{} is missing from the store", hex(&c))),
-            Err(Miss::Unsure(w)) => return Answer::Unsure(w),
-        }
+    match s.reaches(from, want) {
+        Ok(held) => Answer::Is(held),
+        Err((c, Miss::Absent)) => unsure(format!("{} is missing from the store", hex(&c))),
+        Err((_, Miss::Unsure(w))) => Answer::Unsure(w),
     }
-    Answer::Is(false)
 }
 
 /// What makes git's history differ from the commits' own parents: a shallow clone, grafts,
@@ -407,21 +434,80 @@ fn store(common: &Path) -> Result<Arc<Mutex<Store>>, String> {
     Ok(s)
 }
 
-/// One read's tips, each resolved once (`stage.Git`'s `_tips`).
+/// One read's questions (`stage.Git`): each asked once, kept in the order first asked with what
+/// was said, so that the same questions can be put again later ([`Git::still`]).
 #[derive(Default)]
 pub struct Git {
     tips: HashMap<(String, String), Answer<String>>,
+    held: HashMap<(String, String, String), Answer<bool>>,
+    altered: Altered,
+    asked: Vec<GitQuestion>,
+}
+
+/// An answer as kept to compare.
+fn said<T: std::fmt::Debug>(a: &Answer<T>) -> Box<str> {
+    format!("{a:?}").into_boxed_str()
 }
 
 impl Git {
     pub fn tip(&mut self, repo: &str, r: &str) -> Answer<String> {
-        self.tips
-            .entry((repo.to_owned(), r.to_owned()))
-            .or_insert_with(|| tip(repo, r))
-            .clone()
+        let key = (repo.to_owned(), r.to_owned());
+        if let Some(got) = self.tips.get(&key) {
+            return got.clone();
+        }
+        let got = tip(repo, r);
+        self.asked.push(GitQuestion::Tip {
+            repo: key.0.clone(),
+            rev: key.1.clone(),
+        });
+        self.tips.insert(key, got.clone());
+        got
     }
 
     pub fn contains(&mut self, repo: &str, tip: &str, commit: &str) -> Answer<bool> {
-        contains(repo, tip, commit)
+        let key = (repo.to_owned(), tip.to_owned(), commit.to_owned());
+        if let Some(got) = self.held.get(&key) {
+            return got.clone();
+        }
+        let got = contains_in(&mut self.altered, repo, tip, commit);
+        self.asked.push(GitQuestion::Contains {
+            repo: key.0.clone(),
+            tip: key.1.clone(),
+            commit: key.2.clone(),
+        });
+        self.held.insert(key, got.clone());
+        got
+    }
+
+    /// Every question asked since the last take, each once, with what was said.
+    pub fn take_asked(&mut self) -> Vec<GitAsked> {
+        std::mem::take(&mut self.asked)
+            .into_iter()
+            .filter_map(|question| {
+                let said = match &question {
+                    GitQuestion::Tip { repo, rev } => {
+                        said(self.tips.get(&(repo.clone(), rev.clone()))?)
+                    }
+                    GitQuestion::Contains { repo, tip, commit } => said(self.held.get(&(
+                        repo.clone(),
+                        tip.clone(),
+                        commit.clone(),
+                    ))?),
+                };
+                Some(GitAsked { question, said })
+            })
+            .collect()
+    }
+
+    /// Whether git answers this question as it did.
+    pub fn still(&mut self, asked: &GitAsked) -> bool {
+        if asked.said.is_empty() {
+            return false;
+        }
+        let now = match &asked.question {
+            GitQuestion::Tip { repo, rev } => said(&self.tip(repo, rev)),
+            GitQuestion::Contains { repo, tip, commit } => said(&self.contains(repo, tip, commit)),
+        };
+        now == asked.said
     }
 }
