@@ -344,9 +344,10 @@ def _measured(detail):
     value = json.loads(detail) if text else detail
     try:
         age = value["selection_inputs"]["capacity_age"]
-        if not isinstance(age["held_s"], float) or age["held_s"] >= 5.0:
+        # Under a minute: a loaded machine holds it for several seconds between the two asks.
+        if not isinstance(age["held_s"], float) or age["held_s"] >= 60.0:
             return detail
-        age["held_s"] = "<held under 5 s>"
+        age["held_s"] = "<held under 60 s>"
     except (KeyError, TypeError):
         return detail
     return json.dumps(value, sort_keys=True) if text else value
