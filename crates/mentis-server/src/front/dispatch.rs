@@ -61,6 +61,41 @@ pub(super) fn control_path(path: &str) -> bool {
     path == DRAIN_PATH
         || (path.starts_with("/api/work/") && path.ends_with("/stop"))
         || (path.starts_with("/api/runs/") && path.ends_with("/stop"))
+        || consent_run(path).is_some()
+}
+
+/// The run `/api/runs/<run>/consent` names (one segment, percent-decoded).
+pub(super) fn consent_run(path: &str) -> Option<String> {
+    let raw = path.strip_prefix("/api/runs/")?.strip_suffix("/consent")?;
+    let id = percent_decode(raw)?;
+    (!raw.contains('/') && !id.is_empty()).then_some(id)
+}
+
+/// `GET /api/runs/<run>/consent`: the consent in force and what became of every question.
+pub(super) async fn answer_consent_read(run: String, shared: &Shared) -> Written {
+    let Some(writer) = shared.writer() else {
+        return refuse(503, "the native consent reader could not open the Brain writer");
+    };
+    let root = shared.mirror.brain().to_path_buf();
+    let runs = shared.context.snapshots.runs().clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let (_, observed) = runs.observed();
+        let held = crate::run_consent::Held::of(observed.get(&run));
+        crate::run_consent::get(&writer, &root, &run, &held)
+    })
+    .await;
+    consent_answer(result)
+}
+
+fn consent_answer(result: Result<Result<String, crate::run_consent::Refused>, tokio::task::JoinError>) -> Written {
+    match result {
+        Ok(Ok(body)) => answers::send_json(200, &body, false, true),
+        Ok(Err((status, error))) => refuse(status, &error),
+        Err(error) => {
+            say(&format!("native consent task panicked: {error}"));
+            refuse(500, "the native consent task failed")
+        }
+    }
 }
 
 pub(super) async fn answer_control(
@@ -129,6 +164,18 @@ pub(super) async fn answer_control(
                 );
             }
         }
+    }
+    if let Some(run) = consent_run(path) {
+        let root = shared.mirror.brain().to_path_buf();
+        let runs = shared.context.snapshots.runs().clone();
+        let at = epoch();
+        let result = tokio::task::spawn_blocking(move || {
+            let (_, observed) = runs.observed();
+        let held = crate::run_consent::Held::of(observed.get(&run));
+            crate::run_consent::post(&writer, &root, &run, &held, &body, &mut || fresh("opr"), at)
+        })
+        .await;
+        return consent_answer(result);
     }
     let Some(raw) = path.strip_suffix("/stop") else {
         return refuse(404, "no native stop route");
