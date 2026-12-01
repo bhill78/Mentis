@@ -546,7 +546,7 @@ struct ReviewSignal {
 /// Python's `review_signal_of`: review is declared by the established Persona name or by a
 /// `repository.review_of`. The runtime to avoid is the latest non-review run that authored the
 /// reviewed request, preferring its delegated descendants when it coordinated other work.
-fn review_signal(
+pub(crate) fn review_signal(
     rec: &mut Rec<'_, '_>,
     persona: Option<&str>,
     repository: Option<&Py>,
@@ -649,7 +649,7 @@ fn authoring_runs(rec: &mut Rec<'_, '_>, request: &str) -> Result<Vec<Act>, Writ
     Ok(runs)
 }
 
-fn persona_name(rec: &mut Rec<'_, '_>, persona: Option<&str>) -> Result<String, WriteError> {
+pub(crate) fn persona_name(rec: &mut Rec<'_, '_>, persona: Option<&str>) -> Result<String, WriteError> {
     let Some(persona) = persona else {
         return Ok(String::new());
     };

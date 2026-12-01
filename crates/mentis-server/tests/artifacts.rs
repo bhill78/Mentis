@@ -472,7 +472,12 @@ fn what_rust_forwards_it_leaves_unwritten() {
             json!({"bytes_b64": b64(b"x"), "claimed_name": 7,
                                                     "op_key": "f4"}),
         ),
-        (magnet, "read_artifact", json!({"ref": s("asked")})),
+        // a Magnet-scoped return: Python's (its `read_artifact` is confined and answered here)
+        (
+            magnet.clone(),
+            "return_artifact",
+            json!({"bytes_b64": b64(b"x"), "op_key": "f6"}),
+        ),
         (
             session,
             "return_artifact",
@@ -486,6 +491,13 @@ fn what_rust_forwards_it_leaves_unwritten() {
         let got = rust_answer(&writer, &base, &step);
         assert!(got.get("forwarded").is_some(), "case {i} forwards: {got}");
     }
+    // A Magnet-scoped read is confined in the job before anything else: a Magnet id that isn't
+    // one confirms no scope, so it is refused in Python's words, at the `place` boundary.
+    let step = json!({"grant": magnet, "op": "read_artifact", "args": {"ref": s("asked")},
+                      "at": T0, "ids": ["x-1", "x-2"]});
+    let got = rust_answer(&writer, &base, &step);
+    assert_eq!(got["status"], json!(403), "{got}");
+    assert!(got.to_string().contains("place"), "{got}");
     drop(writer);
     task.join();
     assert_eq!(rows(&base), before, "nothing written");

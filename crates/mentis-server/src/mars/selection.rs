@@ -244,6 +244,45 @@ pub fn preference_binds(offers: &[NodeOffer], request: &Request) -> Result<bool,
     .is_none())
 }
 
+/// Every runtime the reachable nodes' catalogues list, available or not (`svc._backends()`).
+pub fn catalogued(offers: &[NodeOffer]) -> Vec<&Value> {
+    offers
+        .iter()
+        .filter(|offer| offer.backends_error.is_none())
+        .flat_map(|offer| offer.backends.iter())
+        .collect()
+}
+
+/// `execution_usable(runtime, ...)`'s answer in its words: `None` when `runtime` could take this
+/// work now, else why not. A judgement that cannot be made (no node, or no catalogue answered) is
+/// not a refusal (`runtime_judge`): `None`. `request` carries what the work requires, the model
+/// asked for, the holds and the tier; its runtime fields are not read.
+pub fn declines(offers: &[NodeOffer], runtime: &str, request: &Request, now: f64) -> Option<String> {
+    if offers.iter().all(|offer| offer.backends_error.is_some()) {
+        return None;
+    }
+    let listed = catalogued(offers);
+    let named = listed
+        .iter()
+        .find(|b| b.get("id").and_then(Value::as_str) == Some(runtime));
+    match named {
+        None => return Some(format!("{runtime} is not a runtime MARS lists")),
+        Some(b) if b.get("available") != Some(&Value::Bool(true)) => {
+            let reason = b
+                .get("reason")
+                .and_then(Value::as_str)
+                .filter(|r| !r.is_empty())
+                .unwrap_or("MARS gave no reason");
+            return Some(format!("{runtime} is not available: {reason}"));
+        }
+        Some(_) => {}
+    }
+    let offered = offered(offers, request, now).ok()?;
+    chooser::usable(&offered.places, runtime, &asking(request, None, None, &[]), now)
+        .ok()
+        .flatten()
+}
+
 /// What the nodes offer this request, before anything is judged.
 struct Offered {
     fixed_node: Option<String>,

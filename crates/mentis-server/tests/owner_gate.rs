@@ -788,3 +788,69 @@ async fn mfa_enrolment_recovery_and_disable_are_rust_owned() {
     assert_eq!(json_body(&security)["mfa"]["enabled"], false);
     assert!(seen.lock().unwrap().is_empty());
 }
+
+/// SECVERIFY (area 4): Python refuses EVERY state-changing request whose `Origin` is not this
+/// server's, before anything else is looked at (`_Handler.do_POST` -> `_refused_origin`). The
+/// front applied that only to its native stop/control doors: its owner login/logout/revoke doors
+/// and the native writes (record-only posts, Conversation turns, Sources, perspectives) went on
+/// for a foreign Origin. Not reachable from a browser alone (each also needs `X-Mentis-Client`,
+/// and a preflight grants nothing), but it is the first check Python makes, and here it was not
+/// made at all.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_from_another_origin_is_refused_by_every_door_the_front_answers() {
+    let (python, seen) = stand_in().await;
+    let dir = scratch("foreign-origin", &credential(&[("live", LATER)]));
+    let mut config = config(&dir, python, Some(ORIGIN));
+    std::fs::write(
+        config.route_table.as_ref().unwrap(),
+        r#"{"format":1,"routes":[
+            {"id":"record-only-post","method":"POST","path":"/fluid/api/posts","owner":"rust"},
+            {"id":"conversation-turns","method":"POST","path":"/api/conversations/{}/turns","owner":"rust"},
+            {"id":"conversation-participants","method":"POST","path":"/api/conversations/{}/participants","owner":"rust"},
+            {"id":"source-plan","method":"POST","path":"/api/sources/plan","owner":"rust"},
+            {"id":"source-bind","method":"POST","path":"/api/sources/bind","owner":"rust"},
+            {"id":"magnet-perspective-create","method":"POST","path":"/fluid/api/magnets/{}/perspectives","owner":"rust"},
+            {"id":"magnet-activate","method":"POST","path":"/fluid/api/magnets/{}/activate","owner":"rust"},
+            {"id":"static","method":"GET","path":"*","owner":"rust"}]}"#,
+    )
+    .unwrap();
+    let front = up(config).await.unwrap();
+    let live = "Cookie: mentis_owner_inst1=live\r\n";
+    for path in [
+        "/api/owner/logout",
+        "/api/owner/sessions/revoke",
+        "/api/owner/login",
+        "/fluid/api/posts",
+        "/api/conversations/c-1/turns",
+        "/api/conversations/c-1/participants",
+        "/api/sources/plan",
+        "/api/sources/bind",
+        "/fluid/api/magnets/m-1/perspectives",
+        "/fluid/api/magnets/m-1/activate",
+    ] {
+        for origin in ["https://evil.example", "null"] {
+            let got = post(
+                front,
+                path,
+                r#"{"all": true, "passphrase": "x"}"#,
+                &format!("{live}Origin: {origin}\r\n"),
+            )
+            .await;
+            assert!(status(&got).contains("403"), "{path} from {origin}: {got}");
+            assert!(got.contains("PermissionError"), "{path}: {got}");
+        }
+    }
+    assert!(seen.lock().unwrap().is_empty(), "nothing reached Python");
+    // the session the foreign requests tried to end is still live, and this server's own
+    // origin is admitted as before
+    let session = ask(front, "/api/owner/session", live).await;
+    assert_eq!(json_body(&session)["authenticated"], true, "{session}");
+    let logout = post(
+        front,
+        "/api/owner/logout",
+        "{}",
+        &format!("{live}Origin: {ORIGIN}\r\n"),
+    )
+    .await;
+    assert!(status(&logout).contains("200"), "{logout}");
+}

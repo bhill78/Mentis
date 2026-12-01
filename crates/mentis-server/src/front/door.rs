@@ -252,20 +252,29 @@ pub(super) async fn answer(
     };
     // A MAGNET-SCOPED GRANT is confined per target against one Magnet's collection scope
     // (`worker._magnet_confined`). Python's mirror never carries one (`mirror.mirrored`); a natively
-    // dispatched Magnet run's own does. The reads in [`MAGNET_NATIVE`] its narrowed set holds are
-    // confined here (`magnet_scope::decide`, held to Python's case for case) and then answered as
-    // any grant's; everything else, a refusal of what the set doesn't hold included (Python's
-    // carries `refusal` fields this door's doesn't say), is handed to Python with the grant
+    // dispatched Magnet run's own does. The operations in [`MAGNET_NATIVE`] its narrowed set holds
+    // are confined here (`magnet_scope::decide`, held to Python's case for case) and then answered
+    // as any grant's; an operation the narrowed set doesn't hold is refused here as Python's door
+    // refuses it, before any confinement (`web._routes`; `_authority_now` never moves a Magnet
+    // scope). Every other operation it holds is handed to Python with the grant
     // (`connection::handed_over`).
     let magnet = rules::magnet_kind(&granted.grant().scope).is_some();
+    // NOTHING BEYOND A MAGNET'S NARROWED SET IS JUDGED BY THE AUTHORITY IN FORCE: Python never
+    // moves a Magnet scope (`_authority_now`), so such an op is refused below, before any branch
+    // that would read the work's authority (`turns::admits_in_job`) or write.
+    let mut magnet_refuses = false;
     if magnet {
         let allowed = rules::permitted(
             Some(&granted.grant().scope),
             granted.grant().operations.as_deref(),
         );
-        if !(allowed.contains(&op.as_str()) && MAGNET_NATIVE.contains(&op.as_str())) {
+        if allowed.contains(&op.as_str())
+            && !MAGNET_NATIVE.contains(&op.as_str())
+            && !turns::MAGNET_SERVED.contains(&op.as_str())
+        {
             return Door::Forward("a Magnet scope Python confines");
         }
+        magnet_refuses = !allowed.contains(&op.as_str());
     }
     // Python resolves the path and words the refusal. Exactly the pull's says the same as it would.
     let brain = shared.mirror.brain().to_string_lossy();
@@ -283,9 +292,12 @@ pub(super) async fn answer(
     // supply act, a second lease). So the tail's checks are asked first, and a refusal forwards
     // with nothing written; once the job has run, the tail sends what it committed whatever its
     // checks then say (`tail::answer_committed`).
-    let writes = (artifacts::MOVED.contains(&op.as_str()) && shared.writes("artifacts"))
-        || (leases::MOVED.contains(&op.as_str()) && op != "resources" && shared.writes("leases"))
-        || turn_writes(shared, &op);
+    let writes = !magnet_refuses
+        && ((artifacts::MOVED.contains(&op.as_str()) && shared.writes("artifacts"))
+            || (leases::MOVED.contains(&op.as_str())
+                && op != "resources"
+                && shared.writes("leases"))
+            || turn_writes(shared, &op));
     if writes && granted.of_this_brain() {
         if let Err(why) = check_grant(&granted, shared) {
             return Door::Forward(why);
@@ -301,7 +313,11 @@ pub(super) async fn answer(
             Some(&granted.grant().scope),
             granted.grant().operations.as_deref(),
         );
-        let confined = if magnet && allowed.contains(&op.as_str()) {
+        // (A Magnet exchange's write is confined in its own job, inside its op key: `turns`.)
+        let confined = if magnet
+            && allowed.contains(&op.as_str())
+            && !turns::MAGNET_SERVED.contains(&op.as_str())
+        {
             match magnet_confined(&op, &args, &granted, shared).await {
                 Ok(refused) => refused,
                 Err(why) => return forward_or_busy(why),
@@ -311,6 +327,8 @@ pub(super) async fn answer(
         };
         if let Some(refused) = confined {
             refused
+        } else if magnet_refuses {
+            (403, rules::not_permitted_body(&op, Some(&granted.grant().scope), &allowed))
         } else if allowed.contains(&op.as_str()) && artifacts::MOVED.contains(&op.as_str()) {
             match artifact_answer(&op, &args, &granted, shared).await {
                 Ok(answered) => answered,
@@ -428,8 +446,7 @@ pub(super) async fn answer(
             // the minted grant lacks is Python's to admit or word (secverify area 2).
             return Door::Forward("an organising op the minted grant lacks");
         } else {
-            let words = rules::not_permitted_words(&op, Some(&granted.grant().scope), &allowed);
-            (403, rules::refused_body(&words))
+            (403, rules::not_permitted_body(&op, Some(&granted.grant().scope), &allowed))
         }
     };
     let answered = answers::send_json(status, &body, false, client_closes);
@@ -446,10 +463,24 @@ pub(super) async fn answer(
     .await
 }
 
-/// The reads a Magnet-scoped grant is confined for here (`magnet_scope::decide`) and then answered
-/// as any grant's (`worker_reads`, which reads nothing of the grant). Every other operation it may
-/// call is Python's, with its grant handed over.
-const MAGNET_NATIVE: [&str; 4] = ["kinds", "capabilities", "history", "resolve"];
+/// The operations a Magnet-scoped grant is confined for here (`magnet_scope::decide`) and then
+/// answered as any grant's: reads of the grant's Participant and execution at most (`worker_reads`,
+/// `object_worker_reads`' `check_rendering`, a Conversation's `orient`), `read_artifact` (its reach
+/// is `artifacts::reachable`'s, this Magnet's own material first), and the leases, held by the
+/// grant's Participant and execution as any grant's are (`worker._resource_operation`). Every
+/// other operation it may call is Python's, with its grant handed over.
+const MAGNET_NATIVE: [&str; 10] = [
+    "kinds",
+    "read_artifact",
+    "capabilities",
+    "history",
+    "resolve",
+    "orient",
+    "check_rendering",
+    "claim_resource",
+    "release_resource",
+    "resources",
+];
 
 /// `worker._magnet_confined` for one of [`MAGNET_NATIVE`]: `Ok(None)` to answer it as any grant's,
 /// `Ok(Some(refusal))` in Python's words, and `Err` to forward (Python decides) or answer busy. Read
@@ -647,7 +678,8 @@ async fn artifact_answer(
 ) -> Result<(u16, String), &'static str> {
     let identity = granted.grant().identity.clone().ok_or("no identity mirrored")?;
     let quick = granted.grant().scope == rules::TRANSIENT_SCOPE;
-    if !(quick || matches!(granted.grant().scope.as_str(), "worker" | "organising")) {
+    let magnet_read = op == "read_artifact" && rules::magnet_kind(&granted.grant().scope).is_some();
+    if !(quick || magnet_read || matches!(granted.grant().scope.as_str(), "worker" | "organising")) {
         return Err("a scope whose reach is Python's");
     }
     if !quick && identity.participant.as_deref().is_none_or(str::is_empty) {
@@ -789,6 +821,8 @@ async fn turn_answer(
     let identity = granted.grant().identity.clone().ok_or("no identity mirrored")?;
     if !matches!(granted.grant().scope.as_str(), "worker" | "organising")
         && !(granted.grant().scope == "manual-session" && turns::SESSION_SERVED.contains(&op))
+        && !(rules::magnet_kind(&granted.grant().scope).is_some()
+            && turns::MAGNET_SERVED.contains(&op))
     {
         return Err("a scope whose reach is Python's");
     }
@@ -802,7 +836,7 @@ async fn turn_answer(
         return Err("arguments pyjson can't hold");
     };
     let window = shared.context.window.clone();
-    let bundle = window.bundle().map_err(|_| "a render bundle Python words")?;
+    let bundle = std::sync::Arc::new(window.bundle().map_err(|_| "a render bundle Python words")?);
     let writer = shared.writer().ok_or("no writer")?;
     let grant = artifacts::Grant {
         scope: granted.grant().scope.clone(),
@@ -819,25 +853,42 @@ async fn turn_answer(
     };
     let op = op.to_owned();
     let report_at = shared.native_via.clone();
-    let ran = tokio::task::spawn_blocking(move || {
-        writer.run(move |tx| {
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0.0, |since| since.as_secs_f64());
-            let mut next = new_id;
-            let token = || crate::session_grant::token().ok();
-            let mut world = turns::World {
-                now,
-                new_id: &mut next,
-                window: &window,
-                bundle: &bundle,
-                report_at: Some(&report_at),
-                token: &token,
-            };
-            turns::job(tx, &op, &grant, &parsed, &mut world)
+    // ONE JOB, AND A SECOND GIVEN THE CATALOGUES only when the first says it must judge a runtime
+    // against them (`turns::NEEDS_OFFERS`): the first wrote nothing (a forward rolls it back).
+    let mut offers: Option<Vec<crate::mars::NodeOffer>> = None;
+    let ran = loop {
+        let judged = offers.is_some();
+        let (writer, window, bundle, report_at) =
+            (writer.clone(), window.clone(), bundle.clone(), report_at.clone());
+        let (grant, op, parsed, offered) = (grant.clone(), op.clone(), parsed.clone(), offers.take());
+        let ran = tokio::task::spawn_blocking(move || {
+            writer.run(move |tx| {
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0.0, |since| since.as_secs_f64());
+                let mut next = new_id;
+                let token = || crate::session_grant::token().ok();
+                let mut world = turns::World {
+                    now,
+                    new_id: &mut next,
+                    window: &window,
+                    bundle: &bundle,
+                    report_at: Some(&report_at),
+                    token: &token,
+                    offers: offered.as_deref(),
+                };
+                turns::job(tx, &op, &grant, &parsed, &mut world)
+            })
         })
-    })
-    .await;
+        .await;
+        let wants_offers = matches!(&ran, Ok(Err(e))
+            if leases::forwarded(e).is_some_and(|why| why == turns::NEEDS_OFFERS));
+        if wants_offers && !judged {
+            offers = Some(shared.mars.offers().await);
+            continue;
+        }
+        break ran;
+    };
     // What the op asked the door to start, now that its write is durable: taken out of the answer
     // (the caller is not told it) and handed to the native dispatcher, as Python's route hands
     // `dispatches` to `dispatch_soon`. A replayed answer carries none.

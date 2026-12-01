@@ -3,13 +3,13 @@
 //!
 //! **Native for the shape real delegations take** (a new child, to an agent Participant, by
 //! Workflow activity or not, with its step's Persona and Disciplines, governed material,
-//! references, stated requirements and whether it is handed back). Everything this port does
-//! not read is decided before anything is written and forwards, so Python answers it whole:
-//! a hand-started session, picked-up discovered work, `execution_mode`,
-//! a named runtime, model or effort (and their
-//! bases), a parent that is a finding, a
-//! Participant with a declared runtime default (the MARS catalogue judges it), and an unseen
-//! follow-up of the owner's whose request Fluid routed.
+//! references, stated requirements and whether it is handed back), and for a named runtime,
+//! model or effort with their bases, and a Participant's declared default runtime: what MARS
+//! reports judges them (`resolve_runtime`, `_named_runtime_lacks`, `runtime_judge`), read from
+//! the catalogues the door hands a second job when the first asks (`turns::NEEDS_OFFERS`).
+//! Everything this port does not read is decided before anything is written and forwards, so
+//! Python answers it whole: a hand-started session, picked-up discovered work, `execution_mode`,
+//! a parent that is a finding, and an unseen follow-up of the owner's whose request Fluid routed.
 //!
 //! One keyed transaction: the Participant's place in the Conversation, the Turn, the child
 //! request and the `work-delegated` act. The door is handed the child's dispatch and starts it.
@@ -63,15 +63,58 @@ const DIFFICULTIES: [&str; 6] = [
 const TIERS: [&str; 3] = ["economy", "coding", "frontier"];
 
 /// The arguments this port does not read at all: each forwards, before anything is read.
-const FORWARDED: [(&str, &str); 7] = [
+const FORWARDED: [(&str, &str); 2] = [
     ("expectation", "picked-up discovered work"),
     ("execution_mode", "a stated execution mode"),
-    ("runtime", "a named runtime"),
-    ("model", "a named model"),
-    ("effort", "a named effort"),
-    ("constraint_basis", "a constraint's basis"),
-    ("constraint_bases", "a constraint's bases"),
 ];
+
+/// `_child_conversation(None)`: the Conversation the child will run in, asked as the write asks
+/// it (`_where(args["conversation"])`), or `None` where that write would refuse (its words are the
+/// write's to give, later).
+fn child_conversation(
+    rec: &mut Rec<'_, '_>,
+    w: &crate::turns::Who,
+    args: &Py,
+    parent: &str,
+) -> R<Option<String>> {
+    let Some(here) = w.here.clone().filter(|h| !h.is_empty()) else {
+        return Ok(None);
+    };
+    let asked = match args.get("conversation") {
+        None => return Ok(Some(here)),
+        Some(v) if !v.truthy() => return Ok(Some(here)),
+        Some(Py::Str(asked)) => asked.clone(),
+        Some(_) => return Ok(None),
+    };
+    if asked == here {
+        return Ok(Some(here));
+    }
+    if !crate::session_work::is_kind(rec, &asked, "conversation")? {
+        return Ok(None);
+    }
+    let opened = rec.children(parent)?.into_iter().any(|a| {
+        a.is("conversation-opened") && a.conversation.as_deref() == Some(&asked)
+    });
+    Ok(opened.then_some(asked))
+}
+
+/// The runtime, model and effort a delegation names (`constraints`).
+struct Constraints {
+    runtime: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
+}
+
+impl Constraints {
+    fn get(&self, field: &str) -> Option<&String> {
+        match field {
+            "runtime" => self.runtime.as_ref(),
+            "model" => self.model.as_ref(),
+            "effort" => self.effort.as_ref(),
+            _ => None,
+        }
+    }
+}
 
 fn strip(text: &str) -> &str {
     text.trim_matches(is_py_space)
@@ -1044,6 +1087,93 @@ pub(crate) fn delegate(
             )));
         }
     }
+    // THE RUNTIME, MODEL AND EFFORT this delegation names, and on what basis: one Turn per field,
+    // each checked on its own. The singular basis cites the runtime only.
+    let named = Constraints {
+        runtime: Some(stripped(args, "runtime")?).filter(|v| !v.is_empty()),
+        model: Some(stripped(args, "model")?).filter(|v| !v.is_empty()),
+        effort: Some(stripped(args, "effort")?).filter(|v| !v.is_empty()),
+    };
+    let basis = Some(stripped(args, "constraint_basis")?).filter(|v| !v.is_empty());
+    let mut bases: Vec<(String, String)> = Vec::new();
+    match args.get("constraint_bases") {
+        None | Some(Py::None) => {}
+        Some(Py::Dict(said)) => {
+            let mut strange: Vec<String> = said
+                .iter()
+                .map(|(k, _)| k.clone())
+                .filter(|k| !matches!(k.as_str(), "runtime" | "model" | "effort"))
+                .collect();
+            strange.sort();
+            strange.dedup();
+            if !strange.is_empty() {
+                return Ok(plain_refusal(format!(
+                    "`constraint_bases` names {}; it holds runtime, model and effort",
+                    listed(&strange)?
+                )));
+            }
+            for (k, v) in said {
+                if !v.truthy() {
+                    continue;
+                }
+                let Py::Str(v) = v else {
+                    return fwd("a constraint's basis that isn't text");
+                };
+                let v = strip(v);
+                if !v.is_empty() {
+                    match bases.iter_mut().find(|(held, _)| held == k) {
+                        Some(held) => held.1 = v.to_owned(),
+                        None => bases.push((k.clone(), v.to_owned())),
+                    }
+                }
+            }
+        }
+        Some(_) => {
+            return Ok(plain_refusal(
+                "`constraint_bases` holds a Turn per field: runtime, model, effort".into(),
+            ));
+        }
+    }
+    let mut unnamed: Vec<String> = bases
+        .iter()
+        .filter(|(k, _)| named.get(k).is_none())
+        .map(|(k, _)| k.clone())
+        .collect();
+    unnamed.sort();
+    if !unnamed.is_empty() {
+        return Ok(plain_refusal(format!(
+            "`constraint_bases` cites {}, which this delegation does not name",
+            listed(&unnamed)?
+        )));
+    }
+    if let Some(basis) = &basis
+        && named.runtime.is_some()
+        && !bases.iter().any(|(k, _)| k == "runtime")
+    {
+        bases.push(("runtime".into(), basis.clone()));
+    }
+    let mut cited_all: Vec<String> = Vec::new();
+    for cited in basis.iter().chain(bases.iter().map(|(_, v)| v)) {
+        if !cited_all.contains(cited) {
+            cited_all.push(cited.clone());
+        }
+    }
+    for cited in &cited_all {
+        let by_asker = crate::session_work::is_kind(rec, cited, "contribution")?
+            && rec
+                .entry(cited)?
+                .is_some_and(|e| e.attributed_to.as_deref() == Some(asked_by.as_str()));
+        if !by_asker {
+            return Ok(plain_refusal(format!(
+                "{} is not a Turn by the person who asked for this work, so it cannot be the \
+                 basis of a constraint on it",
+                repr(cited)?
+            )));
+        }
+        if !usable(rec, cited)? {
+            return fwd("a constraint's basis Python refuses in its own words");
+        }
+    }
     // What the work needs, stated structurally.
     let difficulty = stripped(args, "difficulty")?;
     if !difficulty.is_empty() && !DIFFICULTIES.contains(&difficulty.as_str()) {
@@ -1256,22 +1386,164 @@ pub(crate) fn delegate(
             listed(&inferred)?
         ));
     }
-    // A declared default is a constraint too, judged against what MARS reports: Python's.
-    let declared = crate::mars::admission::runtime_default(rec, &target)
-        .map_err(crate::artifacts::Stop::Write)?;
-    if declared.is_some_and(|d| d.runtime.is_some()) {
-        return fwd("a Participant with a declared runtime default, which the catalogue judges");
+    // WHICH RUNTIME, AND ON WHAT BASIS (`resolve_runtime`, `_delegated_judge`): a named runtime
+    // stays as named; otherwise the target's declared default binds when it could take this work
+    // now, judged against the catalogues (asked for by a second job: `turns::NEEDS_OFFERS`), and
+    // gives way to independent review.
+    let (_, author, _) =
+        crate::mars::admission::review_signal(rec, persona.as_deref(), repository.as_ref())
+            .map_err(crate::artifacts::Stop::Write)?;
+    let child_conversation = child_conversation(rec, &w, args, &parent)?;
+    let named_governed: Vec<String> = governed.clone().unwrap_or_default();
+    let mut judged_requires = requires.clone();
+    if let Some(child) = &child_conversation {
+        for r in crate::agent_post::material_requirements(
+            rec,
+            child,
+            persona.as_deref(),
+            &named_governed,
+        )? {
+            if !judged_requires.contains(&r) {
+                judged_requires.push(r);
+            }
+        }
+    }
+    let now = world.now;
+    let judging = |rec: &mut Rec<'_, '_>, tier: Option<&str>| -> R<crate::mars::selection::Request> {
+        Ok(crate::mars::selection::Request {
+            requires: judged_requires.clone(),
+            model: named.model.clone(),
+            tier: tier.map(str::to_owned),
+            standing: crate::mars::model::standing(rec.tx)?,
+            holds: crate::mars::quota::read(rec.tx, now)?,
+            auth_holds: crate::mars::auth::read(rec.tx, now)?,
+            ..crate::mars::selection::Request::default()
+        })
+    };
+    let mut runtime = named.runtime.clone();
+    // `(source, declaration)` of a runtime this records.
+    let mut source: Option<(&'static str, Option<String>)> = None;
+    if let Some(named_runtime) = named.runtime.clone() {
+        source = Some(("named", None));
+        // A named runtime stays as named; if it is the reviewed work's, the carrier is told.
+        if author.as_deref() == Some(named_runtime.as_str()) {
+            warnings.push(format!(
+                "runtime {named_runtime} is fixed (named) and is the runtime the reviewed work \
+                 ran on, so this review is not independent by runtime"
+            ));
+        }
+        let Some(offers) = world.offers else {
+            return fwd(crate::turns::NEEDS_OFFERS);
+        };
+        // ONE THAT LACKS WHAT THE WORK REQUIRES IS REFUSED HERE, before anything is written.
+        let listed = crate::mars::selection::catalogued(offers);
+        if let Some(lacking) =
+            crate::mars::chooser::named_lacks(&listed, &named_runtime, &judged_requires)
+        {
+            return Ok(plain_refusal(lacking));
+        }
+        // AND ONE KNOWN TO BE EXHAUSTED is said to the carrier before it runs.
+        let request = judging(rec, None)?;
+        if let Some(why) = crate::mars::selection::declines(offers, &named_runtime, &request, now) {
+            warnings.push(format!(
+                "the named runtime {named_runtime} cannot take this work now ({why}); it is a \
+                 preference, so Mentis will run the work on a capable runtime with capacity \
+                 instead"
+            ));
+        }
+    } else {
+        let declared = crate::mars::admission::runtime_default(rec, &target)
+            .map_err(crate::artifacts::Stop::Write)?;
+        if let Some(declared) = declared
+            && let Some(preferred) = declared.runtime.clone()
+        {
+            let Some(offers) = world.offers else {
+                return fwd(crate::turns::NEEDS_OFFERS);
+            };
+            let required_tier = routed
+                .as_ref()
+                .and_then(|r| r.get("required_tier"))
+                .and_then(Py::as_str)
+                .map(str::to_owned);
+            let request = judging(rec, required_tier.as_deref())?;
+            let binds = crate::mars::selection::declines(offers, &preferred, &request, now).is_none();
+            // `yield_to_review(declared, yields_to(cv, persona, author))`.
+            let review_persona = match persona.as_deref() {
+                Some(p) => crate::mars::admission::persona_name(rec, Some(p))
+                    .map_err(crate::artifacts::Stop::Write)?
+                    .to_lowercase()
+                    .contains("review"),
+                None => true,
+            };
+            let yields = review_persona && author.as_deref() == Some(preferred.as_str());
+            if binds && !yields {
+                runtime = Some(preferred);
+                source = Some(("participant-default", Some(declared.declaration)));
+            }
+        }
     }
     // Nothing says how hard this is, so its run gets the soft default tier, and is told so.
     if !tier {
-        warnings.push(
+        let place = match runtime.as_deref() {
+            None => String::new(),
+            Some(rt) => {
+                let backend = world.offers.and_then(|offers| {
+                    crate::mars::selection::catalogued(offers)
+                        .into_iter()
+                        .find(|b| b.get("id").and_then(serde_json::Value::as_str) == Some(rt))
+                });
+                match backend.and_then(|b| {
+                    crate::mars::chooser::adequate_first(b, "coding", named.model.as_deref())
+                }) {
+                    Some((model, effort)) => format!("; on {rt} that is {model} at {effort}"),
+                    None => format!("; on {rt} that is the runtime's coding-tier model"),
+                }
+            }
+        };
+        warnings.push(format!(
             "no difficulty was stated and none could be inherited from the work this continues, \
-             so the default tier \"coding\" applies. State `solution` (is the answer known? a \
-             small change whose answer is not known is open) and `reasoning` (how much thinking \
-             it needs, not its size) if the work needs more"
-                .into(),
-        );
+             so the default tier \"coding\" applies{place}. State `solution` (is the answer \
+             known? a small change whose answer is not known is open) and `reasoning` (how much \
+             thinking it needs, not its size) if the work needs more"
+        ));
     }
+    // `constraint_of`: what the request records of its runtime, model and effort.
+    let constrained = if runtime.is_some() || named.model.is_some() || named.effort.is_some() {
+        let mut out = pyjson::dict([
+            ("runtime", Py::opt_str(runtime.as_deref())),
+            ("model", Py::opt_str(named.model.as_deref())),
+            ("effort", Py::opt_str(named.effort.as_deref())),
+            ("requires", strs(&requires)),
+            ("supplied_by", Py::str(&w.actor)),
+            ("basis", Py::opt_str(basis.as_deref())),
+        ]);
+        if let Some((said, _)) = &source {
+            out.set("source", Py::str(*said));
+        }
+        let mut fields = Py::Dict(Vec::new());
+        if runtime.is_some() {
+            fields.set("runtime", Py::str(source.as_ref().map_or("named", |s| s.0)));
+        }
+        if named.model.is_some() {
+            fields.set("model", Py::str("named"));
+        }
+        if named.effort.is_some() {
+            fields.set("effort", Py::str("named"));
+        }
+        out.set("field_sources", fields);
+        if !bases.is_empty() {
+            out.set(
+                "constraint_bases",
+                Py::Dict(bases.iter().map(|(k, v)| (k.clone(), Py::str(v))).collect()),
+            );
+        }
+        if let Some((_, Some(declaration))) = &source {
+            out.set("declaration", Py::str(declaration));
+        }
+        Some(out)
+    } else {
+        None
+    };
     // Where it is said: the Conversation this run was dispatched into.
     let Some(conversation) = w.here.clone().filter(|h| !h.is_empty()) else {
         return fwd("a grant naming no Conversation");
@@ -1415,6 +1687,9 @@ pub(crate) fn delegate(
     if let Some(repository) = &repository {
         detail.set("repository", repository.clone());
     }
+    if let Some(constrained) = &constrained {
+        detail.set("constraints", constrained.clone());
+    }
     if let Some(routed) = &routed {
         detail.set("routing", routed.clone());
     }
@@ -1467,7 +1742,7 @@ pub(crate) fn delegate(
         Py::str(if reach.is_empty() { "work" } else { &reach }),
     );
     delegated.set("restricted", Py::Bool(restricted));
-    delegated.set("constraints", Py::None);
+    delegated.set("constraints", constrained.clone().unwrap_or(Py::None));
     if let Some(routed) = &routed {
         delegated.set("routing", routed.clone());
     }
