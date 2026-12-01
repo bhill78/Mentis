@@ -522,13 +522,6 @@ fn current_filing(rec: &mut Rec<'_, '_>, tid: &str, topic: &str) -> R<Option<Str
     Ok(links.into_iter().rfind(|id| !ended.contains(id)))
 }
 
-/// `anchors.included_in(corpus, turn, conversation)`.
-pub(crate) fn included_in(rec: &mut Rec<'_, '_>, turn: &str, conversation: &str) -> R<bool> {
-    Ok(linked_into_now(rec, turn)?
-        .iter()
-        .any(|here| here == conversation))
-}
-
 /// `cv.linked_into(tid)`.
 fn linked_into_now(rec: &mut Rec<'_, '_>, tid: &str) -> R<Vec<String>> {
     let links = links_from(rec, tid, LINKED_INTO)?;
@@ -1209,16 +1202,15 @@ fn comment_post(
         "author": by,
         "action": RECORD_ONLY,
         "replies_to": tid,
-        "parts": [{"type": "text", "text": text}],
+        "parts": [{"type": "anchor", "ref": aid}, {"type": "text", "text": text}],
     });
     if let Some(op) = body.get("op") {
         post["op"] = op.clone();
     }
-    let Some(mut asked) = agent_post::asked(&post) else {
+    let Some(asked) = agent_post::asked(&post) else {
         // Python's words: an operation key it refuses.
         return fwd("a comment the post door doesn't take");
     };
-    asked.anchor_reply(&aid);
     let posted = match agent_post::decide(rec, &asked, world)? {
         agent_post::Decision::Posted(posted) => posted,
         agent_post::Decision::Refused { status, body } => {

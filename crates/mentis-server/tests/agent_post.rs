@@ -379,6 +379,7 @@ fn steps(ids: &Value) -> Vec<Value> {
     unaddressed(ids, &mut out);
     recorded(ids, &mut out);
     choices(ids, &mut out);
+    quoting(ids, &mut out);
     numbered(out)
 }
 
@@ -529,6 +530,43 @@ fn recorded(ids: &Value, out: &mut Vec<(Value, Value)>) {
         {"type": "turn", "ref": s("done_result"), "text": "#9"}
     ]);
     out.push((referring, json!({})));
+}
+
+/// Replies and references to deleted material, and anchor parts: refused and recorded in Python's
+/// words.
+fn quoting(ids: &Value, out: &mut Vec<(Value, Value)>) {
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let (owner, c1, c4) = (s("owner"), s("c1"), s("c4"));
+    let anchor = |k: &str| json!({"type": "anchor", "ref": s(k)});
+    let words = json!({"type": "text", "text": "about that"});
+    let gone = json!({"type": "turn", "ref": s("gone"), "text": "#gone"});
+    let steps = [
+        ("q1", &c1, json!({"replies_to": s("gone")})),
+        ("q2", &c1, json!({"parts": [words, gone]})),
+        ("q3", &c1, json!({"replies_to": s("quoted"),
+              "parts": [anchor("quoted_anchor"), words]})),
+        ("q3", &c1, json!({"replies_to": s("quoted"),
+              "parts": [anchor("quoted_anchor"), words]})),
+        ("q4", &c1, json!({"replies_to": s("silent"),
+              "parts": [anchor("quoted_anchor"), words]})),
+        ("q5", &c4, json!({"replies_to": s("quoted"),
+              "parts": [anchor("quoted_anchor"), words]})),
+        ("q6", &c4, json!({"replies_to": s("linked"),
+              "parts": [anchor("linked_anchor"), words]})),
+        ("q7", &c1, json!({"parts": [anchor("quoted_anchor"), words]})),
+        ("q8", &c1, json!({"replies_to": s("quoted"),
+              "parts": [anchor("quoted_anchor"), anchor("linked_anchor")]})),
+        ("q9", &c1, json!({"replies_to": s("quoted"),
+              "parts": [{"type": "anchor", "ref": s("quoted")}, words]})),
+        ("q10", &c1, json!({"replies_to": s("quoted"),
+              "parts": [{"type": "anchor", "ref": "ent-000000000000"}]})),
+        ("q11", &c1, json!({"parts": [anchor("gone_anchor"), words], "replies_to": s("quoted")})),
+        ("q12", &c1, json!({"replies_to": s("gone"),
+              "parts": [anchor("gone_anchor"), words]})),
+    ];
+    for (op, conversation, extra) in steps {
+        out.push((note(conversation, &owner, op, extra), json!({})));
+    }
 }
 
 /// Each step with its moment and the ids it may mint.

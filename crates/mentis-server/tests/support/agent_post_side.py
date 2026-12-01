@@ -22,6 +22,7 @@ from types import SimpleNamespace
 
 from mentis import worker
 from mentis.api import open_corpus
+from mentis.conversation import anchors, versions
 from mentis.conversation.erasure import ConversationNotWritable
 from mentis.execution.mode import Refused as _ExecutionModeRefused
 from mentis.fluid import commands
@@ -118,6 +119,7 @@ def seed(root, carriers="one"):
     workspace = os.path.join(os.path.dirname(os.path.abspath(root)), "workspace")
     os.makedirs(workspace, exist_ok=True)
     earlier["workspace"] = workspace
+    earlier.update(_quoted(cv, owner, c1, c4))
     corpus.close()
     print(json.dumps({"owner": owner, **people, "coach_p": coach_p, "review_p": review_p,
                       "chosen_p": chosen_p, "c1": c1, "c2": c2, "c3": c3, "c4": c4, "c5": c5,
@@ -292,6 +294,25 @@ def _earlier_work(cv, corpus, owner, people, c1, c4, review_p):
     work("away", coach, c4, authority=["coordinate"])
     work("review", checker, detail={"persona": review_p,
                                     "routing": {"review": True, "required_tier": "frontier"}})
+    return out
+
+
+def _quoted(cv, owner, c1, c4):
+    """Anchors to quote and material taken back: a passage's anchor, an anchor on a Turn linked
+    into another Conversation, one on a Turn deleted since, and a dive's Conversation."""
+    def say(words, cid=c1):
+        return cv.say(cid, owner, [{"type": "text", "text": words}])
+
+    def anchor(turn):
+        return anchors.create_anchor(cv, {"version": turn, "type": "version"}, by=owner)["anchor"]
+
+    quoted = say("worth quoting")
+    linked = say("shared with the browser work")
+    cv.link_into(linked, c4, by=owner)
+    gone = say("to be taken back")
+    out = {"quoted": quoted, "quoted_anchor": anchor(quoted), "linked": linked,
+           "linked_anchor": anchor(linked), "gone": gone, "gone_anchor": anchor(gone)}
+    versions.delete(cv, gone, by=owner)
     return out
 
 

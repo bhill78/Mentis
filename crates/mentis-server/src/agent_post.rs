@@ -167,14 +167,6 @@ struct Intake {
 }
 
 impl Asked {
-    /// The post as `fluid.commands.comment` sends it: its first part the anchor it comments on, in
-    /// the Turn and in what the operation key's digest covers.
-    pub(crate) fn anchor_reply(&mut self, anchor: &str) {
-        let part = dict([("type", Py::str("anchor")), ("ref", Py::str(anchor))]);
-        self.parts.insert(0, part);
-        self.request.set("parts", Py::List(self.parts.clone()));
-    }
-
     fn action(&self) -> &'static str {
         match self.action {
             Action::AskParticipant => ACTION,
@@ -388,11 +380,16 @@ fn strings(value: Option<&Json>) -> Option<Vec<String>> {
 /// The inline references a part may be, beside text.
 const REFERENCES: [&str; 4] = ["topic", "turn", "conversation", "acquired"];
 
-/// One content part this module records as sent: text, or an inline reference by id. Staged bytes,
-/// objects and anchors are Python's to check.
+/// One content part this module records as sent: text, an inline reference by id, or an anchor
+/// (`anchors::check_parts`). Staged bytes and objects are Python's to check.
 fn part(value: &Json) -> Option<Py> {
     let object = value.as_object()?;
     let kind = object.get("type")?.as_str()?;
+    if kind == "anchor" {
+        let anchor = object.get("ref")?.as_str()?;
+        return (object.len() == 2 && !anchor.starts_with("staged:"))
+            .then(|| dict([("type", Py::str("anchor")), ("ref", Py::str(anchor))]));
+    }
     let text = object.get("text")?.as_str()?;
     if kind == "text" {
         return (object.len() == 2)
@@ -2256,47 +2253,6 @@ pub(crate) fn decide(
         if !turn {
             return fwd("a reply to something that isn't a Turn");
         }
-        if rec.presented(to)?.is_none_or(|now| now.deleted) {
-            return fwd("a reply to deleted material");
-        }
-    }
-    // An anchored reply (`anchors.check_parts`; only `Asked::anchor_reply` makes one): it replies
-    // to the Turn its anchor is in, said in a Conversation that Turn is in.
-    for part in &asked.parts {
-        if part.get("type").and_then(Py::as_str) != Some("anchor") {
-            continue;
-        }
-        let Some(aid) = part.get("ref").and_then(Py::as_str) else {
-            return fwd("an anchor part naming nothing");
-        };
-        let root = crate::anchors::anchor_turn(rec, aid)?;
-        if root.as_deref() != asked.replies_to.as_deref() {
-            return fwd("an anchored reply to another Turn");
-        }
-        let Some(root) = root else {
-            return fwd("an anchor in no Turn");
-        };
-        let home = crate::anchors::conversation_of(rec, &root)?;
-        if home.as_deref() != Some(cid) && !crate::fluid_commands::included_in(rec, &root, cid)? {
-            return Ok(refusal(dict([
-                (
-                    "error",
-                    Py::str(
-                        "an anchored reply is said in a Conversation the Turn it answers is in: its own, or one it is included in",
-                    ),
-                ),
-                ("anchor_conversation", Py::opt_str(home.as_deref())),
-            ])));
-        }
-    }
-    // Nothing new is built on a deleted Turn: referring to one is new use of it.
-    for part in &asked.parts {
-        if part.get("type").and_then(Py::as_str) == Some("turn")
-            && let Some(to) = part.get("ref").and_then(Py::as_str)
-            && rec.presented(to)?.is_some_and(|now| now.deleted)
-        {
-            return fwd("a reference to deleted material");
-        }
     }
     let unaddressed = match &asked.action {
         Action::AskMentis(said) => match intake_plan(rec, asked, said)? {
@@ -2345,6 +2301,24 @@ pub(crate) fn decide(
         }
         None => None,
     };
+    // Nothing new is built on a deleted Turn (`posting.post`): replying to it, or naming it as a
+    // reference, would use it as new provenance.
+    let mut used = vec![asked.replies_to.as_deref()];
+    used.extend(
+        asked
+            .parts
+            .iter()
+            .filter(|part| part.get("type").and_then(Py::as_str) == Some("turn"))
+            .map(|part| part.get("ref").and_then(Py::as_str)),
+    );
+    if let Some(body) = crate::versions::inert_refusal(rec, &used)? {
+        return Ok(refusal(body));
+    }
+    if let Some(body) =
+        crate::anchors::check_parts(rec, cid, &asked.parts, asked.replies_to.as_deref())?
+    {
+        return Ok(refusal(body));
+    }
     let mut writable = vec![cid];
     writable.extend(asked.replies_to.as_deref());
     rec.tx.ensure_writable(&writable)?;

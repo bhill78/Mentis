@@ -27,6 +27,7 @@ const PARTICIPANT: &str = "participant";
 const ANCHORS_IN: &str = "anchors-in";
 const REACTS_TO: &str = "reacts-to";
 const OPENED_FROM: &str = "opened-from";
+const LINKED_INTO: &str = "linked-into";
 const TOKEN_MAX: usize = 32;
 /// The Unicode version `unicode-segmentation` and Python's `regex` module both implement.
 const UNICODE_VERSION: &str = "17.0.0";
@@ -543,6 +544,95 @@ pub(crate) fn with_view(rec: &mut Rec<'_, '_>, mut out: Py) -> R<Py> {
         out.set(&key, value);
     }
     Ok(out)
+}
+
+// -- the anchor part on a Turn -------------------------------------------------------------------
+
+/// `check_parts(cv, conversation, parts, replies_to)`, the one rule for a Turn that carries an
+/// anchor part: an anchored reply, to the Turn the anchor is in and said in a Conversation that
+/// Turn is in, or the opening Turn of the Conversation opened from that anchor. `Some` is Python's
+/// refusal.
+pub(crate) fn check_parts(
+    rec: &mut Rec<'_, '_>,
+    conversation: &str,
+    parts: &[Py],
+    replies_to: Option<&str>,
+) -> R<Option<Py>> {
+    let found: Vec<&Py> = parts
+        .iter()
+        .filter(|part| part.get("type").and_then(Py::as_str) == Some("anchor"))
+        .collect();
+    let [part] = found.as_slice() else {
+        return Ok((!found.is_empty())
+            .then(|| dict([("error", Py::str("a Turn carries at most one anchor part"))])));
+    };
+    let asked = part.get("ref").cloned().unwrap_or(Py::None);
+    let aid = match one(rec, &asked, ANCHOR, "anchor")? {
+        Ok((aid, _)) => aid,
+        Err(Out::Refused(refusal)) => return Ok(Some(refusal)),
+        Err(Out::Barred(_)) => return fwd("a bar nobody set"),
+    };
+    let root = anchor_turn(rec, &aid)?;
+    match replies_to {
+        Some(replies_to) => {
+            if root.as_deref() != Some(replies_to) {
+                return Ok(Some(dict([
+                    (
+                        "error",
+                        Py::str("an anchored reply replies to the Turn its anchor is in"),
+                    ),
+                    ("anchor_turn", Py::opt_str(root.as_deref())),
+                    ("replies_to", Py::str(replies_to)),
+                ])));
+            }
+            let home = conversation_of(rec, replies_to)?;
+            if home.as_deref() != Some(conversation) && !included_in(rec, replies_to, conversation)?
+            {
+                return Ok(Some(dict([
+                    (
+                        "error",
+                        Py::str(
+                            "an anchored reply is said in a Conversation the Turn it answers is in: its own, or one it is included in",
+                        ),
+                    ),
+                    ("anchor_conversation", Py::opt_str(home.as_deref())),
+                ])));
+            }
+        }
+        None => {
+            let opened = links_from(rec, conversation, OPENED_FROM)?;
+            let opening = matches!(opened.as_slice(), [(_, to)] if *to == aid)
+                && rec.links_to(conversation, IN_CONVERSATION)?.is_empty();
+            if !opening {
+                return Ok(Some(dict([
+                    (
+                        "error",
+                        Py::str(
+                            "an anchor part without replies_to is only the opening Turn of a Conversation opened from that anchor; a reply names the Turn it answers",
+                        ),
+                    ),
+                    ("anchor", Py::str(aid)),
+                ])));
+            }
+        }
+    }
+    let mut ids: Vec<&str> = root.as_deref().into_iter().collect();
+    ids.push(&aid);
+    match inert(rec, &ids)? {
+        Ok(()) => Ok(None),
+        Err(Out::Refused(refusal)) => Ok(Some(refusal)),
+        Err(Out::Barred(_)) => fwd("a bar nobody set"),
+    }
+}
+
+/// `included_in(corpus, turn, conversation)`: a `linked-into` link there that nothing has ended.
+fn included_in(rec: &mut Rec<'_, '_>, turn: &str, conversation: &str) -> R<bool> {
+    for (link, to) in links_from(rec, turn, LINKED_INTO)? {
+        if to == conversation && versions::standing_of(rec, &link)?.superseded_by.is_empty() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 // -- reactions -----------------------------------------------------------------------------------
