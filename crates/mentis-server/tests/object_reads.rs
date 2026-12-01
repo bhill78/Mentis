@@ -87,6 +87,7 @@ fn context(brain: &Path) -> Context {
         runs: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
         needs_you: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
         conversation_work: Arc::new(mentis_ops::working_views::Registry::new(8)),
+    current_work: mentis_ops::current_work::CurrentWork::new(),
     }
 }
 
@@ -1187,6 +1188,7 @@ fn a_missing_bundle_forwards_what_needs_it_and_answers_what_does_not() {
         runs: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
         needs_you: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
         conversation_work: Arc::new(mentis_ops::working_views::Registry::new(8)),
+    current_work: mentis_ops::current_work::CurrentWork::new(),
     };
     let mut args = Map::new();
     args.insert("text".to_owned(), json!("plain words"));

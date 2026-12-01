@@ -167,7 +167,7 @@ fn carriers(scope: &mut dyn ReadScope, exps: &[&Act]) -> Result<HashMap<String, 
 }
 
 /// The owner Participant, as the baseline identifies them. `None` where the record names nobody.
-pub(crate) fn owner_of(scope: &mut dyn ReadScope) -> Result<Option<String>, RecordError> {
+pub fn owner_of(scope: &mut dyn ReadScope) -> Result<Option<String>, RecordError> {
     let mut owner = None;
     scope.query(OWNER, &[Param::Text(OWNER_ABOUT)], &mut |row| {
         owner = text(row, 0)?;

@@ -110,7 +110,8 @@ The first five rows are what R2 owns (`route-table.default.json`, `handlers/wind
 
 | Method | Path | Class | Census | Release |
 |---|---|---|---|---|
-| GET | `/api/work`, `/api/owed` | live | yes | r3 R6.2 |
+| GET | `/api/owed` | kept; Rust-owned (m3ops S1) from `mentis_ops::current_work` when the kept model is current, forwarding a model behind or failed, no participant, a `limit` that isn't plain digits, and an obligation it doesn't word | yes | r3 R6.2 |
+| GET | `/api/work` | live | yes | r3 R6.2; kept model S6 |
 | GET | `/fluid/api/home/work`, `/fluid/api/home/activity`, `/fluid/api/home/briefing`, `/fluid/api/work`, `/fluid/api/runs` | live | yes | r3 R6 |
 | GET | `/api/context` | composition | yes | r3 R6 |
 | GET | `/api/working` | live; `?count=1` durable, Rust-owned (M1, from the open-runs working view); the full form Rust-owned on a `--mars` front the dispatcher has told it is not draining, forwarding a run held here (its workers) and a request that may wait on delegated work (`_delegated`) | yes | r3 R6 |

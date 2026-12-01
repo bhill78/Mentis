@@ -31,6 +31,7 @@ mod window;
 mod worker;
 mod record_post;
 mod working;
+mod owed;
 
 pub use crate::pressure::READ_PATIENCE;
 
@@ -94,6 +95,7 @@ pub const ROUTES: &[Route] = &[
     working::ROUTE,
     working::ACTIVITY,
     capacity::ROUTE,
+    owed::ROUTE,
     source::PLAN,
     source::SWEEP,
     source::REVISE_SWEEP,
@@ -206,6 +208,8 @@ pub struct Context {
     /// Conversation work candidates kept by operational position for complete brief composition.
     pub conversation_work:
         Arc<mentis_ops::working_views::Registry<mentis_ops::working_views::ConversationWork>>,
+    /// The kept current work (`mentis_ops::current_work`): obligations now, work items next.
+    pub current_work: Arc<mentis_ops::current_work::CurrentWork>,
 }
 
 /// One request, as a handler sees it. Text is Latin-1 decoded, as Python's is.

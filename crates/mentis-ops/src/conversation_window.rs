@@ -106,6 +106,28 @@ struct Turn {
     parent: Option<String>,
 }
 
+/// One Conversation's Turns as a work item reads them (`work_overview._Ctx`): each Turn's number,
+/// and how many Turns are under it (`_Ctx.replies`, `thread_replies`), from the one read of its
+/// spine.
+pub struct TurnPlaces(Spine);
+
+impl TurnPlaces {
+    /// The spine of `conversation`, at `scope`'s position.
+    pub fn read(scope: &mut dyn ReadScope, conversation: &str) -> Result<TurnPlaces, OpError> {
+        Ok(TurnPlaces(Spine::read(scope, conversation)?))
+    }
+
+    /// The Turn's number in this Conversation, if it is one of its Turns.
+    pub fn number(&self, turn: &str) -> Option<i64> {
+        self.0.at.get(turn).map(|i| self.0.number(*i))
+    }
+
+    /// How many Turns are under this one, whole (`_subtree`), if it is one of its Turns.
+    pub fn replies(&self, turn: &str) -> Option<usize> {
+        self.0.at.get(turn).map(|i| self.0.under(*i).len())
+    }
+}
+
 /// The Conversation's threads, worked out in memory from the spine, as `_threads_of` and
 /// `_subtree` work them out from every Turn.
 struct Spine {

@@ -336,9 +336,111 @@ pub(crate) struct Now {
     pub(crate) current: String,
 }
 
+/// Where a [`Rec`] reads: the writer's own transaction (a job, which may also append), or a read
+/// scope beside the writer (`mentis_ops::current_work`'s projection, which never writes). Every
+/// reader method reads through [`Source::query`]; only a job's writes reach the transaction, through
+/// `Deref`, and a reading `Rec` that tried to write would be a defect: it panics rather than write.
+pub(crate) enum Source<'t, 's> {
+    Write(&'t mut Txn<'s>),
+    Read(&'t mut dyn ReadScope),
+}
+
+impl<'s> Source<'_, 's> {
+    /// A read: inside the transaction, seeing its own appends, or at the scope's position.
+    pub(crate) fn query(
+        &mut self,
+        sql: &'static str,
+        params: &[Param<'_>],
+        each: &mut dyn FnMut(&dyn Row) -> Result<Flow, RecordError>,
+    ) -> Result<(), WriteError> {
+        match self {
+            Source::Write(tx) => tx.query(sql, params, each),
+            Source::Read(scope) => {
+                scope
+                    .query(sql, params, each)
+                    .map_err(|e| WriteError::Refused {
+                        detail: e.to_string(),
+                    })
+            }
+        }
+    }
+
+}
+
+/// What a [`Rec`] has read ([`Rec::read_set`]).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ReadSet {
+    /// Every node whose children were read.
+    pub(crate) parents: Vec<String>,
+    /// Those children: (id, Turn, execution).
+    pub(crate) acts: Vec<(String, Option<String>, Option<String>)>,
+    /// Those children whole, for what their details name.
+    pub(crate) details: Vec<Act>,
+    /// Every act read by its id.
+    pub(crate) by_id: Vec<Act>,
+    /// Every entry read, as it is or as it now reads.
+    pub(crate) entries: Vec<String>,
+}
+
+/// A [`Rec`]'s source as a `ReadScope`, for the readers `mentis-ops` and `mentis-rules` share
+/// (`expectation_state` at its full width, presented versions): the transaction's own reads in a
+/// job, the scope's beside the writer.
+pub(crate) struct SourceScope<'a, 't, 's> {
+    source: &'a mut Source<'t, 's>,
+    n: u32,
+}
+
+impl ReadScope for SourceScope<'_, '_, '_> {
+    fn position(&self) -> Position {
+        match &*self.source {
+            Source::Write(_) => Position::default(),
+            Source::Read(scope) => scope.position(),
+        }
+    }
+
+    fn query(
+        &mut self,
+        sql: &'static str,
+        params: &[Param<'_>],
+        each: &mut dyn FnMut(&dyn Row) -> Result<Flow, RecordError>,
+    ) -> Result<(), RecordError> {
+        self.n += 1;
+        match &mut *self.source {
+            Source::Write(tx) => tx.query(sql, params, each).map_err(|e| RecordError::Sqlite {
+                detail: e.to_string(),
+            }),
+            Source::Read(scope) => scope.query(sql, params, each),
+        }
+    }
+
+    fn statements(&self) -> u32 {
+        self.n
+    }
+}
+
+impl<'s> std::ops::Deref for Source<'_, 's> {
+    type Target = Txn<'s>;
+
+    fn deref(&self) -> &Txn<'s> {
+        match self {
+            Source::Write(tx) => tx,
+            Source::Read(_) => panic!("a Rec reading beside the writer has no transaction"),
+        }
+    }
+}
+
+impl<'s> std::ops::DerefMut for Source<'_, 's> {
+    fn deref_mut(&mut self) -> &mut Txn<'s> {
+        match self {
+            Source::Write(tx) => tx,
+            Source::Read(_) => panic!("a Rec reading beside the writer has no transaction"),
+        }
+    }
+}
+
 /// The record, read through the transaction, each question asked once per job.
 pub(crate) struct Rec<'t, 's> {
-    pub(crate) tx: &'t mut Txn<'s>,
+    pub(crate) tx: Source<'t, 's>,
     root: PathBuf,
     acts: HashMap<String, Option<Act>>,
     children: HashMap<String, Vec<Act>>,
@@ -373,6 +475,23 @@ pub(crate) fn json_col(row: &dyn Row, i: usize) -> Result<Option<Py>, RecordErro
 
 impl<'t, 's> Rec<'t, 's> {
     pub(crate) fn new(tx: &'t mut Txn<'s>, root: &Path) -> Self {
+        Rec::over(Source::Write(tx), root)
+    }
+
+    /// A `Rec` reading beside the writer, at `scope`'s position. It never writes.
+    pub(crate) fn reading(scope: &'t mut dyn ReadScope, root: &Path) -> Self {
+        Rec::over(Source::Read(scope), root)
+    }
+
+    /// This `Rec`'s source, as a read scope (see [`SourceScope`]).
+    pub(crate) fn scope(&mut self) -> SourceScope<'_, 't, 's> {
+        SourceScope {
+            source: &mut self.tx,
+            n: 0,
+        }
+    }
+
+    fn over(tx: Source<'t, 's>, root: &Path) -> Self {
         Rec {
             tx,
             root: root.to_path_buf(),
@@ -385,6 +504,26 @@ impl<'t, 's> Rec<'t, 's> {
             after: None,
             rendered_after: None,
         }
+    }
+
+    /// What this `Rec` has read, by reference: every node whose children it read, those children
+    /// (each with its Turn and execution), every act it read by id, and every entry. What a kept
+    /// projection depends on (`mentis_ops::current_work::items`).
+    pub(crate) fn read_set(&self) -> ReadSet {
+        let mut out = ReadSet::default();
+        for (parent, kids) in &self.children {
+            out.parents.push(parent.clone());
+            for a in kids {
+                out.acts.push((a.id.clone(), a.turn.clone(), a.execution.clone()));
+                out.details.push(a.clone());
+            }
+        }
+        for got in self.acts.values().flatten() {
+            out.by_id.push(got.clone());
+        }
+        out.entries.extend(self.entries.keys().cloned());
+        out.entries.extend(self.now.keys().cloned());
+        out
     }
 
     /// The Brain's root directory.
@@ -633,11 +772,14 @@ impl<'t, 's> Rec<'t, 's> {
             return Ok(got.clone());
         }
         let ids = [Id(id.to_owned())];
-        let mut scope = InTxn {
-            tx: &mut *self.tx,
-            n: 0,
-        };
-        let read = rules::now_reads(&mut scope, &ids).map_err(|e| {
+        let read = match &mut self.tx {
+            Source::Write(tx) => {
+                let mut scope = InTxn { tx: &mut **tx, n: 0 };
+                rules::now_reads(&mut scope, &ids)
+            }
+            Source::Read(scope) => rules::now_reads(&mut **scope, &ids),
+        }
+        .map_err(|e| {
             Stop::Write(WriteError::Refused {
                 detail: e.to_string(),
             })
