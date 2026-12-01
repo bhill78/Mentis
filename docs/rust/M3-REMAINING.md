@@ -68,8 +68,8 @@ Status has three meanings:
 | `react` | Rust-owned | `conversation_interactions`; anchor reaction writer with change tracing and ownership enforcement. |
 | `deep_dive` | Rust-owned | `conversation_interactions`; child conversation opener linked to anchor with opening turn and causal acts. |
 | `attach_follow_up` | Rust-owned | `follow_ups`; hands follow-up requests to open work and claims its resumption natively (`resumption::claim`); the door starts the resumed work. A follow-up carrying a Permission Mode still forwards (`consent._after_set`). |
-| `resume_intake` | Rust-owned | `resume_intake`; a coordinating run carries requests intake could not assign (one, or `"all"`), as themselves: the resumption, the requester's assignment naming it, the request's authority, and its dispatch for the door. Sessions and managed requests forward. |
-| `respond` | Rust-owned | `respond`; claims and written choices are native (2026-11-30). `results` are kept with a claim. Close approval-with-claim and multi-part variants. |
+| `resume_intake` | Rust-owned | `resume_intake`; a coordinating run carries requests intake could not assign (one, or `"all"`), as themselves: the resumption, the requester's assignment naming it, the request's authority, and its dispatch for the door. A hand-started session resumes under a request it recorded (`under`), with `coordinate` on its grant (2026-12-01). A routed or Magnet request is accepted natively (`message_context`, 2026-12-01); see its note for what forwards. |
+| `respond` | Rust-owned | `respond`; claims and written choices are native (2026-11-30). `results` are kept with a claim. Several text parts, an anchored answer, a held artifact as a file or image part and a cited Turn are native (2026-12-01). Close approval-with-claim, object references and other reference parts. |
 | `record_material` | Rust-owned | `ladder_writes`; close `regarding`/outcome placement compatibility forwards. |
 | `request_adoption` | Rust-owned | `ladder_writes`; close uncommon revision/evidence compatibility forwards. |
 | `challenge` | Rust-owned | `ladder_writes`; close `regarding` compatibility forwards. |
@@ -226,8 +226,11 @@ Progress after the inventory commit:
   a resumption `claim_resumption` recorded is a continuation now; an intake resumption is a
   first run, as Python's dispatcher ran it.
 
-  Forwarded: a hand-started session, a request
-  Fluid routed or in a Magnet's Conversation, and a request whose Turn was deleted.
+  A hand-started session (2026-12-01) resumes only under a request it recorded (`under`, else
+  Python's ownership or coordination refusal) and only with `coordinate` on its grant
+  (`may_coordinate`; a session minted with no operations is refused); its acts carry the
+  session's annotations and `under` is named on the resumption. Forwarded: a request whose
+  Turn was deleted.
 
 - **`respond` with a claim (2026-11-30).** A reply that claims an outcome is native: `outcome`
   / `fulfils`, or an outcome block ending the reply (read by `mars::outcome::inspect`, replaced
@@ -252,10 +255,43 @@ Progress after the inventory commit:
   naming a result this does not understand said `got "x"` (Rust's quoting) where Python says
   `got 'x'`.
 
-  Forwarded: an approval presented with the claim (`decision_approval.bind`), a key kept under
-  `extra` (several, for a block), a `because`/`result_kind` that is not text, a result that
+  Forwarded: an approval presented with the claim (`decision_approval.bind`), a `because`/`result_kind` that is not text, a result that
   is deleted or not held material, a
   block beside characters Python's tables clip, and a claim made after its run's end.
+
+- **Unknown claim keys under `extra` (2026-12-01).** An `outcome` argument's are native in
+  Python's insertion order (a key met again in `outcome.extra` keeps its place, lists joined, keys
+  cut to 40, the first ten; a value `str()` would spell forwards). A block's were forwarded when
+  several, and the native run end wrote them sorted, a key's list items reduced to the last, an
+  empty one dropped: `mars::outcome` now keeps `_parse_body`'s dict as Python does (insertion
+  order, text or list values, a summary continued only while it is text, a list `result` naming
+  none), held to `completion.inspect` by `inspection_matches_the_python_dispatcher_oracle`.
+
+- **`respond` with several text parts (2026-12-01).** A reply of several plain text parts is
+  native: written as given; each text checked for rendering on its own
+  (`render_report::of_posted_texts`, `render_check.check_parts`: counts summed, each problem and
+  `about` row saying its part, the first text not checked answered as it is); a claim's block read
+  from the last part only, replaced there with the part's other keys kept where they stand, and
+  `said_span`/`appended` naming that part (a single part's other keys were dropped before: fixed);
+  a written choice in any part asked as one form, and the leave asked by the last
+  (`with_choices_of_parts`, `texts_of_turn`'s index only where there are several). A part that is
+  not plain text (an artifact or Turn reference, an object reference) still forwards.
+
+  **An anchored answer** (one `anchor` part naming a passage of the request's own Turn, as the tool
+  description offers) is native too: `anchors.check_parts` in Python's order and words (at most one
+  anchor part; the record holds no such anchor; it replies to the Turn its anchor is in), the part
+  written as given, the rendering of a reply with no text checked and empty, and a claim read only
+  where the last part is text. Forwarded with nothing written: an anchor part naming what is not
+  an anchor (a link reads as no anchor there), a Turn included in the Conversation rather than
+  written in it, and anything `inert_refusal` might refuse (the Turn, the anchor or the version
+  it selects deleted).
+
+  **A held artifact** carried as a `file` or `image` part is native: only what this execution may
+  read itself (`artifacts.reachable`, the same reach `read_artifact` is held to), refused in
+  Python's words otherwise, then written as given. **A cited Turn** (a `turn` part) is native
+  where it is usable material; one `inert_refusal` might refuse forwards. Still forwarded: an
+  object reference (`objectref.refusal`), other reference parts, and an artifact named by another
+  part type.
 
 - **Replies with lists stay native (2026-11-30).** `respond` (and `check_rendering` of a draft)
   forwarded every text with two lines that could start list items, because a list can be a
@@ -319,8 +355,18 @@ Progress after the inventory commit:
   which is composition's (M5).
 
 - **`resume_intake("all")` is native (2026-11-30):** every request intake left unassigned that
-  nobody has since carried or answered, oldest first, each as one alone, in one transaction. A
-  routed or Magnet request among those it would resume forwards the whole call.
+  nobody has since carried or answered, oldest first, each as one alone, in one transaction.
+  One that `message_context` cannot word forwards the whole call.
+
+- **A managed request's acceptance (2026-12-01), `message_context.rs`** (`MC.accepted`,
+  `request_words`). `resume_intake` asks it of a Fluid-routed or Magnet request (alone: the
+  refusal answered and audited as `magnet-context-execution`; among `"all"`: left out), and a
+  routed follow-up shown by `delegate`/`respond`, and a continuation's request words, are read
+  through it. Parity `--test turns managed`. Forwarded, before anything is written: a selected
+  saved question (Python reads it with the Magnet's definition), a selected collected record, an
+  asking post edited or deleted (its refusal names a version), a selected post or handover
+  `inert_refusal` might refuse, numbers the canonical form refuses; and the words of a managed
+  request that may not be carried (Python raises its refusal).
 
 - **Hand-started sessions' leases (2026-11-30), the `leases` family.** `claim_resource`,
   `release_resource` and `resources` from a `manual-session` grant were forwarded whole, and so was
@@ -369,6 +415,16 @@ Progress after the inventory commit:
   dispatched Magnet run could read any record. The door now forwards every call of such a grant,
   handed over with it. Test: `tests/magnet_native_door.rs`. **Open:** the confinement is not
   ported, so with no Python a Magnet run's tool calls are unavailable.
+
+  **Since ported (2026-12-01):** `magnet_scope::decide` is `scope.why_not`, held to it case for case
+  (`tests/magnet_scope.rs`). The door refuses an op outside the narrowed set natively; it confines
+  and answers `orient` of the Magnet's Conversation, `resolve`, `history`, `kinds`,
+  `capabilities`, `check_rendering`, the lease ops and `read_artifact` (`magnet_own_reach`); the
+  exchange writes `respond`, `request_decision`, `request_input`, `anchor`, `react` (an anchor's
+  Turn must be in the Magnet's Conversation, `_anchor_in_scope`), `record_discovered_work`
+  (`turns::MAGNET_SERVED`) and `return_artifact` (`artifacts::MAGNET_SERVED`) are confined inside
+  their op key, so a resend replays and a refusal records nothing (`tests/magnet_writes.rs`).
+  Still Python's: the source reads and acquired objects (m3src) and `answer` (m5forms).
 
 - **`orient` of the whole Brain (2026-11-30).** Native for any admitted worker grant: every
   Conversation as it now reads with its Turn count, the Participant count, the Kinds in brief

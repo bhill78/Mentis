@@ -1,6 +1,7 @@
 """Python's side of `tests/turns.rs`: the agent door's Turn writers (`record_discovered_work`).
 
     python turns_side.py seed <brain dir> [disputed]  a Conversation of work; prints its ids
+    python turns_side.py seed-managed <brain dir>     Fluid-routed requests; prints their ids
     python turns_side.py run <brain dir> <steps.json> one answer per step
 
 `seed` builds, through Mentis's own writers, what the Turn writers read: an owner's request filed
@@ -490,6 +491,8 @@ def seed(root, disputed=False):
     cv.record_act(actor=owner, act="expectation-met", conversation=c1, turn=in_met_turn,
                   caused_by=in_met)
     in_plain, _, _ = unassigned("no coordinating, please", {"coordinate": False})
+    # One a hand-started session resumes, under a request it recorded.
+    in_session, _, _ = unassigned("a session picks this one up")
     # Left for `"all"`, which no step names alone.
     unassigned("sweep this one up")
     unassigned("and this one", {"coordinate": False})
@@ -657,6 +660,24 @@ def seed(root, disputed=False):
     # another agent asked for, whose choice is not the owner's to make.
     for key in ("pc1", "pc2", "pc3", "pc4", "pc5", "pc6"):
         answerable(key, f"@Coach choose {key}", ops=["respond"])
+    # Replies of several text parts.
+    for key in ("mp1", "mp2", "mp3", "mp4", "mp5", "mp6", "mp7"):
+        answerable(key, f"@Coach answer in parts {key}", ops=["respond"])
+    # Anchored answers: an anchor on each request's own Turn; one request's Turn then deleted.
+    from mentis.conversation import anchors as A, versions as V
+    anchors = {}
+    for key in ("an1", "an2", "an3", "an4", "an5", "an6", "an7", "an8", "an9"):
+        answerable(key, f"@Coach answer a passage {key}", ops=["respond"])
+        vid = V.lineage(corpus, runs[key]["turn"])["current"]["id"]
+        anchors[key] = A.create_anchor(cv, {"version": vid, "type": "version",
+                                            "op": f"anchor-{key}"}, by=owner)["anchor"]
+    V.delete(cv, runs["an9"]["turn"], by=owner, because="withdrawn")
+    # Replies carrying a held artifact, or citing a Turn.
+    for key in ("ar1", "ar2", "ar3", "ar4", "ar5"):
+        answerable(key, f"@Coach answer with what you made {key}", ops=["respond"])
+    # Claims carrying keys Mentis does not read (kept apart under `extra`).
+    for key in ("ex1", "ex2", "ex3", "ex4"):
+        answerable(key, f"@Coach claim with more {key}", ops=["respond"])
     asker = cv.create_participant("@Asker")
     at = cv.say(c1, asker, [text("@Coach another agent asks")])
     agent_asked = cv.expect(at, of=coach, kind="result", by=asker)
@@ -671,13 +692,13 @@ def seed(root, disputed=False):
         "arm": arm, "fu_req": fu_req, "fu_req2": fu_req2, "fu_child": fu_child,
         "fu_done": fu_done, "gone_req": gone_req, "care": care, "maker": maker,
         "build_workflow": build_workflow, "cli_agent": cli_agent, "manual": manual, "declares": declares, "rv_done": rv_done, "rv_dirty": rv_dirty, "ra_first": ra_first, "with_files": with_files, "in_open": in_open, "in_replied": in_replied,
-        "in_carried": in_carried, "in_met": in_met, "in_plain": in_plain,
+        "in_carried": in_carried, "in_met": in_met, "in_plain": in_plain, "in_session": in_session,
         "in_open_act": in_open_act, "designation": designation, "sf_attached": sf_attached, "t_a": t_a, "t_b": t_b, "rule_claims": rule_claims,
         "files": [m[0] for m in made],
         "owner": owner, "coach": coach, "builder": builder, "c1": c1, "c2": c2, "c3": c3,
         "plain": plain, "deep": deep, "finding": finding, "free": free, "widened": widened,
         "narrowed": narrowed, "selfish": selfish, "binned": binned,
-        "renamed_req": renamed_req, "renamed": renamed, "runs": runs,
+        "renamed_req": renamed_req, "renamed": renamed, "runs": runs, "anchors": anchors,
         "contributions": contributions, "session": session, "other_session": other_session,
         "s_req": s_req, "s_other": s_other, "s_parked": s_parked, "s_retried": s_retried,
         "s_under_parked": s_under_parked, "persona": persona, "draft": draft,
@@ -753,6 +774,182 @@ def _fills(cv, c1, c2, owner, coach, builder):
             "timer": timer, "bare_timer": bare_timer, "first_start": first_start,
             "first_stop": first_stop, "directed": directed, "undirected": undirected,
             "owner_words": owner_words, "builder_words": builder_words}
+
+
+MAGNET = "mag-a1c7e2f09b3d4e68"
+
+
+def seed_managed(root, unedited=False):
+    """Requests Fluid routed into a Magnet's Conversation, as `message_context.accepted` reads
+    them: intake left each unassigned, and its frozen context holds, or fails one of the checks.
+    The Brain's identity is of the folder served, so both sides answer on this one."""
+    import os
+    from mentis import artifacts
+    from mentis.conversation import versions
+    from mentis.fluid import message_context as MC
+    from mentis.fluid.inspect import brain_key
+    from mentis.spine import held
+    corpus = open_corpus(root)
+    surface = worker.Surface(root, corpus=corpus)
+    cv = surface.cv
+    owner = cv.create_participant("@brian", about="the owner")
+    coach = cv.create_participant("@Coach")
+    builder = cv.create_participant("@Builder")
+    c1, m1, m2 = (cv.open_conversation(name, attributed_to=owner)
+                  for name in ("Work", "Magnet", "Magnet follow-up"))
+    for conversation in (c1, m1, m2):
+        for p in (owner, coach, builder):
+            cv.join(p, conversation, attributed_to=owner)
+    digest = MC.digest({})
+
+    def hold(conversation, words, name="note.txt"):
+        """Bytes the owner attached to a Turn of this Conversation: (admission, digest)."""
+        data = words.encode()
+        with corpus.atomic():
+            digest_, _ = held.put(root, data)
+            adm = artifacts.admit_generated(
+                corpus, digest_, len(data), source=f"submission:{owner}", door="human-ingress",
+                name=name, media_type="text/plain", actor=owner)
+            turn = cv.say(conversation, owner,
+                          [text(words), {"type": "file", "ref": adm, "alt": name}])
+            artifacts.record_generated(
+                corpus, cv, adm, act=artifacts.SUBMITTED, actor=owner,
+                conversation=conversation, turn=turn,
+                because="attached by its author to this Turn",
+                detail={"digest": digest_, "size": len(data), "claimed_name": name})
+        return adm, digest_
+
+    def routed(turn, parts, conversation, *, references=(), perspective=None, change=None,
+               after=None, context=True, writer=owner):
+        words = "".join(p.get("text") or "" for p in parts)
+        selected = {"version": 1, "mode": "ordinary", "configuration_digest": digest,
+                    "perspective": perspective, "references": list(references)}
+        value = {"managed_context_version": 1, "policy": MC.POLICY,
+                 "policy_version": MC.POLICY, "brain": brain_key(corpus),
+                 "brain_instance": brain_key(corpus), "magnet": MAGNET,
+                 "configuration_digest": digest, "configuration": {},
+                 "definition_digest": digest, "definition_revision": digest,
+                 "conversation": conversation, "selector": selected,
+                 "selections": json.loads(json.dumps(selected)), "author": owner,
+                 "authored_parts_digest": MC.digest(parts),
+                 "text_digest": MC.text_digest(words), "turn": turn, "authored_version": turn,
+                 "writer": writer, "op": "op-1", "observed_writer": writer, "operation": "op-1"}
+        if change:
+            change(value)
+        value["asking"] = {"turn": turn, "revision": turn,
+                           "parts_digest": value["authored_parts_digest"],
+                           "text_digest": value["text_digest"]}
+        value["context_digest"] = MC.digest(value)
+        if after:
+            after(value)
+        detail = {"own": ["magnet", MAGNET]}
+        if context:
+            detail.update({"managed_context_version": 1, "managed_context": value})
+        cv.record_act(actor=owner, act=MC.ROUTED, conversation=conversation, turn=turn,
+                      detail=detail)
+
+    out = {"owner": owner, "coach": coach, "builder": builder, "c1": c1, "m1": m1, "m2": m2}
+
+    def unassigned(key, words, *, parts=None, written_by=owner, **kw):
+        parts = parts or [text(words)]
+        turn = cv.say(m1, owner, parts, written_by=written_by)
+        exp = cv.expect(turn, of=None, kind="result", by=owner,
+                        detail={"requires": ["call_mentis_tools"]})
+        cv.record_act(actor=owner, act="assignment-unresolved", conversation=m1, turn=turn,
+                      caused_by=exp, because="no Participant is designated",
+                      detail={"reason": "none in force", "candidates": []})
+        routed(turn, parts, m1, **kw)
+        out[key] = exp
+        return turn
+
+    # Routed before managed routing was switched on, with no context: historic.
+    unassigned("legacy", "an old request", context=False)
+    cv.record_act(actor=owner, act=MC.ACTIVATED,
+                  detail={"managed_context_version": 1, "policy": MC.POLICY})
+    unassigned("missing", "routed with no context", context=False)
+    unassigned("plain", "a managed request, plainly")
+    unassigned("accented", "Répondez — “managed” \U0001F600")
+    post = cv.say(m1, owner, [text("a post to quote")])
+    quoted = {"kind": "post", "ref": post, "version": post,
+              "digest": MC.digest([text("a post to quote")])}
+    kept, kept_digest = hold(m1, "kept bytes")
+    held_ref = {"kind": "artifact", "ref": kept, "version": None, "digest": kept_digest}
+    unassigned("referring", "with a post and an artifact", references=[quoted, held_ref])
+    unassigned("stale_post", "a changed post", references=[{**quoted, "digest": "0" * 64}])
+    away = cv.say(c1, owner, [text("a post elsewhere")])
+    unassigned("away_post", "quoting elsewhere", references=[
+        {"kind": "post", "ref": away, "version": away,
+         "digest": MC.digest([text("a post elsewhere")])}])
+    other, other_digest = hold(c1, "bytes elsewhere")
+    unassigned("away_artifact", "bytes of another Conversation", references=[
+        {"kind": "artifact", "ref": other, "version": None, "digest": other_digest}])
+    unassigned("wrong_digest", "bytes that changed",
+               references=[{**held_ref, "digest": "0" * 64}])
+    saved = []
+    for name, retired in (() if unedited else
+                          (("A saved question", False), ("A retired question", True))):
+        t = cv.open_topic(m1, name, attributed_to=owner)
+        q, q_digest = hold(m1, f"question: {name}", "question.json")
+        events = [("created", {"data": {"name": "q"}}),
+                  ("question", {"snapshot": {"ref": q, "digest": q_digest},
+                                "data": {"text": "What was kept?"}})]
+        if retired:
+            events.append(("retired", {"data": {"reason": "done"}}))
+        for event, more in events:
+            cv.record_act(actor=owner, act="magnet-perspective-event", conversation=m1,
+                          about=[t], detail={"magnet": MAGNET, "perspective": t,
+                                             "event": event, **more})
+        saved.append({"id": t, "question_ref": q, "question_digest": q_digest})
+    if saved:
+        unassigned("asking", "answer the saved question", perspective=saved[0])
+        unassigned("retired", "answer the retired question", perspective=saved[1])
+    unassigned("elsewhere_brain", "from another Brain", change=lambda c: c.update(
+        brain="corpus-x@0000000000000000", brain_instance="corpus-x@0000000000000000"))
+    unassigned("bad_digest", "a context that changed",
+               after=lambda v: v.update(context_digest="0" * 64))
+    unassigned("bad_alias", "aliases that disagree",
+               change=lambda c: c.update(brain_instance="corpus-x@1111111111111111"))
+    unassigned("wrong_words", "words that changed", change=lambda c: c.update(
+        text_digest=MC.text_digest("other words")))
+    unassigned("wrong_writer", "another writer", writer=coach)
+
+    def intent(c):
+        c["selector"]["grounded"] = True
+        c["selections"]["grounded"] = True
+    unassigned("intent", "generated intent", change=intent)
+    lost, lost_digest = hold(c1, "bytes that go missing", "lost.txt")
+    unassigned("lost_file", "an attachment gone",
+               parts=[text("an attachment gone"),
+                      {"type": "file", "ref": lost, "media_type": "text/plain"}])
+    os.remove(held.path(root, lost_digest))
+    # A request edited after it was accepted: refused naming a version only Python reads. With
+    # `unedited`, nothing among `"all"` is only Python's to word.
+    if not unedited:
+        edited = unassigned("edited", "as first asked")
+        versions.edit(cv, edited, by=owner, text="asked otherwise")
+    intake = cv.define_persona("Intake", "Carry what is addressed to nobody.")
+    out["designation"] = cv.designate_intake_carrier(coach, intake, attributed_to=owner)
+
+    def run(key, conversation, words, ops):
+        turn = cv.say(conversation, owner, [text(words)])
+        exp = cv.expect(turn, of=coach, kind="result", by=owner)
+        cv.grant_authority(exp, ops, by=owner, source="explicit", because="asked")
+        started = cv.record_act(actor=coach, act="execution-started", conversation=conversation,
+                                turn=turn, execution=f"E-{key}", runtime="claude",
+                                caused_by=exp)
+        out[key] = {"exp": exp, "run": started, "exe": f"E-{key}", "conversation": conversation}
+        return exp
+
+    run("coord", c1, "@Coach coordinated work", ["coordinate"])
+    # A run handed a managed follow-up after it began: shown it, in the accepted words.
+    long = run("late", m2, "@Coach a long build", ["respond"])
+    parts = [text("and stop after the first step")]
+    turn = cv.say(m2, owner, parts, written_by=owner)
+    follow = cv.expect(turn, of=coach, kind="result", by=owner)
+    routed(turn, parts, m2)
+    out["late_follow"] = cv.attach_follow_up(follow, long, by=coach)["attached"]
+    print(json.dumps(out))
+    corpus.close()
 
 
 def door(surface, corpus, op, args, grant):
@@ -833,5 +1030,6 @@ def rules(root, claims_file):
 
 if __name__ == "__main__":
     {"seed": lambda: seed(sys.argv[2], disputed=sys.argv[3:] == ["disputed"]),
+     "seed-managed": lambda: seed_managed(sys.argv[2], sys.argv[3:] == ["unedited"]),
      "run": lambda: run(sys.argv[2], sys.argv[3]),
      "rules": lambda: rules(sys.argv[2], sys.argv[3])}[sys.argv[1]]()
