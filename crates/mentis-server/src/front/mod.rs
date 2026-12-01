@@ -270,6 +270,8 @@ pub struct Shared {
     /// Private Source previews and owner-started Source work. Neither has a timer or poller.
     source_plans: Arc<std::sync::Mutex<crate::source_acquisition::Plans>>,
     source_runs: Arc<crate::source_runs::Runs>,
+    /// The `write_source` calls being answered now, one per operation key.
+    source_writes: Arc<crate::source_write::InFlight>,
 }
 
 impl Shared {
@@ -668,6 +670,7 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
             crate::source_acquisition::Plans::production(),
         )),
         source_runs: Arc::new(crate::source_runs::Runs::production()),
+        source_writes: Arc::default(),
     });
     // THE KEPT CURRENT WORK (`mentis_ops::current_work`): built from the record now, on a thread of
     // its own, and brought up to date as readers ask or every `MAINTAIN` -- Python's approved
