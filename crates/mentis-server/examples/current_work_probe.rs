@@ -27,7 +27,11 @@ type Statements = Mutex<HashMap<&'static str, (u64, Duration, u64)>>;
 struct Counted<'a> {
     inner: &'a mut dyn ReadScope,
     said: &'a Statements,
+    parents: &'a Parents,
 }
+
+/// Each parent whose children were asked: how often, and the rows each time.
+type Parents = Mutex<HashMap<String, (u64, u64)>>;
 
 impl ReadScope for Counted<'_> {
     fn position(&self) -> Position {
@@ -46,6 +50,14 @@ impl ReadScope for Counted<'_> {
             rows += 1;
             each(row)
         });
+        if sql.contains("WHERE caused_by = ?1")
+            && let Some(Param::Text(id)) = params.first()
+        {
+            let mut parents = self.parents.lock().unwrap();
+            let held = parents.entry((*id).to_owned()).or_default();
+            held.0 += 1;
+            held.1 = rows;
+        }
         let mut said = self.said.lock().unwrap();
         let held = said.entry(sql).or_default();
         held.0 += 1;
@@ -64,6 +76,7 @@ struct Timed {
     inner: Arc<KeptItems>,
     took: Mutex<Vec<(Duration, String, usize, bool)>>,
     statements: Statements,
+    parents: Parents,
 }
 
 impl Projector for Timed {
@@ -82,6 +95,7 @@ impl Projector for Timed {
             let mut scope = Counted {
                 inner: &mut *scope,
                 said: &self.statements,
+                parents: &self.parents,
             };
             let got = match self.inner.project(&mut scope, &trunks[at..=at], now, relations) {
                 Ok(got) => got,
@@ -152,6 +166,20 @@ fn say(what: &str, started: Instant, timed: &Timed) {
     if ran > 0 {
         println!("    {ran} statements, {all:?} in them");
     }
+    let parents = std::mem::take(&mut *timed.parents.lock().unwrap());
+    if !parents.is_empty() {
+        let once: u64 = parents.values().map(|p| p.1).sum();
+        let all: u64 = parents.values().map(|p| p.0 * p.1).sum();
+        println!(
+            "    children: {} parents, {once} rows if each were read once, {all} read",
+            parents.len()
+        );
+        let mut parents: Vec<_> = parents.into_iter().collect();
+        parents.sort_by_key(|p| std::cmp::Reverse(p.1.0 * p.1.1));
+        for (id, (asked, rows)) in parents.iter().take(10) {
+            println!("    {id}: asked {asked} times, {rows} rows");
+        }
+    }
     for (sql, (ran, took, rows)) in said.iter().take(12) {
         let sql: String = sql.split_whitespace().collect::<Vec<_>>().join(" ");
         println!("    {took:?} x{ran} rows {rows}: {:.170}", sql);
@@ -171,6 +199,7 @@ fn main() {
         inner,
         took: Mutex::default(),
         statements: Mutex::default(),
+        parents: Mutex::default(),
     });
     let kept = CurrentWork::new();
     kept.set_projector(timed.clone());
@@ -194,6 +223,13 @@ fn main() {
             said += p.item.as_ref().map_or(0, |i| i.dumps().len());
             questions += p.git.len();
         }
+        let mut why: HashMap<&str, u32> = HashMap::new();
+        for (_, p) in items.iter() {
+            if let Err(w) = &p.item {
+                *why.entry(w.as_str()).or_default() += 1;
+            }
+        }
+        println!("Python's, by why: {why:?}");
         println!(
             "held: {} items, {under} dependency ids, {tree} tree acts, {said} bytes of item words, {questions} git answers",
             items.len()
