@@ -994,11 +994,8 @@ async fn run_once(
             // run whose agent session opened (Python's `outcome.started`; a managed exchange, one
             // whose context was supplied), and only what the governance composer composed for it.
             let crossed = outcome.start.is_some()
-                && if authored.managed.is_some() {
-                    outcome.outcome.delivery.state == crate::mars::DeliveryState::Supplied
-                } else {
-                    crate::mars::evidence::is_started(&outcome.outcome)
-                };
+                && (authored.managed.is_some()
+                    || crate::mars::evidence::is_started(&outcome.outcome));
             if let (Some(composed), Some(end), true) =
                 (governance.as_ref(), outcome.end.as_ref(), crossed)
             {
@@ -1016,7 +1013,7 @@ async fn run_once(
                 })
                 .await;
                 match recorded {
-                    Ok(Ok(())) => {}
+                    Ok(Ok(_)) => {}
                     Ok(Err(error)) => say(&error),
                     Err(error) => say(&format!("recording the delivery panicked: {error}")),
                 }

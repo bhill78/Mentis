@@ -177,10 +177,20 @@ pub fn delivery(
 }
 
 const RUN_END: &str = "SELECT execution, runtime, detail FROM operational WHERE id = ?1 LIMIT 1";
+/// A managed exchange's context was supplied to this execution: its delivery audit says so, at
+/// whatever moment, whatever became of the turn afterwards (`dispatch`'s `managed_supplied`).
+const SUPPLIED: &str = "SELECT 1 FROM operational WHERE execution = ?1 \
+     AND act = 'magnet-context-execution' AND json_extract(detail, '$.state') = 'supplied' LIMIT 1";
+
+pub const STATEMENTS: &[&str] = &[RUN_END, SUPPLIED];
 
 /// Write the delivery record of a run whose end act is `end`, reading from that act what the
 /// record says of the run: its execution and runtime, whether it reported done, and whether its
 /// session was a resumed one (which held this material already and was not sent it again).
+///
+/// A MANAGED EXCHANGE records one only where its context was supplied, as Python does; an ordinary
+/// run's caller has already asked whether its agent session opened. `Ok(false)`: nothing crossed,
+/// and nothing was written.
 pub fn record_delivery(
     writer: &Writer,
     id: String,
@@ -188,7 +198,7 @@ pub fn record_delivery(
     authored: &Authored,
     end: &str,
     at: f64,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let (composed, authored, end) = (composed.clone(), authored.clone(), end.to_owned());
     writer
         .run(move |tx| {
@@ -218,6 +228,20 @@ pub fn record_delivery(
                     detail: format!("the run end {end} names no execution"),
                 });
             };
+            if authored.managed.is_some() {
+                let mut supplied = false;
+                tx.query(
+                    SUPPLIED,
+                    &[mentis_record::Param::Text(&execution)],
+                    &mut |_| {
+                        supplied = true;
+                        Ok(mentis_record::Flow::Stop)
+                    },
+                )?;
+                if !supplied {
+                    return Ok(false);
+                }
+            }
             let reported_done =
                 detail.get("terminal").and_then(Py::as_str) == Some("reported_done");
             let resumed = detail
@@ -235,7 +259,7 @@ pub fn record_delivery(
                 reported_done,
                 at,
             ))
-            .map(|_| ())
+            .map(|_| true)
         })
         .map_err(|error| format!("the delivery record was not written: {error}"))
 }
