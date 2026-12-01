@@ -912,6 +912,19 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
         },
     );
 
+    // The one- and two-character form (migration 0008's gram index): a rare pair and a common letter.
+    for q in ["qz", "e"] {
+        let _ = mentis_ops::find::record_hits(
+            &reader,
+            ReadClass::Agent,
+            &mentis_ops::find::FindAsk {
+                q: q.to_owned(),
+                limit: 40,
+                here: None,
+            },
+        );
+    }
+
     // M5's Conversation window, each of its forms, on the copy's largest Conversation: its
     // statements are in the trace, and what it costs there is printed for the record.
     let largest = largest_conversation(&root);
