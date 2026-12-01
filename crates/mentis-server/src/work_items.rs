@@ -65,27 +65,88 @@ pub(crate) struct Ctx {
     pub(crate) result_deps: std::collections::BTreeSet<String>,
 }
 
-/// Each Conversation's Turn places at one position of the record, read once however many items
-/// are projected there: reading them is the whole Conversation, and a Conversation holds many
-/// items. Dropped when the position moves. A place is no part of what an item is projected again
-/// for (a reply is placed by the Turns above it), so sharing it hides no dependency.
+/// What items projected at one position of the record read in common, read once however many
+/// items are projected there: each Conversation's Turn places (the whole Conversation, which holds
+/// many items) and the acts under the nodes many items' lineages pass through. Dropped when the
+/// position moves. A place is no part of what an item is projected again for (a reply is placed by
+/// the Turns above it), and what an item reads of children it still counts as read (the item's
+/// `Rec` keeps it), so sharing hides no dependency.
 #[derive(Default)]
-pub(crate) struct Places(Mutex<(Position, std::collections::HashMap<String, Arc<TurnPlaces>>)>);
+pub(crate) struct Places(Mutex<Held>);
+
+#[derive(Default)]
+struct Held {
+    at: Position,
+    places: std::collections::HashMap<String, Arc<TurnPlaces>>,
+    children: std::collections::HashMap<String, Arc<Vec<crate::artifacts::Act>>>,
+    /// Acts held under `children`.
+    rows: usize,
+    /// How many times children were asked of what was held, and not.
+    kept: u64,
+    read: u64,
+}
+
+/// The most acts held for sharing at one position, and the most under one node: what repeats is
+/// the few nodes many lineages pass through, not the Brain.
+const CHILDREN_ROWS_MOST: usize = 20_000;
+const CHILDREN_PER_NODE_MOST: usize = 400;
 
 impl Places {
+    fn held(&self, position: Position) -> std::sync::MutexGuard<'_, Held> {
+        let mut held = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if held.at != position {
+            *held = Held {
+                at: position,
+                ..Held::default()
+            };
+        }
+        held
+    }
+
     pub(crate) fn at(&self, position: Position, conversation: &str) -> Option<Arc<TurnPlaces>> {
-        let held = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        (held.0 == position)
-            .then(|| held.1.get(conversation).cloned())
-            .flatten()
+        self.held(position).places.get(conversation).cloned()
     }
 
     pub(crate) fn keep(&self, position: Position, conversation: &str, places: Arc<TurnPlaces>) {
-        let mut held = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if held.0 != position {
-            *held = (position, Default::default());
+        self.held(position)
+            .places
+            .insert(conversation.to_owned(), places);
+    }
+
+    /// The children of `node` another item read at this position.
+    pub(crate) fn children_at(
+        &self,
+        position: Position,
+        node: &str,
+    ) -> Option<Arc<Vec<crate::artifacts::Act>>> {
+        let mut held = self.held(position);
+        let got = held.children.get(node).cloned();
+        if got.is_some() {
+            held.kept += 1;
         }
-        held.1.insert(conversation.to_owned(), places);
+        got
+    }
+
+    pub(crate) fn keep_children(
+        &self,
+        position: Position,
+        node: &str,
+        acts: &[crate::artifacts::Act],
+    ) {
+        let mut held = self.held(position);
+        held.read += 1;
+        if acts.len() > CHILDREN_PER_NODE_MOST || held.rows + acts.len() > CHILDREN_ROWS_MOST {
+            return;
+        }
+        held.rows += acts.len();
+        held.children
+            .insert(node.to_owned(), Arc::new(acts.to_vec()));
+    }
+
+    /// How many times children were taken from what was held, and read (a measurement).
+    pub fn children_asked(&self) -> (u64, u64) {
+        let held = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        (held.kept, held.read)
     }
 }
 

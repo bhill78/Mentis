@@ -690,7 +690,22 @@ impl<'t, 's> Rec<'t, 's> {
         if let Some(got) = self.children.get(id) {
             return Ok(got.clone());
         }
+        // read by another item at this position: held, and counted read by this one all the same
+        let shared = match (&self.shared_places, &self.tx) {
+            (Some(shared), Source::Read(scope)) => Some((shared.clone(), scope.position())),
+            _ => None,
+        };
+        if let Some((shared, position)) = &shared
+            && let Some(held) = shared.children_at(*position, id)
+        {
+            let got = held.as_ref().clone();
+            self.children.insert(id.to_owned(), got.clone());
+            return Ok(got);
+        }
         let got = self.acts_by(ACTS_CAUSED_BY, id)?;
+        if let Some((shared, position)) = &shared {
+            shared.keep_children(*position, id, &got);
+        }
         self.children.insert(id.to_owned(), got.clone());
         Ok(got)
     }

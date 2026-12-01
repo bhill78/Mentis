@@ -219,6 +219,11 @@ fn below(a: &Act) -> R<Below> {
 }
 
 impl KeptItems {
+    /// How many times children were taken from what other items read, and read (a measurement).
+    pub fn children_asked(&self) -> (u64, u64) {
+        self.places.children_asked()
+    }
+
     fn one(
         &self,
         scope: &mut dyn ReadScope,
