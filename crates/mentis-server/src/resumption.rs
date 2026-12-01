@@ -24,6 +24,7 @@ use mentis_record::{Flow, Param};
 
 use crate::artifacts::{Act, R, Rec, Stop, fwd, text_col};
 
+pub(crate) mod status;
 mod words;
 pub use words::Told;
 pub(crate) use words::{referenced_posts_block, reply_target_block};

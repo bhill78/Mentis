@@ -452,6 +452,29 @@ pub(super) async fn answer(
                     return Door::Forward("not owned");
                 }
             }
+        } else if allowed.contains(&op.as_str()) && op == "work_overview" {
+            // FROM THE KEPT MODEL (`mentis_ops::current_work`), as Python answers it from its own;
+            // a model that is not current, or an item Python words, forwards
+            let record = shared.context.record.clone();
+            let kept = shared.context.current_work.clone();
+            let root = shared.context.brain.clone();
+            let patience = shared.flights.lanes().read_patience(super::lanes::Lane::Agent);
+            let read = tokio::task::spawn_blocking(move || {
+                crate::pressure::within(patience, || {
+                    crate::work_overview_op::read(&args, &*record, &kept, &root)
+                })
+            })
+            .await;
+            match read {
+                Ok(Read::Body(body)) => (200, String::from_utf8_lossy(&body).into_owned()),
+                Ok(Read::NotOwned) => return Door::Forward("not owned"),
+                Ok(Read::Unavailable) => return Door::Forward("record unreadable"),
+                Ok(Read::Busy) => return Door::Busy(READ_BUSY),
+                Err(panicked) => {
+                    say(&format!("worker read panicked: {panicked}"));
+                    return Door::Forward("not owned");
+                }
+            }
         } else if allowed.contains(&op.as_str()) {
             let record = shared.context.record.clone();
             let at = SystemTime::now()

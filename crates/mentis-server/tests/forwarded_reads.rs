@@ -135,9 +135,9 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-/// A front on the table in the binary, which owns `/api/conversations/{}`. Without `fields=` that
-/// is the full Conversation, which Rust does not answer, so every such read forwards. (Until M0
-/// these were Turn views, forwarded on a stale snapshot; a stale snapshot forwards nothing now.)
+/// A front on the table in the binary, which owns `/api/conversations/{}`. A `window=` it does not
+/// name is Python's, so every such read forwards. (Until M5 these asked the whole Conversation, and
+/// until M0 Turn views on a stale snapshot; a stale snapshot forwards nothing now.)
 async fn front(name: &str, upstream: SocketAddr, routes: Option<&str>) -> SocketAddr {
     let scratch = scratch(name);
     let route_table = routes.map(|routes| {
@@ -186,11 +186,11 @@ async fn exchange(address: SocketAddr, request: String) -> String {
 async fn identical_reads_in_flight_share_one_request_to_python() {
     let python = slow(Duration::from_millis(500)).await;
     let front = front("same", python.address, None).await;
-    let asks = (0..20).map(|_| tokio::spawn(exchange(front, read_of("/api/conversations/t-1"))));
+    let asks = (0..20).map(|_| tokio::spawn(exchange(front, read_of("/api/conversations/t-1?window=0"))));
     for answer in futures_join(asks).await {
         assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
         assert!(
-            answer.ends_with(r#"{"for": "/api/conversations/t-1"}"#),
+            answer.ends_with(r#"{"for": "/api/conversations/t-1?window=0"}"#),
             "{answer}"
         );
     }
@@ -204,7 +204,7 @@ async fn distinct_reads_go_to_python_a_few_at_a_time() {
     let asks = (0..16).map(|at| {
         tokio::spawn(exchange(
             front,
-            read_of(&format!("/api/conversations/t-{at}")),
+            read_of(&format!("/api/conversations/t-{at}?window=0")),
         ))
     });
     for answer in futures_join(asks).await {
@@ -221,7 +221,7 @@ async fn a_read_with_no_place_in_time_is_told_mentis_is_busy_and_nothing_is_sent
     let asks = (0..12).map(|at| {
         tokio::spawn(exchange(
             front,
-            read_of(&format!("/api/conversations/b-{at}")),
+            read_of(&format!("/api/conversations/b-{at}?window=0")),
         ))
     });
     let answers = futures_join(asks).await;
@@ -244,17 +244,17 @@ async fn a_read_with_no_place_in_time_is_told_mentis_is_busy_and_nothing_is_sent
 async fn a_read_after_a_write_was_in_hand_is_not_given_an_answer_asked_for_before_it() {
     let python = slow(Duration::from_millis(600)).await;
     let front = front("write", python.address, None).await;
-    let first = tokio::spawn(exchange(front, read_of("/api/conversations/w")));
+    let first = tokio::spawn(exchange(front, read_of("/api/conversations/w?window=0")));
     tokio::time::sleep(Duration::from_millis(100)).await;
     let post = "POST /api/something HTTP/1.1\r\nHost: localhost\r\nX-Mentis-Client: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
     let write = tokio::spawn(exchange(front, post.to_owned()));
     tokio::time::sleep(Duration::from_millis(100)).await;
     // The write is in hand: this read goes on its own.
-    let during = tokio::spawn(exchange(front, read_of("/api/conversations/w")));
+    let during = tokio::spawn(exchange(front, read_of("/api/conversations/w?window=0")));
     let written = write.await.unwrap();
     assert!(written.starts_with("HTTP/1.1 200 "), "{written}");
     // The write has been answered: this read doesn't join one sent before it.
-    let after = exchange(front, read_of("/api/conversations/w")).await;
+    let after = exchange(front, read_of("/api/conversations/w?window=0")).await;
     for answer in [first.await.unwrap(), during.await.unwrap(), after] {
         assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
     }
@@ -302,17 +302,17 @@ async fn a_client_leaving_a_plain_forward_ends_its_request_to_python_at_once() {
 async fn one_client_leaving_a_shared_read_leaves_it_to_the_others_and_the_last_ends_it() {
     let python = slow(Duration::from_millis(1200)).await;
     let front = front("shared-leave", python.address, None).await;
-    let staying = tokio::spawn(exchange(front, read_of("/api/conversations/s")));
+    let staying = tokio::spawn(exchange(front, read_of("/api/conversations/s?window=0")));
     tokio::time::sleep(Duration::from_millis(100)).await;
     leave_after(
         front,
-        read_of("/api/conversations/s"),
+        read_of("/api/conversations/s?window=0"),
         Duration::from_millis(200),
     )
     .await;
     let answer = staying.await.unwrap();
     assert!(
-        answer.ends_with(r#"{"for": "/api/conversations/s"}"#),
+        answer.ends_with(r#"{"for": "/api/conversations/s?window=0"}"#),
         "{answer}"
     );
     assert_eq!(python.asked.load(Ordering::SeqCst), 1);
@@ -322,12 +322,12 @@ async fn one_client_leaving_a_shared_read_leaves_it_to_the_others_and_the_last_e
     let left = Instant::now() + Duration::from_millis(200);
     let a = tokio::spawn(leave_after(
         front,
-        read_of("/api/conversations/g"),
+        read_of("/api/conversations/g?window=0"),
         Duration::from_millis(200),
     ));
     let b = tokio::spawn(leave_after(
         front,
-        read_of("/api/conversations/g"),
+        read_of("/api/conversations/g?window=0"),
         Duration::from_millis(200),
     ));
     let _ = (a.await, b.await);
@@ -353,10 +353,10 @@ async fn an_answer_that_can_t_be_shared_goes_to_the_request_that_asked_for_it_wi
 {
     let python = slow_answering(Duration::from_millis(500), false).await;
     let front = front("unshared", python.address, None).await;
-    let alone = exchange(front, read_of("/api/conversations/u")).await;
+    let alone = exchange(front, read_of("/api/conversations/u?window=0")).await;
     assert!(alone.starts_with("HTTP/1.1 200 OK\r\n"), "{alone}");
     assert!(
-        alone.ends_with(r#"{"for": "/api/conversations/u"}"#),
+        alone.ends_with(r#"{"for": "/api/conversations/u?window=0"}"#),
         "{alone}"
     );
     assert_eq!(
@@ -366,10 +366,10 @@ async fn an_answer_that_can_t_be_shared_goes_to_the_request_that_asked_for_it_wi
     );
 
     // Three at once: the first has its own answer, and only the two that joined ask for theirs.
-    let asks = (0..3).map(|_| tokio::spawn(exchange(front, read_of("/api/conversations/v"))));
+    let asks = (0..3).map(|_| tokio::spawn(exchange(front, read_of("/api/conversations/v?window=0"))));
     for answer in futures_join(asks).await {
         assert!(
-            answer.ends_with(r#"{"for": "/api/conversations/v"}"#),
+            answer.ends_with(r#"{"for": "/api/conversations/v?window=0"}"#),
             "{answer}"
         );
     }

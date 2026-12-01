@@ -59,24 +59,24 @@ const RUN_ACTS_ON: &str = concat!(
     "SELECT seq,",
     act_columns!(),
     " FROM operational WHERE execution IN (SELECT value FROM json_each(?1)) \
-     AND act IN ('execution-started','result-returned','delivery-failed','result-recovered') ORDER BY seq"
+     AND +act IN ('execution-started','result-returned','delivery-failed','result-recovered') ORDER BY seq"
 );
 const REQUESTS_ON_TURNS: &str = concat!(
     "SELECT seq,",
     act_columns!(),
-    " FROM operational WHERE turn IN (SELECT value FROM json_each(?1)) AND act='expectation-recorded' ORDER BY seq"
+    " FROM operational WHERE turn IN (SELECT value FROM json_each(?1)) AND +act='expectation-recorded' ORDER BY seq"
 );
 const SAID_ON_TURNS: &str = concat!(
     "SELECT seq,",
     act_columns!(),
-    " FROM operational WHERE turn IN (SELECT value FROM json_each(?1)) AND act='turn-said' ORDER BY seq"
+    " FROM operational WHERE turn IN (SELECT value FROM json_each(?1)) AND +act='turn-said' ORDER BY seq"
 );
 const REQUESTS_IN: &str = "SELECT id FROM operational WHERE act='expectation-recorded' \
  AND conversation IN (SELECT value FROM json_each(?1))";
 const ASSIGNED_UNDER: &str = concat!(
     "SELECT seq,",
     act_columns!(),
-    " FROM operational WHERE caused_by IN (SELECT value FROM json_each(?1)) AND act='expectation-assigned' ORDER BY seq"
+    " FROM operational WHERE caused_by IN (SELECT value FROM json_each(?1)) AND +act='expectation-assigned' ORDER BY seq"
 );
 const BODIES: &str = "SELECT id,body FROM entry WHERE id IN (SELECT value FROM json_each(?1))";
 

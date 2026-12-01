@@ -241,6 +241,7 @@ mod tests {
             runs: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
             needs_you: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
             conversation_work: Arc::new(mentis_ops::working_views::Registry::new(1)),
+        current_work: mentis_ops::current_work::CurrentWork::new(),
         };
         crate::pressure::within(Duration::from_millis(25), || {
             answer(

@@ -139,6 +139,9 @@ The parity fixture's otherwise identical Conversations with 300 and 3,000 older 
 answers after id normalisation and equal statement cost. A state shape the shared projection cannot
 read still forwards the whole field rather than omitting an obligation.
 
+The pieces are also served together, as Python's whole read (`GET /api/conversations/<cid>` without
+`window=`; `M5-turn-views.md`, "The whole read").
+
 ## Secondary
 
     GET /api/conversations/<cid>?window=secondary&ids=<turn>,<turn>,...&fields=name   (at most 64)

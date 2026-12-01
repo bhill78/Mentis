@@ -9,6 +9,7 @@ use mentis_ops::conversation_live::{
     ConversationLinked, ConversationLinkedArgs, ConversationResponses, ConversationResponsesArgs,
     ResponseField,
 };
+use mentis_ops::conversation_whole::{ConversationWhole, ConversationWholeArgs};
 use mentis_ops::overlay::{ActiveExecution, Overlay, RunObservations};
 use mentis_ops::views::{
     ConversationFields, ConversationFieldsArgs, DecisionsView, DecisionsViewArgs, IntakeView,
@@ -530,6 +531,38 @@ fn r42_fixture_views_match_python() {
             }
         }
     }
+    for case in answer["every_whole"].as_array().unwrap() {
+        let conversation = case["conversation"].as_str().unwrap().to_owned();
+        let sent = |name: &str| case["query"][name].as_str().map(str::to_owned);
+        let what = format!("whole {conversation} {}", case["query"]);
+        match mentis_ops::run(
+            &ConversationWhole {
+                window: Some(&looks),
+            },
+            &reader,
+            ReadClass::Foreground,
+            &request(ConversationWholeArgs {
+                conversation,
+                topic: sent("topic"),
+                batch: sent("batch"),
+                before: sent("before"),
+                after: sent("after"),
+                around: sent("around"),
+                overlay: overlay(&answer),
+            }),
+        ) {
+            Ok(got) => {
+                let row = got.rows.into_iter().next().unwrap();
+                let bytes = row.0.dumps();
+                let found = wrong.len();
+                compare(&mut wrong, &what, &value(row), &case["answer"]);
+                if wrong.len() == found && bytes != case["raw"].as_str().unwrap() {
+                    wrong.push(format!("{what}: bytes differ\n{bytes}\n{}", case["raw"]));
+                }
+            }
+            Err(error) => wrong.push(format!("{what}: {error}")),
+        }
+    }
     let batch = mentis_ops::run(
         &TurnsView {
             window: Some(&looks),
@@ -695,6 +728,45 @@ fn thread_cost_is_independent_of_tenfold_unrelated_history() {
             })
             .collect::<Vec<_>>()
     };
+    // The whole read of the Conversation holding those shapes, as facts, a page and every Turn.
+    let shaped = answer["shapes_conversation"].as_str().unwrap().to_owned();
+    let whole_reads = || {
+        let reader = Brain::open(&brain).unwrap();
+        ["0", "3", "all"]
+            .into_iter()
+            .map(|batch| {
+                let mut best = Duration::MAX;
+                let mut body = None;
+                for _ in 0..5 {
+                    let began = Instant::now();
+                    let got = mentis_ops::run(
+                        &ConversationWhole {
+                            window: Some(&window(&brain)),
+                        },
+                        &reader,
+                        ReadClass::Foreground,
+                        &request(ConversationWholeArgs {
+                            conversation: shaped.clone(),
+                            topic: None,
+                            batch: Some(batch.to_owned()),
+                            before: None,
+                            after: None,
+                            around: None,
+                            overlay: live.clone(),
+                        }),
+                    )
+                    .unwrap_or_else(|error| panic!("whole batch={batch}: {error}"))
+                    .rows
+                    .pop()
+                    .unwrap();
+                    best = best.min(began.elapsed());
+                    body = Some(got.0.dumps());
+                }
+                (batch, body.unwrap(), best)
+            })
+            .collect::<Vec<_>>()
+    };
+    let whole_before = whole_reads();
     let views_before = turn_views();
     let (before, small) = run();
     let script =
@@ -714,6 +786,14 @@ fn thread_cost_is_independent_of_tenfold_unrelated_history() {
     let grown: Value = serde_json::from_slice(&grown.stdout).unwrap();
     assert_eq!(grown["turns"], 2000);
     let (after, large) = run();
+    for ((batch, before, small), (_, after, large)) in whole_before.into_iter().zip(whole_reads()) {
+        assert_eq!(after, before, "unrelated history changed the whole read, batch={batch}");
+        eprintln!("whole read batch={batch}: {small:?} -> {large:?}");
+        assert!(
+            large <= small.saturating_mul(4).max(Duration::from_millis(50)),
+            "tenfold unrelated-history guard, whole batch={batch}: {small:?} -> {large:?}"
+        );
+    }
     for ((name, before, small), (_, after, large)) in views_before.into_iter().zip(turn_views()) {
         assert_eq!(after, before, "unrelated history changed the {name} Turn view");
         eprintln!("turn view {name}: {small:?} -> {large:?}");
@@ -781,4 +861,95 @@ fn rusqlite_ids(brain: &str) -> Vec<String> {
         .lines()
         .map(str::to_owned)
         .collect()
+}
+
+/// What the whole read and each of its pieces cost on a copied, migrated Brain's largest
+/// Conversations, for the record.
+#[test]
+#[ignore = "takes MENTIS_R4_BRAIN, a copied and migrated Brain"]
+fn on_a_brain_copy_what_the_whole_read_costs() {
+    let brain = std::env::var("MENTIS_R4_BRAIN").unwrap();
+    let reader = Brain::open(std::path::Path::new(&brain)).unwrap();
+    let script = "import sqlite3,sys;print(chr(10).join(r[0] for r in sqlite3.connect(\
+        f'file:{sys.argv[1]}/corpus.db?mode=ro',uri=True).execute(\"select link_to from entry \
+        where link_relation='in-conversation' group by link_to order by count(*) desc limit 4\")))";
+    let done = support::python()
+        .args(["-c", script, &brain])
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    let live = overlay(&serde_json::json!({"active": []}));
+    let looks = window(std::path::Path::new(&brain));
+    for conversation in String::from_utf8(done.stdout).unwrap().lines() {
+        let timed = |what: &str, op: &dyn Fn() -> Result<usize, String>| {
+            let began = Instant::now();
+            let got = op();
+            eprintln!("{conversation} {what}: {got:?} in {:?}", began.elapsed());
+        };
+        for batch in ["0", "30"] {
+            timed(&format!("whole batch={batch}"), &|| {
+                mentis_ops::run(
+                    &ConversationWhole {
+                        window: Some(&looks),
+                    },
+                    &reader,
+                    ReadClass::Foreground,
+                    &request(ConversationWholeArgs {
+                        conversation: conversation.into(),
+                        topic: None,
+                        batch: Some(batch.into()),
+                        before: None,
+                        after: None,
+                        around: None,
+                        overlay: live.clone(),
+                    }),
+                )
+                .map(|got| got.rows[0].0.dumps().len())
+                .map_err(|error| error.to_string())
+            });
+        }
+        for field in [ResponseField::Awaiting, ResponseField::Failures] {
+            timed(&format!("{field:?}"), &|| {
+                mentis_ops::run(
+                    &ConversationResponses,
+                    &reader,
+                    ReadClass::Foreground,
+                    &request(ConversationResponsesArgs {
+                        conversation: conversation.into(),
+                        field,
+                    }),
+                )
+                .map(|got| got.rows[0].0.dumps().len())
+                .map_err(|error| error.to_string())
+            });
+        }
+        timed("linked", &|| {
+            mentis_ops::run(
+                &ConversationLinked {
+                    window: Some(&looks),
+                },
+                &reader,
+                ReadClass::Foreground,
+                &request(ConversationLinkedArgs {
+                    conversation: conversation.into(),
+                    overlay: live.clone(),
+                }),
+            )
+            .map(|got| got.rows[0].0.dumps().len())
+            .map_err(|error| error.to_string())
+        });
+        timed("owed", &|| {
+            mentis_ops::run(
+                &mentis_ops::conversation_live::ConversationOwed,
+                &reader,
+                ReadClass::Foreground,
+                &request(mentis_ops::conversation_live::ConversationOwedArgs {
+                    conversation: conversation.into(),
+                    overlay: live.clone(),
+                }),
+            )
+            .map(|got| got.rows[0].0.dumps().len())
+            .map_err(|error| error.to_string())
+        });
+    }
 }

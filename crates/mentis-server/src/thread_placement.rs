@@ -27,7 +27,7 @@ const FOR_THE_WORK: [&str; 2] = ["detached-armed", "detached-reported"];
 
 /// `operational(conversation=conversation, act="conversation-opened")`.
 const OPENED_IN: &str = "SELECT caused_by FROM operational WHERE conversation = ?1 \
-     AND act = 'conversation-opened' ORDER BY seq";
+     AND +act = 'conversation-opened' ORDER BY seq";
 
 pub const STATEMENTS: [&str; 1] = [OPENED_IN];
 
