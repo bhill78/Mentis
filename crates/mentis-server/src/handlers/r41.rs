@@ -207,32 +207,29 @@ fn home_needs_you(context: &Context, ask: &Ask) -> Reply {
     let mode = NeedsYouMode::Page {
         before: q.first("before").map(str::to_owned),
     };
-    run(
-        context,
-        &NeedsYou,
-        NeedsYouArgs {
-            mode,
-            views: context.needs_you.clone(),
-        },
-        Some(lim),
-        true,
-    )
+    run(context, &NeedsYou, args(context, mode), Some(lim), true)
+}
+
+/// A Needs You read's arguments, with the held run state a question's `live_execution` shows.
+fn args(context: &Context, mode: NeedsYouMode) -> NeedsYouArgs {
+    NeedsYouArgs {
+        mode,
+        views: context.needs_you.clone(),
+        overlay: context.snapshots.for_read().overlay,
+    }
 }
 
 fn needs_you_items(context: &Context, ask: &Ask) -> Reply {
     if Query::parse(&ask.query).is_none() {
         return Reply::NotOwned;
     }
-    run(
-        context,
-        &NeedsYou,
-        NeedsYouArgs {
-            mode: NeedsYouMode::Items,
-            views: context.needs_you.clone(),
-        },
-        None,
-        true,
-    )
+    let live = context.snapshots.for_read();
+    let asked = NeedsYouArgs {
+        mode: NeedsYouMode::Items,
+        views: context.needs_you.clone(),
+        overlay: live.overlay.clone(),
+    };
+    run_live(context, &NeedsYou, asked, None, true, Some(&live))
 }
 
 fn needs_you(context: &Context, ask: &Ask) -> Reply {
@@ -244,32 +241,16 @@ fn needs_you(context: &Context, ask: &Ask) -> Reply {
             Ok(v) => v,
             Err(r) => return r,
         };
-        return run(
-            context,
-            &NeedsYou,
-            NeedsYouArgs {
-                mode: NeedsYouMode::Asks { ids },
-                views: context.needs_you.clone(),
-            },
-            None,
-            false,
-        );
+        let mode = NeedsYouMode::Asks { ids };
+        return run(context, &NeedsYou, args(context, mode), None, false);
     }
     let Some(post) = q.first("post") else {
         return bad_request("name the post: ?post=<id>, or ?ids=");
     };
-    run(
-        context,
-        &NeedsYou,
-        NeedsYouArgs {
-            mode: NeedsYouMode::On {
-                post: post.to_owned(),
-            },
-            views: context.needs_you.clone(),
-        },
-        None,
-        true,
-    )
+    let mode = NeedsYouMode::On {
+        post: post.to_owned(),
+    };
+    run(context, &NeedsYou, args(context, mode), None, true)
 }
 
 fn post_segment<'a>(ask: &'a Ask, suffix: &str) -> Option<&'a str> {

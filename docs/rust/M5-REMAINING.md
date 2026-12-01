@@ -95,6 +95,22 @@ window's; these are what still forwards:
 | `GET /api/conversations/<id>/instructions` | an exotic structured declared-field value Rust cannot spell as Python renders it | `conversation_live::ConversationInstructions` |
 | window topic focus | `topic=` combined with `window=thread` or `window=ids`; `around=` naming a Turn not of the Topic (Python's named refusal) | `conversation_window` topic path |
 
+### 2.1 UI reads with the largest forward counts on TEST (lane m5ui, 2026-11-30)
+
+Measured from TEST's `front.log` per release (counts reset at each release). Since
+`20261129-602e221` the only UI read that still forwarded on TEST's traffic was
+`needs-you-items:forward:compat:case` (7–15 per release through `20261130-6daeb20`): whenever
+anything asked the owner, because each grouped item carries every question's whole
+`expectation_state`, `live_execution` included. `conversation-fields`, `activity`, `working`,
+`latest`, `references`, `decisions?post=`, `turns` and `thread-view` showed no forwards on any
+release since then (the last `activity`/`working` forwards, `availability:record` and
+`compat:case`, were on `20261129-5dc47bf`).
+
+| Route | Now native | Still forwards |
+|---|---|---|
+| `GET /fluid/api/needs-you/items` | every item with its `questions` (`expectation_state` with `latest_activity`, live executions from the held overlay); a record that names no owner answers Python's `_no_owner` (also on `home/needs-you` and `needs-you?post=`) | a stored value Python must present (unparseable JSON, a form or response set that isn't a reference, a body without parts, a post `presented` can't read, a non-text block name), a question whose state the shared projection can't read; a read with no live state held |
+| `GET /fluid/api/needs-you?ids=` | as before | a record that names no owner (Python reads each request whoever carries it) |
+
 The remaining residuals are Python exception paths as answers, one anchor-reaction shape and the
 size bounds. Mandatory and still open: the window topic focus combinations and the legacy
 aggregate.
