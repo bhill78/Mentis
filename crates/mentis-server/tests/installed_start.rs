@@ -98,6 +98,53 @@ fn each_boot_has_its_own_random_secret() {
 }
 
 #[test]
+fn an_installation_with_a_runtime_starts_the_front_with_its_mars_and_native_dispatch() {
+    // An operator's own command or dispatch setting would be what is composed, as it should be.
+    if std::env::var_os("MENTIS_MARS_COMMAND").is_some()
+        || std::env::var_os("MENTIS_DISPATCH").is_some()
+    {
+        return;
+    }
+    let (top, mut config) = installed("with runtime", Mode::Standalone, None);
+    fs::create_dir_all(config.brain().unwrap()).unwrap();
+    let runtime = top.join("agent runtime");
+    let mars = runtime
+        .join("bin")
+        .join(format!("mars{}", std::env::consts::EXE_SUFFIX));
+    fs::create_dir_all(mars.parent().unwrap()).unwrap();
+    fs::write(&mars, b"present").unwrap();
+    let envs = |config: &Configuration| {
+        let launch = prepare_start(config).unwrap();
+        let front = Config::from_args(&words(&launch.command), secret_in(&launch.command))
+            .unwrap_or_else(|why| panic!("the front refused the installed command: {why}"));
+        let dispatch = launch
+            .command
+            .get_envs()
+            .find(|(name, _)| *name == "MENTIS_DISPATCH")
+            .and_then(|(_, value)| value)
+            .map(|value| value.to_str().unwrap().to_owned());
+        (front.mars, dispatch)
+    };
+
+    let (command, dispatch) = envs(&config);
+    assert!(!command.contains(&"stdio".to_owned()), "{command:?}");
+    assert_eq!(dispatch, None, "no runtime: agent work answers unavailable");
+
+    config.runtime = Some(runtime);
+    let (command, dispatch) = envs(&config);
+    assert_eq!(command, [mars.to_str().unwrap(), "stdio"]);
+    assert_eq!(dispatch.as_deref(), Some("rust"));
+
+    config.runtime = Some(PathBuf::from("relative"));
+    let refused = match prepare_start(&config) {
+        Ok(_) => panic!("a relative runtime directory was taken"),
+        Err(refused) => refused.0,
+    };
+    assert!(refused.contains("absolute"), "{refused}");
+    let _ = fs::remove_dir_all(top);
+}
+
+#[test]
 fn an_installed_execution_node_declares_its_workspace() {
     let (top, config) = installed("node", Mode::ExecutionNode, Some("http://127.0.0.1:8760"));
     fs::write(
