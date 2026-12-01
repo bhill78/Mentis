@@ -330,7 +330,9 @@ mod tests {
             ],
         );
         let until = Instant::now() + Duration::from_secs(30);
-        loop {
+        let mut found = None;
+        while found.is_none() && Instant::now() < until {
+            thread::sleep(Duration::from_millis(50));
             let listed = processes().unwrap();
             let child = |parent: u32, name: &str| {
                 listed
@@ -338,18 +340,15 @@ mod tests {
                     .find(|one| one.parent == parent && one.name.eq_ignore_ascii_case(name))
                     .cloned()
             };
-            if let Some(inner) = child(root.id(), "cmd.exe")
-                && let Some(ping) = child(inner.pid, "ping.exe")
-            {
-                return (root, inner, ping);
-            }
-            if Instant::now() >= until {
-                let _ = root.kill();
-                let _ = root.wait();
-                panic!("the tree did not start");
-            }
-            thread::sleep(Duration::from_millis(50));
+            found = child(root.id(), "cmd.exe")
+                .and_then(|inner| child(inner.pid, "ping.exe").map(|ping| (inner, ping)));
         }
+        let Some((inner, ping)) = found else {
+            let _ = root.kill();
+            let _ = root.wait();
+            panic!("the tree did not start");
+        };
+        (root, inner, ping)
     }
 
     /// Holds a process, to ask after it and to end it whatever it comes to allow.
