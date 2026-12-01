@@ -1324,3 +1324,89 @@ fn a_mode_that_still_asks_leaves_the_question_to_the_owner() {
     assert_eq!(lapsed, None, "the owner answered it");
     assert_eq!(by.as_deref(), Some("owner"));
 }
+
+#[test]
+fn a_question_whose_run_ended_stops_being_asked() {
+    for (act, reason) in [("result-returned", "run-ended"), ("execution-stop-asked", "run-stopped")] {
+        let root = brain();
+        let workspace = root.with_file_name(format!("native-permission-over-{act}"));
+        std::fs::create_dir_all(&workspace).unwrap();
+        let owner = establish_owner(&root);
+        let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+        let run = run();
+        committed_run(&writer, &run, &owner, &workspace, None);
+        let policy = LivePolicy::new(
+            writer.clone(),
+            &root,
+            run.clone(),
+            Some(&workspace),
+            Duration::from_secs(60),
+        )
+        .unwrap();
+        let outside = workspace.with_file_name("outside-of-the-workspace.txt");
+        let request = permission_request("edit", &outside.to_string_lossy());
+        let asking = thread::spawn(move || {
+            let mut policy = policy;
+            policy.handle(&request)
+        });
+        // Asked, and nothing answers: then the run is over.
+        let asked = (0..200).find_map(|_| {
+            let found = writer
+                .run(|tx| {
+                    let mut found = false;
+                    tx.query(
+                        "SELECT 1 FROM operational WHERE act = 'decision-form' LIMIT 1",
+                        &[],
+                        &mut |_| {
+                            found = true;
+                            Ok(Flow::Stop)
+                        },
+                    )?;
+                    Ok(found)
+                })
+                .unwrap();
+            if !found {
+                thread::sleep(Duration::from_millis(20));
+            }
+            found.then_some(())
+        });
+        assert!(asked.is_some(), "the callback asked");
+        writer
+            .append_act(ActRecord {
+                id: "opr-run-over".into(),
+                at: run.at + 5.0,
+                actor: run.actor.clone(),
+                act: act.into(),
+                conversation: Some(run.conversation.clone()),
+                turn: Some(run.turn.clone()),
+                execution: Some(run.execution.clone()),
+                runtime: Some(run.runtime.clone()),
+                caused_by: Some(run.run.clone()),
+                ..ActRecord::default()
+            })
+            .unwrap();
+        let began = std::time::Instant::now();
+        let answer = asking.join().unwrap();
+        assert!(began.elapsed() < Duration::from_secs(30), "not after the whole wait");
+        assert_eq!(answer.result["outcome"]["optionId"], "reject-it", "{act}");
+        let lapsed = writer
+            .run(|tx| {
+                let mut lapsed = None;
+                tx.query(
+                    "SELECT json_extract(detail, '$.lapsed.reason') FROM operational WHERE act = 'expectation-met' LIMIT 1",
+                    &[],
+                    &mut |row| {
+                        lapsed = row.value(0)?.text().map(str::to_owned);
+                        Ok(Flow::Stop)
+                    },
+                )?;
+                Ok(lapsed)
+            })
+            .unwrap();
+        assert_eq!(lapsed.as_deref(), Some(reason), "{act}");
+        drop(writer);
+        drop(task);
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_dir_all(workspace);
+    }
+}

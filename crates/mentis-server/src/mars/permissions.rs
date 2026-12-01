@@ -952,6 +952,11 @@ impl LivePolicy {
                     Some(&opened.form),
                 );
             }
+            // Nothing will consume an answer now: the question stops asking, as Python's wait
+            // retires it when its run is stopped or has ended.
+            Waited::Over(reason) => {
+                retire_owner_question(&self.writer, &opened, &self.run, epoch(), reason)
+            }
             Waited::State(state) => state,
         };
         let state = match state {
@@ -1049,6 +1054,9 @@ impl LivePolicy {
                 Ok(OwnerQuestionState::Open) => {}
                 other => return Waited::State(other),
             }
+            if let Some(reason) = self.run_over() {
+                return Waited::Over(reason);
+            }
             if consent_stamp() != stamp {
                 stamp = consent_stamp();
                 match self.decide_again(request, opened, asked_under) {
@@ -1076,6 +1084,34 @@ impl LivePolicy {
                 return Waited::State(Ok(OwnerQuestionState::Open));
             }
         }
+    }
+
+    /// Whether this run was stopped (`execution-stop-asked`) or has ended (a result, a failure or
+    /// a recovery under its start): the only things that end a wait for an answer besides the
+    /// answer and the time it may take. Unreadable is not over: the wait's own checks go on.
+    fn run_over(&self) -> Option<&'static str> {
+        let run = self.run.run.clone();
+        self.writer
+            .run(move |tx| {
+                let mut over = None;
+                tx.query(
+                    "SELECT act FROM operational WHERE caused_by = ?1 AND act IN \
+                     ('execution-stop-asked', 'result-returned', 'delivery-failed', \
+                      'result-recovered') ORDER BY seq",
+                    &[Param::Text(&run)],
+                    &mut |row| {
+                        let act = row.value(0)?.text().map(str::to_owned);
+                        if act.as_deref() == Some("execution-stop-asked") {
+                            over = Some("run-stopped");
+                            return Ok(Flow::Stop);
+                        }
+                        over = Some("run-ended");
+                        Ok(Flow::Continue)
+                    },
+                )?;
+                Ok(over)
+            })
+            .unwrap_or(None)
     }
 
     fn decide_again(
@@ -1329,6 +1365,8 @@ fn project_consent(
 /// How a wait for the owner ended.
 enum Waited {
     State(Result<OwnerQuestionState, String>),
+    /// Its run was stopped, or ended, while it was asked: why it stops being asked.
+    Over(&'static str),
     /// Decided again under a consent the owner changed, and closed for it.
     Decided {
         operation: OperationEvidence,
