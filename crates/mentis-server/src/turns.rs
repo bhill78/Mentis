@@ -2387,18 +2387,10 @@ fn decide(
             // `{k: v for k, v in learned.items() if k != "dispatches"}`, and the dispatches beside.
             let dispatches = crate::turns::take_dispatches_raw(&mut learned);
             body.set("learning", learned);
-            // What the route hands the native dispatcher (`dispatch_soon`): the request, and no
-            // `work-resumed` hand-off.
+            // What the route hands the native dispatcher (`dispatch_soon`): the request, no
+            // `work-resumed` hand-off, and what the hook says of it (`_handoff_body`).
             if let Some(Py::List(d)) = dispatches.as_ref().filter(|d| d.truthy()) {
-                let handed = d
-                    .iter()
-                    .map(|kw| {
-                        pyjson::dict([
-                            ("expectation", kw.get("expectation").cloned().unwrap_or(Py::None)),
-                            ("resumed_from", Py::None),
-                        ])
-                    })
-                    .collect();
+                let handed = d.iter().map(handoff_body).collect();
                 body.set("dispatches", Py::List(handed));
             }
             rendering(&mut rec, world, &text)
@@ -2497,6 +2489,31 @@ pub fn take_dispatches(body: &mut Py) -> Vec<Dispatch> {
             })
         })
         .collect()
+}
+
+/// `dispatch._HANDOFF_MOST`: the most the native hand-off takes.
+const HANDOFF_MOST: usize = 1024 * 1024;
+
+/// `dispatch._handoff_body(expectation, None, said)` of one `dispatch_soon(**kw)`: the request,
+/// no `work-resumed` hand-off, and the caller's `because`/`work`/`question` where each is a
+/// non-empty string; past the hand-off's bound the words are left to the record's.
+fn handoff_body(kw: &Py) -> Py {
+    let mut body = vec![
+        ("expectation".to_owned(), kw.get("expectation").cloned().unwrap_or(Py::None)),
+        ("resumed_from".to_owned(), Py::None),
+    ];
+    for key in ["because", "work", "question"] {
+        if let Some(v) = kw.get(key).and_then(Py::as_str).filter(|v| !v.is_empty()) {
+            body.push((key.to_owned(), Py::str(v)));
+        }
+    }
+    let mut body = Py::Dict(body);
+    if body.dumps().len() > HANDOFF_MOST {
+        if let Py::Dict(items) = &mut body {
+            items.retain(|(k, _)| k != "work" && k != "question");
+        }
+    }
+    body
 }
 
 /// A dict's `dispatches`, taken out as it is (`learned.pop("dispatches")`).
