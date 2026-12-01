@@ -21,6 +21,7 @@
 pub mod items;
 pub mod obligations;
 pub mod owed;
+pub mod relations;
 pub mod tail;
 pub mod text;
 pub mod trunks;
@@ -34,6 +35,7 @@ use mentis_record::{Position, ReadClass, RecordReader};
 use crate::OpError;
 use items::{Items, Projector};
 use obligations::{Asked, Obligations};
+use relations::Relations;
 use tail::{CAP, at_or_past, since};
 use trunks::Trunks;
 
@@ -57,6 +59,10 @@ pub struct Model {
     /// The run observation the items were projected with (`rtsig`), and the requests its held
     /// executions name.
     pub observed: Option<(String, std::collections::HashSet<String>)>,
+    /// When the items that asked git were last projected again (`git_at`).
+    pub git_at: f64,
+    /// The pick-ups and carried completions the items' results read.
+    pub relations: Arc<Relations>,
 }
 
 /// What the keeper has done since it started.
@@ -121,7 +127,7 @@ fn wall() -> f64 {
 fn scope_of(
     reader: &dyn RecordReader,
 ) -> Result<Box<dyn mentis_record::ReadScope>, OpError> {
-    Ok(reader.read_scope(ReadClass::Background)?)
+    Ok(reader.read_scope(ReadClass::Maintenance)?)
 }
 
 impl CurrentWork {
@@ -136,7 +142,7 @@ impl CurrentWork {
         self.broken.store(true, Ordering::Release);
     }
 
-    fn projector(&self) -> Option<Arc<dyn Projector>> {
+    pub fn projector(&self) -> Option<Arc<dyn Projector>> {
         self.projector
             .read()
             .unwrap_or_else(|e| e.into_inner())
@@ -149,14 +155,29 @@ impl CurrentWork {
         reader: &dyn RecordReader,
         trunks: &[Arc<crate::acts::Act>],
         now: f64,
+        relations: &Arc<Relations>,
     ) -> Result<Vec<items::Projected>, OpError> {
         let Some(projector) = self.projector() else {
             return Ok(Vec::new());
         };
         let mut out = Vec::with_capacity(trunks.len());
+        let expired = mentis_record::RecordError::ScopeExpired.to_string();
         for chunk in trunks.chunks(PROJECT_BATCH) {
             let mut scope = scope_of(reader)?;
-            out.extend(projector.project(scope.as_mut(), chunk, now)?);
+            let mut got = projector.project(scope.as_mut(), chunk, now, relations)?;
+            drop(scope);
+            // A BATCH'S SCOPE THAT RAN OUT ends every item still being read in it: each of those
+            // is read again in a scope of its own, once
+            for (at, p) in got.iter_mut().enumerate() {
+                if matches!(&p.item, Err(why) if *why == expired) {
+                    let mut alone = scope_of(reader)?;
+                    let again = projector.project(alone.as_mut(), &chunk[at..=at], now, relations)?;
+                    if let Some(again) = again.into_iter().next() {
+                        *p = again;
+                    }
+                }
+            }
+            out.extend(got);
         }
         self.stats
             .lock()
@@ -188,6 +209,7 @@ impl CurrentWork {
     fn build(&self, reader: &dyn RecordReader, why: &str) -> Result<(), OpError> {
         let mut first = scope_of(reader)?;
         let trunks = Trunks::build(first.as_mut())?;
+        let relations = Arc::new(Relations::build(first.as_mut())?);
         let (cursor, obligations) =
             obligations::build(first.as_mut(), &mut || scope_of(reader))?;
         drop(first);
@@ -195,13 +217,16 @@ impl CurrentWork {
         let observed = self.projector().and_then(|p| p.observation());
         let mut items = Items::default();
         let every: Vec<Arc<crate::acts::Act>> = trunks.in_order().cloned().collect();
-        items.apply(self.project(reader, &every, wall())?);
+        let started = wall();
+        items.apply(self.project(reader, &every, started, &relations)?);
         *self.model.write().unwrap_or_else(|e| e.into_inner()) = Some(Model {
             cursor,
             obligations,
             trunks,
             items,
             observed,
+            git_at: started,
+            relations,
         });
         let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         stats.rebuilt(why);
@@ -221,6 +246,16 @@ impl CurrentWork {
                 .items
                 .due(clock)
         });
+        // A MERGE OR A DEPLOY WRITES NOTHING: items that asked git, every `GIT_S`
+        let git: Vec<String> = self.with(|model| {
+            let model = model.expect("an update is asked only of a model");
+            if clock - model.git_at >= items::GIT_S {
+                model.items.git()
+            } else {
+                Vec::new()
+            }
+        });
+        let git_due = !git.is_empty();
         // WHAT THIS PROCESS OBSERVES OF RUNS MOVES WITH NO WRITE (`rtsig`)
         let observed = self.projector().and_then(|p| p.observation());
         let (moved, handles) = self.with(|model| {
@@ -233,7 +268,7 @@ impl CurrentWork {
             }
             (moved, handles)
         });
-        if now == cursor && due.is_empty() && !moved {
+        if now == cursor && due.is_empty() && !moved && !git_due {
             return Ok(());
         }
         let Some(tail) = since(scope.as_mut(), cursor, CAP)? else {
@@ -282,21 +317,34 @@ impl CurrentWork {
             fresh.extend(obligations::evaluate(more.as_mut(), chunk)?);
         }
         let evaluated = fresh.len() as u64;
-        let (trunks, touched) = self.with(|model| {
+        let (trunks, touched, relations) = self.with(|model| {
             let model = model.expect("an update is asked only of a model");
+            let mut relations = model.relations.clone();
             let mut trunks = model.trunks.clone();
             let changed = fetched.touched.clone();
             trunks.after(&tail, fetched);
             let mut touched: std::collections::HashSet<String> =
                 model.items.reached(refs.iter().map(String::as_str));
             touched.extend(due.iter().cloned());
+            touched.extend(git.iter().cloned());
             touched.extend(changed);
             if moved {
                 touched.extend(model.items.moving());
                 touched.extend(model.items.reached(handles.iter().map(String::as_str)));
             }
-            (trunks, touched)
-        });
+            if tail
+                .acts
+                .iter()
+                .any(|(_, a)| {
+                    a.is("expectation-assigned")
+                        || a.is("expectation-met")
+                        || a.is("work-discovered")
+                })
+            {
+                Arc::make_mut(&mut relations).after(&tail)?;
+            }
+            Ok::<_, OpError>((trunks, touched, relations))
+        })?;
         let mut forget: Vec<String> = Vec::new();
         let mut again: Vec<Arc<crate::acts::Act>> = Vec::new();
         for id in &touched {
@@ -305,18 +353,22 @@ impl CurrentWork {
                 None => forget.push(id.clone()),
             }
         }
-        let projected = self.project(reader, &again, clock)?;
+        let projected = self.project(reader, &again, clock, &relations)?;
         {
             let mut held = self.model.write().unwrap_or_else(|e| e.into_inner());
             let model = held.as_mut().expect("an update is asked only of a model");
             model.obligations.apply(fresh);
             model.trunks = trunks;
+            model.relations = relations;
             for id in &forget {
                 model.items.forget(id);
             }
             model.items.apply(projected);
             model.observed = observed;
             model.cursor = now;
+            if git_due {
+                model.git_at = clock;
+            }
         }
         let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         stats.updates += 1;

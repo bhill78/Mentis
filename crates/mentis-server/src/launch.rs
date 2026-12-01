@@ -16,6 +16,10 @@ pub const SECRET_HEADER: &str = "X-Mentis-Boot-Secret";
 /// How the launcher hands the secret to both processes. Never a command-line argument.
 pub const SECRET_ENV: &str = "MENTIS_BOOT_SECRET";
 
+/// Where Python's code is (the launcher's `--code`), told to the front so it reads what the server
+/// runs (`identity._START["code"]`) itself, once at start, rather than asking Python.
+pub const CODE_ENV: &str = "MENTIS_CODE_ROOT";
+
 /// The one production dispatch switch. `rust` makes the front the sole owner of new dispatches;
 /// absent disables production dispatch (Python's retained implementation is an oracle only).
 pub const DISPATCH_ENV: &str = "MENTIS_DISPATCH";

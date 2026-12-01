@@ -253,11 +253,181 @@ class Work:
         self.requests.append(self.cv.expect(reply, of=self.doer, kind="result",
                                             by=self.owner, conversation=cid))
 
+    # -- produced work (`stage.py`'s git path): a repository the test made, named by
+    # MENTIS_STAGE_REPO; worktrees, commits on them, review children and their verdicts
+    MISSING = "0123456789abcdef0123456789abcdef01234567"
+
+    def _git(self):
+        import subprocess
+        repo = os.environ.get("MENTIS_STAGE_REPO")
+        if not repo:
+            raise ValueError("no repository for produced work")
+        shas = subprocess.run(["git", "-C", repo, "rev-list", "--all"], capture_output=True,
+                              text=True, check=True).stdout.split()
+        return repo, sorted(shas)
+
+    def provisioned(self):
+        repo, shas = self._git()
+        exp = self._pick(self.requests)
+        self.cv.record_act(actor=self.doer, act="worktree-provisioned",
+                           conversation=self._cid(exp), caused_by=exp,
+                           detail={"repo": repo, "branch": f"work-{self.n}",
+                                   "integration_target": self.rng.choice(
+                                       ["main", "side", None, "mentis/x", "nosuch"]),
+                                   "base_commit": self.rng.choice(shas + [None])})
+        self.worktrees = getattr(self, "worktrees", []) + [exp]
+
+    def committed(self):
+        repo, shas = self._git()
+        # mostly where a worktree was provisioned, so the stage has a repository to read
+        held = getattr(self, "worktrees", [])
+        exp = self._pick(held if held and self.rng.random() < 0.85 else self.requests)
+        self.cv.record_act(actor=self.doer, act="worktree-committed",
+                           conversation=self._cid(exp), caused_by=exp,
+                           detail={"commit": self.rng.choice(shas + [self.MISSING])})
+
+    def verdict(self):
+        repo, shas = self._git()
+        exp = self._pick(getattr(self, "reviews", []) or self.requests)
+        self.cv.record_act(actor=self.doer, act="review-verdict", conversation=self._cid(exp),
+                           caused_by=exp, about=[exp],
+                           detail={"verdict": self.rng.choice(["pass", "PASS", "block",
+                                                               "incomplete"]),
+                                   "commit": self.rng.choice(shas + [None]),
+                                   "lacks": self.rng.choice([[], ["tests"]])})
+
+    def review_delegated(self):
+        parent = self._pick(self.requests)
+        cid = self._cid(parent)
+        turn = self.cv.say(cid, self.doer, [text(self._words("Review the change"))])
+        child = self.cv.expect(turn, of=self.other, kind="result", by=self.doer,
+                               caused_by=parent, conversation=cid)
+        self.cv.record_act(actor=self.doer, act="work-delegated", conversation=cid,
+                           caused_by=parent, about=[child])
+        self.requests.append(child)
+        self.reviews = getattr(self, "reviews", []) + [child]
+
+    def review_ended(self):
+        """A review child's run ends, its answer a verdict in words (or none)."""
+        reviews = set(getattr(self, "reviews", []))
+        mine = [r for r in self.runs if r[0] in reviews]
+        if not mine:
+            child = self._pick(sorted(reviews))
+            if child is None:
+                raise ValueError("no review")
+            inst = f"inst-{self._words('run').split()[1]}"
+            start = self.cv.record_act(actor=self.doer, act="execution-started",
+                                       conversation=self._cid(child), caused_by=child,
+                                       execution=inst, runtime="codex")
+            mine = [(child, start, inst)]
+        exp, start, inst = self.rng.choice(mine)
+        if (exp, start, inst) in self.runs:
+            self.runs.remove((exp, start, inst))
+        self.cv.record_act(actor=self.doer, act="result-returned", conversation=self._cid(exp),
+                           caused_by=start, execution=inst,
+                           because=self.rng.choice(["PASS - all good", "Verdict: block",
+                                                    "could not run the suite", "done"]))
+
+    # -- results (`result_destinations.structural`): what work returned, attached, claimed, and
+    # the edges that make other requests part of it
+    def _admit(self, words):
+        from mentis import artifacts
+        return artifacts.hold(self.cv.corpus, self.cv, words.encode(), act="artifact-returned",
+                              actor=self.doer, source="test", door="runtime")
+
+    def returned_artifact(self):
+        """A run hands bytes back and returns them, with a foreign Admission beside them."""
+        from mentis import artifacts
+        if not self.runs:
+            self.run_started()
+        exp, start, inst = self.runs.pop(self.rng.randrange(len(self.runs)))
+        cid = self._cid(exp)
+        held = artifacts.hold(self.cv.corpus, self.cv, self._words("bytes").encode(),
+                              act="artifact-returned", actor=self.doer, source="test",
+                              door="runtime", execution=inst, conversation=cid,
+                              caused_by=start)
+        foreign = self._admit(self._words("foreign"))
+        self.admissions = getattr(self, "admissions", []) + [held["admission"]]
+        answer = self.cv.say(cid, self.doer, [text(self._words("here it is"))])
+        self.cv.record_act(actor=self.doer, act="result-returned", conversation=cid,
+                           caused_by=start, execution=inst, turn=answer,
+                           detail={"returned_artifacts": self.rng.choice([
+                               [held["admission"], foreign["admission"]],
+                               [held["admission"], "not-an-admission", 7],
+                               [foreign["admission"]]])})
+
+    def attached(self):
+        """A result Turn with a file attached, submitted on that Turn."""
+        from mentis import artifacts
+        from mentis.conversation import PRODUCED
+        exp = self._pick(self.requests)
+        cid = self._cid(exp)
+        corpus = self.cv.corpus
+        held = self._admit(self._words("attached"))
+        adm = held["admission"]
+        turn = self.cv.say(cid, self.doer, [text(self._words("attached")),
+                                            {"type": "file", "ref": adm}])
+        made = self.cv.record_act(actor=self.doer, act="artifact-submitted", conversation=cid,
+                                  turn=turn, about=[adm], caused_by=exp)
+        corpus.write(body={"reason": "submitted"}, attributed_to=self.doer,
+                     link={"from": made, "to": adm, "relation": PRODUCED})
+        self.cv.record_act(actor=self.doer, act=self.rng.choice(["outcome-claimed",
+                                                                 "result-recovered"]),
+                           conversation=cid, caused_by=exp, about=[exp],
+                           detail={"reply_turn": turn, "claim": "met",
+                                   "summary": self._words("attached")})
+        self.admissions = getattr(self, "admissions", []) + [adm]
+
+    def claimed_results(self):
+        exp = self._pick(self.requests)
+        refs = list(getattr(self, "admissions", []))[-2:] + [self._pick(self.turns), exp,
+                                                              "ent-nothinghere"]
+        self.cv.record_act(actor=self.doer, act="outcome-claimed", conversation=self._cid(exp),
+                           caused_by=exp, about=[exp],
+                           detail={"claim": "met", "summary": self._words("claimed"),
+                                   "results": refs})
+
+    def picked_up(self):
+        a, b = self._pick(self.requests), self._pick(self.requests)
+        if a == b:
+            raise ValueError("the same request")
+        self.cv.record_act(actor=self.owner, act="expectation-assigned",
+                           conversation=self._cid(a), caused_by=a, about=[self.doer],
+                           detail={"picked_up_under": b})
+
+    def carried(self):
+        a, b = self._pick(self.requests), self._pick(self.requests)
+        if a == b:
+            raise ValueError("the same request")
+        self.cv.record_act(actor=self.doer, act="expectation-met", conversation=self._cid(a),
+                           caused_by=a, about=[a], detail={"carried_under": b})
+
+    def follow_up(self):
+        a, b = self._pick(self.requests), self._pick(self.requests)
+        if a == b:
+            raise ValueError("the same request")
+        self.cv.record_act(actor=self.owner, act="follow-up-attached",
+                           conversation=self._cid(a), caused_by=a, detail={"request": b})
+
     TRANSITIONS = ("request", "reply", "run_started", "run_ended", "run_failed", "claim", "met",
                    "withdrawn", "delegated", "reassigned", "awaited", "decision", "answered",
                    "form", "form_answered", "turn_edited", "turn_deleted",
                    "conversation_renamed", "run_recovered", "claim_partly",
                    "claim_not_met", "delegated_back", "continued", "owner_followed")
+
+
+GIT_TRANSITIONS = ("provisioned", "committed", "verdict", "review_delegated", "review_ended")
+
+
+def _deployed():
+    """What the server runs, as the test says (MENTIS_STAGE_DEPLOYED: a commit, or empty for
+    none), the same both sides; else this process's own."""
+    from mentis.operational import stage
+    dep = os.environ.get("MENTIS_STAGE_DEPLOYED")
+    if dep is not None:
+        stage.deployed_commit = lambda: ((dep or None),
+                                         (None if dep else "nothing is deployed here"))
+    return list(stage.deployed_commit())
 
 
 def step(brain, state, seed, name):
@@ -320,9 +490,10 @@ def status(brain, every=1, runtime=None):
 
 def items(brain, every=1, runtime=None):
     """`work_overview.project` of every trunk (every `every`th) for the record's owner, as the
-    kept model projects each (`current_work._project`: its own motion), without the result
-    index, which the Rust side does not project yet."""
+    kept model projects each (`current_work._project`: its own motion), the result index and
+    update Turns included."""
     cv = _cv(brain)
+    deployed = _deployed()
     trunks = wo._trunks(cv)[::every]
     viewer = wo.owner_of(cv)
     ctx = wo._Ctx(cv)
@@ -334,10 +505,8 @@ def items(brain, every=1, runtime=None):
         except Exception as exc:                          # noqa: BLE001
             out[a["id"]] = f"error: {type(exc).__name__}: {exc}"
             continue
-        item.pop("_result_index", None)
-        item.pop("update_turns", None)
         out[a["id"]] = json.dumps(item, default=str)
-    print(json.dumps({"viewer": viewer, "items": out}))
+    print(json.dumps({"viewer": viewer, "items": out, "deployed": deployed}))
 
 
 def op(brain, runtime=None):
@@ -354,6 +523,34 @@ def op(brain, runtime=None):
         for limit in (None, 2):
             got = surface.work_overview(cid, limit)
             out[f"{cid or ''}|{limit or ''}"] = json.dumps(got, default=str)
+    print(json.dumps(out))
+
+
+def work(brain, runtime=None):
+    """`GET /api/work` as Python's route answers the owner (`wo.overview`, then the owner binding
+    `result_destinations.overview`), for a spread of queries: every Conversation, a limit, today's
+    ledger from a few points in the record's time, `completed_since`. `{query: body}`; the body is
+    `json.dumps(answer, default=str)`, as `_send` sends it."""
+    import urllib.parse
+    from mentis.operational import result_destinations as rd
+    cv = _cv(brain)
+    viewer = wo.owner_of(cv)
+    trunks = wo._trunks(cv)
+    cids = sorted({a.get("conversation") for a in trunks if a.get("conversation")})
+    ats = sorted(float(a["at"]) for a in cv.history(act="expectation-recorded"))
+    points = [wo.iso(ats[len(ats) * k // 4]) for k in (1, 2, 3)] if ats else []
+    queries = [{}, {"limit": "1"}] + [{"conversation": c} for c in cids]
+    for p in points:
+        queries += [{"active_since": p}, {"active_since": p, "completed_since": points[0]},
+                    {"completed_since": p, "limit": "2"}]
+    out = {}
+    for q in queries:
+        got = wo.overview(cv, viewer=viewer, runtime=runtime or cw.RUNTIME,
+                          conversation=q.get("conversation"),
+                          completed_since=q.get("completed_since"),
+                          active_since=q.get("active_since"),
+                          limit=int(q["limit"]) if "limit" in q else None)
+        out[urllib.parse.urlencode(q)] = json.dumps(rd.overview(cv, got), default=str)
     print(json.dumps(out))
 
 
@@ -405,6 +602,8 @@ if __name__ == "__main__":
         owed(args[2])
     elif what == "op":
         op(args[2], rt)
+    elif what == "work":
+        work(args[2], rt)
     elif what == "items":
         items(args[2], int(args[3]) if len(args) > 3 else 1, rt)
     elif what == "status":

@@ -67,6 +67,14 @@ the topology remains entirely in `mentis.json`. Linux replaces the launcher proc
 Windows retains the installer product's per-user, no-administrator boundary. Neither platform
 silently restarts a failed core (`Restart=no` on Linux); a recovery policy remains an owner choice.
 
+## Windows binaries
+
+The Windows binaries (`mentis`, `mentis-server`, `mentis-mcp`, `mentis-launch`, and MARS) link the C
+runtime statically (`.cargo/config.toml` of each repository), so a clean Windows needs no Visual
+C++ redistributable. `tests/static_runtime.rs` reads their import tables, `build-binaries` refuses
+one that loads the runtime, and so does the node kit builder. `RUSTFLAGS` in the environment would
+replace the setting.
+
 ## Optional offline runtime packages
 
 Agent execution is optional and travels separately from the application. Neither package below is
@@ -80,11 +88,22 @@ there with `sha256sum -c`.
 | `mentis-runtime-offline-*` | Rust MARS, the deterministic `mentis-test` stand-in (not a model), `etc/backends.json`, `etc/runtime.env` | Linux x86_64, Bookworm-compatible glibc | linked crates listed with texts under `share/licenses/rust`; no project license is declared for Mentis or MARS |
 | `mentis-localmodel-offline-*` | relocatable CPython with MARS's local-worker packages, CPU-only Ollama, one model, `etc/local-model.env` | the runtime package; memory for the model and a 32768-token context | model license in `share/licenses/MODEL-LICENSE.txt`; Python distributions listed in `share/licenses/PYTHON-DISTRIBUTIONS.json` (the pinned set includes LGPL and MPL ones and one declaring a proprietary license, `lmnr-claude-code-proxy`: review before any redistribution); Ollama is MIT |
 
-Python here is a dependency of the optional local runtime only. To use the packages, start
-`ollama serve` (local model only) and `mentis start` with the variables of those `etc/*.env` files:
-`MENTIS_DISPATCH=rust` selects native dispatch, `MENTIS_MARS_COMMAND` names MARS, and the rest are
-read by MARS and Ollama. Agent runs start in `<data>/workspace` unless `mentis.json` names another
-absolute `workspace`. Without these variables agent-shaped work answers unavailable.
+Python here is a dependency of the optional local runtime only.
+
+`mentis start`, and so an installed service, runs the installation with its own agent runtime: the
+directory `mentis.json` names as `runtime` (`mentis service install --config ... --runtime DIR`
+records it; an absolute path), else `<installation root>/runtime`. Where that directory holds
+`bin/mars` (`bin\mars.exe`), the core owns dispatch natively (`MENTIS_DISPATCH=rust`), starts that
+MARS, keeps its data in `<data>/mars`, and takes the runtime's variables from `etc/runtime.env`
+and `etc/local-model.env` where present: only `MENTIS_MARS_COMMAND`, `MENTIS_DISPATCH`, `MARS_*`
+and `OLLAMA_*`. Where it holds no MARS, the core starts the same way and agent-shaped work answers
+unavailable. A variable set in the environment of `mentis start` wins over the package's, and
+`MENTIS_MARS_COMMAND` set there names the whole runtime (then nothing of the directory is read, and
+`MENTIS_DISPATCH` is the operator's to set).
+
+The Linux packages above are used with `--runtime /opt/mentis-runtime`. The local model also needs
+`ollama serve` running with the variables of `etc/local-model.env`; Mentis does not start it.
+Agent runs start in `<data>/workspace` unless `mentis.json` names another absolute `workspace`.
 
 On a new Brain the owner brings an agent into a Conversation (`POST
 /api/conversations/<id>/participants`) and asks it (`POST /fluid/api/posts`); the Python-free core
@@ -96,7 +115,7 @@ records both and dispatches natively. Post shapes it does not own yet answer una
 |---|---|---|
 | Offline packages and image | `tests/m7_offline_build.sh` (build host) | core, update, runtime and optional local-model packages from one commit; the air-gapped image |
 | Air-gapped installation and agent | `tests/m7_offline_run.sh` (build host) | `m7_offline_accept.sh`, then `m7_offline_agent_accept.sh`: new Brain, add an agent, ask it, owner stop, nothing beyond loopback |
-| Windows without Python | `tests/m7_windows_no_python.ps1` | install, new Brain, add an agent, ask it, activity, result and completion, the reads Quiet Chat makes |
+| Windows without Python | `tests/m7_windows_no_python.ps1` | install, new Brain, add an agent, ask it through the installed service with its own MARS, activity, result and completion, the reads Quiet Chat makes |
 | A second Windows machine as a node | `docs/laptop-node.md` | pairing, a request run on it, and the Windows run there |
 | Upgrade rehearsal | `tools/acceptance/upgrade_rehearsal.py` | one copy of a Brain upgraded with an interruption, then verified and deleted |
 | Load | `tools/acceptance/load_check.py` | 1/4/8/16 agents and UI probes against the M0 baseline |

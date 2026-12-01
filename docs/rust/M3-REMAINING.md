@@ -23,7 +23,7 @@ Status has three meanings:
 |---|---|---|
 | `orient` | Rust-owned | `orient.rs`, with a Conversation and for the whole Brain. |
 | `recall` | Rust read only | `object_worker_reads::MOVED`; scoped native recall. |
-| `work_overview` | Rust-owned where the kept model words it (m3ops S6); Python otherwise | Its answer is Python's kept `CurrentWork` model (`operational/current_work.py`, `work_overview.project`, `work.trunk_status`, `stage.stage_of`). The Rust model is `mentis_ops::current_work`: S1 (obligations, trunks, `GET /api/owed`) is native; items, stage and the op follow. See "`work_overview`: what it needs" below. |
+| `work_overview` | Rust-owned where the kept model words it (m3ops S6); Python otherwise | Its answer is Python's kept `CurrentWork` model (`operational/current_work.py`, `work_overview.project`, `work.trunk_status`, `stage.stage_of`). The Rust model is `mentis_ops::current_work` with `mentis-server::work_items::KeptItems`: obligations, trunks, items (stage and git included), the op, `GET /api/owed` and `GET /api/work` are native (S1-S7). Forwarded: a model not yet built or not current, an item Python words. See "`work_overview`: what it needs" below. |
 | `resolve` | Rust read only | `worker_reads::MOVED`. |
 | `history` | Rust read only | `worker_reads::MOVED`. |
 | `find` | Rust read only | `object_worker_reads::MOVED`; native FTS5 route. |
@@ -69,7 +69,7 @@ Status has three meanings:
 | `deep_dive` | Rust-owned | `conversation_interactions`; child conversation opener linked to anchor with opening turn and causal acts. |
 | `attach_follow_up` | Rust-owned | `follow_ups`; hands follow-up requests to open work and claims its resumption natively (`resumption::claim`); the door starts the resumed work. A follow-up carrying a Permission Mode still forwards (`consent._after_set`). |
 | `resume_intake` | Rust-owned | `resume_intake`; a coordinating run carries requests intake could not assign (one, or `"all"`), as themselves: the resumption, the requester's assignment naming it, the request's authority, and its dispatch for the door. A hand-started session resumes under a request it recorded (`under`), with `coordinate` on its grant (2026-12-01). A routed or Magnet request is accepted natively (`message_context`, 2026-12-01); see its note for what forwards. |
-| `respond` | Rust-owned | `respond`; claims and written choices are native (2026-11-30). `results` are kept with a claim. Several text parts, an anchored answer, a held artifact as a file or image part and a cited Turn are native (2026-12-01). Close approval-with-claim, object references and other reference parts. |
+| `respond` | Rust-owned | `respond`; claims and written choices are native (2026-11-30). `results` are kept with a claim. Several text parts, an anchored answer, a held artifact as a file or image part and a cited Turn are native (2026-12-01). Work presented for approval with its claim is native (2026-12-01). Close object references and other reference parts. |
 | `record_material` | Rust-owned | `ladder_writes`; close `regarding`/outcome placement compatibility forwards. |
 | `request_adoption` | Rust-owned | `ladder_writes`; close uncommon revision/evidence compatibility forwards. |
 | `challenge` | Rust-owned | `ladder_writes`; close `regarding` compatibility forwards. |
@@ -255,9 +255,16 @@ Progress after the inventory commit:
   naming a result this does not understand said `got "x"` (Rust's quoting) where Python says
   `got 'x'`.
 
-  Forwarded: an approval presented with the claim (`decision_approval.bind`), a `because`/`result_kind` that is not text, a result that
-  is deleted or not held material, a
-  block beside characters Python's tables clip, and a claim made after its run's end.
+  Forwarded: a `because`/`result_kind` that is not text, a result that
+  is deleted or not held material, and a claim made after its run's end.
+
+- **Outcome blocks read by Python's rules (2026-12-01), a parity fix in native dispatch.**
+  `mars::outcome::inspect` split lines, spaces and letters its own way: it read `outcomes` as an
+  outcome fence, `not  met` as no result, a key beginning with a non-ASCII letter as a key,
+  missed items after a tab, missed Python's other line breaks, and kept zero-width characters in
+  a claim's words. It now follows `completion.inspect` (generated replies,
+  `mars::outcome::tests::generated_replies_are_inspected_as_python_inspects_them`), so `respond`
+  no longer forwards a block beside characters Python's tables clip.
 
 - **Unknown claim keys under `extra` (2026-12-01).** An `outcome` argument's are native in
   Python's insertion order (a key met again in `outcome.extra` keeps its place, lists joined, keys
@@ -357,6 +364,18 @@ Progress after the inventory commit:
 - **`resume_intake("all")` is native (2026-11-30):** every request intake left unassigned that
   nobody has since carried or answered, oldest first, each as one alone, in one transaction.
   One that `message_context` cannot word forwards the whole call.
+
+- **Work presented for approval (2026-12-01).** `decision_approval.normalize` / `bind` are one
+  port in `decisions.rs` (`normalize_approval`, `bind_approval`), shared by `respond` (an
+  `outcome.approval` or an outcome block's) and a native run's end:
+  an existing form's exact questions, or new ones on the checked result post, joined to the run's
+  open form, an earlier claim of the same reply reused; a refusal kept beside the claim
+  (`outcome_unclaimed` with its problems), a bad descriptor in `respond`'s argument answered 400
+  `InvalidDecision`. The native run end's earlier port always opened a new form, asked on a post
+  nothing showed this execution wrote, worded refusals differently and digested non-ASCII
+  descriptors differently. Parity `--test turns approvals`. Forwarded: several unknown descriptor
+  keys (Python lists them in a set's order), and a session's `record_outcome` with an approval
+  (the decision it asks holds the claim, which that path does not record).
 
 - **A managed request's acceptance (2026-12-01), `message_context.rs`** (`MC.accepted`,
   `request_words`). `resume_intake` asks it of a Fluid-routed or Magnet request (alone: the
@@ -533,8 +552,12 @@ it to catch up with the record as it stood when asked). Steps, each READY on its
 | Step | What | State |
 |---|---|---|
 | S1 | every expectation's state (`obligations`, placed by the ids each read), the trunks (`trunks`), `GET /api/owed` (`work.owed_by`), title text (`text`) | native; parity tests `tests/current_work.rs`, `tests/current_work_text.rs` |
-| S2 | an item's base fields: title, origin link and number, replies, follow-up, generation, claim, later findings, proposed work | native (`work_items`); the result index (`_result_index`, `update_turns`) not yet: the worker op doesn't read it |
+| S2 | an item's base fields: title, origin link and number, replies, follow-up, generation, claim, later findings, proposed work | native (`work_items`) |
 | S3 | `trunk_status` as an item reads it, over `resumption::Reading` (`artifacts::Rec` reads through a `Source`: the writer's `Txn` or a read scope) | native; `tests/work_status.rs` (every trunk, 24 transitions, real-Brain spread 308/308) |
 | S4 | the whole item (`work_overview.project`): executions, agents, decisions, group, words, `_seen_open`, `_motion`, `_continued`, detached | native; every item byte for byte Python's per transition; real Brain 299 same, 9 forwarded (git) |
-| S5 | `stage_of` | native but git: work that recorded commits forwards until a native git object reader lands |
-| S6 | items kept in `CurrentWork` (`work_items::KeptItems`, per-item reads placed from the tail); the `work_overview` op at the door | op native (`work_overview_op`), forwarding a model not current, an item Python words, and an item with a run no end names (until the projector reads the front's run observation); `/api/work`, Home's Work, `brief` next |
+| S5 | `stage_of` | native, git included: `git_read` reads refs, loose objects and packs with no git process (S5b); what it can't be sure git answers the same (revision expressions, shallow/grafted/replaced history, alternates, an unreadable object) forwards; `tests/git_read.rs`, `tests/work_stage_text.rs` |
+| S6 | items kept in `CurrentWork` (`work_items::KeptItems`, per-item reads placed from the tail, re-projected as the front's run observation moves); the `work_overview` op at the door | op native (`work_overview_op`), forwarding a model not current and an item Python words; `tests/kept_work.rs` (kept == fresh after every transition, op == Python's) |
+| S7a | each item's result index (`result_destinations.structural`: `_result_index`, `update_turns`), pick-ups and carried completions kept in the model | native; items byte for byte with the index (`tests/work_status.rs`, real Brain 308/308) |
+| S7b | `GET /api/work` for the owner (`work_overview.overview(kept=...)` + `result_destinations.overview`: groups, ledger `active_since`, limit, cursors, fingerprint, Admissions described) -- Home's Work and Quiet/Fluid's per-Conversation reads | native (route `work`); forwards another viewer, a since/limit read differently, a purged file; `tests/kept_work.rs` asks it every 3rd step against Python's route logic |
+| S7c | Fluid's `inspect._Resolver` (pages citing records) | native (`inspect.rs`); `/api/work` no longer forwards a page citing a record |
+| -- | `GET /api/work/<id>` (`work_overview.detail`, `WorkDetail`: the drawer, Workflow history and `changeable`, `result_destinations.detail` with its cursors and 409s) | **Python**: projected per request, not from the kept model; not in this lane's decided scope. Needs `workflow_change.history`/`changeable` and `trunk_status`'s Workflow progress natively |

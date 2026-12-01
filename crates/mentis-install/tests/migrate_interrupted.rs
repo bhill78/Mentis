@@ -1,10 +1,11 @@
-//! RELEASE GATE (owner, 2026-11-30, release-blocking): the Rust migration to
-//! `0006-entry-fts-upkeep`, killed part way from the schemas production runs (0001-0002 or
+//! RELEASE GATE (owner, 2026-11-30, release-blocking): the Rust migration (through
+//! `0006-entry-fts-upkeep` and every later step), killed part way from the schemas production runs (0001-0002 or
 //! 0001-0003) and from the one TEST ran (0001-0005 without 0006), leaves the Brain exactly where it was or
 //! exactly upgraded; run again it completes, with integrity, the chain, every earlier record
 //! row and the erasure guarantees holding. Python's runner and the remediation are
 //! `tests/test_erasure_upgrade.py`.
 
+use mentis_record::READER_VERSION;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Instant;
@@ -170,10 +171,10 @@ fn interrupted_from(count: usize) {
                 String::from_utf8_lossy(&again.stderr)
             );
         } else {
-            assert_eq!((after.0.as_str(), after.1), ("open", 6));
+            assert_eq!((after.0.as_str(), after.1), ("open", READER_VERSION));
         }
         let done = look(&root, Some(&keys));
-        assert_eq!((done.0.as_str(), done.1), ("open", 6));
+        assert_eq!((done.0.as_str(), done.1), ("open", READER_VERSION));
         assert_eq!(done.2, before.2);
         // the whole guarantee once for a Brain the kill cut short early and once late
         if n == 0 || n == 5 {

@@ -32,6 +32,7 @@ mod worker;
 mod record_post;
 mod working;
 mod owed;
+pub mod work;
 
 pub use crate::pressure::READ_PATIENCE;
 
@@ -100,6 +101,7 @@ pub const ROUTES: &[Route] = &[
     working::ACTIVITY,
     capacity::ROUTE,
     owed::ROUTE,
+    work::ROUTE,
     source::PLAN,
     source::SWEEP,
     source::REVISE_SWEEP,

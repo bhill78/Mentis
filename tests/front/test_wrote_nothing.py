@@ -39,8 +39,9 @@ FILE_DOORS = {
     "mentis-record/src/lock.rs": (3, "`.mentis.lock`, `root.join(OPEN_LOCK)`, through its shared and exclusive lock constructors, and the writer's `.mentis.writer.lock`, `root.join(WRITER_LOCK)`, for locking only"),
     "mentis-install/src/lib.rs": (18, "installer configuration and package manifests, staged application payloads, release activation/rollback paths, node configuration, payload digests and atomic state files; application and configuration roots are separate from every Brain"),
     "mentis-install/src/owner_auth.rs": (7, "the owner credential and one-time setup-code files beside the Brain, written through private temporaries and removed only after successful setup or failed replacement"),
+    "mentis-install/src/runtime.rs": (1, "the optional agent runtime's declarations, `etc/runtime.env` and `etc/local-model.env` in the runtime directory the installation's configuration names, read only"),
     "mentis-install/src/service.rs": (
-        11, "the generated platform service unit and its atomic temporary, plus the Windows "
+        11,"the generated platform service unit and its atomic temporary, plus the Windows "
             "service-runtime state reserved, read, rewritten and removed only under the "
             "installer-selected service configuration path"),
     "mentis-install/src/updater.rs": (6, "the updater's recovery-backup directory, update journal/history and exclusive update lock, all under installer configuration rather than inside a Brain"),
@@ -114,6 +115,20 @@ FILE_DOORS = {
         8, "held files under the Brain's `artifacts/sha256/` (`Rec::blob_path`): read and digest-checked, "
            "and a returned artifact's bytes written to a temporary there, hard-linked to its digest's name, "
            "the temporary removed"),
+    "mentis-server/src/front/deployed.rs": (
+        1, "`BUILD.json` in the code root the launcher names (`MENTIS_CODE_ROOT`), read-only, once "
+           "at the front's start: an installed build's commit (`identity._installed`)"),
+    "mentis-server/src/git_read/mod.rs": (
+        1, "a recorded commit's repository's git files (`.git`/its `gitdir:` file, `commondir`, "
+           "refs, `packed-refs`, `config`), read-only, never the Brain: `stage.py`'s git reads natively"),
+    "mentis-server/src/git_read/objects.rs": (
+        3, "that repository's `objects/`: loose objects, pack indexes and packs, read-only"),
+    "mentis-server/src/inspect.rs": (
+        1, "a held file's opening, `artifacts/sha256/<2>/<digest>` by `Rec::blob_path`, the name "
+           "checked by `artifacts::is_digest`, read-only"),
+    "mentis-server/src/work_api.rs": (
+        1, "a held file, `artifacts/sha256/<2>/<digest>` by `Rec::blob_path`, the name checked by "
+           "`artifacts::is_digest`, read-only, hashed once per version (`artifacts._state_cached`)"),
     "mentis-server/src/mars/managed.rs": (
         1, "a validated `presentation/magnets/<id>.json` definition under the Brain, read-only, "
            "rechecked transactionally by native managed-context admission"),

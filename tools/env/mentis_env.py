@@ -165,6 +165,55 @@ def sha_file(path) -> str:
     return h.hexdigest()
 
 
+#: The Visual C++ runtime's DLLs. A clean Windows may have none of them, and nothing Mentis
+#: installs puts one there, so a shipped binary imports none (it is built with a static CRT).
+VC_RUNTIME_DLL = re.compile(r"(?i)^(vcruntime|msvcp|concrt|vccorlib).*\.dll$")
+
+
+def pe_imports(path) -> "list[str] | None":
+    """The DLLs a Windows executable names in its import and delay-import tables, or None for a
+    file that is not a PE image."""
+    data = pathlib.Path(path).read_bytes()
+
+    def number(at: int, size: int = 4) -> int:
+        if at < 0 or at + size > len(data):
+            raise Refused(f"{path} is a Windows executable this tool cannot read (offset {at})")
+        return int.from_bytes(data[at:at + size], "little")
+
+    if data[:2] != b"MZ":
+        return None
+    pe = number(0x3C)
+    if data[pe:pe + 4] != b"PE\0\0":
+        return None
+    optional = pe + 24
+    directories = optional + (112 if number(optional, 2) == 0x20B else 96)
+    first_section = optional + number(pe + 20, 2)
+    sections = [tuple(number(first_section + 40 * i + at) for at in (12, 8, 16, 20))
+                for i in range(number(pe + 6, 2))]
+
+    def offset(rva: int) -> int:
+        for address, size, raw_size, raw in sections:
+            if address <= rva < address + max(size, raw_size):
+                return raw + rva - address
+        raise Refused(f"{path} is a Windows executable this tool cannot read (address {rva:#x})")
+
+    names = []
+    # (data directory, size of one descriptor, where in it the DLL's name is)
+    for directory, entry_size, name_at in ((1, 20, 12), (13, 32, 4)):
+        if directory >= number(directories - 4) or not number(directories + 8 * directory):
+            continue
+        entry = offset(number(directories + 8 * directory))
+        while number(entry + name_at):
+            start = offset(number(entry + name_at))
+            names.append(data[start:data.find(b"\0", start)].decode("ascii", "replace"))
+            entry += entry_size
+    return names
+
+
+def vc_runtime_imports(path) -> list:
+    return sorted(name for name in pe_imports(path) or () if VC_RUNTIME_DLL.match(name))
+
+
 def tree_files(top: pathlib.Path, only=None) -> dict:
     """{posix relative path: sha256} of every file under top (never __pycache__)."""
     out = {}
@@ -1141,6 +1190,13 @@ def cmd_build_binaries(cfg: "Config", a) -> int:
         env = {**os.environ, "CARGO_TARGET_DIR": str(work / "target")}
         run([cargo, "build", "--release", "--locked", "-p", spec["package"]],
             cwd=work / "src" / spec["dir"], env=env, timeout=7200)
+        for name in spec["files"].values():
+            needs = vc_runtime_imports(work / "target" / "release" / name)
+            if needs:
+                raise Refused(
+                    f"{name} built from {commit[:12]} loads {', '.join(needs)}, which a clean Windows may "
+                    f"lack. The commit's .cargo/config.toml must link the C runtime statically "
+                    f"(`-C target-feature=+crt-static`), and RUSTFLAGS in the environment replaces that")
         stage = out.with_name(out.name + ".staging")
         if stage.exists():
             _rm_tree(stage)

@@ -1,12 +1,17 @@
-//! Python-parity inspection of the terminal fenced outcome claim in a runtime reply.
+//! Python-parity inspection of the terminal fenced outcome claim in a runtime reply
+//! (`completion.inspect`).
 //!
 //! The parser is intentionally Markdown-small: it recognizes top-level fences, never repairs a
 //! malformed block, and returns the original reply plus a bounded diagnostic when something that
-//! looks like a claim is not one.
+//! looks like a claim is not one. Lines, spaces and letters are Python's (`str.splitlines`,
+//! `str.isspace`, `re`'s `\s`, `\d` and `\w`).
 
 use std::collections::BTreeSet;
 
 use mentis_record::pyjson::{self, Py};
+use mentis_record::pyunicode;
+
+use crate::outcomes::claim_line as one_line;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Claim {
@@ -59,15 +64,16 @@ pub fn inspect(text: &str) -> Inspection {
         return no("unterminated", None);
     }
     if blocks.is_empty() {
-        if has_outcome_fence(text) {
-            return no(
-                if dangling.is_some() {
-                    "unterminated"
-                } else {
-                    "quoted-only"
-                },
-                None,
-            );
+        // An outcome fence inside a code block that is itself never closed: neither is a claim,
+        // and the reply ends unterminated.
+        if dangling
+            .as_ref()
+            .is_some_and(|open| has_outcome_fence(text, open.start))
+        {
+            return no("unterminated", None);
+        }
+        if has_outcome_fence(text, 0) {
+            return no("quoted-only", None);
         }
         return Inspection {
             claim: None,
@@ -76,7 +82,7 @@ pub fn inspect(text: &str) -> Inspection {
         };
     }
     let (start, end, body) = blocks.last().expect("not empty");
-    if !text[*end..].trim().is_empty() {
+    if !strip(&text[*end..]).is_empty() {
         return no("not-last", None);
     }
     let values = result_values(body);
@@ -108,16 +114,14 @@ pub fn inspect(text: &str) -> Inspection {
             Some(known.into_iter().collect::<Vec<_>>().join(", ")),
         );
     }
-    let parsed = match parse_body(body) {
-        Ok(parsed) => parsed,
+    let claim = match parse_body(body).and_then(normalize) {
+        Ok(Some(claim)) => claim,
+        Ok(None) => return no("no-result", None),
         Err(error) => return no("bad-approval", Some(one_line(&error, 120))),
-    };
-    let Some(claim) = normalize(parsed) else {
-        return no("no-result", None);
     };
     Inspection {
         claim: Some(claim),
-        text: text[..*start].trim().to_owned(),
+        text: strip(&text[..*start]).to_owned(),
         unclaimed: None,
     }
 }
@@ -195,11 +199,52 @@ fn markdown_line(value: &str, most: usize) -> String {
     out
 }
 
+/// `text.strip()`.
+fn strip(text: &str) -> &str {
+    text.trim_matches(pyunicode::isspace)
+}
+
+/// Where one of `str.splitlines`' lines ends: `(end of its words, end with its break)`.
+fn line_break(text: &str) -> (usize, usize) {
+    for (at, c) in text.char_indices() {
+        if matches!(
+            c,
+            '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{1c}'..='\u{1e}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+        ) {
+            let mut end = at + c.len_utf8();
+            if c == '\r' && text[end..].starts_with('\n') {
+                end += 1;
+            }
+            return (at, end);
+        }
+    }
+    (text.len(), text.len())
+}
+
+/// `text.splitlines(keepends=True)`.
+fn lines_kept(text: &str) -> impl Iterator<Item = &str> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let (line, after) = rest.split_at(line_break(rest).1);
+        rest = after;
+        Some(line)
+    })
+}
+
+/// `text.splitlines()`.
+fn lines(text: &str) -> impl Iterator<Item = &str> {
+    lines_kept(text).map(|line| &line[..line_break(line).0])
+}
+
 fn scan(text: &str) -> (Vec<(usize, usize, &str)>, Option<Open>) {
     let mut blocks = Vec::new();
     let mut open: Option<Open> = None;
     let mut position = 0;
-    for line in text.split_inclusive('\n') {
+    for line in lines_kept(text) {
+        // `line.rstrip("\r\n")`: any other break stays on the line.
         let bare = line.trim_end_matches(['\r', '\n']);
         if let Some(held) = open.as_ref() {
             if closing(bare, held.mark, held.count) {
@@ -212,40 +257,22 @@ fn scan(text: &str) -> (Vec<(usize, usize, &str)>, Option<Open>) {
                 }
                 open = None;
             }
-        } else if let Some((mark, count, info, body_at)) = opening(bare) {
+        } else if let Some((mark, count, info)) = opening(bare) {
             open = Some(Open {
                 mark,
                 count,
                 info,
                 start: position,
-                body: position + body_at.min(line.len()),
+                body: position + line.len(),
             });
         }
         position += line.len();
     }
-    if position < text.len() {
-        let bare = &text[position..];
-        if let Some(held) = open.as_ref() {
-            if closing(bare, held.mark, held.count) {
-                if held.info == "outcome" {
-                    blocks.push((held.start, text.len(), &text[held.body..position]));
-                }
-                open = None;
-            }
-        } else if let Some((mark, count, info, body_at)) = opening(bare) {
-            open = Some(Open {
-                mark,
-                count,
-                info,
-                start: position,
-                body: position + body_at,
-            });
-        }
-    }
     (blocks, open)
 }
 
-fn opening(line: &str) -> Option<(u8, usize, String, usize)> {
+/// `_FENCE_OPEN`: the fence's character, its length and its info word, lowered.
+fn opening(line: &str) -> Option<(u8, usize, String)> {
     let spaces = line.bytes().take_while(|byte| *byte == b' ').count();
     if spaces > 3 {
         return None;
@@ -265,11 +292,11 @@ fn opening(line: &str) -> Option<(u8, usize, String, usize)> {
     }
     let info = tail
         .trim_start_matches([' ', '\t'])
-        .split(|character: char| character.is_whitespace() || character == '`')
+        .split(|c: char| pyunicode::isspace(c) || c == '`')
         .next()
         .unwrap_or_default()
-        .to_ascii_lowercase();
-    Some((mark, count, info, line.len() + 1))
+        .to_lowercase();
+    Some((mark, count, info))
 }
 
 fn closing(line: &str, mark: u8, at_least: usize) -> bool {
@@ -282,52 +309,60 @@ fn closing(line: &str, mark: u8, at_least: usize) -> bool {
     count >= at_least && rest[count..].trim_matches([' ', '\t']).is_empty()
 }
 
-fn has_outcome_fence(text: &str) -> bool {
-    text.lines().any(|line| {
-        let line = line.trim_start_matches([' ', '\t', '>']);
-        let bytes = line.as_bytes();
-        let Some(mark @ (b'`' | b'~')) = bytes.first().copied() else {
+/// `_ANY_OUTCOME_FENCE.search(text, from)`: `^[ \t>]*(```|~~~)[ \t]*outcome\b`, a line starting
+/// at the text's start or after a newline.
+fn has_outcome_fence(text: &str, from: usize) -> bool {
+    let starts = std::iter::once(0).chain(text.match_indices('\n').map(|(at, _)| at + 1));
+    starts.filter(|at| *at >= from).any(|at| {
+        let line = text[at..].trim_start_matches([' ', '\t', '>']);
+        let Some(mark @ (b'`' | b'~')) = line.as_bytes().first().copied() else {
             return false;
         };
-        let count = bytes.iter().take_while(|byte| **byte == mark).count();
-        count >= 3
-            && line[count..]
-                .trim_start()
-                .to_ascii_lowercase()
-                .starts_with("outcome")
+        let count = line.bytes().take_while(|byte| *byte == mark).count();
+        if count < 3 {
+            return false;
+        }
+        let mut said = line[count..].trim_start_matches([' ', '\t']).chars();
+        "outcome"
+            .chars()
+            .all(|letter| said.next().is_some_and(|c| pyunicode::ignorecase_is(c, letter)))
+            && !said.next().is_some_and(pyunicode::is_word)
     })
 }
 
+/// `_ITEM`: `^\s*(?:[-*+]|\d+[.)])\s+(.*)$`, its words stripped.
 fn list_item(line: &str) -> Option<&str> {
-    let line = line.trim_start();
-    for prefix in ["- ", "* ", "+ "] {
-        if let Some(item) = line.strip_prefix(prefix) {
-            return Some(item.trim());
+    let line = line.trim_start_matches(pyunicode::isspace);
+    let after = match line.chars().next()? {
+        '-' | '*' | '+' => &line[1..],
+        _ => {
+            let digits = line.trim_start_matches(pyunicode::isdecimal);
+            if digits.len() == line.len() {
+                return None;
+            }
+            digits.strip_prefix(['.', ')'])?
         }
-    }
-    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
-    if digits > 0
-        && matches!(line.as_bytes().get(digits), Some(b'.' | b')'))
-        && line.as_bytes().get(digits + 1) == Some(&b' ')
-    {
-        return Some(line[digits + 2..].trim());
-    }
-    None
+    };
+    after
+        .starts_with(pyunicode::isspace)
+        .then(|| strip(after))
 }
 
+/// `_KEY`: `^\s*([A-Za-z_][\w\- ]*?)\s*:\s*(.*)$`, the key as `_parse_body` keys it and the
+/// value stripped.
 fn key_value(line: &str) -> Option<(String, String)> {
-    let line = line.trim_start();
-    let colon = line.find(':')?;
-    let key = line[..colon].trim();
+    let line = line.trim_start_matches(pyunicode::isspace);
+    let (key, value) = line.split_once(':')?;
+    let key = key.trim_end_matches(pyunicode::isspace);
     let mut chars = key.chars();
-    if !chars.next().is_some_and(|c| c.is_alphabetic() || c == '_')
-        || !chars.all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | ' '))
+    if !chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        || !chars.all(|c| pyunicode::is_word(c) || matches!(c, '-' | ' '))
     {
         return None;
     }
     Some((
-        key.to_ascii_lowercase().replace(' ', "_"),
-        line[colon + 1..].trim().to_owned(),
+        key.to_lowercase().replace(' ', "_"),
+        strip(value).to_owned(),
     ))
 }
 
@@ -360,6 +395,7 @@ impl Field {
 struct Parsed {
     /// `_parse_body`'s dict: each key once, where it was first written, with its latest value.
     fields: Vec<(String, Field)>,
+    /// The latest `approval` written as inline JSON, as `json.loads` read it.
     approval: Option<Py>,
 }
 
@@ -384,8 +420,8 @@ impl Parsed {
 fn parse_body(body: &str) -> Result<Parsed, String> {
     let mut parsed = Parsed::default();
     let mut current: Option<String> = None;
-    for raw in body.lines() {
-        if raw.trim().is_empty() {
+    for raw in lines(body) {
+        if strip(raw).is_empty() {
             continue;
         }
         if let Some(item) = list_item(raw)
@@ -393,6 +429,10 @@ fn parse_body(body: &str) -> Result<Parsed, String> {
         {
             // `out[current] = [first] if first else []`, then the item appended.
             let item = item.to_owned();
+            // (An approval's inline object is truthy, and a list is no descriptor.)
+            if key == "approval" {
+                parsed.approval = None;
+            }
             match parsed.get_mut(key) {
                 Some(held) => {
                     let mut items = match std::mem::replace(held, Field::List(Vec::new())) {
@@ -409,23 +449,17 @@ fn parse_body(body: &str) -> Result<Parsed, String> {
         }
         if let Some((key, mut value)) = key_value(raw) {
             if key == "result" {
-                value = value
-                    .split('#')
-                    .next()
-                    .unwrap_or_default()
-                    .trim()
-                    .to_owned();
+                value = strip(value.split('#').next().unwrap_or_default()).to_owned();
             }
             if key == "approval" {
-                if !value.starts_with('{') {
-                    return Err(
-                        "approval.mode: use_existing_or_create_not_artifact_shorthand".into(),
+                parsed.approval = None;
+                if value.starts_with('{') {
+                    parsed.approval = Some(
+                        mentis_record::pyjson::loads(&value)
+                            .filter(Py::is_dict)
+                            .ok_or_else(|| "approval: invalid inline JSON".to_owned())?,
                     );
                 }
-                let raw = mentis_record::pyjson::loads(&value)
-                    .filter(Py::is_dict)
-                    .ok_or_else(|| "approval: invalid inline JSON".to_owned())?;
-                parsed.approval = Some(crate::decisions::normalize_approval(&raw)?);
             }
             parsed.set(key.clone(), Field::Text(value));
             current = Some(key);
@@ -433,34 +467,31 @@ fn parse_body(body: &str) -> Result<Parsed, String> {
             && let Some(Field::Text(summary)) = parsed.get_mut("summary")
         {
             // `(out["summary"] + " " + raw.strip()).strip()`: only while it is text.
-            *summary = format!("{summary} {}", raw.trim()).trim().to_owned();
+            *summary = strip(&format!("{summary} {}", strip(raw))).to_owned();
         }
     }
     Ok(parsed)
 }
 
 fn result_values(body: &str) -> Vec<String> {
-    body.lines()
+    lines(body)
         .filter(|line| list_item(line).is_none())
         .filter_map(key_value)
         .filter(|(key, _)| key == "result")
-        .map(|(_, value)| {
-            value
-                .split('#')
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .to_owned()
-        })
+        .map(|(_, value)| strip(value.split('#').next().unwrap_or_default()).to_owned())
         .collect()
 }
 
-/// `completion.normalize(_parse_body(body))`.
-fn normalize(parsed: Parsed) -> Option<Claim> {
+/// `completion.normalize(_parse_body(body))`: `Ok(None)` where it names no result, `Err` the
+/// words of an approval it refuses.
+fn normalize(parsed: Parsed) -> Result<Option<Claim>, String> {
     // `str(value or "")`: a list is spelled as a list, which names no result.
     let result = match parsed.get("result") {
-        Some(Field::Text(value)) => normalize_result(value)?,
-        _ => return None,
+        Some(Field::Text(value)) => normalize_result(value),
+        _ => None,
+    };
+    let Some(result) = result else {
+        return Ok(None);
     };
     let summary = parsed
         .get("summary")
@@ -473,10 +504,22 @@ fn normalize(parsed: Parsed) -> Option<Claim> {
         _ => Vec::new(),
     }
     .iter()
-    .filter(|value| !value.trim().is_empty())
+    .filter(|value| !strip(value).is_empty())
     .map(|value| one_line(value, 300))
     .take(50)
     .collect();
+    // `"approval" in outcome`: what isn't an inline object is no descriptor.
+    let approval = match parsed.get("approval") {
+        None => None,
+        Some(_) => {
+            let raw = parsed.approval.clone().unwrap_or(Py::None);
+            Some(match crate::decisions::normalize_approval(&raw) {
+                Ok(Ok(approval)) => approval,
+                Ok(Err(invalid)) => return Err(invalid.why),
+                Err(_) => return Err("approval.questions: invalid_descriptor".into()),
+            })
+        }
+    };
     let owner_wait = parsed
         .get("owner_wait")
         .filter(|value| value.truthy())
@@ -498,52 +541,42 @@ fn normalize(parsed: Parsed) -> Option<Claim> {
         }
     }
     extra.truncate(10);
-    Some(Claim {
+    Ok(Some(Claim {
         result: result.into(),
         summary,
         evidence,
-        approval: parsed.approval,
+        approval,
         owner_wait,
         extra,
-    })
+    }))
 }
 
+/// `completion.normalize_result`.
 fn normalize_result(value: &str) -> Option<&'static str> {
-    let word = value
-        .split('#')
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase()
-        .replace([' ', '_'], "-")
-        .trim_matches(['-', '.'])
-        .to_owned();
-    match word.as_str() {
+    let text = strip(value.split('#').next().unwrap_or_default()).to_lowercase();
+    // `re.sub(r"[\s_]+", "-", text).strip("-.")`
+    let word = text
+        .split(|c: char| c == '_' || pyunicode::isspace(c))
+        .enumerate()
+        .fold((String::new(), false), |(mut word, mut gap), (n, piece)| {
+            gap |= n > 0;
+            if !piece.is_empty() {
+                if gap {
+                    word.push('-');
+                    gap = false;
+                }
+                word.push_str(piece);
+            }
+            (word, gap)
+        })
+        .0;
+    match word.trim_matches(['-', '.']) {
         "met" | "done" | "complete" | "completed" | "yes" => Some("met"),
         "partly" | "partial" | "partially" | "partly-met" | "partially-met" => Some("partly"),
         "not-met" | "notmet" | "not" | "no" | "not-done" | "failed" | "blocked" | "abandoned"
         | "unmet" => Some("not-met"),
         _ => None,
     }
-}
-
-fn one_line(value: &str, most: usize) -> String {
-    let text = value
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .filter(|character| !character.is_control())
-        .collect::<String>();
-    if text.chars().count() <= most {
-        return text;
-    }
-    let mut text = text
-        .chars()
-        .take(most.saturating_sub(1))
-        .collect::<String>();
-    text.push('…');
-    text
 }
 
 fn why(kind: &str) -> &'static str {
@@ -651,6 +684,98 @@ mod tests {
                 .and_then(Py::as_str),
             Some("existing")
         );
+    }
+
+    /// Generated replies through `completion.inspect`: the claim whole, the words kept and why
+    /// not, over Python's line breaks, spaces, digits, letters and printable characters.
+    #[test]
+    fn generated_replies_are_inspected_as_python_inspects_them() {
+        let Some(exe) = std::env::var_os("MENTIS_PARITY_PYTHON") else {
+            return;
+        };
+        let pieces = [
+            "\n", "\n", "\n", "\n", "\r\n", "\r", "\u{b}", "\u{c}", "\u{1c}", "\u{1f}", "\u{85}",
+            "\u{2028}", " ", " ", "  ", "\t", "\u{a0}", "\u{3000}", "\u{200d}", "\u{ad}",
+            "```", "```", "````", "~~~", "`", "~", ">", "outcome", "outcome", "Outcome", "outcomes",
+            "OUTCOME", "outcome_", "text", "result", "result", "Result", "summary", "evidence",
+            "approval", "owner_wait", "owner wait", "extra", "note", "\u{e9}t\u{e9}", "_x", "a-b",
+            ":", ":", ": ", "#", "met", "met", "partly", "partly  met", "not _met", "not-met.",
+            "maybe", "done", "- ", "-", "* ", "+\t", "1. ", "2) ", "\u{663}. ", "x", "words",
+            "{\"mode\":\"existing\",\"form\":\"opr-f\",\"questions\":[\"opr-q\"]}",
+            "{\"mode\":\"x\"}", "{bad", "\u{130}", "\u{3a3}",
+        ];
+        let heads = [
+            "```outcome\nresult: met\n",
+            "Done.\n\n```outcome\n",
+            "~~~outcome\nresult: partly\nsummary: s\n",
+            "",
+        ];
+        let mut seed: u64 = 0x0c7c_0e5e_ed00_0001;
+        let mut next = || {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as usize
+        };
+        let cases: Vec<String> = (0..40_000)
+            .map(|_| {
+                let mut text = heads[next() % heads.len()].to_owned();
+                for _ in 0..1 + next() % 18 {
+                    text.push_str(pieces[next() % pieces.len()]);
+                }
+                if next() % 2 == 0 {
+                    text.push_str(["\n```", "\n~~~", "\n```\n", "\n````\n \n"][next() % 4]);
+                }
+                text
+            })
+            .collect();
+        let oracle: Vec<serde_json::Value> = crate::oracle::exchange(
+            &exe,
+            Some(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../..")
+                    .as_path(),
+            ),
+            "from mentis.operational.completion import inspect\n\
+             def seen(x):\n\
+             \x20   got = inspect(x)\n\
+             \x20   claim = got.get(\"claim\")\n\
+             \x20   if claim is not None:\n\
+             \x20       claim.setdefault(\"extra\", {})\n\
+             \x20       claim[\"extra\"] = [list(kv) for kv in claim[\"extra\"].items()]\n\
+             \x20   return got\n\
+             give([seen(x) for x in take()])",
+            &cases,
+        );
+        let mut seen = BTreeSet::new();
+        for (text, expected) in cases.iter().zip(oracle) {
+            let got = inspect(text);
+            seen.insert(
+                got.unclaimed
+                    .as_ref()
+                    .map_or(if got.claim.is_some() { "claim" } else { "none" }, |u| u.kind),
+            );
+            let claim = got.claim.map(|claim| {
+                let mut said = serde_json::json!({
+                    "result": claim.result, "summary": claim.summary,
+                    "evidence": claim.evidence, "extra": claim.extra,
+                });
+                if let Some(approval) = claim.approval {
+                    said["approval"] = serde_json::from_str(&approval.dumps()).unwrap();
+                }
+                if let Some(wait) = claim.owner_wait {
+                    said["owner_wait"] = wait.into();
+                }
+                said
+            });
+            let said = serde_json::json!({
+                "claim": claim, "text": got.text,
+                "unclaimed": got.unclaimed.map(|u| serde_json::json!({"kind": u.kind, "why": u.why})),
+            });
+            assert_eq!(said, expected, "{text:?}");
+        }
+        println!("kinds seen: {seen:?}");
+        assert!(seen.len() >= 7, "{seen:?}");
     }
 
     #[test]

@@ -3151,10 +3151,6 @@ fn what_rust_forwards_it_leaves_unwritten() {
             "outcome": {"result": "met", "confidence": 0.9}})),
         (r("f1"), json!({"text": "done", "op_key": "g1c", "outcome": {"result": 1}})),
         (r("f1"), json!({"text": "done", "op_key": "g1d", "fulfils": true, "because": 7})),
-        (
-            r("f2"),
-            json!({"text": "done \u{200b}\n\n```outcome\nresult: met\n```", "op_key": "g2b"}),
-        ),
         // (A written choice, and a reply ending asking leave, are asked natively now: `pc*` in
         // the parity script; so are several text parts, `mp*`.) A part that isn't text:
         (
@@ -3786,6 +3782,152 @@ fn concurrent_claims_of_one_key_are_recorded_once() {
         "respond",
         "outcome-claimed",
     );
+}
+
+/// Work presented for approval with its claim (`decision_approval`): the questions asked on the
+/// result post or joined to the run's open form, an existing form bound, each refusal kept beside
+/// the claim or answered as the route answers it; every answer and row Python's.
+#[test]
+fn the_rust_door_binds_approvals_as_python_s_door_does() {
+    let (base, ids) = seeded("approval");
+    let (a, b) = (base.with_file_name("python"), base.with_file_name("rust"));
+    copy(&base, &a);
+    copy(&base, &b);
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let question = |v: Value| {
+        let mut q = v;
+        q.as_object_mut().unwrap().remove("op_key");
+        q
+    };
+    let create = |questions: Vec<Value>| json!({"mode": "create", "questions": questions});
+    let mut steps: Vec<Value> = Vec::new();
+    let mut step = |g: &Value, op: &str, args: Value| {
+        let n = steps.len() + 1;
+        // (A form an approval names is an `opr-` id, as the record mints them.)
+        let kind = if op == "request_decision" { "opr" } else { "id" };
+        steps.push(json!({"grant": g, "op": op, "args": args, "at": T0 + n as f64,
+                          "ids": (0..30).map(|i| format!("{kind}-{n:04}-{i}")).collect::<Vec<_>>()}));
+        n
+    };
+    let said = |key: &str, text: &str, result: &str, approval: Value| {
+        json!({"text": text, "op_key": key,
+               "outcome": {"result": result, "summary": "ready to look at",
+                           "approval": approval}})
+    };
+    let r = |key: &str| answering(&ids, key);
+    let one = || question(one_choice("x"));
+    // Asked on the result post, a claim of met pending on it; resent, the first answer.
+    let met = said("ap1", "Built.", "met", create(vec![one()]));
+    step(&r("cm1"), "respond", met.clone());
+    step(&r("cm1"), "respond", met);
+    // Several questions, one with its own reason, beside a claim short of met.
+    let both = question(batch(&ids, "x"));
+    step(&r("cm2"), "respond", said("ap2", "Half built.", "partly",
+        json!({"mode": "create", "questions": both["questions"], "because": both["because"]})));
+    // A form the run already asked on no post goes on the answer and takes the questions.
+    step(&r("cm3"), "request_decision", one_choice("ap3a"));
+    step(&r("cm3"), "respond", said("ap3", "Built.", "met", create(vec![one()])));
+    // An existing form of this request, its exact question.
+    let asked = step(&r("cm4"), "request_decision", one_choice("ap4a"));
+    let form = format!("opr-{asked:04}-0");
+    let first = format!("opr-{asked:04}-1");
+    let existing = |form: &str, questions: Value| {
+        json!({"mode": "existing", "form": form, "questions": questions})
+    };
+    step(&r("cm4"), "respond", said("ap4", "Built.", "met", existing(&form, json!([first]))));
+    // Refused when bound, the claim standing with why: another request's form, a question not
+    // in the named one, a form the record doesn't hold.
+    step(&r("cm5"), "respond", said("ap5", "Built.", "met", existing(&form, json!([first]))));
+    let mine = step(&r("cm6"), "request_decision", one_choice("ap6a"));
+    step(&r("cm6"), "respond", said("ap6", "Built.", "partly",
+        existing(&format!("opr-{mine:04}-0"), json!([format!("opr-{mine:04}-1"), first]))));
+    step(&r("cm7"), "respond", said("ap7", "Built.", "met",
+        existing("opr-ffffffffffff", json!(["opr-ffffffffffff"]))));
+    // Descriptors the route refuses before anything is written.
+    let bad = [
+        Value::Null,
+        json!("adm-ffffffffffff"),
+        json!({"mode": "shorthand"}),
+        json!({"mode": "create", "questions": []}),
+        json!({"mode": "create", "questions": [one()], "artifact": "x"}),
+        json!({"mode": "create", "questions": [{"question": "See ent-0123abcd"}]}),
+        json!({"mode": "existing", "questions": [first]}),
+        json!({"mode": "existing", "form": form, "questions": [first, first]}),
+        json!({"mode": "existing", "form": form, "questions": "all"}),
+    ];
+    let refused_from = bad.len();
+    let mut refused_at = Vec::new();
+    for (n, approval) in bad.into_iter().enumerate() {
+        refused_at.push(step(&r("cm8"), "respond",
+            said(&format!("ap8{n}"), "Built.", "met", approval)));
+    }
+    assert_eq!(refused_from, refused_at.len());
+    // An outcome block presenting work for approval, and one whose descriptor is refused.
+    let inline = create(vec![one()]).to_string();
+    step(&r("cm9"), "respond", json!({"op_key": "ap9", "text": format!(
+        "Here.\n\n```outcome\nresult: met\nsummary: ready\napproval: {inline}\n```")}));
+    let vague = create(vec![json!({"question": "See ent-0123abcd", "because": "b"})]).to_string();
+    step(&r("cm10"), "respond", json!({"op_key": "ap10", "text": format!(
+        "Here.\n\n```outcome\nresult: met\nsummary: ready\napproval: {vague}\n```")}));
+    // Outcome blocks beside characters a claim's words drop, Python's line breaks and a word
+    // that is no outcome fence (`mars::outcome` reads them as Python does).
+    step(&r("cm11"), "respond", json!({"op_key": "ob1", "text":
+        "done \u{200b}\n\n```outcome\nresult: not  met\nsummary: half\u{200d}\u{a0}built\n\
+         evidence:\n-\tone\u{2028}-\u{3000}two\n\u{e9}t\u{e9}: x\n```"}));
+    step(&r("cm12"), "respond", json!({"op_key": "ob2",
+        "text": "See:\n\n```outcomes\nresult: met\n```"}));
+    let file = base.with_file_name("steps.json");
+    std::fs::write(&file, Value::from(steps.clone()).to_string()).unwrap();
+    let python_says: Vec<Value> =
+        serde_json::from_str(&side(&["run", a.to_str().unwrap(), file.to_str().unwrap()])).unwrap();
+    let w = window(&b);
+    let (writer, task) = Writer::open(&b, WriterConfig::default()).unwrap();
+    let rust_says: Vec<Value> = steps.iter().map(|s| rust_answer(&writer, &w, s)).collect();
+    for (i, (p, r)) in python_says.iter().zip(&rust_says).enumerate() {
+        println!(
+            "step {i} {}: {} {} {}",
+            steps[i]["args"]["op_key"],
+            p["status"],
+            p["body"]["error"].as_str().unwrap_or_default(),
+            p["body"]["reconciled"],
+        );
+        println!("    {}", p["body"]["outcome_unclaimed"]);
+        assert_eq!(p, r, "step {i}: {}", steps[i]);
+    }
+    drop(writer);
+    task.join();
+    same_rows(&a, &b);
+    // A session's outcome presented for approval is Python's: nothing written.
+    let before = rows(&b);
+    let (writer, task) = Writer::open(&b, WriterConfig::default()).unwrap();
+    let cli = session_grant(&ids, "S-11111111-aaaa", Some("devbox"));
+    let step = json!({"grant": cli, "op": "record_outcome", "at": T0,
+        "args": {"expectation": s("s_req"), "result": "done", "outcome": "Closed.",
+                 "op_key": "apf", "approval": create(vec![one()])},
+        "ids": (0..30).map(|i| format!("apf-{i}")).collect::<Vec<_>>()});
+    let got = rust_answer(&writer, &w, &step);
+    assert!(got.get("forwarded").is_some(), "{got}");
+    drop(writer);
+    task.join();
+    assert_eq!(rows(&b), before, "nothing written");
+    // What was bound, and what was only kept as refused.
+    let body = |key: &str| -> &Value {
+        let at = steps.iter().position(|s| s["args"]["op_key"] == json!(key)).unwrap();
+        &rust_says[at]["body"]
+    };
+    for key in ["ap1", "ap2", "ap3", "ap4", "ap9"] {
+        assert!(body(key).get("claim").is_some(), "{key}: {}", body(key));
+        assert!(body(key).get("outcome_unclaimed").is_none(), "{key}: {}", body(key));
+    }
+    for (key, code) in [
+        ("ap5", "not_ordinary_form_of_carried_request"),
+        ("ap6", "not_in_named_form"),
+        ("ap7", "not_ordinary_form_of_carried_request"),
+    ] {
+        let refused = &body(key)["outcome_unclaimed"];
+        assert_eq!(refused["problems"][0]["code"], json!(code), "{key}: {refused}");
+    }
+    assert_eq!(body("ap10")["outcome_unclaimed"]["kind"], json!("bad-approval"));
 }
 
 /// Requests Fluid routed (`message_context.accepted`): each resumed or refused as Python's door

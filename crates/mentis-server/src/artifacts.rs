@@ -102,6 +102,8 @@ const ENTRY_BY_ID: &str =
     "SELECT id, family, def_name, body, attributed_to, written_by, recorded_at FROM entry WHERE id = ?1";
 const LINKS_TO: &str =
     "SELECT id, link_from FROM entry WHERE link_to = ?1 AND link_relation = ?2 ORDER BY seq";
+/// An entry's write position (`SELECT seq FROM entry WHERE id = ?`).
+const ENTRY_SEQ: &str = "SELECT seq FROM entry WHERE id = ?1";
 /// `current_definition(name)`: the highest version, the first written of equals.
 const RELATION_VERSION: &str = "SELECT def_version FROM entry WHERE family = 'definition' \
      AND def_name = ?1 ORDER BY def_version DESC, seq LIMIT 1";
@@ -737,6 +739,16 @@ impl<'t, 's> Rec<'t, 's> {
         Ok(out)
     }
 
+    /// An entry's write position, `None` when the record holds no such entry.
+    pub(crate) fn entry_seq(&mut self, id: &str) -> R<Option<i64>> {
+        let mut got = None;
+        self.tx.query(ENTRY_SEQ, &[Param::Text(id)], &mut |row| {
+            got = row.value(0)?.integer();
+            Ok(Flow::Stop)
+        })?;
+        Ok(got)
+    }
+
     /// `cv._linked(relation, frm=from)[0]`: where the first such link, in append order, goes.
     pub(crate) fn first_link_from(&mut self, from: &str, relation: &str) -> R<Option<String>> {
         let mut got = None;
@@ -965,7 +977,7 @@ impl<'t, 's> Rec<'t, 's> {
         Ok(out)
     }
 
-    fn blob_path(&self, digest: &str) -> PathBuf {
+    pub(crate) fn blob_path(&self, digest: &str) -> PathBuf {
         self.root
             .join("artifacts")
             .join("sha256")
@@ -974,7 +986,8 @@ impl<'t, 's> Rec<'t, 's> {
     }
 }
 
-fn is_digest(s: &str) -> bool {
+/// A lowercase SHA-256 hex digest: the only name a held file's path is joined from.
+pub(crate) fn is_digest(s: &str) -> bool {
     s.len() == 64
         && s.bytes()
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))

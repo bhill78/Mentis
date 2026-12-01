@@ -145,6 +145,10 @@ pub enum ReadClass {
     Background,
     /// Connectors.
     Connector,
+    /// The server's own maintained projections (the kept current work): its keeper builds and
+    /// updates them beside every request, in a pool of its own, so a start-up build can't take
+    /// the slots Magnets and activation read in.
+    Maintenance,
 }
 
 /// A value bound to a statement. A list of ids is one statement with one `Text` parameter holding

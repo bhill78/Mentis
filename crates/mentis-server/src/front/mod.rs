@@ -11,6 +11,7 @@ pub mod brain;
 pub mod checks;
 mod capacity;
 mod connection;
+mod deployed;
 mod detached_door;
 mod door;
 pub mod flights;
@@ -677,13 +678,15 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
     let held_runs = shared.context.snapshots.runs().clone();
     let observe: crate::work_items::Observer =
         Arc::new(move || crate::work_items::kept_front_observed(&held_runs));
-    shared
-        .context
-        .current_work
-        .set_projector(crate::work_items::KeptItems::observing(
-            shared.context.brain.clone(),
-            observe,
-        ));
+    let kept = crate::work_items::KeptItems::observing(shared.context.brain.clone(), observe);
+    shared.context.current_work.set_projector(kept.clone());
+    // WHAT THE SERVER RUNS, for work that recorded commits: read once, from the code root the
+    // launcher names; with none named, work that recorded commits stays Python's to word
+    if let Some(deployed) = std::env::var_os(crate::launch::CODE_ENV)
+        .and_then(|code| deployed::of_code(std::path::Path::new(&code)))
+    {
+        kept.set_deployed(deployed);
+    }
     shared
         .context
         .current_work
