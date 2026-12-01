@@ -255,14 +255,14 @@ impl KeptItems {
         if let Some(turn) = trunk.turn.clone().filter(|t| !t.is_empty()) {
             under.insert(turn);
         }
-        let parents: HashSet<&str> = set.parents.iter().map(String::as_str).collect();
+        let parents: HashSet<&str> = set.parents.iter().copied().collect();
         for p in &set.parents {
-            under.insert(p.clone());
+            under.insert((*p).to_owned());
         }
         for (id, turn, execution) in &set.acts {
-            under.insert(id.clone());
-            under.extend(turn.iter().filter(|t| !t.is_empty()).cloned());
-            under.extend(execution.iter().filter(|e| !e.is_empty()).cloned());
+            under.insert((*id).to_owned());
+            under.extend(turn.iter().filter(|t| !t.is_empty()).map(|t| (*t).to_owned()));
+            under.extend(execution.iter().filter(|e| !e.is_empty()).map(|e| (*e).to_owned()));
         }
         for a in set.details.iter().chain(set.by_id.iter()) {
             if a.is("expectation-recorded") && parents.contains(a.id.as_str()) {

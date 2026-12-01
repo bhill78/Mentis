@@ -374,18 +374,18 @@ impl<'s> Source<'_, 's> {
 }
 
 /// What a [`Rec`] has read ([`Rec::read_set`]).
-#[derive(Clone, Debug, Default)]
-pub(crate) struct ReadSet {
+#[derive(Debug, Default)]
+pub(crate) struct ReadSet<'a> {
     /// Every node whose children were read.
-    pub(crate) parents: Vec<String>,
+    pub(crate) parents: Vec<&'a str>,
     /// Those children: (id, Turn, execution).
-    pub(crate) acts: Vec<(String, Option<String>, Option<String>)>,
+    pub(crate) acts: Vec<(&'a str, Option<&'a str>, Option<&'a str>)>,
     /// Those children whole, for what their details name.
-    pub(crate) details: Vec<Act>,
+    pub(crate) details: Vec<&'a Act>,
     /// Every act read by its id.
-    pub(crate) by_id: Vec<Act>,
+    pub(crate) by_id: Vec<&'a Act>,
     /// Every entry read, as it is or as it now reads.
-    pub(crate) entries: Vec<String>,
+    pub(crate) entries: Vec<&'a str>,
 }
 
 /// A [`Rec`]'s source as a `ReadScope`, for the readers `mentis-ops` and `mentis-rules` share
@@ -555,20 +555,20 @@ impl<'t, 's> Rec<'t, 's> {
     /// What this `Rec` has read, by reference: every node whose children it read, those children
     /// (each with its Turn and execution), every act it read by id, and every entry. What a kept
     /// projection depends on (`mentis_ops::current_work::items`).
-    pub(crate) fn read_set(&self) -> ReadSet {
+    pub(crate) fn read_set(&self) -> ReadSet<'_> {
         let mut out = ReadSet::default();
         for (parent, kids) in &self.children {
-            out.parents.push(parent.clone());
+            out.parents.push(parent);
             for a in kids {
-                out.acts.push((a.id.clone(), a.turn.clone(), a.execution.clone()));
-                out.details.push(a.clone());
+                out.acts.push((&a.id, a.turn.as_deref(), a.execution.as_deref()));
+                out.details.push(a);
             }
         }
         for got in self.acts.values().flatten() {
-            out.by_id.push(got.clone());
+            out.by_id.push(got);
         }
-        out.entries.extend(self.entries.keys().cloned());
-        out.entries.extend(self.now.keys().cloned());
+        out.entries.extend(self.entries.keys().map(String::as_str));
+        out.entries.extend(self.now.keys().map(String::as_str));
         out
     }
 
