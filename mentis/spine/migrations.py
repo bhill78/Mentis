@@ -1020,16 +1020,30 @@ _GRAM_LOWER = ("lower(replace(replace({x}, char(304), 'i' || char(775)), "
                "char(8490), 'k'))")
 
 
-def _gram_part(seq: str, source: str, title: int) -> str:
-    """Insert the grams of `source` (an expression naming no other table)."""
+#: characters a chunk holds. `substr` walks a text from its start, so reading
+#: position i of a long text costs i: the text is cut into chunks, each read
+#: from its own start, and no read walks further than a chunk
+_GRAM_CHUNK = 128
+
+
+def _gram_select(seed: str, flag: int) -> str:
+    """Insert the grams of every `(seq, v)` row `seed` selects."""
     return (
         "INSERT OR IGNORE INTO entry_gram(gram, seq, title) "
-        "SELECT substr(" + _GRAM_LOWER.format(x="substr(s.v, n.i, k.k)")
-        + ", 1, k.k), " + seq + ", " + str(title) + " FROM (SELECT "
-        + source + " AS v) s, (WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL "
-        "SELECT i + 1 FROM n WHERE i < (SELECT length(" + source
-        + "))) SELECT i FROM n) n, (SELECT 1 AS k UNION ALL SELECT 2) k "
-        "WHERE n.i + k.k - 1 <= length(s.v)")
+        "SELECT gram, seq, " + str(flag) + " FROM (WITH RECURSIVE "
+        "c(seq, rest, len) AS (SELECT seq, v, length(v) FROM (" + seed
+        + ") UNION ALL SELECT seq, substr(rest, " + str(_GRAM_CHUNK + 1)
+        + "), len - " + str(_GRAM_CHUNK) + " FROM c WHERE len > "
+        + str(_GRAM_CHUNK) + "), n(i) AS (SELECT 1 UNION ALL SELECT i + 1 "
+        "FROM n WHERE i < " + str(_GRAM_CHUNK) + ") SELECT substr("
+        + _GRAM_LOWER.format(x="substr(c.rest, n.i, k.k)")
+        + ", 1, k.k) AS gram, c.seq AS seq FROM c, n, (SELECT 1 AS k UNION "
+        "ALL SELECT 2) k WHERE n.i + k.k - 1 <= c.len)")
+
+
+def _gram_part(seq: str, source: str, flag: int) -> str:
+    """Insert the grams of `source`, an expression naming no table."""
+    return _gram_select("SELECT " + seq + " AS seq, " + source + " AS v", flag)
 
 
 _GRAM_TABLES = (
@@ -1042,21 +1056,11 @@ _GRAM_TABLES = (
     "CREATE INDEX idx_entry_gram_seq ON entry_gram(seq)",
 )
 
-_GRAM_BACKFILL = (
-    "CREATE TABLE entry_gram_n (i INTEGER PRIMARY KEY)",
-    "INSERT INTO entry_gram_n(i) WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL "
-    "SELECT i + 1 FROM n WHERE i < (SELECT COALESCE(MAX(MAX(length(title), "
-    "length(text))), 0) FROM entry_fts_trigram)) SELECT i FROM n",
-) + tuple(
-    "INSERT OR IGNORE INTO entry_gram(gram, seq, title) SELECT substr("
-    + _GRAM_LOWER.format(x="substr(f." + col + ", n.i, k.k)")
-    + ", 1, k.k), f.rowid, " + flag + " FROM entry_fts_trigram f "
-    "JOIN entry_gram_n n ON n.i <= length(f." + col + ") "
-    "JOIN (SELECT 1 AS k UNION ALL SELECT 2) k "
-    "ON n.i + k.k - 1 <= length(f." + col + ") "
-    "WHERE f.family = 'entry' AND f.kind IN " + _GRAM_KINDS
-    for col, flag in (("title", "1"), ("text", "0"))
-) + ("DROP TABLE entry_gram_n",)
+_GRAM_BACKFILL = tuple(
+    _gram_select("SELECT f.rowid AS seq, f." + col + " AS v FROM "
+                 "entry_fts_trigram f WHERE f.family = 'entry' AND f.kind IN "
+                 + _GRAM_KINDS, flag)
+    for col, flag in (("title", 1), ("text", 0)))
 
 _GRAM_TITLE = _FTS_TITLE.format(body="NEW.body")
 _GRAM_TEXT = _FTS_VALUES.format(body="NEW.body")
