@@ -9,6 +9,7 @@ pub mod artifacts;
 pub mod capability_host;
 mod contribute;
 mod decisions;
+pub mod fluid_commands;
 pub mod front;
 pub mod handlers;
 mod inputs;
@@ -77,6 +78,10 @@ pub const HANDLERS: &[&str] = &[
     "conversation-turns-compat",
     "conversation-participants",
     "conversation-participants-compat",
+    "fluid-post-command",
+    "fluid-post-command-compat",
+    "fluid-reaction-withdraw",
+    "fluid-reaction-withdraw-compat",
     "static",
     "posts",
     "conversation-collection",

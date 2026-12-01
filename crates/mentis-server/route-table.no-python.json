@@ -85,6 +85,8 @@
     {"id": "governance-arrive", "method": "POST", "path": "/api/governance/arrive", "owner": "rust", "python_handler": false},
     {"id": "brain-identity", "method": "GET", "path": "/api/brain", "owner": "rust"},
     {"id": "record-only-post", "method": "POST", "path": "/fluid/api/posts", "owner": "rust", "python_handler": false},
+    {"id": "fluid-post-command", "method": "POST", "path": "/fluid/api/posts/{}/{}", "owner": "rust", "python_handler": false},
+    {"id": "fluid-reaction-withdraw", "method": "POST", "path": "/fluid/api/reactions/{}/withdraw", "owner": "rust", "python_handler": false},
     {"id": "python-capability-host-api", "method": "*", "path": "/api/*", "owner": "unavailable"},
     {"id": "python-capability-host-fluid", "method": "*", "path": "/fluid/api/*", "owner": "unavailable"},
     {"id": "static", "method": "GET", "path": "*", "owner": "rust"}
