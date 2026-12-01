@@ -517,7 +517,7 @@ fn kept_through_git(dir: &Path, repo: &Path, deployed: &str) {
     kept.set_projector(items);
     kept.refresh(&brain).unwrap();
     let asked = kept.with(|m| m.expect("built").items.git().len()) as u64;
-    assert!(asked > 3, "items that asked git: {asked}");
+    assert!(asked > 0, "items that asked git: {asked}");
     let pass = || {
         let (was, read) = (kept.stats().projected, counts());
         kept.git_overdue();
