@@ -250,6 +250,21 @@ fn every_moved_read_is_python_s_bytes_or_forwarded() {
     ] {
         assert!(answered(op, sort) > 0, "no {op} {sort} answered");
     }
+    // What is hardest to get right of a held artifact, shown to have been among what compared
+    // equal: a picture and a PDF by their bytes, each state of possession, and deleted material.
+    for needle in [
+        "\"view\": \"image\"",
+        "\"view\": \"pdf\"",
+        "\"view\": \"other\"",
+        "\"state\": \"held-but-missing\"",
+        "\"state\": \"purged\"",
+        "DELETED MATERIAL: this came in on a turn",
+    ] {
+        assert!(
+            compared.iter().any(|answer| answer.contains(needle)),
+            "no held artifact answered with {needle}"
+        );
+    }
     // Section 4's: these wait for `held` and R2's `extract`, and this build keeps them.
     for why in [
         "an acquired observation: held files",
