@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use mentis_record::{Flow, Id, Param, ReadScope, Value};
+use mentis_record::{Flow, Id, Param, ReadScope, RecordError, Value};
 use mentis_rules::{IncomingLinks, STANDING_STATEMENTS};
 use serde::Serialize;
 
@@ -115,17 +115,32 @@ impl ReadOp for Kinds {
         request: &ReadRequest<KindsArgs>,
     ) -> Result<ReadAnswer<KindsPage>, OpError> {
         let as_of = scope.position();
-        let page = read_page(scope, request.args.at).map_err(|failed| match failed {
-            // Python says what it could not count, in the answer. So it answers this.
-            OpError::Record(error) => python_says(&error.to_string()),
-            other => other,
-        })?;
+        let page = read_page(scope, request.args.at).map_err(forwarded_or_pressed)?;
         Ok(ReadAnswer {
             rows: vec![page],
             as_of,
             more: None,
             not_searched: Vec::new(),
         })
+    }
+}
+
+/// A read that failed. Python says what it could not count, in the answer, so it answers that.
+/// **Not a read under pressure** (out of time, busy, locked): that stays what it is, for the door
+/// to wait out or answer busy, and is never handed to Python (owner, 2026-11-29).
+fn forwarded_or_pressed(failed: OpError) -> OpError {
+    match failed {
+        OpError::Record(error) => match &error {
+            RecordError::ScopeExpired | RecordError::Busy { .. } => OpError::Record(error),
+            RecordError::Sqlite { detail }
+                if detail.contains("database is locked")
+                    || detail.contains("database table is locked") =>
+            {
+                OpError::Record(error)
+            }
+            _ => python_says(&error.to_string()),
+        },
+        other => other,
     }
 }
 
@@ -260,4 +275,28 @@ fn read_page(scope: &mut dyn ReadScope, at: f64) -> Result<KindsPage, OpError> {
             by_relation: Counts(by_relation),
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_read_under_pressure_is_not_handed_to_python() {
+        for pressed in [
+            RecordError::ScopeExpired,
+            RecordError::Busy { class: "agent" },
+            RecordError::Sqlite {
+                detail: "database is locked".into(),
+            },
+        ] {
+            let said = forwarded_or_pressed(OpError::Record(pressed));
+            assert!(matches!(said, OpError::Record(_)), "{said}");
+        }
+        let broken = RecordError::Sqlite {
+            detail: "database disk image is malformed".into(),
+        };
+        let said = forwarded_or_pressed(OpError::Record(broken));
+        assert!(!matches!(said, OpError::Record(_)), "{said}");
+    }
 }
