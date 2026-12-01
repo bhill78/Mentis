@@ -670,6 +670,9 @@ def seed(root, disputed=False):
     # Replies carrying a held artifact, or citing a Turn.
     for key in ("ar1", "ar2", "ar3", "ar4", "ar5"):
         answerable(key, f"@Coach answer with what you made {key}", ops=["respond"])
+    # Claims carrying keys Mentis does not read (kept apart under `extra`).
+    for key in ("ex1", "ex2", "ex3"):
+        answerable(key, f"@Coach claim with more {key}", ops=["respond"])
     asker = cv.create_participant("@Asker")
     at = cv.say(c1, asker, [text("@Coach another agent asks")])
     agent_asked = cv.expect(at, of=coach, kind="result", by=asker)

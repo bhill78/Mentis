@@ -1167,6 +1167,20 @@ fn steps(ids: &Value) -> Vec<Value> {
         {"type": "turn", "ref": ids["runs"]["ar4"]["turn"], "text": "the request"}])));
     step(&pc("ar5"), "respond", mp("ar5", json!([tp("The lost one."),
         {"type": "file", "ref": files[2]}])));
+    // A CLAIM'S UNKNOWN KEYS are kept apart under `extra`: in the order given, a key met again in
+    // `outcome.extra` keeping its place with the later words, lists joined, words made one line,
+    // keys cut to 40 characters, the first ten.
+    step(&pc("ex1"), "respond", json!({"text": "done", "op_key": "ex1",
+        "outcome": {"confidence": "high", "result": "met", "why": ["fast", "safe"],
+                    "extra": {"confidence": "low", "note": "  two\n lines  "}}}));
+    let many: serde_json::Map<String, Value> = (0..12)
+        .map(|n| (format!("{}{n}", if n == 3 { "k".repeat(50) } else { "key".into() }),
+                  json!(format!("value {n}"))))
+        .chain([("result".to_owned(), json!("partly")), ("owner_wait".to_owned(), Value::Null)])
+        .collect();
+    step(&pc("ex2"), "respond", json!({"text": "most of it", "op_key": "ex2", "outcome": many}));
+    step(&pc("ex3"), "respond", json!({"text": "done", "op_key": "ex3", "fulfils": true,
+        "outcome": {"extra": {"by": null, "seen": "yes"}}}));
     // One part with keys beside its text, claimed: the part is kept, its text replaced in place.
     step(&pc("mp7"), "respond", mp("mp7", json!([{"text": "Done.\n\n```outcome\nresult: met\n```",
         "type": "text", "lang": "en"}])));
@@ -3109,7 +3123,7 @@ fn what_rust_forwards_it_leaves_unwritten() {
         (r("f1"), json!({"text": "done", "fulfils": true, "op_key": "g1",
             "outcome": {"result": "met", "approval": {"mode": "existing", "form": "opr-x"}}})),
         (r("f1"), json!({"text": "done", "op_key": "g1b",
-            "outcome": {"result": "met", "confidence": "high"}})),
+            "outcome": {"result": "met", "confidence": 0.9}})),
         (r("f1"), json!({"text": "done", "op_key": "g1c", "outcome": {"result": 1}})),
         (r("f1"), json!({"text": "done", "op_key": "g1d", "fulfils": true, "because": 7})),
         (

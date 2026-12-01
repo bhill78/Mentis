@@ -803,8 +803,8 @@ fn claimed_result(value: Option<&Py>) -> R<Option<&'static str>> {
 }
 
 /// `completion.normalize(given, default_result=..)` of `respond`'s own `outcome`: the claim, or
-/// `None` where it names no result. An approval, a key this does not read, and a value Python
-/// would spell with `str()` forward.
+/// `None` where it names no result. Unknown keys are kept apart under `extra`, as Python keeps
+/// them. An approval, and a value Python would spell with `str()`, forward.
 fn claimed_by_argument(given: Option<&Py>, fulfils: bool) -> R<Option<Claimed>> {
     let empty = Py::Dict(Vec::new());
     let outcome = match given {
@@ -814,11 +814,48 @@ fn claimed_by_argument(given: Option<&Py>, fulfils: bool) -> R<Option<Claimed>> 
     let Py::Dict(fields) = outcome else {
         return fwd("an outcome that isn't an object");
     };
-    for (key, _) in fields {
-        if !["result", "summary", "evidence", "owner_wait"].contains(&key.as_str()) {
-            return fwd("an outcome with an approval, or a key kept under `extra`");
+    if outcome.get("approval").is_some() {
+        return fwd("an outcome with an approval (decision_approval)");
+    }
+    // `{str(k)[:40]: one_line(v, 300) ...}`, then `outcome["extra"]`'s own, in insertion order (a
+    // key met again keeps its place and takes the later value), then the first ten.
+    let mut extra: Vec<(String, String)> = Vec::new();
+    let mut keep = |key: &str, value: &Py| -> R<()> {
+        let key: String = key.chars().take(40).collect();
+        let said = match value {
+            Py::None => String::new(),
+            Py::Str(text) => crate::outcomes::claim_line(text, 300),
+            Py::List(items) => {
+                let mut words = Vec::new();
+                for item in items {
+                    match item {
+                        Py::Str(text) => words.push(text.as_str()),
+                        _ => return fwd("an outcome's extra words `str()` would spell"),
+                    }
+                }
+                crate::outcomes::claim_line(&words.join("; "), 300)
+            }
+            _ => return fwd("an outcome's extra words `str()` would spell"),
+        };
+        match extra.iter_mut().find(|(k, _)| *k == key) {
+            Some(held) => held.1 = said,
+            None => extra.push((key, said)),
+        }
+        Ok(())
+    };
+    for (key, value) in fields {
+        if !["result", "summary", "evidence", "extra", "approval", "owner_wait"]
+            .contains(&key.as_str())
+        {
+            keep(key, value)?;
         }
     }
+    if let Some(Py::Dict(more)) = outcome.get("extra") {
+        for (key, value) in more {
+            keep(key, value)?;
+        }
+    }
+    extra.truncate(10);
     let result = match claimed_result(outcome.get("result"))? {
         Some(result) => result,
         None if fulfils => "met",
@@ -861,7 +898,7 @@ fn claimed_by_argument(given: Option<&Py>, fulfils: bool) -> R<Option<Claimed>> 
         summary: line(outcome.get("summary"), 1000)?,
         evidence,
         owner_wait,
-        extra: Vec::new(),
+        extra,
     }))
 }
 

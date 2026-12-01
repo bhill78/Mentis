@@ -255,8 +255,10 @@ Progress after the inventory commit:
   naming a result this does not understand said `got "x"` (Rust's quoting) where Python says
   `got 'x'`.
 
-  Forwarded: an approval presented with the claim (`decision_approval.bind`), a key kept under
-  `extra` (several, for a block), a `because`/`result_kind` that is not text, a result that
+  Forwarded: an approval presented with the claim (`decision_approval.bind`), several keys kept
+  under `extra` for a block (an `outcome` argument's unknown keys are native since 2026-12-01:
+  in Python's insertion order, a key met again in `outcome.extra` keeping its place, lists
+  joined, keys cut to 40, the first ten; a value `str()` would spell forwards), a `because`/`result_kind` that is not text, a result that
   is deleted or not held material, a
   block beside characters Python's tables clip, and a claim made after its run's end.
 
