@@ -68,7 +68,7 @@ Status has three meanings:
 | `react` | Rust-owned | `conversation_interactions`; anchor reaction writer with change tracing and ownership enforcement. |
 | `deep_dive` | Rust-owned | `conversation_interactions`; child conversation opener linked to anchor with opening turn and causal acts. |
 | `attach_follow_up` | Rust-owned | `follow_ups`; hands follow-up requests to open work and claims its resumption natively (`resumption::claim`); the door starts the resumed work. A follow-up carrying a Permission Mode still forwards (`consent._after_set`). |
-| `resume_intake` | Rust-owned | `resume_intake`; a coordinating run carries requests intake could not assign (one, or `"all"`), as themselves: the resumption, the requester's assignment naming it, the request's authority, and its dispatch for the door. A hand-started session resumes under a request it recorded (`under`), with `coordinate` on its grant (2026-12-01). Managed (routed or Magnet) requests forward. |
+| `resume_intake` | Rust-owned | `resume_intake`; a coordinating run carries requests intake could not assign (one, or `"all"`), as themselves: the resumption, the requester's assignment naming it, the request's authority, and its dispatch for the door. A hand-started session resumes under a request it recorded (`under`), with `coordinate` on its grant (2026-12-01). A routed or Magnet request is accepted natively (`message_context`, 2026-12-01); see its note for what forwards. |
 | `respond` | Rust-owned | `respond`; claims and written choices are native (2026-11-30). `results` are kept with a claim. Several text parts, an anchored answer, a held artifact as a file or image part and a cited Turn are native (2026-12-01). Close approval-with-claim, object references and other reference parts. |
 | `record_material` | Rust-owned | `ladder_writes`; close `regarding`/outcome placement compatibility forwards. |
 | `request_adoption` | Rust-owned | `ladder_writes`; close uncommon revision/evidence compatibility forwards. |
@@ -229,8 +229,8 @@ Progress after the inventory commit:
   A hand-started session (2026-12-01) resumes only under a request it recorded (`under`, else
   Python's ownership or coordination refusal) and only with `coordinate` on its grant
   (`may_coordinate`; a session minted with no operations is refused); its acts carry the
-  session's annotations and `under` is named on the resumption. Forwarded: a request
-  Fluid routed or in a Magnet's Conversation, and a request whose Turn was deleted.
+  session's annotations and `under` is named on the resumption. Forwarded: a request whose
+  Turn was deleted.
 
 - **`respond` with a claim (2026-11-30).** A reply that claims an outcome is native: `outcome`
   / `fulfils`, or an outcome block ending the reply (read by `mars::outcome::inspect`, replaced
@@ -355,8 +355,18 @@ Progress after the inventory commit:
   which is composition's (M5).
 
 - **`resume_intake("all")` is native (2026-11-30):** every request intake left unassigned that
-  nobody has since carried or answered, oldest first, each as one alone, in one transaction. A
-  routed or Magnet request among those it would resume forwards the whole call.
+  nobody has since carried or answered, oldest first, each as one alone, in one transaction.
+  One that `message_context` cannot word forwards the whole call.
+
+- **A managed request's acceptance (2026-12-01), `message_context.rs`** (`MC.accepted`,
+  `request_words`). `resume_intake` asks it of a Fluid-routed or Magnet request (alone: the
+  refusal answered and audited as `magnet-context-execution`; among `"all"`: left out), and a
+  routed follow-up shown by `delegate`/`respond`, and a continuation's request words, are read
+  through it. Parity `--test turns managed`. Forwarded, before anything is written: a selected
+  saved question (Python reads it with the Magnet's definition), a selected collected record, an
+  asking post edited or deleted (its refusal names a version), a selected post or handover
+  `inert_refusal` might refuse, numbers the canonical form refuses; and the words of a managed
+  request that may not be carried (Python raises its refusal).
 
 - **Hand-started sessions' leases (2026-11-30), the `leases` family.** `claim_resource`,
   `release_resource` and `resources` from a `manual-session` grant were forwarded whole, and so was
