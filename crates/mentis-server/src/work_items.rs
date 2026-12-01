@@ -12,6 +12,7 @@ mod results;
 pub(crate) mod project;
 
 pub use kept::{KeptItems, Observer, phases_us};
+pub use project::sections_us;
 pub(crate) use kept::front_observed as kept_front_observed;
 
 use mentis_ops::conversation_window::TurnPlaces;
