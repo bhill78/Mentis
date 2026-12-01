@@ -7,7 +7,7 @@
 mod support;
 
 use mentis_ops::current_work::CurrentWork;
-use mentis_record::Brain;
+use mentis_record::{Brain, BrainOpener};
 use mentis_server::work_items::KeptItems;
 use serde_json::Value as Json;
 
