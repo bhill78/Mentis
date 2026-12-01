@@ -87,7 +87,7 @@ pub trait Projector: Send + Sync {
         _scope: &mut dyn ReadScope,
         _trunk: &Arc<crate::acts::Act>,
         _now: f64,
-        _relations: &Arc<Relations>,
+        _relations: &Arc<super::relations::Relations>,
     ) -> Result<Py, String> {
         Err("this projector does not word a drawer".into())
     }
