@@ -69,14 +69,16 @@ words), and a post carrying a worker grant (Python observes which run wrote it).
 inert/version refusals are record reads that exist in Rust for the read side; staged submissions
 attach to the artifacts family.
 
-### 1.4 Fluid post commands (mandatory)
+### 1.4 Fluid post commands — done (`M5-fluid-commands.md`)
 
-`POST /fluid/api/posts/<id>/address` (late addressing and `ask-participant` on an existing Turn),
-`.../edit`, `.../delete`, `.../topics`, `.../unfile`, `.../move`, `.../reactions`,
-`.../comments` (anchored replies), `.../deep-dives` and `DELETE /fluid/api/reactions/<id>` are
-Python-only routes (`mentis/fluid/commands.py`). The `anchor`/`react` *worker ops* are native
-(`conversation_interactions`); the owner-facing routes are not. `POST /fluid/api/requests` (managed
-Magnet requests) is the M6/M4 managed door, not M5.
+`POST /fluid/api/posts/<id>/address`, `/edit`, `/delete`, `/topics`, `/unfile`, `/move`,
+`/reactions`, `/comments`, `/deep-dives` and `/fluid/api/reactions/<id>/withdraw` are native, on the
+one implementation the agent ops `anchor`/`react`/`deep_dive` use (`anchors.rs`, `versions.rs`).
+Still forwarding (listed in that document): Magnet/managed comments and addressing (M4/M6's managed
+door), an `address` continuation refusal, and Python's exception paths. `POST /fluid/api/requests`
+(managed Magnet requests) is the M6/M4 managed door, not M5. The other `/fluid/api/` POSTs
+(Conversations, arrangements, workspaces, response sets) are not post commands and are listed by
+their own rows.
 
 ## 2. Conversation and Turn reads — MANDATORY CORE seams
 

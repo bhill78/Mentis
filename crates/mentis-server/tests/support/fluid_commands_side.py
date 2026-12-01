@@ -138,6 +138,7 @@ def run(root, steps_file):
         st = SimpleNamespace(
             cv=surface.cv,
             corpus=corpus,
+            brain=surface.brain,
             path=root,
             agents=Judge(s.get("judge") or {}),
         )

@@ -205,7 +205,6 @@ fn steps(ids: &Value) -> Vec<Value> {
 
     // Pinned IDs that will be minted by steps and referenced by subsequent steps:
     let r1_id = "ent-cmd000010002"; // reaction 1 on p1 (anchor is ent-cmd000010000)
-    let r2_id = "ent-cmd000030000"; // reaction 2 (changing r1_id)
     let r3_id = "ent-cmd000040002"; // reaction 3 by coach on passage anchor
     let p1_v2_id = "ent-cmd000110000"; // edited version of p1
 

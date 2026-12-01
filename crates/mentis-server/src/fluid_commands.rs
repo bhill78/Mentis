@@ -30,7 +30,7 @@ use crate::anchors::{self, Clock, Doer, Held, anchor_turn, conversation_of};
 use crate::artifacts::{InTxn, R, Rec, Stop, fwd, text_col};
 use crate::leases::{Answer, is_py_space};
 use crate::mars::NodeOffer;
-use crate::turns::{CONTRIBUTION, CONVERSATION, IN_CONVERSATION, SUPERSEDES, links_from};
+use crate::turns::{CONTRIBUTION, CONVERSATION, SUPERSEDES, links_from};
 use crate::versions::{
     self, Row, UNATTRIBUTED, append_act, append_entry, append_link, entry_row, inert_refusal,
     line_of,
@@ -45,7 +45,6 @@ const ABOUT_TOPIC: &str = "about-topic";
 const TOPIC_OF: &str = "topic-of";
 const LINKED_INTO: &str = "linked-into";
 const REACTS_TO: &str = "reacts-to";
-const REPLIES_TO: &str = "replies-to";
 const ESTABLISHES: &str = "establishes";
 const RECORD_ONLY: &str = "record-only";
 const ASK_PARTICIPANT: &str = "ask-participant";
@@ -1428,7 +1427,7 @@ fn address_post(
     }))
 }
 
-pub fn decide(
+fn decide(
     rec: &mut Rec<'_, '_>,
     cmd: &Command,
     body: &Json,
