@@ -767,14 +767,12 @@ async fn perform(
             format!("restart {request} under the consent now in force"),
         ),
         Ok(Ran::Ended(Restart::Ordinary, started)) => {
-            let python = launch.python.clone();
-            resume_waiting(writer, launch, expectation.clone()).await;
-            ask_learning(python, expectation, started.clone()).await;
+            resume_waiting(writer.clone(), launch.clone(), expectation.clone()).await;
+            learn(writer, launch, expectation.clone(), started.clone()).await;
         }
         Err(_) => {
-            let python = launch.python.clone();
-            resume_waiting(writer, launch, expectation.clone()).await;
-            ask_learning(python, expectation, None).await;
+            resume_waiting(writer.clone(), launch.clone(), expectation.clone()).await;
+            learn(writer, launch, expectation.clone(), None).await;
         }
     }
     ended.map(|_| ())
@@ -819,9 +817,43 @@ enum Ran {
     Ended(Restart, Option<String>),
 }
 
-/// DID THIS WORK GO IN A WAY WORTH UNDERSTANDING (`learning.after_run`)? Asked of Python, which
-/// still owns that reading, after what resumes is claimed and however the run ended. A BRIDGE,
-/// retired when the reading is native. A server with no Python behind it says so and goes on.
+/// DID THIS WORK GO IN A WAY WORTH UNDERSTANDING (`learning.after_run`)? Read natively, after
+/// what resumes is claimed and however the run ended; an evaluation it opens is dispatched here
+/// (`dispatch_soon`'s native seam). A shape still Python's (`learning::AfterRun::Forward`: nothing
+/// was written) is asked of Python, as before; a server with no Python says so and goes on.
+async fn learn(
+    writer: mentis_record::write::Writer,
+    launch: ReleaseLaunch,
+    expectation: String,
+    started: Option<String>,
+) {
+    let (asked_writer, root) = (writer.clone(), launch.root.clone());
+    let (ended, run) = (expectation.clone(), started.clone());
+    let read = tokio::task::spawn_blocking(move || {
+        crate::learning::after_run(&asked_writer, &root, &ended, run.as_deref(), epoch(), fresh)
+    })
+    .await;
+    match read {
+        Ok(Ok(crate::learning::AfterRun::Native(considered))) => {
+            if let Some(opened) = considered.opened {
+                let logged = format!("learning evaluation opened by {}", opened.act);
+                spawn(writer, opened.evaluation, launch, Vec::new(), None, logged);
+            }
+        }
+        Ok(Ok(crate::learning::AfterRun::Forward(why))) => {
+            say(&format!(
+                "the learning reading after {expectation} is Python's ({why}); asking it"
+            ));
+            ask_learning(launch.python.clone(), expectation, started).await;
+        }
+        Ok(Err(error)) => say(&format!("after {expectation} ended: {error}")),
+        Err(error) => say(&format!(
+            "the learning reading after {expectation} ended panicked: {error}"
+        )),
+    }
+}
+
+/// The bridge for what [`learn`] can't yet read natively: `learning.after_run` asked of Python.
 async fn ask_learning(
     python: (std::net::SocketAddr, String),
     expectation: String,

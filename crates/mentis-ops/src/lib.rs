@@ -26,6 +26,7 @@ pub mod delegated;
 pub mod evidence;
 pub mod expectation_states;
 pub mod forms;
+pub mod governance;
 pub mod governed;
 pub mod history;
 pub mod hostpath;

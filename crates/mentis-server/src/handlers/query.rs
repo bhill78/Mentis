@@ -45,6 +45,11 @@ impl Query {
         })
     }
 
+    /// Every name and value, in the order sent.
+    pub fn pairs(&self) -> Vec<(String, String)> {
+        self.0.clone()
+    }
+
     /// `query.get(name)[0]`: the first one sent.
     pub fn first(&self, name: &str) -> Option<&str> {
         self.0

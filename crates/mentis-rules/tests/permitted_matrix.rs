@@ -8,8 +8,8 @@
 use std::path::Path;
 
 use mentis_rules::permitted::{
-    OTHER_CORPUS_WORDS, TRANSIENT_SCOPE, not_permitted_words, permitted, refused_body,
-    repr_is_simple,
+    OTHER_CORPUS_WORDS, TRANSIENT_SCOPE, not_permitted_body, not_permitted_words, permitted,
+    refused_body, repr_is_simple,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -122,7 +122,11 @@ fn a_sampled_refusal_says_the_whole_text_and_body() {
         let allowed = permitted(scope, operations.as_deref());
         let text = not_permitted_words(op, scope, &allowed);
         assert_eq!(text, sample["text"].as_str().unwrap());
-        assert_eq!(refused_body(&text), sample["body"].as_str().unwrap());
+        assert_eq!(
+            not_permitted_body(op, scope, &allowed),
+            sample["body"].as_str().unwrap(),
+            "{op:?} under {scope:?} {operations:?}"
+        );
         said += 1;
     }
     assert!(said >= 30, "{said}");

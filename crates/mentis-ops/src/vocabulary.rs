@@ -242,6 +242,26 @@ impl Vocabulary {
         Ok(newest)
     }
 
+    /// The Kinds' names in the order `kind_definitions` holds them: where each was first defined.
+    pub fn declared_order(&self) -> Result<Vec<String>, OpError> {
+        let mut order: Vec<String> = Vec::new();
+        for definition in &self.definitions {
+            let Some(kind) = definition.body.get("kind") else {
+                continue;
+            };
+            if kind.truthy() == Some(false) {
+                continue;
+            }
+            let name = kind
+                .string()?
+                .ok_or_else(|| python_says("a Kind whose name isn't text"))?;
+            if !order.contains(&name) {
+                order.push(name);
+            }
+        }
+        Ok(order)
+    }
+
     /// `{(e["body"] or {}).get("relation") for e in definitions} - {None}`.
     pub fn relations(&self) -> Result<Vec<String>, OpError> {
         let mut found = Vec::new();

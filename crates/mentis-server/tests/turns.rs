@@ -1695,6 +1695,7 @@ fn rust_answer(w: &Writer, window: &Arc<Window>, s: &Value) -> Value {
             bundle: &bundle,
             report_at: s["answers_at"].as_str(),
             token: &token,
+            offers: None,
         };
         let args = pyjson::loads(&s["args"].to_string()).unwrap();
         let g = grant_of(&s["grant"]);
@@ -2974,27 +2975,35 @@ fn concurrent_summons_of_one_key_are_recorded_once() {
 }
 
 /// An open challenge to material that could govern work (here the Persona): which of it a
-/// session's brief supplies is composition's (Python's), so the learning hook's `_contested` is
-/// Python's to answer. (A challenge to a post is native: `ch1` in the parity script.)
+/// session's brief supplies is the composition's, now native (`learning::brief_governance`), so
+/// the learning hook's `_contested` is answered as Python answers it -- the same answer and the
+/// same rows. (A challenge to a post is native too: `ch1` in the parity script.)
 #[test]
-fn an_open_challenge_leaves_the_outcome_to_python() {
+fn an_open_challenge_to_governing_material_is_read_as_python_reads_it() {
     let (base, ids) = seeded_with("disputed", &["disputed"]);
+    let python_copy = base.with_file_name("disputed-python");
+    copy(&base, &python_copy);
     let cli = session_grant(&ids, "S-99999999-iiii", Some("devbox"));
-    let before = rows(&base);
-    let w = window(&base);
-    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
     let step = json!({"grant": cli, "op": "record_outcome",
         "args": {"expectation": ids["s_close"], "result": "done", "outcome": "closed",
                  "op_key": "d1"},
         "at": T0, "ids": (0..20).map(|n| format!("d-{n}")).collect::<Vec<_>>()});
+    let file = base.with_file_name("disputed-steps.json");
+    std::fs::write(&file, Value::from(vec![step.clone()]).to_string()).unwrap();
+    let python_says: Vec<Value> = serde_json::from_str(&side(&[
+        "run",
+        python_copy.to_str().unwrap(),
+        file.to_str().unwrap(),
+    ]))
+    .unwrap();
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
     let got = rust_answer(&writer, &w, &step);
     drop(writer);
     task.join();
-    assert!(
-        got["forwarded"].as_str().is_some_and(|f| f.contains("challenge")),
-        "{got}"
-    );
-    assert_eq!(rows(&base), before, "nothing written");
+    assert!(got.get("forwarded").is_none(), "{got}");
+    assert_eq!(got, python_says[0]);
+    same_rows(&python_copy, &base);
 }
 
 #[test]
@@ -3017,7 +3026,6 @@ fn what_rust_forwards_it_leaves_unwritten() {
             json!({"work": "why", "because": 7, "op_key": "f5"}),
         ),
         (plain.clone(), json!({"work": "a NUL \u{0} here", "op_key": "f6"})),
-        (magnet, json!({"work": "magnet", "op_key": "f7"})),
     ];
     let mut cases: Vec<(Value, Value)> = cases.into_iter().collect();
     let r = |k: &str| answering(&ids, k);
@@ -3191,6 +3199,15 @@ fn what_rust_forwards_it_leaves_unwritten() {
         assert!(got.get("forwarded").is_some(), "case {i} forwards: {got}");
         println!("case {i}: {}", got["forwarded"]);
     }
+    // A Magnet-scoped grant's exchange write is confined in the job first (`magnet_scope`): an id
+    // that is no Magnet confirms no scope, so it is refused in Python's words at `place`, with
+    // nothing written (`tests/magnet_writes.rs` holds the confinement to Python's step by step).
+    let step = json!({"grant": magnet, "op": "record_discovered_work",
+                      "args": {"work": "magnet", "op_key": "f7"}, "at": T0,
+                      "ids": (0..20).map(|n| format!("fm-{n}")).collect::<Vec<_>>()});
+    let got = rust_answer(&writer, &w, &step);
+    assert_eq!(got["status"], json!(403), "{got}");
+    assert_eq!(got["body"]["refusal"]["boundary"], json!("place"), "{got}");
     drop(writer);
     task.join();
     assert_eq!(rows(&base), before, "nothing written");
@@ -3414,10 +3431,10 @@ fn what_delegate_forwards_it_leaves_unwritten() {
         (g.clone(), to(json!({"expectation": s("t_free")}))),
         (g.clone(), to(json!({"execution_mode": "sandboxed"}))),
         (g.clone(), to(json!({"artifacts": "adm-000000000001"}))),
+        // A named runtime asks the door for the catalogues first (`NEEDS_OFFERS`), with nothing
+        // written; with them it is answered natively. A named model or effort, and their bases,
+        // are answered natively: `tests/delegate_runtime.rs`.
         (g.clone(), to(json!({"runtime": "claude"}))),
-        (g.clone(), to(json!({"model": "opus"}))),
-        (g.clone(), to(json!({"effort": "high"}))),
-        (g.clone(), to(json!({"constraint_basis": s("c1")}))),
         (g.clone(), to(json!({"topics": "ent-000000000000"}))),
         (g.clone(), to(json!({"topics": [7]}))),
         (g.clone(), to(json!({"participant": ["a"]}))),
