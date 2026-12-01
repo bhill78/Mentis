@@ -56,7 +56,7 @@ def test_an_erased_entry_leaves_the_gram_index(tmp_path, merging_writer):
     ids = world.build(root)
     me, doomed = ids["me"], ids["doomed"]
     with world.World(root) as w:
-        w.corpus.write(kind="note", attributed_to=me, body={"text": KEPT})
+        w.cv.say(ids["kept"], me, [{"type": "text", "text": KEPT + " more words"}])
     held, findings = _grams(root, "%thistledown%")
     kept, _ = _grams(root, "%bramblewick%")
     # trigger rows equal the rows a rebuild from live content makes, for appends
@@ -85,23 +85,19 @@ def test_an_erased_entry_leaves_the_gram_index(tmp_path, merging_writer):
 
 
 def test_a_superseding_version_has_its_predecessors_grams(tmp_path):
+    from mentis.conversation import versions
     root = str(tmp_path / "brain")
     ids = world.build(root)
     me = ids["me"]
     with world.World(root) as w:
-        first = w.corpus.write(kind="note", attributed_to=me, body={"title": "alpha qq"})
-        second = w.corpus.write(kind="note", attributed_to=me, body={"title": "beta zz"})
-        w.corpus.write(body={}, attributed_to=me,
-                       link={"from": first, "to": second, "relation": M_SUPERSEDES(w)})
+        post = w.cv.say(ids["kept"], me, [{"type": "text", "text": "first wording qq"}])
+        versions.edit(w.cv, post, by=me, text="second wording zz")
     db = _db(root)
     try:
         assert not any(R.gram_findings(db).values())
+        grams = {g for (g,) in db.execute(
+            "SELECT gram FROM entry_gram g JOIN entry_fts_trigram f ON f.rowid = g.seq "
+            "WHERE f.text LIKE '%second wording zz%'")}
+        assert "zz" in grams and "qq" not in grams
     finally:
         db.close()
-
-
-def M_SUPERSEDES(w):
-    row = w.corpus._store._conn.execute(
-        "SELECT json_extract(body, '$.relation') FROM entry WHERE family = 'definition' "
-        "AND json_extract(body, '$.substrate_role') = 'supersedes' ORDER BY seq LIMIT 1").fetchone()
-    return row[0]
