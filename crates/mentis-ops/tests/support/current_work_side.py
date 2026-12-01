@@ -278,14 +278,15 @@ def owed(brain):
     print(json.dumps(out))
 
 
-def status(brain):
-    """`trunk_status` of every trunk, as an item reads it, for the record's owner."""
+def status(brain, every=1):
+    """`trunk_status` of every trunk (every `every`th), as an item reads it, for the record's
+    owner."""
     from mentis.operational.work import trunk_status
     cv = _cv(brain)
-    model = cw.CurrentWork(cv, None).current(wait=True)
+    trunks = [a["id"] for a in wo._trunks(cv)][::every]
     viewer = wo.owner_of(cv)
     out = {}
-    for t in model.trunks:
+    for t in trunks:
         try:
             ts = trunk_status(cv, t, viewer=viewer, runtime=cw.RUNTIME)
         except Exception as exc:                          # noqa: BLE001
@@ -304,5 +305,7 @@ if __name__ == "__main__":
         step(*sys.argv[2:6])
     elif what == "owed":
         owed(sys.argv[2])
+    elif what == "status":
+        status(sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 1)
     else:
         raise SystemExit(f"unknown {what}")

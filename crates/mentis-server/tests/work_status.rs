@@ -146,3 +146,95 @@ fn every_trunk_s_status_is_pythons_after_every_kind_of_transition() {
 fn and_in_another_order() {
     run(11);
 }
+
+/// A copy of R1's master Brain (`brain-copy-master`, or `MENTIS_PLAN_BRAIN`), taken through
+/// SQLite's backup API from a read-only connection and migrated to this build's schema, as
+/// `door_query_plans` takes it. The fixture is left as it was.
+fn real_brain() -> std::path::PathBuf {
+    let from = std::env::var_os("MENTIS_PLAN_BRAIN")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| support::fixtures().join("brain-copy-master"));
+    let to = Path::new(env!("CARGO_TARGET_TMPDIR")).join("work-status-real");
+    let _ = std::fs::remove_dir_all(&to);
+    std::fs::create_dir_all(&to).unwrap();
+    let done = support::python()
+        .arg("-c")
+        .arg(
+            "import sqlite3, sys, pathlib\n\
+             src = sqlite3.connect(pathlib.Path(sys.argv[1]).as_uri() + '?mode=ro', uri=True)\n\
+             dst = sqlite3.connect(sys.argv[2])\n\
+             src.backup(dst)\n\
+             dst.close(); src.close()",
+        )
+        .arg(from.join(mentis_record::CORPUS_DB))
+        .arg(to.join(mentis_record::CORPUS_DB))
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    let corpus = from.join("mentis-corpus.json");
+    if corpus.is_file() {
+        std::fs::copy(&corpus, to.join("mentis-corpus.json")).unwrap();
+        let mut perms = std::fs::metadata(to.join("mentis-corpus.json"))
+            .unwrap()
+            .permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        std::fs::set_permissions(to.join("mentis-corpus.json"), perms).unwrap();
+    }
+    let done = support::python()
+        .arg("-c")
+        .arg(
+            "import sys\n\
+             from mentis.spine import migrations\n\
+             if migrations.plan(sys.argv[1]).get('migrations'):\n\
+             \x20   migrations.apply(sys.argv[1], allow_breaking=True)",
+        )
+        .arg(&to)
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "migrating the copy: {}", String::from_utf8_lossy(&done.stderr));
+    to
+}
+
+/// On the master Brain's copy, a spread of its trunks (every `MENTIS_STATUS_EVERY`th, default 7),
+/// each Rust's beside Python's. What Rust leaves to Python is counted and listed, never silently.
+#[test]
+fn on_a_real_brain_a_spread_of_trunks_reads_as_python_reads_them() {
+    let dir = real_brain();
+    let every: usize = std::env::var("MENTIS_STATUS_EVERY")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(7);
+    let said: Json = serde_json::from_str(&side(&[
+        "status",
+        &dir.to_string_lossy(),
+        &every.to_string(),
+    ]))
+    .unwrap();
+    let viewer = said["viewer"].as_str().map(str::to_owned);
+    let brain = Brain::open(&dir).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    let (mut same, mut forwarded, mut differ) = (0, Vec::new(), Vec::new());
+    for (trunk, python) in said["items"].as_object().unwrap() {
+        let python = python.as_str().unwrap();
+        let mut scope = brain.read_scope(ReadClass::Background).unwrap();
+        match trunk_status_json(scope.as_mut(), &dir, trunk, viewer.as_deref(), now) {
+            Ok(rust) if rust == python => same += 1,
+            Ok(rust) => differ.push(format!("{trunk}\n  rust:   {rust}\n  python: {python}")),
+            Err(why) => forwarded.push(format!("{trunk}: {why}")),
+        }
+    }
+    println!(
+        "real Brain: {same} the same, {} forwarded, {} different",
+        forwarded.len(),
+        differ.len()
+    );
+    for f in &forwarded {
+        println!("  forwarded {f}");
+    }
+    assert!(differ.is_empty(), "{}", differ.join("\n"));
+    assert!(same > 50, "a spread of trunks compared");
+}
