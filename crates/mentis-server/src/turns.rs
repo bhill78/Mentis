@@ -1636,20 +1636,33 @@ pub(crate) fn authority_for_start(rec: &mut Rec<'_, '_>, expectation: &str) -> R
 /// the operations the record holds now. Never from the mirror: the owner may have widened or
 /// narrowed the work since the grant was minted.
 pub(crate) fn admitted(rec: &mut Rec<'_, '_>, grant: &Grant, op: &str) -> R<bool> {
-    let minted: Vec<String> = grant.operations.clone().unwrap_or_default();
-    let (scope, ops) = match grant.expectation.as_deref().filter(|e| !e.is_empty()) {
-        Some(exp) if matches!(grant.scope.as_str(), "organising" | "worker") => {
-            let now = authority_in_force(rec, exp)?;
-            if now == minted {
-                (grant.scope.clone(), grant.operations.clone())
-            } else {
-                let scope = if now.is_empty() { "worker" } else { "organising" };
-                (scope.to_owned(), Some(now))
-            }
+    let held = permitted_now(
+        rec,
+        &grant.scope,
+        grant.operations.as_deref(),
+        grant.expectation.as_deref(),
+    )?;
+    Ok(held.contains(&op))
+}
+
+/// Everything [`admitted`] admits of a grant, in `permitted`'s order.
+pub(crate) fn permitted_now(
+    rec: &mut Rec<'_, '_>,
+    scope: &str,
+    operations: Option<&[String]>,
+    expectation: Option<&str>,
+) -> R<Vec<&'static str>> {
+    use mentis_ops::rules::permitted::permitted;
+    if let Some(exp) = expectation.filter(|e| !e.is_empty())
+        && matches!(scope, "organising" | "worker")
+    {
+        let now = authority_in_force(rec, exp)?;
+        if now.as_slice() != operations.unwrap_or_default() {
+            let scope = if now.is_empty() { "worker" } else { "organising" };
+            return Ok(permitted(Some(scope), Some(&now)));
         }
-        _ => (grant.scope.clone(), grant.operations.clone()),
-    };
-    Ok(mentis_ops::rules::permitted::permitted(Some(&scope), ops.as_deref()).contains(&op))
+    }
+    Ok(permitted(Some(scope), operations))
 }
 
 /// Open one established Conversation, join its opener, and record where the work went.
