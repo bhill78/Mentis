@@ -56,7 +56,10 @@ async fn http(
     let answer = String::from_utf8(answer).unwrap();
     let status = answer.split(' ').nth(1).unwrap().parse().unwrap();
     let text = answer.split_once("\r\n\r\n").unwrap().1;
-    (status, serde_json::from_str(text).unwrap_or_else(|_| json!(text)))
+    (
+        status,
+        serde_json::from_str(text).unwrap_or_else(|_| json!(text)),
+    )
 }
 
 /// An owner's background Source run, followed to its end.
@@ -69,14 +72,8 @@ async fn run(front: SocketAddr, path: &str, body: Value) -> Value {
         .to_owned();
     let deadline = Instant::now() + Duration::from_secs(90);
     loop {
-        let (status, got) = http(
-            front,
-            "GET",
-            &format!("/api/sources/{key}/run"),
-            None,
-            None,
-        )
-        .await;
+        let (status, got) =
+            http(front, "GET", &format!("/api/sources/{key}/run"), None, None).await;
         assert_eq!(status, 200, "{got}");
         let view = got["run"].clone();
         if view["state"] != "running" {
@@ -243,7 +240,10 @@ async fn the_front_writes_public_sources_with_no_python_behind_it() {
     )
     .await;
     assert_eq!(acquired["state"], "done", "{acquired}");
-    let owned = acquired["result"]["collection"].as_str().unwrap().to_owned();
+    let owned = acquired["result"]["collection"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let scope = json!({"include": ["*"], "exclude": [],
         "options": {"since": "2026-01-01"}});
     let proposed = run(
@@ -253,7 +253,10 @@ async fn the_front_writes_public_sources_with_no_python_behind_it() {
     )
     .await;
     assert_eq!(proposed["state"], "done", "{proposed}");
-    assert_eq!(proposed["result"]["scope"]["revision"], "proposed", "{proposed}");
+    assert_eq!(
+        proposed["result"]["scope"]["revision"], "proposed",
+        "{proposed}"
+    );
     let revised = run(
         front_at,
         "/api/sources/revise-scope",
@@ -275,13 +278,23 @@ async fn the_front_writes_public_sources_with_no_python_behind_it() {
         "POST",
         "/api/sources/revise-scope",
         None,
-        Some(json!({"collection": owned, "by": id("owner"), "include": ["orchard*"],
-            "options": {"since": null}})),
+        Some(
+            json!({"collection": owned, "by": id("owner"), "include": ["orchard*"],
+            "options": {"since": null}}),
+        ),
     )
     .await;
     assert_eq!(status, 200, "{recorded}");
-    assert_eq!(recorded["scope"]["include"], json!(["orchard*"]), "{recorded}");
-    assert_eq!(recorded["scope"]["revised_by"], json!(id("owner")), "{recorded}");
+    assert_eq!(
+        recorded["scope"]["include"],
+        json!(["orchard*"]),
+        "{recorded}"
+    );
+    assert_eq!(
+        recorded["scope"]["revised_by"],
+        json!(id("owner")),
+        "{recorded}"
+    );
     let (status, refused) = http(
         front_at,
         "POST",

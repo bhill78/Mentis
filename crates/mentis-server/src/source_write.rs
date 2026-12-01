@@ -193,7 +193,9 @@ fn texts(value: &Py) -> Option<Vec<String>> {
 /// `worker_write`'s checks of the arguments alone. `args` is the call without `op_key`.
 fn checked_arguments(args: &Py) -> Result<&'static str, Answer> {
     let Py::Dict(items) = args else {
-        return Err(invalid("choose preview, acquire, plan, sweep or revise_scope"));
+        return Err(invalid(
+            "choose preview, acquire, plan, sweep or revise_scope",
+        ));
     };
     let items = items
         .iter()
@@ -204,7 +206,9 @@ fn checked_arguments(args: &Py) -> Result<&'static str, Answer> {
         .and_then(Py::as_str)
         .and_then(|said| ACTIONS.iter().find(|(action, _, _)| *action == said))
     else {
-        return Err(invalid("choose preview, acquire, plan, sweep or revise_scope"));
+        return Err(invalid(
+            "choose preview, acquire, plan, sweep or revise_scope",
+        ));
     };
     let mut unknown = items
         .iter()
@@ -286,12 +290,16 @@ fn admitted(rec: &mut Rec<'_, '_>, grant: &Grant) -> R<Result<(), Answer>> {
     {
         let now = turns::authority_in_force(rec, expectation)?;
         if operations.as_deref().unwrap_or_default() != now.as_slice() {
-            scope = if now.is_empty() { "worker" } else { "organising" }.to_owned();
+            scope = if now.is_empty() {
+                "worker"
+            } else {
+                "organising"
+            }
+            .to_owned();
             operations = Some(now);
         }
     }
-    let allowed =
-        mentis_ops::rules::permitted::permitted(Some(&scope), operations.as_deref());
+    let allowed = mentis_ops::rules::permitted::permitted(Some(&scope), operations.as_deref());
     if allowed.contains(&OP) {
         return Ok(Ok(()));
     }
@@ -444,9 +452,7 @@ fn stopped(stop: Stop) -> WriteError {
         Stop::Write(error) => error,
         Stop::Forward(why) => match leases::rolled_back(Ok(Err(Forward(why)))) {
             Err(error) => error,
-            Ok(_) => WriteError::Unsure {
-                detail: why.into(),
-            },
+            Ok(_) => WriteError::Unsure { detail: why.into() },
         },
     }
 }
@@ -461,13 +467,15 @@ pub fn admit(
 ) -> Result<Admitted, WriteError> {
     let mut proceed = false;
     let answer = keyed_job(tx, root, grant, args, world, |rec, plain, _, _| {
-        Ok(Err(match operation_checks(rec, grant, plain).map_err(stopped)? {
-            Ok(()) => {
-                proceed = true;
-                Py::None
-            }
-            Err(refused) => refused.body,
-        }))
+        Ok(Err(
+            match operation_checks(rec, grant, plain).map_err(stopped)? {
+                Ok(()) => {
+                    proceed = true;
+                    Py::None
+                }
+                Err(refused) => refused.body,
+            },
+        ))
     })?;
     Ok(if proceed {
         Admitted::Proceed
@@ -523,7 +531,9 @@ pub fn prepare(
         (connector, Some(collection.to_owned()))
     };
     if !NETWORK.contains(&connector.as_str()) {
-        return Err(invalid("write_source takes only public network collections"));
+        return Err(invalid(
+            "write_source takes only public network collections",
+        ));
     }
     checked_option_shapes(args)?;
     let collection = of.unwrap_or_default();

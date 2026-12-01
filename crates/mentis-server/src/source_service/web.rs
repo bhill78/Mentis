@@ -11,7 +11,7 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use mentis_record::write::{Txn, Writer, WriteError};
+use mentis_record::write::{Txn, WriteError, Writer};
 use mentis_record::{ReadClass, RecordReader};
 use serde_json::{Map, Value as Json};
 
@@ -82,6 +82,9 @@ impl From<&EffectiveScope> for WebScope {
     }
 }
 
+/// The latest observation of each object of a Source.
+type Prior = std::collections::BTreeMap<String, source_sweep::Prior>;
+
 /// A public-web collection as the record holds it now.
 #[derive(Clone, Debug)]
 pub struct WebCollection {
@@ -115,26 +118,21 @@ pub fn web_collection(record: &dyn RecordReader, collection: &str) -> Result<Web
     })
 }
 
-/// The prior observations of a collection, and what its last sweep was bound to.
-fn standing(
-    record: &dyn RecordReader,
-    source: &str,
-    collection: &str,
-) -> Result<
-    (
-        std::collections::BTreeMap<String, source_sweep::Prior>,
-        Option<String>,
-        bool,
-    ),
-    Web,
-> {
+/// A Source's latest observations, and whether and under which binding it was last swept.
+struct Standing {
+    prior: Prior,
+    last: Option<String>,
+    swept: bool,
+}
+
+fn standing(record: &dyn RecordReader, source: &str, collection: &str) -> Result<Standing, Web> {
     let mut read = record
         .read_scope(ReadClass::Connector)
         .map_err(|error| error.to_string())?;
     let prior = source_sweep::latest(&mut *read, source).map_err(|error| error.to_string())?;
     let (last, swept) =
         source_sweep::last_binding(&mut *read, collection).map_err(|error| error.to_string())?;
-    Ok((prior, last, swept))
+    Ok(Standing { prior, last, swept })
 }
 
 fn binding_changed(last: Option<&str>, swept: bool, prior_empty: bool) -> bool {
@@ -285,7 +283,7 @@ fn remember(
     now: f64,
     basis: Basis,
     survey: source_filesystem::Survey,
-    prior: &std::collections::BTreeMap<String, source_sweep::Prior>,
+    prior: &Prior,
 ) -> Result<Arc<Plan>, Web> {
     plans
         .lock()
@@ -312,7 +310,7 @@ pub fn plan_existing_web(
     let of = web_collection(record, collection)?;
     let effective = &of.effective;
     let source = format!("{}:{collection}", of.connector);
-    let (prior, last, swept) = standing(record, &source, collection)?;
+    let Standing { prior, last, swept } = standing(record, &source, collection)?;
     let revising = proposed.is_some();
     let under = match proposed {
         Some(scope) => propose_web(&of, scope)?,
@@ -355,10 +353,7 @@ pub fn plan_existing_web(
     scope["revision"] = if revising {
         Json::String("proposed".into())
     } else {
-        effective
-            .revision
-            .clone()
-            .map_or(Json::Null, Json::String)
+        effective.revision.clone().map_or(Json::Null, Json::String)
     };
     answer.insert("scope".into(), scope);
     let mut confirm = serde_json::json!({
@@ -419,14 +414,7 @@ pub fn preview_new_web(
     if !web_connector(connector) {
         return Err(refused("this step handles public-web collections only"));
     }
-    let under = checked_scope(
-        connector,
-        include,
-        exclude,
-        (&["*"], &[]),
-        options,
-        None,
-    )?;
+    let under = checked_scope(connector, include, exclude, (&["*"], &[]), options, None)?;
     let draft = format!(
         "draft-{}",
         crate::mars::links::random_hex(6).map_err(Web::Refused)?
@@ -543,7 +531,7 @@ pub fn confirm_web_sweep(
     let of = web_collection(record, collection)?;
     let revising = proposed.map(|scope| propose_web(&of, scope)).transpose()?;
     let source = format!("{}:{collection}", of.connector);
-    let (prior, last, swept) = standing(record, &source, collection)?;
+    let Standing { prior, last, swept } = standing(record, &source, collection)?;
     let plan = {
         let mut plans = plans.lock().unwrap_or_else(PoisonError::into_inner);
         let candidate = plans.candidate(now, corpus, plan_id)?;

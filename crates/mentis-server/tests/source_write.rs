@@ -348,8 +348,8 @@ fn with(base: Value, more: Value) -> Value {
 
 #[test]
 fn write_source_answers_and_records_as_python_does() {
-    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("source-write-{}", std::process::id()));
+    let scratch =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("source-write-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
     std::fs::create_dir_all(&scratch).unwrap();
     let pages = scratch.join("pages.json");
@@ -432,32 +432,106 @@ fn write_source_answers_and_records_as_python_does() {
         ("bad action", json!({"action": "bind"})),
         ("no action", json!({})),
         ("action list", json!({"action": []})),
-        ("unknown argument", with(preview.clone(), json!({"actor": "human", "written_by": "x"}))),
-        ("filesystem", json!({"action": "preview", "connector": "filesystem", "name": "P"})),
-        ("needs a name", json!({"action": "preview", "connector": "rss-atom"})),
+        (
+            "unknown argument",
+            with(
+                preview.clone(),
+                json!({"actor": "human", "written_by": "x"}),
+            ),
+        ),
+        (
+            "filesystem",
+            json!({"action": "preview", "connector": "filesystem", "name": "P"}),
+        ),
+        (
+            "needs a name",
+            json!({"action": "preview", "connector": "rss-atom"}),
+        ),
         ("blank name", with(preview.clone(), json!({"name": "  "}))),
-        ("include text", with(preview.clone(), json!({"include": "*"}))),
-        ("exclude numbers", with(preview.clone(), json!({"exclude": [1]}))),
-        ("options list", with(preview.clone(), json!({"options": []}))),
-        ("options null", with(preview.clone(), json!({"options": null}))),
-        ("options unknown", with(preview.clone(), json!({"options": {"bogus": 1}}))),
-        ("options nested", with(preview.clone(), json!({"options": {"since": []}}))),
-        ("loopback", with(preview.clone(), json!({"options": {"feeds": ["http://127.0.0.1/feed"]}}))),
-        ("no options", json!({"action": "preview", "connector": "rss-atom", "name": "x"})),
+        (
+            "include text",
+            with(preview.clone(), json!({"include": "*"})),
+        ),
+        (
+            "exclude numbers",
+            with(preview.clone(), json!({"exclude": [1]})),
+        ),
+        (
+            "options list",
+            with(preview.clone(), json!({"options": []})),
+        ),
+        (
+            "options null",
+            with(preview.clone(), json!({"options": null})),
+        ),
+        (
+            "options unknown",
+            with(preview.clone(), json!({"options": {"bogus": 1}})),
+        ),
+        (
+            "options nested",
+            with(preview.clone(), json!({"options": {"since": []}})),
+        ),
+        (
+            "loopback",
+            with(
+                preview.clone(),
+                json!({"options": {"feeds": ["http://127.0.0.1/feed"]}}),
+            ),
+        ),
+        (
+            "no options",
+            json!({"action": "preview", "connector": "rss-atom", "name": "x"}),
+        ),
         ("no feeds", with(preview.clone(), json!({"options": {}}))),
-        ("empty pattern", with(preview.clone(), json!({"include": [" "]}))),
-        ("bad since", with(preview.clone(), json!({"options": {"feeds": [FEED], "since": "May"}}))),
-        ("local", json!({"action": "plan", "collection": id("local")})),
-        ("unknown collection", json!({"action": "plan", "collection": "col-none"})),
-        ("scope text", json!({"action": "plan", "collection": "col-none", "scope": {"include": "*"}})),
-        ("scope extra", json!({"action": "plan", "collection": "col-none", "scope": {"within": 1}})),
-        ("extra authority", json!({"action": "sweep", "collection": "col-none", "plan": "x",
-            "acknowledge_binding_change": true})),
-        ("nothing answers", with(preview.clone(),
-            json!({"options": {"feeds": ["https://gone.example/feed"]}}))),
-        ("a draft nobody holds", json!({"action": "acquire", "connector": "rss-atom",
-            "draft": "draft-000000000000", "plan": "plan-000000000000000000000000"})),
-        ("under, dispatched", with(preview.clone(), json!({"under": "opr-000000000000"}))),
+        (
+            "empty pattern",
+            with(preview.clone(), json!({"include": [" "]})),
+        ),
+        (
+            "bad since",
+            with(
+                preview.clone(),
+                json!({"options": {"feeds": [FEED], "since": "May"}}),
+            ),
+        ),
+        (
+            "local",
+            json!({"action": "plan", "collection": id("local")}),
+        ),
+        (
+            "unknown collection",
+            json!({"action": "plan", "collection": "col-none"}),
+        ),
+        (
+            "scope text",
+            json!({"action": "plan", "collection": "col-none", "scope": {"include": "*"}}),
+        ),
+        (
+            "scope extra",
+            json!({"action": "plan", "collection": "col-none", "scope": {"within": 1}}),
+        ),
+        (
+            "extra authority",
+            json!({"action": "sweep", "collection": "col-none", "plan": "x",
+            "acknowledge_binding_change": true}),
+        ),
+        (
+            "nothing answers",
+            with(
+                preview.clone(),
+                json!({"options": {"feeds": ["https://gone.example/feed"]}}),
+            ),
+        ),
+        (
+            "a draft nobody holds",
+            json!({"action": "acquire", "connector": "rss-atom",
+            "draft": "draft-000000000000", "plan": "plan-000000000000000000000000"}),
+        ),
+        (
+            "under, dispatched",
+            with(preview.clone(), json!({"under": "opr-000000000000"})),
+        ),
         ("a bad key", with(preview.clone(), json!({"op_key": 5}))),
     ] {
         let mut args = args;
@@ -467,11 +541,26 @@ fn write_source_answers_and_records_as_python_does() {
         both.step(name, &ada, Same::Body, 403, |_| args.clone());
     }
     for (name, grant) in [
-        ("worker scope", with(ada.clone(), json!({"scope": "worker"}))),
-        ("coordinate only", with(ada.clone(), json!({"operations": ["coordinate"]}))),
-        ("no operations", with(ada.clone(), json!({"operations": []}))),
-        ("magnet", with(ada.clone(), json!({"scope": "magnet:mag-265878e92e5c987c"}))),
-        ("quick ask", with(ada.clone(), json!({"scope": "transient-read"}))),
+        (
+            "worker scope",
+            with(ada.clone(), json!({"scope": "worker"})),
+        ),
+        (
+            "coordinate only",
+            with(ada.clone(), json!({"operations": ["coordinate"]})),
+        ),
+        (
+            "no operations",
+            with(ada.clone(), json!({"operations": []})),
+        ),
+        (
+            "magnet",
+            with(ada.clone(), json!({"scope": "magnet:mag-265878e92e5c987c"})),
+        ),
+        (
+            "quick ask",
+            with(ada.clone(), json!({"scope": "transient-read"})),
+        ),
         ("nobody", with(ada.clone(), json!({"participant": null}))),
     ] {
         both.step(name, &grant, Same::Body, 403, |_| {
@@ -495,7 +584,12 @@ fn write_source_answers_and_records_as_python_does() {
         })
     };
     both.step("another plan", &ada, Same::Boundary, 403, |side| {
-        acquire(side, Some("plan-000000000000000000000000"), "bad-plan", &seen)
+        acquire(
+            side,
+            Some("plan-000000000000000000000000"),
+            "bad-plan",
+            &seen,
+        )
     });
     let made = both.step("acquire", &ada, Same::Body, 200, |side| {
         acquire(side, None, "acquire-once", &seen)
@@ -504,9 +598,7 @@ fn write_source_answers_and_records_as_python_does() {
         acquire(side, None, "acquire-once", &seen)
     });
     assert_eq!(replayed[1]["admitted"], made[1]["admitted"]);
-    let of = |side: usize, more: Value| {
-        with(json!({"collection": made[side]["collection"]}), more)
-    };
+    let of = |side: usize, more: Value| with(json!({"collection": made[side]["collection"]}), more);
 
     // Plans and sweeps of it, unchanged and then moved.
     both.step("plan unchanged", &ada, Same::Body, 200, |side| {
@@ -517,28 +609,64 @@ fn write_source_answers_and_records_as_python_does() {
         of(side, json!({"action": "plan", "op_key": "plan-moved"}))
     });
     both.step("sweep another plan", &ada, Same::Boundary, 403, |side| {
-        of(side, json!({"action": "sweep", "plan": "plan-000000000000000000000000"}))
+        of(
+            side,
+            json!({"action": "sweep", "plan": "plan-000000000000000000000000"}),
+        )
     });
     both.step("sweep", &ada, Same::Body, 200, |side| {
-        of(side, json!({"action": "sweep", "plan": planned[side]["plan"],
-            "because": "the orchard moved", "op_key": "sweep-once"}))
+        of(
+            side,
+            json!({"action": "sweep", "plan": planned[side]["plan"],
+            "because": "the orchard moved", "op_key": "sweep-once"}),
+        )
     });
     both.step("sweep resent", &ada, Same::Body, 200, |side| {
-        of(side, json!({"action": "sweep", "plan": planned[side]["plan"],
-            "because": "the orchard moved", "op_key": "sweep-once"}))
+        of(
+            side,
+            json!({"action": "sweep", "plan": planned[side]["plan"],
+            "because": "the orchard moved", "op_key": "sweep-once"}),
+        )
     });
     for (name, args) in [
-        ("planned within", json!({"action": "plan", "within": "docs"})),
-        ("swept within", json!({"action": "sweep", "within": "docs", "plan": "x"})),
-        ("scope in force", json!({"action": "plan", "scope": {"include": ["*"]}})),
+        (
+            "planned within",
+            json!({"action": "plan", "within": "docs"}),
+        ),
+        (
+            "swept within",
+            json!({"action": "sweep", "within": "docs", "plan": "x"}),
+        ),
+        (
+            "scope in force",
+            json!({"action": "plan", "scope": {"include": ["*"]}}),
+        ),
         ("scope empty", json!({"action": "plan", "scope": {}})),
-        ("scope options unknown", json!({"action": "plan", "scope": {"options": {"bogus": 1}}})),
-        ("scope options null", json!({"action": "plan", "scope": {"options": null}})),
-        ("scope pattern empty", json!({"action": "plan", "scope": {"exclude": [""]}})),
-        ("revise to the same", json!({"action": "revise_scope", "include": ["*"], "exclude": []})),
-        ("revise without exclude", json!({"action": "revise_scope", "include": ["*"]})),
-        ("revise bad options", json!({"action": "revise_scope", "include": ["*"], "exclude": [],
-            "options": {"since": "soon"}})),
+        (
+            "scope options unknown",
+            json!({"action": "plan", "scope": {"options": {"bogus": 1}}}),
+        ),
+        (
+            "scope options null",
+            json!({"action": "plan", "scope": {"options": null}}),
+        ),
+        (
+            "scope pattern empty",
+            json!({"action": "plan", "scope": {"exclude": [""]}}),
+        ),
+        (
+            "revise to the same",
+            json!({"action": "revise_scope", "include": ["*"], "exclude": []}),
+        ),
+        (
+            "revise without exclude",
+            json!({"action": "revise_scope", "include": ["*"]}),
+        ),
+        (
+            "revise bad options",
+            json!({"action": "revise_scope", "include": ["*"], "exclude": [],
+            "options": {"since": "soon"}}),
+        ),
     ] {
         both.step(name, &ada, Same::Body, 403, |side| {
             of(side, with(args.clone(), json!({"op_key": name})))
@@ -551,18 +679,30 @@ fn write_source_answers_and_records_as_python_does() {
         of(side, json!({"action": "plan", "scope": scope}))
     });
     both.step("sweep without it", &ada, Same::Boundary, 403, |side| {
-        of(side, json!({"action": "sweep", "plan": proposed[side]["plan"], "op_key": "no-scope"}))
+        of(
+            side,
+            json!({"action": "sweep", "plan": proposed[side]["plan"], "op_key": "no-scope"}),
+        )
     });
     both.step("sweep with it", &ada, Same::Body, 200, |side| {
-        of(side, json!({"action": "sweep", "plan": proposed[side]["plan"], "scope": scope,
-            "because": "from mid November", "op_key": "with-scope"}))
+        of(
+            side,
+            json!({"action": "sweep", "plan": proposed[side]["plan"], "scope": scope,
+            "because": "from mid November", "op_key": "with-scope"}),
+        )
     });
     both.step("revise", &ada, Same::Body, 200, |side| {
-        of(side, json!({"action": "revise_scope", "include": ["*"], "exclude": ["x/*"],
-            "options": {"since": "2026-11-01"}, "because": "a wider window", "op_key": "revise"}))
+        of(
+            side,
+            json!({"action": "revise_scope", "include": ["*"], "exclude": ["x/*"],
+            "options": {"since": "2026-11-01"}, "because": "a wider window", "op_key": "revise"}),
+        )
     });
     both.step("revise patterns", &ada, Same::Body, 200, |side| {
-        of(side, json!({"action": "revise_scope", "include": ["orchard\\*"], "exclude": []}))
+        of(
+            side,
+            json!({"action": "revise_scope", "include": ["orchard\\*"], "exclude": []}),
+        )
     });
     both.step("plan after revising", &ada, Same::Body, 200, |side| {
         of(side, json!({"action": "plan"}))
@@ -576,38 +716,53 @@ fn write_source_answers_and_records_as_python_does() {
         let seen = both.step(&format!("{name} preview"), &ada, Same::Body, 200, |_| {
             json!({"action": "preview", "connector": connector, "name": name, "options": options})
         });
-        both.step(&format!("{name} as another connector"), &ada, Same::Body, 403, |side| {
-            json!({"action": "acquire", "connector": "rss-atom", "draft": seen[side]["draft"],
+        both.step(
+            &format!("{name} as another connector"),
+            &ada,
+            Same::Body,
+            403,
+            |side| {
+                json!({"action": "acquire", "connector": "rss-atom", "draft": seen[side]["draft"],
                 "plan": seen[side]["plan"]})
-        });
+            },
+        );
         let made = both.step(&format!("{name} acquire"), &ada, Same::Body, 200, |side| {
             json!({"action": "acquire", "connector": connector, "draft": seen[side]["draft"],
                 "plan": seen[side]["plan"]})
         });
-        both.step(&format!("{name} plan"), &ada, Same::Body, 200, |side| {
-            json!({"action": "plan", "collection": made[side]["collection"]})
-        });
+        both.step(
+            &format!("{name} plan"),
+            &ada,
+            Same::Body,
+            200,
+            |side| json!({"action": "plan", "collection": made[side]["collection"]}),
+        );
     }
 
     // A hand-started session: only under a request it recorded, and every act says so.
     let authorized = json!({"source": "request", "note": "the recorded request"});
-    both.step("session without under", &session, Same::Body, 403, |_| preview.clone());
+    both.step("session without under", &session, Same::Body, 403, |_| {
+        preview.clone()
+    });
     both.step("session under nothing", &session, Same::Body, 403, |_| {
         with(preview.clone(), json!({"under": "opr-000000000000"}))
     });
     both.step("session authorization", &session, Same::Body, 403, |_| {
-        with(preview.clone(), json!({"under": id("request"),
-            "authorized_by": {"source": "nobody said so"}}))
+        with(
+            preview.clone(),
+            json!({"under": id("request"),
+            "authorized_by": {"source": "nobody said so"}}),
+        )
     });
     let carried = json!({"under": id("request"), "authorized_by": authorized});
     let seen = both.step("session preview", &session, Same::Body, 200, |_| {
-        with(with(preview.clone(), carried.clone()), json!({"name": "Mine", "op_key": "s-1"}))
+        with(
+            with(preview.clone(), carried.clone()),
+            json!({"name": "Mine", "op_key": "s-1"}),
+        )
     });
     let mine = both.step("session acquire", &session, Same::Body, 200, |side| {
-        with(
-            acquire(side, None, "s-2", &seen),
-            carried.clone(),
-        )
+        with(acquire(side, None, "s-2", &seen), carried.clone())
     });
     both.step("session revise", &session, Same::Body, 200, |side| {
         with(
@@ -651,7 +806,14 @@ fn write_source_answers_and_records_as_python_does() {
         assert_eq!(python.len(), rust.len(), "{table}: another number of rows");
         assert!(!rust.is_empty());
     }
-    native_only(&mut both.native, &ada, &preview, made[1]["collection"].clone(), &asked_rust, &pages);
+    native_only(
+        &mut both.native,
+        &ada,
+        &preview,
+        made[1]["collection"].clone(),
+        &asked_rust,
+        &pages,
+    );
 
     drop(both);
     drop(reader);
@@ -671,9 +833,8 @@ fn native_only(
 ) {
     let grant = grant_of(ada);
     let py = |value: Value| pyjson::loads(&value.to_string()).unwrap();
-    let count = |root: &Path| {
-        side(&["dump", root.to_str().unwrap(), "0", "0"], pages)["last"].clone()
-    };
+    let count =
+        |root: &Path| side(&["dump", root.to_str().unwrap(), "0", "0"], pages)["last"].clone();
     let fetched = || {
         std::fs::read_to_string(asked)
             .unwrap_or_default()
@@ -704,10 +865,7 @@ fn native_only(
     assert_eq!(count(&native.root), before);
 
     // A scope revised between the plan and its write refuses the sweep, and records nothing.
-    let (status, planned) = native.call(
-        ada,
-        &json!({"action": "plan", "collection": collection}),
-    );
+    let (status, planned) = native.call(ada, &json!({"action": "plan", "collection": collection}));
     assert_eq!(status, 200, "{planned}");
     let sweep = py(json!({"action": "sweep", "collection": collection,
         "plan": planned["plan"], "op_key": "stale-sweep"}));
@@ -725,7 +883,10 @@ fn native_only(
     assert_eq!(count(&native.root), before, "a stale sweep wrote");
 
     // Authority taken back between the fetch and the write refuses it, and records nothing.
-    let kept = py(with(preview.clone(), json!({"name": "Late", "op_key": "late"})));
+    let kept = py(with(
+        preview.clone(),
+        json!({"name": "Late", "op_key": "late"}),
+    ));
     let prepared = native.prepare(&kept).unwrap();
     let mut narrowed = grant.clone();
     narrowed.operations = Some(Vec::new());
